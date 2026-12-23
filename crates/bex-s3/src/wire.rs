@@ -16,6 +16,7 @@ use std::{
 };
 
 use bex_core::job::Cancel;
+use parking_lot::{Mutex, MutexGuard};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use ureq::{
     config::Config,
@@ -64,6 +65,16 @@ impl Stop {
             Err(Problem::Cancelled.into())
         } else {
             Ok(())
+        }
+    }
+
+    /// Locks something that another thread may hold while it waits for a program or the network.
+    pub fn lock<'a, T>(&self, mutex: &'a Mutex<T>) -> Result<MutexGuard<'a, T>, Fault> {
+        loop {
+            self.check()?;
+            if let Some(guard) = mutex.try_lock_for(STEP / 2) {
+                return Ok(guard);
+            }
         }
     }
 

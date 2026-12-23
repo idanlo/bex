@@ -64,7 +64,7 @@ impl Keys {
     /// The keys to use now. `None` means that requests are not signed.
     pub fn get(&self, stop: &Stop) -> Result<Option<Arc<Credentials>>> {
         // Held while loading: several requests that start together then run a slow program once.
-        let mut loaded = self.loaded.lock();
+        let mut loaded = stop.lock(&self.loaded)?;
         if let Some((when, keys)) = &*loaded {
             let expires = keys.as_ref().and_then(|keys| keys.expires);
             let good = match expires {
@@ -82,8 +82,7 @@ impl Keys {
 
     /// Loads the keys again after the server refused `used`. Says whether there are others now.
     pub fn renew(&self, used: Option<&Arc<Credentials>>, stop: &Stop) -> bool {
-        {
-            let mut loaded = self.loaded.lock();
+        if let Ok(mut loaded) = stop.lock(&self.loaded) {
             let current = loaded.as_ref().and_then(|(_, keys)| keys.as_ref());
             if current == used {
                 *loaded = None;

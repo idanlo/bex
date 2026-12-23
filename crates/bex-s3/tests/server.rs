@@ -48,8 +48,12 @@ fn server(with: &[&str]) -> Option<Server> {
         return None;
     };
     let folder = tempfile::tempdir().unwrap();
-    let data = folder.path().join("data");
+    let (data, meta) = (folder.path().join("data"), folder.path().join("meta"));
     std::fs::create_dir(&data).unwrap();
+    std::fs::create_dir(&meta).unwrap();
+    // Elsewhere it keeps ETags and the like in extended attributes, which it can't on Windows.
+    let sidecar = cfg!(windows).then(|| ["--sidecar".into(), meta.into_os_string()]);
+    let sidecar = sidecar.into_iter().flatten();
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -69,6 +73,7 @@ fn server(with: &[&str]) -> Option<Server> {
                 .map(|arg| arg.replace("PORT", &port.to_string())),
         )
         .arg("posix")
+        .args(sidecar)
         .arg(&data)
         .stdout(Stdio::null())
         .stderr(Stdio::null())

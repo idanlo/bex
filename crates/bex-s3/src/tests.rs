@@ -4,7 +4,10 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     ops::ControlFlow,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering::Relaxed},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -677,4 +680,43 @@ fn content_is_protected_by_hashes() {
     sink.write_all(b"hello").unwrap();
     sink.commit().unwrap();
     assert_eq!(server.log(), ["PUT /b/k.txt"]);
+}
+
+#[test]
+fn an_upload_is_aborted_later_if_the_server_is_gone() {
+    let aborts = AtomicU32::new(0);
+    let server = Server::new(move |asked| {
+        let method = asked.line.split(' ').next().unwrap();
+        match method {
+            "HEAD" => reply("404 Not Found", "", ""),
+            "POST" => reply("200 OK", "", "<R><UploadId>u</UploadId></R>"),
+            "PUT" => reply("200 OK", "etag: \"p\"\r\n", ""),
+            "DELETE" if aborts.fetch_add(1, Relaxed) == 0 => Answer::Silence,
+            "DELETE" => reply("204 No Content", "", ""),
+            _ => error("404 Not Found", "", "NoSuchUpload"),
+        }
+    });
+    let place = server.place();
+    let mut sink = place
+        .open_write(&at("s3://b/k"), &WriteOpts::default())
+        .unwrap();
+    sink.write_all(&vec![0; 17 << 20]).unwrap();
+    let start = Instant::now();
+    drop(sink);
+    assert!(
+        start.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        start.elapsed()
+    );
+    let end = Instant::now() + Duration::from_secs(10);
+    let is_gone = || {
+        server
+            .log()
+            .last()
+            .is_some_and(|line| line.starts_with("GET /b/k?uploadId=u"))
+    };
+    while !is_gone() {
+        assert!(Instant::now() < end, "{:?}", server.log());
+        thread::sleep(Duration::from_millis(50));
+    }
 }

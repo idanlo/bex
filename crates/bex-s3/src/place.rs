@@ -715,7 +715,7 @@ impl Place {
     pub fn abort_upload(&self, at: &Location, upload: &OpenUpload) -> Result<()> {
         let (bucket, _) = self.parts(at)?;
         self.client()
-            .abort_upload((bucket, &upload.key, &upload.id))
+            .abort_upload(&Call::settle(), (bucket, &upload.key, &upload.id))
             .map_err(|e| Error::from(e).at(at))
     }
 

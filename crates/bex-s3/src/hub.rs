@@ -279,7 +279,7 @@ impl Place {
             return Ok(Tested {
                 access: Access::default(),
                 buckets: Some(buckets),
-                region: client.region("").unwrap_or_default(),
+                region: client.region("", stop).unwrap_or_default(),
                 text: match buckets {
                     1 => "Connected. There is 1 bucket.".into(),
                     _ => format!("Connected. There are {buckets} buckets."),
@@ -297,7 +297,7 @@ impl Place {
             access,
             buckets: None,
             region: client
-                .region(bucket)
+                .region(bucket, stop)
                 .map_err(|fault| (fault, Action::List))?,
             text: describe(access, connection),
         })

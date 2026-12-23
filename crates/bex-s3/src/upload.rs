@@ -369,13 +369,13 @@ pub(crate) struct Leftover {
 }
 
 impl Leftover {
-    fn remove(&self) -> Result<(), Fault> {
+    fn remove(&self, call: &Call) -> Result<(), Fault> {
         let upload = (&*self.bucket, self.key.as_str(), self.id.as_str());
         let mut gone = Ok(());
         for _ in 0..3 {
-            self.client.abort_upload(upload)?;
+            self.client.abort_upload(call, upload)?;
             // A part that was still arriving can survive: Amazon says to look and to do it again.
-            gone = match self.client.upload_exists(upload) {
+            gone = match self.client.upload_exists(call, upload) {
                 Ok(false) => return Ok(()),
                 Ok(true) => Err(Fault::new(Problem::Other, "the upload is still there")),
                 // It may not list parts, or can't. There is no more to be learned.
@@ -387,16 +387,16 @@ impl Leftover {
     }
 }
 
-/// Aborts an upload now, or in a while if the server can't be reached.
+/// Aborts an upload now. If the server can't be reached, nobody has to wait for it: it is tried again later.
 pub(crate) fn abandon(left: Leftover) {
-    if let Err(fault) = left.remove() {
+    if let Err(fault) = left.remove(&Call::hurry()) {
         let error = Error::from(fault);
         log::warn!(
             "can't abort the upload to {}: {error}. Trying again later.",
             left.key
         );
         let worker = left.client.cleaner().clone();
-        retry(worker, left, &[5, 30, 120, 600]);
+        retry(worker, left, &[1, 5, 30, 120, 600]);
     }
 }
 
@@ -410,9 +410,11 @@ fn retry(worker: Worker, left: Leftover, pauses: &'static [u64]) {
         return;
     };
     let again = worker.clone();
-    worker.post_after(Duration::from_secs(*pause), move || match left.remove() {
-        Ok(()) => log::info!("aborted the upload to {}", left.key),
-        Err(_) => retry(again, left, more),
+    worker.post_after(Duration::from_secs(*pause), move || {
+        match left.remove(&Call::settle()) {
+            Ok(()) => log::info!("aborted the upload to {}", left.key),
+            Err(_) => retry(again, left, more),
+        }
     });
 }
 

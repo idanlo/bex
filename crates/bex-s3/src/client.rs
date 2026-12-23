@@ -56,6 +56,8 @@ pub(crate) enum Pace {
     Transfer,
     /// Must be finished once it has begun, such as creating or aborting an upload. Doesn't look at the flags.
     Settle,
+    /// Somebody has cancelled and waits. If it doesn't work now, it is done later.
+    Hurry,
     /// A copy of a moderate size, by the server. Not stopped once it has begun.
     Copy,
     /// The server works for minutes before it answers: copying large parts, putting parts together.
@@ -91,6 +93,13 @@ impl Call {
         }
     }
 
+    pub fn hurry() -> Self {
+        Self {
+            pace: Pace::Hurry,
+            ..Self::settle()
+        }
+    }
+
     pub fn copy() -> Self {
         Self {
             pace: Pace::Copy,
@@ -110,6 +119,7 @@ impl Call {
             Pace::Browse => (5, 10),
             Pace::Transfer => (10, 30),
             Pace::Settle => (5, 15),
+            Pace::Hurry => (2, 3),
             Pace::Copy => (5, 60),
             Pace::Slow => (10, 15 * 60),
         };
@@ -123,6 +133,8 @@ impl Call {
     /// How long to wait before trying again after `tries` failures of this kind, or `None` to give up.
     fn pause(&self, problem: Problem, tries: u32, busy: Duration) -> Option<Duration> {
         let (most, base) = match (problem, self.pace) {
+            (Problem::Disconnected, Pace::Hurry) => (1, 50), // it may have been an old connection
+            (_, Pace::Hurry) => (0, 0),
             (Problem::Busy, pace) => {
                 let patience = if pace == Pace::Settle {
                     BUSY_PATIENCE / 10
@@ -385,7 +397,7 @@ impl Client {
     /// Whether the server is known to refuse a request whose condition isn't met. Older ones ignore conditions and
     /// overwrite without a word.
     pub fn checks_conditions(&self) -> bool {
-        self.ready()
+        self.ready(&Stop::default())
             .is_ok_and(|ready| ready.server == Server::Amazon)
     }
 
@@ -395,16 +407,16 @@ impl Client {
     }
 
     /// The region requests for a bucket are signed for.
-    pub fn region(&self, bucket: &str) -> Result<String> {
+    pub fn region(&self, bucket: &str, stop: &Stop) -> Result<String> {
         let known = self.regions.lock().get(bucket).cloned();
         Ok(match known {
             Some(region) => region,
-            None => self.ready()?.region.clone(),
+            None => self.ready(stop)?.region.clone(),
         })
     }
 
-    fn ready(&self) -> Result<Arc<Ready>> {
-        let mut ready = self.ready.lock();
+    fn ready(&self, stop: &Stop) -> Result<Arc<Ready>> {
+        let mut ready = stop.lock(&self.ready)?; // finding the proxy can take some seconds
         if let Some(ready) = &*ready {
             return Ok(ready.clone());
         }
@@ -527,7 +539,7 @@ impl Client {
         request: &Request,
         read: impl Fn(Answer) -> Result<T>,
     ) -> Result<T> {
-        let ready = self.ready()?;
+        let ready = self.ready(&call.stop)?;
         let bucket = request.bucket.unwrap_or("");
         let hash = if ready.server.is_https() {
             // The connection already protects the content. Hashing it takes longer than encrypting it.
@@ -541,7 +553,7 @@ impl Client {
         loop {
             call.stop.check()?;
             let keys = self.keys.get(&call.stop)?;
-            let region = self.region(bucket)?;
+            let region = self.region(bucket, &call.stop)?;
             let attempt = Instant::now();
             let result = self
                 .send(&ready, call, request, keys.as_deref(), &region, &hash)
@@ -723,10 +735,18 @@ impl Client {
     pub fn list_buckets(&self, call: &Call) -> Result<Vec<(String, String)>> {
         let request = Request::new("GET", None, "");
         self.run(call, &request, |answer| answer.parse(xml::parse_buckets))
+            .map_err(|fault| match fault.problem {
+                // Amazon sends people without a sign-in to a page about S3.
+                Problem::WrongRegion => Fault {
+                    problem: Problem::NoAccess,
+                    ..fault
+                },
+                _ => fault,
+            })
     }
 
     pub fn create_bucket(&self, bucket: &str) -> Result<()> {
-        let ready = self.ready()?;
+        let ready = self.ready(&Stop::default())?;
         let body = if ready.server == Server::Amazon && ready.region != "us-east-1" {
             format!(
                 "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
@@ -1027,18 +1047,22 @@ impl Client {
     }
 
     /// Throws away the parts of an upload. An upload that is gone counts as success.
-    pub fn abort_upload(&self, (bucket, key, id): (&str, &str, &str)) -> Result<()> {
+    pub fn abort_upload(&self, call: &Call, (bucket, key, id): (&str, &str, &str)) -> Result<()> {
         let request = Request::new("DELETE", Some(bucket), key).query("uploadId", id);
-        match self.run(&Call::settle(), &request, |answer| answer.text().map(drop)) {
+        match self.run(call, &request, |answer| answer.text().map(drop)) {
             Err(fault) if fault.problem == Problem::NotFound => Ok(()),
             result => result,
         }
     }
 
     /// Whether the server still has anything of an upload.
-    pub fn upload_exists(&self, (bucket, key, id): (&str, &str, &str)) -> Result<bool> {
+    pub fn upload_exists(
+        &self,
+        call: &Call,
+        (bucket, key, id): (&str, &str, &str),
+    ) -> Result<bool> {
         let request = Request::new("GET", Some(bucket), key).query("uploadId", id);
-        match self.run(&Call::settle(), &request, |answer| answer.text().map(drop)) {
+        match self.run(call, &request, |answer| answer.text().map(drop)) {
             Ok(()) => Ok(true),
             Err(fault) if fault.problem == Problem::NotFound => Ok(false),
             Err(fault) => Err(fault),
@@ -1095,7 +1119,7 @@ impl Client {
             // Signed for the wrong region it wouldn't work, and nobody would tell us.
             self.head(call, bucket, key)?;
         }
-        let ready = self.ready()?;
+        let ready = self.ready(&call.stop)?;
         let keys = self.keys.get(&call.stop)?;
         let keys = keys.ok_or_else(|| Fault::new(Problem::NoSignIn, "a link has to be signed"))?;
         let now = self.now();
@@ -1104,7 +1128,7 @@ impl Client {
             // It ends with the keys, whatever it says.
             seconds = seconds.min(u64::try_from(end - now).unwrap_or(1).max(1));
         }
-        let region = self.region(bucket)?;
+        let region = self.region(bucket, &call.stop)?;
         let (host, path) = ready
             .server
             .place(&region, Some(bucket), key, ready.in_host);
@@ -1126,7 +1150,7 @@ impl Client {
 
     /// Whether the server answers without encryption, although the endpoint says otherwise.
     pub fn speaks_plain_http(&self, call: &Call) -> bool {
-        let Ok(ready) = self.ready() else {
+        let Ok(ready) = self.ready(&call.stop) else {
             return false;
         };
         let (host, _) = ready.server.place(&ready.region, None, "", false);
