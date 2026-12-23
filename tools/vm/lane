@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Exclusive use of one Windows test VM ("lane") at a time.
 #
-#   tools/vm/lane acquire [--owner NAME] [--wait SECONDS]   prints: LANE=<n> VM=<id> NAME=<vm name>
+#   tools/vm/lane acquire [--owner NAME] [--wait SECONDS] [--lane N]   prints: LANE=<n> VM=<id> NAME=<vm name>
 #   tools/vm/lane release <n>
 #   tools/vm/lane touch <n>        keep a lock alive past 15 minutes
 #   tools/vm/lane status
+#
+# --lane N waits for that one VM: for work that needs something installed on only one of them.
 #
 # A lane is a VM that nobody else is clicking in or changing files on. Take one for the minutes you
 # need it (stage, launch, drive, screenshot), then release it. Do not hold one while you think or build.
@@ -21,9 +23,10 @@ die() { echo "lane: $*" >&2; exit 1; }
 age() { echo $(( $(date +%s) - $(stat -f %m "$1") )); }
 
 try_acquire() {
-  local owner="$1" n id name lock
+  local owner="$1" only="$2" n id name lock
   while IFS=$'\t' read -r n id name; do
     [ -n "$n" ] || continue
+    [ -z "$only" ] || [ "$only" = "$n" ] || continue
     lock="$ROOT/$n.lock"
     if [ -d "$lock" ] && [ "$(age "$lock")" -gt "$STALE_SECONDS" ]; then
       # Abandoned. Move it aside first so two takers cannot both win.
@@ -42,16 +45,18 @@ try_acquire() {
 cmd="${1:-status}"; shift || true
 case "$cmd" in
   acquire)
-    owner="${USER:-agent}-$$"; wait=900
+    owner="${USER:-agent}-$$"; wait=900; only=""
     while [ $# -gt 0 ]; do
       case "$1" in
         --owner) owner="$2"; shift 2 ;;
         --wait) wait="$2"; shift 2 ;;
+        --lane) only="$2"; shift 2 ;;
         *) die "unknown option $1" ;;
       esac
     done
     deadline=$(( $(date +%s) + wait ))
-    until try_acquire "$owner"; do
+    [ -z "$only" ] || grep -q "^$only	" "$FILE" || die "no lane $only"
+    until try_acquire "$owner" "$only"; do
       [ "$(date +%s)" -lt "$deadline" ] || die "no free lane after ${wait}s (see: tools/vm/lane status)"
       sleep 5
     done

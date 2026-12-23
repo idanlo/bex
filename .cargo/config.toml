@@ -4,3 +4,8 @@
 # GPUI embeds compiled Direct3D shaders. fxc.exe exists only on Windows, so builds use the copies
 # published by GPUI itself. See third_party/gpui-shaders/README.md.
 GPUI_SHADERS_DIR = { value = "third_party/gpui-shaders/d3d11-04db7d470236", relative = true }
+
+# Every checkout and worktree shares one target folder (CLAUDE.md, rule 5), and each crate of each
+# of them would keep its own incremental cache there: gigabytes for a few seconds per build.
+[build]
+incremental = false

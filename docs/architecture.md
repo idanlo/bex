@@ -52,11 +52,15 @@ Three rules follow from the table, and they apply to every crate:
 | Menus, dialogs, tooltips | Drawn inside the window by GPUI | They are clipped to the window; accepted for v1. "Show more options" opens the real shell menu |
 | Terminal | `alacritty_terminal` 0.26 with its own ConPTY code; our GPUI grid element. Fallback: the 80-line ConPTY wrapper in research/windows-shell.md section 16 | Never copy code from Zed's terminal crates (GPL) |
 | PDF | `hayro` first, `Windows.Data.Pdf` as fallback | 1-16 ms for a first page against 48-1,587 ms |
-| PPTX, DOCX, XLSX | Our own readers (research/preview.md section 5) | No Office needed, nothing to install |
+| PPTX, DOCX, XLSX | Two steps. Our own readers show a file at once (research/preview.md section 5). Then the exact layout replaces it: an office suite found on the PC turns the file into a PDF in a helper process, our PDF engine draws it, and the PDF is remembered for that version of the file. Two converters behind one interface: Microsoft Office, and LibreOffice | The user's work PCs have Office, and they asked for previews that match the real layout (24 December). They have no Office licence for the test VMs, so everything around the converter is built and verified with LibreOffice, and the step that drives Microsoft Office is checked on a work PC with a self-test they run. LibreOffice's layout is close to Office's, not identical; it is what a PC without Office gets. Bex never ships an office suite. This replaces "layer 2 only on request", "no COM automation" and "no LibreOffice" in research/preview.md section 5.1 |
 | HTML | WebView2, locked down, created on first use, closed after 60 s unused | Only correct renderer available |
 | Sort order | Windows sort keys (`LCMapStringEx`, digits as numbers), compared as bytes; a pure Rust key elsewhere | Matches Explorer in every script, and sorting 500,000 names takes about 20 ms |
 | Settings format | JSON files in the data folder (section 8) | Readable, easy to reset in tests |
 | Panics | `panic = "unwind"` in every profile | The terminal's parser thread and the preview workers must be able to fail without taking the app down |
+| The PC it is for | Intel (x86-64) Windows 11. `x86_64-pc-windows-msvc` is the build that ships; ARM64 is built because the test VMs are ARM64 | The user's answer, 24 December. Speed is judged on a real Intel PC: the VMs run x64 code translated, so their x64 timings mean nothing |
+| Network drives | First-class in version 1: mapped drives and `\\server\share` paths list, copy and preview without ever freezing the window, a copy survives a dropped connection, and one rule (`Caps::remote` plus a setting) decides what may be read unasked | The user works on network drives every day. Tested between two VMs over SMB, with the serving VM paused to play a dead server |
+| SFTP, FTP | Not in version 1. `Backend` and `Location` leave room for another scheme | Asked on 24 December; the answer named network drives only |
+| Two folders side by side | Later | The user: "not critical for the first version" |
 
 ## 3. Crates
 
