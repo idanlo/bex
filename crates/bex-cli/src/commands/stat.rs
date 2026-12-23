@@ -46,6 +46,9 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
         format.number(entry.size),
         format.size(entry.size)
     )?;
+    if let Some(allocated) = entry.allocated {
+        writeln!(out, "on disk   {} bytes", format.number(allocated))?;
+    }
     writeln!(
         out,
         "modified  {}  (FILETIME {})",

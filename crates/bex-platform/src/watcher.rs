@@ -19,7 +19,8 @@ pub trait Watcher: Send + Sync {
     /// Watches one folder, without the ones below it, until the registration is dropped. Returns at once: a folder
     /// that can't be watched reports [`WatchEvent::Gone`].
     ///
-    /// `on_event` runs on the watching thread, at most every 50 ms and every 500 ms while changes keep coming.
+    /// `on_event` runs on the watching thread. The first change waits 50 ms for others and is then reported with them,
+    /// because a program that saves makes several at once. While changes keep coming it is called at most every 500 ms.
     /// `bex_core::dir::WeakDir` is the right thing to hold in it.
     fn watch(
         &self,
