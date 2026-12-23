@@ -82,7 +82,7 @@ fn encode_surrogate(unit: u16) -> [u8; 3] {
 }
 
 /// Appends the UTF-16 form of WTF-8 bytes. The exact inverse of [`push_utf16`].
-pub(crate) fn push_units(bytes: &[u8], out: &mut Vec<u16>) {
+pub(crate) fn push_units(bytes: &[u8], out: &mut impl Extend<u16>) {
     if bytes.is_ascii() {
         out.extend(bytes.iter().map(|&b| b as u16));
         return;

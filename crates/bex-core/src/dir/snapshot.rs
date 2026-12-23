@@ -59,7 +59,7 @@ pub struct Timing {
     pub first_batch: Option<Duration>,
     /// From opening the folder until the backend had delivered everything.
     pub listed: Option<Duration>,
-    /// Time spent on sort keys and sorting so far.
+    /// Time spent on taking in entries, making sort keys and sorting so far, on `bex-model`.
     pub sorting: Duration,
 }
 

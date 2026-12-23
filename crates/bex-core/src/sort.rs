@@ -31,9 +31,9 @@ impl SortKeyer for NaturalKeyer {
     }
 }
 
-/// Space and punctuation in the order Windows gives them. Each has its own value: a formula that lets two share one
-/// makes names that differ look equal.
-const PUNCTUATION: &[u8; 33] = b" _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
+/// Space and punctuation in the order Windows gives them, after the two that it nearly ignores. Each has its own value:
+/// a formula that lets two share one makes names that differ look equal.
+const PUNCTUATION: &[u8; 33] = b"'- !\"#$%&()*,./:;?@[\\]^_`{|}~+<=>";
 
 const FIRST_PUNCTUATION: u8 = 0x10;
 const DIGITS: u8 = 0x40;
@@ -166,7 +166,12 @@ mod tests {
 
     #[test]
     fn classes_of_characters() {
-        ordered(&["_a", "-a", "(a", "1", "a", "B", "c", "z", "דוח"]);
+        ordered(&["-a", "(a", "_a", "1", "a", "B", "c", "z", "דוח"]);
+        // What `bex-cli sortcheck --ascii` gets from Windows.
+        ordered(&[
+            " ", "!", "\"", "#", "$", "%", "&", "(", ")", "*", ",", ".", "/", ":", ";", "?", "@",
+            "[", "\\", "]", "^", "_", "`", "{", "|", "}", "~", "+", "<", "=", ">", "0", "1", "a",
+        ]);
         ordered(&["File 2 (copy).txt", "File 2.txt", "File 2a.txt"]);
         ordered(&["abc", "abcd"]);
         assert_eq!(key("Report"), key("rEPORT"));

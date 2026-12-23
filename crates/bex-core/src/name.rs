@@ -110,7 +110,7 @@ impl<'a> NameRef<'a> {
     }
 
     /// Appends the UTF-16 units to a buffer that is reused between names.
-    pub fn push_utf16(self, out: &mut Vec<u16>) {
+    pub fn push_utf16(self, out: &mut impl Extend<u16>) {
         wtf8::push_units(self.0, out);
     }
 

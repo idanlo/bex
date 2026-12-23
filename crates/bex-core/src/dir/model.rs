@@ -204,9 +204,11 @@ impl Model {
                     .first_batch
                     .get_or_insert_with(|| self.opened.elapsed());
                 let first = self.live == 0 && !batch.is_empty();
+                let start = Instant::now();
                 for entry in &batch {
                     self.add(entry);
                 }
+                self.timing.sorting += start.elapsed();
                 if first { Urgency::Now } else { Urgency::Soon }
             }
             Message::Finished(_, result) => {
