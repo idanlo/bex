@@ -300,6 +300,26 @@ fn path() -> impl Strategy<Value = String> {
         .prop_map(|(root, names)| format!(r"{root}\{}", names.join(r"\")))
 }
 
+/// The path as the disk spells it: a file made as `A\\b` in a folder `a` is `a\\b`.
+fn spelled(lab: &Lab, path: &str) -> String {
+    let tree = lab.disk.tree();
+    let mut out = String::new();
+    for part in path.split('\\') {
+        out += part;
+        let here = at(&if out.ends_with(':') {
+            format!(r"{out}\")
+        } else {
+            out.clone()
+        });
+        if let Some(found) = tree.iter().find(|p| at(p).is_same(&here)) {
+            out = found.trim_end_matches('\\').to_owned();
+        }
+        out.push('\\');
+    }
+    out.pop();
+    out
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 400, failure_persistence: None, ..ProptestConfig::default() })]
 
@@ -316,6 +336,7 @@ proptest! {
         let lab = Lab::new(real);
         lab.disk.add_dir(&at(r"C:\in"));
         for (path, size) in &files {
+            let path = &spelled(&lab, path);
             let place = at(path);
             // Not below a file, and not over a folder.
             let mut above = place.parent();
@@ -330,10 +351,9 @@ proptest! {
                 lab.disk.add_dir(&place);
             }
         }
-        // As a listing shows it: a person can't choose an item by another case.
-        let found = lab.disk.tree().into_iter().find(|p| at(p).is_same(&at(&item)));
-        let item = found.unwrap_or(item);
-        let folder: Location = at(&to);
+        // As a listing shows them: a person can't choose an item by another spelling.
+        let item = spelled(&lab, &item);
+        let folder: Location = at(&spelled(&lab, &to));
         let before = lab.everything();
         let request = match what {
             0 => Request::copy([at(&item)], folder),
