@@ -40,7 +40,7 @@ use windows::{
     core::{Ref, implement, w},
 };
 
-use super::{error, ole};
+use super::{error, item_list, ole};
 use crate::{
     Drag, DragDone, DragDrop, DragImage, DragState, DropAnswer, DropEffects, DropEvent,
     DropHandler, DropTag, Owner, Registration, hdrop,
@@ -128,16 +128,20 @@ impl DragDrop for WindowsDragDrop {
             VK_LBUTTON
         };
         // SAFETY: only asks. Released already: OLE would take that for a drop, right where the drag started.
-        if drag.paths.is_empty() || unsafe { GetKeyState(button.0 as i32) } >= 0 {
+        if drag.items.is_empty() || unsafe { GetKeyState(button.0 as i32) } >= 0 {
             return Ok(DropEffects::empty());
         }
         // SAFETY: OLE is there on the main thread. The object lives until everybody has let go of it.
         unsafe {
             // The shell's own object, because it accepts whatever targets and the drag image put into it. Without items:
-            // looking those up would touch the disk. Targets find everything they need in the list of paths.
+            // looking those up would touch the disk. So it gets them ready-made.
             let data: IDataObject =
                 SHCreateDataObject(None, None, None::<&IDataObject>).map_err(error)?;
-            ole::set(&data, FILES, &hdrop::encode(&drag.paths)).map_err(error)?;
+            let paths: Vec<_> = drag.items.iter().map(|item| item.path.clone()).collect();
+            ole::set(&data, FILES, &hdrop::encode(&paths)).map_err(error)?;
+            if let Some(names) = item_list::encode(&drag.items) {
+                let _ = ole::set(&data, ole::format(CFSTR_SHELLIDLIST), &names);
+            }
             if let Some(image) = &drag.image
                 && let Err(e) = show(image, &data)
             {

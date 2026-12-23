@@ -14,8 +14,8 @@ pub const COMMAND: Command = Command {
 fn run(_: &mut Context, mut args: Args) -> Result<(), Failure> {
     use std::{fs::File, io::Write, sync::Mutex, time::Instant};
 
-    use bex_core::location::Location;
-    use bex_platform::{DragWindow, DropEffects};
+    use bex_core::{entry::Time, location::Location};
+    use bex_platform::{DragItem, DragWindow, DropEffects};
 
     let picture = !args.flag("--plain");
     let log: Option<String> = args.option("--log")?;
@@ -43,10 +43,20 @@ fn run(_: &mut Context, mut args: Args) -> Result<(), Failure> {
         return Err(Failure::Usage("a folder is missing".into()));
     }
     let into = paths.remove(0);
+    let files = paths.into_iter().map(|path| {
+        let found = std::fs::metadata(path.to_path_buf())?;
+        Ok(DragItem {
+            path,
+            is_folder: found.is_dir(),
+            size: found.len(),
+            modified: found.modified().map(Time::from).unwrap_or_default(),
+        })
+    });
+    let files = files.collect::<std::io::Result<_>>()?;
     let file = log.map(File::create).transpose()?.map(Mutex::new);
     let start = Instant::now();
     let window = DragWindow {
-        files: paths,
+        files,
         into,
         allowed,
         picture,

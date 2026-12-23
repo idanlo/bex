@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use bex_core::{error::Result, path::LocalPath};
+use bex_core::{dir::Item, entry::Time, error::Result, path::LocalPath};
 use bitflags::bitflags;
 
 use crate::{Image, Owner, Registration};
@@ -122,11 +122,37 @@ pub struct DragImage {
     pub hot_y: i32,
 }
 
+/// A file or folder that is about to be dragged. What a list shows of it saves the main thread from asking the disk.
+#[derive(Clone, Debug)]
+pub struct DragItem {
+    /// Absolute path.
+    pub path: LocalPath,
+    /// Whether it is a folder.
+    pub is_folder: bool,
+    /// Bytes, 0 for a folder.
+    pub size: u64,
+    /// When it last changed.
+    pub modified: Time,
+}
+
+impl DragItem {
+    /// A row of a folder that is open.
+    pub fn new(folder: &LocalPath, item: &Item) -> Option<Self> {
+        let is_folder = item.kind.is_container();
+        Some(Self {
+            path: folder.join(item.name)?,
+            is_folder,
+            size: item.size.filter(|_| !is_folder).unwrap_or(0),
+            modified: item.modified,
+        })
+    }
+}
+
 /// Files that are about to be dragged.
 #[derive(Clone, Debug)]
 pub struct Drag {
-    /// Absolute paths.
-    pub paths: Vec<LocalPath>,
+    /// All of them, in the order of the list.
+    pub items: Vec<DragItem>,
     /// What targets may do with them. All three for ordinary files, `COPY` for what Bex put in a temporary folder.
     pub allowed: DropEffects,
     /// What to show under the pointer. Without it Windows shows a sheet of paper and the number of files.

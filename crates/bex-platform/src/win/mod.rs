@@ -6,6 +6,7 @@ pub mod drag_drop;
 pub mod drag_window;
 mod events;
 pub mod format;
+mod item_list;
 mod ole;
 pub mod places;
 pub mod process;

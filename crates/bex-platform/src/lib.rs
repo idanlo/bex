@@ -52,7 +52,7 @@ mod win;
 
 pub use clipboard::{Clipboard, FileIntent, FilesOnClipboard, paths_as_text};
 pub use drag_drop::{
-    Drag, DragDone, DragDrop, DragImage, DragState, DropAnswer, DropEffects, DropEvent,
+    Drag, DragDone, DragDrop, DragImage, DragItem, DragState, DropAnswer, DropEffects, DropEvent,
     DropHandler, DropTag, default_drop_effect,
 };
 pub use fallback::{MemoryClipboard, MemorySecrets, StdDisk};

@@ -26,15 +26,15 @@ use windows::{
 
 use super::{drag_drop::WindowsDragDrop, error, ole::Ole};
 use crate::{
-    Drag, DragDrop, DragImage, DragState, DropAnswer, DropEffects, DropEvent, Image, Owner,
-    Registration, default_drop_effect,
+    Drag, DragDrop, DragImage, DragItem, DragState, DropAnswer, DropEffects, DropEvent, Image,
+    Owner, Registration, default_drop_effect,
 };
 
 /// What the window does.
 #[derive(Clone, Debug)]
 pub struct DragWindow {
     /// What is dragged out of the left half.
-    pub files: Vec<LocalPath>,
+    pub files: Vec<DragItem>,
     /// Where files go that are dropped on the right half.
     pub into: LocalPath,
     /// What other programs may do with `files`.
@@ -299,12 +299,12 @@ unsafe extern "system" fn procedure(
 fn start(window: HWND, state: &Shared, right_button: bool) {
     let options = state.borrow().options.clone();
     let drag = Drag {
-        paths: options.files,
+        items: options.files,
         allowed: options.allowed,
         image: options.picture.then(picture),
         right_button,
     };
-    let line = format!("dragging {} files", drag.paths.len());
+    let line = format!("dragging {} files", drag.items.len());
     state.borrow_mut().say(window, line);
     let (owner, shared) = (Owner(window.0 as isize), state.clone());
     let done = move |result: Result<DropEffects>| {
@@ -403,7 +403,7 @@ unsafe fn paint(window: HWND, state: &State) {
         lines.push((
             20,
             50 + 22 * row as i32,
-            file.name_or_root().display().into_owned(),
+            file.path.name_or_root().display().into_owned(),
         ));
     }
     let skip = state.lines.len().saturating_sub(14);
