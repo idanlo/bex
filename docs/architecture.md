@@ -1,0 +1,325 @@
+# Bex architecture
+
+Bex is a file explorer for Windows 11, written in Rust on GPUI. It should feel like File Explorer (same layout, same
+keys) and be much faster at everything: listing, opening, previewing, extracting, deleting. One window holds tabs, and a
+tab can be a folder, an S3 location, a storage map or a terminal.
+
+This file is the contract between the people and agents building it. It settles the choices the research left open and
+says who owns what. When documents disagree, the order is: this file, then [`design/ux-spec.md`](design/ux-spec.md) and
+[`design/design-language.md`](design/design-language.md), then the research in [`research/`](research). If you need to
+break a rule here, say so in your report; do not work around it silently.
+
+## 1. What "fast" means
+
+These are release-build targets on the test VM (4 cores, 6 GB). A change that misses one is a bug.
+
+| | Target |
+| --- | --- |
+| Process start to first frame with the folder's first rows | 150 ms |
+| Idle, window visible | 0% CPU: no timers, no polling, no frames |
+| Memory, one tab on a 1,000-item folder | 60 MB working set |
+| Memory, 100,000-item folder open | 120 MB |
+| Open a local folder of 1,000 items: first rows painted | 50 ms from the key press |
+| Open a local folder of 100,000 items | First rows 50 ms, complete and sorted 300 ms |
+| Scroll, any folder size | Under 4 ms of main-thread work per frame |
+| Any key, click or hover | Visible result in the next frame |
+| Switch tabs | Next frame, from memory |
+| Space (Quick Look) | Panel with name and icon next frame; picture or first page within 50 ms for local files |
+| Extract a zip | At least 5 times faster than File Explorer on the seed corpus |
+
+Three rules follow from the table, and they apply to every crate:
+
+1. **The main thread never waits.** No file, network, shell or COM call on it, however quick it looks. A dead network
+   share can block a "quick" call for a minute. Work goes to a named worker thread and comes back over a channel.
+2. **Show what you have.** First batch of a listing at once, the rest as it arrives. Name and icon before the preview.
+   A placeholder before the real icon. Never a blank pane, never a spinner before 400 ms.
+3. **Idle means idle.** Threads end a few seconds after their last job. Nothing ticks. Nothing is recomputed on a timer.
+
+## 2. Settled choices
+
+| Question | Choice | Why |
+| --- | --- | --- |
+| GPUI version | Git `main` at `c267f389bcaee615f712d2dfcd9c6154471852d7`, not crates.io 0.3.0 | 0.3.0 redraws every window on every vsync on Windows. `main` draws on demand (measured in the VM: 0 ms of CPU in 20 s idle, 40 MB), and has file drag-out, clipboard files and right-to-left text |
+| UI kit | Our own, in `bex-ui`. Not `gpui-component` | It pins 0.3.0, doubles the binary and would need restyling. Borrow ideas with the license notice |
+| Where it is built | On the Mac, cross-compiled with `cargo-xwin`; run in Windows VMs | See section 9 |
+| Shaders | GPUI's own precompiled set, in `third_party/gpui-shaders` | `fxc.exe` runs only on Windows |
+| App manifest | Bex embeds its own (GPUI's `windows-manifest` feature stays off) | We need `longPathAware` and our icon. **Without a manifest the exe does not start** (`STATUS_ENTRYPOINT_NOT_FOUND`: Common Controls v6 is missing) |
+| C runtime | Static (`+crt-static`) | One exe, no redistributable to install |
+| Async | Blocking code on our own threads. No Tokio anywhere | Windows file I/O blocks; every decoder we use blocks |
+| S3 client | Our own blocking client on `ureq` 3 with `native-tls` (research/terminal-s3.md, tested against two servers) | Uses the Windows certificate store, so company proxies and private CAs work; no async runtime. This replaces the Tokio suggestions in research/gpui.md and research/preview.md |
+| One backend interface | `Backend` in `bex-core` (section 4). Local disk, S3 and archives all implement it | The UI asks what a location can do (`caps`), never what it is |
+| Quick Look | A panel drawn inside the window, above the list. Not a second window | The list keeps the keyboard, so arrows keep working with no focus hand-off. This overrides research/preview.md |
+| Menus, dialogs, tooltips | Drawn inside the window by GPUI | They are clipped to the window; accepted for v1. "Show more options" opens the real shell menu |
+| Terminal | `alacritty_terminal` 0.26 with its own ConPTY code; our GPUI grid element. Fallback: the 80-line ConPTY wrapper in research/windows-shell.md section 16 | Never copy code from Zed's terminal crates (GPL) |
+| PDF | `hayro` first, `Windows.Data.Pdf` as fallback | 1-16 ms for a first page against 48-1,587 ms |
+| PPTX, DOCX, XLSX | Our own readers (research/preview.md section 5) | No Office needed, nothing to install |
+| HTML | WebView2, locked down, created on first use, closed after 60 s unused | Only correct renderer available |
+| Sort order | Windows sort keys (`LCMapStringEx`, digits as numbers), compared as bytes; a pure Rust key elsewhere | Matches Explorer in every script, and sorting 500,000 names takes about 20 ms |
+| Settings format | JSON files in the data folder (section 8) | Readable, easy to reset in tests |
+| Panics | `panic = "unwind"` in every profile | The terminal's parser thread and the preview workers must be able to fail without taking the app down |
+
+## 3. Crates
+
+```
+crates/
+  bex-core         Contracts and pure logic. No OS calls, no GPUI.
+  bex-platform     Windows services behind traits, plus a plain fallback so everything builds and tests on the Mac.
+  bex-ops          Copy, move, delete, rename, new: queue, progress, conflicts, undo.
+  bex-archive      Zip, 7z, tar: fast extraction, creation, and browsing an archive as a folder.
+  bex-s3           S3 client, the S3 backend, saved connections.
+  bex-scan         Storage scan, size tree, treemap layout, search below a folder.
+  bex-preview      Preview providers and the preview pipeline. Produces pixels and text, not GPUI elements.
+  bex-term         Terminal sessions: PTY, emulator, grid snapshots. No GPUI.
+  bex-settings     Settings, window and tab state, per-folder view state, pins. The data folder.
+  bex-ui           Theme tokens and controls: button, text field, scrollbar, menu, dialog, tooltip, splitter, ...
+  bex-workbench    The window: title bar, tabs (top or side), navigation row, command bar, navigation pane,
+                   status bar, overlays, commands and keys, command palette, settings page.
+  bex-browser      The Files tab: list and icon views, selection, rename, clipboard, drag and drop, context menu,
+                   Home and This PC pages.
+  bex-ops-ui       Operations flyout, conflict and delete dialogs, undo.
+  bex-preview-ui   Preview pane and Quick Look.
+  bex-storage-ui   The Storage tab.
+  bex-terminal-ui  The Terminal tab.
+  bex-s3-ui        "Add S3 location", the S3 section of the navigation pane, S3 commands.
+  bex-app          The `bex` binary: wiring, manifest, icon, command line.
+  bex-cli          The `bex-cli` binary: every engine from the command line, for VM tests and benchmarks.
+```
+
+Rules:
+
+- **Dependencies point down this list only.** `bex-core` depends on no other Bex crate. Engines (`bex-ops` to
+  `bex-term`) depend on `bex-core` and, where they need an OS fast path, `bex-platform`. No engine depends on GPUI.
+  UI crates depend on `bex-ui`, `bex-workbench` and the engines they show. Only `bex-app` knows every crate.
+- **One owner per crate.** An agent changes files in its own crate. A change to another crate's public interface goes
+  in the report as a request, with the smallest patch that would do, unless the task says otherwise.
+- **Win32 lives in `bex-platform`**, except APIs that belong to one engine: WIC, Direct2D and DirectWrite in
+  `bex-preview`, WebView2 in `bex-preview-ui`, ConPTY in `bex-term`. Those sit in a `win` module of that crate.
+  `unsafe` appears nowhere else, and every `unsafe` block says in a comment why it is sound.
+- **Everything compiles on macOS.** Windows-only code is behind `cfg(windows)` with a fallback that works well enough
+  for tests (plain `std::fs` listing, generic icons). The Mac build exists for fast tests, not for users.
+- **Dependencies are declared once**, in `[workspace.dependencies]`, and pinned as the research documents pin them.
+  Before adding a crate, check its licence (MIT, Apache-2.0, BSD, Zlib, MPL-2.0 are fine; GPL, LGPL, AGPL are not) and
+  that it needs no C compiler, cmake or nasm. Run `cargo tree -d` and make sure a second `gpui` did not come in.
+
+## 4. Core contracts (`bex-core`)
+
+The research proposed these types in two places with different names. This is the single version. The scaffold
+defines them exactly; later changes need the orchestrator's agreement, because every crate builds on them.
+
+```rust
+/// Where a tab is. Cheap to clone. Parses from and prints to address-bar text:
+/// `C:\Users\me`, `\\server\share\x`, `s3://bucket/prefix/`, `C:\a.zip\inner\dir`, "Home", "This PC".
+pub enum Location {
+    Home,
+    ThisPc,
+    Local(LocalPath),                                         // absolute; may hold unpaired surrogates
+    S3 { conn: ConnId, bucket: Arc<str>, key: Arc<str> },      // empty bucket: the connection's bucket list
+    Archive { file: Arc<Location>, inner: Arc<str> },          // a folder inside an archive file
+}
+
+/// One row. Names are WTF-8 bytes, never `String`: Windows names can hold unpaired surrogates.
+pub struct Entry { pub name: Name, pub kind: Kind, pub size: u64, pub modified: Time, pub created: Time,
+                   pub attrs: Attrs, pub id: Option<FileId> }
+// Attrs includes: hidden, system, read-only, reparse point, link, junction, compressed, encrypted,
+// offline, and `dehydrated` (a cloud placeholder whose content is not on disk: never read it unasked).
+
+/// Set once, checked often. Every loop that can run longer than 5 ms checks it.
+#[derive(Clone, Default)] pub struct Cancel(Arc<AtomicBool>);
+
+/// Blocking and object safe. Always called on a worker thread, never on the UI thread.
+pub trait Backend: Send + Sync {
+    fn caps(&self) -> Caps;
+    fn volume(&self, at: &Location) -> VolumeKey;          // same key: rename works; also the job queue key
+    fn list(&self, at: &Location, cancel: &Cancel,
+            sink: &mut dyn FnMut(Vec<Entry>) -> ControlFlow<()>) -> Result<()>;   // batches, first one fast
+    fn stat(&self, at: &Location) -> Result<Entry>;
+    fn open_read(&self, at: &Location, range: Option<Range<u64>>) -> Result<Box<dyn Read + Send>>;
+    fn open_write(&self, at: &Location, opt: &WriteOpts) -> Result<Box<dyn Sink + '_>>;
+    fn create_dir(&self, at: &Location) -> Result<()>;
+    fn delete(&self, at: &Location) -> Result<()>;
+    fn delete_many(&self, items: &[Location], cancel: &Cancel) -> Result<Vec<(Location, Error)>>;
+    fn rename(&self, from: &Location, to: &Location, replace: bool) -> Result<()>;      // default: Unsupported
+    fn copy_native(&self, from: &Location, to: &Location, cancel: &Cancel,
+                   progress: &mut dyn FnMut(u64) -> ControlFlow<()>) -> Result<()>;      // default: Unsupported
+}
+/// Dropping a sink without `commit` aborts and leaves nothing behind (temp file removed, multipart upload aborted).
+pub trait Sink: Write + Send { fn commit(self: Box<Self>) -> Result<()>; }
+
+/// What a location can do. The UI reads these and never asks "is this S3?".
+pub struct Caps { recycle_bin, watch, real_paths, rename, set_times, case_sensitive, share_links, write, seek_penalty, remote }
+
+/// Maps a location to the backend that serves it. Built once in `bex-app`, passed to whoever needs it.
+pub struct Backends { .. }   // fn for_location(&self, at: &Location) -> Result<Arc<dyn Backend>>
+```
+
+Also in `bex-core`:
+
+- **`Error`**: one enum with a kind the UI can act on (`NotFound`, `AccessDenied`, `InUse`, `AlreadyExists`,
+  `NoSpace`, `Offline`, `Cancelled`, `Unsupported`, `TooLong`, `Auth`, `Other`), the location, and the OS code and
+  text. Messages shown to people are written in `bex-ui`/feature crates from the kind, not from debug strings.
+- **Jobs** (research/engines.md section 3): `JobCtl` with pause, cancel and `Stats` counters that the UI polls at
+  10 Hz while a job is visible. Workers never send a message per item.
+- **The directory model** (research/engines.md section 8): append-only struct-of-arrays `Entries`, slots as stable
+  identity, `View` (order, folders first, filter), `Selection` by slot. A model thread merges batches and publishes
+  immutable `Arc<Snapshot>`s: the first batch at once, then at most every 50 ms. Sort keys come from a `SortKeyer`
+  the platform supplies; the pure Rust `natural_key` is the fallback and what tests use.
+- **`testing`**: an in-memory `Backend` that can fail, stall or fill up at the n-th call. Engines test against it.
+
+## 5. Platform services (`bex-platform`)
+
+Small traits, one per service, each with a Windows implementation and a fallback. `bex-app` builds one `Services`
+value holding an `Arc` of each and hands it to the UI as a GPUI global and to engines through their constructors.
+Engines never reach for globals.
+
+| Service | Does | Research |
+| --- | --- | --- |
+| `LocalBackend` | `Backend` for disks and shares: `GetFileInformationByHandleEx` with a 64 KB buffer, falling back when a share refuses the extended class. Never `std::fs::read_dir` on Windows | windows-shell.md 1, 3 |
+| `SortKeyer` | `LCMapStringEx` sort keys | 2 |
+| `Places` | Known folders, drives with free space and labels, network shares, device arrival and removal | 11 |
+| `Icons`, `Thumbnails` | Icon per extension without touching the file; shell thumbnails, cache-only first. On their own STA threads | 4 |
+| `Shell` | Type names, open, open with, properties, the native context menu, reveal | 5, 6, 7 |
+| `Clipboard` | Files with cut or copy intent, both directions | 9 |
+| `DragDrop` | Our own `IDropTarget` and OLE drag source: move, copy, link, right-drag, drag image | 10 |
+| `RecycleBin` | `can_recycle` before the dialog, recycle with the guard that refuses to delete permanently by accident, restore | 8 |
+| `FastOps` | `MoveFileExW`, `CopyFile2` with progress, pause and cancel | 8 |
+| `Watcher` | `ReadDirectoryChangesW`, coalesced to one event per 50 ms | 12 |
+| `Format` | Sizes and dates as Windows writes them for the user's region | engines.md 8 |
+| `System` | Accent colour, light or dark, contrast theme, reduced motion, battery saver, and their change events | 13 |
+| `Secrets` | Windows Credential Manager, for S3 keys | terminal-s3.md B3 |
+
+COM threads are Bex's own, named, with COM set up once: `bex-shell`, two `bex-thumbs`, `bex-menu`, one `bex-fileop`
+per operation. Native modal loops (`DoDragDrop`, `TrackPopupMenuEx`) are started from a spawned task, never from
+inside an entity update.
+
+## 6. The window (`bex-ui`, `bex-workbench`, feature crates)
+
+### Structure
+
+- One `Workbench` entity per window. It owns the tab strip, the navigation row, the command bar, the navigation pane,
+  the area that shows the current tab, the preview pane slot, the status bar and the overlay stack.
+- **A tab is any view that implements `TabItem`**; the workbench holds object-safe handles. The trait gives the
+  workbench what the chrome shows: title, icon, `Location` if it has one, whether back, forward and up are possible,
+  which commands apply, status bar text, whether it may close, and state to save for the next start. Tab kinds
+  register a factory with the workbench, so the "new tab" menu and session restore need no `match` in the workbench.
+- Tab kinds in v1: **Files** (local folders, S3, archives, Home, This PC, all through `Backend`), **Storage**,
+  **Terminal**, **Settings**. An S3 bucket is a Files tab with an S3 `Location`, not its own kind.
+- The tab strip is horizontal at the top or vertical at the side (collapsible to icons). It is one component with two
+  layouts; the setting applies to every window at once.
+- Feature crates add themselves through extension points, not by editing the workbench: tab kinds, commands,
+  navigation pane sections, status bar items, and overlays. `bex-app` calls each crate's `init(cx)`.
+
+### Commands and keys
+
+- Every action is a GPUI action with a `Command` record: id, label, icon, default keys, automation id, and a
+  function that says whether it is enabled now. The command bar, context menus and the command palette are all built
+  from these records, so a command cannot exist in one and be missing from another.
+- Default keys are File Explorer's (ux-spec.md section 2) and live in one file. Key contexts: `Workbench`,
+  `FileList`, `NavPane`, `AddressBar`, `TextField`, `Terminal`, `Menu`, `Dialog`, `QuickLook`, `Palette`, `Storage`.
+- Who gets a key is ux-spec.md section 2: overlay first, then a text field being edited, then the terminal, then the
+  focused pane, then the window.
+
+### Drawing rules
+
+- Each pane is its own entity and is drawn with `.cached(..)`. A preview arriving must not re-render the list; a
+  scroll must not re-render the navigation pane.
+- The file list is a `uniform_list`. Building a row allocates nothing that could have been prepared when the
+  snapshot was published: no string formatting, no sorting, no path joins in the row builder.
+- Icons never hold up a row: draw the generic glyph for the file's category, then swap in the shell icon when the
+  icon thread delivers it. Images are decoded to the exact size drawn and dropped with `cx.drop_image` on eviction.
+- Anything clickable inside the title bar's drag area needs `.occlude()`.
+- **Automation ids are a contract.** Every interactive element has `.id`, `.role`, `.aria_label` and
+  `.accessibility_id` as listed in ux-spec.md section 21. The VM tests find controls by them.
+- Look: design-language.md and the mockups. Colours, sizes and durations come from `bex-ui` tokens; no literal
+  colours or pixel sizes in feature crates. One correction to the mockups: dark surfaces are Windows 11's neutral
+  greys (`#202020` window, `#2B2B2B` cards), not blue-tinted.
+- Motion: design-language.md section 10. Nothing moves in answer to a key press. Hover and press states are instant.
+  Honour the system's reduced-motion setting.
+- Fonts: "Segoe UI Variable" then "Segoe UI"; icons "Segoe Fluent Icons" then "Segoe MDL2 Assets". No font files in
+  the binary. Windows 10 gets a solid background where Mica is missing; do not spend more than that on it in v1.
+
+## 7. Threads
+
+| Thread | Owner | Lives |
+| --- | --- | --- |
+| Main | GPUI | Always. Budget 4 ms per frame |
+| `bex-list-*` | Directory sessions: one listing at a time per tab, cancelled on navigation | Ends 5 s after its last job |
+| `bex-model` | Directory model: merge, sort, filter, publish snapshots | Same |
+| `bex-shell`, `bex-thumbs-1/2`, `bex-menu` | Platform, COM single-threaded apartments | From first use |
+| `bex-fileop-*` | One enumerator and a few workers per operation | For the operation |
+| `bex-preview-1/2`, `bex-prefetch` | Preview pipeline, one-job mailboxes: a new request replaces the waiting one | End 30 s after the last preview |
+| `bex-scan-*` | Storage scan, up to `min(cores, 8)` | For the scan |
+| `bex-s3-*` | Blocking S3 calls, a small pool per connection | End when unused |
+| `bex-term-*` | PTY reader and writer per terminal | For the session |
+
+Results reach the UI through a channel that a `cx.spawn` task drains completely before calling `notify` once.
+GPUI's background executor is for short CPU work only; nothing that can block on a disk, a share or the network
+goes there.
+
+## 8. Data on disk
+
+The data folder is `%LOCALAPPDATA%\Bex`, or `BEX_DATA_DIR` when set (the VM runner sets it, so runs do not share
+state). All writes are off the main thread, debounced by 500 ms, and atomic (write a temp file, then rename).
+
+| File | Holds |
+| --- | --- |
+| `settings.json` | What the Settings page shows: theme, tab position, row height, show extensions, shell, ... |
+| `state.json` | Windows, tabs, pane widths, recent locations |
+| `folders.json` | View, sort and column widths per folder, capped at 2,000 entries |
+| `connections.json` | S3 connections without secrets. Secrets go to Credential Manager |
+| `journal/` | Undo journal for file operations |
+| `cache/` | Folder-size cache (off by default) |
+| `logs/bex.log` | Log, rotated at 1 MB. `BEX_LOG=debug` raises the level. `BEX_PERF=1` adds start-up and navigation timings |
+
+A corrupt file is renamed aside and replaced by defaults; Bex still starts.
+
+## 9. Build, run, check
+
+Bex is compiled on the Mac and run in Windows 11 ARM64 VMs through the VMPal tools. Nothing is compiled in the VMs.
+The user's own PC is most likely x86-64, so releases are built for both.
+
+```
+cargo test --workspace                   tests on the Mac (pure logic and GPUI's headless test window)
+cargo clippy --workspace --all-targets   lints, on the Mac
+cargo check --workspace --target aarch64-pc-windows-msvc     type-check the Windows code
+tools/build-win [--release] [--x64]      build bex.exe and bex-cli.exe, staged to ~/.cache/bex/out/<stage>/
+tools/vm/lane acquire | release <n>      exclusive use of one test VM
+```
+
+In the VM, `Z:\bex-out\<stage>\` is that staged folder and `Z:\bex\` is the repository (read-only). Start the app
+with `Z:\bex\tools\vm\run.ps1 -Stage <stage>`; details and pitfalls are in [`testing/vm.md`](testing/vm.md), and the
+test files on the VMs are described in [`testing/seed-corpus.md`](testing/seed-corpus.md).
+
+**Compiling is not verification.** A task that changes what the user sees or what happens to files is done when it
+has been run in a VM and looked at: a screenshot for anything visible, the UI Automation tree for structure, real
+files for operations. Measure speed only in a release build, on a process that no accessibility tool has read
+(GPUI turns view caching off once one connects).
+
+Profiles: `dev` builds dependencies optimized and without debug info, so the debug exe is usable and the target
+folder stays small. `release` is `opt-level 3`, thin LTO, one codegen unit, stripped.
+
+**Disk.** The Mac has a hard floor of 40 GB free. `tools/build-win` refuses to run below it. Do not add target
+folders, do not turn debug info on, do not copy the seed corpus or VM images.
+
+## 10. Conventions
+
+- Rust 2024, toolchain 1.100.0. `cargo fmt` and clippy clean, warnings are errors in CI-style checks.
+- No `unwrap` or `expect` on anything that depends on the outside world (files, COM, network, user input). A failed
+  preview is a card, a failed listing is a message in the list, a failed worker is restarted. Bex does not crash
+  because a file is odd.
+- User-visible text follows ux-spec.md exactly (it gives the real strings). Sentence case, no jargon.
+- Tests: pure logic gets unit and property tests on the Mac. UI behaviour gets `#[gpui::test]` tests (key routing,
+  selection, focus). Windows behaviour gets a `bex-cli` subcommand or a VM run recorded in the report.
+- Paths: never build one by string concatenation, never assume UTF-8, always allow more than 260 characters.
+- Destructive operations in tests run only inside `C:\BexTest\ops` (reset with `seed-vm.ps1 -ResetOps`) or a temp
+  folder the test made. `Z:\Downloads` in the VM is a person's real folder: never write, move or delete there.
+
+## 11. Order of work
+
+1. **Foundation**: workspace, `bex-core` contracts, tooling, a window that starts in the VM. Reviewed before anything
+   builds on it.
+2. **Engines and shell, in parallel**: every engine crate against the contracts, tested from `bex-cli`; `bex-ui`
+   controls; the workbench with real tabs and a real file list.
+3. **Feature screens, in parallel**: browser details, preview pane and Quick Look, operations, storage, terminal, S3,
+   palette, settings.
+4. **Integration**: everything wired in `bex-app`, the keyboard contract checked key by key against ux-spec.md.
+5. **Polish**: speed against section 1, a design pass against the mockups, a bug hunt on the VMs, x86-64 release.

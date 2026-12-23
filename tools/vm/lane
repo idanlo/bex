@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Exclusive use of one Windows test VM ("lane") at a time.
+#
+#   tools/vm/lane acquire [--owner NAME] [--wait SECONDS]   prints: LANE=<n> VM=<id> NAME=<vm name>
+#   tools/vm/lane release <n>
+#   tools/vm/lane touch <n>        keep a lock alive past 15 minutes
+#   tools/vm/lane status
+#
+# A lane is a VM that nobody else is clicking in or changing files on. Take one for the minutes you
+# need it (stage, launch, drive, screenshot), then release it. Do not hold one while you think or build.
+# A lock older than 15 minutes without `touch` is treated as abandoned and can be taken over.
+set -euo pipefail
+
+ROOT="${BEX_LANES_DIR:-$HOME/.cache/bex/lanes}"
+FILE="${BEX_LANES_FILE:-$ROOT/lanes.tsv}"
+STALE_SECONDS=900
+
+die() { echo "lane: $*" >&2; exit 1; }
+[ -f "$FILE" ] || die "no lanes file at $FILE"
+
+age() { echo $(( $(date +%s) - $(stat -f %m "$1") )); }
+
+try_acquire() {
+  local owner="$1" n id name lock
+  while IFS=$'\t' read -r n id name; do
+    [ -n "$n" ] || continue
+    lock="$ROOT/$n.lock"
+    if [ -d "$lock" ] && [ "$(age "$lock")" -gt "$STALE_SECONDS" ]; then
+      # Abandoned. Move it aside first so two takers cannot both win.
+      mv "$lock" "$lock.stale.$$" 2>/dev/null && rm -rf "$lock.stale.$$"
+    fi
+    if mkdir "$lock" 2>/dev/null; then
+      printf '%s\n' "$owner" > "$lock/owner"
+      date '+%Y-%m-%d %H:%M:%S' > "$lock/since"
+      echo "LANE=$n VM=$id NAME=$name"
+      return 0
+    fi
+  done < "$FILE"
+  return 1
+}
+
+cmd="${1:-status}"; shift || true
+case "$cmd" in
+  acquire)
+    owner="${USER:-agent}-$$"; wait=900
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --owner) owner="$2"; shift 2 ;;
+        --wait) wait="$2"; shift 2 ;;
+        *) die "unknown option $1" ;;
+      esac
+    done
+    deadline=$(( $(date +%s) + wait ))
+    until try_acquire "$owner"; do
+      [ "$(date +%s)" -lt "$deadline" ] || die "no free lane after ${wait}s (see: tools/vm/lane status)"
+      sleep 5
+    done
+    ;;
+  release)
+    [ $# -eq 1 ] || die "usage: lane release <n>"
+    rm -rf "$ROOT/$1.lock"
+    echo "released $1"
+    ;;
+  touch)
+    [ $# -eq 1 ] || die "usage: lane touch <n>"
+    [ -d "$ROOT/$1.lock" ] || die "lane $1 is not held"
+    touch "$ROOT/$1.lock"
+    ;;
+  status)
+    while IFS=$'\t' read -r n id name; do
+      [ -n "$n" ] || continue
+      lock="$ROOT/$n.lock"
+      if [ -d "$lock" ]; then
+        echo "$n  $id  held by $(cat "$lock/owner" 2>/dev/null || echo '?') for $(age "$lock")s  ($name)"
+      else
+        echo "$n  $id  free  ($name)"
+      fi
+    done < "$FILE"
+    ;;
+  *) die "usage: lane acquire|release|touch|status" ;;
+esac

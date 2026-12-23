@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Cross-compile Bex for Windows on the Mac and stage the result where the test VMs can read it.
+#
+#   tools/build-win                      debug bex.exe + bex-cli.exe, ARM64 (what the VMs run)
+#   tools/build-win --release            optimized, for measuring and for looking at motion
+#   tools/build-win --x64                x86_64 instead of ARM64 (most real PCs)
+#   tools/build-win -p bex-cli           one package only (repeatable)
+#   tools/build-win --stage NAME         stage folder name; default is this checkout's folder name
+#
+# Output: ~/.cache/bex/out/<stage>/*.exe, which every VM sees as Z:\bex-out\<stage>\.
+#
+# Use this script, not a bare `cargo build`, whenever you need the .exe: all checkouts share one target
+# folder, so another agent's build can replace target/.../bex.exe between your build and your copy.
+# The script holds a lock across both. `cargo check`, `cargo test` and `cargo clippy` need no wrapper.
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+STAGE="$(basename "$ROOT")"
+TRIPLE="aarch64-pc-windows-msvc"
+PROFILE_FLAG=""; PROFILE_DIR="debug"
+PACKAGES=()
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --release) PROFILE_FLAG="--release"; PROFILE_DIR="release"; shift ;;
+    --x64) TRIPLE="x86_64-pc-windows-msvc"; shift ;;
+    --stage) STAGE="$2"; shift 2 ;;
+    -p) PACKAGES+=("-p" "$2"); shift 2 ;;
+    *) echo "build-win: unknown option $1" >&2; exit 2 ;;
+  esac
+done
+[ ${#PACKAGES[@]} -gt 0 ] || PACKAGES=(-p bex-app -p bex-cli)
+
+FREE_GB=$(df -g / | awk 'NR==2 {print $4}')
+if [ "$FREE_GB" -lt 40 ]; then
+  echo "build-win: only ${FREE_GB} GB free on the Mac. Stopping: the floor is 40 GB. Tell the orchestrator." >&2
+  exit 3
+fi
+
+# Homebrew's LLVM gives clang-cl, lld-link and llvm-rc, which cargo-xwin and the resource compiler need.
+export PATH="/opt/homebrew/opt/llvm/bin:$PATH"
+# Static C runtime: the .exe then needs no Visual C++ redistributable on the user's PC.
+# cargo-xwin appends its own flags to this variable, so it must be set here and not in .cargo/config.toml.
+VAR="CARGO_TARGET_$(echo "$TRIPLE" | tr 'a-z-' 'A-Z_')_RUSTFLAGS"
+export "$VAR"="-C target-feature=+crt-static ${!VAR:-}"
+
+TARGET_DIR="$(cd "$ROOT" && cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+OUT="$HOME/.cache/bex/out/$STAGE"
+LOCK="$HOME/.cache/bex/locks/build.lock"
+mkdir -p "$OUT" "$(dirname "$LOCK")"
+
+# One build-and-copy at a time. A lock older than 30 minutes is a crashed build.
+until mkdir "$LOCK" 2>/dev/null; do
+  if [ $(( $(date +%s) - $(stat -f %m "$LOCK") )) -gt 1800 ]; then rm -rf "$LOCK"; continue; fi
+  sleep 2
+done
+trap 'rm -rf "$LOCK"' EXIT
+
+cd "$ROOT"
+cargo xwin build $PROFILE_FLAG --target "$TRIPLE" "${PACKAGES[@]}"
+
+shopt -s nullglob
+COPIED=0
+for exe in "$TARGET_DIR/$TRIPLE/$PROFILE_DIR"/*.exe; do
+  cp -f "$exe" "$OUT/"
+  COPIED=$((COPIED + 1))
+done
+[ "$COPIED" -gt 0 ] || { echo "build-win: no .exe produced" >&2; exit 1; }
+
+{
+  echo "commit=$(git rev-parse --short HEAD)$(git diff --quiet || echo '+dirty')"
+  echo "triple=$TRIPLE"
+  echo "profile=$PROFILE_DIR"
+  echo "built=$(date '+%Y-%m-%d %H:%M:%S')"
+} > "$OUT/BUILD.txt"
+
+echo "staged: $OUT  (in the VM: Z:\\bex-out\\$STAGE\\)"
+ls -la "$OUT"

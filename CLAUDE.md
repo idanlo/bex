@@ -1,0 +1,81 @@
+# Bex
+
+A file explorer for Windows 11 in Rust on GPUI: File Explorer's layout and keys, much faster, with tabs that can be
+folders, S3 locations, a storage map or a terminal. Speed, low memory and zero idle CPU are the point of the product.
+
+## Read first
+
+| | |
+| --- | --- |
+| [`docs/architecture.md`](docs/architecture.md) | The contract: speed targets, crate map and ownership, core interfaces, threads, build and check |
+| [`docs/design/ux-spec.md`](docs/design/ux-spec.md) | Behaviour: every key, every string, automation ids (section 21) |
+| [`docs/design/design-language.md`](docs/design/design-language.md), [`docs/design/mockups/`](docs/design/mockups) | Look and motion. Each screen has a `.dark.png` and `.light.png` |
+| [`docs/research/`](docs/research) | Measured findings and tested code: `gpui.md`, `windows-shell.md`, `engines.md`, `preview.md`, `terminal-s3.md` |
+| [`docs/testing/vm.md`](docs/testing/vm.md), [`docs/testing/seed-corpus.md`](docs/testing/seed-corpus.md) | Driving the Windows VMs, and the test files on them |
+
+Read the sections that cover your task before writing code. The research already answers most "how do I do X in GPUI
+or Win32" questions with code that ran.
+
+## Rules that are not negotiable
+
+1. **The main thread never waits** on a file, the network, the shell or COM. Not even "quick" calls.
+2. **Compiling is not verification.** If your change is visible or touches files, run it in a Windows VM and look:
+   screenshot, UI Automation tree, real files. Say in your report what you ran and what you saw, with screenshot paths.
+   If you could not verify something, say that plainly; never report it as working.
+3. **Stay in your crate.** Each crate has one owner (architecture.md section 3). Need a change elsewhere? Make the
+   smallest one that unblocks you only if your task allows it, and list it in your report either way.
+4. **`Z:\Downloads` in the VMs is a person's real folder.** Never write, move, rename or delete there, and do not use it
+   as test data. Destructive tests run in `C:\BexTest\ops` or a temp folder the test created.
+5. **Disk: the Mac must keep 40 GB free.** Check `df -g /` before anything large. Never add a second cargo target
+   folder, turn on debug info, or copy VM images or the seed corpus. If you hit the floor, stop and report.
+6. **Privacy.** Nothing about this user, machine or project goes to outside services. Fetch public sources anonymously.
+7. **Licences.** No GPL, LGPL or AGPL code or crates. Do not copy from Zed's `terminal` or other GPL crates. GPUI itself
+   and gpui-component are Apache-2.0: ideas and small pieces are fine with the notice kept.
+8. **GPUI is pinned** to one git commit in the workspace `Cargo.toml`. Do not change it, and do not let another `gpui`
+   in through a dependency (`cargo tree -d`).
+
+## Commands
+
+Everything is built on the Mac. The VMs only run the result.
+
+```
+cargo test -p <crate>                      tests on the Mac
+cargo clippy -p <crate> --all-targets -- -D warnings
+cargo check -p <crate> --target aarch64-pc-windows-msvc     the Windows code must type-check too
+tools/build-win [--release] [-p bex-cli]   cross-build and stage to ~/.cache/bex/out/<stage>/  (use this for any .exe)
+tools/vm/lane acquire --owner <you>        take a test VM: prints LANE=<n> VM=<id>
+tools/vm/lane release <n>                  give it back, always, also after a failure
+```
+
+`<stage>` is the name of your checkout's folder. In every VM that folder is `Z:\bex-out\<stage>\`.
+
+## Using a VM
+
+The VMPal tools are MCP tools (`mcp__vmpal__vmpal_exec`, `_screenshot`, `_tree`, `_act`, ...); load them with ToolSearch.
+
+1. `tools/vm/lane acquire --owner <task>`. Use only the VM it gives you, and release it within minutes. Do not hold a
+   lane while you think, write code or build.
+2. Start the app: `vmpal_exec` with `powershell.exe -NoProfile -ExecutionPolicy Bypass -File Z:\bex\tools\vm\run.ps1
+   -Stage <stage> [-Arguments "C:\BexTest\names"] [-Env "BEX_LOG=debug"]`. It copies the build to `C:\dev\run\<stage>`,
+   gives it an empty data folder, and prints the process id. `bex-cli.exe` needs no launcher: copy and run it directly.
+3. Look: `vmpal_tree` for structure (read a new process twice), `vmpal_screenshot` with `maxWidth: 1440` for pixels.
+   Drive it with `vmpal_act`.
+4. Measuring speed: release build, fresh process, and **never** read that process with `vmpal_tree`, or `vmpal_act`
+   without `"observe": "none"`. GPUI turns its caching off once an accessibility client connects.
+5. Close the app (`taskkill /IM bex.exe`), then release the lane.
+
+Save screenshots worth keeping under `~/.cache/bex/shots/<task>/` and give the paths in your report. Do not add
+screenshots or build output to git.
+
+## Git
+
+Work on the branch you were started on and commit there with clear messages; never commit to `main`, never push.
+Keep `Cargo.lock` committed. Do not reformat or reorganize files you were not asked to change.
+
+## Writing code here
+
+- Rust 2024, toolchain from `rust-toolchain.toml`. `cargo fmt` before committing.
+- No `unwrap`/`expect` on anything from outside the process. Odd files must not crash a file explorer.
+- Every interactive element gets `.id`, `.role`, `.aria_label` and the `.accessibility_id` from ux-spec.md section 21.
+- Colours, sizes and durations come from `bex-ui` tokens. User-visible strings come from ux-spec.md.
+- Comments say why, not what. No commented-out code, no TODOs without the reason and what is missing.

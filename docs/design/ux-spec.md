@@ -1,0 +1,895 @@
+# Bex UX spec
+
+Written 2026-12-23. This is the behaviour contract. How things look is in [`design-language.md`](design-language.md), and pictures are in [`mockups/`](mockups).
+
+- When this document says nothing, do what File Explorer does.
+- Text in quotes is the real interface text. Use it as written, with a real ellipsis (…) and curly quotes.
+- **Bex** in a Source column marks behaviour that File Explorer doesn't have. **MS** means Microsoft's shortcut page lists it. **Known** means it is how Explorer works to my knowledge, but no page was found that says so: check it on the VM.
+- Everything here is v1 unless it says "later".
+
+Contents: [1 Window](#1-window-and-regions) · [2 Keyboard](#2-keyboard) · [3 Selection](#3-selection-and-focus) · [4 Mouse](#4-mouse) · [5 Navigation](#5-navigation-and-the-address-bar) · [6 Search](#6-search-and-the-command-palette) ·
+[7 Tabs](#7-tabs) · [8 Navigation pane](#8-navigation-pane) · [9 Command bar](#9-command-bar) · [10 List and views](#10-list-and-views) · [11 Preview](#11-preview-pane-and-quick-look) · [12 Menus](#12-context-menus) ·
+[13 File operations](#13-file-operations) · [14 Archives](#14-archives) · [15 S3](#15-s3) · [16 Terminal](#16-terminal-tab) · [17 Storage](#17-storage-tab) · [18 Settings](#18-settings) · [19 Status bar](#19-status-bar) ·
+[20 States](#20-loading-empty-and-error-states) · [21 Accessibility](#21-accessibility-and-automation-names)
+
+## 1. Window and regions
+
+From top to bottom: tab strip with caption buttons, navigation row (Back, Forward, Up, Refresh, address bar, search box), command bar, then navigation pane, list and preview pane side by side, then the status bar.
+
+- The navigation pane, the command bar and the row above belong to the window but always show the state of the current tab.
+- Each tab keeps its own location, history, selection, scroll position, sort, view, search text and terminal session. Switching tabs restores all of it, and keyboard focus too.
+- Pane widths, preview on or off, row height and tab position are the same in every tab and window, and remembered.
+- View, sort, grouping and column widths are remembered per folder. A folder without its own settings uses the default: Details, by name. Downloads starts grouped and sorted by date modified, newest first.
+- A window opens where the last one closed, with the same size and maximized state. If that screen is gone, it opens centered on the main one.
+- The window title, seen in the taskbar and Alt+Tab, is the tab title followed by " - Bex".
+
+### Response times
+
+| Action | Budget |
+| --- | --- |
+| Any key, click, hover or scroll shows a result | Next frame |
+| Local folder of 1,000 items, first rows on screen | Under 50 ms after the press |
+| Switching tabs | Next frame, from memory |
+| Quick Look appears | Next frame with name and icon, content when it is ready |
+| Anything slower than 300 ms | Shows the waiting bar |
+| Anything slower than 1 second | Also says what it is doing, and can be stopped with Esc |
+
+These are targets for the build, not measurements.
+
+## 2. Keyboard
+
+### Which part gets the key
+
+1. An open menu, dialog, palette or Quick Look.
+2. A text field that is being edited: rename, address bar, search, dialogs. Editing keys such as Delete, Ctrl+A, Ctrl+C and Ctrl+Z then act on text only.
+3. A terminal, for everything except the keys in [section 16](#16-terminal-tab).
+4. The focused pane.
+5. The window.
+
+### Moving around and tabs
+
+| Keys | Does | Source |
+| --- | --- | --- |
+| Alt+D, Ctrl+L | Edits the address, all of it selected | MS |
+| F4 | Edits the address and opens the list of recent locations | MS |
+| Alt+Left, Backspace | Back | MS |
+| Alt+Right | Forward | MS |
+| Alt+Up | Up to the parent folder, with the folder you left selected | MS |
+| Enter | Opens the selected items. One folder opens in this tab, several folders each in a new tab | Known |
+| Ctrl+Enter | Opens the selected folders in new background tabs | Known |
+| Shift+Enter | Opens the selected folders in a new window | Known |
+| Ctrl+Shift+Enter | Runs the selected program as administrator | Known |
+| Ctrl+N | New window at this location | MS |
+| Ctrl+T | New tab, at the end, active | MS |
+| Ctrl+W | Closes the tab. On the last tab, closes the window | MS |
+| Ctrl+Shift+T | Reopens the last closed tab, with its history | Bex |
+| Ctrl+Tab, Ctrl+Shift+Tab | Next and previous tab, in strip order, wrapping | MS |
+| Ctrl+1 to Ctrl+8 | That tab. Nothing happens if there is none | MS |
+| Ctrl+9 | The last tab, as in browsers. Explorer goes to the ninth | Bex |
+| Ctrl+Shift+, | Moves tabs to the side, or back to the top | Bex |
+| Ctrl+Shift+Left, Right with focus on a tab | Moves that tab. Up and Down when tabs are on the side | Bex |
+| F6, Shift+F6 | Next and previous pane: list, preview, tab strip, address bar, command bar, navigation pane | MS |
+| Tab, Shift+Tab | Next and previous stop. Each bar, pane and header is one stop, and arrows move inside it | Known |
+| Ctrl+Shift+E | Expands the navigation pane to the current folder | MS |
+| Ctrl+Shift+P | Command palette | Bex |
+| Ctrl+E, Ctrl+F, F3 | Search box | MS |
+| Ctrl+` | New terminal tab in this folder | Bex |
+| F11 | Full screen | MS |
+| F5, Ctrl+R | Refresh | MS for F5 |
+| Alt+F4 | Closes the window | MS |
+| Win+E | Belongs to Windows. Bex doesn't take it over | |
+
+### In the list
+
+| Keys | Does | Source |
+| --- | --- | --- |
+| Up, Down, Left, Right | Moves and selects. In Details, Left and Right scroll sideways | MS |
+| Home, End | First and last item | MS |
+| PageUp, PageDown | Moves by one screen less one row. The first press goes to the edge of what is visible | Known |
+| Shift with any of these | Selects from the anchor to the new place | MS |
+| Ctrl with any of these | Moves focus only | MS |
+| Ctrl+Shift with any of these | Adds the range to what was already selected | Known |
+| Ctrl+Space | Selects or deselects the focused item | Known |
+| Space | If the focused item isn't selected, selects it. Otherwise opens Quick Look, and Space again closes it | Bex |
+| Ctrl+A | Selects everything. Includes collapsed groups | MS |
+| Letters, digits, most punctuation | Type-ahead, described below | Known |
+| Esc | See below | |
+
+### Doing things to files
+
+| Keys | Does | Source |
+| --- | --- | --- |
+| F2 | Renames. Pressed again while renaming, selects the name, then the extension, then both | MS, Known |
+| Tab, Shift+Tab while renaming | Saves and renames the next or previous item | Known |
+| Delete, Ctrl+D | Moves to the Recycle Bin | MS |
+| Shift+Delete | Deletes permanently, after asking | MS |
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste | MS |
+| Ctrl+Shift+C | Copies the full paths, quoted, one per line | Known |
+| Ctrl+Z, Ctrl+Y | Undo and redo the last file operation | MS |
+| Ctrl+Shift+N | New folder, ready to be named | MS |
+| Alt+Enter | Properties | MS |
+| Shift+F10, Menu key | Context menu of the selection, at the focused item. With nothing selected, the folder's menu | MS |
+
+### Views
+
+| Keys | Does | Source |
+| --- | --- | --- |
+| Alt+P | Preview pane on or off | MS |
+| Ctrl+Shift+1, 2, 3 | Extra large, large, medium icons | MS |
+| Ctrl+Shift+4 | List. Bex has no Small icons view | Bex |
+| Ctrl+Shift+5 | List | MS |
+| Ctrl+Shift+6 | Details | MS |
+| Ctrl+Shift+7 | Tiles | MS |
+| Ctrl+Shift+8 | Details. Bex has no Content view | Bex |
+| Ctrl+wheel | Steps through Details, Tiles, medium, large and extra large icons | MS |
+| Ctrl+Plus on the number pad | Fits every column to its content | MS |
+
+Alt+Shift+P is Explorer's details pane. Bex has one pane, so it does the same as Alt+P.
+
+### In the navigation pane
+
+Up and Down move the focus without opening anything. Enter or Space opens. Right expands, or goes to the first child. Left collapses, or goes to the parent. Ctrl+Enter opens a new tab. On the number pad, + expands, - collapses, and * expands
+everything below. Letters do type-ahead over what is visible.
+
+### Esc
+
+Esc does the first of these that applies, and only that one:
+
+1. Closes the open tooltip, menu or submenu
+2. Cancels a drag or a selection rectangle, restoring the earlier selection
+3. Cancels a rename, keeping the old name
+4. Closes the palette, Quick Look, or a dialog
+5. Leaves address editing, restoring the path
+6. Clears the search and goes back to the folder with the earlier selection
+7. Stops a folder that is still loading or a search that is still running
+8. Cancels a cut, so the icons return to normal
+
+It never clears the selection, cancels a file operation or closes a tab.
+
+### Type-ahead
+
+- Goes to the next item whose name starts with what was typed, ignoring case and accents, and selects it. It wraps at the end.
+- The text resets after **1,000 ms** without a key. The same value as Explorer's is not confirmed: test it on the VM. Win32 list boxes use four times the double-click time.
+- The same letter again and again goes through the items that start with it.
+- The first letter searches from the item after the focused one. Later letters keep the current item if it still matches.
+- A space counts as a letter when there is already text, so "new f" works. Otherwise Space is Quick Look.
+- While the text is live, the matching letters in the focused row are highlighted.
+- No match: nothing moves, nothing sounds, and the text is kept.
+- Keys that belong to a shortcut never reach type-ahead.
+
+## 3. Selection and focus
+
+Three separate things: the **selection** (any number of items), the **focus** (one item, where the keyboard is) and the **anchor** (one item, where ranges start). A row can have focus without being selected.
+
+| Input | Selection | Focus | Anchor |
+| --- | --- | --- | --- |
+| Click | Only this item | This item | This item |
+| Ctrl+click | Toggles this item | This item | This item |
+| Shift+click | Only the range from the anchor to here | This item | Stays |
+| Ctrl+Shift+click | Adds the range from the anchor to here | This item | Stays |
+| Arrow, Home, End, Page | Only the new item | New item | New item |
+| Shift+arrow | Only the range from the anchor to the new item | New item | Stays |
+| Ctrl+arrow | Unchanged | New item | Unchanged |
+| Ctrl+Shift+arrow | Adds the range from the anchor | New item | Stays |
+| Ctrl+Space | Toggles the focused item | Stays | This item |
+| Space on an unselected item | Adds it | Stays | This item |
+| Ctrl+A | Everything | Stays | Stays |
+| Click on empty space | Nothing | Stays, without a ring | Stays |
+| Ctrl or Shift+click on empty space | Unchanged | Stays | Stays |
+| Right-click on a selected item | Unchanged | This item | Stays |
+| Right-click on an unselected item | Only this item | This item | This item |
+| Right-click on empty space | Nothing | Stays | Stays |
+| Type-ahead | Only the match | The match | The match |
+| Click on a group header | The items in the group | First of them | First of them |
+
+- Selection happens when the button goes **down**. The exception is a plain press on one of several selected items: it waits for the button to come up, because it may be the start of a drag.
+- The anchor and the selection follow the items, not their positions. Sorting, grouping, a new file appearing or a refresh keep both. If the anchor disappears, the focused item takes over.
+- If a selected item is deleted by someone else, it leaves the selection quietly.
+- After a delete, the item that took the place of the first deleted one gets focus and selection. After deleting the last item, the one before it does.
+- A new folder starts with the first item focused but not selected, and no ring. The first Down selects it. Going back or up restores what was selected.
+- The focus ring shows only after keyboard input, and disappears with the next mouse press.
+- When the list loses focus or the window is inactive, the selection turns neutral. It is never hidden.
+
+## 4. Mouse
+
+| Input | Where | Does |
+| --- | --- | --- |
+| Double-click | Item | Opens it |
+| Double-click | Empty space in the list | Nothing. Going up here is a common accident |
+| Slow second click | Name of the only selected item | Rename, see below |
+| Middle-click | Folder, breadcrumb, navigation pane item | Opens a background tab |
+| Ctrl+click | Breadcrumb, navigation pane item | The same |
+| Middle-click | Tab | Closes it |
+| Back and forward buttons | Anywhere | Back and forward |
+| Right-click | Item, empty space, tab, header, navigation item | Context menu, when the button comes up |
+| Shift+right-click | Item or empty space | Windows' own full context menu |
+| Ctrl+wheel | List | Changes the view |
+| Shift+wheel | List | Scrolls sideways |
+| Wheel | List | Three rows per notch, or the Windows setting |
+
+**Slow second click.** Rename starts when all of these hold: the item was already the only selected item, the list already had focus, the click is on the name's text, the pointer moved less than the system drag distance, and the double-click time
+passed without another click or key.
+
+**Selection rectangle.** Starts from empty space, and in Details also from any column other than the name of an unselected row. Items are selected as soon as the rectangle touches them, by row in Details and by cell in the icon views. Ctrl toggles
+the items it touches, Shift adds them. Within 24 px of the top or bottom edge the list scrolls, faster the closer the pointer gets.
+
+### Drag and drop
+
+A drag starts after 4 px (the system drag distance) from an icon, a name, or anywhere on a selected row.
+
+| Modifier | Result | Tag beside the pointer |
+| --- | --- | --- |
+| None, same drive | Move | "Move to invoices-2026" |
+| None, another drive or network share | Copy | "Copy to releases" |
+| Ctrl | Copy | "Copy to …" |
+| Shift | Move | "Move to …" |
+| Alt, or Ctrl+Shift | Shortcut | "Create link in …" |
+| Any, to or from S3 | Copy | "Upload to nightly", "Download to Downloads" |
+| Over a program | Open with it | "Open with Notepad" |
+| Not allowed | Nothing | "Can't move here", with the no-drop pointer |
+
+- Changing the modifier during the drag changes the tag at once.
+- Dragging with the right button asks when dropped: "Copy here", "Move here", "Create shortcuts here", "Cancel".
+- Targets: folders in the list, empty space (this folder), breadcrumbs, navigation pane items, tabs, and the Pinned section, where the tag says "Pin releases".
+- Resting on a tab for 500 ms switches to it. Resting on a closed navigation pane item for 800 ms opens it. Folders in the list don't open by themselves.
+- Dropping a folder on itself or inside itself is not allowed. Dropping items where they already are does nothing, except with Ctrl, which makes copies.
+- Esc cancels. Dropping outside Bex gives the files to the other program, with real paths. Files from S3 are downloaded first.
+
+### Columns
+
+- Click a header to sort. Click again to reverse. Name and Type start with A to Z, dates with newest, sizes with largest.
+- Drag the line between headers to resize. Double-click it to fit the content of the loaded rows.
+- Drag a header to move the column. Name stays first.
+- Right-click for the header menu.
+
+## 5. Navigation and the address bar
+
+### Changing folder
+
+1. The tab title, address and selection in the navigation pane change on the next frame.
+2. The old list stays for up to 100 ms, because most folders are ready by then. After that it is cleared.
+3. Rows appear in blocks as they are read. The first block fills the screen. Order is final once reading ends, and before that new rows go in where they belong without moving what is under the pointer more than once a second.
+4. Icons start as the generic one for the type and are replaced when the shell answers. Row height never changes.
+5. Pressing Back at any time cancels the load.
+
+History holds 100 entries per tab. Each has its selection and scroll position. Press and hold Back or Forward for 400 ms, or right-click it, for the list.
+
+Up goes to the parent folder, from a drive to This PC, from This PC to Home. Home has no Up. From the top of an S3 location, Up goes to Home.
+
+### Breadcrumb
+
+- The location icon, then one button per folder with a chevron between them. Click a name to go there. Click a chevron for a menu of the folders beside the next one, with the current one checked and type-ahead.
+- Clicking the icon or the empty part of the bar edits the path. So do Alt+D and Ctrl+L.
+- The chevron at the right end lists the last 20 typed or visited places.
+- Right-click: "Copy address", "Edit address", "Open in new tab", "Open in terminal".
+
+### Editing
+
+- The full path appears, selected. Known folders show their real path.
+- Suggestions come from the folders below what has been typed, then from history. They never overwrite the text. Down goes into the list, Tab takes the first suggestion, and `\` continues inside it.
+- Enter goes there. Ctrl+Enter opens a new tab. Esc or clicking elsewhere restores the breadcrumb.
+- Spaces and quotes around the text are ignored, and `/` counts as `\` in Windows paths.
+
+| Typed | Result |
+| --- | --- |
+| `C:\Users\sam\Downloads` | That folder |
+| `C:\…\report.pdf` | Its folder, with the file selected |
+| `..\releases`, `releases` | From the current folder |
+| `~` | The user's folder |
+| `\\files01\drops`, `\\files01` | The share, or the list of shares |
+| `%APPDATA%`, `%TEMP%\logs` | Expanded, then as a path |
+| `shell:downloads`, `shell:startup` | The folder. If it isn't a real folder, such as `shell:appsfolder`, it opens in File Explorer |
+| `Downloads`, `This PC`, `Home`, `Storage` | That place, when no folder with that name is here |
+| `s3://backups-prod/nightly/` | An S3 tab. The bucket's saved location is used. If there is none, "Add S3 location" opens with the bucket filled in |
+| `cmd`, `powershell`, `pwsh`, `wsl` | A new terminal tab in this folder. The address stays |
+| `notepad notes.txt`, `code .` | Runs the program with this folder as its working directory |
+| `https://…` | The default browser |
+| Anything else | "Bex can't find “dowloads”. Check the spelling and try again." appears under the field, and the text stays for correction |
+
+## 6. Search and the command palette
+
+### Search box
+
+Placeholder: "Search Downloads". In S3 it is "Filter by prefix", in a terminal "Find in terminal", in settings "Find a setting".
+
+- Results start with the first letter, without pressing Enter. Matches in this folder come first, in the same frame. Matches in subfolders follow as they are found.
+- Matching is on names: every word must be in the name, in any order. `*` and `?` work as usual. `.pdf` finds an extension.
+- Results replace the list, in Details, with Name, Folder, Date modified, Type and Size. Matches are highlighted. Sort is by relevance (starts with, then contains) until a header is clicked.
+- The status bar says "214 results", and while running "214 results, searching…".
+- Down or Enter goes to the first result. "Open file location" is first in a result's menu after Open.
+- The chevron in the box chooses "This folder and subfolders" (default), "This folder only" or "This PC".
+- Searching inside files: later.
+
+### Command palette
+
+Opens with Ctrl+Shift+P, 44 px from the top. Typing filters commands, open tabs, pinned and recent folders, in that order of weight, by the letters in order. Up, Down and Enter work, Esc closes, and focus goes back where it was.
+
+- Empty, it shows the five last used commands.
+- Commands have the same names as in menus, with their shortcut. Those that can't run now are left out.
+- Text with a `\` or that starts with `s3://` or `~` is a path: the first row is "Go to C:\Users\sam" with folder suggestions below.
+- No match: "No commands or folders match “trm”."
+
+## 7. Tabs
+
+| Kind | Icon | Title |
+| --- | --- | --- |
+| Folder | The folder's shell icon | Folder name. For a drive, "Local Disk (C:)" |
+| S3 | Bucket | Last part of the prefix, or the location's name |
+| Terminal | `E756` | What the program sets, or the shell's name |
+| Storage | `EB05` | "Storage (C:)" |
+| Home, Settings | `E80F`, `E713` | "Home", "Settings" |
+
+If two folder tabs have the same title, each adds its parent: "logs (site-a)", "logs (site-b)". The tooltip is always the full path.
+
+- **New:** `+` or Ctrl+T opens what Settings says, Home at first, at the end of the strip. A new tab made from a link or folder opens right after the current one. The chevron offers "New folder tab", then each terminal: "PowerShell", "Command Prompt", "Ubuntu", then "Storage" and each S3 location.
+- **Close:** the button, Ctrl+W or middle-click. The tab to the right becomes active, or the left one at the end. While the pointer stays in the strip, tab widths don't change after a close, so that the next close button is under the pointer.
+- **Reorder:** drag along the strip. Releasing outside puts it back. Dragging to another window: later.
+- **Overflow:** tabs shrink to 100 px, then the strip scrolls with the wheel, with a 24 px arrow at each end. The active tab is always scrolled into view.
+- **Reopen:** the last 20 closed tabs, with history, selection and scroll position. A terminal reopens as a new session in the same folder.
+- **Restore:** on by default. At start only the active tab loads. Others load when first shown, so ten tabs cost no more than one.
+- **Down the side:** the same tabs, menu and keys. The strip resizes from 140 to 320 px, or collapses to icons with its button. Up and Down replace Left and Right.
+- Closing a terminal that is running something asks: "Close this tab? “robocopy” is still running." with "Close tab" and "Cancel".
+
+**Tab menu:** New tab · Duplicate tab · Open in new window — Close tab (Ctrl+W) · Close other tabs · Close tabs to the right — Reopen closed tab (Ctrl+Shift+T) — Put tabs on the side (Ctrl+Shift+,). With tabs on the side, the third group says "Close tabs below" and the last item "Put tabs on top".
+
+## 8. Navigation pane
+
+| Section | Contains |
+| --- | --- |
+| Home | One item, no header |
+| Pinned | What Explorer calls Quick access. Starts with Desktop, Downloads, Documents, Pictures |
+| This PC | Drives, with free space and a meter. Network drives and removable drives too |
+| S3 | Saved locations, then "Add S3 location…", which is always last |
+| Network | Computers, looked up only when opened |
+
+- A click opens in the current tab. The chevron only expands. Children are read when a node opens.
+- The highlighted item is the deepest one that contains the current folder. It never opens nodes by itself: Ctrl+Shift+E does.
+- **Pin:** "Pin to navigation pane" in a folder's menu, or drag into the section. **Unpin:** in its menu. **Reorder:** drag, with a 2 px accent line showing the place.
+- A pinned folder that is gone stays, greyed. Clicking it says "“Vendor drops” isn't available." with "Unpin" and "Try again".
+- Drives show "71 GB free". From 90% used, the meter is red. A drive that hasn't answered within a second shows its name only, and never blocks the rest.
+- Free space updates every 30 seconds while the window is active, and after each operation.
+- Section headers open and close with a click, and remember it.
+
+| Item | Menu |
+| --- | --- |
+| Pinned folder | Open in new tab · Open in new window — Open in terminal · Show in Storage — Unpin · Copy as path — Properties |
+| Drive | Open in new tab · Open in new window — Open in terminal · Show in Storage — Pin · Eject (removable) or Disconnect (network) — Rename · Properties |
+| This PC header | Map network drive… · Hide drive usage |
+| S3 location | Open in new tab — Copy S3 URI — Edit… · Remove… |
+| S3 header | Add S3 location… |
+| Network computer | Open in new tab · Copy as path |
+
+Removing an S3 location asks: "Remove “backups-prod” from Bex? The bucket and its files stay as they are." with "Remove" and "Cancel".
+
+## 9. Command bar
+
+Left to right. **|** is a divider. Items in italics have only an icon.
+
+| Tab | Commands |
+| --- | --- |
+| Folder | New ▾ **\|** *Cut, Copy, Paste, Rename, Share, Delete* **\|** Sort ▾, View ▾ **\|** Extract ▾ (only when every selected item is an archive), *See more*, then at the right end Preview |
+| Home | The same. Cut, Copy, Rename, Share and Delete are off until a recent file is selected |
+| S3 | Upload ▾, New folder **\|** Download, *Copy, Paste, Rename, Copy S3 URI, Delete* **\|** Sort ▾, View ▾, *See more*, Preview |
+| Terminal | New terminal ▾ **\|** *Copy, Paste* **\|** Open folder, Clear, *See more* |
+| Storage | Rescan, Stop **\|** Open file location, *Delete* **\|** All files ▾, *See more* |
+| Settings | No command bar |
+
+Enabled when:
+
+| Command | Needs |
+| --- | --- |
+| New | A folder you can write to |
+| Cut, Delete | A selection you can change |
+| Copy, Share | A selection. Share needs files, not only folders |
+| Paste | Files on the clipboard and a folder you can write to |
+| Rename | One or more items |
+| Download | A selection in S3 |
+| Stop | A scan is running |
+
+- **New:** Folder (Ctrl+Shift+N) · Shortcut — the file types Windows registers, such as Text Document.
+- **Sort:** Name · Date modified · Type · Size — Ascending · Descending — Group by ▸
+- **View:** Extra large icons · Large icons · Medium icons · List · Details · Tiles — Row height ▸ (Compact, Default, Comfortable) · Group by ▸ — File name extensions · Hidden items · Folder sizes — Preview pane (Alt+P). The first group is one choice, the third is on or off for each.
+- **Group by:** None · Name · Date modified · Type · Size.
+- **See more:** Undo move (Ctrl+Z) · Redo — Select all · Select none · Invert selection — Copy as path · Open in terminal · Show in Storage — Properties · Settings.
+
+"Undo" names what it undoes: "Undo move", "Undo rename", "Undo delete".
+
+Tooltips on icon-only buttons give name and shortcut: "Rename (F2)". Buttons with labels have a tooltip only when a shortcut exists.
+
+## 10. List and views
+
+- **Details** columns: Name, Date modified, Type, Size. From the header menu also Date created, Attributes, Dimensions (pictures), Length (media). Others: later.
+- **Order.** By name or type, folders come first. By date or size they mix with files, because a big or new folder is what you are looking for. Names sort as people count: `file2` before `file10`.
+- **Folder sizes** are counted for the folders on screen first, when the disk is quiet. Known sizes are reused until something changes inside. When sorting by size, unknown folders go last and the order updates at most once a second, never while a button is down or within a second of a key.
+- **Sizes** are in the largest unit with three digits: `9.41 KB`, `74.6 KB`, `612 MB`, `1.84 GB`. Under 1,024 bytes: "812 bytes". Units are 1,024-based, as in Windows. The tooltip on a size gives exact bytes.
+- **Dates** use the short formats from Windows region settings.
+- **Changes on disk** appear within 200 ms and don't move what is under the pointer. If more than 1,000 changes come at once, the folder reloads instead.
+- **Groups** by date: Today, Yesterday, Earlier this week, Last week, Earlier this month, Last month, Earlier this year, A long time ago. A chevron closes a group. Its menu has "Collapse all groups" and "Expand all groups".
+- **Item tooltip**, after a second on the icon or name: the full name if it was shortened, then type, size and date. For folders the first five names inside, if already known.
+
+### Rename
+
+- The name without its extension is selected. For folders, all of it.
+- Enter or clicking elsewhere saves. Esc cancels. Tab saves and goes to the next item. The row stays where it is until the next refresh or sort, so Tab continues in the order you see.
+- Typing `\ / : * ? " < > |` is refused, with a tooltip under the box: "A file name can't contain any of these characters: \ / : * ? " < > |".
+- The name exists: "There's already a file named “report.pdf” here." appears under the box, which stays open.
+- A changed extension asks: "Change the extension from .txt to .md? The file might open in a different app, or not at all." with "Change" and "Keep .txt".
+- Several items: the text typed for the first is used for all, numbered: `Photo (1).jpg`, `Photo (2).jpg`.
+
+## 11. Preview pane and Quick Look
+
+### Preview pane
+
+Shows the focused item when one is selected.
+
+| Selection | Shows |
+| --- | --- |
+| Nothing | "Select a file to preview it." |
+| One file | The content, then facts that the list doesn't have |
+| One folder | Icon, number of items and size, counted while you wait |
+| Several | "3 items selected", total size, and the count of each type |
+| An archive | Its list of files |
+| A file it can't show | Large icon, and "No preview for .bak files." |
+| A file over the limit | "This file is too large to preview (4.20 GB)." with "Preview anyway" |
+
+- It waits for 80 ms of rest before loading, so holding Down stays smooth. The old preview stays until the new one is ready.
+- Leaving a file stops its loading and releases the file, so it can always be renamed or deleted.
+- Media doesn't start by itself. Pages scroll, Ctrl+wheel zooms, Ctrl+0 fits.
+- Text can be selected and copied. Nothing can be edited.
+- Files that came from the internet are shown without running macros, scripts or remote content.
+- A file that is online only is not downloaded for a preview: "This file is online only." with "Download".
+
+### Quick Look
+
+- **Space** opens it for the selection and closes it. It opens on the next frame with name and icon.
+- Up and Down move the list's selection and the preview follows. With several items selected, Left and Right go through them: "Item 2 of 3".
+- The list keeps the focus, so F2, Delete and Enter do what they always do. Enter opens the file in its app and closes Quick Look.
+- F11 or the button fills the window. Space or Esc closes from there too.
+- PageUp, PageDown, Home and End move through a document. In a video, K or a click plays and pauses.
+- Clicking outside closes it, and the click still counts.
+- It never takes part in Alt+Tab, and closes with the tab.
+
+## 12. Context menus
+
+Order matters more than length: people find items by position. An item that can't apply is left out. One that applies but can't run now is disabled. `—` is a separator, and `[…]` is the row of labelled icons at the top.
+
+### Items
+
+| Target | Menu |
+| --- | --- |
+| **File** | [Cut, Copy, Rename, Share, Delete] — Open (Enter) · Quick Look (Space) · Open with ▸ — Compress to ▸ · Copy as path (Ctrl+Shift+C) · Properties (Alt+Enter) — Show more options (Shift+right-click) |
+| **Folder** | [Cut, Copy, Rename, Share, Delete] — Open (Enter) · Open in new tab (Ctrl+Enter) · Open in new window (Shift+Enter) — Pin to navigation pane · Open in terminal · Show in Storage — Compress to ▸ · Copy as path · Properties — Show more options |
+| **Archive** | As a file, with a group after Open with: Extract here · Extract to “name\” · Extract to… |
+| **Program** | As a file, with "Run as administrator" (Ctrl+Shift+Enter) after Open |
+| **Picture** | As a file, with "Set as desktop background" and "Rotate right" after Open with |
+| **Several items** | [Cut, Copy, Rename, Share, Delete] — Open — Extract here · Extract each to its own folder (all archives) — Compress to ▸ · Copy as path · Properties — Show more options |
+| **Search result** | As its type, with "Open file location" after Open |
+| **Item in an archive** | [Copy] — Open · Quick Look — Extract to… · Properties |
+
+- Paste is in the row when the target is a folder and the clipboard has files.
+- "Open with" lists the apps Windows suggests, then "Choose another app". "Compress to" has "ZIP file", "7z file" and "TAR file".
+- "Show more options" opens Windows' own menu, including everything other programs added to it. It is slower, so it is never loaded before it is asked for.
+- Menus open within one frame. Nothing in them waits for another program.
+
+### Empty space
+
+View ▸ · Sort by ▸ · Group by ▸ — Paste (Ctrl+V) · Undo move (Ctrl+Z) — New ▸ — Open in terminal (Ctrl+`) · Show in Storage · Copy as path — Properties (Alt+Enter) — Show more options
+
+### Elsewhere
+
+| Target | Menu |
+| --- | --- |
+| **Column header** | Fit this column · Fit all columns — Name (checked, disabled) · Date modified · Type · Size · Date created · Attributes · Dimensions · Length |
+| **S3 object** | [Copy, Rename, Delete] — Download · Quick Look · Open — Copy S3 URI · Copy link ▸ (1 hour, 1 day, 7 days) — Properties |
+| **S3 folder** | [Copy, Rename, Delete] — Open · Open in new tab — Download · Upload here… — Copy S3 URI · Properties |
+| **S3 empty space** | View ▸ · Sort by ▸ — Paste — Upload files… · Upload folder… · New folder — Copy S3 URI |
+| **Storage tile or row** | Open · Open file location · Quick Look — Delete — Copy as path · Properties |
+| **Terminal** | Copy · Paste — Find… · Clear — Open folder |
+| **Status bar operations** | Pause all · Cancel all |
+
+Tabs are in [section 7](#7-tabs), navigation pane items in [section 8](#8-navigation-pane).
+
+**Working a menu.** Up and Down move and wrap. Right or Enter opens a submenu, Left closes it. The first letter of an item chooses it, or moves between items with the same letter. A submenu opens after the pointer rests for 200 ms, or at once with a click. It stays open while the
+pointer crosses toward it. Clicking outside closes the menu, and that click does nothing else.
+
+## 13. File operations
+
+### What the person sees
+
+| How long it takes | What shows |
+| --- | --- |
+| Under half a second | Only the result, in the status bar: "Moved 12 items" and "Undo", for 8 seconds |
+| Longer | A small meter and "1 operation" in the status bar |
+| Over 2 seconds | The flyout opens once by itself. If closed, it stays closed for that operation |
+
+Items that have arrived in the folder on screen show up as they finish and are selected at the end, if the selection hasn't changed since.
+
+**Flyout.** Title "File operations". Newest first. Each has a title, a meter, "812 MB of 1.84 GB, 610 MB/s" and "About 2 seconds left". Time appears after 2 seconds, rounds to 5 seconds under a minute and to minutes above, and never jumps up and down.
+
+| State | Second line | Action |
+| --- | --- | --- |
+| Getting ready | "Counting items… 1,914" | Cancel |
+| Running | Amount, speed, time left | Pause, Cancel |
+| Waiting | "Waiting for another operation on Projects (P:)" | "Start now" |
+| Paused | "Paused at 43%" | Resume, Cancel |
+| Needs an answer | "Waiting for your choice on 3 files" | "Choose…" |
+| Finished | "148 MB in 0.4 seconds" | "Undo" |
+| Finished with problems | "211 of 214 items copied" | "Show 3 problems" |
+| Cancelled | "Stopped after 812 of 1,914 items" | "Undo" |
+
+Titles: "Copying 214 items to P:\releases", "Moving…", "Deleting…", "Extracting vendor-firmware-2.4.1.zip", "Compressing 12 items to photos.zip", "Uploading…", "Downloading…". After: "Copied", "Moved", and so on. Finished ones leave after 10 seconds, or 5 minutes with problems.
+
+The taskbar button shows the combined progress, red when something failed, yellow when something waits.
+
+Closing the last window while something runs asks: "2 operations are still running." with "Finish, then close", "Cancel them and close" and "Keep Bex open".
+
+### Conflicts
+
+Files without a conflict are copied first. Then one dialog asks about the rest.
+
+- Title "Replace or skip files". Text: "3 files in **P:\releases** have the same names as files you're copying."
+- One row per file: name, what is being copied, what is already there, with the newer date in semibold and "newer", "older" or "identical" in words. The choice is "Replace", "Skip" or "Keep both".
+- Starting choices: Replace if the new one is newer, Skip if it is older or identical. Identical means the same size and date.
+- "Apply to all": Replace · Skip · Keep both · Replace older files.
+- "Continue" is the main button. "Decide later" and Esc leave the copy waiting in the flyout. "Cancel copy" stops and keeps what was copied.
+- Keep both gives the new file a number: `report (2).pdf`.
+- Folders with the same name merge without asking.
+- Pasting into the same folder never asks. It makes `report - Copy.pdf`.
+
+### Deleting
+
+- Delete moves to the Recycle Bin without asking, unless the setting says to: "Move 12 items to the Recycle Bin?" with "Move to Recycle Bin" and "Cancel".
+- Shift+Delete always asks. One item: "Delete “report.pdf” permanently? You can't undo this." Several: "Delete 12 items (148 MB) permanently? You can't undo this." Buttons "Delete permanently" and "Cancel". Focus starts on Cancel.
+- Where there is no Recycle Bin: "“old.bak” is on a network drive, which has no Recycle Bin. Delete it permanently?"
+
+### Problems
+
+The rest of the operation goes on. Problems are collected in one list with "Try again", "Skip" and "Skip all".
+
+| Problem | Text | Buttons |
+| --- | --- | --- |
+| In use | "“Q4 capacity review.pptx” is open in PowerPoint. Close it and try again." If the program is unknown: "is open in another program." | Try again, Skip |
+| No permission | "You need administrator permission to change “hosts”." | Continue as administrator, Skip |
+| Disk full | "Projects (P:) is full. This copy needs 12.4 GB more." | Show in Storage, Try again, Cancel copy |
+| Too large for the drive | "“win-build.vhdx” is too large for USB (E:). Files on FAT32 drives can be up to 4 GB." | Skip, Cancel copy |
+| Source gone | "“notes.txt” was moved or deleted." | Skip |
+| Connection lost | "Lost the connection to \\files01. 812 of 1,914 items were copied." | Resume, Stop |
+| Name not allowed | "“aux.txt” isn't a name Windows allows." | Rename, Skip |
+| Read-only | "“plan.docx” is read-only." | Change it anyway, Skip |
+| Unknown | "Couldn't copy “x.bin”. Windows says: *system text* (0x80070570)." | Try again, Skip |
+
+### Undo
+
+Undo and redo cover move, copy, rename, new folder or file, delete to the Recycle Bin, extract and compress. Fifty steps, shared by all windows, until Bex closes. Undoing a copy or an extract moves the new files to the Recycle Bin. If something changed since, Bex says so and does nothing:
+"Can't undo the move. “report.pdf” has changed since." Permanent deletes and everything in S3 can't be undone, and say so before they happen.
+
+## 14. Archives
+
+- Reads ZIP, 7z, TAR with gzip, bzip2, xz or zstd, RAR, CAB and ISO. Creates ZIP, 7z and TAR.
+- **Enter** opens an archive like a folder, read-only. Files can be previewed, copied and dragged out. Opening a file inside extracts a read-only copy to a temporary folder.
+- **Extract here** puts the contents next to the archive, exactly as they are inside.
+- **Extract to “name\”** makes a folder with the archive's name. If the archive holds a single folder with that same name, there is no second level.
+- **Extract to…** asks for a folder, starting with the last one used. It has "Show files when finished", on by default.
+- The command bar's Extract button does Extract to “name\”. Its chevron has all three.
+- Afterwards the new folder is selected. With "Extract here", the new top-level items are.
+- Several archives: one operation each, all in one row of the flyout, "Extracting 4 archives".
+- **Compress to** starts at once, next to the items, named after the single item or the folder, and opens the name for editing. No dialog.
+- Progress, conflicts, problems and undo are the same as for copying. Extraction goes to a hidden temporary name first, so a cancelled one leaves nothing half-written.
+
+| Case | Text |
+| --- | --- |
+| Encrypted | "“payroll.7z” is protected." Field "Password", buttons "Extract", "Cancel" |
+| Wrong password | "That password doesn't open this archive." |
+| Damaged | "“logs.zip” is damaged. 212 of 230 files could be extracted." Button "Show problems" |
+| Unsafe names | "3 files in “x.zip” tried to extract outside this folder and were skipped." |
+| Missing part | "Part 3 of “backup.7z” is missing. Put backup.7z.003 in the same folder and try again." |
+| Unsupported | "Bex can't open .ace archives." |
+
+Files extracted from an archive that came from the internet keep that mark.
+
+## 15. S3
+
+### Add S3 location
+
+| Field | Rules |
+| --- | --- |
+| Name | Filled with the bucket's name until edited. Must be unique |
+| Endpoint | Empty means Amazon S3. Hint: "Leave empty for Amazon S3." `https://` is added when missing |
+| Region | `us-east-1`. For Amazon it is found from the bucket when left alone |
+| Bucket | May be empty, which lists every bucket the account can see |
+| Prefix | "Optional, for example releases/2026/" |
+| Sign in with | "Profile in .aws\credentials" · "Access key" · "Environment variables" · "No sign-in (public bucket)" |
+| Profile, or Access key ID and Secret access key | Depends on the choice above. The secret is hidden and has a show button |
+| Use path-style addresses | On when an endpoint is given, off for Amazon |
+
+- Pasting `s3://bucket/prefix`, or a bucket URL, in Bucket fills the matching fields.
+- "Test connection" says what it learned: "Connected. The bucket is readable. Uploading and deleting are not allowed for this profile." or the error below. "Add" runs the same test. If it fails, the button becomes "Add anyway".
+- Secrets go to Windows Credential Manager, never to Bex's settings file. Profiles are read from the AWS files each time and not copied.
+
+### Browsing
+
+- Prefixes look like folders and come first. Columns: Name, Last modified, Type, Storage class, Size. Folder sizes are not counted, because each count costs requests: "Calculate size" is in the menu.
+- The first page of 1,000 shows as soon as it arrives. More pages load by themselves up to 10,000 objects, then when you scroll near the end.
+- Status bar while loading: "1,000 objects, loading more…". Done: "4,218 objects". At the limit: "First 10,000 objects".
+- Name order is right at any time, because S3 lists by name. Sorting by another column needs every object. If some are missing: "Sorted the first 10,000 objects." with "Load all".
+- The search box filters by prefix on the server. "Nothing in nightly/ starts with “db-”."
+- Refresh is manual. S3 doesn't report changes.
+- Objects in Glacier or Deep Archive show a clock on their icon. Opening or downloading one says "“2024.tar.zst” is archived. Restoring it takes hours and may cost money." with "Restore…" and "Cancel".
+
+### Changing
+
+- Download goes to Downloads, and "Download to…" asks. Upload, download and copy use the flyout, run several parts at once, and resume after a lost connection.
+- Paste and drop upload. A file dragged out is downloaded.
+- Rename copies and then deletes. For a folder: "Rename this folder? S3 will copy 1,204 objects (86.0 GB) and delete the originals."
+- Delete always asks: "Delete 2 objects (81.9 GB) from backups-prod? S3 has no Recycle Bin." with "Delete permanently" and "Cancel". If the bucket keeps versions, the second sentence is "Earlier versions stay in the bucket."
+- "New folder" makes an empty object that ends in `/`.
+- When a location is read-only, Upload, Rename, Delete and New folder are disabled, with the tooltip "This profile can't change objects here."
+
+| Problem | Text | Button |
+| --- | --- | --- |
+| No access | "The profile dc1-readonly can't list this bucket. Ask for s3:ListBucket on backups-prod." | Edit location |
+| Wrong key | "S3 doesn't recognize this access key." | Edit location |
+| Wrong secret | "The secret key doesn't match the access key." | Edit location |
+| Sign-in expired | "The sign-in for profile dc1-admin has expired. Run aws sso login --profile dc1-admin and try again." | Open terminal, Try again |
+| No such bucket | "There's no bucket named backups-prd at s3.dc1.example.internal." | Edit location |
+| Wrong region | Fixed silently when S3 says which one is right | |
+| Clock is wrong | "This PC's clock is 9 minutes off, so S3 refuses to sign in. Set the time and try again." | Open time settings |
+| Can't reach it | "Can't reach s3.dc1.example.internal. Check the network or VPN." | Try again |
+| Untrusted certificate | "The certificate for s3.dc1.example.internal isn't trusted by Windows." | Edit location |
+| Slow down | Retried with growing pauses. After 30 seconds: "S3 is busy. Still trying…" | Stop |
+
+## 16. Terminal tab
+
+- Opens in the current folder: Ctrl+`, "Open in terminal", the new-tab chevron, or `cmd` or `powershell` in the address bar.
+- Shells: PowerShell 7 if installed, Windows PowerShell, Command Prompt, each WSL distribution. The default is in Settings.
+- The address bar shows the shell's folder and follows it when the shell reports it. Going somewhere with the address bar or navigation pane opens a folder tab, and never types into the shell.
+- Because programs in a terminal need most keys, Bex keeps only these:
+
+| Keys | Does |
+| --- | --- |
+| Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1 to 9 | Switch tabs |
+| Ctrl+Shift+W, Ctrl+Shift+T, Ctrl+Shift+N | Close tab, reopen closed tab, new window |
+| Ctrl+Shift+P | Command palette |
+| Ctrl+Shift+F | Find in terminal |
+| Ctrl+Shift+C, Ctrl+Shift+V | Copy, paste |
+| Ctrl+C | Copies if text is selected. Otherwise goes to the program |
+| Ctrl+V | Paste |
+| Ctrl+Shift+Up, Down, PageUp, PageDown | Scroll |
+| Ctrl+`, F6, F11, Alt+F4 | As elsewhere |
+
+- Everything else, including Ctrl+W, Ctrl+T, Ctrl+L, Ctrl+F, Ctrl+N, Alt+Left and Esc, goes to the program.
+- Drag selects, double-click selects a word, triple-click a line, Alt+drag a block. Selecting doesn't copy. Right-click opens the menu.
+- Ctrl+click opens a link or a path. A path opens a folder tab with the file selected. Files dropped on the terminal become quoted paths.
+- Pasting several lines asks once: "Paste 14 lines? They may run as soon as they are pasted." with "Paste", "Cancel" and a "Don't ask again" box.
+- 10,000 lines of history. "Clear" empties it and keeps the prompt.
+- When the shell ends: "The shell exited with code 0. Press Enter to start it again." The tab stays.
+- Can't start: "Bex couldn't start pwsh.exe. The file wasn't found." with "Terminal settings".
+
+## 17. Storage tab
+
+- Opens from "Show in Storage", the new-tab chevron, `Storage` in the address bar, or a click on the "71.4 GB free" text in the status bar.
+- It is for one drive at a time, or a folder on it. The address bar shows "Storage > Local Disk (C:) > Users", and Back, Forward and Up work.
+- **First visit:** the scan starts at once. The headline is "Scanning Local Disk (C:)…", with "412,000 files, 168 GB so far" and a waiting bar. The map fills in and redraws at most twice a second. "Stop" keeps what was found: "Stopped after 412,000 files."
+- **Later visits:** the last map shows immediately: "Scanned yesterday at 4:12 PM. Updating…". It then follows changes on disk while it is open.
+- If Bex may not read the drive's file table, it walks the folders instead and says so once: "Scanning is about ten times faster as administrator." with "Restart as administrator". The factor must be measured before this text ships.
+
+| Input | Does |
+| --- | --- |
+| Hover a tile | Details beside the pointer after 100 ms, and the row in the list highlights. Moving to another tile updates at once |
+| Click a tile | Selects it. The command bar then acts on it |
+| Double-click a folder, its label, or Enter | Goes inside. By mouse, the rectangle grows |
+| Double-click a file | Opens its folder with the file selected, in a new tab. It doesn't run it |
+| Backspace, Alt+Up, or a breadcrumb | Back out |
+| Arrows | To the nearest tile in that direction |
+| Space | Quick Look |
+| Delete, Shift+Delete | As in a list. The tile goes away, its space becomes free, and the totals change at once. Undo brings it back |
+| Click a category in the legend | Shows only that category, the rest fades to 25%. Click again for all |
+| "All files" | Filter by size (over 100 MB, over 1 GB) and by age (not changed for 1 year, for 3 years) |
+| Rescan, F5 | Reads the drive again |
+
+- "Largest items" lists files and whole folders that matter by themselves, such as a repository or a recordings folder, and never both a folder and most of what it contains. It is the same selection as the map, and it is how the map works for keyboard and screen reader users.
+- Deleting a system file such as `pagefile.sys` is disabled: "Windows uses this file. Change its size in Windows Settings."
+- Folders it couldn't read are named: "2.2 GB in 3 folders couldn't be read." opens the list, with "Scan as administrator".
+- Hard links count once. Online-only files count for what they take on this drive.
+
+## 18. Settings
+
+A tab, opened with "Settings" in See more or the palette. Every change applies at once. There is no Save button. The box "Find a setting" filters the page.
+
+| Section | Setting | Choices, default first | Explanation shown |
+| --- | --- | --- | --- |
+| Appearance | Theme | Use system setting · Light · Dark | |
+| | Row height | Default · Compact · Comfortable | "28 pixels. Compact is 24, comfortable is 32." |
+| | Animation | Use system setting · Off | "Follows Accessibility, Visual effects in Windows Settings." |
+| Tabs | Tab position | Along the top · Down the side | "You can also switch with Ctrl+Shift+Comma." |
+| | Show tab names when tabs are down the side | On | "Off shows icons only." |
+| Files and folders | File name extensions | On | |
+| | Hidden items | Off | |
+| | Protected system files | Off | "Windows needs these. Turn this on only if you know why." |
+| | Folder sizes | On | "Bex counts folders in view when the disk is idle." |
+| | Ask before moving items to the Recycle Bin | Off | "Deleting permanently always asks." |
+| Startup | Open new tabs to | Home · This PC · A folder… · Same as current tab | |
+| | Reopen tabs from last time | On | |
+| | Open folders from other apps in Bex | Off | "File Explorer stays available with Win+E." |
+| Preview | Preview pane | Off | |
+| | Largest file to preview | 100 MB · 20 MB · 1 GB · No limit | |
+| | Preview Office files | On | |
+| S3 locations | The list, each with Edit… and Remove…, then Add S3 location… | | |
+| Terminal | Default shell | PowerShell, then the others found | |
+| | Text size | 13 | |
+| | Warn before pasting several lines | On | |
+| About | Version, "Check for updates", "Open source licenses", "Copy diagnostic info" | | |
+
+"File name extensions" is on, unlike in Windows, because hiding them helps malware look like documents.
+
+## 19. Status bar
+
+Left: counts. Right: operations, place, view buttons.
+
+| Situation | Left |
+| --- | --- |
+| Nothing selected | "26 items" |
+| Files selected | "26 items" and "3 items selected, 1.86 GB" |
+| Selection includes a folder still being counted | "3 items selected, 1.86 GB+" |
+| Hidden items exist and are off | "26 items, 2 hidden" |
+| Loading | "4,000 items, loading…" |
+| Search | "214 results" |
+| S3 | "1,000 objects, loading more…" |
+| Terminal | "Windows PowerShell" and "128 × 41" |
+| Storage | "403 GB in 1,284,906 files" |
+| Just finished | "Moved 12 items" and "Undo" for 8 seconds |
+
+Right: "2 operations" with a meter (opens the flyout), then "71.4 GB free of 476 GB" (opens Storage), or the endpoint for S3, then buttons for Details and Large icons. "1 item" is singular.
+
+## 20. Loading, empty and error states
+
+Messages sit in the middle of the list, 14 / 20: one sentence in primary text, a second in secondary text if it helps, then at most two buttons. No pictures. The command bar and address bar keep working, so there is always a way out.
+
+| Case | Text | Buttons |
+| --- | --- | --- |
+| Loading over 300 ms | The waiting bar under the header. No text and no placeholder rows | |
+| Loading over 5 seconds | "Still waiting for \\files01…" | Stop |
+| Empty folder | "This folder is empty." | |
+| Only hidden items | "This folder has 3 hidden items." | Show hidden items |
+| No search results | "No items match “rackk”." | Search this PC |
+| Filter hides everything | "No files over 1 GB." | Show all files |
+| Folder is gone | "“invoices-2026” isn't here any more. It may have been moved, renamed or deleted." | Go to Downloads, Try again |
+| No permission | "You don't have permission to open this folder." | Continue as administrator |
+| Drive not ready | "There's no disk in DVD drive (E:)." | Try again |
+| Drive removed | "USB (E:) was removed." | Go home |
+| BitLocker | "Data (D:) is locked." | Unlock |
+| Network | "Can't reach \\files01. Check the network or VPN." | Try again |
+| Share needs a sign-in | "\\files01 needs a user name and password." | Sign in |
+| Damaged | "Windows can't read this folder. The drive may be damaged." | Try again |
+| Unexpected | "Something went wrong opening this folder." then the system's text and code | Try again, Copy details |
+| Home, no recent files | "Files you open will show up here." | |
+| No S3 locations yet | Only the "Add S3 location…" row | |
+| Empty bucket or prefix | "Nothing in nightly/ yet. Drop files here to upload them." | Upload files |
+| Terminal find, none | "No matches" inside the search box | |
+
+If a folder disappears while it is open, the tab stays and shows the message: it doesn't jump to the parent. When it comes back, for example a USB stick, the list returns by itself.
+
+After a crash, the next start restores the tabs and shows a line under the command bar: "Bex closed unexpectedly. Your tabs are back." with "Copy details" and a close button.
+
+Writing rules: say what happened and what to do. No "please", no "sorry", no "oops", no exclamation marks. Name the file, drive or server. Error codes come last. A button says what it does, and the result uses the same verb.
+
+## 21. Accessibility and automation names
+
+UI tests drive Bex through Windows UI Automation, so names and ids here are a contract. **Changing an id breaks tests.** Names are English text that may be translated later: tests should prefer ids.
+
+- Every interactive element has `.id(..)`, `.role(..)`, `.aria_label(..)` and `.accessibility_id(..)`. The last one becomes the AutomationId. Without both an id and a role, GPUI leaves an element out of the tree.
+- The Control type column was read from `accesskit_windows` 0.35.3, which GPUI uses. Note two surprises: a column header is a DataItem and a toggle is a Button.
+- In a list of ids, a leading dot repeats the part before it: `commands.new`, `.sort` means `commands.new` and `commands.sort`.
+- Shortcuts go in `.aria_keyshortcuts(..)`, extra facts in `.aria_description(..)`.
+- Dynamic ids use a stable key after a colon: a number for position, or the item's name. Names keep their case.
+
+| AutomationId | Name | Role in GPUI | Control type |
+| --- | --- | --- | --- |
+| **Window** | | | |
+| `window` | Tab title, then " - Bex" | `Window` | Window |
+| `caption.minimize`, `caption.maximize`, `caption.close` | "Minimize", "Maximize" or "Restore", "Close" | `Button` | Button |
+| **Tabs** | | | |
+| `tabs` | "Tabs" | `TabList` | Tab |
+| `tabs.tab:1` and on | Title. Description: kind and full path | `Tab`, selected | TabItem |
+| `tabs.tab:1.close` | "Close Downloads" | `Button` | Button |
+| `tabs.new` | "New tab" | `Button` | Button |
+| `tabs.newmenu` | "New tab options" | `Button`, expanded | Button |
+| `tabs.collapse` | "Collapse tabs" or "Expand tabs" | `Button` | Button |
+| **Navigation row** | | | |
+| `toolbar` | "Navigation" | `Toolbar` | ToolBar |
+| `toolbar.back`, `toolbar.forward`, `toolbar.up`, `toolbar.refresh` | "Back", "Forward", "Up", "Refresh" | `Button` | Button |
+| `address` | "Address bar" | `Group` | Group |
+| `address.crumb:0` and on | Folder name | `Button` | Button |
+| `address.crumb:0.menu` | "Folders in Users" | `Button`, expanded | Button |
+| `address.recent` | "Recent locations" | `Button`, expanded | Button |
+| `address.edit` | "Address". Value: the text | `TextInput` | Edit |
+| `address.error` | The message | `Alert` | Text |
+| `search` | "Search Downloads". Value: the text | `SearchInput` | Edit |
+| `search.clear`, `search.scope` | "Clear search", "Search options" | `Button` | Button |
+| **Command bar** | | | |
+| `commands` | "Commands" | `Toolbar` | ToolBar |
+| `commands.new`, `.sort`, `.view`, `.extract`, `.more` | "New", "Sort", "View", "Extract", "See more" | `Button`, expanded | Button |
+| `commands.cut`, `.copy`, `.paste`, `.rename`, `.share`, `.delete` | "Cut", "Copy", "Paste", "Rename", "Share", "Delete" | `Button` | Button |
+| `commands.preview` | "Preview pane" | `Button`, toggled | Button |
+| `commands.upload`, `.newfolder`, `.download`, `.copyuri` | "Upload", "New folder", "Download", "Copy S3 URI" | `Button` | Button |
+| `commands.newterminal`, `.openfolder`, `.clear` | "New terminal", "Open folder", "Clear" | `Button` | Button |
+| `commands.rescan`, `.stop`, `.openlocation`, `.filter` | "Rescan", "Stop", "Open file location", "Filter" | `Button` | Button |
+| **Navigation pane** | | | |
+| `nav` | "Navigation pane" | `Tree` | Tree |
+| `nav.home` | "Home" | `TreeItem`, selected | TreeItem |
+| `nav.pinned`, `nav.thispc`, `nav.s3`, `nav.network` | "Pinned", "This PC", "S3", "Network" | `TreeItem`, expanded | TreeItem |
+| `nav.pinned:Downloads` | "Downloads" | `TreeItem`, selected | TreeItem |
+| `nav.drive:C` | "Local Disk (C:)". Description: "71 GB free of 476 GB, 85% used" | `TreeItem`, selected, expanded | TreeItem |
+| `nav.s3:backups-prod` | "backups-prod" | `TreeItem` | TreeItem |
+| `nav.s3.add` | "Add S3 location" | `TreeItem` | TreeItem |
+| **List** | | | |
+| `files` | "Files". Description: the folder's path | `List` | List |
+| `files.row:0` and on | File name. Description: "PDF Document, 3.61 MB, modified 12/23/2026 8:55 AM" and "cut" when it is | `ListItem`, selected, position and size of set | ListItem |
+| `files.row:0.name`, `.modified`, `.type`, `.size` | The text in that column | `Label` | Text |
+| `files.group:Today` | "Today, 4 items" | `Button`, expanded | Button |
+| `files.header.name`, `.modified`, `.type`, `.size` | "Name", and so on. Description: "Sorted, ascending" | `ColumnHeader` | DataItem |
+| `files.rename` | "Rename". Value: the text | `TextInput` | Edit |
+| `files.message` | The empty or error text | `Label` | Text |
+| `files.message.action:0` | The button's text | `Button` | Button |
+| `files.scroll` | "Vertical scroll bar" | `ScrollBar` | ScrollBar |
+| `files.loading` | "Loading" | `ProgressIndicator` | ProgressBar |
+| **Preview and Quick Look** | | | |
+| `preview`, `quicklook` | "Preview of report.pdf", "Quick Look, report.pdf" | `Region`, `Dialog` | Group, Window |
+| `preview.content`, `quicklook.content` | The text where there is any, otherwise "Picture, 2560 by 1440" | `Document` | Document |
+| `preview.open`, `quicklook.open` | "Open", "Open with PowerPoint" | `Button` | Button |
+| `quicklook.previous`, `.next`, `.fullscreen`, `.close` | "Previous item", "Next item", "Full screen", "Close" | `Button` | Button |
+| `preview.fact:pages` | "Pages: 6, A4 portrait" | `Label` | Text |
+| **Menus** | | | |
+| `menu` | "Context menu", or the button's name | `Menu` | Menu |
+| `menu.open`, `menu.quicklook`, `menu.extracthere`, … | The item's text | `MenuItem` | MenuItem |
+| Checkable items | The item's text | `MenuItemCheckBox`, `MenuItemRadio` | CheckBox, RadioButton |
+| `tooltip` | The text | `Tooltip` | ToolTip |
+| **Dialogs** | | | |
+| `dialog.conflict`, `dialog.delete`, `dialog.s3`, … | The title | `Dialog` | Window |
+| `dialog.primary`, `dialog.secondary`, `dialog.cancel` | The button's text | `Button` | Button |
+| `conflict.row:0`, `conflict.row:0.choice` | File name, "Choice for report.pdf" | `ListItem`, `ComboBox` | ListItem, ComboBox |
+| `conflict.all.replace`, `.skip`, `.keepboth`, `.older` | The button's text | `Button` | Button |
+| `s3.name`, `.endpoint`, `.region`, `.bucket`, `.prefix`, `.profile`, `.keyid`, `.secret` | The field's label | `TextInput`, `PasswordInput` for the secret | Edit |
+| `s3.signin`, `s3.pathstyle`, `s3.test`, `s3.result` | "Sign in with", "Use path-style addresses", "Test connection", the result | `ComboBox`, `CheckBox`, `Button`, `Alert` | ComboBox, CheckBox, Button, Text |
+| **Operations** | | | |
+| `status.operations` | "2 operations, 57%" | `Button`, expanded | Button |
+| `operations` | "File operations" | `Group` | Group |
+| `operations.item:0` | The title. Description: the second line | `ListItem` | ListItem |
+| `operations.item:0.progress` | "Progress". Value: percent | `ProgressIndicator` | ProgressBar |
+| `operations.item:0.pause`, `.cancel`, `.undo`, `.choose` | "Pause", "Cancel", "Undo", "Choose" | `Button` | Button |
+| **Status bar** | | | |
+| `status` | "Status bar" | `Status` | StatusBar |
+| `status.count`, `status.selection` | The text | `Label` | Text |
+| `status.space` | "71.4 GB free of 476 GB" | `Button` | Button |
+| `status.details`, `status.icons` | "Details", "Large icons" | `Button`, toggled | Button |
+| **Storage** | | | |
+| `storage.summary` | "405 GB used, 71.4 GB free" | `Heading` | Text |
+| `storage.category:archives` | "Archives and disk images, 99.9 GB" | `Button`, toggled | Button |
+| `storage.map` | "Map of Local Disk (C:)" | `List` | List |
+| `storage.tile:C:\VMs\win-build.vhdx` | "win-build.vhdx, 48.2 GB, 11.9%" | `ListItem`, selected | ListItem |
+| `storage.largest`, `storage.largest.row:0` | "Largest items", name and size | `List`, `ListItem` | List, ListItem |
+| **Terminal, Home, palette, settings** | | | |
+| `terminal` | "Terminal, PowerShell". Text: the visible lines | `Terminal` | Document |
+| `home.drive:C`, `home.pinned:Downloads` | As in the navigation pane | `ListItem` | ListItem |
+| `palette`, `palette.input`, `palette.row:0` | "Command palette", "Type a command or folder", the row's text | `Dialog`, `TextInput`, `ListItem` | Window, Edit, ListItem |
+| `settings.nav:appearance` | "Appearance" | `ListItem`, selected | ListItem |
+| `settings.theme`, `.rowheight`, `.animation`, `.newtab`, `.shell` | The setting's name | `ComboBox` | ComboBox |
+| `settings.extensions`, `.hidden`, `.foldersizes`, `.confirmdelete`, `.restore` | The setting's name | `Switch`, toggled | Button |
+| `settings.tabs.top`, `settings.tabs.side` | "Along the top", "Down the side" | `RadioButton` | RadioButton |
+
+Notes for building it:
+
+- The list is virtual: only visible rows are in the tree. Give each `aria_position_in_set` and `aria_size_of_set`, so a screen reader says "row 212 of 40,000", and a test knows to scroll.
+- `uniform_list` can't take a role. Put `files` on the focused element around it, and `.aria_active_descendant()` on the focused row.
+- The treemap is painted on a canvas. Add its tiles with `.a11y_synthetic_children(..)`.
+- GPUI has no way to mark live regions that I could find, so "Moved 12 items" and "Folder loaded" won't be announced by themselves. Look for a way in AccessKit nodes before v1 ships.
+- Order in the tree is the F6 order starting at the tab strip.
+- While a screen reader or a UI test is connected, GPUI turns off view caching. Don't measure speed then.
+
+Beyond names:
+
+- Everything works by keyboard, including resizing (focus a header or divider, then Left and Right by 8 px) and reordering tabs (Ctrl+Shift+Left and Right on a tab).
+- Nothing depends on color alone. The full drive has its number, the category its name, the newer file the word "newer".
+- Targets are at least 24 x 24. Close buttons, chevrons and check marks included.
+- Text follows Settings > Accessibility > Text size. Row height grows with it.
+- Contrast themes and reduced motion are in the design language, sections 4 and 10.

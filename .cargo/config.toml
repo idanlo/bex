@@ -1,0 +1,6 @@
+# Shared by every checkout and worktree. Machine-specific settings (target dir) live outside the repo.
+
+[env]
+# GPUI embeds compiled Direct3D shaders. fxc.exe exists only on Windows, so builds use the copies
+# published by GPUI itself. See third_party/gpui-shaders/README.md.
+GPUI_SHADERS_DIR = { value = "third_party/gpui-shaders/d3d11-04db7d470236", relative = true }

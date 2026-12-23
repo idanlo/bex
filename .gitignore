@@ -1,0 +1,15 @@
+# Build output (on the Mac `target` is a symlink to the shared cache dir)
+/target
+**/target/
+# Agent worktrees and the Mac-only cargo override that points them at the shared target dir
+/.claude/worktrees/
+/.claude/.cargo/
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+# Local scratch
+/tmp/
+*.log
