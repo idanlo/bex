@@ -1,6 +1,6 @@
 //! The look of Windows (windows-shell.md, section 13).
 
-use bex_core::error::{Error, Result};
+use bex_core::error::Result;
 use windows::{
     UI::ViewManagement::{UIColorType, UISettings},
     Win32::{
@@ -15,6 +15,7 @@ use windows::{
     },
 };
 
+use super::events::{self, Topic};
 use crate::{
     Accent, Changed, ContrastColors, Look, Registration, Rgb, System, fallback::GenericSystem,
 };
@@ -40,8 +41,8 @@ impl System for WindowsSystem {
         unsafe { GetSystemPowerStatus(&mut status) }.is_ok() && status.SystemStatusFlag == 1
     }
 
-    fn on_change(&self, _: Changed) -> Result<Registration> {
-        Err(Error::unsupported()) // `UISettings` has the events: see windows-shell.md, section 13
+    fn on_change(&self, changed: Changed) -> Result<Registration> {
+        events::subscribe(Topic::Look, changed)
     }
 }
 

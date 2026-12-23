@@ -1,4 +1,4 @@
-//! Files on the clipboard, in the form Explorer writes and reads. Text stays with GPUI's own clipboard.
+//! The clipboard: files in the form Explorer writes and reads, and text.
 
 use bex_core::{error::Result, path::LocalPath};
 
@@ -22,9 +22,21 @@ pub struct FilesOnClipboard {
     pub intent: FileIntent,
 }
 
-/// Copying and pasting files, in both directions with every other program (windows-shell.md, section 9).
+/// Copying and pasting, in both directions with every other program (windows-shell.md, section 9).
 ///
-/// GPUI's clipboard can hold files too, but loses the difference between cut and copy.
+/// Use it for files, always: GPUI's clipboard can hold files too, but loses the difference between cut and copy. For
+/// text either does. GPUI's reads on the main thread and waits there for the program that has the text.
+///
+/// # What the UI does with it
+///
+/// - Register [`on_change`](Self::on_change) once. When it calls, ask [`has_files`](Self::has_files) to enable Paste,
+///   and [`files`](Self::files) to know which rows to dim: those that are among the paths while the intent is
+///   [`FileIntent::Cut`]. This also covers files cut in another window or in Explorer, and rows stop being dimmed when
+///   something else is copied. Nothing has to be remembered.
+/// - Paste: ask for `files`, and copy or move. After a move that worked, call
+///   [`files_were_moved`](Self::files_were_moved) with the same value.
+/// - Esc after a cut: [`take_back`](Self::take_back).
+/// - "Copy as path": [`set_text`](Self::set_text) with [`paths_as_text`].
 pub trait Clipboard: Send + Sync {
     /// Whether there are files to paste. Quick, for enabling the Paste command.
     fn has_files(&self) -> bool;
@@ -39,8 +51,50 @@ pub trait Clipboard: Send + Sync {
 
     /// Tells the program the files were cut in that Bex has moved them, and empties the clipboard, so that a second
     /// paste doesn't look for them again. Asks. Not for copies.
-    fn files_were_moved(&self, reply: Reply<()>);
+    ///
+    /// Does nothing if something else is on the clipboard by now: moving can take a while.
+    fn files_were_moved(&self, files: FilesOnClipboard, reply: Reply<()>);
 
-    /// Calls back when the content changes, so that rows that were cut stop being dimmed.
+    /// Empties the clipboard if what Bex put there last is still on it. Quick, and on the thread of the `owner` window.
+    fn take_back(&self, owner: Owner) -> Result<()>;
+
+    /// Whether there is text to paste. Quick.
+    fn has_text(&self) -> bool;
+
+    /// Puts text on the clipboard. Quick, on the thread of the `owner` window, and fails like
+    /// [`set_files`](Self::set_files). Lines may end with `\n`: other programs get `\r\n`.
+    fn set_text(&self, owner: Owner, text: &str) -> Result<()>;
+
+    /// Asks for the text on the clipboard, with `\n` between lines. `None` if there is none.
+    fn text(&self, reply: Reply<Option<String>>);
+
+    /// Calls back when the content changes, whoever changed it.
     fn on_change(&self, changed: Changed) -> Result<Registration>;
+}
+
+/// The text of "Copy as path": every path in quotes, one per line, as Explorer writes it.
+pub fn paths_as_text<'a>(paths: impl IntoIterator<Item = &'a LocalPath>) -> String {
+    let mut text = String::new();
+    for path in paths {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push('"');
+        text.push_str(&path.display());
+        text.push('"');
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copy_as_path() {
+        let paths = [r"C:\a b.txt", r"\\nas\x"].map(|p| LocalPath::parse(p).unwrap());
+        assert_eq!(paths_as_text(&paths[..1]), "\"C:\\a b.txt\"");
+        assert_eq!(paths_as_text(&paths), "\"C:\\a b.txt\"\n\"\\\\nas\\x\"");
+        assert_eq!(paths_as_text(&[]), "");
+    }
 }
