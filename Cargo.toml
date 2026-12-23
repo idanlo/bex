@@ -74,6 +74,8 @@ memchr = "2.8"
 # --- bex-preview ------------------------------------------------------------
 
 # --- bex-term ---------------------------------------------------------------
+alacritty_terminal = { version = "0.26", default-features = false }
+rustix = { version = "1.1", features = ["fs"] } # only for tests on the Mac
 
 # --- bex-settings -----------------------------------------------------------
 
