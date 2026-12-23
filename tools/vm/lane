@@ -2,7 +2,7 @@
 # Exclusive use of one Windows test VM ("lane") at a time.
 #
 #   tools/vm/lane acquire [--owner NAME] [--wait SECONDS] [--lane N]   prints: LANE=<n> VM=<id> NAME=<vm name>
-#   tools/vm/lane release <n>
+#   tools/vm/lane release <n> [--owner NAME]   with --owner it refuses a lane that NAME does not hold
 #   tools/vm/lane touch <n>        keep a lock alive past 15 minutes
 #   tools/vm/lane status
 #
@@ -57,14 +57,29 @@ case "$cmd" in
     deadline=$(( $(date +%s) + wait ))
     [ -z "$only" ] || grep -q "^$only	" "$FILE" || die "no lane $only"
     until try_acquire "$owner" "$only"; do
-      [ "$(date +%s)" -lt "$deadline" ] || die "no free lane after ${wait}s (see: tools/vm/lane status)"
+      [ "$(date +%s)" -lt "$deadline" ] || die "no free lane after ${wait}s. You hold NO lane: do not use a VM and do not run 'lane release' (see: tools/vm/lane status)"
       sleep 5
     done
     ;;
   release)
-    [ $# -eq 1 ] || die "usage: lane release <n>"
-    rm -rf "$ROOT/$1.lock"
-    echo "released $1"
+    # Releasing a lane somebody else holds puts two people in one VM, so say who held it, and
+    # refuse when the caller names itself and is not the holder.
+    n="${1:-}"; [ -n "$n" ] || die "usage: lane release <n> [--owner NAME]"
+    shift; owner=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --owner) owner="${2:-}"; shift 2 ;;
+        *) die "usage: lane release <n> [--owner NAME]" ;;
+      esac
+    done
+    lock="$ROOT/$n.lock"
+    if [ ! -d "$lock" ]; then echo "lane $n was not held"; exit 0; fi
+    holder="$(cat "$lock/owner" 2>/dev/null || echo '?')"
+    if [ -n "$owner" ] && [ "$owner" != "$holder" ]; then
+      die "lane $n is held by $holder, not by $owner. Not released: you do not hold it."
+    fi
+    rm -rf "$lock"
+    echo "released $n (was held by $holder)"
     ;;
   touch)
     [ $# -eq 1 ] || die "usage: lane touch <n>"

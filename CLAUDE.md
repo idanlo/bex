@@ -33,6 +33,10 @@ or Win32" questions with code that ran.
    and gpui-component are Apache-2.0: ideas and small pieces are fine with the notice kept.
 8. **GPUI is pinned** to one git commit in the workspace `Cargo.toml`. Do not change it, and do not let another `gpui`
    in through a dependency (`cargo tree -d`).
+9. **No internet.** Bex runs on company PCs that have none. It opens no connection the user did not ask for: no update
+   check, telemetry or crash upload, nothing downloaded at run time or at first start, no cloud lookups (metadata
+   services, region discovery, certificate or font fetches of our own). The only network traffic is to the file shares
+   and S3 endpoints the user named. Everything Bex needs is inside the exe or already part of Windows 11.
 
 ## Commands
 
@@ -44,7 +48,8 @@ cargo clippy -p <crate> --all-targets -- -D warnings
 cargo check -p <crate> --target aarch64-pc-windows-msvc     the Windows code must type-check too
 tools/build-win [--release] [-p bex-cli]   cross-build and stage to ~/.cache/bex/out/<stage>/  (use this for any .exe)
 tools/vm/lane acquire --owner <you>        take a test VM: prints LANE=<n> VM=<id>
-tools/vm/lane release <n>                  give it back, always, also after a failure
+tools/vm/lane release <n> --owner <you>    give it back, always, also after a failure of your work. If `acquire`
+                                           itself failed you hold nothing: do not release, do not touch a VM
 ```
 
 `<stage>` is the name of your checkout's folder. In every VM that folder is `Z:\bex-out\<stage>\`.
