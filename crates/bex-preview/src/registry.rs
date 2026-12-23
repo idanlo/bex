@@ -9,13 +9,14 @@ use crate::api::{FileKind, Provider};
 
 /// Every provider, in the order they are tried: the first that [`handles`](Provider::handles) a kind and does not
 /// answer `Unsupported` wins. Cheap; providers hold no state worth sharing.
+#[allow(clippy::vec_init_then_push)] // each owner pushes under their own comment
 pub fn providers() -> Vec<Arc<dyn Provider>> {
-    #[allow(unused_mut)] // until the first provider lands
     let mut all: Vec<Arc<dyn Provider>> = Vec::new();
 
     // --- PDF, DOCX, spreadsheets, CSV, Markdown (src/pdf, src/docs) ---
 
     // --- slides (src/pptx) ---
+    all.push(Arc::new(crate::pptx::PptxProvider));
 
     // --- pictures, text, trees, cards (the pipeline's owner). Cards last: they take whatever is left. ---
 

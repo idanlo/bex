@@ -525,6 +525,13 @@ pub trait PagedDoc: Send + Sync {
         None
     }
 
+    /// Whether something on a page was left out or drawn as a stand-in, so that the UI can say "Simplified preview".
+    /// Quick; known once the page has been drawn, `false` before.
+    fn simplified(&self, page: usize) -> bool {
+        let _ = page;
+        false
+    }
+
     /// What this holds in memory now, for the cache's accounting. Quick.
     fn byte_len(&self) -> usize;
 }
