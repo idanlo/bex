@@ -240,7 +240,7 @@ fn weight(lines: &[TextLine]) -> usize {
 }
 
 impl TextFile {
-    /// Opens a source whose first bytes are `head`, at least [`BLOCK`] of them or all there are.
+    /// Opens a source whose first bytes are `head`, at least 64 KiB of them or all there are.
     pub fn new(source: Arc<dyn ByteSource>, head: &[u8], syntax: Option<Syntax>) -> Self {
         let len = source.len();
         let guess = encoding::guess(head, head.len() as u64 >= len);

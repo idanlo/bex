@@ -80,6 +80,13 @@ impl Texts {
     }
 }
 
+/// Short text without a mark that says how it is written: a path in a shortcut, a small settings file.
+pub(crate) fn decode_unmarked(bytes: &[u8]) -> String {
+    let guess = encoding::guess(bytes, true);
+    let text = bytes.get(guess.mark..).unwrap_or_default();
+    guess.encoding.decode_without_bom_handling(text).0.into()
+}
+
 impl Provider for Texts {
     fn name(&self) -> &'static str {
         "text"

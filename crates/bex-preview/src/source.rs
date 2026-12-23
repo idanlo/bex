@@ -13,6 +13,7 @@
 mod backend;
 mod window;
 
+pub(crate) use backend::identity;
 pub use backend::{BlockCache, BlockSource, FolderSource, SpoolSource, open};
 pub use window::WindowReader;
 

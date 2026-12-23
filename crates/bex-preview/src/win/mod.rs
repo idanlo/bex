@@ -8,7 +8,10 @@ pub mod wic;
 
 use std::sync::OnceLock;
 
-use windows::Win32::System::Com::CoIncrementMTAUsage;
+use windows::Win32::System::{
+    Com::CoIncrementMTAUsage,
+    Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST},
+};
 
 /// Makes COM usable on every thread that has not chosen otherwise, for as long as Bex runs. Quick after the first call.
 ///
@@ -22,4 +25,14 @@ fn com() {
             log::error!("COM is not available for previews: {e}");
         }
     });
+}
+
+/// Puts the calling thread behind the ones that somebody waits for.
+///
+/// Not Windows' background mode, which also slows down reading: the next picture would then come too late to be of use.
+pub fn lower_priority() {
+    // SAFETY: a handle that always means this thread.
+    if let Err(e) = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) } {
+        log::debug!("can't lower the priority: {e}");
+    }
 }
