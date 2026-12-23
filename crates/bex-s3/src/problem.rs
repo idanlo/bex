@@ -13,6 +13,8 @@ use bex_settings::{Connection, SignIn, Trust};
 pub enum Problem {
     /// There are no keys: the profile has none, the variables are not set, or the saved secret is gone.
     NoSignIn,
+    /// The profile gets its keys from the AWS CLI, which isn't on this PC.
+    NoAwsCli,
     /// The server doesn't know the access key ID.
     WrongKey,
     /// The secret doesn't belong to the access key ID.
@@ -81,6 +83,7 @@ pub enum Problem {
 /// All but `ClockWrong`, with the word that stands for each in an error's text.
 const WORDS: &[(Problem, &str)] = &[
     (Problem::NoSignIn, "NoSignIn"),
+    (Problem::NoAwsCli, "NoAwsCli"),
     (Problem::WrongKey, "WrongKey"),
     (Problem::WrongSecret, "WrongSecret"),
     (Problem::SignInExpired, "SignInExpired"),
@@ -134,7 +137,8 @@ impl Problem {
         if error.is_cancelled() {
             return Some(Self::Cancelled);
         }
-        let (word, _) = error.text()?.split_once(": ")?;
+        let text = error.text()?;
+        let word = text.split_once(": ").map_or(text, |(word, _)| word);
         if let Some(seconds) = word.strip_prefix(CLOCK) {
             return Some(Self::ClockWrong {
                 seconds: seconds.parse().ok()?,
@@ -150,6 +154,7 @@ impl Problem {
     pub fn kind(self) -> ErrorKind {
         match self {
             Self::NoSignIn
+            | Self::NoAwsCli
             | Self::WrongKey
             | Self::WrongSecret
             | Self::SignInExpired
@@ -187,6 +192,7 @@ impl Problem {
         matches!(
             self,
             Self::NoSignIn
+                | Self::NoAwsCli
                 | Self::WrongKey
                 | Self::WrongSecret
                 | Self::NoAccess
@@ -227,6 +233,16 @@ impl Problem {
                     "This needs a sign-in, and this location is set to use none."
                 ),
             },
+            Self::NoAwsCli => {
+                let name = match &connection.sign_in {
+                    SignIn::Profile(name) => name.as_str(),
+                    _ => "",
+                };
+                write!(
+                    out,
+                    "The profile {name} signs in through the AWS CLI, which isn't installed on this PC."
+                )
+            }
             Self::WrongKey => write!(out, "S3 doesn't recognize this access key."),
             Self::WrongSecret => write!(out, "The secret key doesn't match the access key."),
             Self::SignInExpired => match &connection.sign_in {
@@ -446,15 +462,10 @@ impl From<Fault> for Error {
                 .map_or("Other", |(_, word)| word)
                 .to_owned(),
         };
-        let separator = if fault.code.is_empty() || fault.message.is_empty() {
-            ""
-        } else {
-            ": "
-        };
-        let error = error.with_text(format!(
-            "{word}: {}{separator}{}",
-            fault.code, fault.message
-        ));
+        let parts = [&word, &fault.code, &fault.message];
+        let parts: Vec<_> = parts.iter().filter(|p| !p.is_empty()).collect();
+        let text: Vec<_> = parts.iter().map(|part| part.as_str()).collect();
+        let error = error.with_text(text.join(": "));
         if fault.status == 0 {
             error
         } else {

@@ -29,6 +29,8 @@ const SPARE_SECONDS: i64 = 120;
 /// A program that hands out keys may have to ask a server, or even the person.
 const PROGRAM_TIME: Duration = Duration::from_secs(60);
 
+const AWS_CLI: &str = "the AWS CLI";
+
 /// The keys of one connection. Loaded when first needed, on the thread that needs them.
 pub(crate) struct Keys {
     sign_in: SignIn,
@@ -181,7 +183,7 @@ impl Keys {
             command
                 .args(["configure", "export-credentials", "--format", "process"])
                 .args(["--profile", name]);
-            return keys_from_program(command, "the AWS CLI", stop);
+            return keys_from_program(command, AWS_CLI, stop);
         }
         if let Some(line) = get("credential_process") {
             let command = command_from_line(line).ok_or_else(|| {
@@ -241,7 +243,14 @@ fn keys_from_program(mut command: Command, what: &str, stop: &Stop) -> Result<Cr
     }
     let child = command.spawn().map_err(|e| {
         let name = command.get_program().to_string_lossy().into_owned();
-        refuse(format!("can't start {name}: {e}"))
+        let fault = refuse(format!("can't start {name}: {e}"));
+        if what == AWS_CLI && e.kind() == std::io::ErrorKind::NotFound {
+            return Fault {
+                problem: Problem::NoAwsCli,
+                ..fault
+            };
+        }
+        fault
     })?;
     let (ok, output, errors) = run(child, stop).map_err(|fault| match fault.problem {
         Problem::Cancelled => fault,

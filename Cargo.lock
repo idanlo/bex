@@ -38,6 +38,7 @@ version = "0.1.0"
 dependencies = [
  "bex-core",
  "bex-platform",
+ "bex-s3",
  "bex-settings",
 ]
 

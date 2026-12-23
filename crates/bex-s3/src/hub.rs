@@ -9,7 +9,7 @@ use std::{
 
 use bex_core::{
     backend::Backends,
-    error::{Error, ErrorKind, Result},
+    error::{Error, Result},
     job::Cancel,
     location::{ConnId, Location, Scheme},
 };
@@ -185,7 +185,8 @@ impl S3 {
             .iter()
             .any(|c| c.id != connection.id && c.name.eq_ignore_ascii_case(&connection.name));
         if is_taken || connection.name.is_empty() {
-            return Err(ErrorKind::AlreadyExists.into());
+            let why = "the name is missing or belongs to another S3 location";
+            return Err(Fault::new(Problem::AlreadyExists, why).into());
         }
         if connection.id.is_empty() {
             connection.id = format!("{:016x}", RandomState::new().hash_one(&connection.name));
