@@ -61,6 +61,8 @@ Three rules follow from the table, and they apply to every crate:
 | Network drives | First-class in version 1: mapped drives and `\\server\share` paths list, copy and preview without ever freezing the window, a copy survives a dropped connection, and one rule (`Caps::remote` plus a setting) decides what may be read unasked | The user works on network drives every day. Tested between two VMs over SMB, with the serving VM paused to play a dead server |
 | SFTP, FTP | Not in version 1. `Backend` and `Location` leave room for another scheme | Asked on 24 December; the answer named network drives only |
 | Two folders side by side | Later | The user: "not critical for the first version" |
+| No internet | Bex opens no connection the user did not ask for: no update check, telemetry or crash upload, nothing downloaded at run time or first start, no cloud lookups. The only traffic is to file shares and S3 endpoints the user named; HTML previews load nothing from the network | The user's PCs are on a company network with no internet (their definition of done, 24 December). Checked before a build is handed over by running it with outbound connections logged |
+| How it ships | One `bex.exe` for x86-64 that runs from any folder with nothing to install. A zip or an installer only for a part that cannot live inside the exe | The user's definition of done, 24 December: "ideally a standalone exe but an installer is fine", and it must "just work" on a PC with no internet |
 
 ## 3. Crates
 
