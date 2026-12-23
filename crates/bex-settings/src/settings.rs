@@ -1,0 +1,229 @@
+//! What the Settings page shows.
+
+use bex_core::location::Location;
+use serde::{Deserialize, Serialize};
+
+use crate::{Document, Place};
+
+/// Every option of the Settings page (ux-spec.md, section 18), with its default. In `settings.json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Light, dark, or as Windows is set.
+    pub theme: Theme,
+    /// Height of a row in Details.
+    pub row_height: RowHeight,
+    /// Whether anything moves.
+    pub animation: Animation,
+
+    /// Where the tabs are.
+    pub tab_position: TabPosition,
+    /// Show names on tabs down the side, not only icons.
+    pub side_tab_names: bool,
+
+    /// Show file name extensions. On, unlike in Windows, because hiding them helps malware look like documents.
+    pub show_extensions: bool,
+    /// Show hidden items.
+    pub show_hidden: bool,
+    /// Show protected system files.
+    pub show_protected: bool,
+    /// Count the sizes of folders in view.
+    pub folder_sizes: bool,
+    /// Ask before moving items to the recycle bin. Deleting permanently always asks.
+    pub confirm_recycle: bool,
+
+    /// What a new tab shows.
+    pub new_tab: NewTab,
+    /// Reopen the tabs from last time.
+    pub reopen_tabs: bool,
+    /// Folders that other programs open come to Bex.
+    pub open_folders_from_other_apps: bool,
+
+    /// The preview pane is open.
+    pub preview_pane: bool,
+    /// Larger files are not previewed.
+    pub preview_limit: PreviewLimit,
+    /// Preview Office files.
+    pub preview_office: bool,
+
+    /// The shell of a new terminal tab, by the name that the terminal gives it. `None`: the first one found.
+    pub default_shell: Option<String>,
+    /// Text size in the terminal, in pixels at 100%.
+    pub terminal_text_size: u8,
+    /// Warn before several lines are pasted into a terminal.
+    pub confirm_paste_lines: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: Theme::System,
+            row_height: RowHeight::Default,
+            animation: Animation::System,
+            tab_position: TabPosition::Top,
+            side_tab_names: true,
+            show_extensions: true,
+            show_hidden: false,
+            show_protected: false,
+            folder_sizes: true,
+            confirm_recycle: false,
+            new_tab: NewTab::Home,
+            reopen_tabs: true,
+            open_folders_from_other_apps: false,
+            preview_pane: false,
+            preview_limit: PreviewLimit::Mb100,
+            preview_office: true,
+            default_shell: None,
+            terminal_text_size: 13,
+            confirm_paste_lines: true,
+        }
+    }
+}
+
+impl Document for Settings {
+    const FILE: &'static str = "settings.json";
+}
+
+/// Light or dark.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Theme {
+    /// As Windows is set.
+    #[default]
+    System,
+    /// Always light.
+    Light,
+    /// Always dark.
+    Dark,
+}
+
+/// Height of a row in Details.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RowHeight {
+    /// 28 pixels.
+    #[default]
+    Default,
+    /// 24 pixels.
+    Compact,
+    /// 32 pixels.
+    Comfortable,
+}
+
+impl RowHeight {
+    /// Pixels at 100%.
+    pub fn pixels(self) -> f32 {
+        match self {
+            Self::Default => 28.0,
+            Self::Compact => 24.0,
+            Self::Comfortable => 32.0,
+        }
+    }
+}
+
+/// Whether anything moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Animation {
+    /// As Windows is set.
+    #[default]
+    System,
+    /// Nothing moves.
+    Off,
+}
+
+/// Where the tabs are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TabPosition {
+    /// Along the top.
+    #[default]
+    Top,
+    /// Down the side.
+    Side,
+}
+
+/// What a new tab shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NewTab {
+    /// Home.
+    #[default]
+    Home,
+    /// This PC.
+    ThisPc,
+    /// Always the same folder.
+    Folder(Place),
+    /// The folder of the current tab.
+    SameAsCurrent,
+}
+
+impl NewTab {
+    /// The place to open, given that of the current tab.
+    pub fn location(&self, current: &Location) -> Location {
+        match self {
+            Self::Home => Location::Home,
+            Self::ThisPc => Location::ThisPc,
+            Self::Folder(place) => place.0.clone(),
+            Self::SameAsCurrent => current.clone(),
+        }
+    }
+}
+
+/// Up to which size files are previewed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PreviewLimit {
+    /// 20 MB.
+    Mb20,
+    /// 100 MB.
+    #[default]
+    Mb100,
+    /// 1 GB.
+    Gb1,
+    /// Any size.
+    None,
+}
+
+impl PreviewLimit {
+    /// The largest size to preview, if there is a limit.
+    pub fn bytes(self) -> Option<u64> {
+        match self {
+            Self::Mb20 => Some(20 << 20),
+            Self::Mb100 => Some(100 << 20),
+            Self::Gb1 => Some(1 << 30),
+            Self::None => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_file_is_readable_and_comes_back() {
+        let folder = Location::parse(r"D:\work").unwrap();
+        let settings = Settings {
+            new_tab: NewTab::Folder(folder.clone().into()),
+            theme: Theme::Dark,
+            ..Default::default()
+        };
+        let text = serde_json::to_string_pretty(&settings).unwrap();
+        assert!(
+            text.contains(r#""theme": "dark""#) && text.contains(r#""preview_limit": "mb100""#),
+            "{text}"
+        );
+        assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), settings);
+        assert_eq!(settings.new_tab.location(&Location::Home), folder);
+        assert_eq!(NewTab::SameAsCurrent.location(&folder), folder);
+    }
+
+    #[test]
+    fn an_empty_file_means_defaults() {
+        assert_eq!(
+            serde_json::from_str::<Settings>("{}").unwrap(),
+            Settings::default()
+        );
+    }
+}
