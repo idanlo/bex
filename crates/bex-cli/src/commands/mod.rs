@@ -3,6 +3,7 @@
 mod format;
 mod list;
 mod places;
+mod preview_pptx;
 mod sortcheck;
 mod stat;
 mod sys;
@@ -17,6 +18,7 @@ pub const COMMANDS: &[Command] = &[
     sortcheck::COMMAND,
     format::COMMAND,
     sys::COMMAND,
+    preview_pptx::COMMAND,
 ];
 
 /// Milliseconds with one decimal more than anyone needs.

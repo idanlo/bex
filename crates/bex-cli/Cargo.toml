@@ -13,3 +13,7 @@ workspace = true
 bex-core = { workspace = true }
 bex-platform = { workspace = true }
 bex-settings = { workspace = true }
+
+# preview-pptx.
+bex-preview = { workspace = true }
+flate2 = { workspace = true }
