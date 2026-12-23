@@ -11,6 +11,35 @@ workspace = true
 
 [dependencies]
 bex-core = { workspace = true }
+log = { workspace = true }
+memchr = { workspace = true }
+parking_lot = { workspace = true }
+# PDF, DOCX, spreadsheets, Markdown
+bex-platform = { workspace = true }
+calamine = { workspace = true }
+chardetng = { workspace = true }
+encoding_rs = { workspace = true }
+hayro = { workspace = true }
+image = { workspace = true }
+pulldown-cmark = { workspace = true }
+quick-xml = { workspace = true }
+zip = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+# PDF: Windows.Data.Pdf as the fallback, DirectWrite to find fonts
+windows = { workspace = true, features = [
+    "Data_Pdf",
+    "Foundation",
+    "Graphics_Imaging",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Graphics_DirectWrite",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_WinRT",
+] }
+windows-core = { workspace = true }
+windows-future = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

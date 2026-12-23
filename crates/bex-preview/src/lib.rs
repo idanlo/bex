@@ -20,6 +20,7 @@ pub mod registry;
 pub mod source;
 
 // --- PDF, DOCX, spreadsheets, CSV, Markdown ---
+pub mod pdf;
 
 // --- slides ---
 

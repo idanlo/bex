@@ -91,6 +91,13 @@ pub enum Block {
         /// The item's text.
         text: Rich,
     },
+    /// A further paragraph, picture or block of code that belongs to a list item, `depth` levels in.
+    InItem {
+        /// The depth of the item it belongs to.
+        depth: u8,
+        /// The block.
+        block: Box<Block>,
+    },
     /// Quoted paragraphs.
     Quote(Vec<Block>),
     /// A block of code, with its language if the document names one.
@@ -101,9 +108,23 @@ pub enum Block {
         rows: Vec<Vec<Rich>>,
         /// How many rows at the top are headers.
         header_rows: u8,
+        /// The first column is the rightmost one.
+        rtl: bool,
     },
     /// A picture in the flow, with its size in points as the document wants it.
     Picture(Arc<Bitmap>, (f32, f32)),
+    /// Room for a picture that is still being decoded. The next list of blocks has it.
+    PictureSpace((f32, f32)),
+    /// A picture in a file of its own, next to the document: Markdown.
+    ///
+    /// The path uses `/`, is relative to the document's folder and does not leave it. The provider never opens it;
+    /// whoever shows the block may send it through the pipeline like any picture, or show the text.
+    PictureFile {
+        /// The path.
+        path: Arc<str>,
+        /// What the document says the picture shows. May be empty.
+        alt: Arc<str>,
+    },
     /// A picture that is not shown, with the reason as text: remote, missing, unsupported.
     PictureMissing(Arc<str>),
     /// A horizontal line.
@@ -173,8 +194,19 @@ pub trait TableDoc: Send + Sync {
     /// The rows of `range` in a sheet, or `None` if not all of them are in memory. Quick.
     fn rows(&self, sheet: usize, range: Range<u64>) -> Option<Arc<[TableRow]>>;
 
-    /// Loads `range` of a sheet. Blocks.
+    /// Loads `range` of a sheet, as far as it exists. Blocks.
     fn fetch(&self, sheet: usize, range: Range<u64>, cancel: &Cancel) -> Result<(), Fail>;
+
+    /// Finds the end of a sheet, so that the scrollbar is right: run it once the first rows are on screen. Blocks.
+    ///
+    /// Calls `grown` from time to time, when [`sheets`](Self::sheets) has more rows than before. Rows found this way are
+    /// not necessarily in memory: `fetch` them when they are to be shown.
+    fn read_to_end(
+        &self,
+        sheet: usize,
+        cancel: &Cancel,
+        grown: &mut dyn FnMut(),
+    ) -> Result<(), Fail>;
 
     /// What this holds in memory now. Quick.
     fn byte_len(&self) -> usize;
