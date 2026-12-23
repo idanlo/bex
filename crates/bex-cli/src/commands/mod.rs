@@ -1,11 +1,16 @@
 //! The subcommands, one file each.
 
 mod format;
+mod icon;
 mod list;
+mod menu;
+mod open;
 mod places;
 mod sortcheck;
 mod stat;
 mod sys;
+mod thumb;
+mod typename;
 
 use crate::Command;
 
@@ -17,6 +22,14 @@ pub const COMMANDS: &[Command] = &[
     sortcheck::COMMAND,
     format::COMMAND,
     sys::COMMAND,
+    icon::COMMAND,
+    thumb::COMMAND,
+    typename::COMMAND,
+    menu::COMMAND,
+    open::OPEN,
+    open::PROPS,
+    open::NEW_ITEMS,
+    open::EVENTS,
 ];
 
 /// Milliseconds with one decimal more than anyone needs.
