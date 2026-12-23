@@ -1,6 +1,6 @@
 //! Stand-ins for services that have no implementation yet.
 
-use std::{ops::ControlFlow, sync::Arc};
+use std::sync::Arc;
 
 use bex_core::{
     error::{Error, Result},
@@ -101,22 +101,6 @@ impl RecycleBin for Unsupported {
         no()
     }
     fn restore(&self, _: &[Recycled]) -> Result<Vec<Result<()>>> {
-        no()
-    }
-}
-
-impl FastOps for Unsupported {
-    fn rename(&self, _: &LocalPath, _: &LocalPath, _: bool) -> Result<()> {
-        no()
-    }
-    fn copy(
-        &self,
-        _: &LocalPath,
-        _: &LocalPath,
-        _: bool,
-        _: &JobCtl,
-        _: &mut dyn FnMut(u64) -> ControlFlow<()>,
-    ) -> Result<()> {
         no()
     }
 }

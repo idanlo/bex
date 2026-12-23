@@ -2,11 +2,27 @@
 
 use std::ops::ControlFlow;
 
-use bex_core::{error::Result, job::JobCtl, path::LocalPath};
+use bex_core::{
+    entry::{Attrs, Entry, Time},
+    error::{Error, Result},
+    job::JobCtl,
+    name::Name,
+    path::LocalPath,
+};
+
+use crate::Owner;
+
+/// What a file is called while its new content is written next to it: `report.pdf.bex-partial`.
+///
+/// A folder view can leave out names that end like this. One that stays behind means that Bex was killed in the middle.
+pub const PARTIAL_SUFFIX: &str = ".bex-partial";
 
 /// The quick ways to rename and copy files on disks and shares (windows-shell.md, section 8).
 ///
-/// `LocalBackend` is built on it. The operations engine uses it directly for its pause and progress.
+/// `LocalBackend` is built on it. The operations engine uses it directly for its pause and progress, and for what the
+/// `Backend` interface has no words for: links, the dates of folders, who has a file open.
+///
+/// Everything here blocks. Nothing here follows a link that is the item itself.
 pub trait FastOps: Send + Sync {
     /// Renames or moves within a volume in one step. Blocks.
     ///
@@ -25,4 +41,112 @@ pub trait FastOps: Send + Sync {
         job: &JobCtl,
         progress: &mut dyn FnMut(u64) -> ControlFlow<()>,
     ) -> Result<()>;
+
+    /// [`copy`](Self::copy) for a caller that knows the file from a listing, which saves asking for it once more.
+    ///
+    /// With `replace`, the old file stays complete until the new one is, also when this fails.
+    fn copy_known(
+        &self,
+        from: &LocalPath,
+        known: &Entry,
+        to: &LocalPath,
+        replace: bool,
+        job: &JobCtl,
+        progress: &mut dyn FnMut(u64) -> ControlFlow<()>,
+    ) -> Result<()> {
+        let _ = known;
+        self.copy(from, to, replace, job, progress)
+    }
+
+    /// Makes the same symbolic link or junction somewhere else. What it leads to is not touched, and not looked at.
+    ///
+    /// `AccessDenied` for symbolic links when Windows wants an administrator or its developer mode for that.
+    fn copy_link(&self, from: &LocalPath, to: &LocalPath) -> Result<()> {
+        let _ = (from, to);
+        Err(Error::unsupported())
+    }
+
+    /// Whether the item is a link or junction right now. Asked before going into a folder that will be emptied, since
+    /// the listing it comes from may be minutes old.
+    fn is_link(&self, path: &LocalPath) -> Result<bool> {
+        let _ = path;
+        Err(Error::unsupported())
+    }
+
+    /// Gives a folder its date and attributes. After its content has arrived, because that changes the date.
+    fn finish_folder(&self, folder: &LocalPath, modified: Time, attrs: Attrs) -> Result<()> {
+        let _ = (folder, modified, attrs);
+        Err(Error::unsupported())
+    }
+
+    /// Deletes one file, link or empty folder for good, also a read-only one. A link goes, what it leads to stays.
+    fn delete(&self, path: &LocalPath) -> Result<()> {
+        let _ = path;
+        Err(Error::unsupported())
+    }
+
+    /// Takes away or sets the read-only attribute.
+    fn set_read_only(&self, path: &LocalPath, on: bool) -> Result<()> {
+        let _ = (path, on);
+        Err(Error::unsupported())
+    }
+
+    /// Where a path really leads, with links, mapped letters and substituted drives resolved. The item has to exist.
+    fn real_path(&self, path: &LocalPath) -> Result<LocalPath> {
+        let _ = path;
+        Err(Error::unsupported())
+    }
+
+    /// The names of the programs that have a file open, as Task Manager shows them. Empty if nobody knows.
+    fn used_by(&self, path: &LocalPath) -> Vec<String> {
+        let _ = path;
+        Vec::new()
+    }
+
+    /// Does what needs an administrator, after Windows has asked for one. One question for all tasks.
+    ///
+    /// `Err` with kind `Cancelled` if the person said no. Otherwise one result per task.
+    fn as_administrator(&self, owner: Owner, tasks: &[AdminTask]) -> Result<Vec<Result<()>>> {
+        let _ = (owner, tasks);
+        Err(Error::unsupported())
+    }
+}
+
+/// Something for [`FastOps::as_administrator`]. The names of new items never replace anything: they get a number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AdminTask {
+    /// Copies an item with everything in it.
+    Copy {
+        /// What.
+        from: LocalPath,
+        /// The folder it goes into.
+        into: LocalPath,
+        /// Its name there.
+        name: Name,
+    },
+    /// Moves or renames an item.
+    Move {
+        /// What.
+        from: LocalPath,
+        /// The folder it goes into.
+        into: LocalPath,
+        /// Its name there.
+        name: Name,
+    },
+    /// Deletes an item for good, with everything in it.
+    Delete(LocalPath),
+    /// Makes an empty folder.
+    NewFolder {
+        /// Where.
+        into: LocalPath,
+        /// Its name.
+        name: Name,
+    },
+    /// Makes an empty file.
+    NewFile {
+        /// Where.
+        into: LocalPath,
+        /// Its name.
+        name: Name,
+    },
 }

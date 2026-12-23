@@ -36,7 +36,7 @@ use windows::Win32::{
     },
 };
 
-use super::{error, pcwstr, places};
+use super::{error, file_ops, pcwstr, places};
 use crate::{
     DriveKind,
     listing::{self, Class},
@@ -46,8 +46,6 @@ use crate::{
 ///
 /// One value serves one drive or share, because [`caps`](Backend::caps) depends on it. Make them with
 /// [`register_disks`](crate::register_disks).
-///
-/// Deleting, renaming, writing and copying answer `Unsupported` so far.
 pub struct LocalBackend {
     root: LocalPath,
     /// This file system refused to give file ids once, and is not asked again.
@@ -101,7 +99,11 @@ fn path(at: &Location) -> Result<&LocalPath> {
 }
 
 /// Opens a file or folder. `flags` decides whether a link is followed.
-fn open(path: &LocalPath, access: u32, flags: FILE_FLAGS_AND_ATTRIBUTES) -> Result<OwnedHandle> {
+pub fn open(
+    path: &LocalPath,
+    access: u32,
+    flags: FILE_FLAGS_AND_ATTRIBUTES,
+) -> Result<OwnedHandle> {
     let path = path.to_win32();
     // Without BACKUP_SEMANTICS folders can't be opened.
     let flags = flags | FILE_FLAG_BACKUP_SEMANTICS;
@@ -143,7 +145,7 @@ unsafe fn ask<T: Default>(file: &OwnedHandle, class: FILE_INFO_BY_HANDLE_CLASS) 
     Ok(info)
 }
 
-fn attributes(file: &OwnedHandle) -> Result<FILE_ATTRIBUTE_TAG_INFO> {
+pub fn attributes(file: &OwnedHandle) -> Result<FILE_ATTRIBUTE_TAG_INFO> {
     // SAFETY: the structure of this class, made of integers.
     unsafe { ask(file, FileAttributeTagInfo) }
 }
@@ -336,20 +338,87 @@ impl Backend for LocalBackend {
         Ok(Box::new(file.take(range.end.saturating_sub(range.start))))
     }
 
-    fn open_write(&self, _: &Location, _: &WriteOpts) -> Result<Box<dyn Sink + '_>> {
-        Err(Error::unsupported())
+    fn open_write(&self, at: &Location, options: &WriteOpts) -> Result<Box<dyn Sink + '_>> {
+        let sink = file_ops::FileSink::create(path(at)?, options).map_err(|e| e.at(at))?;
+        Ok(Box::new(sink))
     }
 
     fn create_dir(&self, at: &Location) -> Result<()> {
         fs::create_dir(path(at)?.to_path_buf()).map_err(|e| Error::from(e).at(at))
     }
 
-    fn delete(&self, _: &Location) -> Result<()> {
-        Err(Error::unsupported())
+    fn delete(&self, at: &Location) -> Result<()> {
+        file_ops::delete(path(at)?, false).map_err(|e| e.at(at))
     }
 
-    fn delete_many(&self, _: &[Location], _: &Cancel) -> Result<Vec<(Location, Error)>> {
-        Err(Error::unsupported())
+    fn delete_many(&self, items: &[Location], cancel: &Cancel) -> Result<Vec<(Location, Error)>> {
+        let mut failed = Vec::new();
+        for item in items {
+            self.delete_tree(item, None, cancel, &mut failed)?;
+        }
+        Ok(failed)
+    }
+
+    fn rename(&self, from: &Location, to: &Location, replace: bool) -> Result<()> {
+        file_ops::rename(path(from)?, path(to)?, replace).map_err(|e| e.at(from))
+    }
+
+    fn copy_native(
+        &self,
+        from: &Location,
+        to: &Location,
+        cancel: &Cancel,
+        progress: &mut dyn FnMut(u64) -> ControlFlow<()>,
+    ) -> Result<()> {
+        file_ops::copy_native(path(from)?, path(to)?, cancel, progress).map_err(|e| e.at(from))
+    }
+}
+
+impl LocalBackend {
+    /// Deletes an item with everything in it, but not what links in it lead to. `known` is its entry from a listing.
+    fn delete_tree(
+        &self,
+        at: &Location,
+        known: Option<&Entry>,
+        cancel: &Cancel,
+        failed: &mut Vec<(Location, Error)>,
+    ) -> Result<()> {
+        cancel.check()?;
+        let is_folder = match known {
+            Some(entry) => Ok(entry.kind.is_container() && !entry.attrs.is_link()),
+            None => self
+                .stat(at)
+                .map(|entry| entry.kind.is_container() && !entry.attrs.is_link()),
+        };
+        let before = failed.len();
+        let result = is_folder.and_then(|is_folder| {
+            if is_folder {
+                let mut all = Vec::new();
+                self.list(at, cancel, &mut |batch| {
+                    all.extend(batch);
+                    ControlFlow::Continue(())
+                })?;
+                for entry in &all {
+                    match at.child(&entry.name, entry.kind) {
+                        Some(child) => self.delete_tree(&child, Some(entry), cancel, failed)?,
+                        None => failed.push((at.clone(), Error::from(ErrorKind::Other))),
+                    }
+                }
+            }
+            // With something left in it, it can't go, and the reason is known already.
+            if failed.len() > before {
+                return Ok(());
+            }
+            file_ops::delete(path(at)?, true).map_err(|e| e.at(at))
+        });
+        match result {
+            Err(e) if e.is_cancelled() => Err(e),
+            Err(e) => {
+                failed.push((at.clone(), e));
+                Ok(())
+            }
+            Ok(()) => Ok(()),
+        }
     }
 }
 

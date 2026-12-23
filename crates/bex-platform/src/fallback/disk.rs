@@ -17,9 +17,9 @@ use bex_core::{
     path::LocalPath,
 };
 
-/// Lists and reads disks with `std::fs`, one system call per file. For tests and for the Mac.
-///
-/// It can't write yet: deleting, renaming and copying come with the file operations.
+use super::file_ops;
+
+/// Disks through `std::fs`, one system call per file. For tests and for the Mac.
 pub struct StdDisk {
     root: LocalPath,
 }
@@ -68,6 +68,8 @@ impl Backend for StdDisk {
     fn caps(&self) -> Caps {
         Caps {
             real_paths: true,
+            rename: true,
+            set_times: true,
             write: true,
             ..Caps::default()
         }
@@ -139,20 +141,40 @@ impl Backend for StdDisk {
         Ok(Box::new(file.take(range.end.saturating_sub(range.start))))
     }
 
-    fn open_write(&self, _: &Location, _: &WriteOpts) -> Result<Box<dyn Sink + '_>> {
-        Err(Error::unsupported())
+    fn open_write(&self, at: &Location, options: &WriteOpts) -> Result<Box<dyn Sink + '_>> {
+        let sink = file_ops::FileSink::create(path(at)?, options).map_err(|e| e.at(at))?;
+        Ok(Box::new(sink))
     }
 
     fn create_dir(&self, at: &Location) -> Result<()> {
         fs::create_dir(path(at)?.to_path_buf()).map_err(|e| Error::from(e).at(at))
     }
 
-    fn delete(&self, _: &Location) -> Result<()> {
-        Err(Error::unsupported())
+    fn delete(&self, at: &Location) -> Result<()> {
+        file_ops::delete(path(at)?).map_err(|e| e.at(at))
     }
 
-    fn delete_many(&self, _: &[Location], _: &Cancel) -> Result<Vec<(Location, Error)>> {
-        Err(Error::unsupported())
+    fn delete_many(&self, items: &[Location], cancel: &Cancel) -> Result<Vec<(Location, Error)>> {
+        let mut failed = Vec::new();
+        for item in items {
+            cancel.check()?;
+            let path = path(item)?.to_path_buf();
+            let deleted = fs::symlink_metadata(&path).and_then(|about| {
+                if about.is_dir() {
+                    fs::remove_dir_all(&path) // doesn't follow links
+                } else {
+                    fs::remove_file(&path)
+                }
+            });
+            if let Err(e) = deleted {
+                failed.push((item.clone(), Error::from(e).at(item)));
+            }
+        }
+        Ok(failed)
+    }
+
+    fn rename(&self, from: &Location, to: &Location, replace: bool) -> Result<()> {
+        file_ops::rename(path(from)?, path(to)?, replace).map_err(|e| e.at(from))
     }
 }
 
@@ -230,5 +252,60 @@ mod tests {
                 .unwrap_err()
                 .is_cancelled()
         );
+    }
+
+    #[test]
+    fn writes_renames_and_deletes() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = Location::Local(LocalPath::from_path(temp.path()).unwrap());
+        let disk = StdDisk::new(folder.local().unwrap().root());
+        let at = |name: &str| folder.child(name, Kind::File).unwrap();
+        let write = |name: &str, text: &str, replace: bool| {
+            let options = WriteOpts {
+                replace,
+                modified: Some(Time::from_unix(1_000_000_000, 0)),
+                ..Default::default()
+            };
+            let mut sink = disk.open_write(&at(name), &options)?;
+            io::Write::write_all(&mut sink, text.as_bytes())?;
+            sink.commit()
+        };
+        let names = || {
+            let mut names: Vec<_> = fs::read_dir(temp.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        write("a", "one", false).unwrap();
+        assert_eq!(
+            disk.stat(&at("a")).unwrap().modified.unix_seconds(),
+            Some(1_000_000_000)
+        );
+        assert_eq!(
+            write("a", "two", false).unwrap_err().kind(),
+            ErrorKind::AlreadyExists
+        );
+        write("a", "three", true).unwrap();
+        drop(disk.open_write(&at("b"), &WriteOpts::default()).unwrap());
+        assert_eq!(names(), ["a"]);
+        assert_eq!(fs::read(temp.path().join("a")).unwrap(), b"three");
+
+        write("b", "", false).unwrap();
+        assert_eq!(
+            disk.rename(&at("a"), &at("b"), false).unwrap_err().kind(),
+            ErrorKind::AlreadyExists
+        );
+        disk.rename(&at("a"), &at("b"), true).unwrap();
+        disk.create_dir(&at("d")).unwrap();
+        disk.rename(&at("b"), &at("d").child("b", Kind::File).unwrap(), false)
+            .unwrap();
+        assert!(disk.delete(&at("d")).is_err());
+        let failed = disk
+            .delete_many(&[at("d"), at("nope")], &Cancel::new())
+            .unwrap();
+        assert_eq!((failed.len(), failed[0].1.kind()), (1, ErrorKind::NotFound));
+        assert!(names().is_empty());
     }
 }

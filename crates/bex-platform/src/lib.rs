@@ -50,8 +50,8 @@ pub use clipboard::{Clipboard, FileIntent, FilesOnClipboard};
 pub use drag_drop::{
     DragDrop, DragImage, DragState, DropEffects, DropEvent, DropHandler, default_drop_effect,
 };
-pub use fallback::{MemorySecrets, StdDisk};
-pub use fast_ops::FastOps;
+pub use fallback::{MemorySecrets, StdDisk, StdFileOps};
+pub use fast_ops::{AdminTask, FastOps, PARTIAL_SUFFIX};
 pub use format::Format;
 pub use images::{IconOf, Icons, Image, ThumbnailRequest, Thumbnails};
 pub use places::{Drive, DriveKind, KnownFolder, Places, VolumeInfo, VolumeProbe};
@@ -144,8 +144,8 @@ impl Services {
             shell: Arc::new(Unsupported),
             clipboard: Arc::new(Unsupported),
             drag_drop: Arc::new(Unsupported),
-            recycle_bin: Arc::new(Unsupported),
-            fast_ops: Arc::new(Unsupported),
+            recycle_bin: Arc::new(win::file_operation::WindowsRecycleBin),
+            fast_ops: Arc::new(win::file_ops::WindowsFileOps),
             watcher: Arc::new(Unsupported),
             format: Arc::new(win::format::WindowsFormat),
             system: Arc::new(win::system::WindowsSystem),
@@ -170,7 +170,7 @@ impl Services {
             clipboard: Arc::new(Unsupported),
             drag_drop: Arc::new(Unsupported),
             recycle_bin: Arc::new(Unsupported),
-            fast_ops: Arc::new(Unsupported),
+            fast_ops: Arc::new(StdFileOps),
             watcher: Arc::new(Unsupported),
             format: Arc::new(fallback::GenericFormat),
             system: Arc::new(fallback::GenericSystem),

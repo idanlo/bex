@@ -1,6 +1,8 @@
 //! The services on Windows. See windows-shell.md for why each call is the one used.
 
 pub mod disk;
+pub mod file_operation;
+pub mod file_ops;
 pub mod format;
 pub mod places;
 pub mod process;
