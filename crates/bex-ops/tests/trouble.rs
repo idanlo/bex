@@ -565,8 +565,9 @@ fn jobs_on_one_disk_wait_for_each_other() {
         "the clock stands"
     );
     // What copies nothing doesn't wait.
-    lab.run(Request::rename(at(r"C:\in\a.txt"), "b.txt".into()));
-    lab.run(Request::recycle([at(r"C:\in\b.txt")]));
+    lab.file(r"C:\apart\a.txt", "a");
+    lab.run(Request::rename(at(r"C:\apart\a.txt"), "b.txt".into()));
+    lab.run(Request::recycle([at(r"C:\apart\b.txt")]));
     // Small files, as the UI pastes them from a listing it knows.
     let small = Source::new(at(r"C:\in\sub\b.txt"), entry(&lab, r"C:\in\sub\b.txt"));
     lab.run(Request::copy([small], at(r"D:\out")));
