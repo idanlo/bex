@@ -1,0 +1,39 @@
+//! This process: how Windows treats it, how old it is, how much memory it uses.
+
+use std::time::Duration;
+
+/// Sets up the process. Call it first in `main`, before a file is touched.
+///
+/// On Windows it stops "insert a disk" boxes from empty card readers, and lets us see files that are only in the cloud
+/// as such, so that they aren't downloaded by accident. Does nothing elsewhere.
+pub fn init() {
+    #[cfg(windows)]
+    crate::win::process::init();
+}
+
+/// Time since the process was created, before any of our code ran. `None` where that isn't known.
+pub fn age() -> Option<Duration> {
+    #[cfg(windows)]
+    return crate::win::process::age();
+    #[cfg(not(windows))]
+    None
+}
+
+/// Memory in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Memory {
+    /// In use right now, as Task Manager's "Working set".
+    pub working_set: u64,
+    /// The most that was in use at once.
+    pub peak_working_set: u64,
+    /// Allocated, whether in memory or not.
+    pub committed: u64,
+}
+
+/// The memory of this process. `None` where that isn't known.
+pub fn memory() -> Option<Memory> {
+    #[cfg(windows)]
+    return crate::win::process::memory();
+    #[cfg(not(windows))]
+    None
+}
