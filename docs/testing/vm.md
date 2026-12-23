@@ -180,7 +180,7 @@ builds throughout (load 7-19 on 12 cores), so treat these as upper bounds; repea
 
 ## Disk
 
-The VM image grows on the Mac's own drive. Before a big build, check `df -g /` on the Mac (stop under 40 GB) and
+The VM image grows on the Mac's own drive. Before a big build, check `df -g /` on the Mac (stop under 20 GB) and
 `diskUsedGB` in `vmpal_list_vms`. Space freed in Windows is reused and mostly given back: building and deleting a 3.3 GB
 target dir moved `diskUsedGB` by about 0.5 GB. After deleting something big, `Optimize-Volume -DriveLetter C -ReTrim` as
 administrator helps it along. Delete `C:\dev\target\debug` or `\release` when you are done with a profile.

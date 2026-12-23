@@ -301,8 +301,9 @@ files for operations. Measure speed only in a release build, on a process that n
 Profiles: `dev` builds dependencies optimized and without debug info, so the debug exe is usable and the target
 folder stays small. `release` is `opt-level 3`, thin LTO, one codegen unit, stripped.
 
-**Disk.** The Mac has a hard floor of 40 GB free. `tools/build-win` refuses to run below it. Do not add target
-folders, do not turn debug info on, do not copy the seed corpus or VM images.
+**Disk.** The Mac has a hard floor of 20 GB free, set by the user. `tools/build-win` refuses to run below it, and
+the orchestrator clears build caches when it is reached. Do not add target folders, do not turn debug info on, do not
+copy the seed corpus or VM images.
 
 ## 10. Conventions
 
