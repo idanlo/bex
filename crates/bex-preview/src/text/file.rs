@@ -1,6 +1,10 @@
 //! Text of any size, line by line, with only the visible part in memory.
 
-use std::{collections::HashMap, ops::Range, sync::Arc};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    sync::{Arc, OnceLock},
+};
 
 use encoding_rs::{Encoding, UTF_16BE, UTF_16LE, WINDOWS_1252};
 use parking_lot::Mutex;
@@ -104,7 +108,8 @@ pub struct TextFile {
     state: Mutex<State>,
     /// Held while one more stretch of the file is being counted, so that two threads don't count the same.
     counting: Mutex<()>,
-    colours: Option<Mutex<Colours>>,
+    /// Comes after the first lines have been shown: loading a grammar takes longer than they do.
+    colours: OnceLock<Mutex<Colours>>,
 }
 
 struct State {
@@ -264,16 +269,24 @@ impl TextFile {
         };
         state.count(&head[..usable], source.len());
         let file = Self {
-            colours: syntax
-                .filter(|_| source.len() <= MOST_COLOURED)
-                .map(|s| Mutex::new(Colours::new(s))),
+            colours: OnceLock::new(),
             source,
             state: Mutex::new(state),
             counting: Mutex::new(()),
         };
         // The first lines come from what was read anyway.
         file.decode_from(head, usable);
+        if let Some(syntax) = syntax {
+            file.set_syntax(syntax);
+        }
         file
+    }
+
+    /// Colours the text as this language from now on, unless it is too large for that or has one already.
+    pub fn set_syntax(&self, syntax: Syntax) {
+        if self.source.len() <= MOST_COLOURED {
+            let _ = self.colours.set(Mutex::new(Colours::new(syntax)));
+        }
     }
 
     /// Decodes the pages at the start from bytes in memory.
@@ -314,7 +327,7 @@ impl TextFile {
 
     /// Whether there is a colouring for this file.
     pub fn is_coloured(&self) -> bool {
-        self.colours.is_some()
+        self.colours.get().is_some()
     }
 
     /// Counts the next stretch of the file. `false` when there is no more.
@@ -459,7 +472,7 @@ impl TextFile {
         cancel: &Cancel,
         mut enough: impl FnMut() -> bool,
     ) -> Result<bool, Fail> {
-        let Some(colours) = &self.colours else {
+        let Some(colours) = self.colours.get() else {
             return Ok(true);
         };
         let mut colours = colours.lock();
@@ -599,7 +612,7 @@ impl TextDoc for TextFile {
         let end = range.end.min(state.known());
         let mut pages = range.start / PAGE..end.div_ceil(PAGE);
         pages.any(|at| match state.pages.get(&at) {
-            Some(page) => self.colours.is_some() && !page.coloured && page.whole,
+            Some(page) => self.colours.get().is_some() && !page.coloured && page.whole,
             None => true,
         })
     }
@@ -626,13 +639,16 @@ impl TextDoc for TextFile {
             (new.counted, new.lines, new.rest) = (state.counted, state.lines, state.rest);
             new.complete = state.complete;
         }
-        let syntax = self.colours.as_ref().map(|c| c.lock().syntax());
-        Some(Arc::new(Self {
+        let new = Self {
             source: self.source.clone(),
             state: Mutex::new(new),
             counting: Mutex::new(()),
-            colours: syntax.map(|s| Mutex::new(Colours::new(s))),
-        }))
+            colours: OnceLock::new(),
+        };
+        if let Some(colours) = self.colours.get() {
+            new.set_syntax(colours.lock().syntax());
+        }
+        Some(Arc::new(new))
     }
 
     fn encoding(&self) -> Arc<str> {

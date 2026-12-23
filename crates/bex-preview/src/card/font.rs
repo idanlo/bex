@@ -25,8 +25,8 @@ const DIGITS: &str = "ABC abc 0123456789 !?&@";
 /// Contains every letter, like the English one.
 const HEBREW: &str = "דג סקרן שט בים מאוכזב ולפתע מצא חברה";
 
-/// Heights of the letters of the sample lines, as parts of the picture's width.
-const SIZES: [f32; 4] = [0.028, 0.04, 0.056, 0.08];
+/// Heights of the letters of the sample lines, as parts of the largest.
+const SIZES: [f32; 4] = [0.4, 0.55, 0.75, 1.0];
 
 pub fn card(req: &Request) -> Result<InfoCard, Fail> {
     let len = req.source.len();
@@ -90,21 +90,30 @@ fn sample(font: &FontRef, req: &Request) -> Result<Option<Bitmap>, Fail> {
     };
     let width = f32::from(req.key.px.0).clamp(64.0, 1600.0);
     let mut lines = Vec::new();
+    // As large as fits, whether the font is wide or narrow.
+    let metrics = font.glyph_metrics(Size::new(1.0), LocationRef::default());
+    let largest = |all: &[GlyphId]| {
+        let advance = all.iter().filter_map(|g| metrics.advance_width(*g));
+        (width / advance.sum::<f32>().max(1.0) * 0.98).min(width * 0.08)
+    };
+    let mut normal = width * 0.045;
     if let Some(all) = glyphs(LATIN) {
+        let largest = largest(&all);
+        normal = largest * SIZES[2];
         lines.extend(SIZES.map(|size| Line {
             glyphs: all.clone(),
-            size: size * width,
+            size: size * largest,
         }));
         lines.extend(glyphs(DIGITS).map(|glyphs| Line {
             glyphs,
-            size: SIZES[2] * width,
+            size: normal,
         }));
     }
     // Written from the right, which for letters that don't join is the same backwards.
     let hebrew: String = HEBREW.chars().rev().collect();
     lines.extend(glyphs(&hebrew).map(|glyphs| Line {
         glyphs,
-        size: SIZES[2] * width,
+        size: normal,
     }));
     if lines.is_empty() {
         // Symbols, or a script of its own: the first characters it has.
@@ -114,7 +123,7 @@ fn sample(font: &FontRef, req: &Request) -> Result<Option<Bitmap>, Fail> {
         }
         lines.extend(own.chunks(8).map(|part| Line {
             glyphs: part.to_vec(),
-            size: SIZES[3] * width,
+            size: width * 0.08,
         }));
     }
     let height: f32 = lines.iter().map(|line| line.size * 1.6).sum();

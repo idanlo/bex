@@ -3,11 +3,7 @@
 //! The grammars are Sublime Text's, as `bat` ships them, run by `syntect`. That takes about 2 ms for a kilobyte of
 //! dense code, so it always comes after the plain text.
 
-use std::{
-    collections::HashMap,
-    ops::Range,
-    sync::{Arc, Weak},
-};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use parking_lot::Mutex;
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxSet};
@@ -15,15 +11,22 @@ use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxSet};
 use super::powershell::{self, Inside};
 use crate::{api::FileKind, model::Tone};
 
-/// The grammars, shared by all open files. Loaded in 1 to 2 ms, and let go with the last file that uses them.
+static GRAMMARS: Mutex<Option<Arc<SyntaxSet>>> = Mutex::new(None);
+
+/// The grammars, shared by all files. Loaded in 1 to 2 ms.
+///
+/// They stay until [`forget`]: each compiles its patterns when it is first used, which takes up to 300 ms for the
+/// larger ones, and nobody should wait for that at every file.
 fn grammars() -> Arc<SyntaxSet> {
-    static LOADED: Mutex<Weak<SyntaxSet>> = Mutex::new(Weak::new());
-    let mut loaded = LOADED.lock();
-    loaded.upgrade().unwrap_or_else(|| {
-        let new = Arc::new(two_face::syntax::extra_newlines());
-        *loaded = Arc::downgrade(&new);
-        new
-    })
+    let mut loaded = GRAMMARS.lock();
+    let new = || Arc::new(two_face::syntax::extra_newlines());
+    loaded.get_or_insert_with(new).clone()
+}
+
+/// Gives back the memory of the grammars, some 10 MB, once no open file uses them.
+pub fn forget() {
+    let old = GRAMMARS.lock().take();
+    drop(old); // after the lock: it is a lot of small pieces
 }
 
 /// A language.

@@ -1058,6 +1058,7 @@ impl<P: Clone> Session<P> {
             let limit = self.env.rules.thumbnails / 4;
             self.thumbs.shrink(limit, &mut self.dropped);
             self.env.blocks.clear();
+            self.workers.chore(crate::text::forget_grammars);
             changed = true; // there are pictures to free
         }
         if self.previous.is_some() && now >= self.hold_until() {

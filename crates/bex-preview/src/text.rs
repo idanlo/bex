@@ -12,6 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) use colour::forget as forget_grammars;
 pub use file::{TextFile, is_rtl};
 pub use hex::HexFile;
 
@@ -43,14 +44,9 @@ const FIRST_LINES: u64 = 100;
 const PROGRESS: Duration = Duration::from_millis(100);
 
 impl Texts {
-    fn open(tier: Tier, req: &Request) -> Result<TextFile, Fail> {
+    /// The file, and its first bytes.
+    fn open(req: &Request) -> Result<(TextFile, Vec<u8>), Fail> {
         let head = req.source.read_up_to(0, HEAD, &req.cancel)?;
-        // Loading the grammars takes 2 ms or more, which the quick tier doesn't have.
-        let syntax = |head: &[u8]| {
-            (tier == Tier::Full && req.source.len() <= file::MOST_COLOURED)
-                .then(|| Syntax::find(&req.name, req.kind, head))
-                .flatten()
-        };
         // Asked for by name, it is text whatever it looks like.
         if req.kind != FileKind::AsText && encoding::is_binary(&head) {
             return Err(Fail::Unsupported);
@@ -69,14 +65,12 @@ impl Texts {
                 .is_ok()
                 .then(|| json::spread(&all[mark..]));
             if let Some(spread) = spread.flatten() {
-                let syntax = syntax(&head);
                 let source: Arc<dyn ByteSource> = Arc::new(MemSource::new(spread));
                 let head = source.read_up_to(0, HEAD, &req.cancel)?;
-                return Ok(TextFile::new(source, &head, syntax));
+                return Ok((TextFile::new(source, &head, None), head));
             }
         }
-        let syntax = syntax(&head);
-        Ok(TextFile::new(req.source.clone(), &head, syntax))
+        Ok((TextFile::new(req.source.clone(), &head, None), head))
     }
 }
 
@@ -125,7 +119,8 @@ impl Provider for Texts {
             emit(Content::Text(Arc::new(file)));
             return Ok(());
         }
-        let file = Arc::new(Self::open(tier, req)?);
+        let (file, head) = Self::open(req)?;
+        let file = Arc::new(file);
         emit(Content::Text(file.clone()));
         if tier == Tier::Quick {
             return Ok(());
@@ -134,6 +129,13 @@ impl Provider for Texts {
         let start = Instant::now();
         let enough = || start.elapsed() > COLOUR_BUDGET;
         let count = file.line_count().0;
+        // Loading the grammars takes longer than all of the above, so the plain text doesn't wait for it.
+        if let Some(syntax) = (req.source.len() <= file::MOST_COLOURED)
+            .then(|| Syntax::find(&req.name, req.kind, &head))
+            .flatten()
+        {
+            file.set_syntax(syntax);
+        }
         if file.is_coloured() {
             file.colour(0..FIRST_LINES.min(count), &req.cancel, enough)?;
             emit(Content::Text(file.clone()));
