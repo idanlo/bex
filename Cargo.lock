@@ -469,10 +469,23 @@ version = "0.1.0"
 [[package]]
 name = "bex-cli"
 version = "0.1.0"
+dependencies = [
+ "bex-core",
+ "bex-platform",
+ "bex-settings",
+]
 
 [[package]]
 name = "bex-core"
 version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "log",
+ "memchr",
+ "parking_lot 0.12.5",
+ "proptest",
+ "smallvec",
+]
 
 [[package]]
 name = "bex-ops"
@@ -485,10 +498,24 @@ version = "0.1.0"
 [[package]]
 name = "bex-platform"
 version = "0.1.0"
+dependencies = [
+ "bex-core",
+ "bitflags",
+ "log",
+ "parking_lot 0.12.5",
+ "proptest",
+ "smallvec",
+ "tempfile",
+ "windows",
+]
 
 [[package]]
 name = "bex-preview"
 version = "0.1.0"
+dependencies = [
+ "bex-core",
+ "tempfile",
+]
 
 [[package]]
 name = "bex-preview-ui"
@@ -509,6 +536,14 @@ version = "0.1.0"
 [[package]]
 name = "bex-settings"
 version = "0.1.0"
+dependencies = [
+ "bex-core",
+ "log",
+ "parking_lot 0.12.5",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "bex-storage-ui"

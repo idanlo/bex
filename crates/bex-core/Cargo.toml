@@ -10,3 +10,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+bitflags = { workspace = true }
+log = { workspace = true }
+memchr = { workspace = true }
+parking_lot = { workspace = true }
+# `union` drops the tag of the inline variant: a `Name` is 48 bytes with 40 of them inline.
+smallvec = { workspace = true, features = ["union", "const_generics"] }
+
+[dev-dependencies]
+proptest = { workspace = true }

@@ -1,3 +1,126 @@
 //! The bex-cli binary: every engine from the command line, for VM tests and benchmarks.
+//!
+//! To add a command, write a file in `commands/` with a `pub const COMMAND: Command` and put it in the list there.
 
-fn main() {}
+mod args;
+mod commands;
+
+use std::{
+    io::{self, BufWriter, Write},
+    process::ExitCode,
+};
+
+use args::Args;
+use bex_core::{
+    backend::Backends,
+    error::{Error, ErrorKind},
+};
+use bex_platform::{Services, register_disks};
+use commands::COMMANDS;
+
+/// What a command gets to work with.
+struct Context {
+    services: Services,
+    backends: Backends,
+    /// Buffered. Flushed when the command ends.
+    out: BufWriter<io::Stdout>,
+}
+
+/// A subcommand.
+struct Command {
+    name: &'static str,
+    /// Arguments, for the help.
+    usage: &'static str,
+    /// What it does, in one line, and more if needed.
+    about: &'static str,
+    run: fn(&mut Context, Args) -> Result<(), Failure>,
+}
+
+/// Why a command stopped.
+enum Failure {
+    /// The arguments are wrong.
+    Usage(String),
+    /// It was tried and didn't work.
+    Error(Error),
+    /// The output can't be written.
+    Output(io::Error),
+}
+
+impl From<Error> for Failure {
+    fn from(e: Error) -> Self {
+        Self::Error(e)
+    }
+}
+
+impl From<io::Error> for Failure {
+    fn from(e: io::Error) -> Self {
+        Self::Output(e)
+    }
+}
+
+fn main() -> ExitCode {
+    bex_platform::process::init();
+    let folder = bex_settings::DataFolder::open();
+    bex_settings::logger::init(&folder);
+    bex_settings::perf::init(bex_platform::process::age());
+
+    let mut arguments = std::env::args_os().skip(1);
+    let name = arguments.next().unwrap_or_default();
+    let Some(command) = COMMANDS.iter().find(|command| name == command.name) else {
+        return help(!matches!(
+            name.to_str(),
+            Some("" | "help" | "--help" | "-h" | "/?")
+        ));
+    };
+    let backends = Backends::new();
+    register_disks(&backends);
+    let out = BufWriter::with_capacity(64 * 1024, io::stdout());
+    let mut context = Context {
+        services: Services::new(),
+        backends,
+        out,
+    };
+    let time = bex_settings::perf::span(command.name);
+    let result =
+        (command.run)(&mut context, Args::new(arguments)).and_then(|()| Ok(context.out.flush()?));
+    time.end();
+    bex_settings::logger::flush();
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Failure::Usage(problem)) => {
+            eprintln!("{problem}\n\nbex-cli {} {}", command.name, command.usage);
+            ExitCode::from(2)
+        }
+        Err(Failure::Error(e)) => {
+            let _ = context.out.flush();
+            eprintln!("error: {e}");
+            // Lets a script tell "not there" from everything else.
+            ExitCode::from(if e.kind() == ErrorKind::NotFound {
+                3
+            } else {
+                1
+            })
+        }
+        Err(Failure::Output(e)) => {
+            // Whoever reads had enough. That is no reason to complain.
+            if e.kind() != io::ErrorKind::BrokenPipe {
+                eprintln!("error: can't write the output: {e}");
+            }
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn help(unknown: bool) -> ExitCode {
+    println!(
+        "Runs Bex's engines from the command line. BEX_LOG=debug and BEX_PERF=1 write to the log.\n"
+    );
+    for command in COMMANDS {
+        println!("bex-cli {} {}", command.name, command.usage);
+        command
+            .about
+            .lines()
+            .for_each(|line| println!("    {line}"));
+    }
+    ExitCode::from(if unknown { 2 } else { 0 })
+}

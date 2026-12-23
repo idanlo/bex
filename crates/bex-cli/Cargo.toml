@@ -10,3 +10,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+bex-core = { workspace = true }
+bex-platform = { workspace = true }
+bex-settings = { workspace = true }

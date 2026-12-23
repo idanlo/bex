@@ -10,3 +10,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+bex-core = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
