@@ -11,6 +11,7 @@ use std::{
 };
 
 use args::Args;
+use bex_archive::Archives;
 use bex_core::{
     backend::Backends,
     error::{Error, ErrorKind},
@@ -22,6 +23,7 @@ use commands::COMMANDS;
 struct Context {
     services: Services,
     backends: Backends,
+    archives: Archives,
     /// Buffered. Flushed when the command ends.
     out: BufWriter<io::Stdout>,
 }
@@ -74,10 +76,14 @@ fn main() -> ExitCode {
     };
     let backends = Backends::new();
     register_disks(&backends);
+    let services = Services::new();
+    let archives = Archives::new(services.places.clone());
+    archives.register(&backends);
     let out = BufWriter::with_capacity(64 * 1024, io::stdout());
     let mut context = Context {
-        services: Services::new(),
+        services,
         backends,
+        archives,
         out,
     };
     let time = bex_settings::perf::span(command.name);

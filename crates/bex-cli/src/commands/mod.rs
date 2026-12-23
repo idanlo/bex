@@ -1,11 +1,15 @@
 //! The subcommands, one file each.
 
+mod extract;
 mod format;
 mod list;
+mod ls;
 mod places;
+mod read;
 mod sortcheck;
 mod stat;
 mod sys;
+mod zip;
 
 use crate::Command;
 
@@ -17,6 +21,10 @@ pub const COMMANDS: &[Command] = &[
     sortcheck::COMMAND,
     format::COMMAND,
     sys::COMMAND,
+    ls::COMMAND,
+    read::COMMAND,
+    extract::COMMAND,
+    zip::COMMAND,
 ];
 
 /// Milliseconds with one decimal more than anyone needs.
