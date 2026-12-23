@@ -1,13 +1,13 @@
 //! The theme: which mode is shown, its colours, the fonts, and what Windows says about both.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, Global, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, Pixels, TextRenderingMode, Window, WindowAppearance,
+    IntoElement, LayoutId, Pixels, TextRenderingMode, Window, WindowAppearance, px,
 };
 
-use crate::{AccentRamp, Colors, Fonts};
+use crate::{AccentRamp, Colors, Fonts, typography};
 
 /// Light or dark, as drawn right now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -50,7 +50,67 @@ impl ThemeChoice {
     }
 }
 
-/// What Windows says about colours and motion. Reading it can block, so it is read on another thread and
+/// The row height setting. It changes list rows and navigation rows, and nothing else.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Density {
+    /// Rows of 24 px.
+    Compact,
+    /// Rows of 28 px.
+    #[default]
+    Default,
+    /// Rows of 32 px.
+    Comfortable,
+}
+
+/// The heights that are not the same for everybody: they follow [`Density`] and the text size of Windows.
+///
+/// Read them from `cx.theme().sizes` while drawing. The space around the text stays what the design says and the text
+/// grows inside it, so at the normal text size these are the numbers of the design.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sizes {
+    /// A row of the file list and of every other list.
+    pub row_height: Pixels,
+    /// A row of the navigation pane.
+    pub navpane_row_height: Pixels,
+    /// An item of a menu, with the 2 px above and below its shape.
+    pub menu_item_height: Pixels,
+    /// Buttons, text fields and combo boxes in dialogs and settings.
+    pub control_height: Pixels,
+    /// The column header of the file list.
+    pub columnheader_height: Pixels,
+    /// The header of a group in the file list.
+    pub group_header_height: Pixels,
+    /// The status bar.
+    pub statusbar_height: Pixels,
+}
+
+impl Sizes {
+    /// The heights for a row height setting and a text size.
+    pub fn new(density: Density, text_scale: f32) -> Self {
+        let grow = |height: f32, style: typography::TypeStyle| {
+            px(height) + style.scaled(text_scale).line_height - style.line_height
+        };
+        let row = grow(
+            match density {
+                Density::Compact => 24.,
+                Density::Default => 28.,
+                Density::Comfortable => 32.,
+            },
+            typography::LIST,
+        );
+        Self {
+            row_height: row,
+            navpane_row_height: row,
+            menu_item_height: grow(32., typography::BODY),
+            control_height: grow(32., typography::BODY),
+            columnheader_height: grow(28., typography::LIST),
+            group_header_height: grow(32., typography::GROUP_LABEL),
+            statusbar_height: grow(24., typography::LIST),
+        }
+    }
+}
+
+/// What Windows says about colours, motion and text. Reading it can block, so it is read on another thread and
 /// handed to [`Theme::set_system`]; until then the defaults are in use.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SystemLook {
@@ -60,6 +120,10 @@ pub struct SystemLook {
     pub reduced_motion: bool,
     /// "Transparency effects" is on. Without it, Windows draws no Mica and Bex paints a solid backdrop.
     pub transparency: bool,
+    /// Settings > Accessibility > Text size: 1 at 100%, 2.25 at the most.
+    pub text_scale: f32,
+    /// How long the text caret stays on and off, `GetCaretBlinkTime`. `None` when it should not blink.
+    pub caret_blink: Option<Duration>,
 }
 
 impl Default for SystemLook {
@@ -68,6 +132,8 @@ impl Default for SystemLook {
             accent: AccentRamp::default(),
             reduced_motion: false,
             transparency: true,
+            text_scale: 1.,
+            caret_blink: Some(Duration::from_millis(530)),
         }
     }
 }
@@ -81,8 +147,12 @@ pub struct Theme {
     pub colors: Colors,
     /// The fonts, resolved against what is installed.
     pub fonts: Fonts,
+    /// The heights that follow the settings of the person: rows, menu items, buttons.
+    pub sizes: Sizes,
     /// What the person asked for.
     pub choice: ThemeChoice,
+    /// The row height setting.
+    pub density: Density,
     /// What Windows says.
     pub system: SystemLook,
 }
@@ -105,7 +175,9 @@ impl Theme {
             mode,
             colors: Colors::new(mode, &system.accent),
             fonts,
+            sizes: Sizes::new(Density::Default, system.text_scale),
             choice,
+            density: Density::Default,
             system,
         });
         cx.set_global(ActiveThemeGlobal(RefCell::new(theme)));
@@ -117,7 +189,12 @@ impl Theme {
         Self::update(cx, |theme| theme.choice = choice);
     }
 
-    /// Takes over a new accent colour, animation or transparency setting from Windows.
+    /// Changes the height of rows. Every window is drawn again.
+    pub fn set_density(density: Density, cx: &mut App) {
+        Self::update(cx, |theme| theme.density = density);
+    }
+
+    /// Takes over what Windows says now: accent colour, animation, transparency, text size, caret.
     pub fn set_system(system: SystemLook, cx: &mut App) {
         if cx.reduce_motion() != system.reduced_motion {
             cx.set_reduce_motion(system.reduced_motion);
@@ -136,6 +213,12 @@ impl Theme {
         change(&mut theme);
         theme.mode = mode_for(theme.choice, cx);
         theme.colors = Colors::new(theme.mode, &theme.system.accent);
+        // Outside these limits Windows is not telling the truth, and a height of zero would hide every row.
+        theme.fonts.scale = match theme.system.text_scale {
+            scale if scale.is_finite() => scale.clamp(1., 2.25),
+            _ => 1.,
+        };
+        theme.sizes = Sizes::new(theme.density, theme.fonts.scale);
         if theme != *current {
             cx.set_global(ActiveThemeGlobal(RefCell::new(Rc::new(theme))));
             // Colours are read while drawing, so no view knows that it is out of date.
@@ -296,11 +379,50 @@ mod tests {
                     accent,
                     reduced_motion: true,
                     transparency: false,
+                    ..SystemLook::default()
                 },
                 cx,
             );
             assert_eq!(cx.theme().colors.accent_fill_color_default, accent.light_2);
             assert!(cx.reduce_motion());
+        });
+    }
+
+    #[test]
+    fn heights_are_the_designs_at_the_normal_text_size() {
+        let sizes = Sizes::new(Density::Default, 1.);
+        assert_eq!(sizes.row_height, px(28.));
+        assert_eq!(sizes.navpane_row_height, px(28.));
+        assert_eq!(sizes.menu_item_height, px(32.));
+        assert_eq!(sizes.control_height, px(32.));
+        assert_eq!(sizes.columnheader_height, px(28.));
+        assert_eq!(sizes.group_header_height, px(32.));
+        assert_eq!(sizes.statusbar_height, px(24.));
+        assert_eq!(Sizes::new(Density::Compact, 1.).row_height, px(24.));
+        assert_eq!(Sizes::new(Density::Comfortable, 1.).row_height, px(32.));
+    }
+
+    #[gpui::test]
+    fn rows_follow_the_setting_and_the_text_size(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            Theme::init(ThemeChoice::Light, cx);
+            Theme::set_density(Density::Compact, cx);
+            assert_eq!(cx.theme().sizes.row_height, px(24.));
+            // The row height setting is about rows, not about menus.
+            assert_eq!(cx.theme().sizes.menu_item_height, px(32.));
+
+            let look = |text_scale| SystemLook {
+                text_scale,
+                ..SystemLook::default()
+            };
+            Theme::set_system(look(1.5), cx);
+            assert_eq!(cx.theme().fonts.scale, 1.5);
+            assert_eq!(cx.theme().sizes.row_height, px(32.));
+            assert_eq!(cx.theme().sizes.menu_item_height, px(42.));
+
+            Theme::set_system(look(f32::NAN), cx);
+            assert_eq!(cx.theme().fonts.scale, 1.);
+            assert_eq!(cx.theme().sizes.row_height, px(24.));
         });
     }
 }

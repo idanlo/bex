@@ -12,7 +12,7 @@ use crate::{
     focus_ring_shadows, metrics, with_shortcut,
 };
 
-use super::{Press, PressHandler, ShowAs};
+use super::{Press, PressHandler, ShowAs, reachable};
 
 /// The button of the navigation row, the command bar and the tab strip: an icon without a frame that gets a
 /// background under the pointer.
@@ -38,6 +38,7 @@ pub struct IconButton {
     toggled: Option<bool>,
     expanded: Option<bool>,
     disabled: bool,
+    disabled_reason: Option<SharedString>,
     occlude: bool,
     subdued: bool,
     show_as: ShowAs,
@@ -67,6 +68,7 @@ impl IconButton {
             toggled: None,
             expanded: None,
             disabled: false,
+            disabled_reason: None,
             occlude: false,
             subdued: false,
             show_as: ShowAs::Live,
@@ -120,9 +122,17 @@ impl IconButton {
         self
     }
 
-    /// Greys the button out. It stays in place and keeps its tooltip, but does nothing.
+    /// Greys the button out. It stays in place and keeps its tooltip, but does nothing. A button that has the keyboard
+    /// keeps it until the person moves on.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Says why the button is greyed out, in a sentence: "This folder is read-only." It is the second line of the
+    /// tooltip and the description for accessibility tools. Without `disabled(true)` it does nothing.
+    pub fn disabled_reason(mut self, reason: Option<impl Into<SharedString>>) -> Self {
+        self.disabled_reason = reason.map(Into::into);
         self
     }
 
@@ -170,13 +180,20 @@ impl IconButton {
 }
 
 impl RenderOnce for IconButton {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let colors = theme.colors;
         let probe = BoundsProbe::new();
         let lit = self.toggled == Some(true) || self.expanded == Some(true);
-        let tooltip = (!self.show_name || self.shortcut.is_some())
-            .then(|| with_shortcut(&self.name, self.shortcut.as_deref()));
+        let reason = self.disabled_reason.filter(|_| self.disabled);
+        let tooltip = (!self.show_name || self.shortcut.is_some() || reason.is_some()).then(|| {
+            let name = with_shortcut(&self.name, self.shortcut.as_deref());
+            match &reason {
+                Some(reason) => format!("{name}\n{reason}").into(),
+                None => name,
+            }
+        });
+        let focus_handle = reachable(self.focus_handle, self.disabled, window);
 
         div()
             .control(self.id.clone(), Role::Button, self.name.clone())
@@ -215,6 +232,7 @@ impl RenderOnce for IconButton {
             })
             .when(self.occlude, |button| button.occlude())
             .when(self.disabled, |button| button.aria_disabled(true))
+            .when_some(reason, |button, reason| button.aria_description(reason))
             .when_some(self.toggled, |button, on| {
                 button.aria_toggled(Toggled::from(on))
             })
@@ -222,10 +240,7 @@ impl RenderOnce for IconButton {
             .when_some(self.shortcut.clone(), |button, keys| {
                 button.aria_keyshortcuts(keys)
             })
-            .when_some(
-                self.focus_handle.filter(|_| !self.disabled),
-                |button, handle| button.track_focus(&handle),
-            )
+            .when_some(focus_handle, |button, handle| button.track_focus(&handle))
             .focus_ring(&theme)
             .map(|button| match self.show_as {
                 ShowAs::Live => button,

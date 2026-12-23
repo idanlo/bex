@@ -15,6 +15,10 @@ use gpui::{App, FocusHandle, SharedString, Window};
 /// ```
 ///
 /// The view binds the arrow keys to [`Roving::step`] and hands its pane's focus on with [`Roving::focus`].
+///
+/// A bar in which one item is selected, such as a tab strip or a tree, also calls [`Roving::rest_on`] after `set_items`
+/// in every render. The Tab key then arrives at the selected item, as it does in Windows, and not at the first one or at
+/// the one the arrows left last.
 #[derive(Default)]
 pub struct Roving {
     items: Vec<(SharedString, FocusHandle)>,
@@ -99,6 +103,13 @@ impl Roving {
     pub fn set_current(&mut self, id: &str) {
         if let Some(index) = self.items.iter().position(|(other, _)| other == id) {
             self.current = index;
+        }
+    }
+
+    /// Makes the selected item the stop for the Tab key, unless the keyboard is inside the bar right now.
+    pub fn rest_on(&mut self, selected: &str, window: &Window) {
+        if !self.contains_focus(window) {
+            self.set_current(selected);
         }
     }
 

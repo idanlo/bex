@@ -33,6 +33,8 @@ pub struct Fonts {
     pub mono: Font,
     /// Segoe Fluent Icons, or Segoe MDL2 Assets on Windows 10. Use [`crate::Icon`] instead of this.
     pub icons: Font,
+    /// Settings > Accessibility > Text size, from 1 to 2.25. The `type_*` methods multiply by it.
+    pub scale: f32,
 }
 
 impl Fonts {
@@ -59,6 +61,7 @@ impl Fonts {
             display: first(DISPLAY, OLD_UI),
             mono: first(MONO, OLD_MONO),
             icons,
+            scale: 1.,
         }
     }
 }
@@ -72,6 +75,18 @@ pub struct TypeStyle {
     pub line_height: Pixels,
     /// Font weight.
     pub weight: FontWeight,
+}
+
+impl TypeStyle {
+    /// This style at the text size of Windows, [`Fonts::scale`]. Only for code that shapes text itself, such as the
+    /// terminal; the `type_*` methods do it on their own.
+    pub fn scaled(self, scale: f32) -> Self {
+        Self {
+            size: self.size * scale,
+            line_height: (self.line_height * scale).round(),
+            weight: self.weight,
+        }
+    }
 }
 
 /// Rows, navigation pane, tabs, column headers, address, status bar, tooltips, accelerators.
@@ -99,32 +114,32 @@ const fn style(size: f32, line_height: f32, weight: FontWeight) -> TypeStyle {
 pub trait TypeExt: Styled + Sized {
     /// [`LIST`]: 12 / 16 regular.
     fn type_list(self, fonts: &Fonts) -> Self {
-        apply(self, &fonts.small, LIST)
+        apply(self, &fonts.small, LIST.scaled(fonts.scale))
     }
 
     /// [`GROUP_LABEL`]: 12 / 16 semibold.
     fn type_group_label(self, fonts: &Fonts) -> Self {
-        apply(self, &fonts.small, GROUP_LABEL)
+        apply(self, &fonts.small, GROUP_LABEL.scaled(fonts.scale))
     }
 
     /// [`BODY`]: 14 / 20 regular.
     fn type_body(self, fonts: &Fonts) -> Self {
-        apply(self, &fonts.text, BODY)
+        apply(self, &fonts.text, BODY.scaled(fonts.scale))
     }
 
     /// [`BODY_STRONG`]: 14 / 20 semibold.
     fn type_body_strong(self, fonts: &Fonts) -> Self {
-        apply(self, &fonts.text, BODY_STRONG)
+        apply(self, &fonts.text, BODY_STRONG.scaled(fonts.scale))
     }
 
     /// [`SUBTITLE`]: 20 / 28 semibold.
     fn type_subtitle(self, fonts: &Fonts) -> Self {
-        apply(self, &fonts.display, SUBTITLE)
+        apply(self, &fonts.display, SUBTITLE.scaled(fonts.scale))
     }
 
     /// [`TERMINAL`]: 13 / 18, fixed width.
     fn type_terminal(self, fonts: &Fonts) -> Self {
-        apply(self, &fonts.mono, TERMINAL)
+        apply(self, &fonts.mono, TERMINAL.scaled(fonts.scale))
     }
 
     /// Digits of equal width, for numbers in columns, meters and the status bar. File names keep the font's
@@ -160,7 +175,7 @@ pub fn list_text_width(text: &SharedString, fonts: &Fonts, window: &Window) -> P
     };
     window
         .text_system()
-        .shape_line(text.clone(), LIST.size, &[run], None)
+        .shape_line(text.clone(), LIST.scaled(fonts.scale).size, &[run], None)
         .width()
         .ceil()
 }

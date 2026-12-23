@@ -5,7 +5,11 @@ mod divider;
 mod icon_button;
 mod label;
 mod meter;
+mod progress_bar;
+mod scrollbar;
 mod splitter;
+mod text_field;
+mod toggles;
 mod tooltip;
 
 pub use button::Button;
@@ -13,12 +17,16 @@ pub use divider::Divider;
 pub use icon_button::IconButton;
 pub use label::{Label, Shorten};
 pub use meter::Meter;
+pub use progress_bar::ProgressBar;
+pub use scrollbar::Scrollbar;
 pub use splitter::Splitter;
+pub use text_field::{CaretStep, EditText, FieldLook, TextField, TextFieldEvent, TextMenuPlace};
+pub use toggles::{Checkbox, Switch};
 pub use tooltip::{TooltipExt, TooltipLayer, TooltipPlacement};
 
 use std::rc::Rc;
 
-use gpui::{App, Bounds, ClickEvent, Pixels, Window};
+use gpui::{App, Bounds, ClickEvent, FocusHandle, Pixels, Window};
 
 /// A control was used: clicked, pressed with Enter or Space, or invoked by an accessibility tool.
 #[derive(Clone, Debug)]
@@ -55,3 +63,15 @@ pub enum ShowAs {
 
 /// What a control does when it is used.
 pub(crate) type PressHandler = Rc<dyn Fn(&Press, &mut Window, &mut App)>;
+
+/// The focus handle of a control that may be disabled.
+///
+/// A disabled control is no stop for the keyboard. But one that has the keyboard and is then disabled, because pressing
+/// it left nothing more to do, keeps it: an element that drops its handle takes the focus of the window with it.
+pub(crate) fn reachable(
+    handle: Option<FocusHandle>,
+    disabled: bool,
+    window: &Window,
+) -> Option<FocusHandle> {
+    handle.filter(|handle| !disabled || handle.is_focused(window))
+}

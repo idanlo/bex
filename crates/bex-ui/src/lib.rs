@@ -7,6 +7,7 @@
 //! | --- | --- |
 //! | A colour | `cx.theme().colors`, a [`Colors`], after `use bex_ui::ActiveTheme` |
 //! | A size, a corner radius, a breakpoint | a constant in [`metrics`] |
+//! | The height of a row, a menu item, a button | `cx.theme().sizes`, a [`Sizes`]: it follows the settings |
 //! | A duration, an easing curve, an entrance | [`motion`] |
 //! | A text style | [`TypeExt`]: `.type_list(&theme.fonts)`, `.type_body(..)`, `.type_subtitle(..)` |
 //! | The shadow of something that floats | [`ElevationExt::elevation`] |
@@ -14,8 +15,12 @@
 //! | A button in a bar | [`IconButton`] |
 //! | A button in a dialog or a page | [`Button`] |
 //! | One line of text that shortens | [`Label`] |
+//! | One line of text to edit | [`TextField`], an entity |
+//! | On and off | [`Checkbox`] in a dialog, [`Switch`] on a settings page |
+//! | A scroll bar | [`Scrollbar`] |
 //! | A tooltip on your own element | [`TooltipExt::tooltip_text`] |
 //! | A line, a usage bar, a pane edge to drag | [`Divider`], [`Meter`], [`Splitter`] |
+//! | Work in progress | [`ProgressBar`] |
 //! | One Tab stop for a row of controls | [`Roving`] |
 //!
 //! `bex.exe --gallery` shows every control in every state, light and dark side by side.
@@ -120,7 +125,8 @@
 //!
 //! **The states are rest, hover, pressed, focused and disabled**, in the colours the design's table for the control names.
 //! Hover and pressed come from `.hover` and `.active` and change on the next frame, without a transition. A disabled control
-//! stays where it is and keeps its tooltip, but gets no `.hover`, no focus handle and no handler.
+//! stays where it is and keeps its tooltip, but gets no `.hover` and no handler, and the keyboard passes it by. Only when
+//! it has the focus at that moment it keeps it, so that Tab goes on from there.
 //!
 //! **Focus shows only for the keyboard.** [`FocusExt::focus_ring`] draws the ring when the last input was a key. It takes no
 //! space, so nothing moves. Buttons in bars also call [`FocusExt::keep_focus_on_click`]: after a click on Refresh the arrow
@@ -138,20 +144,26 @@
 //! moves the window instead of pressing the button. [`IconButton::occlude`] does it. Do not call it elsewhere: it also
 //! hides the pointer and the wheel from everything behind the control.
 //!
-//! **Colours are translucent layers.** The window's background is Mica and each surface is painted once. A control that
-//! paints the surface colour again turns lighter than its neighbours. When something must be opaque, use a
-//! `solid_background_fill_color_*` token.
+//! **A surface is painted once, by the window.** The bars and the navigation pane are [`Colors::surface_chrome`], the view
+//! of a tab stands on [`Colors::surface_content`]; both are opaque. Do not paint them again. The fills of controls are
+//! translucent and work on either. What floats is `solid_background_fill_color_quarternary`.
 //!
 //! **Nothing ticks.** An animation from [`motion`] ends by itself, and an idle window draws no frames. Do not call
 //! `request_animation_frame` in a loop, and do not start a timer that only checks something.
 //!
 //! **State that outlives a frame needs an entity.** A text field has a cursor and a selection: that is a type with
 //! [`gpui::Render`] and [`gpui::Focusable`], which emits events. It follows the same rules, except that it owns its focus
-//! handle and its colours come from `cx.theme()` in its own `render`. [`TooltipLayer`] is an example. An open menu or dialog
+//! handle and its colours come from `cx.theme()` in its own `render`. [`TextField`] is the example. An open menu or dialog
 //! is such an entity too, and `bex-workbench` puts it above everything else.
+//!
+//! **Keys are not bound in a control.** All of Bex's keys are in one table in `bex-workbench`, so that a tooltip can name
+//! them and nothing is bound twice. A control that wants keys of its own has an action for them, as [`EditText`] is for
+//! text fields, and the table binds it in the control's key context.
 //!
 //! **Then show it.** Add the control to [`gallery`] in each of its states, with [`ShowAs`] for hover, pressed and focused,
 //! and look at it in the VM in both themes at 100% and 150%.
+#![warn(missing_docs)]
+
 mod colors;
 mod control;
 mod controls;
@@ -167,13 +179,16 @@ mod typography;
 pub use colors::{AccentRamp, Colors};
 pub use control::{BoundsProbe, BoundsProbeExt, ControlExt, FocusExt, focus_ring_shadows};
 pub use controls::{
-    Button, Divider, IconButton, Label, Meter, Press, Shorten, ShowAs, Splitter, TooltipExt,
-    TooltipLayer, TooltipPlacement,
+    Button, CaretStep, Checkbox, Divider, EditText, FieldLook, IconButton, Label, Meter, Press,
+    ProgressBar, Scrollbar, Shorten, ShowAs, Splitter, Switch, TextField, TextFieldEvent,
+    TextMenuPlace, TooltipExt, TooltipLayer, TooltipPlacement,
 };
 pub use elevation::{Elevation, ElevationExt};
 pub use icons::{Icon, IconName, IconSource};
 pub use roving::Roving;
-pub use theme::{ActiveTheme, SystemLook, Theme, ThemeChoice, ThemeMode, ThemeScope};
+pub use theme::{
+    ActiveTheme, Density, Sizes, SystemLook, Theme, ThemeChoice, ThemeMode, ThemeScope,
+};
 pub use typography::{
     BODY, BODY_STRONG, Fonts, GROUP_LABEL, LIST, SUBTITLE, TERMINAL, TypeExt, TypeStyle,
     list_text_width, with_shortcut,

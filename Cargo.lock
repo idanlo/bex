@@ -562,6 +562,8 @@ name = "bex-ui"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "log",
+ "unicode-segmentation",
 ]
 
 [[package]]

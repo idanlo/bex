@@ -11,7 +11,7 @@ use crate::{
     ThemeMode, TypeExt as _, focus_ring_shadows, metrics,
 };
 
-use super::{Press, PressHandler, ShowAs};
+use super::{Press, PressHandler, ShowAs, reachable};
 
 /// A push button with a text: dialogs, settings, messages in an empty list.
 #[derive(IntoElement)]
@@ -47,7 +47,8 @@ impl Button {
         self
     }
 
-    /// Greys the button out.
+    /// Greys the button out. A button that has the keyboard keeps it until the person moves on: otherwise Tab would
+    /// start again at the beginning of the window.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -79,10 +80,11 @@ impl Button {
 }
 
 impl RenderOnce for Button {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let colors = theme.colors;
         let probe = BoundsProbe::new();
+        let focus_handle = reachable(self.focus_handle, self.disabled, window);
         let (rest, hover, pressed, disabled) = if self.accent {
             (
                 colors.accent_fill_color_default,
@@ -131,7 +133,7 @@ impl RenderOnce for Button {
             .flex()
             .items_center()
             .justify_center()
-            .h(metrics::CONTROL_HEIGHT)
+            .h(theme.sizes.control_height)
             .px(px(11.))
             .rounded(metrics::CONTROL_CORNER_RADIUS)
             .border_1()
@@ -159,10 +161,7 @@ impl RenderOnce for Button {
                         .active(|style| style.bg(pressed).text_color(text_pressed))
                 }
             })
-            .when_some(
-                self.focus_handle.filter(|_| !self.disabled),
-                |button, handle| button.track_focus(&handle),
-            )
+            .when_some(focus_handle, |button, handle| button.track_focus(&handle))
             .focus_ring(&theme)
             .map(|button| match self.show_as {
                 ShowAs::Live => button,

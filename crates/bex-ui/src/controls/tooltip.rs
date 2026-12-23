@@ -203,7 +203,6 @@ impl Render for TooltipLayer {
                 .bg(colors.solid_background_fill_color_quarternary)
                 .border_1()
                 .border_color(colors.surface_stroke_color_flyout)
-                .elevation(Elevation::Tooltip, &theme)
                 .type_list(&theme.fonts)
                 .text_color(colors.text_fill_color_primary)
                 .child(target.text.clone());
@@ -233,10 +232,11 @@ impl Render for TooltipLayer {
                     motion::DURATION_TOOLTIP_IN,
                     side,
                     TRAVEL,
+                    Elevation::Tooltip.shadows(theme.mode),
                     tip,
                 )
             } else {
-                tip.into_any_element()
+                tip.elevation(Elevation::Tooltip, &theme).into_any_element()
             };
             layer.child(
                 anchored()

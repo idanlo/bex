@@ -78,6 +78,8 @@ memchr = "2.8"
 # --- bex-settings -----------------------------------------------------------
 
 # --- bex-ui, bex-workbench --------------------------------------------------
+# What the person sees as one letter. GPUI uses the same version.
+unicode-segmentation = "1"
 
 # --- feature UI crates ------------------------------------------------------
 

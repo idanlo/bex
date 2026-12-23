@@ -135,6 +135,8 @@ colors! {
     text_on_accent_fill_color_secondary: hex(0xFFFFFF, 0.702), hex(0x000000, 0.502);
     /// WinUI `TextOnAccentFillColorDisabled`. Disabled text on accent fill.
     text_on_accent_fill_color_disabled: hex(0xFFFFFF, 1.0), hex(0xFFFFFF, 0.529);
+    /// WinUI `TextOnAccentFillColorSelectedText`. Selected text in a field, on `system_accent_color`.
+    text_on_accent_fill_color_selected_text: hex(0xFFFFFF, 1.0), hex(0xFFFFFF, 1.0);
 
     // Control fill
     /// WinUI `ControlFillColorDefault`. Button, address bar, search box, combo box at rest.
@@ -203,11 +205,12 @@ colors! {
     solid_background_fill_color_tertiary: hex(0xF9F9F9, 1.0), hex(0x282828, 1.0);
     /// WinUI `SolidBackgroundFillColorQuarternary`. Opaque menu, dialog and Quick Look surface.
     solid_background_fill_color_quarternary: hex(0xFFFFFF, 1.0), hex(0x2C2C2C, 1.0);
-    /// WinUI `LayerOnMicaBaseAltFillColorDefault`. Commanding layer: selected tab, navigation row, command bar, nav pane, status bar.
+    /// WinUI `LayerOnMicaBaseAltFillColorDefault`. On the backdrop: selected tab and navigation row. Nothing else lets
+    /// the wallpaper through.
     layer_on_mica_base_alt_fill_color_default: hex(0xFFFFFF, 0.702), hex(0x3A3A3A, 0.451);
     /// WinUI `LayerOnMicaBaseAltFillColorSecondary`. Unselected tab, hover.
     layer_on_mica_base_alt_fill_color_secondary: hex(0x000000, 0.039), hex(0xFFFFFF, 0.059);
-    /// WinUI `LayerFillColorDefault`. Content layer: file list, preview pane.
+    /// WinUI `LayerFillColorDefault`. A lighter area inside a surface: Storage's panel, the terminal's empty space.
     layer_fill_color_default: hex(0xFFFFFF, 0.502), hex(0x3A3A3A, 0.298);
     /// WinUI `LayerFillColorAlt`. Dialog content area.
     layer_fill_color_alt: hex(0xFFFFFF, 1.0), hex(0xFFFFFF, 0.051);
@@ -235,6 +238,11 @@ colors! {
     system_fill_color_critical_background: hex(0xFDE7E9, 1.0), hex(0x442726, 1.0);
 
     // Bex
+    /// Command bar, navigation pane, status bar. Opaque, so that the wallpaper cannot tint it.
+    surface_chrome: hex(0xF3F3F3, 1.0), hex(0x202020, 1.0);
+    /// What the window is about: file list, preview pane, every tab's own view. One step lighter than the chrome
+    /// in both themes, whatever the wallpaper is and whether the window is active or not.
+    surface_content: hex(0xF9F9F9, 1.0), hex(0x282828, 1.0);
     /// Close button, hover. Its glyph turns white.
     bex_caption_close_fill: hex(0xC42B1C, 1.0), hex(0xC42B1C, 1.0);
     /// Selected row, focus is elsewhere or the window is inactive.
@@ -288,8 +296,21 @@ mod tests {
             colors.solid_background_fill_color_quarternary,
             colors.layer_on_mica_base_alt_fill_color_default,
             colors.layer_fill_color_default,
+            colors.surface_chrome,
+            colors.surface_content,
         ] {
             assert_eq!(surface.s, 0.0, "{surface:?} has a hue");
+        }
+    }
+
+    #[test]
+    fn content_is_lighter_than_the_chrome_around_it() {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let colors = Colors::new(mode, &AccentRamp::default());
+            assert!(colors.surface_content.l > colors.surface_chrome.l);
+            // Opaque: a translucent surface takes its hue from the wallpaper and its order from the focus.
+            assert_eq!(colors.surface_content.a, 1.0);
+            assert_eq!(colors.surface_chrome.a, 1.0);
         }
     }
 

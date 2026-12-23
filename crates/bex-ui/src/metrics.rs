@@ -1,5 +1,8 @@
 //! Sizes from `docs/design/design-language.md` section 3, in logical pixels.
 //!
+//! Only sizes that never change are here. The heights that follow the row height setting or the text size of Windows
+//! are in [`crate::Theme::sizes`], and so there is no constant for them.
+//!
 //! The names are the design's tokens without the `bex-` prefix. Everything sits on a 4 px grid: 4 inside a
 //! group, 8 between an icon and its label, 12 to 16 at the edge of a pane, 24 inside dialogs.
 
@@ -32,18 +35,6 @@ pub const CAPTION_BUTTON_WIDTH: Pixels = px(46.);
 pub const NAVROW_HEIGHT: Pixels = px(44.);
 /// Height of the command bar.
 pub const COMMANDBAR_HEIGHT: Pixels = px(40.);
-/// Height of the file list's column header.
-pub const COLUMNHEADER_HEIGHT: Pixels = px(28.);
-/// List row height, compact.
-pub const ROW_HEIGHT_COMPACT: Pixels = px(24.);
-/// List row height, default.
-pub const ROW_HEIGHT: Pixels = px(28.);
-/// List row height, comfortable.
-pub const ROW_HEIGHT_COMFORTABLE: Pixels = px(32.);
-/// Height of a group header in the file list.
-pub const GROUP_HEADER_HEIGHT: Pixels = px(32.);
-/// Height of the status bar.
-pub const STATUSBAR_HEIGHT: Pixels = px(24.);
 
 /// Default, smallest and largest width of the navigation pane.
 pub const NAVPANE_WIDTH: Pixels = px(248.);
@@ -51,12 +42,13 @@ pub const NAVPANE_WIDTH: Pixels = px(248.);
 pub const NAVPANE_MIN_WIDTH: Pixels = px(180.);
 /// Largest width the navigation pane can be dragged to.
 pub const NAVPANE_MAX_WIDTH: Pixels = px(480.);
-/// Default height of a navigation row. It follows the row height setting.
-pub const NAVPANE_ROW_HEIGHT: Pixels = px(28.);
 /// A drive's row is this much higher than other navigation rows: it has a meter under its name.
 pub const NAVPANE_DRIVE_EXTRA_HEIGHT: Pixels = px(8.);
 /// How far each level of the navigation tree moves to the right.
 pub const NAVPANE_INDENT: Pixels = px(16.);
+/// Width of the area that opens and closes a node of a tree. It is as high as the row; the chevron in it is
+/// [`CHEVRON_SIZE`].
+pub const TREE_CHEVRON_WIDTH: Pixels = px(24.);
 
 /// Default width of the tab strip when tabs run down the side.
 pub const TABSTRIP_WIDTH: Pixels = px(200.);
@@ -74,7 +66,8 @@ pub const PREVIEW_MIN_WIDTH: Pixels = px(240.);
 /// Width of the preview pane in a window narrower than [`BREAKPOINT_PREVIEW_SHRINKS`].
 pub const PREVIEW_NARROW_WIDTH: Pixels = px(280.);
 
-/// Height of buttons, text boxes and combo boxes.
+/// Height of a control in a bar: the address field, the search box. Everywhere else it is
+/// [`crate::Sizes::control_height`], which grows with the text.
 pub const CONTROL_HEIGHT: Pixels = px(32.);
 /// Side of the square buttons in the navigation row and the command bar.
 pub const ICON_BUTTON_SIZE: Pixels = px(32.);
@@ -82,8 +75,18 @@ pub const ICON_BUTTON_SIZE: Pixels = px(32.);
 pub const SMALL_BUTTON_SIZE: Pixels = px(24.);
 /// Width of the search box.
 pub const SEARCH_WIDTH: Pixels = px(240.);
-/// Height of a menu item: a 28 px shape with 2 px above and below.
-pub const MENU_ITEM_HEIGHT: Pixels = px(32.);
+/// Space beside the shape of a menu item, to the edge of the menu.
+pub const MENU_ITEM_MARGIN_X: Pixels = px(4.);
+/// Space above and below the shape of a menu item, and at the top and the bottom of a menu.
+pub const MENU_ITEM_MARGIN_Y: Pixels = px(2.);
+/// Space inside the shape of a menu item, at both sides.
+pub const MENU_ITEM_PADDING: Pixels = px(10.);
+/// Smallest space between a menu item's label and its shortcut.
+pub const MENU_SHORTCUT_GAP: Pixels = px(24.);
+/// Height of a button in the row of verbs at the top of the file menu.
+pub const MENU_VERB_HEIGHT: Pixels = px(48.);
+/// Rows of a suggestion list before it scrolls.
+pub const SUGGESTION_ROWS: usize = 8;
 /// Smallest and largest width of a menu.
 pub const MENU_MIN_WIDTH: Pixels = px(180.);
 /// Largest width of a menu.
@@ -110,6 +113,23 @@ pub const NEW_TAB_GLYPH_SIZE: Pixels = px(12.);
 pub const CHEVRON_SIZE: Pixels = px(12.);
 /// Size of caption button glyphs, tab close and other dismiss glyphs.
 pub const DISMISS_GLYPH_SIZE: Pixels = px(10.);
+
+/// Width of a scroll bar's lane. All of it takes the pointer.
+pub const SCROLLBAR_LANE: Pixels = px(16.);
+/// Thickness of a scroll bar's thumb.
+pub const SCROLLBAR_THUMB: Pixels = px(6.);
+/// Distance of the thumb from the edge of the pane.
+pub const SCROLLBAR_INSET: Pixels = px(3.);
+/// A thumb never gets shorter than this.
+pub const SCROLLBAR_THUMB_MIN: Pixels = px(30.);
+/// Side of a check box.
+pub const CHECKBOX_SIZE: Pixels = px(20.);
+/// Width of a switch.
+pub const SWITCH_WIDTH: Pixels = px(40.);
+/// Height of a switch.
+pub const SWITCH_HEIGHT: Pixels = px(20.);
+/// Side of a switch's knob.
+pub const SWITCH_KNOB: Pixels = px(12.);
 
 /// Corner radius of buttons, fields, rows, tooltips, menu items and side tabs.
 pub const CONTROL_CORNER_RADIUS: Pixels = px(4.);

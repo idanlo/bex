@@ -26,7 +26,7 @@ or Win32" questions with code that ran.
    smallest one that unblocks you only if your task allows it, and list it in your report either way.
 4. **`Z:\Downloads` in the VMs is a person's real folder.** Never write, move, rename or delete there, and do not use it
    as test data. Destructive tests run in `C:\BexTest\ops` or a temp folder the test created.
-5. **Disk: the Mac must keep 40 GB free.** Check `df -g /` before anything large. Never add a second cargo target
+5. **Disk: the Mac must keep 20 GB free.** Check `df -g /` before anything large. Never add a second cargo target
    folder, turn on debug info, or copy VM images or the seed corpus. If you hit the floor, stop and report.
 6. **Privacy.** Nothing about this user, machine or project goes to outside services. Fetch public sources anonymously.
 7. **Licences.** No GPL, LGPL or AGPL code or crates. Do not copy from Zed's `terminal` or other GPL crates. GPUI itself

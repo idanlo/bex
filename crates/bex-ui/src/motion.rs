@@ -9,8 +9,8 @@
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, Div, ElementId, IntoElement, ParentElement as _,
-    Pixels, Styled, div,
+    Animation, AnimationExt as _, AnyElement, BoxShadow, Div, ElementId, IntoElement,
+    ParentElement as _, Pixels, Styled, div,
 };
 
 /// A menu or flyout opened with the mouse.
@@ -82,58 +82,110 @@ pub enum Side {
 /// Fades `element` in while it moves `distance` away from `from`.
 ///
 /// `id` must change when the overlay should animate again; an element that keeps its id animates once.
-pub fn fade_in(
+///
+/// `shadow` is what [`crate::Elevation::shadows`] gives. Pass it here and not to the element: GPUI paints a shadow
+/// behind the whole element, so through a half transparent menu it shows as a dark flash. This function keeps it away
+/// until the element covers it.
+pub fn fade_in<E: Styled + IntoElement + 'static>(
     id: impl Into<ElementId>,
     duration: Duration,
     from: Side,
     distance: Pixels,
-    element: impl IntoElement,
+    shadow: Vec<BoxShadow>,
+    element: E,
 ) -> AnyElement {
     let distance = match from {
         Side::Above => -distance,
         Side::Below => distance,
     };
-    wrap(element)
-        .with_animation(
-            id,
-            Animation::new(duration).with_easing(ease_out),
-            move |element, t| element.opacity(t).top(distance * (1. - t)),
-        )
-        .into_any_element()
+    Moving {
+        element,
+        top: distance,
+    }
+    .with_animation(
+        id,
+        Animation::new(duration).with_easing(ease_out),
+        move |moving, t| Moving {
+            element: faded(moving.element, t, &shadow),
+            top: distance * (1. - t),
+        },
+    )
+    .into_any_element()
 }
 
-/// Fades `element` in where it is. For dialogs and their smoke.
+/// Fades `element` in where it is. For dialogs, which pass their shadow as in [`fade_in`], and for their smoke, which
+/// has none.
 pub fn fade_in_place<E: Styled + IntoElement + 'static>(
     id: impl Into<ElementId>,
     duration: Duration,
+    shadow: Vec<BoxShadow>,
     element: E,
 ) -> AnyElement {
     element
         .with_animation(
             id,
             Animation::new(duration).with_easing(ease_out),
-            |element, t| element.opacity(t),
+            move |element, t| faded(element, t, &shadow),
         )
         .into_any_element()
 }
 
-/// Fades `element` out where it is. The caller removes it after `duration`: GPUI has no exit animations.
+/// Fades `element` out where it is. The caller removes it after `duration`: GPUI has no exit animations. The shadow
+/// goes first, for the reason given at [`fade_in`].
 pub fn fade_out<E: Styled + IntoElement + 'static>(
     id: impl Into<ElementId>,
     duration: Duration,
+    shadow: Vec<BoxShadow>,
     element: E,
 ) -> AnyElement {
     element
         .with_animation(
             id,
             Animation::new(duration).with_easing(ease_out),
-            |element, t| element.opacity(1. - t),
+            move |element, t| faded(element, 1. - t, &shadow),
         )
         .into_any_element()
 }
 
-fn wrap(element: impl IntoElement) -> Div {
-    div().relative().child(element)
+/// The element at `opacity`, with as much of its shadow as it can hide.
+fn faded<E: Styled>(element: E, opacity: f32, shadow: &[BoxShadow]) -> E {
+    let element = element.opacity(opacity);
+    let strength = shadow_strength(opacity);
+    if shadow.is_empty() || strength == 0. {
+        return element;
+    }
+    element.shadow(
+        shadow
+            .iter()
+            .map(|shadow| BoxShadow {
+                color: shadow.color.opacity(strength),
+                ..shadow.clone()
+            })
+            .collect(),
+    )
+}
+
+/// How much of the shadow is drawn under an element of this opacity.
+///
+/// Where the two overlap, the element darkens by shadow x opacity x (1 - opacity). Starting at 60% keeps that under
+/// three of 255 levels for a menu; starting at once would make it nine.
+fn shadow_strength(opacity: f32) -> f32 {
+    const COVERS: f32 = 0.6;
+    ((opacity - COVERS) / (1. - COVERS)).clamp(0., 1.)
+}
+
+/// An element with an offset that takes part in no layout.
+struct Moving<E> {
+    element: E,
+    top: Pixels,
+}
+
+impl<E: IntoElement> IntoElement for Moving<E> {
+    type Element = Div;
+
+    fn into_element(self) -> Div {
+        div().relative().top(self.top).child(self.element)
+    }
 }
 
 #[cfg(test)]
@@ -164,6 +216,22 @@ mod tests {
                 "{x}: {actual} != {expected}"
             );
         }
+    }
+
+    #[test]
+    fn a_fading_menu_never_flashes_dark() {
+        // White on white with the menu's shadow, the case where the flash was visible.
+        let shadow = 0.14;
+        let mut last = 0f32;
+        for step in 0..=100 {
+            let opacity = step as f32 / 100.;
+            let strength = shadow_strength(opacity);
+            assert!(strength >= last, "the shadow flickers");
+            last = strength;
+            let darkening = shadow * strength * opacity * (1. - opacity);
+            assert!(darkening * 255. < 3., "{opacity}: {darkening}");
+        }
+        assert_eq!(shadow_strength(1.), 1.);
     }
 
     #[test]
