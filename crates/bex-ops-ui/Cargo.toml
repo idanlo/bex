@@ -1,0 +1,12 @@
+[package]
+name = "bex-ops-ui"
+description = "Operations flyout, conflict and delete dialogs, undo."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

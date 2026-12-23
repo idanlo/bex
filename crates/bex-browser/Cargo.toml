@@ -1,0 +1,12 @@
+[package]
+name = "bex-browser"
+description = "The Files tab: list and icon views, selection, rename, clipboard, drag and drop, context menu, Home and This PC."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

@@ -1,0 +1,12 @@
+[package]
+name = "bex-terminal-ui"
+description = "The Terminal tab."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

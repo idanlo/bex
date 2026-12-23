@@ -1,0 +1,12 @@
+[package]
+name = "bex-preview"
+description = "Preview providers and the preview pipeline. Produces pixels and text, not GPUI elements."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

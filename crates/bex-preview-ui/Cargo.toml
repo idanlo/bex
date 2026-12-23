@@ -1,0 +1,12 @@
+[package]
+name = "bex-preview-ui"
+description = "Preview pane and Quick Look."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

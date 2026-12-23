@@ -1,0 +1,12 @@
+[package]
+name = "bex-ui"
+description = "Theme tokens and controls in Windows 11 style, built on GPUI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

@@ -1,0 +1,12 @@
+[package]
+name = "bex-s3-ui"
+description = "Add S3 location, the S3 section of the navigation pane, S3 commands."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

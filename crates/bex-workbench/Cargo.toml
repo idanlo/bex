@@ -1,0 +1,12 @@
+[package]
+name = "bex-workbench"
+description = "The window: title bar, tabs, navigation row, command bar, navigation pane, status bar, overlays, commands and keys."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

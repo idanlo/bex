@@ -1,0 +1,17 @@
+[package]
+name = "bex-app"
+default-run = "bex"
+description = "The bex binary: wiring, manifest, icon, command line."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[[bin]]
+name = "bex"
+path = "src/main.rs"

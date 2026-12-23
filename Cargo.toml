@@ -1,0 +1,110 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+# Every dependency is declared here once and used with `workspace = true`.
+# Add yours under your crate's heading so that parallel branches do not collide.
+[workspace.dependencies]
+# --- Bex -------------------------------------------------------------------
+bex-core = { path = "crates/bex-core" }
+bex-platform = { path = "crates/bex-platform" }
+bex-ops = { path = "crates/bex-ops" }
+bex-archive = { path = "crates/bex-archive" }
+bex-s3 = { path = "crates/bex-s3" }
+bex-scan = { path = "crates/bex-scan" }
+bex-preview = { path = "crates/bex-preview" }
+bex-term = { path = "crates/bex-term" }
+bex-settings = { path = "crates/bex-settings" }
+bex-ui = { path = "crates/bex-ui" }
+bex-workbench = { path = "crates/bex-workbench" }
+bex-browser = { path = "crates/bex-browser" }
+bex-ops-ui = { path = "crates/bex-ops-ui" }
+bex-preview-ui = { path = "crates/bex-preview-ui" }
+bex-storage-ui = { path = "crates/bex-storage-ui" }
+bex-terminal-ui = { path = "crates/bex-terminal-ui" }
+bex-s3-ui = { path = "crates/bex-s3-ui" }
+
+# --- GPUI: one pinned commit. Do not change it (CLAUDE.md, rule 8). ---------
+# On Windows, depend on gpui_platform_windows directly: Bex embeds its own manifest, so GPUI's
+# `windows-manifest` feature stays off. gpui_platform is for macOS, where tests and quick runs happen.
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "c267f389bcaee615f712d2dfcd9c6154471852d7", default-features = false, features = ["image"] }
+gpui_platform_windows = { git = "https://github.com/zed-industries/gpui", rev = "c267f389bcaee615f712d2dfcd9c6154471852d7", default-features = false, features = ["d3d11"] }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "c267f389bcaee615f712d2dfcd9c6154471852d7", default-features = false, features = ["image", "font-kit", "runtime_shaders"] }
+
+# --- Windows. Same version as GPUI uses; each crate lists the features it needs. ---
+windows = { version = "0.62.2" }
+windows-core = { version = "0.62" }
+raw-window-handle = { version = "0.6", features = ["std"] }
+
+# --- General ----------------------------------------------------------------
+anyhow = "1"
+thiserror = "2"
+log = "0.4"
+parking_lot = "0.12"
+crossbeam-channel = "0.5"
+smallvec = "1"
+bitflags = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+futures = "0.3"
+
+# --- Tests ------------------------------------------------------------------
+proptest = "1"
+tempfile = "3"
+
+# --- bex-core ---------------------------------------------------------------
+
+# --- bex-platform -----------------------------------------------------------
+
+# --- bex-ops ----------------------------------------------------------------
+
+# --- bex-archive ------------------------------------------------------------
+
+# --- bex-s3 -----------------------------------------------------------------
+
+# --- bex-scan ---------------------------------------------------------------
+
+# --- bex-preview ------------------------------------------------------------
+
+# --- bex-term ---------------------------------------------------------------
+
+# --- bex-settings -----------------------------------------------------------
+
+# --- bex-ui, bex-workbench --------------------------------------------------
+
+# --- feature UI crates ------------------------------------------------------
+
+# --- bex-app, bex-cli -------------------------------------------------------
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+
+# Debug builds: dependencies optimized, no debug info. The exe is fast enough to judge by eye and the
+# shared target folder stays small (the Mac's disk is limited; see CLAUDE.md, rule 5).
+[profile.dev]
+opt-level = 1
+debug = false
+panic = "unwind"
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+debug = false
+strip = "symbols"
+panic = "unwind"

@@ -1,0 +1,12 @@
+[package]
+name = "bex-scan"
+description = "Storage analysis: scan, size tree, treemap layout, and search below a folder."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
