@@ -1,0 +1,392 @@
+//! Disks in memory, a recycle bin among them, and an engine that works with both.
+
+#![allow(dead_code)] // each test program uses a part
+
+use std::{
+    io::{Read, Write},
+    ops::{ControlFlow, Range},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+    time::Duration,
+};
+
+use bex_core::{
+    backend::{Backend, Backends, Caps, Sink, VolumeKey, WriteOpts},
+    entry::{Attrs, Entry, Time},
+    error::{Error, Result},
+    job::{Cancel, JobCtl},
+    location::{Location, Scheme},
+    path::LocalPath,
+    testing::{MemBackend, at},
+};
+use bex_ops::*;
+use bex_platform::{FastOps, RecycleBin, Recycled};
+
+pub const LONG: Duration = Duration::from_secs(20);
+
+/// Windows' own file operations, on a disk in memory.
+pub struct MemFast(pub MemBackend);
+
+fn local(path: &LocalPath) -> Location {
+    Location::Local(path.clone())
+}
+
+impl FastOps for MemFast {
+    fn rename(&self, from: &LocalPath, to: &LocalPath, replace: bool) -> Result<()> {
+        self.0.rename(&local(from), &local(to), replace)
+    }
+
+    fn copy(
+        &self,
+        from: &LocalPath,
+        to: &LocalPath,
+        replace: bool,
+        job: &JobCtl,
+        progress: &mut dyn FnMut(u64) -> ControlFlow<()>,
+    ) -> Result<()> {
+        let (from, to) = (local(from), local(to));
+        let entry = self.0.stat(&from)?;
+        let options = WriteOpts {
+            replace,
+            size_hint: Some(entry.size),
+            modified: Some(entry.modified),
+        };
+        let mut sink = self.0.open_write(&to, &options)?;
+        let mut source = self.0.open_read(&from, None)?;
+        let mut content = Vec::new();
+        source.read_to_end(&mut content)?;
+        for (number, chunk) in content.chunks(1024).enumerate() {
+            job.checkpoint()?;
+            sink.write_all(chunk)?;
+            if progress((number * 1024 + chunk.len()) as u64).is_break() {
+                return Err(Error::cancelled());
+            }
+        }
+        sink.commit()
+    }
+
+    fn copy_link(&self, from: &LocalPath, to: &LocalPath) -> Result<()> {
+        let entry = self.0.stat(&local(from))?;
+        if entry.kind.is_container() {
+            self.0.create_dir(&local(to))?;
+        } else {
+            self.0
+                .open_write(&local(to), &WriteOpts::default())?
+                .commit()?;
+        }
+        self.0.edit(&local(to), |new| new.attrs = entry.attrs);
+        Ok(())
+    }
+
+    fn is_link(&self, path: &LocalPath) -> Result<bool> {
+        Ok(self.0.stat(&local(path))?.attrs.is_link())
+    }
+
+    fn finish_folder(&self, folder: &LocalPath, modified: Time, attrs: Attrs) -> Result<()> {
+        self.0.edit(&local(folder), |entry| {
+            (entry.modified, entry.attrs) = (modified, attrs);
+        });
+        Ok(())
+    }
+
+    fn delete(&self, path: &LocalPath) -> Result<()> {
+        if self.0.stat(&local(path)).is_ok() {
+            self.0
+                .edit(&local(path), |entry| entry.attrs.remove(Attrs::READ_ONLY));
+        }
+        self.0.delete(&local(path))
+    }
+
+    fn set_read_only(&self, path: &LocalPath, on: bool) -> Result<()> {
+        self.0
+            .edit(&local(path), |entry| entry.attrs.set(Attrs::READ_ONLY, on));
+        Ok(())
+    }
+
+    fn real_path(&self, path: &LocalPath) -> Result<LocalPath> {
+        self.0.stat(&local(path))?;
+        // `X:\...` is what `subst X: C:\` makes.
+        let text = path.display().into_owned();
+        let real = text
+            .strip_prefix(r"X:\")
+            .map_or(text.clone(), |rest| format!(r"C:\{rest}"));
+        LocalPath::parse(&real).ok_or_else(Error::unsupported)
+    }
+
+    fn used_by(&self, _: &LocalPath) -> Vec<String> {
+        vec!["PowerPoint".into()]
+    }
+}
+
+/// S3: folders exist by having something in them, so nothing needs a parent.
+struct Cloud(MemBackend);
+
+impl Cloud {
+    fn above(&self, at: &Location) {
+        self.0.add_dir(&at.parent().unwrap());
+    }
+}
+
+impl Backend for Cloud {
+    fn caps(&self) -> Caps {
+        self.0.caps()
+    }
+    fn volume(&self, at: &Location) -> VolumeKey {
+        self.0.volume(at)
+    }
+    fn list(
+        &self,
+        at: &Location,
+        cancel: &Cancel,
+        sink: &mut dyn FnMut(Vec<Entry>) -> ControlFlow<()>,
+    ) -> Result<()> {
+        self.0.list(at, cancel, sink)
+    }
+    fn stat(&self, at: &Location) -> Result<Entry> {
+        self.0.stat(at)
+    }
+    fn open_read(&self, at: &Location, range: Option<Range<u64>>) -> Result<Box<dyn Read + Send>> {
+        self.0.open_read(at, range)
+    }
+    fn open_write(&self, at: &Location, options: &WriteOpts) -> Result<Box<dyn Sink + '_>> {
+        self.above(at);
+        self.0.open_write(at, options)
+    }
+    fn create_dir(&self, at: &Location) -> Result<()> {
+        self.above(at);
+        self.0.create_dir(at)
+    }
+    fn delete(&self, at: &Location) -> Result<()> {
+        self.0.delete(at)
+    }
+    fn delete_many(&self, items: &[Location], cancel: &Cancel) -> Result<Vec<(Location, Error)>> {
+        self.0.delete_many(items, cancel)
+    }
+    fn copy_native(
+        &self,
+        from: &Location,
+        to: &Location,
+        cancel: &Cancel,
+        progress: &mut dyn FnMut(u64) -> ControlFlow<()>,
+    ) -> Result<()> {
+        self.above(to);
+        self.0.copy_native(from, to, cancel, progress)
+    }
+}
+
+/// A bin on `C:` only.
+pub struct MemBin(pub MemBackend, pub AtomicU64);
+
+impl RecycleBin for MemBin {
+    fn can_recycle(&self, path: &LocalPath) -> Result<bool> {
+        Ok(path.drive_letter() == Some('C'))
+    }
+
+    fn recycle(&self, items: &[LocalPath], job: &JobCtl) -> Result<Vec<Recycled>> {
+        let mut done = Vec::new();
+        for item in items {
+            if job.checkpoint().is_err() {
+                break;
+            }
+            let number = self.1.fetch_add(1, Relaxed);
+            let bin = format!(r"C:\$Recycle.Bin\$R{number}");
+            let bin = LocalPath::parse(&bin).unwrap();
+            let result = if self.can_recycle(item)? {
+                self.0.rename(&local(item), &local(&bin), false)
+            } else {
+                Err(Error::unsupported())
+            };
+            job.stats.add_items(u64::from(result.is_ok()));
+            done.push(Recycled {
+                from: item.clone(),
+                result: result.map(|()| bin),
+            });
+        }
+        Ok(done)
+    }
+
+    fn restore(&self, items: &[Recycled]) -> Result<Vec<Result<()>>> {
+        Ok(items
+            .iter()
+            .map(|item| {
+                let bin = item.result.as_ref().map_err(Clone::clone)?;
+                self.0.rename(&local(bin), &local(&item.from), false)
+            })
+            .collect())
+    }
+}
+
+pub struct Lab {
+    pub disk: MemBackend,
+    pub cloud: MemBackend,
+    pub engine: Engine,
+}
+
+/// The two ways things can be done: with Windows' help, or by reading and writing.
+pub const BOTH: [bool; 2] = [true, false];
+
+impl Lab {
+    pub fn new(real_paths: bool) -> Self {
+        Self::with(real_paths, |_| {})
+    }
+
+    pub fn with(real_paths: bool, change: impl FnOnce(&mut Setup)) -> Self {
+        let (disk, cloud) = (MemBackend::new(), MemBackend::new());
+        disk.set_caps(Caps {
+            recycle_bin: true,
+            real_paths,
+            rename: true,
+            set_times: true,
+            write: true,
+            ..Caps::default()
+        });
+        cloud.set_caps(Caps {
+            write: true,
+            remote: true,
+            case_sensitive: true,
+            ..Caps::default()
+        });
+        cloud.set_native_copy(true);
+        disk.add_dir(&at(r"C:\$Recycle.Bin"));
+        disk.add_dir(&at(r"C:\out"));
+        disk.add_dir(&at(r"D:\out"));
+        cloud.add_dir(&at("s3://bucket/"));
+        let backends = Backends::new();
+        let (a, b) = (Arc::new(disk.clone()), Arc::new(Cloud(cloud.clone())));
+        backends.register(Scheme::Local, move |_, _| Ok(a.clone()));
+        backends.register(Scheme::S3, move |_, _| Ok(b.clone()));
+        let mut setup = Setup {
+            backends,
+            fast_ops: Arc::new(MemFast(disk.clone())),
+            recycle_bin: Arc::new(MemBin(disk.clone(), AtomicU64::new(0))),
+            journal: None,
+            keep_history: false,
+            lanes: None,
+        };
+        change(&mut setup);
+        let engine = Engine::new(setup);
+        Self {
+            disk,
+            cloud,
+            engine,
+        }
+    }
+
+    /// A few folders with something in them, below `C:\in`.
+    pub fn tree(&self) {
+        for (name, content) in [
+            ("a.txt", "a".to_owned()),
+            (r"sub\b.txt", "bb".repeat(3000)),
+            (r"sub\deep\c.txt", "ccc".to_owned()),
+            (r"sub\deep\d.txt", String::new()),
+            (r"other\e.txt", "e".repeat(5000)),
+        ] {
+            self.file(&format!(r"C:\in\{name}"), &content);
+        }
+        self.disk.add_dir(&at(r"C:\in\empty"));
+        self.disk.edit(&at(r"C:\in\sub"), |e| {
+            e.modified = Time::from_unix(1_000, 0)
+        });
+    }
+
+    pub fn file(&self, path: &str, content: &str) {
+        self.disk.add_file(&at(path), content);
+        self.disk.edit(&at(path), |e| {
+            e.modified = Time::from_unix(1_600_000_000, 0)
+        });
+    }
+
+    pub fn dated(&self, path: &str, content: &str, day: i64) {
+        self.disk.add_file(&at(path), content);
+        self.disk
+            .edit(&at(path), |e| e.modified = Time::from_unix(day * 86_400, 0));
+    }
+
+    pub fn text(&self, path: &str) -> Option<String> {
+        self.disk
+            .content(&at(path))
+            .map(|c| String::from_utf8(c).unwrap())
+    }
+
+    /// Every file with its content and every folder, without the bin.
+    pub fn everything(&self) -> Vec<(String, Option<Vec<u8>>)> {
+        self.disk
+            .tree()
+            .into_iter()
+            .filter(|path| !path.contains("$Recycle"))
+            .map(|path| {
+                let content = self.disk.content(&at(&path));
+                (path, content)
+            })
+            .collect()
+    }
+
+    /// The paths below a folder.
+    pub fn below(&self, folder: &str) -> Vec<String> {
+        let prefix = format!(r"{folder}\");
+        self.disk
+            .tree()
+            .iter()
+            .filter_map(|path| Some(path.strip_prefix(&prefix)?.to_owned()))
+            .collect()
+    }
+
+    pub fn run(&self, request: Request) -> Outcome {
+        let job = self.engine.start(request);
+        self.ends(&job)
+    }
+
+    /// Waits for the end, and fails if the job asks instead.
+    pub fn ends(&self, job: &Job) -> Outcome {
+        let phase = job.wait_for(LONG);
+        assert!(phase.is_over(), "{phase:?} {:?}", job.questions());
+        job.wait()
+    }
+
+    /// Waits until the job asks, and fails if it ends instead.
+    pub fn asks(&self, job: &Job) -> Vec<Question> {
+        assert_eq!(
+            job.wait_for(LONG),
+            Phase::NeedsAnswer,
+            "{:?}",
+            job.outcome()
+        );
+        job.questions()
+    }
+
+    pub fn undo(&self) -> Outcome {
+        let job = self.engine.undo().expect("something to undo");
+        // Copies on a disk without a bin.
+        while job.wait_for(LONG) == Phase::NeedsAnswer {
+            for question in job.questions() {
+                assert_eq!(problem(&question).kind, ProblemKind::NoRecycleBin);
+                job.answer(question.id, Answer::DeletePermanently);
+            }
+        }
+        self.ends(&job)
+    }
+
+    pub fn redo(&self) -> Outcome {
+        self.ends(&self.engine.redo().expect("something to redo"))
+    }
+}
+
+pub fn problem(question: &Question) -> Problem {
+    match &question.ask {
+        Ask::Problem(problem) => problem.clone(),
+        Ask::Conflict(_) => panic!("a conflict: {question:?}"),
+    }
+}
+
+pub fn conflict(question: &Question) -> Conflict {
+    match &question.ask {
+        Ask::Conflict(conflict) => conflict.clone(),
+        Ask::Problem(_) => panic!("a problem: {question:?}"),
+    }
+}
+
+pub fn entry(lab: &Lab, path: &str) -> Entry {
+    lab.disk.stat(&at(path)).unwrap()
+}

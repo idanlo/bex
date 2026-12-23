@@ -1,0 +1,360 @@
+//! Undo and redo.
+
+#![allow(clippy::unwrap_used)] // clippy.toml allows it in tests, but not in what they share
+
+mod lab;
+
+use bex_core::{
+    backend::Backend,
+    location::Location,
+    testing::{Op, at},
+};
+use bex_ops::*;
+use lab::*;
+use proptest::prelude::*;
+
+/// Runs a job, undoes it, redoes it, and undoes it again. Everything has to be exactly as it was each time.
+fn there_and_back(real: bool, prepare: impl Fn(&Lab), request: Request) {
+    let folder = tempfile::tempdir().unwrap();
+    for journal in [None, Some(folder.path().join("journal"))] {
+        let lab = Lab::with(real, |setup| setup.journal = journal.clone());
+        lab.tree();
+        prepare(&lab);
+        let before = lab.everything();
+        let kind = {
+            let job = lab.engine.start(request.clone());
+            lab.ends(&job);
+            assert!(job.can_undo());
+            job.about().kind
+        };
+        let after = lab.everything();
+        assert_ne!(before, after);
+        for _ in 0..2 {
+            assert_eq!(lab.engine.next_undo().map(|u| u.kind), Some(kind));
+            let job = lab.engine.undo().unwrap();
+            assert_eq!(
+                (job.about().kind, job.about().direction),
+                (kind, Direction::Undo)
+            );
+            let outcome = lab.ends(&job);
+            assert_eq!(outcome.problem_count, 0, "{outcome:?}");
+            assert_eq!(lab.everything(), before, "undone");
+            assert!(lab.engine.next_undo().is_none());
+
+            assert_eq!(lab.engine.next_redo().map(|u| u.kind), Some(kind));
+            let outcome = lab.redo();
+            assert_eq!(outcome.problem_count, 0, "{outcome:?}");
+            assert_eq!(lab.everything(), after, "redone");
+            assert!(lab.engine.next_redo().is_none());
+        }
+    }
+}
+
+#[test]
+fn copy() {
+    for real in BOTH {
+        let request = Request::copy([at(r"C:\in"), at(r"C:\in\a.txt")], at(r"C:\out"));
+        there_and_back(real, |_| {}, request.clone());
+        // Into a folder that has something: only what was added goes.
+        there_and_back(
+            real,
+            |lab| lab.file(r"C:\out\in\sub\own.txt", "own"),
+            request,
+        );
+    }
+}
+
+#[test]
+fn move_within_a_volume() {
+    for real in BOTH {
+        let request = Request::move_to([at(r"C:\in")], at(r"C:\out"));
+        there_and_back(real, |_| {}, request.clone());
+        there_and_back(
+            real,
+            |lab| lab.file(r"C:\out\in\sub\own.txt", "own"),
+            request,
+        );
+    }
+}
+
+#[test]
+fn move_to_another_volume() {
+    for real in BOTH {
+        let items = [at(r"C:\in\sub"), at(r"C:\in\a.txt")];
+        let request = Request::move_to(items, at(r"D:\out"));
+        there_and_back(real, |_| {}, request.clone());
+        there_and_back(
+            real,
+            |lab| lab.file(r"D:\out\sub\deep\own.txt", "own"),
+            request,
+        );
+    }
+}
+
+#[test]
+fn rename_recycle_and_new() {
+    for real in BOTH {
+        let rename = |from: &str, to: &str| (Source::from(at(from)), to.into());
+        there_and_back(
+            real,
+            |_| {},
+            Request::rename_many([
+                rename(r"C:\in\a.txt", "c.txt"),
+                rename(r"C:\in\sub", "a.txt"),
+                rename(r"C:\in\other", "sub"),
+            ]),
+        );
+        there_and_back(
+            real,
+            |_| {},
+            Request::rename(at(r"C:\in\a.txt"), "A.TXT".into()),
+        );
+        let items = [at(r"C:\in\sub"), at(r"C:\in\a.txt")];
+        there_and_back(real, |_| {}, Request::recycle(items));
+        there_and_back(real, |_| {}, Request::new_folder(at(r"C:\in"), "n".into()));
+        there_and_back(real, |_| {}, Request::new_file(at(r"C:\in"), "n".into()));
+    }
+}
+
+#[test]
+fn nothing_happens_if_something_has_changed() {
+    type Change = fn(&Lab);
+    let copy = || Request::copy([at(r"C:\in")], at(r"C:\out"));
+    let move_to = || Request::move_to([at(r"C:\in")], at(r"C:\out"));
+    let away = || Request::move_to([at(r"C:\in")], at(r"D:\out"));
+    let cases: [(Request, Change, &str); 8] = [
+        // Somebody worked on a copy.
+        (
+            copy(),
+            |lab| lab.dated(r"C:\out\in\sub\b.txt", "mine", 1),
+            r"C:\out\in\sub",
+        ),
+        // Somebody put something next to the copies.
+        (
+            copy(),
+            |lab| lab.file(r"C:\out\in\sub\deep\mine.txt", ""),
+            r"C:\out\in\sub\deep",
+        ),
+        (
+            Request::copy([at(r"C:\in\a.txt")], at(r"C:\out")),
+            |lab| lab.dated(r"C:\out\a.txt", "b", 1),
+            r"C:\out\a.txt",
+        ),
+        // Something else has the old name now.
+        (move_to(), |lab| lab.file(r"C:\in", ""), r"C:\in"),
+        // It has moved on.
+        (
+            move_to(),
+            |lab| {
+                let (from, to) = (at(r"C:\out\in"), at(r"C:\out\there"));
+                lab.disk.rename(&from, &to, false).unwrap();
+            },
+            r"C:\out\in",
+        ),
+        (
+            away(),
+            |lab| lab.dated(r"D:\out\in\a.txt", "mine", 1),
+            r"D:\out\in",
+        ),
+        (
+            Request::recycle([at(r"C:\in\a.txt")]),
+            |lab| lab.file(r"C:\in\a.txt", "another"),
+            r"C:\in\a.txt",
+        ),
+        (
+            Request::new_file(at(r"C:\in"), "n".into()),
+            |lab| lab.dated(r"C:\in\n", "text", 1),
+            r"C:\in\n",
+        ),
+    ];
+    for (request, change, place) in cases {
+        let lab = Lab::new(true);
+        lab.tree();
+        lab.run(request);
+        change(&lab);
+        let before = lab.everything();
+        let outcome = lab.undo();
+        assert_eq!(outcome.problem_count, 1, "{place}");
+        assert_eq!(outcome.problems[0].kind, ProblemKind::Changed);
+        assert_eq!(outcome.problems[0].at, at(place));
+        assert_eq!(lab.everything(), before, "{place}");
+        // It would never work, so Ctrl+Z goes on to the one before.
+        assert!(lab.engine.next_undo().is_none() && lab.engine.next_redo().is_none());
+    }
+}
+
+#[test]
+fn replaced_files_stay() {
+    let lab = Lab::new(true);
+    lab.dated(r"C:\in\a.txt", "new", 5);
+    lab.dated(r"C:\in\b.txt", "b", 5);
+    lab.dated(r"C:\out\in\a.txt", "old", 5);
+    let request = Request::copy([at(r"C:\in")], at(r"C:\out")).on_conflict(OnConflict::Replace);
+    assert_eq!(lab.run(request).undo, Undoable::Partly);
+    lab.undo();
+    assert_eq!(lab.below(r"C:\out\in"), ["a.txt"]);
+    assert_eq!(lab.text(r"C:\out\in\a.txt").unwrap(), "new");
+}
+
+#[test]
+fn a_cancelled_undo_leaves_the_rest_to_undo() {
+    let lab = Lab::with(true, |setup| {
+        setup.lanes = Some(Lanes { small: 1, large: 0 });
+    });
+    lab.disk.add_dir(&at(r"D:\out\in"));
+    for n in 0..10 {
+        lab.file(&format!(r"C:\in\{n}.txt"), "x");
+    }
+    let before = lab.everything();
+    lab.run(Request::move_to([at(r"C:\in")], at(r"D:\out")));
+    let commits = lab.disk.calls(Op::Commit);
+    let gate = lab.disk.stall(Op::Commit, 5);
+    let job = lab.engine.undo().unwrap();
+    gate.wait();
+    assert_eq!(commits, 10);
+    job.cancel();
+    gate.release();
+    assert!(lab.ends(&job).cancelled);
+    let back = lab.below(r"C:\in").len();
+    assert!((4..=6).contains(&back), "{back}");
+    // Both directions are open: the rest can go back, and what went back can go again.
+    assert!(lab.engine.next_redo().is_some());
+    assert_eq!(lab.undo().problem_count, 0);
+    assert_eq!(lab.everything(), before);
+}
+
+#[test]
+fn only_the_last_fifty_and_from_any_place() {
+    let lab = Lab::new(true);
+    lab.disk.add_dir(&at(r"C:\in"));
+    let make = |n: u32| Request::new_folder(at(r"C:\in"), format!("{n}").as_str().into());
+    let first = lab.engine.start(make(0));
+    lab.ends(&first);
+    let second = lab.engine.start(make(1));
+    lab.ends(&second);
+    for n in 2..51 {
+        lab.run(make(n));
+    }
+    assert!(!first.can_undo() && second.can_undo());
+    lab.ends(&lab.engine.undo_job(second.id()).unwrap());
+    assert!(!second.can_undo());
+    assert!(!lab.below(r"C:\in").contains(&"1".to_owned()));
+    let mut count = 0;
+    while let Some(job) = lab.engine.undo() {
+        lab.ends(&job);
+        count += 1;
+    }
+    assert_eq!((count, lab.below(r"C:\in")), (49, vec!["0".to_owned()]));
+}
+
+#[test]
+fn a_later_run_can_undo() {
+    let folder = tempfile::tempdir().unwrap();
+    let setup = |keep| {
+        let folder = folder.path().to_owned();
+        move |setup: &mut Setup| {
+            setup.journal = Some(folder);
+            setup.keep_history = keep;
+        }
+    };
+    let lab = Lab::with(true, setup(true));
+    lab.tree();
+    let before = lab.everything();
+    lab.run(Request::move_to([at(r"C:\in")], at(r"D:\out")));
+    lab.run(Request::recycle([at(r"D:\out\in\a.txt")]).on_error(OnError::Skip));
+    let old_disk = lab.disk.clone();
+    let count = || std::fs::read_dir(folder.path()).unwrap().count();
+    assert_eq!(count(), 1, "the second did nothing");
+
+    // Another process, with the same disk.
+    let mut later = Lab::with(true, |s| {
+        setup(true)(s);
+        let disk = std::sync::Arc::new(old_disk.clone());
+        s.backends
+            .register(bex_core::location::Scheme::Local, move |_, _| {
+                Ok(disk.clone())
+            });
+        s.fast_ops = std::sync::Arc::new(MemFast(old_disk.clone()));
+    });
+    later.disk = old_disk;
+    later.engine.load_history();
+    later.undo();
+    assert_eq!(later.everything(), before);
+    later.engine.load_history();
+    assert!(later.engine.next_redo().is_some());
+
+    // The app forgets them instead.
+    let app = Lab::with(true, setup(false));
+    app.run(Request::new_folder(at(r"C:\out"), "n".into()));
+    assert_eq!(count(), 1);
+}
+
+fn name() -> impl Strategy<Value = String> {
+    prop::sample::select(vec!["a", "b", "c", "A", "b (2)", "d.txt"]).prop_map(str::to_owned)
+}
+
+/// A path of one to three names below one of three folders.
+fn path() -> impl Strategy<Value = String> {
+    let root = prop::sample::select(vec![r"C:\in", r"C:\out", r"D:\out"]);
+    (root, prop::collection::vec(name(), 1..4))
+        .prop_map(|(root, names)| format!(r"{root}\{}", names.join(r"\")))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 400, failure_persistence: None, ..ProptestConfig::default() })]
+
+    /// Whatever tree it is and whatever is done to it: undo brings back exactly what was there.
+    #[test]
+    fn anything_can_be_undone(
+        files in prop::collection::vec((path(), 0u32..4), 1..12),
+        item in path(),
+        to in path(),
+        what in 0..4,
+        rule in prop::sample::select(vec![OnConflict::Skip, OnConflict::KeepBoth]),
+        real: bool,
+    ) {
+        let lab = Lab::new(real);
+        lab.disk.add_dir(&at(r"C:\in"));
+        for (path, size) in &files {
+            let place = at(path);
+            // Not below a file, and not over a folder.
+            let mut above = place.parent();
+            let mut fits = lab.disk.content(&place).is_some() || !lab.disk.tree().iter().any(|p| at(p).is_same(&place));
+            while let Some(folder) = above {
+                fits &= lab.disk.content(&folder).is_none();
+                above = folder.parent();
+            }
+            if fits && *size > 0 {
+                lab.file(path, &"x".repeat(*size as usize));
+            } else if fits && lab.disk.content(&place).is_none() {
+                lab.disk.add_dir(&place);
+            }
+        }
+        // As a listing shows it: a person can't choose an item by another case.
+        let found = lab.disk.tree().into_iter().find(|p| at(p).is_same(&at(&item)));
+        let item = found.unwrap_or(item);
+        let folder: Location = at(&to);
+        let before = lab.everything();
+        let request = match what {
+            0 => Request::copy([at(&item)], folder),
+            1 => Request::move_to([at(&item)], folder),
+            2 => Request::recycle([at(&item)]),
+            _ => Request::rename(at(&item), at(&to).file_name().unwrap()),
+        };
+        let outcome = lab.run(request.on_conflict(rule).on_error(OnError::Skip));
+        let after = lab.everything();
+        if outcome.undo == Undoable::No {
+            prop_assert_eq!(&before, &after);
+        } else {
+            let undone = lab.undo();
+            prop_assert_eq!(undone.problem_count, 0, "{:?}", undone);
+            prop_assert_eq!(lab.everything(), before);
+            // Copies on `D:`, where there is no bin, are gone for good.
+            if undone.undo == Undoable::Yes {
+                let redone = lab.redo();
+                prop_assert_eq!(redone.problem_count, 0, "{:?}", redone);
+                prop_assert_eq!(lab.everything(), after);
+            }
+        }
+    }
+}

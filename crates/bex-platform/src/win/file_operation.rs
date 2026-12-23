@@ -478,12 +478,11 @@ pub fn as_administrator(owner: Owner, tasks: &[AdminTask]) -> Result<Vec<Result<
         // SAFETY: COM is ready on this thread, and all objects stay on it.
         let operation: IFileOperation =
             unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_ALL) }.map_err(error)?;
-        // RENAMEONCOLLISION: never replaces anything, also if something appeared since it was tried without.
+        // NOCONFIRMATION also means "yes, replace it". `queue` leaves out what must not replace anything.
         let flags = FOF_NOERRORUI
             | FOF_SILENT
             | FOF_NOCONFIRMATION
             | FOF_NOCONFIRMMKDIR
-            | FOF_RENAMEONCOLLISION
             | FOFX_SHOWELEVATIONPROMPT
             | FOFX_REQUIREELEVATION;
         // SAFETY: only sets numbers.
@@ -523,16 +522,41 @@ fn queue(operation: &IFileOperation, task: &AdminTask) -> Result<()> {
         units.push(0);
         units
     };
+    let (target, replace) = match task {
+        AdminTask::Copy {
+            into,
+            name,
+            replace,
+            ..
+        }
+        | AdminTask::Move {
+            into,
+            name,
+            replace,
+            ..
+        } => (into.join(name), *replace),
+        AdminTask::NewFolder { into, name } | AdminTask::NewFile { into, name } => {
+            (into.join(name), false)
+        }
+        AdminTask::Delete(_) => (None, true),
+    };
+    if !replace && target.is_some_and(|target| fs::symlink_metadata(target.to_path_buf()).is_ok()) {
+        return Err(ErrorKind::AlreadyExists.into());
+    }
     // SAFETY: the texts end with a zero and are copied during the call, and all objects belong to this thread.
     unsafe {
         match task {
-            AdminTask::Copy { from, into, name } => operation.CopyItem(
+            AdminTask::Copy {
+                from, into, name, ..
+            } => operation.CopyItem(
                 &shell_item(from)?,
                 &shell_item(into)?,
                 pcwstr(&wide(name)),
                 None,
             ),
-            AdminTask::Move { from, into, name } => operation.MoveItem(
+            AdminTask::Move {
+                from, into, name, ..
+            } => operation.MoveItem(
                 &shell_item(from)?,
                 &shell_item(into)?,
                 pcwstr(&wide(name)),

@@ -1,5 +1,6 @@
 //! The subcommands, one file each.
 
+mod files;
 mod format;
 mod list;
 mod places;
@@ -17,6 +18,14 @@ pub const COMMANDS: &[Command] = &[
     sortcheck::COMMAND,
     format::COMMAND,
     sys::COMMAND,
+    files::COPY,
+    files::MOVE,
+    files::DELETE,
+    files::RENAME,
+    files::MKDIR,
+    files::NEWFILE,
+    files::UNDO,
+    files::REDO,
 ];
 
 /// Milliseconds with one decimal more than anyone needs.

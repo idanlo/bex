@@ -112,7 +112,7 @@ pub trait FastOps: Send + Sync {
     }
 }
 
-/// Something for [`FastOps::as_administrator`]. The names of new items never replace anything: they get a number.
+/// Something for [`FastOps::as_administrator`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AdminTask {
     /// Copies an item with everything in it.
@@ -123,6 +123,8 @@ pub enum AdminTask {
         into: LocalPath,
         /// Its name there.
         name: Name,
+        /// Replace a file that has the name. Otherwise that is `AlreadyExists`.
+        replace: bool,
     },
     /// Moves or renames an item.
     Move {
@@ -132,6 +134,8 @@ pub enum AdminTask {
         into: LocalPath,
         /// Its name there.
         name: Name,
+        /// Replace a file that has the name. Otherwise that is `AlreadyExists`.
+        replace: bool,
     },
     /// Deletes an item for good, with everything in it.
     Delete(LocalPath),
