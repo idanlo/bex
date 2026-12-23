@@ -4,6 +4,7 @@ pub mod disk;
 pub mod format;
 pub mod places;
 pub mod process;
+pub mod shell;
 pub mod sort;
 pub mod system;
 

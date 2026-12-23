@@ -1,0 +1,215 @@
+//! Icons, thumbnails, and everything else that the shell of Windows does (windows-shell.md, sections 4 to 7).
+//!
+//! | Thread | Does | Ends |
+//! | --- | --- | --- |
+//! | `bex-shell` | Icons, type names, lists of programs; hears about changes | With Bex |
+//! | `bex-shell-far` | Icons of what is on other computers | With Bex |
+//! | `bex-thumbs`, two | Thumbnails | With Bex |
+//! | `bex-menu`, one per menu | The native context menu | After the command, or 30 s after it was prepared |
+//! | `bex-open`, one per request | Opening, properties, showing in Explorer, the list of new items | When the last window on it is closed |
+//!
+//! Nothing here is ever called on the thread of the caller except to put a request in a queue.
+
+pub mod apartment;
+mod bitmap;
+pub mod events;
+mod icons;
+mod items;
+mod launch;
+mod menu;
+mod templates;
+mod thumbs;
+
+use std::{
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
+
+use bex_core::{error::Result, path::LocalPath};
+use parking_lot::Mutex;
+
+pub use thumbs::WindowsThumbnails;
+
+use crate::{
+    App, Changed, IconOf, Icons, Image, MenuChoice, MenuItem, MenuTarget, NewItem, OpenAs, Owner,
+    Registration, Reply, Shell,
+    pool::{Answer, Pool, Turn},
+};
+use apartment::on_own_thread;
+use events::Topic;
+use icons::IconCache;
+
+/// `bex-shell`. There is one, as there is one shell. An icon that takes longer than this comes from code that hangs.
+static THREAD: LazyLock<Pool> = LazyLock::new(|| {
+    Pool::with_idle_hook(
+        "bex-shell",
+        1,
+        Duration::from_secs(5),
+        Some(events::Window::open),
+    )
+});
+
+/// `bex-shell-far`, for the icons of what is on other computers. While one of those doesn't answer, everything on this
+/// one still gets its icon.
+static FAR: LazyLock<Pool> =
+    LazyLock::new(|| Pool::new("bex-shell-far", 1, Duration::from_secs(5)));
+
+static ICONS: LazyLock<IconCache> = LazyLock::new(IconCache::default);
+
+static TEMPLATES: Mutex<Templates> = Mutex::new(Templates {
+    all: None,
+    round: 0,
+});
+
+struct Templates {
+    all: Option<Vec<NewItem>>,
+    /// Goes up when they are forgotten: what was being read then is out of date.
+    round: u32,
+}
+
+/// Forgets what was learned about file types.
+fn forget() {
+    ICONS.clear();
+    let mut templates = TEMPLATES.lock();
+    templates.all = None;
+    templates.round += 1;
+}
+
+/// Runs something on `bex-shell` and answers with what comes out.
+fn ask<T: 'static>(
+    turn: Turn,
+    reply: Reply<T>,
+    question: impl FnOnce() -> Result<T> + Send + 'static,
+) {
+    let answer = Answer::new(reply);
+    THREAD.post(turn, move || answer.send(question()));
+}
+
+/// Runs something that may show a window, on a thread of its own.
+fn act<T: 'static>(reply: Reply<T>, action: impl FnOnce() -> Result<T> + Send + 'static) {
+    let answer = Answer::new(reply);
+    on_own_thread("bex-open", move |_| answer.send(action()));
+}
+
+/// Calls back when drives come or go.
+pub fn on_drives_changed(changed: Changed) -> Registration {
+    let registration = events::listen(Topic::Drives, changed);
+    THREAD.post(Turn::Last, || {}); // starts the thread, which then listens
+    registration
+}
+
+/// Icons from the system image list.
+pub struct WindowsIcons;
+
+impl Icons for WindowsIcons {
+    fn icon(&self, of: IconOf, size: u32, reply: Reply<Arc<Image>>) {
+        let turn = match of {
+            IconOf::Item(_) => Turn::Next,
+            _ => Turn::First, // for many rows
+        };
+        let answer = Answer::new(reply);
+        THREAD.post(turn, move || match ICONS.icon(&of, size, false) {
+            Some(icon) => answer.send(icon),
+            None => FAR.post(Turn::Next, move || {
+                if let Some(icon) = ICONS.icon(&of, size, true) {
+                    answer.send(icon);
+                }
+            }),
+        });
+    }
+
+    fn clear(&self) {
+        forget();
+    }
+}
+
+/// The shell of Windows.
+pub struct WindowsShell(menu::Menus);
+
+impl WindowsShell {
+    pub fn new() -> Self {
+        Self(menu::Menus::new())
+    }
+}
+
+impl Shell for WindowsShell {
+    fn type_names(&self, extensions: Vec<Arc<str>>, reply: Reply<launch::TypeNames>) {
+        ask(Turn::First, reply, move || {
+            let name = |extension: Arc<str>| {
+                let name = ICONS.type_name(&extension);
+                (extension, name)
+            };
+            Ok(extensions.into_iter().map(name).collect())
+        });
+    }
+
+    fn apps_for(&self, extension: Arc<str>, reply: Reply<Vec<App>>) {
+        ask(Turn::First, reply, move || launch::apps_for(&extension));
+    }
+
+    fn default_app(&self, extension: Arc<str>, reply: Reply<Option<String>>) {
+        ask(Turn::First, reply, move || {
+            Ok(launch::default_app(&extension))
+        });
+    }
+
+    fn new_items(&self, reply: Reply<Vec<NewItem>>) {
+        // Not on `bex-shell`: reading the registry and manifests takes a while, and icons would have to wait.
+        act(reply, || {
+            let round = {
+                let templates = TEMPLATES.lock();
+                if let Some(known) = &templates.all {
+                    return Ok(known.clone());
+                }
+                templates.round
+            };
+            let all = templates::all(&ICONS);
+            let mut templates = TEMPLATES.lock();
+            if templates.round == round {
+                templates.all = Some(all.clone());
+            }
+            Ok(all)
+        });
+    }
+
+    fn open(&self, owner: Owner, path: LocalPath, how: OpenAs, reply: Reply<()>) {
+        act(reply, move || launch::open(owner, &path, how));
+    }
+
+    fn shortcut_target(&self, shortcut: LocalPath, reply: Reply<LocalPath>) {
+        act(reply, move || launch::shortcut_target(&shortcut));
+    }
+
+    fn properties(&self, owner: Owner, items: Vec<LocalPath>, reply: Reply<()>) {
+        act(reply, move || launch::properties(owner, &items));
+    }
+
+    fn reveal_in_explorer(&self, path: LocalPath, reply: Reply<()>) {
+        act(reply, move || launch::reveal(&path));
+    }
+
+    fn prepare_menu(&self, target: MenuTarget) {
+        self.0.prepare(target);
+    }
+
+    fn show_menu(
+        &self,
+        target: MenuTarget,
+        x: i32,
+        y: i32,
+        extended: bool,
+        reply: Reply<MenuChoice>,
+    ) {
+        self.0.show(target, x, y, extended, reply);
+    }
+
+    fn menu_items(&self, target: MenuTarget, extended: bool, reply: Reply<Vec<MenuItem>>) {
+        menu::list(target, extended, reply);
+    }
+
+    fn on_types_changed(&self, changed: Changed) -> Result<Registration> {
+        let registration = events::listen(Topic::Types, changed);
+        THREAD.post(Turn::Last, || {}); // starts the thread, which then listens
+        Ok(registration)
+    }
+}
