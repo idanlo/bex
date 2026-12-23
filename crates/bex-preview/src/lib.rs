@@ -8,6 +8,8 @@
 //! | [`model`] | What previews are made of besides pixels: lines, blocks, tables, trees, cards |
 //! | [`source`] | Byte sources, and `Read + Seek` over one |
 //! | [`registry`] | The list of providers |
+//! | [`pdf`] | PDF, page by page |
+//! | [`docs`] | Word, spreadsheets, CSV and Markdown |
 //!
 //! Several people work in this crate at once. Each adds modules under their own comment below and in
 //! [`registry`], and keeps out of the others' folders.
@@ -20,6 +22,7 @@ pub mod registry;
 pub mod source;
 
 // --- PDF, DOCX, spreadsheets, CSV, Markdown ---
+pub mod docs;
 pub mod pdf;
 
 // --- slides ---

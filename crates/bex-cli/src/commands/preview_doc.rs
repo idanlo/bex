@@ -346,11 +346,11 @@ fn print(
                 writeln!(out, "{pad}    {}", cells.join(" | "))?;
             }
         }
-        Block::Picture(bitmap, size) => {
+        Block::Picture { bitmap, size, alt } => {
             pictures.count += 1;
             writeln!(
                 out,
-                "{pad}PICTURE {bitmap:?} for {:.0} by {:.0} points",
+                "{pad}PICTURE {bitmap:?} for {:.0} by {:.0} points: {alt}",
                 size.0, size.1
             )?;
             save(

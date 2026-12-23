@@ -1,0 +1,304 @@
+use std::fmt::Write;
+
+use super::*;
+use crate::{
+    api::{Identity, Key},
+    docs::package::tests::pack,
+    source::MemSource,
+};
+
+/// A workbook with these sheets, each given as the XML of its rows.
+fn xlsx(sheets: &[(&str, &str, &str)]) -> Vec<u8> {
+    let (mut list, mut relations, mut parts) = (String::new(), String::new(), Vec::new());
+    for (i, (name, attrs, rows)) in sheets.iter().enumerate() {
+        _ = write!(
+            list,
+            r#"<sheet name="{name}" sheetId="{}" {attrs} r:id="rId{i}"/>"#,
+            i + 1
+        );
+        _ = write!(
+            relations,
+            r#"<Relationship Id="rId{i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/s{i}.xml"/>"#
+        );
+        parts.push((
+            format!("xl/worksheets/s{i}.xml"),
+            format!(r#"<worksheet xmlns="x"><sheetData>{rows}</sheetData></worksheet>"#),
+        ));
+    }
+    let workbook = format!(r#"<workbook xmlns="x" xmlns:r="r"><sheets>{list}</sheets></workbook>"#);
+    let relations = format!(
+        r#"<Relationships xmlns="x">{relations}
+        <Relationship Id="s1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+        <Relationship Id="s2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>"#
+    );
+    let styles = r##"<styleSheet xmlns="x"><numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.00\ &quot;EUR&quot;"/></numFmts>
+        <fonts count="1"><font/></fonts><fills count="1"><fill/></fills><borders count="1"><border/></borders>
+        <cellXfs count="4"><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="14"/><xf numFmtId="10"/></cellXfs></styleSheet>"##;
+    let strings = r#"<sst xmlns="x" count="2" uniqueCount="2"><si><t>Name</t></si><si><r><t xml:space="preserve">two </t></r><r><t>runs</t></r></si></sst>"#;
+    let mut all: Vec<(&str, &[u8])> = vec![
+        ("[Content_Types].xml", b"<Types/>"),
+        ("_rels/.rels", br#"<Relationships xmlns="x"><Relationship Id="a" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", relations.as_bytes()),
+        ("xl/styles.xml", styles.as_bytes()),
+        ("xl/sharedStrings.xml", strings.as_bytes()),
+    ];
+    all.extend(
+        parts
+            .iter()
+            .map(|(name, xml)| (name.as_str(), xml.as_bytes())),
+    );
+    pack(&all)
+}
+
+fn load(file: Vec<u8>, name: &str, cancel: &Cancel) -> Result<Arc<dyn TableDoc>, Fail> {
+    let request = Request {
+        source: Arc::new(MemSource::new(file)),
+        key: Key {
+            id: Identity {
+                location: bex_core::Location::parse(r"C:\a").unwrap(),
+                len: 0,
+                modified: bex_core::entry::Time::UNKNOWN,
+                version: None,
+            },
+            part: 0,
+            px: (300, 300),
+            dark: false,
+        },
+        kind: FileKind::from_name(name),
+        name: name.into(),
+        password: None,
+        cancel: cancel.clone(),
+    };
+    let mut last = None;
+    SheetProvider.load(Tier::Full, &request, &mut |content| match content {
+        Content::Table(doc) => last = Some(doc),
+        other => panic!("{other:?}"),
+    })?;
+    Ok(last.unwrap())
+}
+
+fn texts(doc: &dyn TableDoc, sheet: usize, range: Range<u64>) -> Vec<Vec<String>> {
+    let rows = doc.rows(sheet, range).unwrap();
+    rows.iter()
+        .map(|row| row.iter().map(|cell| cell.text.to_string()).collect())
+        .collect()
+}
+
+#[test]
+fn values_formats_and_sheets() {
+    let rows = r#"<row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1" t="s"><v>1</v></c></row>
+        <row r="3"><c r="A3" s="1"><v>1292265.36</v></c><c r="B3" s="2"><v>45943</v></c><c r="C3" s="3"><v>0.125</v></c>
+          <c r="D3" t="b"><v>1</v></c><c r="E3" t="e"><v>#DIV/0!</v></c><c r="F3" t="str"><f>A1</f><v>calc</v></c>
+          <c r="G3" t="inlineStr"><is><t>in line</t></is></c><c r="H3" s="1"/></row>"#;
+    let file = xlsx(&[
+        ("Summary &amp; more", "", rows),
+        ("Hidden", r#"state="hidden""#, ""),
+        ("Empty", "", ""),
+    ]);
+    let cancel = Cancel::new();
+    let doc = load(file, "a.xlsx", &cancel).unwrap();
+    let sheets = doc.sheets();
+    let names: Vec<_> = sheets.iter().map(|sheet| &*sheet.name).collect();
+    assert_eq!(names, ["Summary & more", "Empty"]);
+    let first = &sheets[0];
+    assert_eq!(
+        (first.rows, first.columns, first.complete, first.capped),
+        (3, 7, true, false)
+    );
+    assert_eq!(
+        texts(&*doc, 0, 0..3),
+        [
+            vec!["Name", "", "two runs"],
+            vec![],
+            vec![
+                "1,292,265.36 EUR",
+                "10/13/2025",
+                "12.50%",
+                "TRUE",
+                "#DIV/0!",
+                "calc",
+                "in line"
+            ],
+        ]
+    );
+    let row = doc.rows(0, 2..3).unwrap();
+    let numeric: Vec<_> = row[0].iter().map(|cell| cell.numeric).collect();
+    assert_eq!(numeric, [true, true, true, false, false, false, false]);
+    assert!(!sheets[1].complete);
+    doc.fetch(1, 0..100, &cancel).unwrap();
+    assert!(doc.sheets()[1].complete && doc.sheets()[1].rows == 0);
+    assert!(doc.fetch(2, 0..1, &cancel).is_err());
+    assert!(doc.rows(0, 0..4).is_none() && doc.rows(9, 0..1).is_none());
+}
+
+fn numbered(rows: u64) -> String {
+    let mut xml = String::new();
+    for i in 1..=rows {
+        _ = write!(
+            xml,
+            r#"<row r="{i}"><c r="A{i}"><v>{i}</v></c><c r="B{i}"><v>{}</v></c></row>"#,
+            i * 2
+        );
+    }
+    xml
+}
+
+#[test]
+fn large_sheets_are_read_as_needed() {
+    let rows = numbered(20_000);
+    let doc = load(
+        xlsx(&[("a", "", &rows), ("b", "", &rows)]),
+        "a.xlsx",
+        &Cancel::new(),
+    )
+    .unwrap();
+    let cancel = Cancel::new();
+    assert_eq!((doc.sheets()[0].rows, doc.sheets()[1].rows), (256, 0));
+    doc.fetch(0, 700..710, &cancel).unwrap();
+    assert_eq!(texts(&*doc, 0, 709..710), [["710", "1420"]]);
+    assert!(!doc.sheets()[0].complete);
+
+    // Somebody opens the second sheet while the first is read to its end.
+    let mut grown = 0;
+    std::thread::scope(|scope| {
+        let other = scope.spawn(|| doc.fetch(1, 0..50, &cancel));
+        doc.read_to_end(0, &cancel, &mut || grown += 1).unwrap();
+        other.join().unwrap().unwrap();
+    });
+    assert!(grown > 0);
+    let sheets = doc.sheets();
+    assert!(sheets[0].complete && sheets[0].rows == 20_000);
+    assert!(sheets[1].rows >= 50 && !sheets[1].complete);
+    for at in [0, 255, 256, 5000, 19_999u64] {
+        assert_eq!(texts(&*doc, 0, at..at + 1)[0][0], (at + 1).to_string());
+    }
+    doc.read_to_end(1, &cancel, &mut || {}).unwrap();
+    assert_eq!(texts(&*doc, 1, 19_999..20_000), [["20000", "40000"]]);
+}
+
+#[test]
+fn sheets_end_at_a_limit() {
+    let far = r#"<row r="1"><c r="A1"><v>1</v></c></row><row r="1048576"><c r="XFD1048576"><v>2</v></c></row>"#;
+    let doc = load(
+        xlsx(&[
+            ("far", "", far),
+            ("long", "", &numbered(100_010)),
+            ("just", "", &numbered(100_000)),
+        ]),
+        "a.xlsx",
+        &Cancel::new(),
+    )
+    .unwrap();
+    let cancel = Cancel::new();
+    doc.read_to_end(0, &cancel, &mut || {}).unwrap();
+    doc.read_to_end(1, &cancel, &mut || {}).unwrap();
+    doc.read_to_end(2, &cancel, &mut || {}).unwrap();
+    let sheets = doc.sheets();
+    assert_eq!((sheets[2].rows, sheets[2].capped), (MOST_ROWS, false));
+    // What is beyond the columns we keep doesn't count.
+    assert_eq!((sheets[0].rows, sheets[0].capped), (1, false));
+    assert_eq!(
+        (sheets[1].rows, sheets[1].capped, sheets[1].complete),
+        (MOST_ROWS, true, true)
+    );
+    doc.fetch(1, 99_990..100_500, &cancel).unwrap();
+    assert_eq!(texts(&*doc, 1, 99_999..100_000), [["100000", "200000"]]);
+}
+
+#[test]
+fn cancelling() {
+    let cancel = Cancel::new();
+    let file = xlsx(&[("a", "", &numbered(50_000))]);
+    let doc = load(file.clone(), "a.xlsx", &Cancel::new()).unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(5));
+            cancel.cancel();
+        });
+        while doc.read_to_end(0, &cancel, &mut || {}).is_ok() && !cancel.is_cancelled() {}
+    });
+    assert!(
+        matches!(doc.fetch(0, 0..100_000, &cancel), Err(Fail::Cancelled))
+            || doc.sheets()[0].complete
+    );
+    assert!(matches!(
+        load(file, "a.xlsx", &cancel),
+        Err(Fail::Cancelled)
+    ));
+    // A cancelled request does no harm to the next.
+    doc.read_to_end(0, &Cancel::new(), &mut || {}).unwrap();
+    assert_eq!(doc.sheets()[0].rows, 50_000);
+}
+
+#[test]
+fn open_document() {
+    let content = r#"<office:document-content xmlns:office="o" xmlns:table="t" xmlns:text="x"><office:body><office:spreadsheet>
+        <table:table table:name="Kosten"><table:table-column/>
+          <table:table-header-rows><table:table-row><table:table-cell office:value-type="string"><text:p>Name</text:p></table:table-cell>
+            <table:table-cell table:number-columns-repeated="2"/><table:table-cell office:value-type="float" office:value="3" table:number-columns-repeated="2"><text:p>3,00 €</text:p></table:table-cell></table:table-row></table:table-header-rows>
+          <table:table-row table:number-rows-repeated="2"><table:table-cell table:number-columns-repeated="1024"/></table:table-row>
+          <table:table-row table:number-rows-repeated="2"><table:table-cell><office:annotation><text:p>note</text:p></office:annotation><text:p>a<text:s text:c="2"/><text:span>b</text:span></text:p><text:p>c</text:p></table:table-cell></table:table-row>
+          <table:table-row table:number-rows-repeated="1048000"><table:table-cell table:number-columns-repeated="16384"/></table:table-row>
+        </table:table>
+        <table:table table:name="Zwei"/></office:spreadsheet></office:body></office:document-content>"#;
+    let file = pack(&[
+        (
+            "mimetype",
+            b"application/vnd.oasis.opendocument.spreadsheet",
+        ),
+        ("content.xml", content.as_bytes()),
+    ]);
+    let doc = load(file, "a.ods", &Cancel::new()).unwrap();
+    let sheets = doc.sheets();
+    assert_eq!(
+        (&*sheets[0].name, sheets[0].rows, sheets[0].complete),
+        ("Kosten", 5, true)
+    );
+    assert_eq!(&*sheets[1].name, "Zwei");
+    assert_eq!(
+        texts(&*doc, 0, 0..5),
+        [
+            vec!["Name", "", "", "3,00 €", "3,00 €"],
+            vec![],
+            vec![],
+            vec!["a  b c"],
+            vec!["a  b c"]
+        ]
+    );
+    assert!(doc.rows(0, 0..1).unwrap()[0][3].numeric);
+    let locked = pack(&[
+        ("content.xml", b"?"),
+        ("META-INF/manifest.xml", b"<manifest:encryption-data/>"),
+    ]);
+    assert!(matches!(
+        load(locked, "a.ods", &Cancel::new()),
+        Err(Fail::Encrypted)
+    ));
+}
+
+#[test]
+fn what_is_no_spreadsheet() {
+    let cancel = Cancel::new();
+    // Many exports are text under Excel's name.
+    let doc = load(b"a\tb\n1\t2\n".to_vec(), "export.xls", &cancel).unwrap();
+    assert_eq!(texts(&*doc, 0, 1..2), [["1", "2"]]);
+    let fail = |bytes: &[u8]| load(bytes.to_vec(), "a.xls", &Cancel::new()).err();
+    assert!(matches!(
+        fail(b"\r\n<html><table>"),
+        Some(Fail::Unsupported)
+    ));
+    assert!(matches!(fail(b""), Some(Fail::Damaged)));
+    assert!(fail(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1 and nothing").is_some());
+    let whole = xlsx(&[("a", "", &numbered(3000))]);
+    for len in (0..whole.len()).step_by(61) {
+        _ = load(whole[..len].to_vec(), "a.xlsx", &cancel);
+    }
+    let mut broken = whole.clone();
+    for at in (100..whole.len()).step_by(997) {
+        broken[at] ^= 0x55;
+        if let Ok(doc) = load(broken.clone(), "a.xlsx", &cancel) {
+            _ = doc.read_to_end(0, &cancel, &mut || {});
+        }
+    }
+}

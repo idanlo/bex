@@ -17,6 +17,8 @@ mod text;
 #[cfg(windows)]
 mod win;
 
+pub(crate) use text::is_rtl;
+
 use std::sync::Arc;
 
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError};

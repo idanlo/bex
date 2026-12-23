@@ -111,8 +111,15 @@ pub enum Block {
         /// The first column is the rightmost one.
         rtl: bool,
     },
-    /// A picture in the flow, with its size in points as the document wants it.
-    Picture(Arc<Bitmap>, (f32, f32)),
+    /// A picture in the flow.
+    Picture {
+        /// Its pixels.
+        bitmap: Arc<Bitmap>,
+        /// The size in points at which the document shows it.
+        size: (f32, f32),
+        /// What the document says the picture shows. May be empty.
+        alt: Arc<str>,
+    },
     /// Room for a picture that is still being decoded. The next list of blocks has it.
     PictureSpace((f32, f32)),
     /// A picture in a file of its own, next to the document: Markdown.
