@@ -12,4 +12,6 @@ workspace = true
 [dependencies]
 bex-core = { workspace = true }
 bex-platform = { workspace = true }
+bex-preview = { workspace = true }
 bex-settings = { workspace = true }
+image = { workspace = true }

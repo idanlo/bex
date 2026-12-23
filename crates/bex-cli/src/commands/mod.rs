@@ -3,6 +3,8 @@
 mod format;
 mod list;
 mod places;
+mod preview;
+mod preview_hold;
 mod sortcheck;
 mod stat;
 mod sys;
@@ -17,6 +19,8 @@ pub const COMMANDS: &[Command] = &[
     sortcheck::COMMAND,
     format::COMMAND,
     sys::COMMAND,
+    preview::COMMAND,
+    preview_hold::COMMAND,
 ];
 
 /// Milliseconds with one decimal more than anyone needs.

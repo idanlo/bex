@@ -71,7 +71,9 @@ version = "0.1.0"
 dependencies = [
  "bex-core",
  "bex-platform",
+ "bex-preview",
  "bex-settings",
+ "image",
 ]
 
 [[package]]

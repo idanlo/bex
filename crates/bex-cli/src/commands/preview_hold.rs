@@ -1,0 +1,190 @@
+//! `preview-hold`: an arrow key held down with the preview pane open, through the real pipeline.
+
+use std::{
+    io::Write,
+    sync::mpsc::{RecvTimeoutError, channel},
+    time::{Duration, Instant},
+};
+
+use bex_core::{Entry, job::Cancel};
+use bex_preview::{
+    Bitmap,
+    pipeline::{Env, Item, Preview, Session, State, nearby},
+};
+
+use super::{memory, ms, preview::size};
+use crate::{Args, Command, Context, Failure};
+
+pub const COMMAND: Command = Command {
+    name: "preview-hold",
+    usage: "<folder> [--every MS] [--count N] [--px N|WxH] [--idle]",
+    about: "Goes through the files of a folder as a held arrow key does, 33 ms for each, and counts what the preview\n\
+            pipeline did for it. --every 1000 is a person looking at each. --idle waits for the threads to end.",
+    run,
+};
+
+fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
+    let every = Duration::from_millis(args.option("--every")?.unwrap_or(33));
+    let count = args.option("--count")?.unwrap_or(400usize);
+    let px = args.option::<String>("--px")?;
+    let px = size(px.as_deref().unwrap_or("1000"))?;
+    let idle = args.flag("--idle");
+    let folder = args.place()?;
+    args.done()?;
+    let backend = context.backends.for_location(&folder)?;
+    let mut entries: Vec<Entry> = Vec::new();
+    backend.list(&folder, &Cancel::new(), &mut |batch| {
+        entries.extend(batch);
+        std::ops::ControlFlow::Continue(())
+    })?;
+    entries.retain(|entry| !entry.kind.is_container());
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    if entries.is_empty() {
+        return Err(Failure::Usage("there are no files in it".into()));
+    }
+    let item = |at: usize| {
+        let entry = entries[at % entries.len()].clone();
+        let location = folder.child(entry.name.as_ref(), entry.kind)?;
+        Some(Item { location, entry })
+    };
+
+    let (wake, woken) = channel();
+    let notify = move || {
+        let _ = wake.send(());
+    };
+    let mut env = Env::new(context.backends.clone());
+    env.thumbnails = Some(context.services.thumbnails.clone());
+    let mut session: Session<std::sync::Arc<Bitmap>> =
+        Session::new(env, notify, std::sync::Arc::new);
+    session.set_size(px, true);
+
+    // What a window would see, and how long its thread was busy with it.
+    let (mut own, mut blank) = (0, 0);
+    let (mut busiest, mut busy) = (Duration::ZERO, Duration::ZERO);
+    let mut work = |took: Duration| {
+        busiest = busiest.max(took);
+        busy += took;
+    };
+    let mut ready = Vec::new();
+    let start = Instant::now();
+    let mut shown = start;
+    let mut was_ready = false;
+    let mut look = |session: &Session<_>, shown: Instant, was_ready: &mut bool| {
+        if session.view().state == State::Ready && !*was_ready {
+            *was_ready = true;
+            ready.push(shown.elapsed());
+        }
+    };
+    for at in 0..count {
+        let near = nearby(at, at.checked_sub(1), count)
+            .filter_map(item)
+            .collect();
+        let Some(next) = item(at) else { continue };
+        let due = start + every * at as u32;
+        loop {
+            let left = due.saturating_duration_since(Instant::now());
+            match woken.recv_timeout(left) {
+                Ok(()) => {
+                    let now = Instant::now();
+                    session.poll();
+                    drop(session.take_dropped());
+                    look_lines(&mut session, px);
+                    work(now.elapsed());
+                    look(&session, shown, &mut was_ready);
+                }
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        if at > 0 {
+            match session.view().state {
+                State::Loading | State::Ready => own += 1,
+                State::Waiting | State::Slow => blank += 1,
+                _ => {}
+            }
+        }
+        shown = Instant::now();
+        was_ready = false;
+        session.show(next, near);
+        work(shown.elapsed());
+        look(&session, shown, &mut was_ready);
+    }
+    // The key is let go.
+    while !was_ready && shown.elapsed() < Duration::from_secs(30) {
+        if woken.recv_timeout(Duration::from_millis(100)).is_ok() {
+            let now = Instant::now();
+            session.poll();
+            look_lines(&mut session, px);
+            work(now.elapsed());
+        }
+        look(&session, shown, &mut was_ready);
+    }
+    let stop = shown.elapsed();
+    while !session.is_settled() && shown.elapsed() < Duration::from_secs(30) {
+        let _ = woken.recv_timeout(Duration::from_millis(100));
+        session.poll();
+    }
+
+    let out = &mut context.out;
+    let counters = session.counters();
+    writeln!(
+        out,
+        "{count} items, one every {} ms, for {px:?} pixels",
+        ms(every)
+    )?;
+    writeln!(
+        out,
+        "the last was complete {:.1} ms after it was selected",
+        ms(stop)
+    )?;
+    writeln!(
+        out,
+        "before the next one came, {own} showed something of their own and {blank} nothing"
+    )?;
+    ready.sort();
+    if let (Some(half), Some(most)) = (ready.get(ready.len() / 2), ready.last()) {
+        let (half, most) = (ms(*half), ms(*most));
+        writeln!(
+            out,
+            "{} were complete: half within {half:.1} ms, all within {most:.1} ms",
+            ready.len()
+        )?;
+    }
+    writeln!(
+        out,
+        "the main thread was busy for {:.1} ms in all, {:.2} ms at once at most",
+        ms(busy),
+        ms(busiest)
+    )?;
+    writeln!(out, "{counters:#?}")?;
+    writeln!(out, "stored: {} bytes", session.stored_bytes())?;
+    writeln!(out, "memory: {}", memory())?;
+    if idle {
+        out.flush()?;
+        session.clear();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(33) {
+            if woken.recv_timeout(Duration::from_millis(500)).is_ok() {
+                session.poll();
+                drop(session.take_dropped());
+            }
+        }
+        writeln!(
+            out,
+            "after 33 s of nothing: stored {} bytes, {}",
+            session.stored_bytes(),
+            memory()
+        )?;
+    }
+    Ok(())
+}
+
+/// Asks for what a pane would show of a document.
+fn look_lines(session: &mut Session<std::sync::Arc<Bitmap>>, px: (u16, u16)) {
+    match session.view().preview {
+        Some(Preview::Text(_)) => session.show_lines(0..60),
+        Some(Preview::Table(_)) => session.show_rows(0, 0..60),
+        Some(Preview::Pages(_)) => session.show_pages(0..1, px),
+        _ => {}
+    }
+}
