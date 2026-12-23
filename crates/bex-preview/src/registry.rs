@@ -1,0 +1,31 @@
+//! The list of providers.
+//!
+//! Three people add to this file at the same time, so each has a marked place: put your lines under your own comment
+//! and leave the others alone, and merges stay clean.
+
+use std::sync::Arc;
+
+use crate::api::{FileKind, Provider};
+
+/// Every provider, in the order they are tried: the first that [`handles`](Provider::handles) a kind and does not
+/// answer `Unsupported` wins. Cheap; providers hold no state worth sharing.
+pub fn providers() -> Vec<Arc<dyn Provider>> {
+    #[allow(unused_mut)] // until the first provider lands
+    let mut all: Vec<Arc<dyn Provider>> = Vec::new();
+
+    // --- PDF, DOCX, spreadsheets, CSV, Markdown (src/pdf, src/docs) ---
+
+    // --- slides (src/pptx) ---
+
+    // --- pictures, text, trees, cards (the pipeline's owner). Cards last: they take whatever is left. ---
+
+    all
+}
+
+/// The providers that want `kind`, in order.
+pub fn providers_for(kind: FileKind) -> Vec<Arc<dyn Provider>> {
+    providers()
+        .into_iter()
+        .filter(|provider| provider.handles(kind))
+        .collect()
+}

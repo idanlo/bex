@@ -66,6 +66,10 @@ dependencies = [
 [[package]]
 name = "bex-preview"
 version = "0.1.0"
+dependencies = [
+ "bex-core",
+ "tempfile",
+]
 
 [[package]]
 name = "bex-preview-ui"
