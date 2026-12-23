@@ -627,6 +627,7 @@ mod tests {
         let test = Test::new().ready();
         let folder = test.at("folder");
         fs::create_dir(&folder).unwrap();
+        thread::sleep(Duration::from_millis(100)); // so that this isn't taken for a change
         let (_registration, events) = watch(&folder);
         thread::sleep(Duration::from_millis(200));
         fs::remove_dir(&folder).unwrap();

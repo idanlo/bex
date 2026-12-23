@@ -36,6 +36,9 @@ pub struct FilesOnClipboard {
 /// - Paste: ask for `files`, and copy or move. After a move that worked, call
 ///   [`files_were_moved`](Self::files_were_moved) with the same value.
 /// - Esc after a cut: [`take_back`](Self::take_back).
+/// - Explorer moves files that were cut here, but leaves the clipboard as it is, and nothing tells Bex. When the
+///   [`Watcher`](crate::Watcher) says that dimmed rows are gone, call `take_back` too, or Paste stays enabled for files
+///   that aren't there any more. It does nothing if something else was copied since.
 /// - "Copy as path": [`set_text`](Self::set_text) with [`paths_as_text`].
 pub trait Clipboard: Send + Sync {
     /// Whether there are files to paste. Quick, for enabling the Paste command.

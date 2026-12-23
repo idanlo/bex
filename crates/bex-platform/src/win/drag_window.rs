@@ -4,7 +4,9 @@ use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
     fs,
+    io::ErrorKind,
     rc::Rc,
+    sync::mpsc::{Receiver, Sender, channel},
     thread,
 };
 
@@ -53,6 +55,8 @@ struct State {
     pressed: Option<(i32, i32, bool)>,
     /// Files that were dropped with the right button and wait for an answer.
     asking: Option<Vec<LocalPath>>,
+    /// What the worker did, announced with `WM_DONE`.
+    done: (Sender<String>, Receiver<String>),
 }
 
 type Shared = Rc<RefCell<State>>;
@@ -71,6 +75,7 @@ impl DragWindow {
             lines: Vec::new(),
             pressed: None,
             asking: None,
+            done: channel(),
         }));
         STATE.set(Some(state.clone()));
         // SAFETY: a window of this thread with an ordinary message loop. Everything passed outlives its call.
@@ -182,7 +187,7 @@ fn accept(window: HWND, state: &Shared) -> Result<Registration> {
                         let _ = unsafe { PostMessageW(Some(window), WM_ASK, WPARAM(0), LPARAM(0)) };
                         return DropAnswer::NO;
                     }
-                    carry_out(&state, paths, answer.effect);
+                    carry_out(window, &state, paths, answer.effect);
                     answer
                 }
             };
@@ -200,9 +205,17 @@ fn accept(window: HWND, state: &Shared) -> Result<Registration> {
     )
 }
 
-/// Copies or moves for real, on a worker as Bex would. Shortcuts are only reported.
-fn carry_out(state: &Shared, paths: Vec<LocalPath>, effect: DropEffects) {
-    let into = state.borrow().options.into.clone();
+/// Copies files or moves files and folders for real, on a worker as Bex would. Never replaces anything. Shortcuts are only
+/// reported.
+fn carry_out(window: HWND, state: &Shared, paths: Vec<LocalPath>, effect: DropEffects) {
+    if effect.is_empty() {
+        return;
+    }
+    let (into, done) = {
+        let state = state.borrow();
+        (state.options.into.clone(), state.done.0.clone())
+    };
+    let window = window.0 as isize;
     let work = move || {
         for path in paths {
             let Some(to) = path.file_name().and_then(|name| into.join(name)) else {
@@ -210,14 +223,21 @@ fn carry_out(state: &Shared, paths: Vec<LocalPath>, effect: DropEffects) {
             };
             let (from, to) = (path.to_path_buf(), to.to_path_buf());
             let result = match effect {
-                DropEffects::COPY => fs::copy(&from, &to).map(|_| ()),
-                DropEffects::MOVE => fs::rename(&from, &to),
-                _ => Ok(()),
+                _ if to.exists() => Err(ErrorKind::AlreadyExists.into()),
+                DropEffects::COPY => fs::copy(&from, &to).map(|_| "copied"),
+                DropEffects::MOVE => fs::rename(&from, &to).map(|()| "moved"),
+                _ => Ok("would make a shortcut to"),
             };
-            if let Err(e) = result {
-                log::error!("{effect:?} {path}: {e}");
-            }
+            let _ = done.send(match result {
+                Ok(what) => format!("{what} {path}"),
+                Err(e) => format!("{effect:?} {path}: {e}"),
+            });
         }
+        // SAFETY: only posts, and a window that is gone by now is an error.
+        let _ = unsafe {
+            let window = HWND(window as *mut c_void);
+            PostMessageW(Some(window), WM_DONE, WPARAM(0), LPARAM(0))
+        };
     };
     let _ = thread::Builder::new()
         .name("bex-drag-test".into())
@@ -226,6 +246,8 @@ fn carry_out(state: &Shared, paths: Vec<LocalPath>, effect: DropEffects) {
 
 /// Shows the small menu after a drop with the right button.
 const WM_ASK: u32 = WM_APP;
+/// The worker has something to say.
+const WM_DONE: u32 = WM_APP + 1;
 
 unsafe extern "system" fn procedure(
     window: HWND,
@@ -260,6 +282,12 @@ unsafe extern "system" fn procedure(
                 }
             }
             WM_ASK => ask(window, &state),
+            WM_DONE => {
+                let mut state = state.borrow_mut();
+                while let Ok(line) = state.done.1.try_recv() {
+                    state.say(window, line);
+                }
+            }
             WM_PAINT => paint(window, &state.borrow()),
             WM_DESTROY => PostQuitMessage(0),
             _ => return DefWindowProcW(window, message, wparam, lparam),
@@ -355,7 +383,7 @@ unsafe fn ask(window: HWND, state: &Shared) {
     state
         .borrow_mut()
         .say(window, format!("chosen: {effect:?}"));
-    carry_out(state, paths, effect);
+    carry_out(window, state, paths, effect);
 }
 
 /// # Safety
