@@ -355,7 +355,17 @@ fn copy_file_2(
     if let Some(panic) = callback.panic {
         resume_unwind(panic);
     }
-    result.map_err(error)
+    let result = result.map_err(error);
+    // Windows calls it "access denied" when the name belongs to a folder, not "exists" as for files.
+    if result.as_ref().is_err_and(|e| e.kind() == ErrorKind::AccessDenied)
+        // SAFETY: the text ends with a zero and lives until the call returns.
+        && let attributes = unsafe { GetFileAttributesW(pcwstr(&to)) }
+        && attributes != INVALID_FILE_ATTRIBUTES
+        && attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0
+    {
+        return Err(Error::new(ErrorKind::AlreadyExists));
+    }
+    result
 }
 
 /// Moves within a volume. Tells "no permission" from "in use", for which Windows has one code here.
@@ -371,6 +381,14 @@ pub fn rename(from: &LocalPath, to: &LocalPath, replace: bool) -> Result<()> {
         return Ok(());
     };
     let refused = error(e);
+    // What FAT32 answers, instead of "not the same device", when a folder it is mounted in hides that the target is
+    // on another volume.
+    if refused.code() == Some(ERROR_INVALID_PARAMETER.0)
+        && let (Some(from), Some(to)) = (volume_of(from), volume_of(to))
+        && from != to
+    {
+        return Err(Error::unsupported());
+    }
     if refused.kind() != ErrorKind::AccessDenied {
         return Err(refused);
     }
@@ -391,6 +409,15 @@ pub fn rename(from: &LocalPath, to: &LocalPath, replace: bool) -> Result<()> {
         can_replace(to)?;
     }
     Err(refused)
+}
+
+/// The folder or drive that the volume of the parent folder is mounted at. The item itself may be one, so it is not asked.
+fn volume_of(path: &LocalPath) -> Option<String> {
+    let folder = path.parent()?.to_win32();
+    let mut mount = [0u16; 512];
+    // SAFETY: the text ends with a zero, and Windows is told the size of the buffer.
+    unsafe { GetVolumePathNameW(pcwstr(&folder), &mut mount) }.ok()?;
+    Some(text(&mount).to_lowercase())
 }
 
 /// Whether the person may put something into the folder that `path` is in.

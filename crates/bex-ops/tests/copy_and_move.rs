@@ -142,8 +142,14 @@ fn deletes_for_good() {
                 e.attrs.insert(Attrs::READ_ONLY);
             });
         }
-        let outcome = lab.run(Request::delete([at(r"C:\in"), at(r"C:\gone.txt")]));
-        assert_eq!(outcome.problem_count, 0, "{outcome:?}");
+        // What isn't there is no reason to ask, but it wasn't deleted either.
+        let gone = at(r"C:\gone.txt");
+        let outcome = lab.run(Request::delete([at(r"C:\in"), gone.clone()]));
+        assert_eq!((outcome.problem_count, outcome.skipped), (1, 1));
+        assert_eq!(outcome.problems[0].kind, ProblemKind::SourceGone);
+        let recycled = lab.run(Request::recycle([gone]));
+        assert_eq!((recycled.items, recycled.skipped), (0, 1));
+        assert_eq!(recycled.problems[0].kind, ProblemKind::SourceGone);
         assert_eq!(
             lab.disk.tree(),
             [

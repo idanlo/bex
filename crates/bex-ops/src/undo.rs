@@ -36,6 +36,23 @@ impl Inner {
             }
             return;
         }
+        let mut had = Vec::new();
+        for step in &steps {
+            match step {
+                Step::Tree {
+                    at,
+                    from: None,
+                    has,
+                    ..
+                } => self.record(Step::Had {
+                    at: at.clone(),
+                    has: *has,
+                }),
+                Step::Had { at, has } => had.push((at.0.clone(), *has)),
+                _ => {}
+            }
+        }
+        *self.had.lock() = had;
         let stages = plan(steps, in_order);
         let totals = stages
             .iter()
@@ -120,7 +137,10 @@ impl Inner {
                     self.look(&bin.0).map_err(|e| (from.0.clone(), e))?;
                     is_free(&from.0)?;
                 }
-                Step::Emptied { .. } | Step::Refilled { .. } | Step::Lost { .. } => {}
+                Step::Emptied { .. }
+                | Step::Refilled { .. }
+                | Step::Had { .. }
+                | Step::Lost { .. } => {}
             }
         }
         Ok(())
@@ -194,7 +214,7 @@ fn plan(steps: Vec<Step>, in_order: bool) -> Vec<Stage> {
                 item.root = Some(moves.len());
                 moves.push(Work::Item(Box::new(item)));
             }
-            Step::Tree { .. } | Step::Lost { .. } => {}
+            Step::Tree { .. } | Step::Had { .. } | Step::Lost { .. } => {}
             Step::Emptied {
                 at,
                 modified,

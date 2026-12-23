@@ -248,6 +248,61 @@ fn only_the_last_fifty_and_from_any_place() {
 }
 
 #[test]
+fn a_change_after_a_redo_is_noticed_too() {
+    let folder = tempfile::tempdir().unwrap();
+    for journal in [None, Some(folder.path().to_owned())] {
+        for rounds in 1..3 {
+            let lab = Lab::with(true, |setup| setup.journal = journal.clone());
+            lab.tree();
+            lab.run(Request::copy([at(r"C:\in")], at(r"C:\out")));
+            for _ in 0..rounds {
+                lab.ends(&lab.engine.undo().unwrap());
+                assert_eq!(lab.redo().problem_count, 0);
+            }
+            // The size stays, and so does the folder's own date: only what is in the folder tells.
+            lab.dated(r"C:\out\in\sub\deep\c.txt", "new", 19_000);
+            let outcome = lab.ends(&lab.engine.undo().unwrap());
+            assert_eq!(outcome.problems[0].kind, ProblemKind::Changed);
+            assert_eq!(lab.text(r"C:\out\in\sub\deep\c.txt").unwrap(), "new");
+            assert_eq!(lab.text(r"C:\out\in\a.txt").unwrap(), "a");
+        }
+    }
+}
+
+#[test]
+fn a_job_keeps_its_engine() {
+    // As a command line does it: every step is a new engine, and only the job is kept.
+    let folder = tempfile::tempdir().unwrap();
+    let first = Lab::with(true, |_| {});
+    first.tree();
+    let disk = std::sync::Arc::new(first.disk.clone());
+    let engine = || {
+        let lab = Lab::with(true, |s| {
+            let disk = disk.clone();
+            let local = bex_core::location::Scheme::Local;
+            s.backends.register(local, move |_, _| Ok(disk.clone()));
+            s.fast_ops = std::sync::Arc::new(MemFast(first.disk.clone()));
+            s.journal = Some(folder.path().to_owned());
+            s.keep_history = true;
+        });
+        lab.engine.load_history();
+        lab.engine
+    };
+    let before = first.everything();
+    let request = Request::move_to([at(r"C:\in")], at(r"C:\out"));
+    assert_eq!(engine().start(request).wait().undo, Undoable::Yes);
+    let after = first.everything();
+    for _ in 0..3 {
+        let job = engine().undo().unwrap();
+        assert_eq!((job.wait().items, first.everything()), (1, before.clone()));
+        assert!(engine().next_undo().is_none());
+        let job = engine().redo().unwrap();
+        assert_eq!((job.wait().items, first.everything()), (1, after.clone()));
+        assert!(engine().next_redo().is_none());
+    }
+}
+
+#[test]
 fn a_later_run_can_undo() {
     let folder = tempfile::tempdir().unwrap();
     let setup = |keep| {

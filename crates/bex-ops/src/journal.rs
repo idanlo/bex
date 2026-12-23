@@ -146,6 +146,10 @@ pub(crate) enum Step {
     /// Came back from the Recycle Bin.
     #[serde(rename = "restored")]
     Restored { at: Key, is: Facts },
+    /// What was in a folder when an undo recycled it. A redo brings it back like that, and whoever undoes the redo
+    /// has to know whether it still is.
+    #[serde(rename = "had")]
+    Had { at: Key, has: Content },
     /// Replaced or deleted for good.
     #[serde(rename = "lost")]
     Lost { at: Key },
@@ -196,6 +200,7 @@ impl Journal {
         let mut open = self.0.lock();
         match step {
             Step::Lost { .. } => open.lost += 1,
+            Step::Had { .. } => {} // nothing was done
             _ => open.steps += 1,
         }
         let written = match &mut open.store {
@@ -415,7 +420,10 @@ impl History {
                 }
                 Step::Moved { to, .. } => gone.contains(&to.0),
                 Step::Recycled { from, .. } => gone.contains(&from.0),
-                Step::Emptied { .. } | Step::Refilled { .. } | Step::Lost { .. } => false,
+                Step::Emptied { .. }
+                | Step::Refilled { .. }
+                | Step::Had { .. }
+                | Step::Lost { .. } => false,
             };
             if !undone {
                 journal.add(step);

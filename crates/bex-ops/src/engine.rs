@@ -390,6 +390,7 @@ impl Shared {
             id: JobId(self.next.fetch_add(1, Relaxed)),
             about: Mutex::new(about),
             engine: Arc::downgrade(self),
+            keeps: Mutex::new(Some(self.clone())),
             tools: self.tools.clone(),
             ctl: JobCtl::new(),
             state: Mutex::new(state),
@@ -397,6 +398,7 @@ impl Shared {
             over: Condvar::new(),
             eta: Mutex::default(),
             journal: Mutex::new(None),
+            had: Mutex::default(),
             undoes: Mutex::new(undoes),
         }));
         {
@@ -430,6 +432,7 @@ impl Shared {
         if let Err(e) = thread::Builder::new().name(name).spawn(begin) {
             log::error!("can't start a file operation: {e}");
             let problem = Problem::new(crate::ProblemKind::Other, Location::Home, e.into());
+            job.0.keeps.lock().take();
             let mut state = job.0.state.lock();
             state.threads = 0;
             state.outcome = Some(Outcome {
@@ -854,7 +857,8 @@ impl Inner {
             }
         };
         // First the undo, then the news: whoever hears of the end may ask for it.
-        if let Some(engine) = self.engine.upgrade() {
+        let engine = self.keeps.lock().take();
+        if let Some(engine) = &engine {
             engine.over(self, record, &outcome);
         }
         {

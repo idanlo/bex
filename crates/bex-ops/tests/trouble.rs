@@ -394,7 +394,8 @@ fn an_item_is_never_replaced_by_itself() {
 #[test]
 fn pausing_and_resuming() {
     for real in BOTH {
-        let lab = Lab::new(real);
+        // One thread, or the others could finish the rest before the pause reaches them.
+        let lab = Lab::with(real, |s| s.lanes = Some(Lanes { small: 1, large: 0 }));
         for n in 0..200 {
             lab.file(&format!(r"C:\in\{n}.txt"), "x");
         }

@@ -1,6 +1,6 @@
 //! What is done to one item, step by step.
 
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use bex_core::{
     backend::{Backend, Caps},
@@ -378,13 +378,7 @@ impl Inner {
         let from = backends.for_location(&item.from)?;
         let from_caps = from.caps();
         if !item.known || item.from.local().is_some() {
-            item.entry = match from.stat(&item.from) {
-                Err(e) if item.goal == Goal::Delete && e.kind() == ErrorKind::NotFound => {
-                    self.ctl.stats.add_total(1, 0);
-                    return Ok(Next::Done); // somebody else did it
-                }
-                other => other?,
-            };
+            item.entry = from.stat(&item.from)?;
             item.known = true;
         }
         if item.goal == Goal::Delete {
@@ -1102,6 +1096,7 @@ impl Inner {
 
     /// Tries again by itself where that helps. Otherwise asks, or follows the rule not to.
     fn trouble(self: &Arc<Self>, work: Work, fault: Fault) {
+        let deletes;
         let mut problem = {
             let (item, tries) = match &work {
                 Work::Item(item) => (&**item, item.tries),
@@ -1112,6 +1107,7 @@ impl Inner {
                 _ => return self.skip(work),
             };
             let problem = self.problem(item, fault);
+            deletes = item.goal == Goal::Delete || item.act == Act::Recycle;
             let delay = match problem.kind {
                 ProblemKind::InUse => [150, 350, 500].get(tries as usize),
                 _ if problem.error.code() == Some(NOT_EMPTY) => [150, 350, 500].get(tries as usize),
@@ -1140,7 +1136,12 @@ impl Inner {
 
         let mut state = self.state.lock();
         let stops = problem.kind.stops_the_job();
-        let quiet = matches!(problem.kind, ProblemKind::NameTaken | ProblemKind::Changed);
+        let quiet = match problem.kind {
+            ProblemKind::NameTaken | ProblemKind::Changed => true,
+            // Somebody else has deleted it. That is no reason to ask, but not something this job did either.
+            ProblemKind::SourceGone => deletes,
+            _ => false,
+        };
         if state.on_error == OnError::Skip || quiet {
             state.note(problem);
             state.push(Work::Skip(Box::new(work)));
@@ -1270,7 +1271,6 @@ impl Inner {
                     });
                     self.end(&item, End::Counted);
                 }
-                Some(Err(e)) if e.kind() == ErrorKind::NotFound => self.end(&item, End::Done),
                 Some(Err(e)) if e.kind() == ErrorKind::Unsupported => {
                     self.trouble(Work::Batch(vec![item]), no_bin());
                 }
@@ -1300,6 +1300,7 @@ impl Inner {
                 Ok(results) => results,
                 Err(e) => vec![Err(e); chunk.len()],
             };
+            let mut back = HashSet::new();
             for (item, result) in chunk.into_iter().zip(restored) {
                 if let Err(e) = result {
                     self.trouble(Work::Batch(vec![item]), e.into());
@@ -1309,10 +1310,30 @@ impl Inner {
                     && let Ok(entry) = self.look(&at)
                 {
                     let is = Facts::of(&entry);
+                    back.insert(at.folder_key());
                     self.record(Step::Restored { at: Key(at), is });
                 }
                 self.keep_result(&item, true);
                 self.end(&item, End::Done);
+            }
+            let came_back = |(at, _): &mut (Location, Content)| {
+                let mut place = Some(at.clone());
+                while let Some(at) = place {
+                    if back.contains(&at.folder_key()) {
+                        return true;
+                    }
+                    place = at.parent();
+                }
+                false
+            };
+            for (at, has) in self.had.lock().extract_if(.., came_back) {
+                self.record(Step::Tree {
+                    at: Key(at),
+                    from: None,
+                    top: false,
+                    whole: false,
+                    has,
+                });
             }
         }
     }
@@ -1341,7 +1362,8 @@ impl Inner {
                 }
             });
             match error {
-                Some((_, e)) if e.kind() != ErrorKind::NotFound => {
+                // Something inside that has gone is as good as deleted.
+                Some((at, e)) if e.kind() != ErrorKind::NotFound || at.is_same(&item.from) => {
                     self.trouble(Work::Batch(vec![item]), e.clone().into());
                 }
                 _ => self.end(&item, End::Done),

@@ -17,7 +17,7 @@ use parking_lot::{Condvar, Mutex, MutexGuard};
 use crate::{
     engine::{Shared, Tools},
     eta::Estimator,
-    journal::{Journal, Record},
+    journal::{Content, Journal, Record},
     pool::{State, Work},
     request::{
         Answer, Ask, Direction, JobKind, OnConflict, OnError, Outcome, Question, QuestionId,
@@ -112,6 +112,9 @@ pub(crate) struct Inner {
     pub id: JobId,
     pub about: Mutex<About>,
     pub engine: Weak<Shared>,
+    /// The same engine until the job is over: without it, nobody would write down what can be undone or start the next
+    /// job. Whoever starts a job may drop the engine and keep only the job.
+    pub keeps: Mutex<Option<Arc<Shared>>>,
     pub tools: Arc<Tools>,
     pub ctl: JobCtl,
     pub state: Mutex<State>,
@@ -121,6 +124,8 @@ pub(crate) struct Inner {
     pub over: Condvar,
     pub eta: Mutex<Estimator>,
     pub journal: Mutex<Option<Journal>>,
+    /// The folders that may come back from the bin with what is known to be in them.
+    pub had: Mutex<Vec<(Location, Content)>>,
     /// The job this one takes back.
     pub undoes: Mutex<Option<Record>>,
 }
