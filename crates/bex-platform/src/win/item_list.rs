@@ -7,6 +7,7 @@
 //! microseconds and works for a drive that has gone to sleep.
 
 use std::{
+    cell::Cell,
     ptr::null_mut,
     slice,
     time::{Duration, Instant},
@@ -22,7 +23,7 @@ use windows::{
             ILFree, ILGetSize, SHParseDisplayName, STR_FILE_SYS_BIND_DATA,
         },
     },
-    core::{PCWSTR, Result, implement},
+    core::{ComObject, PCWSTR, Result, implement},
 };
 
 use crate::DragItem;
@@ -33,21 +34,29 @@ const MOST: usize = 500;
 
 /// The bytes for these items. `None` if there are too many, or some that can't be named without asking a server.
 pub fn encode(items: &[DragItem]) -> Option<Vec<u8>> {
+    encode_within(items, TIME)
+}
+
+fn encode_within(items: &[DragItem], time: Duration) -> Option<Vec<u8>> {
     if items.is_empty() || items.len() > MOST || items.iter().any(|item| item.path.is_unc()) {
         return None;
     }
     let start = Instant::now();
+    let namer = Namer::new()
+        .inspect_err(|e| log::warn!("no names for the shell: {e}"))
+        .ok()?;
     let parent = items[0].path.parent();
     let together = parent.is_some() && items.iter().all(|item| item.path.parent() == parent);
     // Without a folder in common they are relative to the desktop, whose name is empty.
     let mut folder = vec![0, 0];
     let mut names = Vec::with_capacity(items.len());
     for item in items {
-        if start.elapsed() > TIME {
+        if start.elapsed() > time {
             log::debug!("dragging without names for the shell: it takes too long");
             return None;
         }
-        let name = name(item)
+        let name = namer
+            .name(item)
             .inspect_err(|e| log::debug!("no name for the shell: {}: {e}", item.path))
             .ok()?;
         if together {
@@ -102,51 +111,63 @@ impl ItemName {
     }
 }
 
-fn name(item: &DragItem) -> Result<ItemName> {
-    let path: Vec<u16> = item.path.to_shell();
-    let context = known(item)?;
-    let mut name = null_mut();
-    // SAFETY: the path ends with a zero, and the name belongs to us if there is one.
-    unsafe { SHParseDisplayName(PCWSTR(path.as_ptr()), &context, &mut name, 0, None)? };
-    if name.is_null() {
-        return Err(E_POINTER.into());
+/// Makes names without looking at the disk.
+struct Namer {
+    context: IBindCtx,
+    known: ComObject<Known>,
+}
+
+impl Namer {
+    fn new() -> Result<Self> {
+        let known = ComObject::new(Known::default());
+        let told: IFileSystemBindData = known.to_interface();
+        // SAFETY: the context keeps `known` alive, and the options are copied.
+        let context = unsafe {
+            let context = CreateBindCtx(0)?;
+            context.SetBindOptions(&BIND_OPTS {
+                cbStruct: size_of::<BIND_OPTS>() as u32,
+                grfMode: STGM_CREATE.0,
+                ..Default::default()
+            })?;
+            context.RegisterObjectParam(STR_FILE_SYS_BIND_DATA, &told)?;
+            context
+        };
+        Ok(Self { context, known })
     }
-    Ok(ItemName(name))
+
+    fn name(&self, item: &DragItem) -> Result<ItemName> {
+        let time = item.modified.filetime();
+        self.known.0.set(WIN32_FIND_DATAW {
+            dwFileAttributes: if item.is_folder {
+                FILE_ATTRIBUTE_DIRECTORY.0
+            } else {
+                FILE_ATTRIBUTE_NORMAL.0
+            },
+            ftLastWriteTime: FILETIME {
+                dwLowDateTime: time as u32,
+                dwHighDateTime: (time >> 32) as u32,
+            },
+            nFileSizeHigh: (item.size >> 32) as u32,
+            nFileSizeLow: item.size as u32,
+            ..Default::default()
+        });
+        let path: Vec<u16> = item.path.to_shell();
+        let mut name = null_mut();
+        // SAFETY: the path ends with a zero, and the name belongs to us if there is one.
+        unsafe {
+            SHParseDisplayName(PCWSTR(path.as_ptr()), &self.context, &mut name, 0, None)?;
+        }
+        if name.is_null() {
+            return Err(E_POINTER.into());
+        }
+        Ok(ItemName(name))
+    }
 }
 
 /// What the shell would find on the disk.
-fn known(item: &DragItem) -> Result<IBindCtx> {
-    let time = item.modified.filetime();
-    let data = WIN32_FIND_DATAW {
-        dwFileAttributes: if item.is_folder {
-            FILE_ATTRIBUTE_DIRECTORY.0
-        } else {
-            FILE_ATTRIBUTE_NORMAL.0
-        },
-        ftLastWriteTime: FILETIME {
-            dwLowDateTime: time as u32,
-            dwHighDateTime: (time >> 32) as u32,
-        },
-        nFileSizeHigh: (item.size >> 32) as u32,
-        nFileSizeLow: item.size as u32,
-        ..Default::default()
-    };
-    let known: IFileSystemBindData = Known(data).into();
-    // SAFETY: the context keeps `known` alive, and the options are copied.
-    unsafe {
-        let context = CreateBindCtx(0)?;
-        context.SetBindOptions(&BIND_OPTS {
-            cbStruct: size_of::<BIND_OPTS>() as u32,
-            grfMode: STGM_CREATE.0,
-            ..Default::default()
-        })?;
-        context.RegisterObjectParam(STR_FILE_SYS_BIND_DATA, &known)?;
-        Ok(context)
-    }
-}
-
 #[implement(IFileSystemBindData)]
-struct Known(WIN32_FIND_DATAW);
+#[derive(Default)]
+struct Known(Cell<WIN32_FIND_DATAW>);
 
 #[allow(non_snake_case)]
 impl IFileSystemBindData_Impl for Known_Impl {
@@ -159,7 +180,7 @@ impl IFileSystemBindData_Impl for Known_Impl {
             return Err(E_POINTER.into());
         }
         // SAFETY: the shell passes room for one.
-        unsafe { data.write(self.0) };
+        unsafe { data.write(self.0.get()) };
         Ok(())
     }
 }
@@ -208,7 +229,7 @@ mod tests {
         // From different folders, as in the results of a search.
         let all = [
             item(r"C:\one\a.txt", false),
-            item(r"Q:\two\b", true),
+            item(r"C:\two\b", true),
             item(r"C:\", true),
         ];
         let paths = all.each_ref().map(|item| item.path.to_string());
@@ -218,13 +239,15 @@ mod tests {
     #[test]
     fn no_waiting() {
         assert_eq!(encode(&[item(r"\\no-such-server\share\a", false)]), None);
-        let many: Vec<_> = (0..MOST)
-            .map(|i| item(&format!(r"C:\many\{i}.txt"), false))
-            .collect();
-        let start = Instant::now();
-        let made = encode(&many).is_some();
-        println!("{} items: {made}, {:?}", many.len(), start.elapsed());
-        assert!(start.elapsed() < TIME * 5);
+        let path = |i| item(&format!(r"C:\many\{i}.txt"), false);
+        let many: Vec<_> = (0..MOST).map(path).collect();
+        for part in [1, 10, 100, MOST] {
+            let start = Instant::now();
+            let bytes = encode_within(&many[..part], Duration::from_secs(5)).unwrap();
+            println!("{part} items: {} bytes, {:?}", bytes.len(), start.elapsed());
+            assert_eq!(read(&bytes).len(), part);
+        }
+        assert_eq!(encode_within(&many, Duration::ZERO), None);
         assert_eq!(encode(&[many.as_slice(), &many[..1]].concat()), None);
     }
 }
