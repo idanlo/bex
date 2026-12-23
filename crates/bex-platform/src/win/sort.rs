@@ -75,3 +75,66 @@ pub fn compare_like_explorer(a: NameRef<'_>, b: NameRef<'_>) -> Option<Ordering>
     // SAFETY: both end with a zero.
     Some(unsafe { StrCmpLogicalW(super::pcwstr(&a), super::pcwstr(&b)) }.cmp(&0))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bex_core::name::Name;
+    use proptest::{collection::vec, prelude::*, sample::select};
+
+    fn key(name: &Name) -> Vec<u8> {
+        let mut out = Vec::new();
+        WindowsKeyer.push_key(name.as_ref(), &mut out);
+        out
+    }
+
+    /// Letters of several scripts, digits, and what people put between them.
+    const PIECES: &[&str] = &[
+        "a",
+        "B",
+        "c",
+        "0",
+        "1",
+        "2",
+        "10",
+        "007",
+        "9",
+        " ",
+        "-",
+        "_",
+        ".",
+        "'",
+        "(",
+        ")",
+        "!",
+        "~",
+        "+",
+        "é",
+        "e\u{301}",
+        "ß",
+        "א",
+        "ב",
+        "Привет",
+        "ع",
+        "日",
+        "한",
+        "👍",
+        "٢",
+    ];
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(5000))]
+
+        #[test]
+        fn keys_order_like_explorer(a in vec(select(PIECES), 0..8), b in vec(select(PIECES), 0..8)) {
+            let (a, b): (Name, Name) = (a.concat().as_str().into(), b.concat().as_str().into());
+            let explorer = compare_like_explorer(a.as_ref(), b.as_ref()).unwrap();
+            prop_assert_eq!(key(&a).cmp(&key(&b)), explorer, "{:?} {:?}", a, b);
+        }
+
+        #[test]
+        fn long_and_odd_names_get_keys(units in vec(1u16.., 1..3000)) {
+            prop_assert!(!key(&Name::from_utf16(&units)).is_empty());
+        }
+    }
+}

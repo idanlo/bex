@@ -509,3 +509,259 @@ fn shares(server: NameRef<'_>) -> Result<Vec<Entry>> {
     unsafe { NetApiBufferFree(Some(buffer.cast())) };
     Ok(shares)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bex_core::entry::{Attrs, Time};
+
+    /// A folder that goes away with everything in it.
+    struct Temp {
+        folder: Location,
+        disk: LocalBackend,
+        temp: tempfile::TempDir,
+    }
+
+    impl Temp {
+        fn new() -> Self {
+            let temp = tempfile::tempdir().unwrap();
+            let folder = LocalPath::from_path(temp.path()).unwrap();
+            Self {
+                disk: LocalBackend::new(folder.root()),
+                folder: Location::Local(folder),
+                temp,
+            }
+        }
+
+        fn at<'a>(&self, name: impl Into<NameRef<'a>>) -> Location {
+            self.folder.child(name, Kind::File).unwrap()
+        }
+
+        /// Sorted by raw name, and how many batches they came in.
+        fn list(&self, at: &Location) -> Result<(Vec<Entry>, usize)> {
+            let (mut all, mut batches) = (Vec::new(), 0);
+            self.disk.list(at, &Cancel::new(), &mut |batch| {
+                batches += 1;
+                all.extend(batch);
+                ControlFlow::Continue(())
+            })?;
+            all.sort_by(|a, b| a.name.cmp(&b.name));
+            Ok((all, batches))
+        }
+    }
+
+    fn real(at: &Location) -> std::path::PathBuf {
+        at.local().unwrap().to_path_buf()
+    }
+
+    fn read(disk: &LocalBackend, at: &Location, range: Option<Range<u64>>) -> String {
+        let mut text = String::new();
+        let mut file = disk.open_read(at, range).unwrap();
+        file.read_to_string(&mut text).unwrap();
+        text
+    }
+
+    #[test]
+    fn lists_reads_and_creates() {
+        let t = Temp::new();
+        assert_eq!(t.list(&t.folder).unwrap(), (vec![], 0));
+        fs::write(real(&t.at("a.txt")), "0123456789").unwrap();
+        t.disk.create_dir(&t.at("new")).unwrap();
+
+        let (all, batches) = t.list(&t.folder).unwrap();
+        assert_eq!((all.len(), batches), (2, 1));
+        let (file, folder) = (&all[0], &all[1]);
+        assert_eq!((file.kind, file.size), (Kind::File, 10));
+        assert_eq!(folder.kind, Kind::Folder);
+        assert!(Time::now().since(file.modified).as_secs() < 60);
+        assert!(file.id.is_some());
+        for entry in &all {
+            assert_eq!(&t.disk.stat(&t.at(entry.name.as_ref())).unwrap(), entry);
+        }
+        // Spelled as on the disk, however it was asked for.
+        assert_eq!(t.disk.stat(&t.at("A.TXT")).unwrap().name, file.name);
+
+        assert_eq!(read(&t.disk, &t.at("a.txt"), None), "0123456789");
+        assert_eq!(read(&t.disk, &t.at("a.txt"), Some(3..6)), "345");
+        assert_eq!(read(&t.disk, &t.at("a.txt"), Some(8..99)), "89");
+
+        let caps = t.disk.caps();
+        assert!(caps.write && caps.real_paths && caps.recycle_bin && !caps.remote);
+        let volume = t.disk.volume(&t.at("a.txt"));
+        assert_eq!(volume, t.disk.volume(&t.at("not there yet")));
+        t.temp.close().unwrap();
+    }
+
+    #[test]
+    fn says_what_is_wrong_and_where() {
+        let t = Temp::new();
+        let (file, folder) = (t.at("a.txt"), t.at("new"));
+        fs::write(real(&file), "x").unwrap();
+        t.disk.create_dir(&folder).unwrap();
+        let missing = t.at("nope").child("x", Kind::File).unwrap();
+        let read = |at| t.disk.open_read(at, None).map(|_| ()).unwrap_err();
+        for (error, kind, code, at) in [
+            (
+                t.disk.create_dir(&folder).unwrap_err(),
+                ErrorKind::AlreadyExists,
+                183,
+                &folder,
+            ),
+            (
+                t.disk.create_dir(&missing).unwrap_err(),
+                ErrorKind::NotFound,
+                3,
+                &missing,
+            ),
+            (
+                t.disk.stat(&missing).unwrap_err(),
+                ErrorKind::NotFound,
+                3,
+                &missing,
+            ),
+            (
+                t.list(&missing).unwrap_err(),
+                ErrorKind::NotFound,
+                3,
+                &missing,
+            ),
+            (read(&missing), ErrorKind::NotFound, 3, &missing),
+            (t.list(&file).unwrap_err(), ErrorKind::Other, 267, &file),
+        ] {
+            assert_eq!(
+                (error.kind(), error.code(), error.location()),
+                (kind, Some(code), Some(at)),
+                "{error}"
+            );
+        }
+
+        // Somebody else has it and shares it with nobody.
+        let _held = OpenOptions::new()
+            .write(true)
+            .share_mode(0)
+            .open(real(&file))
+            .unwrap();
+        assert_eq!(read(&file).kind(), ErrorKind::InUse);
+        assert_eq!(t.disk.stat(&file).unwrap().size, 1);
+    }
+
+    #[test]
+    fn stops_when_told() {
+        let t = Temp::new();
+        fs::write(real(&t.at("a.txt")), "x").unwrap();
+        let cancel = Cancel::new();
+        let mut asked = 0;
+        t.disk
+            .list(&t.folder, &cancel, &mut |_| {
+                asked += 1;
+                ControlFlow::Break(())
+            })
+            .unwrap();
+        assert_eq!(asked, 1);
+        let result = t.disk.list(&t.folder, &cancel, &mut |_| {
+            cancel.cancel();
+            ControlFlow::Continue(())
+        });
+        assert!(result.unwrap_err().is_cancelled());
+    }
+
+    /// Names that Windows programs can't handle, in a path that is longer than they can handle.
+    #[test]
+    fn odd_names_and_long_paths() {
+        let t = Temp::new();
+        let mut folder = t.folder.clone();
+        for i in 0..6 {
+            folder = folder
+                .child(
+                    format!("{i} {}", "long ".repeat(20) + "x").as_str(),
+                    Kind::Folder,
+                )
+                .unwrap();
+            t.disk.create_dir(&folder).unwrap();
+        }
+        assert!(folder.local().unwrap().utf16_len() > 600);
+
+        let mut names: Vec<Name> = [
+            "CON",
+            "nul.txt",
+            "trailing dot.",
+            "trailing space ",
+            " leading",
+            "דוח \u{202E}fdp",
+            "👨‍👩‍👧",
+        ]
+        .map(Name::from)
+        .to_vec();
+        names.push(Name::from_utf16(&[0xD83D, b'x' as u16, 0xDC00])); // not valid UTF-16
+        names.push("ש".repeat(255).as_str().into());
+        for (i, name) in names.iter().enumerate() {
+            let at = folder.child(name.as_ref(), Kind::File).unwrap();
+            if i % 2 == 0 {
+                t.disk.create_dir(&at).unwrap();
+            } else {
+                fs::write(real(&at), "text").unwrap();
+                assert_eq!(read(&t.disk, &at, Some(1..3)), "ex");
+            }
+        }
+        let (all, _) = t.list(&folder).unwrap();
+        names.sort();
+        assert_eq!(
+            all.iter().map(|e| &e.name).collect::<Vec<_>>(),
+            names.iter().collect::<Vec<_>>()
+        );
+        for entry in &all {
+            let at = folder.child(entry.name.as_ref(), Kind::File).unwrap();
+            assert_eq!(&t.disk.stat(&at).unwrap(), entry);
+        }
+        t.temp.close().unwrap();
+    }
+
+    /// More than one call to Windows brings, and nothing twice or missing at the seams.
+    #[test]
+    fn a_long_listing_comes_in_pieces() {
+        let t = Temp::new();
+        let name = |i: usize| format!("{i:03} {}", "n".repeat(i % 200));
+        for i in 0..700 {
+            fs::write(real(&t.at(name(i).as_str())), "").unwrap();
+        }
+        let (all, batches) = t.list(&t.folder).unwrap();
+        assert!(batches > 1);
+        assert_eq!(all.len(), 700);
+        for (i, entry) in all.iter().enumerate() {
+            assert_eq!(entry.name, Name::from(name(i).as_str()));
+            assert_eq!(entry.attrs, Attrs::ARCHIVE);
+        }
+    }
+
+    #[test]
+    fn a_junction_is_a_folder_somewhere_else() {
+        let t = Temp::new();
+        t.disk.create_dir(&t.at("target")).unwrap();
+        fs::write(real(&t.at("target")).join("inside"), "").unwrap();
+        // `cmd` can't use the prefix of our paths.
+        let shell = |name: &str| t.temp.path().join(name);
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([shell("link"), shell("target")])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+
+        let link = t.disk.stat(&t.at("link")).unwrap();
+        assert_eq!(link.kind, Kind::Folder);
+        assert!(link.attrs.contains(Attrs::JUNCTION));
+        assert_eq!(
+            t.list(&t.at("link")).unwrap(),
+            t.list(&t.at("target")).unwrap()
+        );
+        assert_eq!(t.disk.volume(&t.at("link")), t.disk.volume(&t.folder));
+
+        // Its target goes away: it can still be seen, and entering it says why not.
+        fs::remove_dir_all(shell("target")).unwrap();
+        assert_eq!(t.disk.stat(&t.at("link")).unwrap(), link);
+        assert_eq!(
+            t.list(&t.at("link")).unwrap_err().kind(),
+            ErrorKind::NotFound
+        );
+    }
+}
