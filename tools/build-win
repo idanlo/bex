@@ -44,7 +44,6 @@ export PATH="/opt/homebrew/opt/llvm/bin:$PATH"
 VAR="CARGO_TARGET_$(echo "$TRIPLE" | tr 'a-z-' 'A-Z_')_RUSTFLAGS"
 export "$VAR"="-C target-feature=+crt-static ${!VAR:-}"
 
-TARGET_DIR="$(cd "$ROOT" && cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
 OUT="$HOME/.cache/bex/out/$STAGE"
 LOCK="$HOME/.cache/bex/locks/build.lock"
 mkdir -p "$OUT" "$(dirname "$LOCK")"
@@ -57,14 +56,23 @@ done
 trap 'rm -rf "$LOCK"' EXIT
 
 cd "$ROOT"
-cargo xwin build $PROFILE_FLAG --target "$TRIPLE" "${PACKAGES[@]}"
+# Cargo says which programs this build made. The target folder also has those of other checkouts.
+BUILT="$(mktemp)"
+trap 'rm -rf "$LOCK" "$BUILT"' EXIT
+cargo xwin build $PROFILE_FLAG --target "$TRIPLE" "${PACKAGES[@]}" --message-format=json-render-diagnostics > "$BUILT"
 
-shopt -s nullglob
+rm -f "$OUT"/*.exe
 COPIED=0
-for exe in "$TARGET_DIR/$TRIPLE/$PROFILE_DIR"/*.exe; do
+while IFS= read -r exe; do
   cp -f "$exe" "$OUT/"
   COPIED=$((COPIED + 1))
-done
+done < <(python3 -c '
+import json, sys
+for line in open(sys.argv[1]):
+    if line.startswith("{"):
+        exe = json.loads(line).get("executable")
+        if exe: print(exe)
+' "$BUILT" | sort -u)
 [ "$COPIED" -gt 0 ] || { echo "build-win: no .exe produced" >&2; exit 1; }
 
 {
