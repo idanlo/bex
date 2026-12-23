@@ -1,8 +1,11 @@
 //! Cancelling, pausing and counting long work.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+use std::{
+    cell::RefCell,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+    },
 };
 
 use parking_lot::{Condvar, Mutex};
@@ -39,6 +42,36 @@ impl Cancel {
         } else {
             Ok(())
         }
+    }
+
+    /// Runs `work`, and lets the blocking calls in it that take no flag of their own see this one:
+    /// [`Backend::open_read`](crate::backend::Backend::open_read) and `open_write`, and every `read`, `write` and
+    /// `commit` on what they return.
+    ///
+    /// A backend that can give up a call it is already waiting in looks at [`current`](Self::current) and then ends the
+    /// call with `Cancelled` within a fraction of a second. S3 does. Others ignore it, so keep checking the flag between
+    /// calls. It holds for this thread only, and until `work` returns.
+    pub fn watch<T>(&self, work: impl FnOnce() -> T) -> T {
+        let _restore = Restore(CURRENT.replace(Some(self.clone())));
+        work()
+    }
+
+    /// The flag of the innermost [`watch`](Self::watch) on this thread. For backends.
+    pub fn current() -> Option<Self> {
+        CURRENT.with_borrow(Clone::clone)
+    }
+}
+
+thread_local! {
+    static CURRENT: RefCell<Option<Cancel>> = const { RefCell::new(None) };
+}
+
+/// Puts back what was watched before, also after a panic.
+struct Restore(Option<Cancel>);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        CURRENT.set(self.0.take());
     }
 }
 
@@ -233,6 +266,27 @@ mod tests {
             ErrorKind::Cancelled
         );
         assert!(job.cancel_flag().is_cancelled() && job.is_cancelled());
+    }
+
+    #[test]
+    fn watching() {
+        let (outer, inner) = (Cancel::new(), Cancel::new());
+        assert!(Cancel::current().is_none());
+        outer.watch(|| {
+            let _ = std::panic::catch_unwind(|| inner.watch(|| panic!("on purpose")));
+            inner.watch(|| {
+                inner.cancel();
+                assert!(Cancel::current().is_some_and(|c| c.is_cancelled()));
+            });
+            assert!(Cancel::current().is_some_and(|c| !c.is_cancelled()));
+            // Another thread has its own.
+            assert!(
+                thread::spawn(|| Cancel::current().is_none())
+                    .join()
+                    .unwrap()
+            );
+        });
+        assert!(Cancel::current().is_none());
     }
 
     #[test]
