@@ -1,0 +1,25 @@
+//! Windows' own decoders. The only `unsafe` code of this crate.
+
+pub mod fonts;
+pub mod media;
+pub mod stream;
+pub mod time;
+pub mod wic;
+
+use std::sync::OnceLock;
+
+use windows::Win32::System::Com::CoIncrementMTAUsage;
+
+/// Makes COM usable on every thread that has not chosen otherwise, for as long as Bex runs. Quick after the first call.
+///
+/// The preview workers come and go. If each joined the multithreaded apartment and left it, the last one to leave would
+/// take the apartment and every object in it down, and the picture factory would have to be made again each time.
+fn com() {
+    static ONCE: OnceLock<()> = OnceLock::new();
+    ONCE.get_or_init(|| {
+        // SAFETY: no arguments. The cookie, which would end this, is let go on purpose.
+        if let Err(e) = unsafe { CoIncrementMTAUsage() } {
+            log::error!("COM is not available for previews: {e}");
+        }
+    });
+}
