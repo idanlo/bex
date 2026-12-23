@@ -1,20 +1,44 @@
-//! Where bytes come from: memory, a file on disk, and an adapter for decoders that want `Read + Seek`.
+//! Where bytes come from: memory, a file on disk, any backend, and adapters for decoders that want `Read + Seek`.
 //!
-//! The plain sources here are enough to run a provider from a test or the command line. Sources for other backends
-//! (S3 through a block cache), the placeholder check and the `IStream` adapter for Windows decoders belong to the
-//! pipeline and are added in this module by its owner.
+//! | Source | For |
+//! | --- | --- |
+//! | [`FileSource`] | Files on disks and shares |
+//! | [`BlockSource`] | Backends that read ranges over a network: S3. Through a shared [`BlockCache`] |
+//! | [`SpoolSource`] | Backends that can only read from the start: a file inside an archive |
+//! | [`FolderSource`] | Folders, which have no bytes |
+//! | [`MemSource`] | Tests, and parts taken out of something else |
+//!
+//! The pipeline chooses with [`open`]. The `IStream` over any of them, for Windows' decoders, is in `win::stream`.
+
+mod backend;
+mod window;
+
+pub use backend::{BlockCache, BlockSource, FolderSource, SpoolSource, open};
+pub use window::WindowReader;
 
 use std::{
     fs::File,
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::Arc,
+    time::SystemTime,
 };
+
+use parking_lot::RwLock;
 
 use crate::api::{ByteSource, Cancel, Reach};
 
 fn interrupted() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "cancelled")
+}
+
+/// The error for `Read`. `read_exact`, `read_to_end` and `io::copy` start over on `Interrupted`, for ever once a request
+/// is cancelled, so it must not come out of a reader.
+fn for_read(error: io::Error) -> io::Error {
+    match error.kind() {
+        io::ErrorKind::Interrupted => bex_core::Error::cancelled().into(),
+        _ => error,
+    }
 }
 
 /// Bytes in memory. For tests, and for entries taken out of an archive.
@@ -56,10 +80,14 @@ impl ByteSource for MemSource {
 ///
 /// It opens the file as it is asked to: whoever creates one has already decided that this file may be read (a cloud
 /// placeholder is not, unasked). The length is the one at opening.
+///
+/// After [`release`](ByteSource::release) the next read opens the file again. If it is not the same file by then, by
+/// size and time, reading fails with `NotFound` rather than mixing two versions.
 pub struct FileSource {
-    file: File,
+    file: RwLock<Option<File>>,
     path: PathBuf,
     len: u64,
+    modified: Option<SystemTime>,
     reach: Reach,
 }
 
@@ -67,14 +95,32 @@ impl FileSource {
     /// Opens `path` for reading. `reach` is what the caller knows about where it is.
     pub fn open(path: impl Into<PathBuf>, reach: Reach) -> io::Result<Self> {
         let path = path.into();
+        // The standard library shares everything on Windows, so others can still rename, change and delete the file.
         let file = File::open(&path)?;
-        let len = file.metadata()?.len();
+        let about = file.metadata()?;
         Ok(Self {
-            file,
+            file: RwLock::new(Some(file)),
             path,
-            len,
+            len: about.len(),
+            modified: about.modified().ok(),
             reach,
         })
+    }
+
+    fn reopen(&self) -> io::Result<()> {
+        let mut slot = self.file.write();
+        if slot.is_none() {
+            let file = File::open(&self.path)?;
+            let about = file.metadata()?;
+            if (about.len(), about.modified().ok()) != (self.len, self.modified) {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "the file has changed",
+                ));
+            }
+            *slot = Some(file);
+        }
+        Ok(())
     }
 }
 
@@ -91,31 +137,63 @@ impl ByteSource for FileSource {
         if cancel.is_cancelled() {
             return Err(interrupted());
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::FileExt;
-            match self.file.seek_read(buf, offset) {
-                // Windows reports reading at the end as an error; everyone else as zero bytes.
-                Err(error) if error.raw_os_error() == Some(38) => Ok(0),
-                other => other,
+        loop {
+            if let Some(file) = &*self.file.read() {
+                return read_file_at(file, offset, buf);
             }
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::FileExt;
-            self.file.read_at(buf, offset)
+            self.reopen()?;
         }
     }
 
     fn reach(&self) -> Reach {
         self.reach
     }
+
+    fn release(&self) {
+        let file = self.file.write().take();
+        drop(file); // after the lock: closing a file on a share can take a while
+    }
+}
+
+fn read_file_at(file: &File, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        match file.seek_read(buf, offset) {
+            // Windows reports reading at the end as an error; everyone else as zero bytes.
+            Err(error) if error.raw_os_error() == Some(38) => Ok(0),
+            other => other,
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        file.read_at(buf, offset)
+    }
+}
+
+/// Whether a file carries the mark of the web: a browser or mail program saved it from the internet. Reads a tiny
+/// stream beside the file, so call it on a worker. Always false where there are no such streams.
+pub fn from_internet(path: &Path) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    let mut text = Vec::new();
+    let read = File::open(stream).and_then(|file| file.take(4096).read_to_end(&mut text));
+    // Zones: 0 this computer, 1 intranet, 2 trusted, 3 internet, 4 restricted.
+    read.is_ok()
+        && text
+            .split(|&b| b == b'\n')
+            .filter_map(|line| line.trim_ascii().strip_prefix(b"ZoneId="))
+            .any(|zone| matches!(zone, b"3" | b"4"))
 }
 
 /// A [`ByteSource`] as `Read + Seek`, for zip, spreadsheet and image decoders.
 ///
-/// It does not buffer: wrap it in a `BufReader` for decoders that read byte by byte. Cancelling shows up as an error
-/// of kind `Interrupted`, which `Fail::from` turns into `Fail::Cancelled`.
+/// It does not buffer: use [`WindowReader`] for decoders that read byte by byte. Cancelling shows up as an error that
+/// `Fail::from` turns into `Fail::Cancelled`.
 pub struct SourceReader {
     source: Arc<dyn ByteSource>,
     position: u64,
@@ -135,7 +213,10 @@ impl SourceReader {
 
 impl Read for SourceReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = self.source.read_at(self.position, buf, &self.cancel)?;
+        let n = self
+            .source
+            .read_at(self.position, buf, &self.cancel)
+            .map_err(for_read)?;
         self.position += n as u64;
         Ok(n)
     }
@@ -188,6 +269,10 @@ mod tests {
             source.read_up_to(0, 4, &cancel).unwrap_err().kind(),
             io::ErrorKind::Interrupted
         );
+        // The standard library would read again and again if this said `Interrupted`.
+        reader.seek(SeekFrom::Start(0)).unwrap();
+        let error = reader.read_to_end(&mut Vec::new()).unwrap_err();
+        assert!(matches!(crate::Fail::from(error), crate::Fail::Cancelled));
     }
 
     #[test]
@@ -201,5 +286,12 @@ mod tests {
         assert_eq!(source.local_path(), Some(path.as_path()));
         assert_eq!(source.read_up_to(4, 10, &cancel).unwrap(), b"ef");
         assert_eq!(source.read_up_to(6, 10, &cancel).unwrap(), b"");
+
+        // Released, it reads on when nothing changed and refuses when something did.
+        source.release();
+        assert_eq!(source.read_up_to(0, 2, &cancel).unwrap(), b"ab");
+        source.release();
+        std::fs::write(&path, b"other").unwrap();
+        assert!(source.read_up_to(0, 2, &cancel).is_err());
     }
 }

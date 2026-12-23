@@ -11,6 +11,44 @@ workspace = true
 
 [dependencies]
 bex-core = { workspace = true }
+bex-platform = { workspace = true }
+log = { workspace = true }
+parking_lot = { workspace = true }
+crossbeam-channel = { workspace = true }
+memchr = { workspace = true }
+
+# --- the pipeline, pictures, text, trees, cards ---
+image = { workspace = true }
+resvg = { workspace = true }
+skrifa = { workspace = true }
+encoding_rs = { workspace = true }
+chardetng = { workspace = true }
+syntect = { workspace = true }
+two-face = { workspace = true }
+zip = { workspace = true }
+sevenz-rust2 = { workspace = true }
+tar = { workspace = true }
+flate2 = { workspace = true }
+bzip2 = { workspace = true }
+lzma-rust2 = { workspace = true }
+ruzstd = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-core = { workspace = true }
+windows = { workspace = true, features = [
+    # --- the pipeline, pictures, text, trees, cards ---
+    "Win32_Foundation",
+    "Win32_Graphics_Imaging",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
