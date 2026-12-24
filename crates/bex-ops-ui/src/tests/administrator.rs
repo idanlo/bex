@@ -7,6 +7,8 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    thread,
+    time::Instant,
 };
 
 use bex_core::{JobCtl, LocalPath, Result};
@@ -123,6 +125,11 @@ fn other_problems_have_their_own_answers(cx: &mut TestAppContext) {
     assert!(fixture.shown("problems.row:3"));
     // Any of the three buttons is for all three.
     fixture.click("problems.row:1.administrator");
+    // The engine doesn't wait for this: one file is still asked about, so while Windows prompts nobody is at work.
+    let until = Instant::now() + Duration::from_secs(20);
+    while copied(&fixture) < 3 && Instant::now() < until {
+        thread::sleep(Duration::from_millis(5));
+    }
     fixture.work();
     assert_eq!((copied(&fixture), prompts.load(Ordering::Relaxed)), (3, 1));
     assert!(fixture.shown("dialog.problems"), "one file is missing");

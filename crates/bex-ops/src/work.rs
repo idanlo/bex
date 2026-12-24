@@ -639,9 +639,9 @@ impl Inner {
             }
             return Ok(Next::Enter);
         }
+        // Also before a merge: a move goes into a folder that is there without having been here before.
         if self.is_own_target(item) {
-            let error = Error::unsupported().at(&item.from);
-            return Err(Fault::of(ProblemKind::IntoItself, error));
+            return Err(Fault::of(ProblemKind::IntoItself, Error::unsupported()));
         }
         if item.merge {
             return Ok(Next::Enter);
@@ -859,23 +859,22 @@ impl Inner {
         from.is_same(to) || self.fast().is_same(from, to).unwrap_or(false)
     }
 
-    /// Whether a folder that was found in the source is the one this job fills. [`is_inside`](Self::is_inside) finds that
-    /// out before anything is copied, except when the target is a share that begins somewhere below the source: nothing
-    /// above the top of a share can be asked. Going in would copy the copy, and never end.
+    /// Whether a folder that was found is the one its content is being copied to. A share can lead to a place below the
+    /// folder that is copied, and its path doesn't tell. Then the copy would copy itself until no path is long enough.
     fn is_own_target(&self, item: &Item) -> bool {
-        let Some(mut folder) = item.folder.as_ref() else {
+        let above = std::iter::successors(item.folder.as_ref(), |above| above.item.folder.as_ref());
+        let Some(target) = above.last().and_then(|chosen| chosen.item.to.as_ref()) else {
             return false;
         };
-        while let Some(above) = &folder.item.folder {
-            folder = above;
+        let same_name = target
+            .file_name()
+            .is_some_and(|name| name.as_ref().eq_ignore_case(item.entry.name.as_ref()));
+        match (item.from.local(), target.local()) {
+            (Some(at), Some(target)) if same_name => {
+                self.fast().is_same(at, target).unwrap_or(false)
+            }
+            _ => false,
         }
-        let Some(target) = &folder.item.to else {
-            return false;
-        };
-        // The name first: only a folder with the same one is worth a question to the disk.
-        let names = item.from.file_name().zip(target.file_name());
-        names.is_some_and(|(a, b)| a.as_ref().eq_ignore_case(b.as_ref()))
-            && self.is_same_item(item, target)
     }
 
     fn copy(&self, item: &mut Item) -> Stepped {
