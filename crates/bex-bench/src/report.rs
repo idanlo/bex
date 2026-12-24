@@ -127,7 +127,9 @@ impl Row {
         self.longest_gap = Some(self.longest_gap.map_or(longest, |old| old.max(longest)));
     }
 
+    /// Also says it at once: whoever watches a long run then knows early that something is wrong.
     pub fn fail(&mut self, why: &str) {
+        println!("            failed: {}, {}: {why}", self.program, self.what);
         self.failed.push(why.into());
     }
 
