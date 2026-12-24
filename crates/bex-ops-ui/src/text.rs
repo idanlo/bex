@@ -728,7 +728,38 @@ pub(crate) fn problem(
     let kind = about.kind;
     let at = quoted(&problem.at);
     let on = problem.to.as_ref().unwrap_or(&problem.at);
+    if problem.emptied {
+        let why = match problem.kind {
+            ProblemKind::InUse => match problem.used_by.as_slice() {
+                [] => "it's open in another program".into(),
+                [one] => format!("it's open in {one}"),
+                [first, second] => format!("it's open in {first} and {second}"),
+                [first, rest @ ..] => {
+                    format!("it's open in {first} and {} other programs", rest.len())
+                }
+            },
+            ProblemKind::NoPermission => "you don't have permission to delete it".into(),
+            _ => "Windows couldn't delete it".into(),
+        };
+        return format!(
+            "Everything in {at} was deleted. The empty folder itself is still there, because {why}."
+        );
+    }
     match problem.kind {
+        ProblemKind::WholeDrive => match &problem.at {
+            Location::Local(path) if path.is_server() => {
+                format!("{at} is a server. Bex never deletes, moves or renames one.")
+            }
+            Location::Local(path) if path.is_unc() => format!(
+                "{at} is a whole shared folder. Bex never deletes, moves or renames one. Open it to change what's in it."
+            ),
+            Location::S3 { .. } => format!(
+                "{at} is a whole bucket. Bex never deletes, moves or renames one. Open it to change what's in it."
+            ),
+            _ => format!(
+                "{at} is a whole drive. Bex never deletes, moves or renames one. Open it to change what's in it."
+            ),
+        },
         ProblemKind::InUse => match problem.used_by.as_slice() {
             [] => format!("{at} is open in another program. Close it and try again."),
             [one] => format!("{at} is open in {one}. Close it and try again."),
@@ -1087,6 +1118,7 @@ mod tests {
             used_by: Vec::new(),
             needs: 0,
             can_elevate: false,
+            emptied: false,
         }
     }
 
@@ -1319,6 +1351,51 @@ mod tests {
             "Couldn't copy “plan.docx”. Windows says: The file or directory is corrupted and unreadable \
              (0x80070570)."
         );
+    }
+
+    #[test]
+    fn a_whole_drive_is_refused_in_words() {
+        let words = words();
+        let delete = about(JobKind::Delete, 1, None);
+        let says = |place: &str| {
+            let mut whole = wrong(ProblemKind::WholeDrive);
+            whole.at = at(place);
+            problem(&whole, &delete, Progress::default(), &words)
+        };
+        let share = says(r"\\files01\projects");
+        assert!(
+            share.contains("is a whole shared folder. Bex never deletes"),
+            "{share}"
+        );
+        let server = says(r"\\files01");
+        assert!(
+            server.contains("is a server. Bex never deletes"),
+            "{server}"
+        );
+        let drive = says(r"P:\");
+        assert!(
+            drive.contains("is a whole drive. Bex never deletes"),
+            "{drive}"
+        );
+    }
+
+    #[test]
+    fn an_emptied_folder_says_what_was_deleted() {
+        let words = words();
+        let delete = about(JobKind::Delete, 1, None);
+        let mut held = wrong(ProblemKind::InUse);
+        held.at = at(r"P:\held");
+        held.emptied = true;
+        let say = |held: &Problem| problem(held, &delete, Progress::default(), &words);
+        assert_eq!(
+            say(&held),
+            "Everything in “held” was deleted. The empty folder itself is still there, because it's open in \
+             another program."
+        );
+        held.used_by = vec!["PowerPoint".into()];
+        assert!(say(&held).ends_with("because it's open in PowerPoint."));
+        held.kind = ProblemKind::NoPermission;
+        assert!(say(&held).ends_with("because you don't have permission to delete it."));
     }
 
     #[test]

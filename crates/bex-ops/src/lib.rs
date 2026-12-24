@@ -60,5 +60,5 @@ pub use names::{copy_of, numbered};
 pub use pool::Lanes;
 pub use request::{
     Age, Answer, Ask, Conflict, Direction, JobKind, NoUndo, OnConflict, OnError, Outcome, Problem,
-    ProblemKind, Question, QuestionId, Request, Source, Undoable,
+    ProblemKind, Question, QuestionId, Request, Source, Undoable, is_whole_drive,
 };

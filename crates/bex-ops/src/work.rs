@@ -23,7 +23,9 @@ use crate::{
     journal::{self, Content, Facts, Key, Step},
     names,
     pool::{LARGE, Work},
-    request::{Ask, Conflict, OnConflict, OnError, Problem, ProblemKind, same_date},
+    request::{
+        Ask, Conflict, OnConflict, OnError, Problem, ProblemKind, is_whole_drive, same_date,
+    },
     transfer,
 };
 
@@ -196,6 +198,12 @@ impl Item {
 
     pub fn is_rename(&self) -> bool {
         self.act == Act::Rename
+    }
+
+    /// Whether this would delete, move or rename a whole drive or share.
+    fn takes_whole_drive(&self) -> bool {
+        !matches!(self.goal, Goal::Copy | Goal::NewFolder | Goal::NewFile)
+            && is_whole_drive(&self.from)
     }
 
     fn is_folder(&self) -> bool {
@@ -455,6 +463,18 @@ impl Inner {
 
     pub fn perform(self: &Arc<Self>, work: Work, is_lead: bool) {
         match work {
+            // `prepare` refuses these. Whatever else makes work, also an undo by an old journal, ends here.
+            Work::Item(item) if item.takes_whole_drive() => {
+                let error = Error::unsupported().at(&item.from);
+                let fault = Fault::of(ProblemKind::WholeDrive, error);
+                self.trouble(Work::Item(item), fault);
+            }
+            Work::Batch(items) if items.iter().any(Item::takes_whole_drive) => {
+                let fault = || Fault::of(ProblemKind::WholeDrive, Error::unsupported());
+                for item in items {
+                    self.trouble(Work::Batch(vec![item]), fault());
+                }
+            }
             Work::Item(item) => self.item(item, is_lead),
             Work::Batch(items) => self.batch(items),
             Work::List(folder) => self.list(folder, is_lead),
@@ -1648,6 +1668,10 @@ impl Inner {
             // An administrator gets a whole item. There is no task for the rest of a folder that was begun, so that
             // answer would only bring the same question again.
             problem.can_elevate &= !matches!(work, Work::List(_));
+            // A folder that is deleted is closed when nothing is left in it.
+            if let Work::Close(folder) = &work {
+                problem.emptied = item.how == How::Delete && folder.state.lock().has_any;
+            }
             deletes = item.goal == Goal::Delete || item.act == Act::Recycle;
             let delay = match problem.kind {
                 ProblemKind::InUse => [150, 350, 500].get(tries as usize),
@@ -1696,7 +1720,7 @@ impl Inner {
         let mut state = self.state.lock();
         let stops = problem.kind.stops_the_job();
         let quiet = match problem.kind {
-            ProblemKind::NameTaken | ProblemKind::Changed => true,
+            ProblemKind::NameTaken | ProblemKind::Changed | ProblemKind::WholeDrive => true,
             // Somebody else has deleted it. That is no reason to ask, but not something this job did either.
             ProblemKind::SourceGone => deletes,
             _ => false,
