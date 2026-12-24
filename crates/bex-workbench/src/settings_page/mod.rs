@@ -45,8 +45,11 @@ const SECTION_GAP: Pixels = px(16.);
 const TITLE_GAP: Pixels = px(6.);
 /// Room for a path.
 const FOLDER_WIDTH: Pixels = px(320.);
-/// Wide enough for "Same as current tab", so that all boxes of the page line up on both sides.
+/// Wide enough for "Same as current tab", so that nearly all boxes of the page line up on both sides. One with a longer
+/// choice is wider.
 const CHOICE_WIDTH: Pixels = px(176.);
+/// A box that leaves less room than this for the name and the sentence goes below them.
+const TEXT_BESIDE_CHOICE: Pixels = px(320.);
 /// How far Up and Down scroll.
 const LINE: Pixels = px(48.);
 
@@ -89,6 +92,8 @@ struct SettingsPage {
     chosen: Option<SettingsSection>,
     scroll: ScrollHandle,
     folder: Option<FolderField>,
+    /// The button that says what it has done, by its id. Until the page is come back to.
+    done: Option<SharedString>,
     /// The page was drawn while new tabs opened something else than a folder.
     had_no_folder: bool,
     _subscriptions: [Subscription; 4],
@@ -160,6 +165,7 @@ impl TabItem for SettingsPage {
     fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
         // While it was behind, a command may have changed something without telling.
         if active {
+            self.done = None;
             win_e::look(cx);
             cx.notify();
         }
@@ -190,6 +196,7 @@ impl SettingsPage {
             chosen: None,
             scroll: ScrollHandle::new(),
             folder: None,
+            done: None,
             had_no_folder: false,
             _subscriptions: [
                 cx.observe_global::<AppSettings>(|_, cx| cx.notify()),
@@ -506,11 +513,18 @@ impl SettingsPage {
             } => {
                 let handle = self.handle(&row.id, cx);
                 let set = set.clone();
-                Dropdown::new(id, row.name.clone(), choices.iter().cloned())
+                let choice = Dropdown::new(id, row.name.clone(), choices.iter().cloned())
                     .current(Some(*current))
-                    .width(CHOICE_WIDTH)
                     .track_focus(&handle)
-                    .on_change(move |index, window, cx| set(index, window, cx))
+                    .on_change(move |index, window, cx| set(index, window, cx));
+                // It is as wide as its longest choice, and fills this column if that is wider.
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .min_w(CHOICE_WIDTH)
+                    .max_w_full()
+                    .child(choice)
                     .into_any_element()
             }
             Control::TabPosition => self.render_pictures(cx).into_any_element(),
@@ -532,11 +546,24 @@ impl SettingsPage {
                 let mut line = div().flex().flex_none().gap(metrics::SPACE_S);
                 for button in buttons {
                     let handle = self.handle(&button.id, cx);
-                    let press = button.press.clone();
+                    let (id, press) = (button.id.clone(), button.press.clone());
+                    let done = button.done.clone();
+                    let name = done.clone().filter(|_| self.done.as_ref() == Some(&id));
                     line = line.child(
-                        Button::new(format!("settings.{}", button.id), button.name.clone())
-                            .track_focus(&handle)
-                            .on_press(move |_, window, cx| press(window, cx)),
+                        Button::new(
+                            format!("settings.{id}"),
+                            name.unwrap_or_else(|| button.name.clone()),
+                        )
+                        .track_focus(&handle)
+                        .on_press(cx.listener(
+                            move |page, _, window, cx| {
+                                press(window, cx);
+                                if done.is_some() {
+                                    page.done = Some(id.clone());
+                                    cx.notify();
+                                }
+                            },
+                        )),
                     );
                 }
                 line.into_any_element()
@@ -603,6 +630,7 @@ impl SettingsPage {
         let theme = cx.theme();
         let colors = theme.colors;
         let is_tall = matches!(row.control, Control::TabPosition);
+        let is_choice = matches!(row.control, Control::Choice { .. });
         let probe = self.row_bounds.entry(row.id.clone()).or_default().clone();
         // Buttons are found by their own ids, and the pictures are two controls.
         let inside: Vec<SharedString> = match &row.control {
@@ -622,7 +650,9 @@ impl SettingsPage {
                     line.items_center()
                 }
             })
-            .gap(metrics::SPACE_L)
+            .when(is_choice, |line| line.flex_wrap())
+            .gap_x(metrics::SPACE_L)
+            .gap_y(metrics::SPACE_S)
             .min_h(ROW_HEIGHT)
             .px(metrics::SPACE_L)
             .py(metrics::SPACE_S)
@@ -630,17 +660,21 @@ impl SettingsPage {
                 line.border_t_1()
                     .border_color(colors.divider_stroke_color_default)
             })
-            .child(div().flex_1().min_w_0().child(row.name.clone()).when_some(
-                row.explanation.clone(),
-                |text, explanation| {
-                    text.child(
-                        div()
-                            .type_list(&theme.fonts)
-                            .text_color(colors.text_fill_color_secondary)
-                            .child(explanation),
-                    )
-                },
-            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(is_choice, |text| text.flex_basis(TEXT_BESIDE_CHOICE))
+                    .child(row.name.clone())
+                    .when_some(row.explanation.clone(), |text, explanation| {
+                        text.child(
+                            div()
+                                .type_list(&theme.fonts)
+                                .text_color(colors.text_fill_color_secondary)
+                                .child(explanation),
+                        )
+                    }),
+            )
             .child(control)
             .probe_bounds(&probe)
     }
