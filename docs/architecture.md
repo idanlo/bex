@@ -98,12 +98,14 @@ Rules:
 
 - **Dependencies point down this list only.** `bex-core` depends on no other Bex crate. Engines (`bex-ops` to
   `bex-term`) depend on `bex-core` and, where they need an OS fast path, `bex-platform`. No engine depends on GPUI.
-  UI crates depend on `bex-ui`, `bex-workbench` and the engines they show. `bex-workbench` itself uses `bex-settings`,
-  which it hands on as `AppSettings` and `AppState`. Only `bex-app` knows every crate.
+  `bex-s3` also depends on `bex-settings`, which holds the saved connections. UI crates depend on `bex-ui`,
+  `bex-workbench` and the engines they show. `bex-workbench` itself uses `bex-settings`, which it hands on as
+  `AppSettings` and `AppState`. Only `bex-app` knows every crate.
 - **One owner per crate.** An agent changes files in its own crate. A change to another crate's public interface goes
   in the report as a request, with the smallest patch that would do, unless the task says otherwise.
-- **Win32 lives in `bex-platform`**, except APIs that belong to one engine: WIC, Direct2D and DirectWrite in
-  `bex-preview`, WebView2 in `bex-preview-ui`, ConPTY in `bex-term`. Those sit in a `win` module of that crate.
+- **Win32 lives in `bex-platform`**, except APIs that belong to one engine: WIC, Direct2D, DirectWrite, Windows' PDF
+  renderer and media properties in `bex-preview`, WebView2 in `bex-preview-ui`, ConPTY in `bex-term`, the proxy setting
+  (WinHTTP) in `bex-s3`. Those sit in a `win` module of that crate, in `bex-preview` also of a provider.
   `unsafe` appears nowhere else, and every `unsafe` block says in a comment why it is sound.
 - **Everything compiles on macOS.** Windows-only code is behind `cfg(windows)` with a fallback that works well enough
   for tests (plain `std::fs` listing, generic icons). The Mac build exists for fast tests, not for users.
@@ -191,29 +193,35 @@ Also in `bex-core`:
 
 Small traits, one per service, each with a Windows implementation and a fallback. `bex-app` builds one `Services`
 value holding an `Arc` of each. Engines get what they need through their constructors, feature crates through the
-parameters of their `init`. It is no GPUI global: what a crate uses stands in its signature. A service that is not
-written yet is `Unsupported`, which answers every call with that error; `grep -n Unsupported crates/bex-platform/src/lib.rs`
-lists them.
+parameters of their `init`. It is no GPUI global: what a crate uses stands in its signature. On Windows every service
+is real. On the Mac the recycle bin, drag and drop and the watcher are `Unsupported`, which answers every call with that
+error, and the others are simple stand-ins; the first page of the crate says what each does.
 
 | Service | Does | Research |
 | --- | --- | --- |
 | `LocalBackend` | `Backend` for disks and shares: `GetFileInformationByHandleEx` with a 64 KB buffer, falling back when a share refuses the extended class. Never `std::fs::read_dir` on Windows | windows-shell.md 1, 3 |
 | `SortKeyer` | `LCMapStringEx` sort keys | 2 |
 | `Places`, `VolumeProbe` | Known folders and drives; labels and free space without a dead server holding anything up; device arrival and removal | 11 |
-| `Icons`, `Thumbnails` | Icon per extension without touching the file; shell thumbnails, cache-only first. On their own STA threads | 4 |
+| `Icons`, `Thumbnails` | Icon per extension without touching the file; shell thumbnails, cache-only first. On their own STA threads. A call that takes 5 s loses its thread and a new one goes on, so a dead share holds up nobody else | 4 |
 | `Shell` | Type names, open, open with, properties, the native context menu, reveal | 5, 6, 7 |
-| `Clipboard` | Files with cut or copy intent, both directions | 9 |
+| `Clipboard` | Files with cut or copy intent, both directions. After a move it is only emptied: telling Explorer that the paste moved the files makes it send them to the Recycle Bin | 9 |
 | `DragDrop` | Our own `IDropTarget` and OLE drag source: move, copy, link, right-drag, drag image | 10 |
 | `RecycleBin` | `can_recycle` before the dialog, recycle with the guard that refuses to delete permanently by accident, restore | 8 |
 | `FastOps` | `MoveFileExW`, `CopyFile2` with progress, pause and cancel | 8 |
-| `Watcher` | `ReadDirectoryChangesW`, coalesced to one event per 50 ms | 12 |
+| `Watcher` | `ReadDirectoryChangesW`, coalesced to one event per 50 ms, up to 500 ms while changes keep coming. One folder, not what is below it | 12 |
 | `Format` | Sizes and dates as Windows writes them for the user's region | engines.md 8 |
 | `System` | Accent colour, light or dark, contrast theme, reduced motion, transparency, text size, caret, battery saver, and their change events. Light and dark reach the window through GPUI, which knows them before the first frame | 13 |
 | `Secrets` | Windows Credential Manager, for S3 keys | terminal-s3.md B3 |
 
-COM threads are Bex's own, named, with COM set up once: `bex-shell`, two `bex-thumbs`, `bex-menu`, one `bex-fileop`
-per operation. Native modal loops (`DoDragDrop`, `TrackPopupMenuEx`) are started from a spawned task, never from
-inside an entity update.
+COM threads are Bex's own and named: `bex-shell` for icons and names, `bex-shell-far` for icons of items on network
+drives, two `bex-thumbs`, one `bex-menu` per context menu, one `bex-open` per file that is opened or whose properties
+are shown, one `bex-fileop-shell` per use of the Recycle Bin. A slow program that extends the shell can so hold up only
+its own request.
+
+`DoDragDrop` has to run on the main thread and has a message loop of its own. It is started from a posted window
+message, as `DragDrop::start_drag` does. Neither an entity update nor a spawned task may start it: from a task it stops
+every other task of the window until the drag ends (measured: 0 timer ticks in 2.35 s, against 27 in 2.1 s).
+`TrackPopupMenuEx` runs on `bex-menu` and holds up nobody.
 
 ## 6. The window (`bex-ui`, `bex-workbench`, feature crates)
 
@@ -276,12 +284,19 @@ inside an entity update.
 | `bex-places`, `bex-look` | Known folders and drives; accent, text size and the other switches of Windows | Same |
 | `bex-volume` | Label and free space of a drive, one thread per drive that is being asked | Until the drive answers |
 | `bex-settings`, `bex-log` | Writing the files of section 8 | Same as `bex-model` |
-| `bex-shell`, `bex-thumbs-1/2`, `bex-menu` | Platform, COM single-threaded apartments | From first use |
-| `bex-fileop-*` | One enumerator and a few workers per operation | For the operation |
-| `bex-preview-1/2`, `bex-prefetch` | Preview pipeline, one-job mailboxes: a new request replaces the waiting one | End 30 s after the last preview |
-| `bex-scan-*` | Storage scan, up to `min(cores, 8)` | For the scan |
-| `bex-s3-*` | Blocking S3 calls, a small pool per connection | End when unused |
-| `bex-term-*` | PTY reader and writer per terminal | For the session |
+| `bex-events` | Platform: drives, network, colours and file types that change | While somebody listens |
+| `bex-watch` | Platform: one per watched folder | Until its registration is dropped |
+| `bex-clipboard` | Platform: reads the clipboard, because the program that owns it can be slow | For the read |
+| `bex-shell`, `bex-shell-far`, two `bex-thumbs` | Platform, COM single-threaded apartments: icons, type names, thumbnails | From first use, asleep between requests |
+| `bex-watchdog` | Platform: replaces a thread of the line above, or gives up a menu, that a call holds too long | While something is asked |
+| `bex-menu`, `bex-open` | Platform: one per native menu, and per file opened or shown in Properties | For the request |
+| `bex-fileop-*` | Copies, moves, deletes and archives: a few workers per operation, `-read` and `-write` beside a large file, `-shell` for the Recycle Bin | For the operation |
+| Two `bex-preview`, `bex-prefetch` | Preview pipeline, one-job mailboxes: a new request replaces the waiting one | End 30 s after the last preview |
+| `bex-preview-time` | Preview pipeline: "after 80 ms of rest", spinners, tidying up | While a moment is waited for |
+| `bex-pdf` | One per open PDF: only it draws, and callers give up after 30 s | Some seconds after its last page |
+| `bex-scan`, `bex-find` | Storage scan and search below a folder, up to `min(cores, 8)`; 8 on a server, 1 on a hard disk | For the scan or the search |
+| `bex-s3-*` | Parts of an upload, reading ahead, copies, deletes, connecting, tidying up. Everything else runs on the caller's thread | For the request |
+| `bex-term`, `-read`, `-write`, `-find` | Terminal: start and wait for the shell, its output, what is typed, searching | For the session or the search |
 
 Results reach the UI through a channel that a `cx.spawn` task drains completely before calling `notify` once.
 GPUI's background executor is for short CPU work only; nothing that can block on a disk, a share or the network

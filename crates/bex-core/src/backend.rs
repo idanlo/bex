@@ -188,7 +188,7 @@ pub trait Backend: Send + Sync {
     ///
     /// Asked of the backend of **`from`**, and only when `to` has the same [`Scheme`]. `Unsupported` means that the
     /// caller must read and write. S3 answers that when the connections differ, even if both lead to one server: each
-    /// has rights of its own. Disks answer it always, because Windows' own copy is a platform service, `FastOps`.
+    /// has rights of its own. Disks use Windows' own copy; the platform service `FastOps` does the same with more say.
     ///
     /// `replace` means what it does for [`rename`](Self::rename), with `AlreadyExists` at the latest when the copy is
     /// complete; the old file is there until then. `progress` gets the bytes copied so far. It may wait, which is how

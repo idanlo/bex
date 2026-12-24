@@ -17,6 +17,8 @@
 //! What a variable asks for holds for this run and is not saved.
 #![windows_subsystem = "windows"]
 
+#[cfg(test)]
+mod guide;
 mod look;
 mod navigation;
 mod placeholder;

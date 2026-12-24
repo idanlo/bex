@@ -4,8 +4,9 @@
 //!
 //! # Using it
 //!
-//! `bex-app` builds one [`Services`] value and hands it to the UI as a global and to engines through their
-//! constructors. [`register_disks`] makes disks and shares available as a `Backend`. Call [`process::init`] first.
+//! `bex-app` builds one [`Services`] value and hands its parts to the engines through their constructors and to the UI
+//! through the `init` of each crate. [`register_disks`] makes disks and shares available as a `Backend`. Call
+//! [`process::init`] first.
 //!
 //! # Which calls may block
 //!
