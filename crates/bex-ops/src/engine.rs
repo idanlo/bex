@@ -25,7 +25,10 @@ use crate::{
     job::{About, Inner, Job, JobId, Phase},
     journal::{Facts, History, Journal, Key, Record, Step},
     pool::{Lanes, Role, Stage, State, Work},
-    request::{Direction, JobKind, OnConflict, OnError, Outcome, Problem, Request, Source, What},
+    request::{
+        Answer, Ask, Direction, JobKind, OnConflict, OnError, Outcome, Problem, Request, Source,
+        What,
+    },
     work::{Act, Goal, How, Item},
 };
 
@@ -399,6 +402,7 @@ impl Shared {
             eta: Mutex::default(),
             journal: Mutex::new(None),
             had: Mutex::default(),
+            placed: Mutex::default(),
             takes_back: undoes.as_ref().map(|record| record.job),
             undoes: Mutex::new(undoes),
         }));
@@ -530,7 +534,7 @@ impl Shared {
     pub fn release(&self, job: &Arc<Inner>) {
         {
             let mut queue = self.queue.lock();
-            if job.state.lock().threads > 0 && !job.ctl.is_paused() {
+            if job.state.lock().is_working() && !job.ctl.is_paused() {
                 return; // it went on in the meantime
             }
             for working in queue.working.iter_mut().filter(|w| w.job == job.id) {
@@ -876,12 +880,9 @@ impl Inner {
             && !self.ctl.is_cancelled()
         {
             let at = self.about.lock().first.clone();
-            let mut state = self.state.lock();
-            state.note(Problem::new(
-                crate::ProblemKind::Other,
-                at.unwrap_or(Location::Home),
-                e,
-            ));
+            let kind = crate::ProblemKind::of(&e);
+            let problem = Problem::new(kind, at.unwrap_or(Location::Home), e);
+            self.state.lock().note(problem);
         }
     }
 }
@@ -926,19 +927,37 @@ impl External {
         &self.job.ctl
     }
 
-    /// Notes something new, so that undo moves it to the Recycle Bin. For a folder with everything in it, once is
-    /// enough. Undo then checks only that it is still there, not what is in it.
+    /// Notes something new, so that undo moves it to the Recycle Bin. For a folder with everything in it, once is enough,
+    /// when it is complete: this looks through it, and undo does nothing if anything in it has changed since. Blocks.
     pub fn made(&self, at: &Location, entry: &Entry) {
         if at.local().is_some() {
-            let (at, is) = (Key(at.clone()), Facts::of(entry));
-            self.job.record(Step::Made { at, is });
+            let is = Facts::of(entry);
+            if is != Facts::Folder {
+                let at = Key(at.clone());
+                self.job.record(Step::Made { at, is });
+            } else {
+                self.job.record_tree(at);
+            }
         }
         self.job.state.lock().results.push(Some(at.clone()));
     }
 
+    /// Asks the person, all of it in one dialog, and blocks until they have answered. Meanwhile the job counts as one
+    /// that needs an answer, and its clock stands.
+    ///
+    /// There is one answer for each question, in the same order, and always one of those that [`Ask`] names. Where the
+    /// person has decided for all conflicts of this job already, that answer comes at once. `ReplaceOlder` never comes:
+    /// the engine makes `Replace` or `Skip` of it, by the dates in the question. What `Skip` means is for the caller to
+    /// say: for a password, usually the end.
+    ///
+    /// `Err` only when the job was cancelled.
+    pub fn ask(&self, questions: Vec<Ask>) -> Result<Vec<Answer>> {
+        self.job.ask_and_wait(questions)
+    }
+
     /// Notes an item that could not be done.
     pub fn problem(&self, at: &Location, error: Error) {
-        let kind = crate::ProblemKind::Other;
+        let kind = crate::ProblemKind::of(&error);
         let mut state = self.job.state.lock();
         state.skipped += 1;
         state.note(Problem::new(kind, at.clone(), error));

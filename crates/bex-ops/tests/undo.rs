@@ -122,7 +122,7 @@ fn nothing_happens_if_something_has_changed() {
     let copy = || Request::copy([at(r"C:\in")], at(r"C:\out"));
     let move_to = || Request::move_to([at(r"C:\in")], at(r"C:\out"));
     let away = || Request::move_to([at(r"C:\in")], at(r"D:\out"));
-    let cases: [(Request, Change, &str); 8] = [
+    let cases: [(Request, Change, &str); 9] = [
         // Somebody worked on a copy.
         (
             copy(),
@@ -160,6 +160,12 @@ fn nothing_happens_if_something_has_changed() {
             Request::recycle([at(r"C:\in\a.txt")]),
             |lab| lab.file(r"C:\in\a.txt", "another"),
             r"C:\in\a.txt",
+        ),
+        // The new folder is in use by now.
+        (
+            Request::new_folder(at(r"C:\in"), "n".into()),
+            |lab| lab.file(r"C:\in\n\work of an hour.txt", "text"),
+            r"C:\in\n",
         ),
         (
             Request::new_file(at(r"C:\in"), "n".into()),

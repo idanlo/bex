@@ -6,7 +6,7 @@
 
 use std::{
     cmp::Reverse,
-    collections::{BinaryHeap, VecDeque},
+    collections::{BinaryHeap, HashMap, VecDeque},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
     thread,
@@ -14,6 +14,7 @@ use std::{
 };
 
 use bex_core::{
+    error::Result,
     job::{Cancel, JobCtl},
     location::Location,
 };
@@ -23,7 +24,7 @@ use crate::{
     engine::RunExternal,
     job::{Inner, JobId, Phase},
     journal::Record,
-    request::{Ask, OnConflict, OnError, Outcome, Problem, Question, QuestionId},
+    request::{Age, Answer, Ask, OnConflict, OnError, Outcome, Problem, Question, QuestionId},
     work::{Folder, Item},
 };
 
@@ -112,6 +113,8 @@ pub(crate) struct Open {
     pub work: Vec<Work>,
     /// The whole job waits for this one.
     pub stops: bool,
+    /// Instead of work, a thread waits for the answer: see [`Inner::ask_and_wait`].
+    pub external: bool,
 }
 
 impl Open {
@@ -175,6 +178,8 @@ pub(crate) struct State {
     in_order: bool,
 
     pub threads: usize,
+    /// Those of them that wait for the person.
+    asking: usize,
     small_threads: usize,
     large_threads: usize,
     idle: usize,
@@ -186,6 +191,8 @@ pub(crate) struct State {
     pub lanes: Lanes,
 
     pub questions: Vec<Open>,
+    /// For threads that wait for them.
+    pub answers: HashMap<u64, Answer>,
     next: u64,
     /// The disk is full or the connection is lost. Nobody starts anything until that question is answered.
     pub halted: bool,
@@ -218,6 +225,7 @@ impl State {
             stages: VecDeque::new(),
             in_order: false,
             threads: 1,
+            asking: 0,
             small_threads: 0,
             large_threads: 0,
             idle: 0,
@@ -226,6 +234,7 @@ impl State {
             finding: 0,
             lanes: Lanes::SSD,
             questions: Vec::new(),
+            answers: HashMap::new(),
             next: 0,
             halted: false,
             on_conflict,
@@ -247,6 +256,11 @@ impl State {
         self.outcome.is_some()
     }
 
+    /// Whether any thread does more than wait for the person.
+    pub fn is_working(&self) -> bool {
+        self.threads > self.asking
+    }
+
     pub fn public_phase(&self, ctl: &JobCtl) -> Phase {
         match &self.outcome {
             Some(outcome) if outcome.cancelled => return Phase::Cancelled,
@@ -262,7 +276,7 @@ impl State {
                 behind: *behind,
                 at: at.clone(),
             }
-        } else if self.threads == 0 && !self.questions.is_empty() {
+        } else if !self.is_working() && !self.questions.is_empty() {
             Phase::NeedsAnswer
         } else {
             Phase::Running
@@ -330,6 +344,7 @@ impl State {
             ask,
             work: vec![work],
             stops,
+            external: false,
         });
     }
 
@@ -580,6 +595,82 @@ impl Inner {
         }
     }
 
+    /// Runs something that takes until the person has answered. If nobody else works meanwhile, the clock stands and
+    /// others may have the disks.
+    pub fn while_waiting<T>(self: &Arc<Self>, wait: impl FnOnce() -> T) -> T {
+        self.waits(true);
+        let answer = wait();
+        self.waits(false);
+        answer
+    }
+
+    fn waits(self: &Arc<Self>, begins: bool) {
+        let engine = self.engine.upgrade();
+        let is_working = {
+            let mut state = self.state.lock();
+            if begins {
+                state.asking += 1;
+            } else {
+                state.asking -= 1;
+            }
+            let is_working = state.is_working();
+            if !is_working {
+                state.stop_clock();
+            } else if !self.ctl.is_paused() {
+                state.start_clock();
+            }
+            is_working
+        };
+        if let Some(engine) = engine {
+            if !is_working {
+                engine.release(self);
+            } else if !begins {
+                engine.hold(self);
+            }
+        }
+        self.changed();
+    }
+
+    /// Asks from a thread that can't go on without the answers, and waits for them.
+    pub fn ask_and_wait(self: &Arc<Self>, asks: Vec<Ask>) -> Result<Vec<Answer>> {
+        let ids: Vec<u64> = {
+            let mut state = self.state.lock();
+            let first = state.next + 1;
+            for ask in asks {
+                state.next += 1;
+                let id = state.next;
+                match standing_answer(&ask, state.on_conflict, state.on_error) {
+                    Some(answer) => {
+                        state.answers.insert(id, answer);
+                    }
+                    None => state.questions.push(Open {
+                        id,
+                        ask,
+                        work: Vec::new(),
+                        stops: false,
+                        external: true,
+                    }),
+                }
+            }
+            (first..=state.next).collect()
+        };
+        let is_open = |state: &State| ids.iter().any(|id| !state.answers.contains_key(id));
+        if is_open(&self.state.lock()) {
+            self.while_waiting(|| {
+                let mut state = self.state.lock();
+                while is_open(&state) && !self.ctl.is_cancelled() {
+                    self.wake.wait(&mut state);
+                }
+            });
+        }
+        self.ctl.cancel_flag().check()?;
+        let mut state = self.state.lock();
+        Ok(ids
+            .iter()
+            .filter_map(|id| state.answers.remove(id))
+            .collect())
+    }
+
     /// Adds what was found in a folder. Waits while the queue is full, if this thread is the one that should.
     pub fn found(self: &Arc<Self>, works: Vec<Work>, may_wait: bool) {
         let mut state = self.state.lock();
@@ -610,5 +701,41 @@ impl Inner {
     /// The flag for calls that can only be cancelled.
     pub fn cancel_flag(&self) -> &Cancel {
         self.ctl.cancel_flag()
+    }
+}
+
+/// What the person has said for all questions of a sort.
+fn standing_answer(ask: &Ask, on_conflict: OnConflict, on_error: OnError) -> Option<Answer> {
+    let answer = match ask {
+        Ask::Conflict(_) => for_all(on_conflict)?,
+        Ask::Problem(_) if on_error == OnError::Skip => Answer::Skip,
+        _ => return None,
+    };
+    Some(decided(ask, answer, true))
+}
+
+/// The answer that a rule gives to every conflict.
+pub(crate) fn for_all(rule: OnConflict) -> Option<Answer> {
+    Some(match rule {
+        OnConflict::Replace => Answer::Replace,
+        OnConflict::ReplaceOlder => Answer::ReplaceOlder,
+        OnConflict::KeepBoth => Answer::KeepBoth,
+        OnConflict::Skip => Answer::Skip,
+        OnConflict::Ask | OnConflict::Fail => return None,
+    })
+}
+
+/// What an answer means for the two files that were shown.
+pub(crate) fn decided(ask: &Ask, answer: Answer, for_all: bool) -> Answer {
+    let Ask::Conflict(conflict) = ask else {
+        return answer;
+    };
+    match answer {
+        Answer::Replace | Answer::ReplaceOlder if for_all && conflict.from_this_job => {
+            Answer::KeepBoth
+        }
+        Answer::ReplaceOlder if conflict.age() == Age::Newer => Answer::Replace,
+        Answer::ReplaceOlder => Answer::Skip,
+        answer => answer,
     }
 }

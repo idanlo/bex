@@ -70,6 +70,7 @@ impl Choice {
     /// What is safest: only a newer file replaces.
     fn suggested(conflict: &Conflict) -> Self {
         match conflict.age() {
+            _ if conflict.from_this_job => Self::KeepBoth,
             Age::Newer => Self::Replace,
             _ => Self::Skip,
         }
@@ -153,7 +154,7 @@ impl ConflictDialog {
             .into_iter()
             .filter_map(|question| match question.ask {
                 Ask::Conflict(conflict) => Some((question.id, conflict)),
-                Ask::Problem(_) => None,
+                _ => None,
             })
             .collect();
         let is_open = |id: QuestionId| open.iter().any(|(one, _)| *one == id);
@@ -186,6 +187,8 @@ impl ConflictDialog {
 
     fn first_choice(&self, conflict: &Conflict) -> Choice {
         match self.all {
+            // Two of the items that are being copied have this name. The engine doesn't replace one by the other either.
+            Some(OnConflict::Replace) if conflict.from_this_job => Choice::KeepBoth,
             Some(OnConflict::Replace) => Choice::Replace,
             Some(OnConflict::Skip) => Choice::Skip,
             Some(OnConflict::KeepBoth) => Choice::KeepBoth,

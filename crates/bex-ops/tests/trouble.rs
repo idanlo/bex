@@ -7,6 +7,7 @@ mod lab;
 use std::{collections::BTreeMap, thread, time::Duration};
 
 use bex_core::{
+    backend::Backend as _,
     entry::{Attrs, Time},
     error::{ErrorKind, Reason},
     testing::{Op, at},
@@ -309,24 +310,95 @@ fn a_lost_connection_is_tried_again() {
 #[test]
 fn a_listing_that_breaks_off_goes_on() {
     for real in BOTH {
-        let lab = Lab::new(real);
-        for n in 0..50 {
-            lab.file(&format!(r"C:\in\{n:02}.txt"), "x");
+        type Start = fn() -> Request;
+        let moves: Start = || Request::move_to([at(r"C:\in")], at(r"D:\out"));
+        let merges: Start = || Request::move_to([at(r"C:\in")], at(r"C:\out"));
+        let copies: Start = || Request::copy([at(r"C:\in")], at(r"D:\out"));
+        let deletes: Start = || Request::delete([at(r"C:\in")]);
+        for (request, target) in [
+            (moves, r"D:\out\in"),
+            (merges, r"C:\out\in"),
+            (copies, r"D:\out\in"),
+            (deletes, ""),
+        ] {
+            if target.is_empty() && !real {
+                continue; // one call to the server
+            }
+            let lab = Lab::new(real);
+            for n in 0..50 {
+                lab.file(&format!(r"C:\in\{n:02}.txt"), "x");
+            }
+            lab.disk.add_dir(&at(r"C:\out\in"));
+            lab.disk.set_batch(10);
+            lab.disk.fail(Op::Batch, 4, ErrorKind::Other);
+            let job = lab.engine.start(request());
+            let questions = lab.asks(&job);
+            assert_eq!(problem(&questions[0]).at, at(r"C:\in"));
+            assert_eq!(job.status().progress.items_done, 30);
+            job.retry_problems();
+            // The first thirty may have gone, so nobody can count past them.
+            let outcome = lab.ends(&job);
+            assert_eq!((outcome.items, outcome.skipped), (51, 0), "{outcome:?}");
+            assert_eq!(lab.below(target).len() % 50, 0);
+            let stays = lab.disk.stat(&at(r"C:\in")).is_ok();
+            assert_eq!(stays, job.about().kind == JobKind::Copy);
         }
-        lab.disk.set_batch(10);
-        lab.disk.fail(Op::Batch, 4, ErrorKind::Other);
-        let job = lab
-            .engine
-            .start(Request::move_to([at(r"C:\in")], at(r"D:\out")));
+    }
+}
+
+#[test]
+fn what_comes_into_a_folder_while_it_moves_is_told() {
+    for target in [r"D:\out", r"C:\out"] {
+        let lab = Lab::new(true);
+        lab.tree();
+        lab.disk.add_dir(&at(r"C:\out\in\sub"));
+        // After the listing of `sub`, which is what makes it late.
+        let disk = lab.disk.clone();
+        *lab.crowd.after_copy.lock().unwrap() = Some(Box::new(move |to| {
+            if to.to_string().ends_with("b.txt") {
+                disk.add_file(&at(r"C:\in\sub\late.txt"), "late");
+            }
+            Ok(())
+        }));
+        let request = Request::move_to([at(r"C:\in")], at(target));
+        let outcome = lab.run(request);
+        assert_eq!(lab.below(r"C:\in"), ["sub", r"sub\late.txt"], "{target}");
+        assert_eq!(outcome.problem_count, 1);
+        let problem = &outcome.problems[0];
+        assert_eq!(
+            (problem.kind, &problem.at),
+            (ProblemKind::Changed, &at(r"C:\in\sub"))
+        );
+    }
+}
+
+/// `E:` can't hold a second stream. A copy leaves the original as it is, so only a move has to ask.
+#[test]
+fn a_move_that_would_lose_data_asks() {
+    for to in [r"E:\out", "s3://bucket/x/"] {
+        let lab = Lab::new(true);
+        for name in ["plain.txt", "streams 1.txt", "streams 2.txt"] {
+            lab.file(&format!(r"C:\in\{name}"), "x");
+        }
+        assert_eq!(
+            lab.run(Request::copy([at(r"C:\in")], at(to))).problem_count,
+            0
+        );
+        let move_to = || Request::move_to([at(r"C:\in")], at(to)).on_conflict(OnConflict::Replace);
+        let job = lab.engine.start(move_to());
         let questions = lab.asks(&job);
-        assert_eq!(problem(&questions[0]).at, at(r"C:\in"));
-        assert_eq!(lab.below(r"D:\out\in").len(), 30);
-        assert!(!job.status().progress.items_done.is_multiple_of(51));
-        job.retry_problems();
-        // The first thirty have gone, so counting past them leaves some behind. They are not lost, only not moved.
-        let outcome = lab.ends(&job);
-        let (there, here) = (lab.below(r"D:\out\in").len(), lab.below(r"C:\in").len());
-        assert_eq!(there + here, 50, "{outcome:?}");
+        assert_eq!(questions.len(), 2);
+        assert_eq!(lab.below(r"C:\in").len(), 2);
+        assert!(!job.answer(questions[0].id, Answer::ChangeAnyway));
+        for (question, answer) in questions.iter().zip([Answer::GoOn, Answer::Skip]) {
+            assert_eq!(problem(question).kind, ProblemKind::LosesData);
+            assert!(job.answer(question.id, answer));
+        }
+        assert_eq!(lab.ends(&job).skipped, 1);
+        assert_eq!(lab.below(r"C:\in").len(), 1);
+        let outcome = lab.run(move_to().on_error(OnError::Skip));
+        assert_eq!(outcome.problems[0].kind, ProblemKind::LosesData);
+        assert_eq!(lab.below(r"C:\in").len(), 1);
     }
 }
 

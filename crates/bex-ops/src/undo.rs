@@ -3,18 +3,21 @@
 //! First everything is checked. If anything has changed since, nothing is done: half an undo is worse than none. Then
 //! it runs like any other job, with progress and a journal of its own, which is what redo goes by.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::Arc,
+};
 
 use bex_core::{
     backend::Backend,
-    entry::Entry,
+    entry::{Entry, Kind},
     error::{Error, ErrorKind, Result},
     location::Location,
 };
 
 use crate::{
     job::Inner,
-    journal::{Content, Facts, Key, Record, Step, emptied_entry},
+    journal::{self, Content, Facts, Key, Record, Step, emptied_entry},
     pool::{Stage, Work},
     request::{JobKind, Problem, ProblemKind},
     work::{Act, Goal, Item},
@@ -24,7 +27,7 @@ impl Inner {
     /// Checks a journal and plans the way back.
     pub fn plan_undo(self: &Arc<Self>, record: Record) {
         let steps = match record.read() {
-            Ok(steps) => steps,
+            Ok(steps) => without_lost(steps),
             Err(e) => return self.give_up(Location::Home, e.into()),
         };
         self.about.lock().items = steps.len();
@@ -76,6 +79,7 @@ impl Inner {
 
     fn check(&self, steps: &[Step], in_order: bool) -> Result<(), (Location, Error)> {
         let changed = |at: &Location| (at.clone(), Error::other("changed since"));
+        let more = put_into_new(steps);
         // Where things will be after the steps that are taken back first.
         let mut then: HashMap<String, Option<Entry>> = HashMap::new();
         for step in steps.iter().rev() {
@@ -124,7 +128,10 @@ impl Inner {
                     has,
                     ..
                 } => {
-                    if self.content(&at.0).map_err(|e| (at.0.clone(), e))? != *has {
+                    let more = more.get(&at.0.folder_key()).copied();
+                    let has = has.plus(more.unwrap_or_default());
+                    let now = self.content(&at.0, |_| {});
+                    if now.map_err(|e| (at.0.clone(), e))? != has {
                         return Err(changed(&at.0));
                     }
                     if let Some(from) = from
@@ -154,12 +161,35 @@ impl Inner {
         self.backend(at)?.stat(at)
     }
 
-    fn content(&self, at: &Location) -> Result<Content> {
+    /// Writes down a folder that something else has made, like one that the engine made. When it can't be looked at or
+    /// the job was cancelled, only that it is there.
+    pub fn record_tree(&self, top: &Location) {
+        let mut folders = vec![top.clone()];
+        while let Some(at) = folders.pop() {
+            let is_top = at == *top;
+            let content = self.content(&at, |entry| {
+                if entry.kind.is_container() && !entry.attrs.is_link() {
+                    folders.extend(at.child(&entry.name, entry.kind));
+                }
+            });
+            match content {
+                Ok(has) => self.record(journal::tree(Key(at), has, is_top)),
+                Err(_) if is_top => self.record(Step::Made {
+                    at: Key(at),
+                    is: Facts::Folder,
+                }),
+                Err(e) => log::debug!("a new folder isn't written down: {e}"),
+            }
+        }
+    }
+
+    fn content(&self, at: &Location, mut found: impl FnMut(&Entry)) -> Result<Content> {
         let mut content = Content::default();
         let backend = self.backend(at)?;
         backend.list(at, self.cancel_flag(), &mut |batch| {
             for entry in batch {
                 content.add(entry.name.as_bytes(), Facts::of(&entry));
+                found(&entry);
             }
             std::ops::ControlFlow::Continue(())
         })?;
@@ -167,10 +197,74 @@ impl Inner {
     }
 }
 
+/// Leaves out what the same job has replaced again. That is gone, and the rest can still be taken back.
+fn without_lost(mut steps: Vec<Step>) -> Vec<Step> {
+    let mut lost = HashSet::new();
+    let mut later = steps.len();
+    let mut gone = vec![false; steps.len()];
+    for step in steps.iter().rev() {
+        later -= 1;
+        match step {
+            Step::Lost { at } => {
+                lost.insert(at.0.folder_key());
+            }
+            Step::Made { at, .. } | Step::Moved { to: at, .. } | Step::Restored { at, .. } => {
+                gone[later] = !lost.is_empty() && lost.contains(&at.0.folder_key());
+            }
+            _ => {}
+        }
+    }
+    let mut gone = gone.into_iter();
+    steps.retain(|_| gone.next() != Some(true));
+    steps
+}
+
+/// What was put into the new folders of a job one by one, because it came with another folder of the same name or got
+/// another name than it had.
+fn put_into_new(steps: &[Step]) -> HashMap<String, Content> {
+    let folders: HashSet<String> = steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Tree { at, .. } => Some(at.0.folder_key()),
+            _ => None,
+        })
+        .collect();
+    let mut more: HashMap<String, Content> = HashMap::new();
+    if folders.is_empty() {
+        return more;
+    }
+    for step in steps {
+        // An undo gives what had to take another name its own one back.
+        if let Step::Moved { from, is, .. } = step
+            && let Some(folder) = from.0.parent().map(|folder| folder.folder_key())
+            && folders.contains(&folder)
+            && let Some(name) = from.0.file_name()
+        {
+            more.entry(folder).or_default().remove(name.as_bytes(), *is);
+        }
+        let (at, is) = match step {
+            Step::Made { at, is } | Step::Moved { to: at, is, .. } => (at, *is),
+            Step::Tree { at, top: true, .. } => (at, Facts::Folder),
+            _ => continue,
+        };
+        if let Some(folder) = at.0.parent().map(|folder| folder.folder_key())
+            && folders.contains(&folder)
+            && let Some(name) = at.0.file_name()
+        {
+            more.entry(folder).or_default().add(name.as_bytes(), is);
+        }
+    }
+    more
+}
+
 /// The way back: what has to be there first, then the moves, then what is left over.
 fn plan(steps: Vec<Step>, in_order: bool) -> Vec<Stage> {
+    let places = Places::of(if in_order { &[] } else { &steps });
     let mut make = Vec::new();
+    let mut inner: BTreeMap<usize, (Vec<Work>, Vec<Item>)> = BTreeMap::new();
     let mut moves = Vec::new();
+    let mut outer: BTreeMap<usize, Vec<Work>> = BTreeMap::new();
+    let mut names = Vec::new();
     let mut recycle = Vec::new();
     let mut restore = Vec::new();
     let mut drop = Vec::new();
@@ -195,7 +289,15 @@ fn plan(steps: Vec<Step>, in_order: bool) -> Vec<Stage> {
                 from: None,
                 top: true,
                 ..
-            } => recycle.push(to_bin(at)),
+            } => {
+                if is_below(&at.0, &places.copied) {
+                    // It goes along with the folder.
+                } else if is_below(&at.0, &places.moved) {
+                    inner.entry(depth(&at.0)).or_default().1.push(to_bin(at));
+                } else {
+                    recycle.push(to_bin(at));
+                }
+            }
             Step::Tree {
                 at: Key(at),
                 from: Some(Key(from)),
@@ -210,9 +312,22 @@ fn plan(steps: Vec<Step>, in_order: bool) -> Vec<Stage> {
                 let (Some(folder), Some(name)) = (from.parent(), from.file_name()) else {
                     continue;
                 };
-                let mut item = Item::new(Goal::Move, Act::Start, at, Some(folder), name);
-                item.root = Some(moves.len());
-                moves.push(Work::Item(Box::new(item)));
+                let work = |at: Location| {
+                    let item = Item::new(Goal::Move, Act::Start, at, Some(folder.clone()), name);
+                    Work::Item(Box::new(item))
+                };
+                if places.goes_back_with_its_folder(&at, &folder) {
+                    // Only S3 needs to know the kind, and nothing there is undone.
+                    let there = at.file_name();
+                    let there = there.and_then(|name| folder.child(&name, Kind::File));
+                    names.extend(there.map(work));
+                } else if is_below(&at, &places.moved) {
+                    inner.entry(depth(&at)).or_default().0.push(work(at));
+                } else if is_below(&from, &places.homes) {
+                    outer.entry(depth(&from)).or_default().push(work(at));
+                } else {
+                    moves.push(work(at));
+                }
             }
             Step::Tree { .. } | Step::Had { .. } | Step::Lost { .. } => {}
             Step::Emptied {
@@ -241,16 +356,90 @@ fn plan(steps: Vec<Step>, in_order: bool) -> Vec<Stage> {
         true => Vec::new(),
         false => vec![Work::Batch(items)],
     };
-    [
-        (make, true),
-        (moves, in_order),
-        (batch(recycle), false),
-        (batch(restore), false),
-        (drop, true),
-        (dates, true),
-    ]
-    .into_iter()
-    .filter(|(works, _)| !works.is_empty())
-    .map(|(works, in_order)| Stage { works, in_order })
-    .collect()
+    let inner = inner.into_values().rev().map(|(mut works, items)| {
+        works.extend(batch(items));
+        (works, false)
+    });
+    let outer = outer.into_values().map(|works| (works, false));
+    std::iter::once((make, true))
+        .chain(inner)
+        .chain([(moves, in_order)])
+        .chain(outer)
+        .chain([
+            (names, true),
+            (batch(recycle), false),
+            (batch(restore), false),
+            (drop, true),
+            (dates, true),
+        ])
+        .filter(|(works, _)| !works.is_empty())
+        .map(|(works, in_order)| Stage { works, in_order })
+        .collect()
+}
+
+/// The folders that are taken back in one piece. When two chosen folders had the same name, the content of one is inside
+/// the other, and has to come out before that goes or along with it.
+#[derive(Default)]
+struct Places {
+    /// Copied, so they go to the bin.
+    copied: HashSet<String>,
+    /// Moved.
+    moved: HashSet<String>,
+    /// Where those came from.
+    homes: HashSet<String>,
+    /// Where each folder that the job made came from.
+    origins: HashMap<String, String>,
+}
+
+impl Places {
+    fn of(steps: &[Step]) -> Self {
+        let mut places = Self::default();
+        for step in steps {
+            let (at, from, top) = match step {
+                Step::Tree { at, from, top, .. } => (at, from.as_ref(), *top),
+                Step::Moved {
+                    from,
+                    to,
+                    is: Facts::Folder,
+                } => (to, Some(from), true),
+                _ => continue,
+            };
+            let at = at.0.folder_key();
+            let from = from.map(|from| from.0.folder_key());
+            match (&from, top) {
+                (Some(from), true) => {
+                    places.homes.insert(from.clone());
+                    places.moved.insert(at.clone());
+                }
+                (None, true) => {
+                    places.copied.insert(at.clone());
+                }
+                _ => {}
+            }
+            if let Some(from) = from {
+                places.origins.insert(at, from);
+            }
+        }
+        places
+    }
+
+    /// Whether something that got another name goes back to `home` anyway, with the folder it is in. Then only the name
+    /// is left to do.
+    fn goes_back_with_its_folder(&self, at: &Location, home: &Location) -> bool {
+        at.parent()
+            .and_then(|folder| self.origins.get(&folder.folder_key()))
+            .is_some_and(|origin| *origin == home.folder_key())
+    }
+}
+
+fn above(at: &Location) -> impl Iterator<Item = Location> {
+    std::iter::successors(at.parent(), Location::parent)
+}
+
+fn depth(at: &Location) -> usize {
+    above(at).count()
+}
+
+fn is_below(at: &Location, folders: &HashSet<String>) -> bool {
+    !folders.is_empty() && above(at).any(|above| folders.contains(&above.folder_key()))
 }

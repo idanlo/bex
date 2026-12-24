@@ -18,12 +18,12 @@ use crate::{
     engine::{Shared, Tools},
     eta::Estimator,
     journal::{Content, Journal, Record},
-    pool::{State, Work},
+    pool::{State, Work, decided, for_all},
     request::{
         Answer, Ask, Direction, JobKind, OnConflict, OnError, Outcome, Question, QuestionId,
         Undoable,
     },
-    work::{Act, Goal, Item, Naming},
+    work::{Act, Goal, Item, Naming, Placed},
 };
 
 /// Names a job. Never used twice by one engine.
@@ -126,6 +126,7 @@ pub(crate) struct Inner {
     pub journal: Mutex<Option<Journal>>,
     /// The folders that may come back from the bin with what is known to be in them.
     pub had: Mutex<Vec<(Location, Content)>>,
+    pub placed: Mutex<Placed>,
     /// The job this one takes back.
     pub undoes: Mutex<Option<Record>>,
     /// The job that this one undoes or does again.
@@ -223,6 +224,14 @@ impl Job {
     /// Answers several questions at once and returns how many answers were taken. With several
     /// [`Answer::AsAdministrator`], Windows asks once for all of them.
     pub fn answer_many(&self, answers: impl IntoIterator<Item = (QuestionId, Answer)>) -> usize {
+        self.answer_each(answers, false)
+    }
+
+    fn answer_each(
+        &self,
+        answers: impl IntoIterator<Item = (QuestionId, Answer)>,
+        for_all: bool,
+    ) -> usize {
         let mut elevated: Option<(Vec<Work>, Owner)> = None;
         let mut taken = 0;
         let mut state = self.0.state.lock();
@@ -230,13 +239,19 @@ impl Job {
             let Some(at) = state.questions.iter().position(|q| q.id == id.0) else {
                 continue;
             };
-            if !fits(&state.questions[at].ask, &answer) {
+            let open = &state.questions[at];
+            if !fits(&open.ask, &answer, open.external) {
                 continue;
             }
             taken += 1;
             let open = state.questions.remove(at);
+            let answer = decided(&open.ask, answer, for_all);
             if open.stops {
                 state.halted = false;
+            }
+            if open.external {
+                state.answers.insert(open.id, answer);
+                continue;
             }
             for work in open.work {
                 match &answer {
@@ -259,16 +274,12 @@ impl Job {
 
     /// Answers every open conflict and all that will still come: "Apply to all". [`OnConflict::Ask`] and
     /// [`OnConflict::Fail`] only change what happens from now on.
+    ///
+    /// Where both files are from this job ([`Conflict::from_this_job`](crate::Conflict::from_this_job)), "replace" keeps
+    /// both.
     pub fn answer_conflicts(&self, rule: OnConflict) {
-        let answer = match rule {
-            OnConflict::Replace => Some(Answer::Replace),
-            OnConflict::ReplaceOlder => Some(Answer::ReplaceOlder),
-            OnConflict::KeepBoth => Some(Answer::KeepBoth),
-            OnConflict::Skip => Some(Answer::Skip),
-            OnConflict::Ask | OnConflict::Fail => None,
-        };
         self.0.state.lock().on_conflict = rule;
-        if let Some(answer) = answer {
+        if let Some(answer) = for_all(rule) {
             self.answer_all(answer, |ask| matches!(ask, Ask::Conflict(_)));
         }
     }
@@ -287,7 +298,7 @@ impl Job {
     fn answer_all(&self, answer: Answer, which: impl Fn(&Ask) -> bool) {
         let questions = self.questions();
         let matching = questions.iter().filter(|q| which(&q.ask));
-        self.answer_many(matching.map(|q| (q.id, answer.clone())));
+        self.answer_each(matching.map(|q| (q.id, answer.clone())), true);
     }
 
     /// Holds the job. Copies stop within a file. Other jobs on the same disk can go on meanwhile.
@@ -305,7 +316,7 @@ impl Job {
         let waiting = {
             let mut state = self.0.state.lock();
             self.0.ctl.set_paused(false);
-            if state.threads > 0 {
+            if state.is_working() {
                 state.start_clock();
             }
             state.waiting.is_some()
@@ -323,8 +334,9 @@ impl Job {
     /// Stops the job, whatever it is doing. What was done stays, and half a file is removed.
     pub fn cancel(&self) {
         self.0.ctl.cancel();
-        self.0.wake.notify_all();
         let state = self.0.state.lock();
+        // Under the lock: a thread that has looked before the cancel is waiting by now, and hears this.
+        self.0.wake.notify_all();
         if state.threads == 0 && !state.is_over() {
             self.go_on(state); // somebody has to write down how it ended
         } else {
@@ -421,18 +433,22 @@ impl Inner {
     }
 }
 
-fn fits(ask: &Ask, answer: &Answer) -> bool {
+fn fits(ask: &Ask, answer: &Answer, external: bool) -> bool {
     use crate::request::ProblemKind as P;
     match (ask, answer) {
-        (_, Answer::Skip | Answer::TryAgain) => true,
-        (Ask::Conflict(_), answer) => matches!(
-            answer,
-            Answer::Replace | Answer::ReplaceOlder | Answer::KeepBoth | Answer::Rename(_)
-        ),
+        (_, Answer::Skip) => true,
+        (Ask::Password { .. }, answer) => matches!(answer, Answer::Password(_)),
+        (Ask::Large { .. }, answer) => *answer == Answer::GoOn,
+        (Ask::Conflict(_), Answer::Replace | Answer::ReplaceOlder | Answer::KeepBoth) => true,
+        (Ask::Problem(_), Answer::TryAgain) => true,
+        // The other answers need the engine to know the item.
+        _ if external => false,
+        (Ask::Conflict(_), answer) => matches!(answer, Answer::Rename(_) | Answer::TryAgain),
         (Ask::Problem(problem), answer) => match answer {
             Answer::Rename(_) => matches!(problem.kind, P::BadName | P::FolderAndFile | P::Other),
             Answer::KeepBoth => problem.kind == P::FolderAndFile,
             Answer::ChangeAnyway => problem.kind == P::ReadOnly,
+            Answer::GoOn => problem.kind == P::LosesData,
             Answer::DeletePermanently => problem.kind == P::NoRecycleBin,
             Answer::AsAdministrator(_) => problem.can_elevate,
             _ => false,
@@ -454,7 +470,6 @@ fn apply(work: Work, answer: &Answer) -> Work {
     item_ref.tries = 0;
     match answer {
         Answer::Replace => item_ref.replace = true,
-        Answer::ReplaceOlder => item_ref.rule = Some(OnConflict::ReplaceOlder),
         Answer::KeepBoth => {
             item_ref.naming = Naming::Number(1);
             item_ref.rename_target();
@@ -465,11 +480,17 @@ fn apply(work: Work, answer: &Answer) -> Work {
             item_ref.rename_target();
         }
         Answer::ChangeAnyway => item_ref.force = true,
+        Answer::GoOn => item_ref.loses_data = true,
         Answer::DeletePermanently => {
             item_ref.goal = Goal::Delete;
             item_ref.act = Act::Start;
         }
-        Answer::Skip | Answer::TryAgain | Answer::AsAdministrator(_) => {}
+        // "Replace older" has become one of the others by now, see `decided`.
+        Answer::Skip
+        | Answer::TryAgain
+        | Answer::ReplaceOlder
+        | Answer::Password(_)
+        | Answer::AsAdministrator(_) => {}
     }
     Work::Item(item)
 }

@@ -1,0 +1,357 @@
+//! Files that want a name which is taken: by another item of the same job, by what an interrupted attempt has left, or by
+//! something that has come since the person was asked.
+
+#![allow(clippy::unwrap_used)] // clippy.toml allows it in tests, but not in what they share
+
+mod lab;
+
+use bex_core::{error::ErrorKind, testing::at};
+use bex_ops::*;
+use lab::*;
+
+const RULES: [OnConflict; 5] = [
+    OnConflict::Ask,
+    OnConflict::Replace,
+    OnConflict::Skip,
+    OnConflict::KeepBoth,
+    OnConflict::ReplaceOlder,
+];
+
+fn texts(lab: &Lab, folder: &str) -> Vec<(String, String)> {
+    lab.below(folder)
+        .into_iter()
+        .filter_map(|name| Some((name.clone(), lab.text(&format!(r"{folder}\{name}"))?)))
+        .collect()
+}
+
+/// The last byte has arrived, and then the connection breaks. What is there is ours, not somebody's newer file.
+#[test]
+fn a_lost_answer_leaves_one_complete_file() {
+    let places = [
+        (r"C:\in", r"D:\out"),
+        (r"C:\in", r"C:\out"),
+        (r"C:\in", "s3://bucket/x/"),
+        ("s3://bucket/in/", r"D:\out"),
+    ];
+    // At the same time, because the engine waits a second before it tries again.
+    std::thread::scope(|scope| {
+        for rule in RULES {
+            for (from, to) in places {
+                scope.spawn(move || {
+                    for moves in [true, false] {
+                        one_loses_its_answer(from, to, moves, rule);
+                    }
+                });
+            }
+        }
+    });
+}
+
+fn one_loses_its_answer(from: &str, to: &str, moves: bool, rule: OnConflict) {
+    let lab = Lab::new(true);
+    let from_cloud = from.starts_with('s');
+    let (there, separator) = match from_cloud {
+        true => (&lab.cloud, ""),
+        false => (&lab.disk, r"\"),
+    };
+    for (name, content) in [("a.txt", "a".repeat(3000)), ("b.txt", "b".into())] {
+        there.add_file(&at(&format!("{from}{separator}{name}")), content);
+    }
+    lab.crowd.loses_the_answer("a.txt");
+    let request = if moves {
+        Request::move_to([at(from)], at(to))
+    } else {
+        Request::copy([at(from)], at(to))
+    };
+    let outcome = lab.run(request.on_conflict(rule));
+    let what = format!("{rule:?} {from} {to}, moves {moves}: {outcome:?}");
+    assert_eq!((outcome.problem_count, outcome.skipped), (0, 0), "{what}");
+    let mut everything = lab.disk.tree();
+    everything.extend(lab.cloud.tree());
+    let count = |name| everything.iter().filter(|at| at.ends_with(name)).count();
+    let expected = if moves { 1 } else { 2 };
+    assert_eq!(
+        (count("a.txt"), count("b.txt")),
+        (expected, expected),
+        "{what}"
+    );
+    assert_eq!(count("(2).txt"), 0, "{what}");
+    if to.starts_with('D') {
+        assert_eq!(outcome.undo != Undoable::No, !moves || !from_cloud);
+    }
+}
+
+/// Also when it was a file that the person wanted to have replaced.
+#[test]
+fn a_lost_answer_while_replacing() {
+    let lab = Lab::new(true);
+    lab.dated(r"C:\in\a.txt", "new content", 20);
+    lab.dated(r"D:\out\a.txt", "old", 10);
+    lab.crowd.loses_the_answer("a.txt");
+    let job = lab
+        .engine
+        .start(Request::move_to([at(r"C:\in\a.txt")], at(r"D:\out")));
+    let questions = lab.asks(&job);
+    job.answer(questions[0].id, Answer::Replace);
+    let outcome = lab.ends(&job);
+    assert_eq!((outcome.items, outcome.undo), (1, Undoable::No));
+    assert_eq!(lab.text(r"D:\out\a.txt").unwrap(), "new content");
+    assert!(lab.below(r"C:\in").is_empty());
+}
+
+/// Two chosen files with one name, for example from a search. "Replace all" is about what was there before.
+#[test]
+fn two_items_with_one_name_are_both_kept() {
+    for rule in RULES {
+        for moves in [true, false] {
+            for (target, old) in [
+                (r"C:\out", None),
+                (r"D:\out", None),
+                (r"C:\out", Some("old")),
+                (r"D:\out", Some("old")),
+            ] {
+                let lab = Lab::new(true);
+                lab.dated(r"C:\one\a.txt", "one", 30);
+                lab.dated(r"C:\two\A.txt", "two!", 20);
+                if let Some(old) = old {
+                    lab.dated(&format!(r"{target}\a.txt"), old, 10);
+                }
+                let before = lab.everything();
+                let items = [at(r"C:\one\a.txt"), at(r"C:\two\A.txt")];
+                let request = match moves {
+                    true => Request::move_to(items, at(target)),
+                    false => Request::copy(items, at(target)),
+                };
+                let job = lab.engine.start(request.on_conflict(rule));
+                let what = format!("{rule:?} {target} {old:?}, moves {moves}");
+                if rule == OnConflict::Ask {
+                    let questions = lab.asks(&job);
+                    assert_eq!(questions.len(), 1 + usize::from(old.is_some()), "{what}");
+                    if old.is_none() {
+                        let conflict = conflict(&questions[0]);
+                        assert!(conflict.from_this_job, "{what}");
+                        assert_eq!(conflict.suggested(), Answer::KeepBoth);
+                    }
+                    job.answer_conflicts(OnConflict::Replace);
+                }
+                let outcome = lab.ends(&job);
+                let texts = texts(&lab, target);
+                let has = |text: &str| texts.iter().any(|(_, is)| is == text);
+                if rule == OnConflict::Skip {
+                    let expected = if old.is_some() { 2 } else { 1 };
+                    assert_eq!(outcome.skipped, expected, "{what}");
+                    let stays = [r"C:\one\a.txt", r"C:\two\A.txt"];
+                    let stays = stays.iter().filter(|at| lab.text(at).is_some()).count();
+                    assert_eq!(stays as u64, if moves { expected } else { 2 }, "{what}");
+                } else {
+                    assert!(has("one") && has("two!"), "{what}: {texts:?}");
+                    let keeps_old = rule == OnConflict::KeepBoth && old.is_some();
+                    assert_eq!(texts.len(), 2 + usize::from(keeps_old), "{what}: {texts:?}");
+                    assert_eq!(outcome.results.len(), 2);
+                }
+                if old.is_none() || rule == OnConflict::KeepBoth {
+                    assert_eq!(outcome.undo, Undoable::Yes);
+                    let undone = lab.undo();
+                    assert_eq!(undone.problem_count, 0, "{what}: {undone:?}");
+                    assert_eq!(lab.everything(), before, "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// The person can still have it: the second one in place of the first. Then only the rest can be undone.
+#[test]
+fn one_of_two_replaces_the_other_if_the_person_says_so() {
+    let lab = Lab::new(true);
+    lab.dated(r"C:\one\a.txt", "one", 30);
+    lab.dated(r"C:\two\a.txt", "two!", 20);
+    lab.file(r"C:\two\b.txt", "b");
+    let items = [r"C:\one\a.txt", r"C:\two\a.txt", r"C:\two\b.txt"].map(at);
+    let job = lab.engine.start(Request::move_to(items, at(r"C:\out")));
+    let questions = lab.asks(&job);
+    let asked = conflict(&questions[0]);
+    assert!(asked.from_this_job);
+    job.answer(questions[0].id, Answer::Replace);
+    let outcome = lab.ends(&job);
+    assert_eq!(outcome.undo, Undoable::Partly);
+    let last = if asked.new.size == 3 { "one" } else { "two!" };
+    assert_eq!(lab.text(r"C:\out\a.txt").unwrap(), last);
+    assert_eq!(lab.undo().problem_count, 0);
+    assert_eq!(lab.below(r"C:\out"), ["a.txt"]);
+    assert_eq!(lab.text(r"C:\two\b.txt").unwrap(), "b");
+}
+
+/// In S3 `A` and `a` are two names.
+#[test]
+fn keys_that_differ_in_case() {
+    for rule in [
+        OnConflict::Replace,
+        OnConflict::ReplaceOlder,
+        OnConflict::KeepBoth,
+    ] {
+        let lab = Lab::new(true);
+        for (key, content) in [("in/a.txt", "small"), ("in/A.txt", "LARGE"), ("in/b", "b")] {
+            lab.cloud
+                .add_file(&at(&format!("s3://bucket/{key}")), content);
+        }
+        let from = at("s3://bucket/in/");
+        let outcome = lab.run(Request::move_to([from], at(r"D:\out")).on_conflict(rule));
+        assert_eq!((outcome.problem_count, outcome.skipped), (0, 0));
+        let mut texts: Vec<_> = texts(&lab, r"D:\out\in").into_iter().map(|t| t.1).collect();
+        texts.sort();
+        assert_eq!(texts, ["LARGE", "b", "small"], "{rule:?}");
+    }
+}
+
+/// Two chosen folders with one name go into one, as in Explorer. What meets there is kept.
+#[test]
+fn two_folders_with_one_name() {
+    for moves in [true, false] {
+        for target in [r"C:\out", r"D:\out"] {
+            let lab = Lab::new(true);
+            for (path, content) in [
+                (r"one\p\a.txt", "1a"),
+                (r"one\p\sub\b.txt", "1b"),
+                (r"two\p\a.txt", "2a!"),
+                (r"two\p\sub\c.txt", "2c"),
+                (r"two\p\new\d.txt", "2d"),
+            ] {
+                lab.file(&format!(r"C:\{path}"), content);
+            }
+            let before = lab.everything();
+            let items = [at(r"C:\one\p"), at(r"C:\two\p")];
+            let request = match moves {
+                true => Request::move_to(items, at(target)),
+                false => Request::copy(items, at(target)),
+            };
+            let outcome = lab.run(request.on_conflict(OnConflict::Replace));
+            let what = format!("{target}, moves {moves}: {outcome:?}");
+            assert_eq!((outcome.problem_count, outcome.skipped), (0, 0), "{what}");
+            let mut found: Vec<_> = texts(&lab, target).into_iter().map(|t| t.1).collect();
+            found.sort();
+            assert_eq!(found, ["1a", "1b", "2a!", "2c", "2d"], "{what}");
+            let after = lab.everything();
+            let undone = lab.undo();
+            assert_eq!(undone.problem_count, 0, "{what}: {undone:?}");
+            assert_eq!(lab.everything(), before, "{what}");
+            if !moves && target.starts_with('D') {
+                continue; // no bin there, so nothing to bring back
+            }
+            // It may refuse when a file had to take another name, but it never does half of it.
+            let redone = lab.redo();
+            let expected = match redone.problem_count {
+                0 => after,
+                _ => before,
+            };
+            assert_eq!(lab.everything(), expected, "{what}: {redone:?}");
+        }
+    }
+}
+
+/// The dialog was open for an hour, and somebody has saved the file that was to be replaced.
+#[test]
+fn a_late_answer_is_not_about_a_newer_file() {
+    type Say = fn(&Job, QuestionId);
+    let one: Say = |job, id| assert!(job.answer(id, Answer::Replace));
+    let all: Say = |job, _| job.answer_conflicts(OnConflict::Replace);
+    let older: Say = |job, id| assert!(job.answer(id, Answer::ReplaceOlder));
+    for (real, target) in [(true, r"C:\out"), (true, r"D:\out"), (false, r"D:\out")] {
+        for (say, asks_again) in [(one, true), (all, false), (older, true)] {
+            for moves in [true, false] {
+                let lab = Lab::new(real);
+                lab.dated(r"C:\in\a.txt", "new", 20);
+                let old = format!(r"{target}\a.txt");
+                lab.dated(&old, "old", 10);
+                let items = [at(r"C:\in\a.txt")];
+                let job = lab.engine.start(match moves {
+                    true => Request::move_to(items, at(target)),
+                    false => Request::copy(items, at(target)),
+                });
+                let first = lab.asks(&job);
+                lab.dated(&old, "saved just now", 30);
+                say(&job, first[0].id);
+                if asks_again {
+                    let again = lab.asks(&job);
+                    let asked = conflict(&again[0]);
+                    assert_eq!((asked.age(), asked.old.size), (Age::Older, 14));
+                    assert_eq!(lab.text(&old).unwrap(), "saved just now");
+                    // Now they have seen it.
+                    say(&job, again[0].id);
+                }
+                let outcome = lab.ends(&job);
+                let skipped = u64::from(asks_again && outcome.skipped > 0);
+                let expected = if skipped == 1 {
+                    "saved just now"
+                } else {
+                    "new"
+                };
+                assert_eq!(lab.text(&old).unwrap(), expected);
+                let stays = !moves || skipped == 1;
+                assert_eq!(lab.text(r"C:\in\a.txt").is_some(), stays);
+            }
+        }
+    }
+}
+
+/// Then nothing was replaced, and it can be undone.
+#[test]
+fn a_late_answer_about_a_file_that_is_gone() {
+    let lab = Lab::new(true);
+    lab.dated(r"C:\in\a.txt", "new", 20);
+    lab.dated(r"D:\out\a.txt", "old", 10);
+    let job = lab
+        .engine
+        .start(Request::copy([at(r"C:\in\a.txt")], at(r"D:\out")));
+    let questions = lab.asks(&job);
+    use bex_core::backend::Backend as _;
+    lab.disk.delete(&at(r"D:\out\a.txt")).unwrap();
+    job.answer(questions[0].id, Answer::Replace);
+    assert_eq!(lab.ends(&job).undo, Undoable::Yes);
+}
+
+/// Everything at once: names that meet in every way, on eight threads.
+#[test]
+fn many_that_meet() {
+    for rule in [
+        OnConflict::Replace,
+        OnConflict::ReplaceOlder,
+        OnConflict::KeepBoth,
+    ] {
+        let lab = Lab::new(true);
+        let mut items = Vec::new();
+        for folder in 0..40 {
+            for name in ["x.txt", "X.TXT", "y.txt"] {
+                let path = format!(r"C:\{folder:02}\{name}");
+                if lab.text(&path).is_none() {
+                    lab.file(&path, &format!("{folder} {name}"));
+                    items.push(at(&path));
+                }
+            }
+        }
+        let outcome = lab.run(Request::move_to(items.clone(), at(r"D:\out")).on_conflict(rule));
+        assert_eq!((outcome.problem_count, outcome.skipped), (0, 0));
+        let mut texts: Vec<_> = texts(&lab, r"D:\out").into_iter().map(|t| t.1).collect();
+        texts.sort();
+        texts.dedup();
+        assert_eq!(texts.len(), items.len(), "{rule:?}");
+    }
+}
+
+#[test]
+fn another_connection_loss_is_still_a_question() {
+    let lab = Lab::new(true);
+    lab.file(r"C:\in\a.txt", "a");
+    *lab.crowd.after_copy.lock().unwrap() = Some(Box::new(|_| Err(ErrorKind::Offline.into())));
+    let job = lab
+        .engine
+        .start(Request::move_to([at(r"C:\in\a.txt")], at(r"D:\out")).on_conflict(OnConflict::Skip));
+    // Three attempts by itself, ten seconds in all.
+    let questions = lab.asks(&job);
+    assert_eq!(problem(&questions[0]).kind, ProblemKind::ConnectionLost);
+    *lab.crowd.after_copy.lock().unwrap() = None;
+    job.retry_problems();
+    let outcome = lab.ends(&job);
+    assert_eq!((outcome.items, outcome.skipped), (1, 0));
+    assert_eq!(texts(&lab, r"D:\out"), [("a.txt".into(), "a".into())]);
+}
