@@ -17,6 +17,8 @@
 //! What a variable asks for holds for this run and is not saved.
 #![windows_subsystem = "windows"]
 
+#[cfg(test)]
+mod guide;
 mod look;
 mod navigation;
 mod placeholder;
@@ -24,7 +26,7 @@ mod services;
 
 use std::sync::{Arc, OnceLock};
 
-use bex_settings::{DataFolder, logger, perf};
+use bex_settings::{Connections, DataFolder, Store, logger, perf};
 use bex_ui::{Theme, ThemeChoice, gallery::Gallery};
 use bex_workbench::{
     SavedFiles, ShellLayout, WindowRequest, for_this_run, init_saved, open_window,
@@ -48,7 +50,8 @@ fn main() {
         .skip(1)
         .any(|argument| argument == "--gallery");
     // The disk is asked while GPUI starts, and the main thread does not wait for either.
-    let (saved, kept) = read_saved(folder);
+    let journal = folder.journal();
+    let (files, kept) = read_files(folder);
 
     let application = match application() {
         Ok(application) => application,
@@ -65,13 +68,14 @@ fn main() {
             perf::mark("GPUI ready");
             Theme::init(ThemeChoice::System, cx);
             bex_workbench::init(cx);
-            let services = Services::new();
-            look::follow(services.platform.system.clone(), cx);
+            let platform = bex_platform::Services::new();
+            look::follow(platform.system.clone(), cx);
             cx.spawn(async move |cx| {
                 // It is only cancelled when the thread could not start. The defaults work too.
-                let saved = saved.await.unwrap_or_default();
+                let files = files.await.unwrap_or_default();
                 cx.update(|cx| {
-                    init_saved(saved, cx);
+                    let services = Services::new(platform, files.connections, journal);
+                    init_saved(files.saved, cx);
                     apply_variables(cx);
                     if gallery {
                         open_gallery(cx);
@@ -83,22 +87,43 @@ fn main() {
             .detach();
         });
     // No window is left that could freeze.
-    if let Some(saved) = kept.get() {
-        saved.flush();
+    if let Some(files) = kept.get() {
+        files.saved.flush();
+        files.connections.flush();
     }
     log::info!("Bex is done");
     logger::flush();
 }
 
-/// Reads the settings and the state on a thread of its own. They are for the window; the other handle is for the end.
-fn read_saved(folder: DataFolder) -> (oneshot::Receiver<SavedFiles>, Arc<OnceLock<SavedFiles>>) {
-    let (sender, saved) = oneshot::channel();
+/// The files of the data folder that are read before the first window. The defaults are kept in memory only.
+#[derive(Clone)]
+struct Files {
+    saved: SavedFiles,
+    connections: Store<Connections>,
+}
+
+impl Default for Files {
+    fn default() -> Self {
+        Self {
+            saved: SavedFiles::default(),
+            connections: Store::in_memory(Connections::default()),
+        }
+    }
+}
+
+/// Reads them on a thread of its own. They are for the window; the other handle is for the end.
+fn read_files(folder: DataFolder) -> (oneshot::Receiver<Files>, Arc<OnceLock<Files>>) {
+    let (sender, files) = oneshot::channel();
     let kept = Arc::new(OnceLock::new());
     let keep = kept.clone();
+    let read = move || Files {
+        saved: SavedFiles::read(&folder),
+        connections: folder.store(),
+    };
     let spawned = std::thread::Builder::new()
         .name("bex-start".into())
         .spawn(move || {
-            let files = keep.get_or_init(|| SavedFiles::read(&folder)).clone();
+            let files = keep.get_or_init(read).clone();
             perf::mark("settings read");
             // Nobody waits any more when Bex could not start.
             sender.send(files).ok();
@@ -106,7 +131,7 @@ fn read_saved(folder: DataFolder) -> (oneshot::Receiver<SavedFiles>, Arc<OnceLoc
     if let Err(error) = spawned {
         log::error!("cannot read the settings: {error}");
     }
-    (saved, kept)
+    (files, kept)
 }
 
 /// `BEX_THEME` and `BEX_LAYOUT`.

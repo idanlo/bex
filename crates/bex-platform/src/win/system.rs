@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use bex_core::error::Result;
 use windows::{
-    Foundation::TypedEventHandler,
     UI::ViewManagement::{UIColorType, UISettings},
     Win32::{
         Graphics::Gdi::*,
@@ -19,6 +18,7 @@ use windows::{
     },
 };
 
+use super::events::{self, Topic};
 use crate::{
     Accent, Changed, ContrastColors, Look, Registration, Rgb, System, fallback::GenericSystem,
 };
@@ -45,33 +45,8 @@ impl System for WindowsSystem {
     }
 
     fn on_change(&self, changed: Changed) -> Result<Registration> {
-        watch(changed).map_err(super::error)
+        events::subscribe(Topic::Look, changed)
     }
-}
-
-/// `UISettings` calls back on threads of Windows, one call for each part of a change, for as long as it lives.
-fn watch(changed: Changed) -> windows::core::Result<Registration> {
-    let settings = UISettings::new()?;
-    let handler = || {
-        let changed = changed.clone();
-        TypedEventHandler::new(move |_, _| {
-            changed();
-            Ok(())
-        })
-    };
-    let colors = settings.ColorValuesChanged(&handler())?;
-    let effects = settings.AdvancedEffectsEnabledChanged(&handler())?;
-    let text = settings.TextScaleFactorChanged(&handler())?;
-    let animations = settings.AnimationsEnabledChanged(&TypedEventHandler::new(move |_, _| {
-        changed();
-        Ok(())
-    }))?;
-    Ok(Registration::new(move || {
-        let _ = settings.RemoveColorValuesChanged(colors);
-        let _ = settings.RemoveAdvancedEffectsEnabledChanged(effects);
-        let _ = settings.RemoveTextScaleFactorChanged(text);
-        let _ = settings.RemoveAnimationsEnabledChanged(animations);
-    }))
 }
 
 fn settings() -> windows::core::Result<Look> {

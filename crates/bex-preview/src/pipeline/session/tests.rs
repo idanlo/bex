@@ -1,0 +1,991 @@
+use std::{
+    fs,
+    path::PathBuf,
+    sync::mpsc::{Receiver, Sender, channel},
+    thread,
+    time::Duration,
+};
+
+use bex_core::{
+    Attrs, Backend, Backends, Caps, Location, Time,
+    location::Scheme,
+    path::LocalPath,
+    testing::{MemBackend, Op, at},
+};
+use bex_platform::Thumbnails;
+use parking_lot::Mutex;
+
+use super::*;
+use crate::{
+    api::{Content, PagedDoc, Provider, Reach, Request},
+    model::TextDoc,
+    registry,
+    source::SourceReader,
+};
+
+/// A picture in these tests: its size, and an address to tell it by.
+type Pic = Arc<(u32, u32)>;
+
+/// Does what the name of the file says.
+#[derive(Default)]
+struct Actor {
+    /// Tier and name of everything that was asked of it.
+    log: Mutex<Vec<String>>,
+    /// Files whose full tier waits, deaf to being cancelled: says that it has begun, and may go on.
+    gates: Mutex<Vec<Gate>>,
+}
+
+/// The name of a file, "I have begun" and "go on".
+type Gate = (String, Sender<()>, Receiver<()>);
+
+impl Actor {
+    fn log(&self) -> Vec<String> {
+        self.log.lock().clone()
+    }
+
+    fn full(&self) -> Vec<String> {
+        let full = |line: &String| line.strip_prefix("Full ").map(str::to_owned);
+        self.log().iter().filter_map(full).collect()
+    }
+
+    fn gate(&self, name: &str) -> (Receiver<()>, Sender<()>) {
+        let (begun, has_begun) = channel();
+        let (end, may_end) = channel();
+        self.gates.lock().push((name.to_owned(), begun, may_end));
+        (has_begun, end)
+    }
+}
+
+struct Shared(Arc<Actor>);
+
+fn bitmap(w: u32, h: u32) -> Bitmap {
+    Bitmap::from_bgra(w, h, vec![7; (w * h * 4) as usize]).unwrap()
+}
+
+impl Provider for Shared {
+    fn name(&self) -> &'static str {
+        "actor"
+    }
+
+    fn handles(&self, kind: FileKind) -> bool {
+        matches!(
+            kind,
+            FileKind::Jpeg | FileKind::Pdf | FileKind::Unknown | FileKind::AsHex
+        )
+    }
+
+    fn cost(&self, tier: Tier, req: &Request) -> Option<Cost> {
+        let is = |start| req.name.starts_with(start);
+        Some(match tier {
+            Tier::Quick if is("slow") => Cost::Fast,
+            Tier::Quick => return None,
+            Tier::Full if is("slow") || is("pages") => Cost::Slow,
+            Tier::Full if is("heavy") => Cost::Heavy,
+            Tier::Full => Cost::Fast,
+        })
+    }
+
+    fn load(&self, tier: Tier, req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> {
+        self.0.log.lock().push(format!("{tier:?} {}", req.name));
+        if tier == Tier::Quick {
+            emit(Content::Image(bitmap(10, 10)));
+            return Ok(());
+        }
+        let gate = {
+            let mut gates = self.0.gates.lock();
+            let at = gates.iter().position(|(name, ..)| *name == *req.name);
+            at.map(|at| gates.remove(at))
+        };
+        if let Some((_, begun, may_end)) = gate {
+            let _ = begun.send(());
+            let _ = may_end.recv();
+        }
+        let is = |start| req.name.starts_with(start);
+        if is("panic") {
+            panic!("on purpose");
+        }
+        if is("locked") && req.password.as_deref() != Some("yes") {
+            return Err(Fail::Encrypted);
+        }
+        if is("pages") {
+            emit(Content::Pages(Arc::new(Book(self.0.clone()))));
+            return Ok(());
+        }
+        if is("text") {
+            let bytes = SourceReader::new(req.source.clone(), req.cancel.clone());
+            let bytes = std::io::Read::bytes(bytes).collect::<Result<Vec<u8>, _>>()?;
+            assert!(!bytes.is_empty());
+        }
+        req.cancel.check()?;
+        // As large as asked for, but not larger than 500.
+        let side = |px: u16| u32::from(px).min(500);
+        emit(Content::Image(bitmap(
+            side(req.key.px.0),
+            side(req.key.px.1),
+        )));
+        Ok(())
+    }
+
+    fn facts(&self, req: &Request) -> Result<Vec<Fact>, Fail> {
+        Ok(vec![("Name".into(), req.name.clone())])
+    }
+}
+
+/// Thirty pages, of which the fourth is broken.
+struct Book(Arc<Actor>);
+
+impl PagedDoc for Book {
+    fn page_count(&self) -> usize {
+        30
+    }
+    fn page_size(&self, _: usize) -> (f32, f32) {
+        (100.0, 100.0)
+    }
+    fn render(&self, page: usize, px: (u16, u16), _: &Cancel) -> Result<Bitmap, Fail> {
+        self.0.log.lock().push(format!("page {page} {}", px.0));
+        if page == 3 {
+            return Err(Fail::Damaged);
+        }
+        Ok(bitmap(px.0.into(), px.1.into()))
+    }
+    fn text(&self, _: usize, _: &Cancel) -> Result<String, Fail> {
+        Ok(String::new())
+    }
+    fn byte_len(&self) -> usize {
+        1000
+    }
+}
+
+/// A folder of real files, a session over it, and a clock that is set by hand.
+struct Stage {
+    folder: tempfile::TempDir,
+    actor: Arc<Actor>,
+    session: Session<Pic>,
+    now: Instant,
+    woken: Receiver<()>,
+}
+
+const WAIT: Duration = Duration::from_secs(10);
+
+fn ms(ms: u64) -> Duration {
+    Duration::from_millis(ms)
+}
+
+impl Stage {
+    fn new() -> Self {
+        Self::with(|_| {})
+    }
+
+    fn with(change: impl FnOnce(&mut Env)) -> Self {
+        let actor = Arc::new(Actor::default());
+        let backends = Backends::new();
+        let disk: Arc<dyn Backend> = Arc::new(MemBackend::new());
+        backends.register(Scheme::Local, move |_, _| Ok(disk.clone()));
+        let mut env = Env::new(backends);
+        let mut providers: Vec<Arc<dyn Provider>> = vec![Arc::new(Shared(actor.clone()))];
+        providers.extend(registry::providers());
+        env.providers = providers.into();
+        change(&mut env);
+        let (wake, woken) = channel();
+        let wake = move || {
+            let _ = wake.send(());
+        };
+        let mut session = Session::new(env, wake, |b| Arc::new((b.width(), b.height())));
+        session.px = (300, 300);
+        Self {
+            folder: tempfile::tempdir().unwrap(),
+            actor,
+            session,
+            now: Instant::now(),
+            woken,
+        }
+    }
+
+    fn file(&self, name: &str) -> Item {
+        self.file_with(name, name.as_bytes())
+    }
+
+    fn file_with(&self, name: &str, content: &[u8]) -> Item {
+        let path: PathBuf = self.folder.path().join(name);
+        if !path.exists() {
+            fs::write(&path, content).unwrap();
+        }
+        Item {
+            location: Location::Local(LocalPath::from_path(&path).unwrap()),
+            entry: bex_core::Entry::file(name, content.len() as u64),
+        }
+    }
+
+    fn show(&mut self, name: &str) {
+        let item = self.file(name);
+        self.session.show_at(self.now, item, Vec::new());
+    }
+
+    /// Lets time pass, and the session notice.
+    fn pass(&mut self, time: Duration) -> bool {
+        self.now += time;
+        self.session.poll_at(self.now)
+    }
+
+    /// Waits until the workers have answered everything, without letting time pass.
+    fn settle(&mut self) {
+        let start = Instant::now();
+        loop {
+            self.session.poll_at(self.now);
+            let pools = [&self.session.workers, &self.session.ahead_worker];
+            if pools.iter().all(|p| p.is_idle()) && self.session.events.is_empty() {
+                return;
+            }
+            assert!(
+                start.elapsed() < WAIT,
+                "it never ends: {:?}",
+                self.actor.log()
+            );
+            thread::sleep(ms(1));
+        }
+    }
+
+    fn state(&self) -> State {
+        self.session.view_at(self.now).state
+    }
+
+    fn picture(&self) -> Option<(u32, u32)> {
+        match self.session.view_at(self.now).preview {
+            Some(Preview::Picture(picture)) => Some(picture.size),
+            _ => None,
+        }
+    }
+
+    fn card(&self) -> &Card<Pic> {
+        match self.session.view_at(self.now).preview {
+            Some(Preview::Card(card)) => card,
+            _ => panic!("no card"),
+        }
+    }
+
+    fn reason(&self) -> Option<CardReason> {
+        self.card().info.reason.clone()
+    }
+}
+
+#[test]
+fn a_single_press_is_loaded_at_once() {
+    let mut stage = Stage::new();
+    assert_eq!(stage.state(), State::Nothing);
+    stage.show("a.bak");
+    assert_eq!(stage.state(), State::Waiting);
+    stage.settle();
+    assert_eq!(
+        (stage.state(), stage.picture()),
+        (State::Ready, Some((300, 300)))
+    );
+    let view = stage.session.view();
+    assert_eq!(view.facts, [("Name".into(), "a.bak".into())]);
+    assert_eq!(&*view.item.unwrap().entry.name.display(), "a.bak");
+    stage.woken.recv_timeout(WAIT).unwrap();
+
+    // The small picture comes first where the large one takes longer.
+    stage.now += ms(500);
+    stage.show("slow.bak");
+    stage.settle();
+    assert_eq!(
+        stage.actor.log(),
+        ["Full a.bak", "Quick slow.bak", "Full slow.bak"]
+    );
+}
+
+#[test]
+fn a_held_key_loads_only_where_it_stops() {
+    let mut stage = Stage::new();
+    stage.show("slow-0.bak");
+    stage.settle();
+    for i in 1..=60 {
+        stage.pass(ms(33));
+        stage.show(&format!("slow-{i}.bak"));
+        assert_eq!(
+            stage
+                .session
+                .view_at(stage.now)
+                .item
+                .unwrap()
+                .entry
+                .name
+                .display(),
+            format!("slow-{i}.bak")
+        );
+        if i % 7 == 0 {
+            stage.settle();
+            assert_eq!(
+                (stage.state(), stage.picture()),
+                (State::Loading, Some((10, 10)))
+            );
+        }
+    }
+    stage.settle();
+    assert_eq!(stage.actor.full(), ["slow-0.bak"]);
+    stage.pass(ms(79));
+    stage.settle();
+    assert_eq!(stage.actor.full().len(), 1);
+    stage.pass(ms(1));
+    stage.settle();
+    assert_eq!(stage.actor.full(), ["slow-0.bak", "slow-60.bak"]);
+    assert_eq!(stage.picture(), Some((300, 300)));
+    let counters = stage.session.counters();
+    assert_eq!(counters.shown, 61);
+    assert!(counters.most_waiting <= 1, "{counters:?}");
+    assert!(counters.started + counters.replaced <= 63, "{counters:?}");
+}
+
+#[test]
+fn heavy_things_wait_longer() {
+    let mut stage = Stage::new();
+    stage.show("heavy.bak");
+    stage.settle();
+    stage.pass(ms(249));
+    stage.settle();
+    assert!(stage.actor.full().is_empty());
+    assert_eq!(stage.state(), State::Waiting);
+    stage.pass(ms(1));
+    stage.settle();
+    assert_eq!(stage.actor.full(), ["heavy.bak"]);
+}
+
+#[test]
+fn what_was_there_stays_for_a_moment() {
+    let mut stage = Stage::new();
+    stage.show("a.bak");
+    stage.settle();
+    let (begun, end) = stage.actor.gate("b.bak");
+    stage.pass(ms(1000));
+    stage.show("b.bak");
+    begun.recv_timeout(WAIT).unwrap();
+    assert_eq!(
+        (stage.state(), stage.picture()),
+        (State::Previous, Some((300, 300)))
+    );
+    assert!(!stage.pass(ms(99)));
+    assert_eq!(stage.state(), State::Previous);
+    assert!(stage.pass(ms(1)));
+    assert_eq!((stage.state(), stage.picture()), (State::Waiting, None));
+    assert!(!stage.pass(ms(299)));
+    assert!(stage.pass(ms(1)));
+    assert_eq!(stage.state(), State::Slow);
+    end.send(()).unwrap();
+    stage.settle();
+    assert_eq!(
+        (stage.state(), stage.picture()),
+        (State::Ready, Some((300, 300)))
+    );
+}
+
+#[test]
+fn late_answers_are_kept_but_not_shown() {
+    let mut stage = Stage::new();
+    let (begun, end) = stage.actor.gate("a.bak");
+    stage.show("a.bak");
+    begun.recv_timeout(WAIT).unwrap();
+    stage.pass(ms(1000));
+    stage.show("b.jpg");
+    end.send(()).unwrap();
+    stage.settle();
+    let view = stage.session.view_at(stage.now);
+    assert_eq!(view.facts, [("Name".into(), "b.jpg".into())]);
+    // The first one looked at its flag and gave nothing.
+    stage.pass(ms(1000));
+    stage.show("a.bak");
+    stage.settle();
+    assert_eq!(stage.actor.full(), ["a.bak", "b.jpg", "a.bak"]);
+}
+
+#[test]
+fn going_back_costs_nothing() {
+    let mut stage = Stage::new();
+    for name in ["a.bak", "b.bak", "c.bak"] {
+        stage.show(name);
+        stage.settle();
+        stage.pass(ms(1000));
+    }
+    for name in ["b.bak", "a.bak"] {
+        stage.show(name);
+        assert_eq!(stage.state(), State::Ready);
+        assert_eq!(stage.session.view().facts[0].1.to_string(), name);
+        stage.pass(ms(1000));
+    }
+    stage.settle();
+    assert_eq!(stage.actor.full().len(), 3);
+    assert_eq!(stage.session.counters().from_store, 2);
+    assert!(stage.session.take_dropped().is_empty());
+}
+
+#[test]
+fn the_store_has_a_limit() {
+    // Five pictures of 360 KB fit, and one more is on screen.
+    let mut stage = Stage::with(|env| env.rules.cache = 5 * 360_000 + 10);
+    for i in 0..10 {
+        stage.show(&format!("{i}.bak"));
+        stage.settle();
+        stage.pass(ms(1000));
+        assert!(stage.session.stored_bytes() <= 5 * 360_000);
+    }
+    assert_eq!(stage.session.take_dropped().len(), 4);
+    stage.show("3.bak");
+    assert_eq!(stage.state(), State::Previous);
+    stage.settle();
+
+    // Somebody looks at it for a while.
+    stage.session.env.rules.idle_cache = 3 * 360_000;
+    stage.now = stage.session.idle_due.unwrap();
+    stage.pass(ms(0));
+    assert_eq!(stage.state(), State::Ready);
+    assert!(stage.session.stored_bytes() <= 3 * 360_000);
+
+    // Nobody does.
+    stage.session.clear();
+    stage.session.env.rules.idle_cache = 2 * 360_000;
+    let due = stage.session.idle_due.unwrap();
+    stage.now = due;
+    stage.pass(ms(0));
+    assert_eq!(stage.session.stored_bytes(), 2 * 360_000);
+    assert_eq!(stage.state(), State::Nothing);
+}
+
+#[test]
+fn neighbours_come_ahead() {
+    let mut stage = Stage::new();
+    let near = ["b.bak", "slow-c.bak", "heavy.bak"].map(|name| stage.file(name));
+    let mut far = stage.file("cloud.bak");
+    far.entry.attrs = Attrs::from_windows(0x40_0020, 0);
+    let item = stage.file("a.bak");
+    let near = near.into_iter().chain([far]).collect();
+    stage.session.show_at(stage.now, item, near);
+    stage.settle();
+    assert_eq!(stage.actor.full(), ["a.bak"]);
+    stage.pass(ms(120));
+    stage.settle();
+    assert_eq!(
+        stage.actor.log(),
+        ["Full a.bak", "Full b.bak", "Full slow-c.bak"]
+    );
+    assert_eq!(stage.session.counters().ahead, 3); // the heavy one was opened, and left at that
+    assert!(stage.session.is_settled());
+
+    stage.show("b.bak");
+    assert_eq!(stage.state(), State::Ready);
+    assert_eq!(stage.session.view().facts[0].1.to_string(), "b.bak");
+}
+
+#[test]
+fn a_neighbour_that_is_on_its_way_is_not_loaded_twice() {
+    let mut stage = Stage::new();
+    let (begun, end) = stage.actor.gate("b.bak");
+    let (item, near) = (stage.file("a.bak"), vec![stage.file("b.bak")]);
+    stage.session.show_at(stage.now, item, near);
+    stage.settle();
+    stage.pass(ms(200));
+    begun.recv_timeout(WAIT).unwrap();
+    stage.show("b.bak");
+    assert_eq!(stage.state(), State::Previous);
+    end.send(()).unwrap();
+    stage.settle();
+    assert_eq!(
+        (stage.state(), stage.picture()),
+        (State::Ready, Some((300, 300)))
+    );
+    assert_eq!(stage.actor.full(), ["a.bak", "b.bak"]);
+    assert_eq!(stage.session.counters().from_ahead, 1);
+
+    // A heavy one that was only looked at is loaded properly once it is selected.
+    let (item, near) = (stage.file("c.bak"), vec![stage.file("heavy.bak")]);
+    stage.session.show_at(stage.now + ms(500), item, near);
+    stage.now += ms(500);
+    stage.settle();
+    stage.now += ms(200);
+    stage.session.tick(stage.now); // it is with the worker, but the answer has not been taken in
+    stage.show("heavy.bak");
+    stage.settle();
+    stage.pass(ms(250));
+    stage.settle();
+    assert_eq!(stage.actor.full().last().unwrap(), "heavy.bak");
+    assert_eq!(stage.state(), State::Ready);
+}
+
+#[test]
+fn cards_say_why() {
+    let mut stage = Stage::new();
+    stage.show("panic.bak");
+    stage.settle();
+    assert_eq!(stage.reason(), Some(CardReason::Damaged));
+
+    stage.pass(ms(1000));
+    stage.show("locked.bak");
+    stage.settle();
+    assert_eq!(stage.reason(), Some(CardReason::NeedsPassword(false)));
+    assert_eq!(stage.card().info.actions, [CardAction::EnterPassword]);
+    stage.session.unlock("no");
+    stage.settle();
+    assert_eq!(stage.reason(), Some(CardReason::NeedsPassword(true)));
+    stage.session.unlock("yes");
+    stage.settle();
+    assert_eq!(stage.picture(), Some((300, 300)));
+
+    stage.pass(ms(1000));
+    let item = stage.file_with("empty.bak", b"");
+    stage.session.show_at(stage.now, item, Vec::new());
+    stage.settle();
+    assert_eq!(stage.reason(), Some(CardReason::Empty));
+
+    // Gone in the meantime.
+    stage.pass(ms(1000));
+    let item = stage.file("gone.bak");
+    fs::remove_file(stage.folder.path().join("gone.bak")).unwrap();
+    stage.session.show_at(stage.now, item, Vec::new());
+    stage.settle();
+    assert!(matches!(stage.reason(), Some(CardReason::ReadFailed(_))));
+}
+
+#[test]
+fn large_files_are_loaded_when_asked_for() {
+    let mut stage = Stage::with(|env| env.rules.largest_local = 3);
+    stage.show("large.jpg");
+    stage.settle();
+    assert_eq!(stage.reason(), Some(CardReason::TooLarge(9)));
+    assert_eq!(stage.card().info.actions, [CardAction::LoadAnyway]);
+    assert!(stage.actor.full().is_empty());
+    stage.session.act(CardAction::LoadAnyway);
+    stage.settle();
+    assert_eq!(stage.picture(), Some((300, 300)));
+}
+
+#[test]
+fn any_file_can_be_shown_as_text() {
+    let mut stage = Stage::new();
+    let item = stage.file_with("a.xyz", b"\x00\x01hello");
+    stage.session.show_at(stage.now, item, Vec::new());
+    stage.settle();
+    stage.session.act(CardAction::ShowAsText);
+    stage.settle();
+    let view = stage.session.view();
+    let Some(Preview::Text(doc)) = view.preview else {
+        panic!()
+    };
+    assert!(doc.lines(0..1)[0].as_ref().unwrap().text.ends_with("hello"));
+}
+
+fn cloud_file(stage: &Stage, name: &str) -> Item {
+    let mut item = stage.file(name);
+    item.entry.attrs = Attrs::from_windows(0x40_0020, 0);
+    item
+}
+
+#[test]
+fn placeholders_are_read_only_when_asked_for() {
+    let mut stage = Stage::new();
+    let item = cloud_file(&stage, "a.jpg");
+    // If it were opened, this would say that it is gone.
+    fs::rename(
+        stage.folder.path().join("a.jpg"),
+        stage.folder.path().join("b"),
+    )
+    .unwrap();
+    stage.session.show_at(stage.now, item, Vec::new());
+    stage.settle();
+    assert_eq!(stage.reason(), Some(CardReason::NotOnThisDevice(5)));
+    fs::rename(
+        stage.folder.path().join("b"),
+        stage.folder.path().join("a.jpg"),
+    )
+    .unwrap();
+    stage.session.act(CardAction::LoadAnyway);
+    stage.settle();
+    assert_eq!(stage.picture(), Some((300, 300)));
+}
+
+#[test]
+fn hanging_decoders_are_given_up() {
+    let mut stage = Stage::new();
+    let mut ends = Vec::new();
+    // Two hang in the two threads, and the next two in the ones that replace those.
+    for i in 0..4 {
+        let name = format!("hang-{i}.bak");
+        let (begun, end) = stage.actor.gate(&name);
+        ends.push(end);
+        stage.show(&name);
+        stage.pass(ms(0));
+        // The second of them has hung for long enough by the time of the fourth.
+        if i == 2 {
+            assert_eq!(stage.state(), State::Waiting);
+            stage.pass(ms(2000));
+        }
+        begun.recv_timeout(WAIT).unwrap();
+        stage.pass(ms(1000));
+    }
+    assert_eq!(stage.session.counters().given_up, 2);
+    stage.show("b.bak");
+    stage.pass(ms(0));
+    assert_eq!(stage.state(), State::Waiting);
+    stage.pass(ms(2000));
+    assert_eq!(stage.reason(), Some(CardReason::TookTooLong));
+    for end in ends {
+        end.send(()).unwrap();
+    }
+    stage.settle();
+    stage.pass(ms(1000));
+    stage.show("c.bak");
+    stage.settle();
+    assert_eq!(stage.picture(), Some((300, 300)));
+}
+
+#[test]
+fn another_size() {
+    let mut stage = Stage::new();
+    stage.show("a.bak");
+    stage.settle();
+    stage.session.set_size((400, 400), false);
+    let due = stage.session.resize_due.unwrap();
+    stage.now = due - ms(1);
+    stage.pass(ms(0));
+    stage.settle();
+    assert_eq!(stage.picture(), Some((300, 300)));
+    stage.pass(ms(1));
+    assert_eq!(
+        (stage.state(), stage.picture()),
+        (State::Loading, Some((300, 300)))
+    );
+    stage.settle();
+    assert_eq!(
+        (stage.state(), stage.picture()),
+        (State::Ready, Some((400, 400)))
+    );
+    assert_eq!(stage.session.take_dropped().len(), 1);
+
+    // It has only 500, so more room changes nothing.
+    stage.session.set_size((600, 600), true);
+    stage.now = Instant::now() + ms(10);
+    stage.pass(ms(0));
+    stage.settle();
+    assert_eq!(stage.picture(), Some((500, 500)));
+    stage.session.set_size((900, 900), true);
+    stage.now = Instant::now() + ms(20);
+    stage.pass(ms(0));
+    stage.settle();
+    assert_eq!(stage.actor.full().len(), 3);
+}
+
+#[test]
+fn a_changed_file_is_loaded_again_when_it_rests() {
+    let mut stage = Stage::new();
+    stage.show("a.bak");
+    stage.settle();
+    for round in 1..4 {
+        let mut item = stage.file("a.bak");
+        item.entry.modified = Time::from_unix(round, 0);
+        stage.pass(ms(150));
+        stage.session.show_at(stage.now, item, Vec::new());
+        assert_eq!(
+            (stage.state(), stage.picture()),
+            (State::Ready, Some((300, 300)))
+        );
+    }
+    stage.settle();
+    assert_eq!(stage.actor.full().len(), 1);
+    stage.pass(ms(200));
+    assert_eq!(
+        (stage.state(), stage.picture()),
+        (State::Loading, Some((300, 300)))
+    );
+    stage.settle();
+    assert_eq!(stage.state(), State::Ready);
+    assert_eq!(stage.actor.full().len(), 2);
+}
+
+#[test]
+fn pages_are_drawn_where_one_looks() {
+    let mut stage = Stage::new();
+    stage.show("pages.bak");
+    stage.settle();
+    let drawn = |stage: &Stage| -> Vec<usize> {
+        let Some(Preview::Pages(pages)) = stage.session.view().preview else {
+            panic!()
+        };
+        (0..30).filter(|p| pages.page(*p).is_some()).collect()
+    };
+    assert_eq!(drawn(&stage), [0]);
+    stage.session.show_pages(0..1, (300, 300));
+    stage.settle();
+    stage.session.show_pages(2..4, (300, 300));
+    stage.settle();
+    assert_eq!(drawn(&stage), [0, 1, 2, 4]);
+    // The broken one is not tried again, and neither is anything that is there.
+    let count = stage.actor.log().len();
+    stage.session.show_pages(2..4, (300, 300));
+    stage.settle();
+    assert_eq!(stage.actor.log().len(), count);
+    let Some(Preview::Pages(pages)) = stage.session.view().preview else {
+        panic!()
+    };
+    assert!(pages.is_broken(3) && !pages.is_broken(2));
+    // Another size: what is visible comes first.
+    stage.session.show_pages(1..2, (200, 200));
+    stage.settle();
+    assert_eq!(
+        stage.actor.log()[count..],
+        ["page 1 200", "page 2 200", "page 0 200"]
+    );
+}
+
+#[test]
+fn drawn_pages_have_a_limit() {
+    let mut stage = Stage::with(|env| env.rules.pages = 3 * 360_000);
+    stage.show("pages.bak");
+    stage.settle();
+    stage.session.show_pages(10..12, (300, 300));
+    stage.settle();
+    let Some(Preview::Pages(pages)) = stage.session.view().preview else {
+        panic!()
+    };
+    let there: Vec<usize> = (0..30).filter(|p| pages.page(*p).is_some()).collect();
+    assert_eq!(there.len(), 3);
+    assert!(there.contains(&10) && there.contains(&11), "{there:?}");
+}
+
+#[test]
+fn only_a_few_documents_are_open() {
+    let mut stage = Stage::new();
+    for i in 0..5 {
+        stage.show(&format!("pages-{i}.bak"));
+        stage.settle();
+        stage.pass(ms(1000));
+        let open = stage.session.store.documents() + stage.session.shown_documents();
+        assert!(open <= 2, "{open}");
+    }
+    stage.session.clear();
+    assert_eq!(stage.session.store.documents(), 0);
+}
+
+#[test]
+fn lines_come_when_they_are_needed() {
+    let mut stage = Stage::new();
+    let text: String = (0..100_000).map(|i| format!("line {i}\n")).collect();
+    let item = stage.file_with("a.txt", text.as_bytes());
+    stage.session.show_at(stage.now, item, Vec::new());
+    stage.settle();
+    let doc = |stage: &Stage| -> Arc<dyn TextDoc> {
+        match stage.session.view().preview {
+            Some(Preview::Text(doc)) => doc.clone(),
+            _ => panic!("no text"),
+        }
+    };
+    assert_eq!(doc(&stage).line_count(), (100_000, true));
+    assert!(doc(&stage).lines(90_000..90_001)[0].is_none());
+    stage.session.show_lines(90_000..90_050);
+    stage.settle();
+    assert_eq!(
+        &*doc(&stage).lines(90_000..90_001)[0].as_ref().unwrap().text,
+        "line 90000"
+    );
+    // Nothing is missing, so nobody works.
+    let started = stage.session.counters().started;
+    for _ in 0..10 {
+        stage.session.show_lines(90_000..90_050);
+        stage.settle();
+    }
+    assert_eq!(stage.session.counters().started, started);
+
+    // The file is gone: one try, not one for every frame.
+    stage.session.show_lines(0..1);
+    stage.settle();
+    fs::remove_file(stage.folder.path().join("a.txt")).unwrap();
+    stage
+        .session
+        .current
+        .as_ref()
+        .unwrap()
+        .task
+        .opened
+        .get()
+        .unwrap()
+        .source
+        .release();
+    let started = stage.session.counters().started;
+    for _ in 0..10 {
+        stage.session.show_lines(50_000..50_050);
+        stage.settle();
+    }
+    assert_eq!(stage.session.counters().started, started + 1);
+}
+
+#[test]
+fn another_encoding() {
+    let mut stage = Stage::new();
+    let item = stage.file_with(
+        "a.txt",
+        b"\xF9\xEC\xE5\xED \xF2\xE5\xEC\xED, \xF9\xEC\xE5\xED",
+    );
+    stage.session.show_at(stage.now, item, Vec::new());
+    stage.settle();
+    let first = |stage: &mut Stage| {
+        stage.session.show_lines(0..1);
+        stage.settle();
+        let Some(Preview::Text(doc)) = stage.session.view().preview else {
+            panic!()
+        };
+        let line = doc.lines(0..1)[0].clone().unwrap();
+        (doc.encoding().to_string(), line.text.to_string())
+    };
+    assert_eq!(
+        first(&mut stage),
+        ("Windows-1255".into(), "שלום עולם, שלום".into())
+    );
+    stage.session.set_encoding("windows-1252");
+    assert_eq!(first(&mut stage).0, "Windows-1252");
+    assert!(first(&mut stage).1.starts_with("ùìåí"));
+}
+
+/// Answers with small pictures, from another thread.
+struct Shell(Mutex<Vec<(String, bool)>>);
+
+impl Thumbnails for Shell {
+    fn thumbnail(
+        &self,
+        request: ThumbnailRequest,
+        reply: bex_platform::Reply<bex_platform::Image>,
+    ) {
+        let name = request.path.file_name().unwrap().display().to_string();
+        self.0.lock().push((name, request.cached_only));
+        let side = if request.cached_only { 20 } else { 40 };
+        thread::spawn(move || {
+            reply(Ok(bex_platform::Image {
+                width: side,
+                height: side,
+                pixels: vec![255; (side * side * 4) as usize],
+            }));
+        });
+    }
+}
+
+#[test]
+fn the_shell_helps_with_small_pictures() {
+    let shell = Arc::new(Shell(Mutex::default()));
+    let mut stage = Stage::with(|env| env.thumbnails = Some(shell.clone()));
+    let (begun, end) = stage.actor.gate("a.jpg");
+    stage.show("a.jpg");
+    begun.recv_timeout(WAIT).unwrap();
+    let until = |stage: &mut Stage, done: &dyn Fn(&Stage) -> bool| {
+        let start = Instant::now();
+        while !done(stage) {
+            assert!(start.elapsed() < WAIT);
+            stage.pass(ms(0));
+            thread::sleep(ms(1));
+        }
+    };
+    until(&mut stage, &|s| s.picture() == Some((20, 20)));
+    end.send(()).unwrap();
+    until(&mut stage, &|s| s.picture() == Some((300, 300)));
+    // The small one is kept: it is what is shown first when the large one is gone.
+    assert!(stage.session.take_dropped().is_empty());
+
+    // A file that isn't here still has a picture.
+    stage.pass(ms(1000));
+    let item = cloud_file(&stage, "cloud.jpg");
+    stage.session.show_at(stage.now, item, Vec::new());
+    until(
+        &mut stage,
+        &|s| matches!(s.session.view_at(s.now).preview, Some(Preview::Card(card)) if card.picture.is_some()),
+    );
+    assert_eq!(stage.reason(), Some(CardReason::NotOnThisDevice(9)));
+
+    let asked = shell.0.lock().clone();
+    assert_eq!(asked, [("a.jpg".into(), true), ("cloud.jpg".into(), true)]);
+}
+
+#[test]
+fn remote_files_are_read_in_parts_and_not_ahead() {
+    let store = MemBackend::new();
+    store.set_caps(Caps {
+        remote: true,
+        ..Caps::default()
+    });
+    let backend: Arc<dyn Backend> = Arc::new(store.clone());
+    let mut stage = Stage::with(move |env| {
+        env.backends
+            .register(Scheme::S3, move |_, _| Ok(backend.clone()));
+    });
+    let line = "0123456789\n";
+    let item = |name: &str| {
+        let at = at(&format!("s3://bucket/{name}"));
+        store.add_dir(&at.parent().unwrap());
+        store.add_file(&at, line.repeat(1_000_000));
+        Item {
+            entry: store.stat(&at).unwrap(),
+            location: at,
+        }
+    };
+    let (first, second) = (item("a.txt"), item("b.txt"));
+    stage.session.show_at(stage.now, first, vec![second]);
+    stage.settle();
+    stage.pass(ms(500));
+    stage.settle();
+    assert_eq!(
+        store.calls(Op::OpenRead),
+        1,
+        "one block of eleven megabytes"
+    );
+    let view = stage.session.view();
+    let Some(Preview::Text(doc)) = view.preview else {
+        panic!()
+    };
+    assert!(!doc.line_count().1);
+    assert_eq!(view.state, State::Ready);
+
+    // Too large for a picture.
+    stage.pass(ms(1000));
+    let photo = item("c.jpg");
+    stage.session.show_at(stage.now, photo, Vec::new());
+    stage.settle();
+    assert_eq!(stage.reason(), Some(CardReason::TooLarge(11_000_000)));
+}
+
+#[test]
+fn it_all_ends() {
+    let mut stage = Stage::with(|env| {
+        env.rules.idle = ms(50);
+        env.rules.rest = ms(5);
+    });
+    let item = stage.file("slow.bak");
+    let near = vec![stage.file("b.bak")];
+    stage.session.show(item, near);
+    // Woken by the session alone, as the UI is.
+    let start = Instant::now();
+    while !stage.session.is_settled() {
+        let _ = stage.woken.recv_timeout(ms(200));
+        stage.session.poll();
+        assert!(start.elapsed() < WAIT);
+    }
+    assert_eq!(stage.actor.full(), ["slow.bak", "b.bak"]);
+    stage.session.clear();
+    while stage.session.workers.threads() + stage.session.ahead_worker.threads() > 0 {
+        let _ = stage.woken.recv_timeout(ms(10));
+        stage.session.poll();
+        assert!(start.elapsed() < WAIT);
+    }
+    while stage.woken.recv_timeout(ms(100)).is_ok() {
+        stage.session.poll();
+    }
+    assert!(stage.session.idle_due.is_none());
+    assert_eq!(stage.session.view().state, State::Nothing);
+}
+
+#[test]
+fn reach_of_test_files() {
+    let stage = Stage::new();
+    let item = stage.file("a.bak");
+    let env = &stage.session.env;
+    let source = source::open(
+        &env.backends,
+        &env.blocks,
+        &item.location,
+        &item.entry,
+        false,
+    );
+    assert_eq!(source.unwrap().reach(), Reach::Local);
+}

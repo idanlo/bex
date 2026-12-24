@@ -94,6 +94,14 @@ taskkill /F /IM bex.exe     kills it
 
 The exe cannot be relinked while it runs, so kill it before building.
 
+## Clipboard and locks
+
+- **The VMs share their clipboard with the Mac**, where somebody works. Before a test that copies, cuts or reads the
+  clipboard, turn VMPal's clipboard sharing off for your VM, and on again when you are done.
+- A lane's lock counts as abandoned after 15 minutes, and somebody else takes it. During a longer run call
+  `tools/vm/lane touch <n>` every few minutes, and look at `tools/vm/lane status` before you clean up: by then the VM can
+  be somebody else's. Stop only the processes you started, by id, not every `bex-cli.exe`.
+
 ## See it: UI Automation first, screenshots for looks
 
 `vmpal_tree` reads windows and elements through UI Automation in milliseconds and gives references (`e75`) to click.

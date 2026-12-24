@@ -73,6 +73,11 @@ impl<'a> NameRef<'a> {
         Self(name.as_bytes())
     }
 
+    /// WTF-8 bytes from a buffer that holds many names. `None` if they are not well-formed.
+    pub fn from_wtf8(bytes: &'a [u8]) -> Option<Self> {
+        wtf8::is_valid(bytes).then_some(Self(bytes))
+    }
+
     /// Bytes that came out of a `Name` and are known to be well-formed.
     pub(crate) fn from_bytes(bytes: &'a [u8]) -> Self {
         debug_assert!(wtf8::is_valid(bytes));
