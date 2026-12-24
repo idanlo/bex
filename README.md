@@ -287,9 +287,7 @@ These can cost you a file or a change:
   that you typed before you could see the question no longer answer it, but a mouse click that lands on it just as it
   appears still does.
 - **If the PC loses power, or Bex is ended by force,** while it copies many small files, some of the copies can be empty
-  although their names look right. The originals are not touched. Copy them again. Files whose names end in
-  `.bex-partial` can stay behind as well; we saw two of them once, on a network share. They are half-written copies, and
-  you can delete them.
+  although their names look right. The originals are not touched. Copy them again.
 - **A file that you open from S3 is a read-only copy,** and Bex says so. What you change does not go back to S3.
   Download the file, change it, and upload it again.
 - **A network drive has no Recycle Bin,** and neither has a drive letter made with `subst`. Delete there is for good,
@@ -300,11 +298,19 @@ These are only in the way:
 - **Bex sometimes closes by itself while it shows PDF files** on our test PCs, which imitate an Intel processor. A small
   test program showed that the imitation makes the mistake, so a real Intel PC should not have it. If you see it, turn
   the preview pane off with Alt+P and tell us.
+- **If Bex is ended by force** (Task Manager, or the PC is switched off) while it copies, moves, extracts or compresses,
+  a few unfinished items can stay behind: files whose names end in `.bex-partial`, and hidden files or folders of that
+  kind after extracting or compressing. Your originals, and the files that were to be replaced, are not damaged. Run the
+  copy again and choose Replace. What ends in `.bex-partial` can be deleted once no Bex on any PC is copying into that
+  folder. Bex 0.1.2 did the same.
 - **If a pinned folder is on a server that hangs,** the other pins of File Explorer may be missing in Bex too. F5 on
   Home asks again.
 - **Deleting in a folder that only an administrator may change** offers "Continue as administrator". Look whether the
   files are really gone. On a drive whose Recycle Bin was never used it ends with an error, and the files stay.
 - **In Storage, with a filter on,** deleting a folder on a network drive asks twice.
+- **Replacing thousands of small files on a network drive** is slow: 15,000 took more than a minute in our test.
+- **Files cut in another program** turn pale in Bex a third of a second later than before. If that program hangs, they
+  do not turn pale at all. Pasting works.
 - **Tables of many columns** in previews of Word, Markdown and RTF files can be wider than the pane. Numbers and dates
   stay whole, and you scroll sideways for the rest, with Shift and the wheel. A number at the edge that does not fit is
   shown as ####.
@@ -316,6 +322,11 @@ These are only in the way:
   was changed in 0.1.3, but we did not see the change ourselves: look before you press Enter there.
 - **An S3 service of several machines behind one address,** each with a certificate it made itself, stops Bex at every
   machine that it has not met, until you have trusted each one.
+- **"Don't trust it" on one S3 location** does not stop another location that already remembers the same certificate.
+  Press "Forget" there too: right-click it, "Properties".
+- **A server that made its certificate itself** stops Bex each time it gets a new one. Ask IT, then trust the new one.
+- **A second S3 location on the same server** is offered a name that is already taken. Type another name.
+- **After you choose "Refuse" in Settings,** files of an S3 location that are already listed stay on the screen until F5.
 - **Terminal tabs on Windows 10** use an older console of Windows. From what we could imitate on Windows 11: a long
   line that you copy can sometimes still come out as two, or with the next line attached. Shift+Enter in PowerShell runs
   the command, and Ctrl+Backspace in Command Prompt deletes one character and not a word.
