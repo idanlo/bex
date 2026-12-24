@@ -683,6 +683,7 @@ impl FilesTab {
         }
         cx.emit(TabEvent::Title);
         cx.emit(TabEvent::Location);
+        cx.emit(TabEvent::Status); // Home counts the drives and the pins
         if self.active {
             cx.notify();
         }

@@ -349,7 +349,7 @@ If two folder tabs have the same title, each adds its parent: "logs (site-a)", "
 - A click opens in the current tab. The chevron only expands. Children are read when a node opens.
 - The highlighted item is the deepest one that contains the current folder. It never opens nodes by itself: Ctrl+Shift+E does.
 - **Pin:** "Pin to navigation pane" in a folder's menu, or drag into the section. **Unpin:** in its menu. **Reorder:** drag, with a 2 px accent line showing the place.
-- A pinned folder that is gone stays, greyed. Clicking it says "“Vendor drops” isn't available." with "Unpin" and "Try again". Bex looks for those on the disks of this PC when it starts and when its window comes to the front. It never looks for one on another computer by itself: that turns grey when somebody opens it and it doesn't answer, and is normal again when it does.
+- A pinned folder that is gone stays, greyed. Clicking it says "“Vendor drops” isn't available." with "Unpin" and "Try again". Its tile on Home is greyed too and says "Not available" where the others say what they are in. Bex looks for those on the disks of this PC when it starts and when its window comes to the front. It never looks for one on another computer by itself: that turns grey when somebody opens it and it doesn't answer, and is normal again when it does.
 - Drives show "71 GB free". From 90% used, the meter is red. A drive that hasn't answered within a second shows its name only, and never blocks the rest.
 - Network drives that Windows remembers but has not connected show "Not connected" there. Opening one connects it.
 - Free space updates every 30 seconds while the window is active, and after each operation.

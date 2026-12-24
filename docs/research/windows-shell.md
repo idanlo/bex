@@ -1732,6 +1732,34 @@ No mapped drive was available, so `Drive::remote` is only **[checked]**.
 - `Network` discovery is slow by design. Accept typed `\\server` and remember servers. Don't browse.
 - A mapped drive is invisible to an elevated Bex. **[inferred]** Store the UNC path (`Drive::remote`) in saved tabs.
 
+### Pins of Explorer, and bookmarks of Clover
+
+Bex shows what is pinned elsewhere (ux-spec.md, "Pins of File Explorer and Clover") and never writes to it.
+
+**Explorer.** The folder above, with `System.Home.IsPinned`, kept to items that are `SFGAO_FILESYSTEM | SFGAO_FOLDER` and not
+`SFGAO_STREAM` (a zip). Explorer keeps the list in `%APPDATA%\Microsoft\Windows\Recent\AutomaticDestinations\
+f01b4d95cf55d32a.automaticDestinations-ms`. Its format is not documented, so Bex does not read it: size and date only say
+whether the shell must be asked again. Code: `crates/bex-platform/src/win/shell/quick_access.rs`.
+
+**Clover** ("Chrome tabs for Explorer", ejie.me). There is no description of its files, and it was not run for this: it
+hooks into explorer.exe. What was found, from its installer taken apart (`setup_clover@3.5.4.exe` from
+[ejie.me](http://en.ejie.me/download.html), 12,424,408 bytes, Clover.exe 3.5.4.20416) and from two public pages:
+
+| Finding | Seen in |
+| --- | --- |
+| It uses Chromium's bookmarks: `BookmarkModel`, `BookmarkNode`, `bookmark\bookmark_model.cpp` | names inside Clover.exe |
+| The words of Chrome's bookmark file stand together: `bookmark_bar`, `other`, `roots`, `checksum`, `version`, `date_added`, `type`, `name`, `folder`, `children` | strings in Clover.exe |
+| The pieces of the path: `Clover`, `User Data`, `Default\`, `Bookmarks` | strings in Clover.exe |
+| Addresses are written as `file:///`, and This PC as `::{20D04FE0-...}` | strings in Clover.exe |
+| `%LOCALAPPDATA%\Clover\User Data\Default\` holds `Preferences` and `Current Tabs` in version 3.0 | [advanceduninstaller.com](https://www.advanceduninstaller.com/Clover-3_0-7f7c688fb0b755bc347bda9a4984d311-application.htm) |
+| `Bookmarks.bak` lies in the same folder: Chromium writes that beside `Bookmarks` | [shouldicleanit.com](https://shouldicleanit.com/apps/clover-bookmarks-backup) |
+
+So Bex reads `%LOCALAPPDATA%\Clover\User Data\Default\Bookmarks` as Chrome's JSON: `roots.bookmark_bar` and then
+`roots.other`, nodes of `type` `url` (with `name` and `url`) or `folder` (with `name` and `children`). **[inferred]** Nobody
+has tried it beside a real Clover. Version 3.5 can also sign in to an account of its own (it has a `user.db`); whether the
+bookmarks then lie elsewhere is not known. Code: `crates/bex-platform/src/pins.rs`, which takes any of the forms
+`file:///C:/a%20b`, `file://server/share`, `C:\a` and `\\server\share`, and leaves out everything that is no folder address.
+
 ## 12. Noticing changes
 
 **Use** `ReadDirectoryChangesW` on the visible folder only, and `SHChangeNotifyRegister` for drives and file associations.
