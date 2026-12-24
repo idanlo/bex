@@ -4,6 +4,7 @@
 #   tools/bench-kit           both kits: ~/.cache/bex/bench/BexBench-x64/ with a zip beside it, for real PCs,
 #                             and ~/.cache/bex/bench/BexBench-arm64/ for the test VMs
 #   tools/bench-kit x64       one of them (or arm64)
+#   tools/bench-kit --pack    only the texts and the zips again, around the programs that are there
 #
 # bex.exe is not in it: the person puts the one they have into the folder.
 set -euo pipefail
@@ -13,9 +14,13 @@ SOURCE="crates/bex-bench/kit"
 BEX_BENCH_COMMIT="$(git rev-parse --short=12 HEAD)"
 [ -z "$(git status --porcelain -uno)" ] || BEX_BENCH_COMMIT="$BEX_BENCH_COMMIT with changes"
 export BEX_BENCH_COMMIT
+PACK=""
+if [ "${1:-}" = --pack ]; then PACK=1; shift; fi
 for KIND in ${1:-x64 arm64}; do
   TO="$HOME/.cache/bex/bench/BexBench-$KIND"
-  if [ "$KIND" = x64 ]; then
+  if [ -n "$PACK" ]; then
+    [ -f "$TO/BexBench.exe" ] || { echo "bench-kit: no program in $TO yet" >&2; exit 1; }
+  elif [ "$KIND" = x64 ]; then
     # Without this the exe names the folders of whoever built it.
     CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="--remap-path-prefix=$HOME=/b" \
       tools/build-win --release --x64 --stage bench-x64 -p bex-bench
@@ -24,7 +29,7 @@ for KIND in ${1:-x64 arm64}; do
     tools/build-win --release --stage bench-arm64 -p bex-bench
   fi
   mkdir -p "$TO"
-  cp "$HOME/.cache/bex/out/bench-$KIND/BexBench.exe" "$TO/"
+  [ -n "$PACK" ] || cp "$HOME/.cache/bex/out/bench-$KIND/BexBench.exe" "$TO/"
   # Windows' own line ends, for the Command Prompt and for old editors.
   for FILE in "Run benchmark.cmd" "Quick look.cmd" README.txt; do
     sed 's/$/\r/' "$SOURCE/$FILE" > "$TO/$FILE"

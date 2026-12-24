@@ -91,9 +91,12 @@ type one of these lines and press Enter:
         the same keys. Can be given several times.
 
     BexBench --first-start
-        Restart the PC, sign in, wait until it is quiet, and run this before
-        anything else. It only measures the first start of each program and
-        takes a minute. One run says little: repeat it after five restarts.
+        The first start of each program after a restart. For this one do not
+        open a folder first, because Explorer would then be awake already:
+        restart the PC, sign in, wait two minutes, press Windows+R, type
+            C:\BexBench\BexBench.exe --first-start
+        and press Enter. It takes a minute. One run says little: do it after
+        five restarts.
 
     BexBench --data D:\Test
         Puts the test data into D:\Test\BexBench, to measure another drive.
