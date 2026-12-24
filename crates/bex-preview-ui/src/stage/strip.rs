@@ -1,4 +1,4 @@
-//! The small slides at the side of Quick Look.
+//! The small slides or pages at the side of Quick Look.
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -16,9 +16,11 @@ use crate::previews::Pic;
 
 /// The whole strip.
 pub(super) const WIDTH: Pixels = px(164.);
-/// A small slide, and a row with the space around it.
+/// The space for a small slide, and for a page that is higher than wide.
 const SLIDE: gpui::Size<Pixels> = size(px(120.), px(67.));
-const ROW: Pixels = px(77.);
+const PAGE: gpui::Size<Pixels> = size(px(120.), px(130.));
+/// Around each of them.
+const AROUND: Pixels = px(5.);
 /// More than fit on a screen, and little enough to forget: 100 of them are 6 MB at 150 %.
 const KEPT: usize = 100;
 
@@ -43,6 +45,12 @@ impl Drop for Drawing {
     fn drop(&mut self) {
         self.cancel.cancel();
     }
+}
+
+/// The space for each page. All have the same, by the first page, because the rows of a long list are equally high.
+fn space_for(doc: &dyn PagedDoc) -> gpui::Size<Pixels> {
+    let (wide, high) = doc.page_size(0);
+    if wide > high { SLIDE } else { PAGE }
 }
 
 impl Strip {
@@ -112,9 +120,10 @@ fn draw(stage: &mut Stage, doc: Arc<dyn PagedDoc>, scale: f32, cx: &mut Context<
     }
     let cancel = Cancel::new();
     let stop = cancel.clone();
+    let space = space_for(doc.as_ref());
     let px_box = (
-        super::device(SLIDE.width, scale),
-        super::device(SLIDE.height, scale),
+        super::device(space.width, scale),
+        super::device(space.height, scale),
     );
     let task = cx.spawn(async move |this, cx| {
         loop {
@@ -158,10 +167,10 @@ fn slide(stage: &Stage, page: usize, doc: &dyn PagedDoc, cx: &mut Context<Stage>
     let theme = cx.theme();
     let on = stage.pages.current == page;
     let picture = stage.pages.strip.pictures.get(&page).cloned().flatten();
-    // The proportions of the slide in the space for a wide one.
+    let space = space_for(doc);
     let whole = (
-        SLIDE.width.as_f32() as u16 * 10,
-        SLIDE.height.as_f32() as u16 * 10,
+        space.width.as_f32() as u16 * 10,
+        space.height.as_f32() as u16 * 10,
     );
     let (w, h) = fit(doc.page_size(page), whole);
     let on_screen = size(px(f32::from(w) / 10.), px(f32::from(h) / 10.));
@@ -169,9 +178,10 @@ fn slide(stage: &Stage, page: usize, doc: &dyn PagedDoc, cx: &mut Context<Stage>
         theme.colors.accent_fill_color_default,
         theme.colors.card_stroke_color_default,
     );
+    let what = if stage.pages.slides { "Slide" } else { "Page" };
     let name = match doc.label(page) {
-        Some(label) => format!("Slide {}, {label}", page + 1),
-        None => format!("Slide {}", page + 1),
+        Some(label) => format!("{what} {}, {label}", page + 1),
+        None => format!("{what} {}", page + 1),
     };
     let drawn = canvas(
         |_, _, _| {},
@@ -195,7 +205,7 @@ fn slide(stage: &Stage, page: usize, doc: &dyn PagedDoc, cx: &mut Context<Stage>
         },
     );
     let slide = div()
-        .h(ROW)
+        .h(space.height + AROUND * 2.)
         .w_full()
         .pl(px(4.))
         .flex()
@@ -217,10 +227,16 @@ fn slide(stage: &Stage, page: usize, doc: &dyn PagedDoc, cx: &mut Context<Stage>
         .child(
             div()
                 .flex_none()
-                .w(on_screen.width)
-                .h(on_screen.height)
-                .bg(white())
-                .child(drawn.size_full()),
+                .w(space.width)
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .w(on_screen.width)
+                        .h(on_screen.height)
+                        .bg(white())
+                        .child(drawn.size_full()),
+                ),
         )
         .rounded(metrics::CONTROL_CORNER_RADIUS)
         .control(stage.id(&format!("slide:{page}")), Role::ListItem, name)

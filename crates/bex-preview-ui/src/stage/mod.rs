@@ -10,7 +10,7 @@ mod table;
 mod text;
 mod tree;
 
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 use bex_preview::{
     FileKind, PagedDoc,
@@ -23,14 +23,17 @@ use bex_ui::{
 };
 use bex_workbench::{Pane, Workbench};
 use gpui::{
-    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Render, Role, ScrollDelta, ScrollEvent, SharedString, Styled as _, Subscription,
-    Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Render, Role, ScrollDelta, ScrollEvent, SharedString, Styled as _,
+    Subscription, TextRun, Window, div, prelude::FluentBuilder as _, px,
 };
 
 pub(crate) use card::item_icon;
 
-use crate::previews::{Pic, Place, Previews, Subject};
+use crate::{
+    previews::{Pic, Place, Previews, Subject},
+    web::Scroll,
+};
 
 /// The largest zoom, and what one step of the wheel or of Ctrl+plus does.
 const MOST_ZOOM: f32 = 8.;
@@ -192,10 +195,14 @@ impl Stage {
     }
 
     pub fn has_selection(&self) -> bool {
-        self.kind() == Kind::Text && self.text.has_selection()
+        match self.kind() {
+            Kind::Text => self.text.has_selection(),
+            Kind::Blocks => self.blocks.has_selection(),
+            _ => false,
+        }
     }
 
-    /// Whether the pages are slides, as far as the words go.
+    /// Whether the pages are the slides of a presentation.
     pub fn shows_slides(&self) -> bool {
         self.pages.slides
     }
@@ -217,13 +224,20 @@ impl Stage {
     pub fn turn_page(&mut self, by: isize, cx: &mut Context<Self>) {
         match self.kind() {
             Kind::Pages => self.pages.turn(by),
+            Kind::Web => self.scroll_page(Scroll::Screens(by as f32 * 0.9), cx),
             _ => self.scroll_by(by as f32 * 0.9 * self.area.bounds().size.height),
         }
         cx.notify();
     }
 
+    fn scroll_page(&self, by: Scroll, cx: &App) {
+        if self.leads(cx) {
+            self.previews.read(cx).web.scroll(by);
+        }
+    }
+
     /// Whether there is more than fits, so that PageDown is for the content and not for the list.
-    pub fn can_scroll(&self) -> bool {
+    pub fn can_scroll(&self, cx: &App) -> bool {
         match self.kind() {
             Kind::Pages => self.pages.count > 1 || self.pages.scroll.max_offset().y > px(1.),
             Kind::Picture => self.picture.scroll.max_offset().y > px(1.),
@@ -231,12 +245,17 @@ impl Stage {
             Kind::Table => self.table.rows.handle.max_offset().y > px(1.),
             Kind::Blocks => self.blocks.list.max_offset_for_scrollbar().y > px(1.),
             Kind::Tree => self.tree.scroll.is_scrollable(),
-            Kind::Nothing | Kind::Card | Kind::Web => false,
+            Kind::Web => self.previews.read(cx).web.can_scroll(),
+            Kind::Nothing | Kind::Card => false,
         }
     }
 
     pub fn lines(&mut self, by: f32, cx: &mut Context<Self>) {
-        self.scroll_by(by * cx.theme().sizes.row_height);
+        let distance = by * cx.theme().sizes.row_height;
+        match self.kind() {
+            Kind::Web => self.scroll_page(Scroll::Pixels(distance.as_f32()), cx),
+            _ => self.scroll_by(distance),
+        }
         cx.notify();
     }
 
@@ -270,6 +289,8 @@ impl Stage {
             Kind::Table => self.table.rows.scroll_to(if end { f64::MAX } else { 0. }),
             Kind::Blocks if end => self.blocks.list.scroll_to_end(),
             Kind::Blocks => self.blocks.list.scroll_to(Default::default()),
+            Kind::Web if end => self.scroll_page(Scroll::End, cx),
+            Kind::Web => self.scroll_page(Scroll::Start, cx),
             _ => self.scroll_by(px(if end { 1e7 } else { -1e7 })),
         }
         cx.notify();
@@ -280,7 +301,7 @@ impl Stage {
     /// Makes it larger with a positive number of steps. Pictures, pages, and text.
     pub fn zoom(&mut self, steps: f32, cx: &mut Context<Self>) {
         let least = match self.kind() {
-            Kind::Text | Kind::Blocks | Kind::Table => 0.5,
+            Kind::Text | Kind::Blocks | Kind::Table | Kind::Web => 0.5,
             Kind::Picture | Kind::Pages => 1.,
             _ => return,
         };
@@ -328,16 +349,20 @@ impl Stage {
     // --- Text ---
 
     pub fn copy(&mut self, cx: &mut Context<Self>) {
-        if self.kind() == Kind::Text {
-            text::copy(self, cx);
+        match self.kind() {
+            Kind::Text => text::copy(self, cx),
+            Kind::Blocks => blocks::copy(self, cx),
+            _ => {}
         }
     }
 
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
-        if self.kind() == Kind::Text {
-            self.text.select_all();
-            cx.notify();
+        match self.kind() {
+            Kind::Text => self.text.select_all(),
+            Kind::Blocks => self.blocks.select_all(),
+            _ => return,
         }
+        cx.notify();
     }
 
     // --- Drawing ---
@@ -364,7 +389,7 @@ impl Stage {
                 let lines = lines.iter().flatten().map(|line| line.text.as_ref());
                 lines.collect::<Vec<_>>().join("\n").into()
             }
-            Shown::Blocks(blocks) => blocks::text_of(blocks).into(),
+            Shown::Blocks(blocks) => blocks::text_of(blocks, 4_000).into(),
             Shown::Table(_) => "Table".into(),
             Shown::Tree(_) => "Contents".into(),
             Shown::Web(_) => "Web page".into(),
@@ -383,7 +408,11 @@ impl Render for Stage {
             }
             let generation = previews.generation();
             let view = previews.view();
-            let shown = Shown::of(view.preview);
+            let shown = match Shown::of(view.preview) {
+                // Without a browser its source is all there is.
+                Shown::Web(doc) if previews.web.is_missing(&doc) => Shown::Text(doc.source),
+                shown => shown,
+            };
             let subject =
                 matches!(previews.subject(), Subject::One(_)) || self.place == Place::QuickLook;
             (shown, view.state, generation, subject)
@@ -423,14 +452,13 @@ impl Render for Stage {
             Shown::Table(doc) => table::render(self, doc, window, cx),
             Shown::Tree(doc) => tree::render(self, doc, window, cx),
             Shown::Web(doc) => {
-                // What was there until now: the source, which the quick look at the file gave.
-                let source = match self.text.doc() {
-                    Some(source) => text::render(self, source, window, cx),
-                    None => card::waiting(self, state, window, cx),
+                let text = doc.source.clone();
+                let source = |stage: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    text::render(stage, text, window, cx)
                 };
                 self.render_web(doc, source, window, cx)
             }
-            Shown::Card(info, picture) => card::render(self, *info, picture, window, cx),
+            Shown::Card(info, picture) => card::render(self, *info, picture, state, window, cx),
         };
         // The page number is drawn before the pages are. When it turns out to be another one, it is drawn again.
         if self.told != self.page() {
@@ -464,6 +492,47 @@ impl Render for Stage {
 /// The padding around a framed content.
 pub(crate) const PADDING: Pixels = metrics::SPACE_M;
 
+/// Gives a part of a text the ground that says it is selected. GPUI finds that part also where the text runs from right to
+/// left, or both ways.
+fn mark(runs: Vec<TextRun>, part: Range<usize>, color: Hsla) -> Vec<TextRun> {
+    let mut marked = Vec::with_capacity(runs.len() + 2);
+    let mut at = 0;
+    for run in runs {
+        let (start, end) = (at, at + run.len);
+        at = end;
+        let from = part.start.clamp(start, end);
+        let to = part.end.clamp(from, end);
+        for (len, selected) in [(from - start, false), (to - from, true), (end - to, false)] {
+            if len > 0 {
+                let ground = if selected {
+                    Some(color)
+                } else {
+                    run.background_color
+                };
+                marked.push(TextRun {
+                    len,
+                    background_color: ground,
+                    ..run.clone()
+                });
+            }
+        }
+    }
+    marked
+}
+
+/// The word that a double click at a byte of `text` selects.
+fn word_around(text: &str, index: usize) -> Range<usize> {
+    let is_word = |c: &char| c.is_alphanumeric() || *c == '_';
+    let Some((before, after)) = text.split_at_checked(index) else {
+        return 0..0;
+    };
+    let before = before.chars().rev().take_while(is_word);
+    let after = after.chars().take_while(is_word);
+    let before: usize = before.map(char::len_utf8).sum();
+    let after: usize = after.map(char::len_utf8).sum();
+    index - before..index + after
+}
+
 /// The kind of a file by its name, for what depends on it before there is any content.
 fn kind_of(entry: &bex_core::Entry) -> FileKind {
     FileKind::from_name(&entry.name.display())
@@ -474,4 +543,39 @@ fn device(length: Pixels, scale: f32) -> u16 {
     (length.as_f32() * scale)
         .round()
         .clamp(1., f32::from(u16::MAX)) as u16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_selection_splits_the_runs() {
+        let run = |len: usize| TextRun {
+            len,
+            font: gpui::font("Segoe UI"),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let marked = |part| -> Vec<(usize, bool)> {
+            let runs = mark(vec![run(4), run(6)], part, gpui::red());
+            let of = |run: &TextRun| (run.len, run.background_color.is_some());
+            runs.iter().map(of).collect()
+        };
+        assert_eq!(marked(2..5), [(2, false), (2, true), (1, true), (5, false)]);
+        assert_eq!(marked(0..10), [(4, true), (6, true)]);
+        assert_eq!(marked(0..0), [(4, false), (6, false)]);
+        assert_eq!(marked(8..90), [(4, false), (4, false), (2, true)]);
+    }
+
+    #[test]
+    fn a_word_is_found_around_a_letter() {
+        assert_eq!(word_around("one two_2, three", 5), 4..9);
+        assert_eq!(word_around("one two", 4), 4..7);
+        assert_eq!(word_around("a, b", 2), 2..2);
+        assert_eq!(word_around("\u{5e9}\u{5dc}", 1), 0..0);
+        assert_eq!(word_around("", 5), 0..0);
+    }
 }

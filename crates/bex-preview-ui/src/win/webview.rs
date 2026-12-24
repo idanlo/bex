@@ -11,14 +11,15 @@
 //! - The page is not loaded from the disk but handed over at a made-up address, [`ORIGIN`]. Every request the page makes
 //!   comes to [`answer`], which has the page itself and nothing else. The rest gets a 403 before it leaves the process.
 //! - The page comes with a content security policy that allows inline styles and pictures inside the page, and no more.
-//! - Scripts are off. New windows, downloads, permissions, passwords and other programs' links are refused, and so is
-//!   every navigation away from the page.
+//! - Scripts are off. New windows, downloads, permissions, passwords, file dialogs and other programs' links are refused.
+//! - The page is navigated to once, by us. A link, a form or a refresh that would load anything is refused, also when it is
+//!   the page's own address: a page that refreshes itself every moment would keep a core busy.
 //! - The browser is started without a proxy, with a name resolver that finds nothing, and without its own errands: updates of
 //!   components, SmartScreen, experiments, crash reports.
 
 use std::{
     cell::RefCell,
-    path::{Path, PathBuf},
+    path::PathBuf,
     rc::Rc,
     sync::{
         Arc,
@@ -27,16 +28,17 @@ use std::{
     },
 };
 
-use crate::web::{Said, Spot};
+use crate::web::{Said, Scroll, Spot};
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, CapturePreviewCompletedHandler,
-    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, DownloadStartingEventHandler,
-    FocusChangedEventHandler, LaunchingExternalUriSchemeEventHandler,
-    Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    PermissionRequestedEventHandler, ProcessFailedEventHandler, TrySuspendCompletedHandler,
-    WebResourceRequestedEventHandler, take_pwstr,
+    AcceleratorKeyPressedEventHandler, CallDevToolsProtocolMethodCompletedHandler,
+    CapturePreviewCompletedHandler, CoreWebView2EnvironmentOptions,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    DownloadStartingEventHandler, ExecuteScriptCompletedHandler, FocusChangedEventHandler,
+    LaunchingExternalUriSchemeEventHandler, Microsoft::Web::WebView2::Win32::*,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
+    TrySuspendCompletedHandler, WebResourceRequestedEventHandler, ZoomFactorChangedEventHandler,
+    take_pwstr,
 };
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
@@ -48,7 +50,7 @@ use windows::Win32::{
         LibraryLoader::GetModuleHandleW,
     },
     UI::{
-        Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE},
+        Input::KeyboardAndMouse::{GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE},
         Shell::SHCreateMemStream,
         WindowsAndMessaging::*,
     },
@@ -59,29 +61,41 @@ use windows_core::{HSTRING, Interface as _, PCWSTR, PWSTR, Result, w};
 const ORIGIN: &str = "https://bex-preview.invalid/";
 /// Tells the thread that there are orders.
 const ORDERS: u32 = WM_APP + 1;
-/// Larger files are shown as text, which the engine does before it comes to this.
-const LARGEST: u64 = 64 * 1024 * 1024;
+/// The timer that gives the keyboard back, how often it looks in milliseconds, and how many times.
+const KEYBOARD: usize = 1;
+const LOOK_EVERY: u32 = 20;
+const LOOKS: u8 = 15;
 
 const POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; \
      media-src data:; form-action 'none'; base-uri 'none'; frame-src 'none'";
 
 /// Everything that a browser does on its own over the network, switched off. The resolver is the last net: a request
-/// that all the rest has missed finds no address.
+/// that all the rest has missed finds no address. Its look for windows that cover the page is off as well: Bex says when
+/// the page is hidden, and a wrong guess leaves the pane empty.
 const ARGUMENTS: &str = "--host-resolver-rules=\"MAP * ~NOTFOUND\" --no-proxy-server \
      --disable-background-networking --disable-component-update --disable-domain-reliability \
      --disable-client-side-phishing-detection --disable-sync --disable-breakpad --no-pings \
      --no-first-run --no-default-browser-check --disable-default-apps --dns-prefetch-disable \
      --metrics-recording-only --disable-field-trial-config \
-     --disable-features=msSmartScreenProtection,OptimizationHints,MediaRouter,AutofillServerCommunication,\
+     --disable-features=CalculateNativeWinOcclusion,msSmartScreenProtection,OptimizationHints,MediaRouter,AutofillServerCommunication,\
 CertificateTransparencyComponentUpdater,NetworkTimeServiceQuerying,msEdgeUpdateLaunchServicesPreferredVersion";
 
 enum Order {
-    Show(u64, PathBuf, Spot),
+    Show(Page, Spot),
     Move(Spot),
-    /// Shows it again, after `Hide(true)`.
-    Uncover(Spot),
-    /// Hides it. With `true` a picture of it is sent first.
-    Hide(bool),
+    /// Something of ours is over the page. A picture of it is sent, and it stays until `Conceal`.
+    Cover,
+    /// The picture is on the screen.
+    Conceal,
+    /// Shows it again, after `Cover`.
+    Uncover(Option<Spot>),
+    /// Takes away what is still there of the page before, unless this one has come.
+    Blank(u64),
+    /// Nothing is shown any more.
+    Hide,
+    Scroll(Scroll),
+    /// Bex takes the keyboard back if the page has it.
+    Keyboard,
     End,
 }
 
@@ -114,20 +128,40 @@ impl Browser {
         }
     }
 
-    pub fn show(&self, page: u64, file: &Path, place: Spot) {
-        self.order(Order::Show(page, file.to_owned(), place));
+    pub fn show(&self, number: u64, bytes: Arc<[u8]>, place: Spot) {
+        self.order(Order::Show(Page { number, bytes }, place));
     }
 
     pub fn place(&self, place: Spot) {
         self.order(Order::Move(place));
     }
 
-    pub fn uncover(&self, place: Spot) {
+    pub fn uncover(&self, place: Option<Spot>) {
         self.order(Order::Uncover(place));
     }
 
-    pub fn hide(&self, with_picture: bool) {
-        self.order(Order::Hide(with_picture));
+    pub fn cover(&self) {
+        self.order(Order::Cover);
+    }
+
+    pub fn conceal(&self) {
+        self.order(Order::Conceal);
+    }
+
+    pub fn blank(&self, unless: u64) {
+        self.order(Order::Blank(unless));
+    }
+
+    pub fn hide(&self) {
+        self.order(Order::Hide);
+    }
+
+    pub fn scroll(&self, by: Scroll) {
+        self.order(Order::Scroll(by));
+    }
+
+    pub fn take_keyboard(&self) {
+        self.order(Order::Keyboard);
     }
 
     fn order(&self, order: Order) {
@@ -157,21 +191,45 @@ struct Web {
     say: Say,
     orders: mpsc::Receiver<Order>,
     state: State,
-    /// The page that is wanted, its address and its bytes.
+    /// The page that is wanted.
     page: Option<Page>,
     place: Option<Spot>,
-    visible: bool,
+    /// The number of the page that is there. It stays while the next one loads.
+    there: Option<u64>,
+    /// Something of ours is over the page.
+    covered: bool,
+    /// The window is hidden because of that.
+    concealed: bool,
+    /// `Navigate` was called and the browser has not asked about it yet.
+    expected: bool,
+    /// The navigation that brings the wanted page. What is said about any other is not about it.
+    navigation: Option<u64>,
+    /// How many times to look yet whether the page has taken the keyboard.
+    looks: u8,
+}
+
+impl Web {
+    /// Whether the list keeps the keyboard when the page is clicked.
+    fn leaves_keyboard(&self) -> bool {
+        self.place.is_some_and(|place| !place.takes_keyboard)
+    }
 }
 
 #[derive(Clone)]
 struct Page {
     number: u64,
-    bytes: Rc<[u8]>,
+    bytes: Arc<[u8]>,
 }
 
 impl Page {
     fn address(&self) -> String {
         format!("{ORIGIN}{}", self.number)
+    }
+
+    /// Whether this only goes to another place in the page.
+    fn is_within(&self, address: &str) -> bool {
+        let rest = address.strip_prefix(&self.address());
+        rest.is_some_and(|rest| rest.starts_with('#'))
     }
 }
 
@@ -226,7 +284,12 @@ fn run(owner: isize, told: &AtomicIsize, orders: mpsc::Receiver<Order>, say: Say
             state: State::Off,
             page: None,
             place: None,
-            visible: false,
+            there: None,
+            covered: false,
+            concealed: false,
+            expected: false,
+            navigation: None,
+            looks: 0,
         }));
         WEB.set(Some(web.clone()));
         told.store(host.0 as isize, Ordering::SeqCst);
@@ -237,6 +300,7 @@ fn run(owner: isize, told: &AtomicIsize, orders: mpsc::Receiver<Order>, say: Say
             DispatchMessageW(&message);
         }
         told.store(0, Ordering::SeqCst);
+        give_keyboard_back(&web);
         WEB.set(None);
         let state = std::mem::replace(&mut web.borrow_mut().state, State::Off);
         if let State::On(controller, _) = state {
@@ -275,6 +339,13 @@ unsafe extern "system" fn window_procedure(
             }
             LRESULT(0)
         }
+        WM_TIMER if w.0 == KEYBOARD => {
+            let web = WEB.with_borrow(Clone::clone);
+            if let Some(web) = web {
+                look_for_keyboard(&web);
+            }
+            LRESULT(0)
+        }
         WM_DESTROY => {
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
@@ -284,28 +355,55 @@ unsafe extern "system" fn window_procedure(
 }
 
 fn obey(web: &Rc<RefCell<Web>>) {
+    let mut orders: Vec<Order> = Vec::new();
     loop {
-        let order = web.borrow().orders.try_recv();
+        match web.borrow().orders.try_recv() {
+            // While a key is held the browser can be a few pages behind. Only the last one is worth loading.
+            Ok(order) => {
+                if matches!(order, Order::Show(..) | Order::Hide) {
+                    orders.retain(|order| !matches!(order, Order::Show(..)));
+                }
+                orders.push(order);
+            }
+            Err(mpsc::TryRecvError::Empty) => break,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                orders.push(Order::End);
+                break;
+            }
+        }
+    }
+    for order in orders {
         let done = match order {
-            Ok(Order::Show(number, file, place)) => show(web, number, &file, place),
-            Ok(Order::Move(place)) => {
+            Order::Show(page, place) => show(web, page, place),
+            Order::Move(place) => {
                 web.borrow_mut().place = Some(place);
                 put(web)
             }
-            Ok(Order::Uncover(place)) => {
-                let mut borrowed = web.borrow_mut();
-                borrowed.place = Some(place);
-                borrowed.visible = borrowed.page.is_some();
-                drop(borrowed);
+            Order::Cover => cover(web),
+            Order::Conceal => {
+                let covered = web.borrow().covered;
+                web.borrow_mut().concealed = covered;
                 put(web)
             }
-            Ok(Order::Hide(with_picture)) => hide(web, with_picture),
-            Ok(Order::End) | Err(mpsc::TryRecvError::Disconnected) => {
+            Order::Uncover(place) => uncover(web, place),
+            Order::Blank(unless) => {
+                if web.borrow().there == Some(unless) {
+                    continue;
+                }
+                web.borrow_mut().there = None;
+                put(web)
+            }
+            Order::Hide => hide(web),
+            Order::Scroll(by) => scroll(web, by),
+            Order::Keyboard => {
+                give_keyboard_back(web);
+                Ok(())
+            }
+            Order::End => {
                 // SAFETY: only ends the loop of this thread.
                 unsafe { PostQuitMessage(0) };
                 return;
             }
-            Err(mpsc::TryRecvError::Empty) => return,
         };
         if let Err(error) = done {
             log::warn!("the browser control refused: {error}");
@@ -313,24 +411,10 @@ fn obey(web: &Rc<RefCell<Web>>) {
     }
 }
 
-fn show(web: &Rc<RefCell<Web>>, number: u64, file: &Path, place: Spot) -> Result<()> {
-    let say = web.borrow().say.clone();
-    let size = std::fs::metadata(file).map_or(u64::MAX, |info| info.len());
-    let bytes = if size <= LARGEST {
-        std::fs::read(file).ok()
-    } else {
-        None
-    };
-    let Some(bytes) = bytes else {
-        say(Said::Failed(number));
-        return Ok(());
-    };
+fn show(web: &Rc<RefCell<Web>>, page: Page, place: Spot) -> Result<()> {
     {
         let mut web = web.borrow_mut();
-        web.page = Some(Page {
-            number,
-            bytes: bytes.into(),
-        });
+        web.page = Some(page);
         web.place = Some(place);
     }
     enum Do {
@@ -341,20 +425,18 @@ fn show(web: &Rc<RefCell<Web>>, number: u64, file: &Path, place: Spot) -> Result
     let what = match &web.borrow().state {
         State::Off => Do::Start,
         State::On(_, view) => Do::Go(view.clone()),
-        State::Starting => Do::Nothing,
-        State::Missing => {
-            say(Said::Missing);
-            Do::Nothing
-        }
+        State::Starting | State::Missing => Do::Nothing,
     };
     match what {
         Do::Go(view) => go(web, &view),
         Do::Start => {
-            let started = start(web);
-            if let Err(error) = &started {
+            if let Err(error) = find_runtime() {
                 log::info!("no WebView2 on this PC: {error}");
                 web.borrow_mut().state = State::Missing;
+                let say = web.borrow().say.clone();
                 say(Said::Missing);
+            } else if let Err(error) = start(web) {
+                not_started(web, &error);
             }
             Ok(())
         }
@@ -369,13 +451,20 @@ fn data_folder() -> PathBuf {
     bex.unwrap_or_else(std::env::temp_dir).join("WebView2")
 }
 
+/// Looks for the runtime. Nothing is downloaded without one: the loader can only find.
+fn find_runtime() -> Result<()> {
+    // SAFETY: it reads the registry, and the out pointer is a local whose string `take_pwstr` frees.
+    unsafe {
+        let mut version = PWSTR::null();
+        GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), &mut version)?;
+        log::debug!("WebView2 {}", take_pwstr(version));
+    }
+    Ok(())
+}
+
 fn start(web: &Rc<RefCell<Web>>) -> Result<()> {
     // SAFETY: the pointers live as long as the calls, and the handlers are called on this thread by its message loop.
     unsafe {
-        let mut version = PWSTR::null();
-        // Reads the registry. Without a runtime it fails here, and nothing is downloaded: the loader can only find.
-        GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), &mut version)?;
-        log::debug!("WebView2 {}", take_pwstr(version));
         web.borrow_mut().state = State::Starting;
         let options = CoreWebView2EnvironmentOptions::default();
         options.set_additional_browser_arguments(ARGUMENTS.to_owned());
@@ -405,7 +494,7 @@ fn not_started(web: &Rc<RefCell<Web>>, error: &windows_core::Error) {
     log::warn!("WebView2 did not start: {error}");
     web.borrow_mut().state = State::Missing;
     let say = web.borrow().say.clone();
-    say(Said::Missing);
+    say(Said::Broken);
 }
 
 fn make_view(web: &Rc<RefCell<Web>>, environment: Option<ICoreWebView2Environment>) -> Result<()> {
@@ -440,7 +529,7 @@ fn make_view(web: &Rc<RefCell<Web>>, environment: Option<ICoreWebView2Environmen
 }
 
 /// The page itself for its own address, and nothing for any other.
-fn answer(page: Option<&Page>, address: &str) -> Option<Rc<[u8]>> {
+fn answer(page: Option<&Page>, address: &str) -> Option<Arc<[u8]>> {
     page.filter(|page| address == page.address())
         .map(|page| page.bytes.clone())
 }
@@ -463,7 +552,8 @@ fn lock_down(
         settings.SetAreDefaultContextMenusEnabled(false)?;
         settings.SetIsStatusBarEnabled(false)?;
         settings.SetIsBuiltInErrorPageEnabled(false)?;
-        settings.SetIsZoomControlEnabled(false)?;
+        // Ctrl and the wheel, as over every other preview.
+        settings.SetIsZoomControlEnabled(true)?;
         settings
             .cast::<ICoreWebView2Settings3>()?
             .SetAreBrowserAcceleratorKeysEnabled(false)?;
@@ -515,12 +605,21 @@ fn lock_down(
                 let mut address = PWSTR::null();
                 args.Uri(&mut address)?;
                 let address = take_pwstr(address);
-                let own = this
-                    .borrow()
-                    .page
-                    .as_ref()
-                    .is_some_and(|page| address == page.address());
-                args.SetCancel(!own)
+                let mut id = 0;
+                args.NavigationId(&mut id)?;
+                let mut web = this.borrow_mut();
+                let (own, within) = web.page.as_ref().map_or((false, false), |page| {
+                    (address == page.address(), page.is_within(&address))
+                });
+                let ours = own && std::mem::take(&mut web.expected);
+                if ours {
+                    web.navigation = Some(id);
+                }
+                drop(web);
+                if !ours && !within {
+                    log::debug!("the page wanted to load something, which was refused");
+                }
+                args.SetCancel(!ours && !within)
             })),
             &mut token,
         )?;
@@ -561,23 +660,92 @@ fn lock_down(
             )?;
         let this = web.clone();
         view.add_NavigationCompleted(
-            &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
-                let mut worked = windows_core::BOOL::default();
-                if let Some(args) = args {
-                    args.IsSuccess(&mut worked)?;
+            &NavigationCompletedEventHandler::create(Box::new(move |view, args| {
+                let (Some(view), Some(args)) = (view, args) else {
+                    return Ok(());
+                };
+                let mut id = 0;
+                args.NavigationId(&mut id)?;
+                // A refused link and a page that another one has replaced end here as well.
+                if this.borrow().navigation != Some(id) {
+                    return Ok(());
                 }
-                arrived(&this, worked.as_bool())
+                let mut worked = windows_core::BOOL::default();
+                args.IsSuccess(&mut worked)?;
+                let mut why = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+                args.WebErrorStatus(&mut why)?;
+                if !worked.as_bool() && why == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+                    return Ok(());
+                }
+                arrived(&this, &view, worked.as_bool())
             })),
             &mut token,
         )?;
         let this = web.clone();
         view.add_ProcessFailed(
-            &ProcessFailedEventHandler::create(Box::new(move |_, _| {
+            &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                if let Some(args) = args {
+                    args.ProcessFailedKind(&mut kind)?;
+                }
+                log::warn!("a process of the browser ended: {}", kind.0);
                 let failed = this.borrow().page.as_ref().map(|page| page.number);
                 let say = this.borrow().say.clone();
-                if let Some(number) = failed {
-                    say(Said::Failed(number));
+                match kind {
+                    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
+                        this.borrow_mut().state = State::Missing;
+                        say(Said::Broken);
+                    }
+                    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                    | COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => {
+                        if let Some(number) = failed {
+                            say(Said::Failed(number));
+                        }
+                    }
+                    // The browser starts the others again by itself.
+                    _ => {}
                 }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        // `<input type=file>` opens the file dialog of Windows, which no setting prevents. With this the browser reports
+        // the click to a debugger, and there is none.
+        for (method, how) in [
+            (w!("Page.enable"), w!("{}")),
+            (
+                w!("Page.setInterceptFileChooserDialog"),
+                w!("{\"enabled\":true}"),
+            ),
+        ] {
+            view.CallDevToolsProtocolMethod(
+                method,
+                how,
+                &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|result, _| {
+                    if let Err(error) = result {
+                        log::warn!("a page can open a file dialog: {error}");
+                    }
+                    Ok(())
+                })),
+            )?;
+        }
+        let this = web.clone();
+        controller.add_ZoomFactorChanged(
+            &ZoomFactorChangedEventHandler::create(Box::new(move |controller, _| {
+                let Some(controller) = controller else {
+                    return Ok(());
+                };
+                let mut zoom = 1.;
+                controller.ZoomFactor(&mut zoom)?;
+                let zoom = zoom as f32;
+                let say = {
+                    let mut web = this.borrow_mut();
+                    if let Some(place) = &mut web.place {
+                        place.zoom = zoom;
+                    }
+                    web.say.clone()
+                };
+                say(Said::Zoomed(zoom));
                 Ok(())
             })),
             &mut token,
@@ -585,12 +753,19 @@ fn lock_down(
         let this = web.clone();
         controller.add_GotFocus(
             &FocusChangedEventHandler::create(Box::new(move |_, _| {
-                let (owner, place) = {
-                    let web = this.borrow();
-                    (web.owner, web.place)
+                let host = {
+                    let mut web = this.borrow_mut();
+                    if web.leaves_keyboard() {
+                        web.looks = LOOKS;
+                        Some(web.host)
+                    } else {
+                        None
+                    }
                 };
-                if place.is_some_and(|place| !place.takes_keyboard) {
-                    SetFocus(Some(owner)).ok();
+                // The browser takes it again while it handles the click, so giving it back once is not enough.
+                if let Some(host) = host {
+                    give_keyboard_back(&this);
+                    SetTimer(Some(host), KEYBOARD, LOOK_EVERY, None);
                 }
                 Ok(())
             })),
@@ -621,9 +796,9 @@ fn key(web: &Rc<RefCell<Web>>, args: &ICoreWebView2AcceleratorKeyPressedEventArg
         if !down && !with_alt {
             return Ok(());
         }
-        let (owner, say) = {
+        let (owner, say, leaves) = {
             let web = web.borrow();
-            (web.owner, web.say.clone())
+            (web.owner, web.say.clone(), web.leaves_keyboard())
         };
         if down && key == u32::from(VK_ESCAPE.0) {
             args.SetHandled(true)?;
@@ -633,8 +808,9 @@ fn key(web: &Rc<RefCell<Web>>, args: &ICoreWebView2AcceleratorKeyPressedEventArg
         }
         let control = GetKeyState(i32::from(VK_CONTROL.0)) < 0;
         let copies = control && (key == u32::from(b'C') || key == u32::from(b'A'));
-        // F1 and up: F5, F6, F11.
+        // F1 and up: F5, F6, F11. In Quick Look the arrows are for the list.
         let of_bex = with_alt
+            || (leaves && !control)
             || (control && !copies && key != u32::from(VK_CONTROL.0))
             || (0x70..=0x7B).contains(&key);
         if of_bex {
@@ -652,6 +828,11 @@ fn go(web: &Rc<RefCell<Web>>, view: &ICoreWebView2) -> Result<()> {
     let Some(address) = web.borrow().page.as_ref().map(Page::address) else {
         return Ok(());
     };
+    {
+        let mut web = web.borrow_mut();
+        web.expected = true;
+        web.navigation = None;
+    }
     put(web)?;
     // SAFETY: calls into COM objects of this thread.
     unsafe {
@@ -669,20 +850,90 @@ fn go(web: &Rc<RefCell<Web>>, view: &ICoreWebView2) -> Result<()> {
 }
 
 /// The page is there, or it is not.
-fn arrived(web: &Rc<RefCell<Web>>, worked: bool) -> Result<()> {
+fn arrived(web: &Rc<RefCell<Web>>, view: &ICoreWebView2, worked: bool) -> Result<()> {
     let (number, say) = {
         let web = web.borrow();
         let Some(page) = &web.page else { return Ok(()) };
         (page.number, web.say.clone())
     };
     if !worked {
+        web.borrow_mut().there = None;
+        put(web)?;
         say(Said::Failed(number));
         return Ok(());
     }
-    web.borrow_mut().visible = true;
+    web.borrow_mut().there = Some(number);
     put(web)?;
     say(Said::Shown(number));
-    Ok(())
+    // SAFETY: the script is ours and only reads two lengths. Scripts of the page are off all the same.
+    unsafe {
+        view.ExecuteScript(
+            w!("document.scrollingElement.scrollHeight > innerHeight + 1"),
+            &ExecuteScriptCompletedHandler::create(Box::new(move |result, answer| {
+                if result.is_ok() {
+                    say(Said::Scrolls(number, answer == "true"));
+                }
+                Ok(())
+            })),
+        )
+    }
+}
+
+fn scroll(web: &Rc<RefCell<Web>>, by: Scroll) -> Result<()> {
+    let view = match &web.borrow().state {
+        State::On(_, view) => view.clone(),
+        _ => return Ok(()),
+    };
+    // At once: a page can ask for a slow ride, and a held key would fall behind it.
+    let script = match by {
+        Scroll::Screens(screens) => {
+            format!("scrollBy({{top:innerHeight*{screens},behavior:'instant'}})")
+        }
+        Scroll::Pixels(pixels) => format!("scrollBy({{top:{pixels},behavior:'instant'}})"),
+        Scroll::Start => "scrollTo({top:0,behavior:'instant'})".to_owned(),
+        Scroll::End => {
+            "scrollTo({top:document.scrollingElement.scrollHeight,behavior:'instant'})".to_owned()
+        }
+    };
+    // SAFETY: a call into a COM object of this thread, with a string that lives as long.
+    unsafe {
+        view.ExecuteScript(
+            &HSTRING::from(script),
+            &ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(()))),
+        )
+    }
+}
+
+/// Gives the keyboard to the window of Bex if the page has it. A click in Bex's own window does not do it: for Windows
+/// that window has had it all along.
+fn give_keyboard_back(web: &Rc<RefCell<Web>>) {
+    let (owner, host) = {
+        let web = web.borrow();
+        (web.owner, web.host)
+    };
+    // SAFETY: calls with handles that are valid or make them fail. The threads of a window and its child share the keyboard.
+    unsafe {
+        let has = GetFocus();
+        if !has.is_invalid() && (has == host || IsChild(host, has).as_bool()) {
+            SetFocus(Some(owner)).ok();
+        }
+    }
+}
+
+/// The page was clicked in Quick Look. The list keeps the keyboard, so for a moment this looks whether the page has it.
+fn look_for_keyboard(web: &Rc<RefCell<Web>>) {
+    let (host, done) = {
+        let mut web = web.borrow_mut();
+        web.looks = web.looks.saturating_sub(1);
+        (web.host, web.looks == 0 || !web.leaves_keyboard())
+    };
+    if done {
+        // SAFETY: the window belongs to this thread.
+        unsafe { KillTimer(Some(host), KEYBOARD) }.ok();
+    }
+    if web.borrow().leaves_keyboard() {
+        give_keyboard_back(web);
+    }
 }
 
 /// Puts the window where it belongs.
@@ -695,7 +946,7 @@ fn put(web: &Rc<RefCell<Web>>) -> Result<()> {
         (
             web.host,
             place,
-            web.visible,
+            web.there.is_some() && !web.concealed,
             controller.clone(),
             view.clone(),
         )
@@ -718,7 +969,12 @@ fn put(web: &Rc<RefCell<Web>>) -> Result<()> {
         view.cast::<ICoreWebView2_13>()?
             .Profile()?
             .SetPreferredColorScheme(scheme)?;
-        controller.SetIsVisible(visible)?;
+        if !visible {
+            give_keyboard_back(web);
+        }
+        if !visible {
+            controller.SetIsVisible(false)?;
+        }
         let show = if visible {
             SWP_SHOWWINDOW
         } else {
@@ -733,34 +989,35 @@ fn put(web: &Rc<RefCell<Web>>) -> Result<()> {
             place.height,
             SWP_NOACTIVATE | show,
         )?;
+        // After its window: the browser does not draw a page whose window it finds hidden.
+        if visible {
+            controller.SetIsVisible(true)?;
+        }
     }
     Ok(())
 }
 
-fn hide(web: &Rc<RefCell<Web>>, with_picture: bool) -> Result<()> {
-    let (visible, view) = {
-        let web = web.borrow();
-        let view = match &web.state {
-            State::On(_, view) => Some(view.clone()),
-            _ => None,
-        };
-        (web.visible, view)
+/// Sends a picture of the page. The window stays until the picture is on the screen, or nothing would be there meanwhile.
+fn cover(web: &Rc<RefCell<Web>>) -> Result<()> {
+    web.borrow_mut().covered = true;
+    let view = match &*web.borrow() {
+        Web {
+            state: State::On(_, view),
+            there: Some(_),
+            concealed: false,
+            ..
+        } => Some(view.clone()),
+        _ => None,
     };
     let Some(view) = view else {
-        // It is still starting. The page it starts for is no longer wanted.
-        web.borrow_mut().page = None;
+        // There is nothing yet that a picture could be of. A page that comes stays away until the menu is closed.
+        web.borrow_mut().concealed = true;
         return Ok(());
     };
-    if !with_picture || !visible {
-        web.borrow_mut().page = None;
-        return conceal(web, &view, true);
-    }
     // SAFETY: the stream is made here and read when the browser says that it has written it.
     unsafe {
-        let Some(picture) = SHCreateMemStream(None) else {
-            return conceal(web, &view, false);
-        };
-        let (this, taken, shown) = (web.clone(), picture.clone(), view.clone());
+        let picture = SHCreateMemStream(None).ok_or_else(windows_core::Error::empty)?;
+        let (this, taken) = (web.clone(), picture.clone());
         view.CapturePreview(
             COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
             &picture,
@@ -771,10 +1028,20 @@ fn hide(web: &Rc<RefCell<Web>>, with_picture: bool) -> Result<()> {
                 {
                     say(Said::Picture(bytes));
                 }
-                conceal(&this, &shown, false)
+                Ok(())
             })),
         )
     }
+}
+
+fn uncover(web: &Rc<RefCell<Web>>, place: Option<Spot>) -> Result<()> {
+    {
+        let mut web = web.borrow_mut();
+        web.covered = false;
+        web.concealed = false;
+        web.place = place.or(web.place);
+    }
+    put(web)
 }
 
 /// SAFETY: `stream` is one of this thread.
@@ -797,28 +1064,35 @@ unsafe fn read_all(stream: &IStream) -> Result<Vec<u8>> {
     }
 }
 
-fn conceal(web: &Rc<RefCell<Web>>, view: &ICoreWebView2, sleep: bool) -> Result<()> {
-    web.borrow_mut().visible = false;
-    let (host, controller) = {
-        let web = web.borrow();
-        let State::On(controller, _) = &web.state else {
-            return Ok(());
-        };
-        (web.host, controller.clone())
+/// Takes the page off the screen and lets the browser rest.
+fn hide(web: &Rc<RefCell<Web>>) -> Result<()> {
+    let state = {
+        let mut web = web.borrow_mut();
+        web.page = None;
+        web.there = None;
+        web.concealed = web.covered;
+        web.navigation = None;
+        web.expected = false;
+        match &web.state {
+            State::On(controller, view) => Some((web.host, controller.clone(), view.clone())),
+            // If it is still starting, the page it starts for is no longer wanted.
+            _ => None,
+        }
     };
+    let Some((host, controller, view)) = state else {
+        return Ok(());
+    };
+    give_keyboard_back(web);
     // SAFETY: as above.
     unsafe {
         _ = ShowWindow(host, SW_HIDE);
         controller.SetIsVisible(false)?;
-        if sleep {
-            if let Ok(view) = view.cast::<ICoreWebView2_19>() {
-                view.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW)?;
-            }
-            view.cast::<ICoreWebView2_3>()?
-                .TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(()))))?;
+        if let Ok(view) = view.cast::<ICoreWebView2_19>() {
+            view.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW)?;
         }
+        view.cast::<ICoreWebView2_3>()?
+            .TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(()))))
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -829,7 +1103,7 @@ mod tests {
     fn only_the_page_itself_is_answered() {
         let page = Page {
             number: 7,
-            bytes: Rc::from(*b"<p>"),
+            bytes: Arc::from(*b"<p>"),
         };
         assert!(answer(Some(&page), "https://bex-preview.invalid/7").is_some());
         for other in [
@@ -844,5 +1118,8 @@ mod tests {
             assert!(answer(Some(&page), other).is_none(), "{other}");
         }
         assert!(answer(None, "https://bex-preview.invalid/7").is_none());
+        assert!(page.is_within("https://bex-preview.invalid/7#part"));
+        assert!(!page.is_within("https://bex-preview.invalid/7"));
+        assert!(!page.is_within("https://bex-preview.invalid/78#part"));
     }
 }

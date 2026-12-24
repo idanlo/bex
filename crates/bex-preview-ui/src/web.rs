@@ -1,17 +1,20 @@
 //! HTML in the browser control of Windows. See `win::webview` for what is locked down.
 //!
-//! Until the control shows the page, and wherever Windows has none, the source of the page is shown as text.
+//! Until the control shows the first page, and wherever Windows has none, the source of the page is shown as text. After
+//! that a page is as quick as a picture, and nothing stands in for it: the page before stays for the moment it takes.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use bex_preview::model::{CardAction, WebDoc};
+use bex_preview::model::WebDoc;
 use bex_ui::{ActiveTheme as _, ThemeMode};
 #[cfg(windows)]
 use futures::{StreamExt as _, channel::mpsc};
 use gpui::{
-    AnyElement, Bounds, Context, Image, ImageFormat, IntoElement as _, ObjectFit,
-    ParentElement as _, Pixels, Styled as _, StyledImage as _, Task, Window, canvas, div, img,
-    prelude::FluentBuilder as _,
+    AnyElement, Bounds, Context, IntoElement as _, MouseDownEvent, ParentElement as _, Pixels,
+    RenderImage, Styled as _, Task, Window, canvas, div, prelude::FluentBuilder as _,
 };
 
 use crate::{
@@ -21,6 +24,12 @@ use crate::{
 
 /// The browser is six processes. They go this long after the last page.
 const CLOSE_AFTER: Duration = Duration::from_secs(60);
+/// A browser that did not start, or that ended by itself, is tried again after this.
+const RETRY_AFTER: Duration = Duration::from_secs(60);
+/// The page before stays this long at most, as it does for every other kind.
+const PATIENCE: Duration = Duration::from_millis(100);
+/// A menu waits no longer than this for the page to get out of its way.
+const COVER_WITHIN: Duration = Duration::from_millis(250);
 
 /// Where the control is and how it shows the page, in device pixels of the window.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,20 +44,43 @@ pub(crate) struct Spot {
     pub takes_keyboard: bool,
 }
 
+/// How far the page moves. Pixels are those of the page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Scroll {
+    Screens(f32),
+    Pixels(f32),
+    Start,
+    End,
+}
+
 /// What the control says.
 #[derive(Debug)]
 #[cfg_attr(not(windows), allow(dead_code, reason = "only the control speaks"))]
 pub(crate) enum Said {
     /// The page with this number is on the screen.
     Shown(u64),
-    /// This PC has no WebView2, or it does not start.
+    /// Whether that page is longer than the screen.
+    Scrolls(u64, bool),
+    /// This PC has no WebView2.
     Missing,
+    /// It has one, but it did not start or ended by itself.
+    Broken,
     /// This page can't be shown.
     Failed(u64),
-    /// The page as it looked before it was hidden, as a PNG.
+    /// The page as it looks now, as a PNG.
     Picture(Vec<u8>),
+    /// Ctrl and the wheel over the page.
+    Zoomed(f32),
     /// The person pressed Escape in the page.
     Left,
+}
+
+/// What stands where a page belongs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Instead {
+    /// Nothing. The page is there, or the one before, or it comes in a moment.
+    Ground,
+    Source,
 }
 
 /// The browser control of one window.
@@ -57,18 +89,26 @@ pub(crate) struct WebHost {
     #[cfg(windows)]
     browser: Option<crate::win::webview::Browser>,
     /// The page that was asked for last, and its number.
-    page: Option<PathBuf>,
+    page: Option<Arc<[u8]>>,
     number: u64,
     /// The number of the page that is on the screen.
     shown: Option<u64>,
+    /// The browser has shown a page, so the next one comes at once.
+    warm: bool,
+    /// It did not come at once.
+    late: bool,
+    scrolls: bool,
     spot: Option<Spot>,
     /// Something of ours is over the page. The control would cover it, so a picture stands in.
     covered: bool,
-    picture: Option<Arc<Image>>,
+    picture: Option<Arc<RenderImage>>,
     missing: bool,
+    broken: Option<Instant>,
     /// A page that the control refused.
-    failed: Option<PathBuf>,
+    failed: Option<Arc<[u8]>>,
     close: Option<Task<()>>,
+    waits: Option<Task<()>>,
+    covers: Option<Task<()>>,
     listen: Option<Task<()>>,
 }
 
@@ -81,12 +121,18 @@ impl WebHost {
             page: None,
             number: 0,
             shown: None,
+            warm: false,
+            late: false,
+            scrolls: false,
             spot: None,
             covered: false,
             picture: None,
             missing: !cfg!(windows),
+            broken: None,
             failed: None,
             close: None,
+            waits: None,
+            covers: None,
             listen: None,
         }
     }
@@ -95,43 +141,110 @@ impl WebHost {
         self.owner
     }
 
+    /// Whether the next page comes at once.
+    pub fn is_warm(&self) -> bool {
+        self.warm
+    }
+
     /// Whether there is no browser control for this page.
     pub fn is_missing(&self, doc: &WebDoc) -> bool {
-        self.missing || self.failed.as_ref() == Some(&doc.file)
+        self.missing
+            || self
+                .broken
+                .is_some_and(|since| since.elapsed() < RETRY_AFTER)
+            || is_same(&self.failed, doc)
     }
 
     /// Whether this page is on the screen, or a picture of it.
-    pub fn has(&self, doc: &WebDoc) -> bool {
-        self.page.as_ref() == Some(&doc.file) && self.shown == Some(self.number)
+    fn has(&self, doc: &WebDoc) -> bool {
+        is_same(&self.page, doc) && self.shown == Some(self.number)
+    }
+
+    fn instead_of(&self, doc: &WebDoc) -> Instead {
+        let soon = self.warm && !(self.late && is_same(&self.page, doc));
+        match self.has(doc) || soon {
+            true => Instead::Ground,
+            false => Instead::Source,
+        }
+    }
+
+    /// Whether the page is longer than the screen.
+    pub fn can_scroll(&self) -> bool {
+        self.shown == Some(self.number)
+            && (self.scrolls || self.spot.is_some_and(|spot| spot.zoom > 1.))
+    }
+
+    pub fn scroll(&self, by: Scroll) {
+        #[cfg(windows)]
+        if let Some(browser) = &self.browser {
+            browser.scroll(by);
+        }
+        #[cfg(not(windows))]
+        let _ = by;
+    }
+
+    /// Something of Bex was clicked. If the page has the keyboard, it gives it back.
+    fn take_keyboard(&self) {
+        #[cfg(windows)]
+        if let Some(browser) = &self.browser {
+            browser.take_keyboard();
+        }
     }
 
     /// Shows a page, or moves the one that is shown. Called whenever it is drawn.
     pub fn show(&mut self, doc: &WebDoc, spot: Spot, cx: &mut Context<Previews>) {
-        if self.missing {
+        if self.is_missing(doc) {
             return;
         }
         self.close = None;
-        let (new, moved) = (
-            self.page.as_ref() != Some(&doc.file),
-            self.spot != Some(spot),
-        );
+        // The same file with other content is another page.
+        let (new, moved) = (!is_same(&self.page, doc), self.spot != Some(spot));
         if new {
             self.number += 1;
-            self.page = Some(doc.file.clone());
-            self.picture = None;
+            self.page = Some(doc.bytes.clone());
+            self.failed = None;
+            self.late = false;
+            self.scrolls = false;
+            self.free_picture(cx);
         }
         self.spot = Some(spot);
-        if new || moved {
-            self.start(cx);
-            #[cfg(windows)]
-            if let Some(browser) = &self.browser {
-                match new {
-                    true => browser.show(self.number, &doc.file, spot),
-                    false if !self.covered => browser.place(spot),
-                    false => {}
+        if !new && !moved {
+            return;
+        }
+        self.start(cx);
+        #[cfg(windows)]
+        if let Some(browser) = &self.browser {
+            match new {
+                true => {
+                    if self.covered {
+                        browser.cover();
+                    }
+                    browser.show(self.number, doc.bytes.clone(), spot);
                 }
+                false if !self.covered => browser.place(spot),
+                false => {}
             }
         }
+        if new && self.warm {
+            let number = self.number;
+            self.waits = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(PATIENCE).await;
+                this.update(cx, |this, cx| this.web.is_late(number, cx))
+                    .ok();
+            }));
+        }
+    }
+
+    fn is_late(&mut self, number: u64, cx: &mut Context<Previews>) {
+        if self.number != number || self.shown == Some(number) {
+            return;
+        }
+        self.late = true;
+        #[cfg(windows)]
+        if let Some(browser) = &self.browser {
+            browser.blank(number);
+        }
+        cx.notify();
     }
 
     #[cfg(not(windows))]
@@ -142,59 +255,115 @@ impl WebHost {
         if self.browser.is_some() {
             return;
         }
+        self.broken = None;
         let (sender, mut said) = mpsc::unbounded();
         let say = move |what: Said| _ = sender.unbounded_send(what);
         self.browser = crate::win::webview::Browser::start(self.owner, say);
-        self.missing = self.browser.is_none();
+        if self.browser.is_none() {
+            self.broken = Some(Instant::now());
+        }
         self.listen = Some(cx.spawn(async move |this, cx| {
             while let Some(what) = said.next().await {
-                if this.update(cx, |this, cx| this.web.hear(what, cx)).is_err() {
+                if this.update(cx, |this, cx| this.hear(what, cx)).is_err() {
                     break;
                 }
             }
         }));
     }
 
+    /// Returns whether something changed that is drawn.
     #[cfg_attr(not(windows), allow(dead_code, reason = "only the control speaks"))]
-    fn hear(&mut self, what: Said, cx: &mut Context<Previews>) {
+    pub fn hear(&mut self, what: Said, cx: &mut Context<Previews>) -> bool {
         match what {
             Said::Shown(number) if number == self.number && self.page.is_some() => {
-                log::debug!("the browser control shows a page");
                 self.shown = Some(number);
+                self.warm = true;
+                self.waits = None;
             }
-            Said::Shown(_) => {}
+            Said::Scrolls(number, scrolls) if number == self.number => self.scrolls = scrolls,
             Said::Missing => {
                 self.missing = true;
-                self.shown = None;
+                self.close(cx);
+            }
+            Said::Broken => {
+                self.broken = Some(Instant::now());
+                self.close(cx);
             }
             Said::Failed(number) if number == self.number => self.failed = self.page.clone(),
-            Said::Failed(_) => {}
-            Said::Picture(bytes) if self.covered => {
-                self.picture = Some(Arc::new(Image::from_bytes(ImageFormat::PNG, bytes)));
+            Said::Picture(bytes) => self.take_picture(bytes, cx),
+            Said::Zoomed(zoom) => {
+                // The page has this size already.
+                if let Some(spot) = &mut self.spot {
+                    spot.zoom = zoom;
+                }
             }
-            Said::Picture(_) => {}
-            Said::Left => {}
+            Said::Shown(_) | Said::Scrolls(..) | Said::Failed(_) | Said::Left => return false,
         }
-        cx.notify();
+        true
+    }
+
+    /// Decodes the picture that stands in for the page while a menu is open.
+    fn take_picture(&mut self, bytes: Vec<u8>, cx: &mut Context<Previews>) {
+        if !self.covered {
+            return;
+        }
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::PNG, bytes);
+        let renderer = cx.svg_renderer();
+        let decoded = cx
+            .background_executor()
+            .spawn(async move { image.to_image_data(renderer) });
+        self.waits = Some(cx.spawn(async move |this, cx| {
+            let decoded = decoded.await;
+            this.update(cx, |this, cx| {
+                let web = &mut this.web;
+                match decoded {
+                    Ok(picture) if web.covered => web.picture = Some(picture),
+                    Ok(_) => {}
+                    Err(error) => log::debug!("no picture of the page: {error}"),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn free_picture(&mut self, cx: &mut Context<Previews>) {
+        if let Some(picture) = self.picture.take() {
+            cx.drop_image(picture, None);
+        }
+    }
+
+    /// The picture has been drawn, or it takes too long: the page gets out of the way of the menu.
+    fn conceal(&self) {
+        #[cfg(windows)]
+        if let Some(browser) = &self.browser
+            && self.covered
+        {
+            browser.conceal();
+        }
     }
 
     /// A menu or a dialog is open, or not any more.
-    pub fn set_covered(&mut self, covered: bool) {
-        if self.covered == covered || self.page.is_none() {
+    pub fn set_covered(&mut self, covered: bool, cx: &mut Context<Previews>) {
+        if self.covered == covered {
             return;
         }
         self.covered = covered;
         #[cfg(windows)]
-        if let Some(browser) = &self.browser {
-            match (covered, self.spot) {
-                (true, _) => browser.hide(true),
-                (false, Some(spot)) => browser.uncover(spot),
-                (false, None) => {}
-            }
+        match &self.browser {
+            Some(browser) if covered => browser.cover(),
+            Some(browser) => browser.uncover(self.spot),
+            None => return,
         }
-        if !covered {
-            self.picture = None;
-        }
+        self.covers = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COVER_WITHIN).await;
+            this.update(cx, |this, cx| match covered {
+                true => this.web.conceal(),
+                // Behind the page by now.
+                false => this.web.free_picture(cx),
+            })
+            .ok();
+        }));
     }
 
     /// Another kind of file is shown, or nothing. The control stays for a while in case the next page is near.
@@ -202,63 +371,86 @@ impl WebHost {
         if self.page.take().is_none() {
             return;
         }
-        self.shown = None;
-        self.spot = None;
-        self.picture = None;
-        self.covered = false;
+        self.leave(cx);
         #[cfg(windows)]
         if let Some(browser) = &self.browser {
-            browser.hide(false);
+            browser.hide();
         }
         self.close = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(CLOSE_AFTER).await;
-            this.update(cx, |this, _| this.web.close()).ok();
+            this.update(cx, |this, cx| {
+                this.web.close(cx);
+                this.browser_changed();
+            })
+            .ok();
         }));
     }
 
+    fn leave(&mut self, cx: &mut Context<Previews>) {
+        self.page = None;
+        self.shown = None;
+        self.spot = None;
+        self.late = false;
+        self.waits = None;
+        self.covers = None;
+        self.free_picture(cx);
+    }
+
     /// Ends the browser and its processes.
-    pub fn close(&mut self) {
+    pub fn close(&mut self, cx: &mut Context<Previews>) {
         #[cfg(windows)]
         {
             self.browser = None;
         }
+        self.leave(cx);
         self.listen = None;
-        self.page = None;
-        self.shown = None;
-        self.spot = None;
-        self.picture = None;
+        self.warm = false;
         log::debug!("the browser control is closed");
     }
 }
 
+fn is_same(page: &Option<Arc<[u8]>>, doc: &WebDoc) -> bool {
+    page.as_ref()
+        .is_some_and(|page| Arc::ptr_eq(page, &doc.bytes))
+}
+
 impl Stage {
-    /// Draws the ground for a page and tells the control where it is. `source` stands there until the page does.
+    /// Draws the ground for a page and tells the control where it is. `source` stands there until the first page does.
     pub(crate) fn render_web(
         &mut self,
         doc: WebDoc,
-        source: AnyElement,
-        _: &mut Window,
+        source: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) -> AnyElement,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let previews = self.previews().clone();
         let leads = previews.read(cx).leader() == self.place;
-        if leads && previews.read(cx).web.is_missing(&doc) {
-            self.show_source(cx);
-            return source;
-        }
         let dark = cx.theme().mode == ThemeMode::Dark;
         let takes_keyboard = self.place == Place::Pane;
         let web = &previews.read(cx).web;
-        let ready = web.has(&doc);
-        let picture = web.picture.clone();
+        let with_source = leads && web.instead_of(&doc) == Instead::Source;
+        let picture = web.picture.clone().filter(|_| leads);
         let zoom = previews.read(cx).zoom();
+        let source = with_source.then(|| source(self, window, cx));
         let place = canvas(
             |_, _, _| {},
             move |bounds: Bounds<Pixels>, _, window, cx| {
                 if !leads {
                     return;
                 }
-                let (at, scale) = (window.pixel_snap_bounds(bounds), window.scale_factor());
+                let at = window.pixel_snap_bounds(bounds);
+                if let Some(picture) = picture {
+                    window
+                        .paint_image(at, at, Default::default(), picture, 0, false)
+                        .ok();
+                    let previews = previews.downgrade();
+                    window.on_next_frame(move |_, cx| {
+                        previews
+                            .update(cx, |previews, _| previews.web.conceal())
+                            .ok();
+                    });
+                }
+                let scale = window.scale_factor();
                 let whole = |side: Pixels| (side.as_f32() * scale).round() as i32;
                 let spot = Spot {
                     x: whole(at.origin.x),
@@ -270,6 +462,12 @@ impl Stage {
                     takes_keyboard,
                 };
                 previews.update(cx, |previews, cx| previews.web.show(&doc, spot, cx));
+                // For Windows the page is a window with a keyboard of its own.
+                window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
+                    if phase.capture() {
+                        previews.read(cx).web.take_keyboard();
+                    }
+                });
             },
         )
         .absolute()
@@ -277,26 +475,9 @@ impl Stage {
         div()
             .size_full()
             .relative()
-            .when(!ready, |ground| ground.child(source))
-            .when_some(picture, |ground, picture| {
-                ground.child(img(picture).size_full().object_fit(ObjectFit::Fill))
-            })
+            .when_some(source, |ground, source| ground.child(source))
             .child(place)
             .into_any_element()
-    }
-
-    /// Shows the page's source instead of the page.
-    fn show_source(&mut self, cx: &mut Context<Self>) {
-        // It changes what is being drawn now, so it waits for that to end.
-        let previews = self.previews().clone();
-        cx.defer(move |cx| {
-            previews.update(cx, |previews, cx| {
-                if let Some(session) = previews.session() {
-                    session.act(CardAction::ShowAsText);
-                }
-                cx.notify();
-            });
-        });
     }
 }
 

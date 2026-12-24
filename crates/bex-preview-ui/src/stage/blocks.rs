@@ -1,6 +1,8 @@
 //! Word documents and Markdown: text that flows into the width there is.
 
-use std::{collections::HashMap, ops::Range, sync::Arc};
+use std::{
+    borrow::Cow, cell::RefCell, cmp::Ordering, collections::HashMap, ops::Range, rc::Rc, sync::Arc,
+};
 
 use bex_preview::{
     Bitmap,
@@ -8,21 +10,37 @@ use bex_preview::{
 };
 use bex_ui::{ActiveTheme as _, Scrollbar, Theme, ThemeMode, metrics};
 use gpui::{
-    AnyElement, App, Context, Font, FontStyle, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ListAlignment, ListState, ParentElement as _, Pixels, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, StyledText, TextRun,
-    UnderlineStyle, Window, canvas, div, list, prelude::FluentBuilder as _, px,
+    AnyElement, App, Bounds, ClipboardItem, ClipboardKind, Context, CursorStyle, Font, FontStyle,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, ListAlignment, ListState, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, StyledText, TextLayout,
+    TextRun, UnderlineStyle, Window, canvas, div, list, prelude::FluentBuilder as _, px,
 };
 
-use super::Stage;
+use super::{Stage, mark, word_around};
 use crate::previews::{Pic, Place};
 
 /// Longer lines are hard to follow.
 const WIDEST: Pixels = px(720.);
 
+/// A place in the text: the block, which of the texts in it, and a byte of that.
+type At = (usize, usize, usize);
+
+/// A text of the last frame, for the mouse.
+struct Drawn {
+    block: usize,
+    text: usize,
+    bounds: Bounds<Pixels>,
+    layout: TextLayout,
+}
+
 pub(super) struct BlocksView {
     pub list: ListState,
     blocks: Option<Arc<[Block]>>,
+    /// Where the selection began and where it is now.
+    selection: Option<(At, At)>,
+    selecting: bool,
+    drawn: Rc<RefCell<Vec<Drawn>>>,
     zoom: f32,
     /// The pictures in the text, by the address of their pixels, which are kept so that no other gets it.
     pictures: HashMap<usize, (Arc<Bitmap>, Pic)>,
@@ -33,6 +51,9 @@ impl Default for BlocksView {
         Self {
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             blocks: None,
+            selection: None,
+            selecting: false,
+            drawn: Rc::default(),
             zoom: 1.,
             pictures: HashMap::new(),
         }
@@ -46,40 +67,184 @@ impl BlocksView {
         }
         *self = Self::default();
     }
+
+    pub fn select_all(&mut self) {
+        self.selection = Some(((0, 0, 0), (usize::MAX, 0, 0)));
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.range().is_some()
+    }
+
+    fn range(&self) -> Option<(At, At)> {
+        let (a, b) = self.selection?;
+        (a != b).then(|| (a.min(b), a.max(b)))
+    }
+
+    /// The letter at a point, or the nearest one to it.
+    fn at(&self, position: Point<Pixels>) -> Option<At> {
+        let away = |from: Pixels, to: Pixels, at: Pixels| (from - at).max(at - to).max(px(0.));
+        let distance = |drawn: &&Drawn| {
+            let bounds = drawn.bounds;
+            let down = away(bounds.top(), bounds.bottom(), position.y);
+            let across = away(bounds.left(), bounds.right(), position.x);
+            (down, across)
+        };
+        let drawn = self.drawn.borrow();
+        let nearest = drawn.iter().min_by(|a, b| {
+            let (a, b) = (distance(a), distance(b));
+            a.partial_cmp(&b).unwrap_or(Ordering::Equal)
+        })?;
+        let (Ok(byte) | Err(byte)) = nearest.layout.index_for_position(position);
+        Some((nearest.block, nearest.text, byte))
+    }
 }
 
-pub(super) fn text_of(blocks: &[Block]) -> String {
-    fn add(blocks: &[Block], text: &mut String) {
-        for block in blocks {
-            if text.len() > 4_000 {
-                return;
+/// The selected part of a text of `len` bytes.
+fn part_of(selection: (At, At), block: usize, text: usize, len: usize) -> Option<Range<usize>> {
+    let (from, to) = selection;
+    let start = match (block, text).cmp(&(from.0, from.1)) {
+        Ordering::Less => return None,
+        Ordering::Equal => from.2,
+        Ordering::Greater => 0,
+    };
+    let end = match (block, text).cmp(&(to.0, to.1)) {
+        Ordering::Greater => return None,
+        Ordering::Equal => to.2,
+        Ordering::Less => len,
+    };
+    let part = start.min(len)..end.min(len);
+    (!part.is_empty()).then_some(part)
+}
+
+/// One text of a block as it is drawn, and what comes after it where it is copied.
+struct Piece<'a> {
+    text: Cow<'a, str>,
+    after: &'static str,
+}
+
+/// The texts of a block, in the order in which [`Look`] draws them.
+fn pieces<'a>(block: &'a Block, out: &mut Vec<Piece<'a>>) {
+    let mut add = |text: Cow<'a, str>, after| out.push(Piece { text, after });
+    match block {
+        Block::Heading(_, rich) | Block::Paragraph(rich) | Block::ListItem { text: rich, .. } => {
+            add(rich.text.as_str().into(), "\n");
+        }
+        Block::Code(_, code) => add(shown_code(code).into(), "\n"),
+        Block::Table { rows, .. } => {
+            for row in rows {
+                for (at, cell) in row.iter().enumerate() {
+                    let last = at + 1 == row.len();
+                    add(cell.text.as_str().into(), if last { "\n" } else { "\t" });
+                }
             }
-            match block {
-                Block::Heading(_, rich)
-                | Block::Paragraph(rich)
-                | Block::ListItem { text: rich, .. } => {
-                    text.push_str(&rich.text);
-                    text.push('\n');
-                }
-                Block::Quote(inside) => add(inside, text),
-                Block::InItem { block, .. } => add(std::slice::from_ref(block), text),
-                Block::Code(_, code) => text.push_str(code),
-                Block::Table { rows, .. } => {
-                    for row in rows {
-                        for cell in row {
-                            text.push_str(&cell.text);
-                            text.push('\t');
-                        }
-                        text.push('\n');
-                    }
-                }
-                _ => {}
+        }
+        Block::Quote(inside) => inside.iter().for_each(|block| pieces(block, out)),
+        Block::InItem { block, .. } => pieces(block, out),
+        _ => {}
+    }
+}
+
+fn shown_code(code: &str) -> String {
+    code.trim_end().replace('\t', "    ")
+}
+
+/// The text, until it is as long as `most`.
+pub(super) fn text_of(blocks: &[Block], most: usize) -> String {
+    let mut text = String::new();
+    for block in blocks {
+        let mut all = Vec::new();
+        pieces(block, &mut all);
+        for piece in all {
+            if text.len() > most {
+                return text;
+            }
+            text += &piece.text;
+            text += piece.after;
+        }
+    }
+    text
+}
+
+fn selected_text(blocks: &[Block], selection: (At, At)) -> String {
+    let (from, to) = selection;
+    let mut text = String::new();
+    for (number, block) in blocks.iter().enumerate().skip(from.0) {
+        if number > to.0 {
+            break;
+        }
+        let mut all = Vec::new();
+        pieces(block, &mut all);
+        for (at, piece) in all.iter().enumerate() {
+            let part = part_of(selection, number, at, piece.text.len());
+            text += part
+                .and_then(|part| piece.text.get(part))
+                .unwrap_or_default();
+            if (number, at) >= (from.0, from.1) && (number, at) < (to.0, to.1) {
+                text += piece.after;
             }
         }
     }
-    let mut text = String::new();
-    add(blocks, &mut text);
     text
+}
+
+/// Puts what is selected on the clipboard.
+pub(super) fn copy(stage: &mut Stage, cx: &mut Context<Stage>) {
+    let view = &stage.blocks;
+    let (Some(blocks), Some(selection)) = (view.blocks.clone(), view.range()) else {
+        return;
+    };
+    let text = cx
+        .background_executor()
+        .spawn(async move { selected_text(&blocks, selection).replace('\n', "\r\n") });
+    cx.spawn(async move |_, cx| {
+        let text = text.await;
+        cx.update(|cx| {
+            cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(text))
+        });
+    })
+    .detach();
+}
+
+fn press(stage: &mut Stage, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Stage>) {
+    let view = &mut stage.blocks;
+    let Some(at) = view.at(event.position) else {
+        return;
+    };
+    let within = |range: Range<usize>| Some(((at.0, at.1, range.start), (at.0, at.1, range.end)));
+    let text = view.blocks.as_ref().and_then(|blocks| {
+        let mut all = Vec::new();
+        pieces(blocks.get(at.0)?, &mut all);
+        Some(all.into_iter().nth(at.1)?.text.into_owned())
+    });
+    let text = text.unwrap_or_default();
+    view.selection = match (event.click_count, view.selection) {
+        (1, Some((from, _))) if event.modifiers.shift => Some((from, at)),
+        (1, _) => Some((at, at)),
+        (2, _) => within(word_around(&text, at.2)),
+        _ => within(0..text.len()),
+    };
+    view.selecting = event.click_count == 1;
+    cx.notify();
+}
+
+fn drag(stage: &mut Stage, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Stage>) {
+    let view = &mut stage.blocks;
+    if !view.selecting || event.pressed_button != Some(MouseButton::Left) {
+        return;
+    }
+    let bounds = view.list.viewport_bounds();
+    if event.position.y < bounds.top() {
+        view.list.scroll_by(px(-20.));
+    } else if event.position.y > bounds.bottom() {
+        view.list.scroll_by(px(20.));
+    }
+    if let Some(at) = view.at(event.position)
+        && let Some((_, to)) = &mut view.selection
+    {
+        *to = at;
+    }
+    cx.notify();
 }
 
 pub(super) fn render(
@@ -112,6 +277,8 @@ pub(super) fn render(
     let place = stage.place;
     let state = stage.blocks.list.clone();
     let count = blocks.len();
+    let selection = stage.blocks.range();
+    stage.blocks.drawn.borrow_mut().clear();
     let flow = list(state.clone(), move |at, _, cx| {
         let (Some(block), Some(this)) = (blocks.get(at), this.upgrade()) else {
             return div().into_any_element();
@@ -122,6 +289,10 @@ pub(super) fn render(
                 theme: &theme,
                 zoom,
                 pictures: &mut stage.blocks.pictures,
+                number: at,
+                texts: 0,
+                selection,
+                drawn: stage.blocks.drawn.clone(),
             };
             let content = look.block(block, at);
             div()
@@ -141,7 +312,23 @@ pub(super) fn render(
     .size_full();
     div()
         .size_full()
-        .child(flow)
+        .child(
+            div()
+                .id("blocks-text")
+                .size_full()
+                .cursor(CursorStyle::IBeam)
+                .on_mouse_down(MouseButton::Left, cx.listener(press))
+                .on_mouse_move(cx.listener(drag))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|stage, _, _, _| stage.blocks.selecting = false),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|stage, _, _, _| stage.blocks.selecting = false),
+                )
+                .child(flow),
+        )
         .child(ListBar::new(stage.id("scroll"), &state))
         .into_any_element()
 }
@@ -196,9 +383,49 @@ struct Look<'a> {
     theme: &'a Theme,
     zoom: f32,
     pictures: &'a mut HashMap<usize, (Arc<Bitmap>, Pic)>,
+    /// The number of the block, and of the texts that have been drawn of it.
+    number: usize,
+    texts: usize,
+    selection: Option<(At, At)>,
+    drawn: Rc<RefCell<Vec<Drawn>>>,
 }
 
 impl Look<'_> {
+    /// A text that the mouse can select. `runs` have to fit it.
+    fn text(&mut self, text: String, runs: Vec<TextRun>) -> AnyElement {
+        let (block, number) = (self.number, self.texts);
+        self.texts += 1;
+        let part = self
+            .selection
+            .and_then(|selection| part_of(selection, block, number, text.len()))
+            .filter(|part| text.get(part.clone()).is_some());
+        let highlight = self.theme.colors.system_accent_color.opacity(0.35);
+        let runs = match part {
+            Some(part) => mark(runs, part, highlight),
+            None => runs,
+        };
+        let text = StyledText::new(text).with_runs(runs);
+        let (layout, drawn) = (text.layout().clone(), self.drawn.clone());
+        let tell = canvas(
+            move |bounds, _, _| {
+                // The text has its place by now: it comes before this.
+                drawn.borrow_mut().push(Drawn {
+                    block,
+                    text: number,
+                    bounds,
+                    layout,
+                });
+            },
+            |_, _, _, _| {},
+        );
+        div()
+            .relative()
+            .w_full()
+            .child(text)
+            .child(tell.absolute().top_0().left_0().size_full())
+            .into_any_element()
+    }
+
     fn scale(&self) -> f32 {
         self.zoom * self.theme.fonts.scale
     }
@@ -237,14 +464,15 @@ impl Look<'_> {
                     Marker::Task(true) => "\u{2611}".into(),
                     Marker::Task(false) => "\u{2610}".into(),
                 };
-                let sign = Rich {
-                    text: sign.to_string(),
-                    ..Rich::default()
-                };
+                let size = px(14.) * self.scale();
                 let sign = div()
                     .flex_none()
                     .min_w(px(20.) * self.zoom)
-                    .child(self.rich(&sign, 14., FontWeight::NORMAL));
+                    .font(self.font(FontWeight::NORMAL))
+                    .text_size(size)
+                    .line_height((size * 1.45).round())
+                    .text_color(colors.text_fill_color_primary)
+                    .child(sign);
                 let words =
                     div()
                         .flex_1()
@@ -280,17 +508,24 @@ impl Look<'_> {
                 .into_any_element(),
             Block::Code(_, code) => {
                 let size = px(13.) * self.scale();
+                let code = shown_code(code);
+                let run = TextRun {
+                    len: code.len(),
+                    font: self.theme.fonts.mono.clone(),
+                    color: colors.text_fill_color_primary,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
                 div()
                     .mb(px(8.) * self.zoom)
                     .p(px(10.) * self.zoom)
                     .rounded(metrics::CONTROL_CORNER_RADIUS)
                     .bg(colors.subtle_fill_color_secondary)
-                    .font(self.theme.fonts.mono.clone())
                     .text_size(size)
                     .line_height((size * 1.4).round())
-                    .text_color(colors.text_fill_color_primary)
                     .overflow_hidden()
-                    .child(code.trim_end().replace('\t', "    "))
+                    .child(self.text(code, vec![run]))
                     .into_any_element()
             }
             Block::Table {
@@ -372,7 +607,7 @@ impl Look<'_> {
             .into_any_element()
     }
 
-    fn table(&self, rows: &[Vec<Rich>], header_rows: u8, rtl: bool) -> AnyElement {
+    fn table(&mut self, rows: &[Vec<Rich>], header_rows: u8, rtl: bool) -> AnyElement {
         let colors = &self.theme.colors;
         let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
         // Shared out by how much is in them, so that a column of numbers does not get as much as one of sentences.
@@ -395,11 +630,9 @@ impl Look<'_> {
             .border_color(edge)
             .children(rows.iter().enumerate().map(|(number, row)| {
                 let head = number < usize::from(header_rows);
-                div()
-                    .flex()
-                    .when(rtl, |row| row.flex_row_reverse())
-                    .when(head, |row| row.bg(colors.subtle_fill_color_secondary))
-                    .children(weights.iter().enumerate().map(|(column, weight)| {
+                let cells = weights.iter().enumerate();
+                let cells: Vec<_> = cells
+                    .map(|(column, weight)| {
                         let mut cell = div()
                             .flex_basis(px(0.))
                             .min_w_0()
@@ -416,23 +649,36 @@ impl Look<'_> {
                             FontWeight::NORMAL
                         };
                         cell.children(row.get(column).map(|text| self.rich(text, 13., strength)))
-                    }))
+                    })
+                    .collect();
+                div()
+                    .flex()
+                    .when(rtl, |row| row.flex_row_reverse())
+                    .when(head, |row| row.bg(colors.subtle_fill_color_secondary))
+                    .children(cells)
             }))
             .into_any_element()
     }
 
-    fn rich(&self, rich: &Rich, size: f32, weight: FontWeight) -> AnyElement {
+    fn rich(&mut self, rich: &Rich, size: f32, weight: FontWeight) -> AnyElement {
         let size = px(size) * self.scale();
-        let runs = self.runs(&rich.text, &rich.runs, weight);
+        let plain = |look: &Self| vec![look.run(rich.text.len(), &RunStyle::default(), weight)];
+        let runs = self
+            .runs(&rich.text, &rich.runs, weight)
+            .unwrap_or_else(|| plain(self));
         let to_right = match rich.align {
             Align::End => !rich.rtl,
             Align::Start | Align::Justify => rich.rtl,
             Align::Center => false,
         };
-        let text = if rich.text.is_empty() {
-            " ".to_owned()
+        // An empty one is as high as any.
+        let (text, runs) = if rich.text.is_empty() {
+            (
+                " ".to_owned(),
+                vec![self.run(1, &RunStyle::default(), weight)],
+            )
         } else {
-            rich.text.clone()
+            (rich.text.clone(), runs)
         };
         div()
             .w_full()
@@ -440,12 +686,7 @@ impl Look<'_> {
             .line_height((size * 1.45).round())
             .when(to_right, |text| text.text_right())
             .when(rich.align == Align::Center, |text| text.text_center())
-            .child(match runs {
-                Some(runs) if !rich.text.is_empty() => {
-                    StyledText::new(text).with_runs(runs).into_any_element()
-                }
-                _ => div().font(self.font(weight)).child(text).into_any_element(),
-            })
+            .child(self.text(text, runs))
             .into_any_element()
     }
 
@@ -532,4 +773,59 @@ fn readable([r, g, b]: [u8; 3], mode: ThemeMode) -> Option<Hsla> {
     };
     let value = u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b);
     fits.then(|| gpui::rgb(value).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rich(text: &str) -> Rich {
+        Rich {
+            text: text.to_owned(),
+            ..Rich::default()
+        }
+    }
+
+    #[test]
+    fn what_is_selected_is_copied() {
+        let blocks = [
+            Block::Heading(1, rich("Title")),
+            Block::Quote(vec![
+                Block::Paragraph(rich("said")),
+                Block::Code(None, "a\tb\n".into()),
+            ]),
+            Block::Rule,
+            Block::Table {
+                rows: vec![vec![rich("a"), rich("b")], vec![rich("c"), rich("d")]],
+                header_rows: 1,
+                rtl: false,
+            },
+            Block::Paragraph(rich("\u{5e9}\u{5dc}\u{5d5}\u{5dd}")),
+        ];
+        let all = "Title\nsaid\na    b\na\tb\nc\td\n\u{5e9}\u{5dc}\u{5d5}\u{5dd}\n";
+        assert_eq!(text_of(&blocks, usize::MAX), all);
+        let mut view = BlocksView::default();
+        view.select_all();
+        let selection = view.range().unwrap();
+        assert_eq!(selected_text(&blocks, selection), all);
+        // From the middle of a word to the first letter of another, whichever end came first.
+        view.selection = Some(((4, 0, 2), (0, 0, 2)));
+        let selection = view.range().unwrap();
+        assert_eq!(
+            selected_text(&blocks, selection),
+            "tle\nsaid\na    b\na\tb\nc\td\n\u{5e9}"
+        );
+        assert_eq!(selected_text(&blocks, ((3, 1, 0), (3, 2, 1))), "b\nc");
+        assert_eq!(selected_text(&blocks, ((1, 0, 1), (1, 0, 3))), "ai");
+        view.selection = Some(((1, 0, 1), (1, 0, 1)));
+        assert!(!view.has_selection());
+    }
+
+    #[test]
+    fn a_selection_that_does_not_fit_is_no_crash() {
+        let blocks = [Block::Paragraph(rich("\u{5e9}\u{5dc}"))];
+        assert_eq!(selected_text(&blocks, ((0, 0, 1), (0, 0, 3))), "");
+        assert_eq!(selected_text(&blocks, ((0, 0, 2), (9, 9, 90))), "\u{5dc}\n");
+        assert_eq!(selected_text(&blocks, ((5, 0, 2), (9, 9, 90))), "");
+    }
 }

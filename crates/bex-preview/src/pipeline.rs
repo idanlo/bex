@@ -54,7 +54,7 @@ pub use session::Session;
 pub use shown::{Card, Pages, Picture, Preview};
 
 use crate::{
-    api::{Fact, Provider},
+    api::{Fact, FileKind, Provider},
     registry,
     source::BlockCache,
 };
@@ -96,6 +96,8 @@ pub struct View<'a, P> {
     pub item: Option<&'a Item>,
     /// The content. **Not always of `item`**: see [`State::Previous`].
     pub preview: Option<&'a Preview<P>>,
+    /// What the file is that `preview` shows, by its content and not only by its name. `None` until it has been opened.
+    pub kind: Option<FileKind>,
     /// The item that `preview` shows, if there is one: `item`, or with [`State::Previous`] one from before.
     pub preview_of: Option<&'a Item>,
     /// With [`State::Previous`], for how long the item in `preview_of` has not been selected any more.
@@ -117,9 +119,8 @@ pub enum State {
     Slow,
     /// `preview` is still one from before, so that nothing flickers: of the item in [`View::preview_of`].
     ///
-    /// After a single press it goes within a tenth of a second. **While a key is held it stays for as long as that
-    /// takes** and nothing better comes by, because every new item gets its moment: after seconds it is far from what
-    /// is selected. [`View::outdated`] says how old it is, for the pane to dim it or to go over to the item's icon.
+    /// It goes a tenth of a second after its item was left ([`Rules::hold_previous`]), also while a key is held and
+    /// others are selected meanwhile. Then there is nothing to show until something of the selected item is there.
     Previous,
     /// `preview` is of this item, but something better is coming.
     Loading,

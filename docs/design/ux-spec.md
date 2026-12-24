@@ -431,8 +431,10 @@ Shows the focused item when one is selected.
 | An archive | Its list of files |
 | A file it can't show | Large icon, and "No preview for .bak files." |
 | A file over the limit | "This file is too large to preview (4.20 GB)." with "Preview anyway" |
+| A damaged file | "This file is damaged or not what its name says." |
+| One that takes too much | "This file took too long to open." or "This file is too large or complex to preview." |
 
-- It waits for 80 ms of rest before loading, so holding Down stays smooth. The old preview stays until the new one is ready.
+- While Down is held, what is quick to show is shown, and the rest waits for 80 ms of rest: the list always goes first. The old preview stays until the new one is ready, for a tenth of a second at most. After that the icon stands there, so that no content is seen under another file's name ([preview.md](../research/preview.md), section 8.3).
 - Leaving a file stops its loading and releases the file, so it can always be renamed or deleted.
 - Media doesn't start by itself. Pages scroll, Ctrl+wheel zooms, Ctrl+0 fits.
 - Text can be selected and copied. Nothing can be edited.
@@ -850,6 +852,8 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `preview.content`, `quicklook.content` | The text where there is any, otherwise "Picture, 2560 by 1440" | `Document` | Document |
 | `preview.open`, `quicklook.open` | "Open", "Open with PowerPoint" | `Button` | Button |
 | `quicklook.previous`, `.next`, `.fullscreen`, `.close` | "Previous item", "Next item", "Full screen", "Close" | `Button` | Button |
+| `preview.page`, `quicklook.page` | "Page 3 of 12", "Slide 3 of 12" | `Label` | Text |
+| `quicklook.position` | "Item 2 of 3" | `Label` | Text |
 | `preview.fact:pages` | "Pages: 6, A4 portrait" | `Label` | Text |
 | **Menus** | | | |
 | `menu` | "Context menu", or the button's name | `Menu` | Menu |

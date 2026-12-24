@@ -479,6 +479,57 @@ impl TextFile {
         Ok(Some(lines))
     }
 
+    /// Reads one line to its end, or `most` bytes of it.
+    fn read_line(&self, line: u64, most: usize, cancel: &Cancel) -> Result<String, Fail> {
+        let (ends, encoding, mark, block, mut skip) = {
+            let state = self.state.lock();
+            // As in `load`.
+            let block = state
+                .before
+                .partition_point(|&n| n < line)
+                .saturating_sub(1);
+            let skip = line - state.before.get(block).copied().unwrap_or(0);
+            let index = &state.index;
+            (index.ends, index.encoding, index.mark, block, skip)
+        };
+        let mut offset = block as u64 * BLOCK as u64;
+        let mut started = line == 0;
+        let mut bytes: Vec<u8> = Vec::new();
+        while bytes.len() < most {
+            cancel.check()?;
+            let chunk = self.source.read_up_to(offset, BLOCK, cancel)?;
+            if chunk.is_empty() {
+                break;
+            }
+            let mut start = if offset == 0 {
+                mark.min(chunk.len())
+            } else {
+                0
+            };
+            offset += chunk.len() as u64;
+            let mut end = None;
+            ends.each(&chunk, |after| {
+                if !started {
+                    skip -= 1;
+                    start = after;
+                    started = skip == 0;
+                } else if after > start {
+                    end = Some(after);
+                }
+                end.is_none()
+            });
+            if started {
+                bytes.extend_from_slice(&chunk[start..end.unwrap_or(chunk.len())]);
+            }
+            if end.is_some() {
+                break;
+            }
+        }
+        bytes.truncate(most);
+        let text = encoding.decode(&bytes);
+        Ok(text.trim_end_matches(['\r', '\n']).to_owned())
+    }
+
     /// Loads the pages of a range that are missing.
     fn load_missing(&self, range: Range<u64>, cancel: &Cancel) -> Result<(), Fail> {
         for at in range.start / PAGE..range.end.div_ceil(PAGE) {
@@ -643,6 +694,10 @@ impl TextDoc for TextFile {
         let start = std::time::Instant::now();
         self.colour(range, cancel, || start.elapsed() > super::COLOUR_BUDGET)?;
         Ok(())
+    }
+
+    fn whole_line(&self, line: u64, most: usize, cancel: &Cancel) -> Result<Option<String>, Fail> {
+        self.read_line(line, most, cancel).map(Some)
     }
 
     fn wants(&self, range: Range<u64>) -> bool {
@@ -823,6 +878,29 @@ mod tests {
         assert_eq!((lines[1].len(), lines[3].len()), (MOST_CHARS, MOST_CHARS));
         assert!(file.lines(3..4)[0].as_ref().unwrap().cut);
         assert!(!file.lines(2..3)[0].as_ref().unwrap().cut);
+
+        // All of it is there for whoever copies it.
+        let whole = |line, most| {
+            file.whole_line(line, most, &Cancel::new())
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(whole(1, usize::MAX), long);
+        assert_eq!(whole(3, usize::MAX), long);
+        assert_eq!(whole(0, usize::MAX), "first");
+        assert_eq!(whole(2, usize::MAX), "second");
+        assert_eq!(whole(1, 100_000).len(), 100_000);
+    }
+
+    #[test]
+    fn whole_lines_of_wide_text() {
+        let long = "\u{5d0}b".repeat(40_000);
+        let text = format!("\u{feff}{long}\r\nx\r\n");
+        let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let file = open(&bytes);
+        assert!(file.lines(0..1)[0].as_ref().unwrap().cut);
+        let whole = file.whole_line(0, usize::MAX, &Cancel::new()).unwrap();
+        assert_eq!(whole.as_deref(), Some(long.as_str()));
     }
 
     /// Pretends to be 3 GB of the same line, and counts what is read.

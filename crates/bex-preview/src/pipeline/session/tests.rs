@@ -349,6 +349,101 @@ fn a_held_key_loads_only_where_it_stops() {
 }
 
 #[test]
+fn a_held_key_never_leaves_a_picture_under_another_name() {
+    let mut stage = Stage::new();
+    // Too much for a held key, each of them. Nothing small is there either.
+    stage.show("pages-0.bak");
+    stage.settle();
+    let mut left = None;
+    for i in 1..=60 {
+        stage.pass(ms(33));
+        stage.show(&format!("pages-{i}.bak"));
+        let since = *left.get_or_insert(stage.now);
+        for _ in 0..3 {
+            stage.settle();
+            let late = stage.now.duration_since(since) >= ms(100);
+            let state = stage.state();
+            assert_eq!(state == State::Previous, !late, "{i}: {state:?}");
+            assert!(!late || stage.session.view_at(stage.now).preview.is_none());
+            assert_ne!(state, State::Slow, "no spinner while a key is held");
+            stage.pass(ms(10));
+        }
+    }
+    stage.pass(ms(80));
+    stage.settle();
+    assert_eq!(stage.state(), State::Ready);
+}
+
+#[test]
+fn a_held_key_shows_what_is_quick() {
+    let mut stage = Stage::new();
+    for i in 0..30 {
+        stage.pass(ms(33));
+        stage.show(&format!("{i}.bak"));
+        stage.settle();
+        assert_eq!(stage.state(), State::Ready, "{i}");
+    }
+}
+
+#[test]
+fn a_held_key_loads_the_one_after_the_next() {
+    let mut stage = Stage::new();
+    let name = |i: u32| format!("slow-{i}.bak");
+    let mut ready = 0;
+    for i in 0..40 {
+        stage.pass(ms(33));
+        let item = stage.file(&name(i));
+        let near = [i + 1, i + 2].map(|i| stage.file(&name(i))).to_vec();
+        stage.session.show_at(stage.now, item, near);
+        ready += u32::from(stage.state() == State::Ready);
+        stage.settle();
+    }
+    assert!(ready >= 36, "{ready}");
+    // Text needs none of that.
+    let near = ["a.txt", "b.log"].map(|name| stage.file(name)).to_vec();
+    let before = stage.session.counters().ahead;
+    stage.pass(ms(33));
+    let item = stage.file("c.txt");
+    stage.session.show_at(stage.now, item, near);
+    stage.settle();
+    stage.pass(ms(500));
+    stage.settle();
+    assert_eq!(stage.session.counters().ahead, before);
+}
+
+#[test]
+fn a_web_page_is_quick_once_the_browser_runs() {
+    let page = b"<p>hello</p>";
+    let mut stage = Stage::new();
+    let item = stage.file_with("a.html", page);
+    stage.session.show_at(stage.now, item, Vec::new());
+    stage.settle();
+    let is = |stage: &Stage, web: bool| match stage.session.view_at(stage.now).preview {
+        Some(Preview::Web(_)) => assert!(web),
+        Some(Preview::Text(_)) => assert!(!web),
+        _ => panic!("neither the page nor its source"),
+    };
+    is(&stage, false);
+    stage.pass(ms(250));
+    stage.settle();
+    is(&stage, true);
+
+    let rules = Rules {
+        warm_browser: true,
+        ..stage.session.rules().clone()
+    };
+    stage.session.set_rules(rules);
+    let item = stage.file_with("b.html", page);
+    stage.pass(ms(33));
+    stage.session.show_at(stage.now, item, Vec::new());
+    // The page before is not replaced by a source that nobody has time to read.
+    assert_eq!(stage.state(), State::Previous);
+    stage.settle();
+    is(&stage, true);
+    assert_eq!(stage.state(), State::Ready);
+}
+
+#[test]
 fn heavy_things_wait_longer() {
     let mut stage = Stage::new();
     stage.show("heavy.bak");

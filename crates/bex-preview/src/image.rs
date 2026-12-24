@@ -154,6 +154,57 @@ fn codec_works(kind: FileKind) -> bool {
     decode(&sample, kind, 0, (64, 64), &Cancel::new()).is_ok()
 }
 
+/// Whether a file ends before its picture does, like a download that broke off. Decoders show what there is of it and say
+/// nothing. `false` where that can't be told.
+fn ends_early(source: &dyn ByteSource, kind: FileKind, cancel: &Cancel) -> Result<bool, Fail> {
+    const STEP: usize = 1 << 20;
+    let len = source.len();
+    let tail = source.read_up_to(len.saturating_sub(12), 12, cancel)?;
+    let mut at;
+    match kind {
+        FileKind::Jpeg if !tail.ends_with(b"\xFF\xD9") => {
+            // Phones put more after the picture, so its end can be anywhere. In the picture itself the two bytes of the
+            // end never stand side by side, but the small one before it has an end of its own.
+            at = 2;
+            loop {
+                let head = source.read_up_to(at, 4, cancel)?;
+                match *head {
+                    [0xFF, 0xDA, ..] => break,
+                    [0xFF, marker, a, b] if marker >= 0xC0 => {
+                        at += 2 + u64::from(u16::from_be_bytes([a, b]));
+                    }
+                    [0xFF, 0xFF, ..] => at += 1,
+                    _ => return Ok(false),
+                }
+            }
+            loop {
+                let part = source.read_up_to(at, STEP, cancel)?;
+                if memchr::memmem::find(&part, b"\xFF\xD9").is_some() {
+                    return Ok(false);
+                }
+                if part.len() < STEP {
+                    return Ok(true);
+                }
+                at += STEP as u64 - 1;
+            }
+        }
+        FileKind::Png if !tail.windows(4).any(|four| four == b"IEND") => {
+            at = 8;
+            while at < len {
+                match *source.read_up_to(at, 8, cancel)? {
+                    [_, _, _, _, b'I', b'E', b'N', b'D'] => return Ok(false),
+                    [a, b, c, d, ..] => {
+                        at += 12 + u64::from(u32::from_be_bytes([a, b, c, d]));
+                    }
+                    _ => return Ok(true),
+                }
+            }
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
 fn px(req: &Request) -> (u32, u32) {
     (req.key.px.0.into(), req.key.px.1.into())
 }
@@ -254,6 +305,11 @@ impl Provider for Pictures {
             };
             fact(label, header.frames.to_string());
         }
+        if req.source.reach() == Reach::Local
+            && ends_early(&*req.source, req.kind, &req.cancel).unwrap_or(false)
+        {
+            fact("Problem", "The end of the file is missing".into());
+        }
         if matches!(req.kind, FileKind::Jpeg | FileKind::CameraRaw) {
             let head = req.source.read_up_to(0, HEAD, &req.cancel)?;
             let exif = exif::find(&head).unwrap_or_default();
@@ -329,6 +385,37 @@ mod tests {
         assert_eq!(fit((0, 0), (0, 0)), (1, 1));
         let (w, h) = fit((60_000, 60_000), (65_535, 65_535));
         assert!(u64::from(w) * u64::from(h) <= MOST_OUTPUT + 20_000);
+    }
+
+    #[test]
+    fn a_picture_that_breaks_off_is_noticed() {
+        let early = |bytes: &[u8], kind| {
+            let source = crate::testing::request(bytes.to_vec(), "a", (10, 10)).source;
+            ends_early(&*source, kind, &Cancel::new()).unwrap()
+        };
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1, 0, 6, 0xFF, 0xD9, 1, 2];
+        jpeg.extend([0xFF, 0xDA, 0, 4, 1, 2]);
+        jpeg.extend([0x55; 3000]);
+        assert!(early(&jpeg, FileKind::Jpeg));
+        jpeg.extend([0xFF, 0xD9]);
+        assert!(!early(&jpeg, FileKind::Jpeg));
+        jpeg.extend([7; 500]);
+        assert!(!early(&jpeg, FileKind::Jpeg), "more after the end is fine");
+
+        let mut png = b"\x89PNG\r\n\x1A\n".to_vec();
+        png.extend([0, 0, 0, 100]);
+        png.extend(b"IDAT");
+        png.extend([1; 60]);
+        assert!(early(&png, FileKind::Png));
+        png.extend([1; 44]);
+        assert!(early(&png, FileKind::Png));
+        png.extend([0, 0, 0, 0]);
+        png.extend(b"IEND");
+        png.extend([1, 2, 3, 4]);
+        assert!(!early(&png, FileKind::Png));
+        png.extend([1; 90]);
+        assert!(!early(&png, FileKind::Png));
+        assert!(!early(b"", FileKind::Jpeg) && !early(&[1; 50], FileKind::Gif));
     }
 
     #[test]
