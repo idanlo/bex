@@ -20,8 +20,8 @@ authority, and steps 23 to 38 are about things that they don't have.
 Take 0.1.2 or newer. In every package before it, Delete on a share in a server's list of shares (what `\\server` in the
 address bar shows) deletes every file in that share. Don't try that out on a share that somebody needs.
 
-Two things that are not where you may look for them: **Settings** is behind the three dots ("See more") at the right end of
-the row of buttons, and a **terminal** opens with the small arrow beside the + of the tabs.
+Two things that are not where you may look for them: **Settings** is behind the three dots in the row of buttons
+above the files, and a **terminal** opens with the small arrow beside the + of the tabs.
 
 First press Windows+R, type `winver`, press Enter, and note the version and the build, such as "22H2, 19045.6456".
 
