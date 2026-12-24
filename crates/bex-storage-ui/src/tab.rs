@@ -9,23 +9,21 @@ use bex_ui::{
     ActiveTheme as _, Button, ControlExt as _, IconName, IconSource, TypeExt as _, metrics,
 };
 use bex_workbench::{
-    Address, Availability, BarItem, BarMenu, CommandBarLayout, CommandScope, Crumb, History,
-    HistoryEntry, MenuEntry, MenuItem, MenuItemKind, MenuOptions, NavigateTo, Navigation, OpenIn,
-    Placement, SelectedItem, StatusText, TabEvent, TabItem, TabRequest, TabSelection, Workbench,
-    show_menu,
+    Address, BarItem, BarMenu, CommandBarLayout, CommandScope, Crumb, History, HistoryEntry,
+    MenuEntry, MenuItem, MenuItemKind, MenuOptions, NavigateTo, Navigation, OpenIn, Placement,
+    SelectedItem, StatusText, TabEvent, TabItem, TabRequest, TabSelection, Workbench, show_menu,
 };
 use futures::{StreamExt as _, channel::mpsc};
 use gpui::{
-    App, AppContext as _, ClipboardItem, ClipboardKind, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render,
-    Role, SharedString, StyleRefinement, Styled as _, Task, WeakEntity, Window, canvas, div,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, Role,
+    SharedString, StyleRefinement, Styled as _, Task, WeakEntity, Window, canvas, div,
     prelude::FluentBuilder as _, px,
 };
 use serde_json::{Value, json};
 
 use crate::{
-    CopyPath, Delete, DeletePermanently, KIND, OpenFolder, OpenLocation, Rescan, RescanFolder,
-    Shared, StopScan,
+    KIND, OpenFolder, OpenLocation, Rescan, RescanFolder, Shared, StopScan,
     board::{Board, ListOf, Order, unreadable_below},
     can_show,
     drives::Drives,
@@ -100,6 +98,8 @@ pub struct StorageTab {
     workbench: WeakEntity<Workbench>,
     /// Of the map.
     focus: FocusHandle,
+    /// Of the button that is there instead of tiles: "Try again".
+    message_focus: FocusHandle,
 
     /// Where the tab was. `None` is the page with the drives.
     spots: Vec<Option<Location>>,
@@ -112,6 +112,7 @@ pub struct StorageTab {
     counting: Option<Task<()>>,
 
     filter: Filter,
+    /// What the person chose. See [`StorageTab::by`].
     by: SizeBy,
     list: ListOf,
 
@@ -126,6 +127,8 @@ pub struct StorageTab {
     make_again: bool,
     /// The scan has news that the board doesn't show, because the tab is in the background.
     is_stale: bool,
+    /// The scan knows no folder at the place that is shown.
+    is_gone: bool,
 
     picked: Option<Picked>,
     /// What to select once the board is there.
@@ -223,6 +226,7 @@ impl StorageTab {
             drives,
             workbench,
             focus,
+            message_focus: cx.focus_handle().tab_stop(true),
             spots: vec![place],
             current: 0,
             root: saved_root(request.state.as_ref()),
@@ -240,6 +244,7 @@ impl StorageTab {
             making: None,
             make_again: false,
             is_stale: false,
+            is_gone: false,
             picked: None,
             pick_next,
             is_active: false,
@@ -256,6 +261,18 @@ impl StorageTab {
     /// The place as `Local Disk (C:)` or `Users`.
     fn name_of(&self, place: &Location, cx: &App) -> String {
         self.drives.read(cx).name_of(place)
+    }
+
+    /// What is measured here. S3 has one size only, and what the person chose is kept for the next drive.
+    fn by(&self) -> SizeBy {
+        match self.place() {
+            Some(_) if !self.has_two_sizes() => SizeBy::Content,
+            _ => self.by,
+        }
+    }
+
+    fn has_two_sizes(&self) -> bool {
+        self.place().is_some_and(|place| place.local().is_some())
     }
 
     /// Goes to a place, or to the list of drives, as another step of the history.
@@ -278,10 +295,12 @@ impl StorageTab {
 
     fn arrive(&mut self, from: usize, to: usize, window: &mut Window, cx: &mut Context<Self>) {
         let had_focus = self.focus.is_focused(window)
+            || self.message_focus.is_focused(window)
             || self.start.read(cx).has_focus(window)
             || self.side.read(cx).has_focus(window);
         let from = self.spots[from].clone();
         self.current = to;
+        self.is_gone = false;
         let zoom = self.zoom_from(from.as_ref(), window, cx);
         self.map.update(cx, |map, _| map.zoom_next(zoom));
         // Coming out of a folder leaves it selected, so the person sees where they were.
@@ -354,13 +373,10 @@ impl StorageTab {
     // The scan.
 
     fn scan(&mut self, root: Location, cx: &mut Context<Self>) {
-        // S3 has one size only.
-        if root.local().is_none() {
-            self.by = SizeBy::Content;
-        }
         let old = self.run.take();
         cx.background_spawn(async move { drop(old) }).detach();
         self.making = None;
+        self.is_gone = false;
         self.picture
             .update(cx, |picture, cx| picture.set_board(None, cx));
         let Some(cache) = Shared::get(cx).cache.clone() else {
@@ -508,7 +524,7 @@ impl StorageTab {
             tree: run.scan.tree(),
             place: place.clone(),
             show: Show {
-                by: self.by,
+                by: self.by(),
                 at_least: self.filter.at_least,
                 unchanged_since: (self.filter.years > 0).then(|| years_ago(self.filter.years)),
             },
@@ -540,6 +556,7 @@ impl StorageTab {
 
     fn show_board(&mut self, board: Option<Arc<Board>>, cx: &mut Context<Self>) {
         let picked = board.as_ref().and_then(|board| self.find_picked(board));
+        self.is_gone = board.is_none();
         self.picture
             .update(cx, |picture, cx| picture.set_board(board, cx));
         match picked {
@@ -595,7 +612,10 @@ impl StorageTab {
         };
         let status = &run.status;
         let format = &*self.format;
-        let volume = self.volume(cx);
+        let board = self.picture.read(cx).board();
+        let by = board.map_or(self.by(), |board| board.show.by);
+        // What is in use on a drive is about room. How many bytes the files have can't be compared with that.
+        let volume = self.volume(cx).filter(|_| by == SizeBy::OnDisk);
         let root = run.scan.root();
         let headline = match (&status.phase, &volume) {
             (Phase::Scanning, _) => format!("Scanning {}\u{2026}", self.name_of(root, cx)),
@@ -605,21 +625,23 @@ impl StorageTab {
                 format!("{used} used, {} free", format.size(volume.free))
             }
             _ => {
-                let picture = self.picture.read(cx);
                 let name = self.name_of(place, cx);
-                match picture.board() {
-                    Some(board) => format!("{} in {name}", board.total_text),
-                    None => name,
+                match (board, place.local()) {
+                    (None, _) => name,
+                    (Some(board), Some(path)) if by == SizeBy::Content => {
+                        let within = if path.is_root() { "on" } else { "in" };
+                        format!("{} of files {within} {name}", board.total_text)
+                    }
+                    (Some(board), _) => format!("{} in {name}", board.total_text),
                 }
             }
         };
         let is_over = matches!(status.phase, Phase::Done | Phase::Stopped);
-        let board = self.picture.read(cx).board();
         let unreadable = board.map_or(0, |board| board.unreadable_below);
         let missing = text::unreadable(unreadable, format).filter(|_| is_over);
         let words = Words {
             headline: headline.into(),
-            facts: text::facts(status, run.was_complete, Time::now(), format).into(),
+            facts: text::facts(status, by, run.was_complete, Time::now(), format).into(),
             missing: missing.map(Into::into),
             not_on_the_map: run
                 .was_complete
@@ -703,16 +725,6 @@ impl StorageTab {
         self.is_in(&Phase::Scanning) || self.is_in(&Phase::Updating)
     }
 
-    pub(crate) fn can_delete(&self) -> Availability {
-        match &self.picked {
-            None => Availability::Disabled,
-            Some(picked) if picked.in_use_by_windows => Availability::DisabledBecause(
-                "Windows uses this file. Change its size in Windows Settings.".into(),
-            ),
-            Some(_) => Availability::Enabled,
-        }
-    }
-
     // What the commands do.
 
     /// Enter and a double click: into a folder, and to the folder of a file.
@@ -721,14 +733,16 @@ impl StorageTab {
             return;
         };
         let (Target::Item(node) | Target::Rest(node)) = target;
-        if board.tree.is_folder(node) {
-            if node != board.at
-                && let Some(place) = board.tree.location(node)
-            {
-                self.go(Some(place), window, cx);
-            }
-        } else if let Some(place) = board.tree.location(node) {
+        let Some(place) = board.tree.location(node) else {
+            return;
+        };
+        if !board.tree.is_folder(node) {
             self.open_containing(&place, window, cx);
+        } else if node != board.at {
+            self.go(Some(place), window, cx);
+        } else {
+            // The small items of the folder that is shown. No map has room for them, but a list does.
+            self.open_in_files(place, window, cx);
         }
     }
 
@@ -744,9 +758,12 @@ impl StorageTab {
     }
 
     fn on_open_folder(&mut self, _: &OpenFolder, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(folder) = self.folder_to_open().cloned() else {
-            return;
-        };
+        if let Some(folder) = self.folder_to_open().cloned() {
+            self.open_in_files(folder, window, cx);
+        }
+    }
+
+    fn open_in_files(&self, folder: Location, window: &mut Window, cx: &mut Context<Self>) {
         self.workbench
             .update(cx, |workbench, cx| {
                 workbench.open_location(folder, None, OpenIn::NewTab, window, cx);
@@ -760,36 +777,21 @@ impl StorageTab {
         }
     }
 
-    fn on_copy_path(&mut self, _: &CopyPath, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(item) = self.picked() {
-            // In quotes, the way Explorer does it.
-            let text = format!("\"{}\"", item.location);
-            cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(text));
+    fn rescan(&self) {
+        if let Some(run) = self.run.as_ref().filter(|_| !self.is_scanning()) {
+            run.scan.rescan();
         }
     }
 
-    fn delete(&mut self, permanently: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(item) = self
-            .picked()
-            .cloned()
-            .filter(|_| self.can_delete().is_enabled())
-        else {
+    /// "Try again", for the place that is shown.
+    fn try_again(&self) {
+        let (Some(run), Some(place)) = (&self.run, self.place()) else {
             return;
         };
-        if let Some(delete) = Shared::get(cx).delete.clone() {
-            // It may read this tab, for example to know which window to ask in.
-            window.defer(cx, move |window, cx| {
-                delete(vec![item], permanently, window, cx);
-            });
-        }
-    }
-
-    fn rescan(&mut self) {
-        if self.is_scanning() {
-            return;
-        }
-        if let Some(run) = &self.run {
-            run.scan.rescan();
+        if place.is_same(run.scan.root()) || matches!(run.status.phase, Phase::Failed(_)) {
+            self.rescan();
+        } else if !self.is_scanning() {
+            run.scan.rescan_folder(place.clone());
         }
     }
 
@@ -805,37 +807,31 @@ impl StorageTab {
         }
     }
 
-    pub(crate) fn items_deleted(&mut self, items: &[Location], _: &mut Context<Self>) {
-        let Some(run) = &self.run else { return };
-        let tree = run.scan.tree();
-        let nodes: Vec<_> = items
-            .iter()
-            .filter_map(|item| tree.find(item))
-            .filter(|node| *node != NodeId::ROOT)
-            .collect();
-        if !nodes.is_empty() {
-            run.scan.remove(&tree, nodes);
+    pub(crate) fn items_deleted(&self, items: Arc<[Location]>) {
+        if let Some(run) = &self.run {
+            run.scan.remove_places(items);
         }
     }
 
-    pub(crate) fn folders_changed(&mut self, folders: &[Location]) {
-        let Some(run) = &self.run else { return };
-        let known: Vec<_> = folders
-            .iter()
-            .filter(|folder| folder.names_below(run.scan.root()).is_some())
-            .cloned()
-            .collect();
-        if !known.is_empty() {
-            run.scan.refresh(known);
+    pub(crate) fn folders_changed(&self, folders: &[Location]) {
+        if let Some(run) = &self.run {
+            run.scan.refresh(folders.to_vec());
+        }
+    }
+
+    /// The name of the button with the filter: "All files", and by which size when it isn't the usual one.
+    fn filter_name(&self) -> String {
+        let name = self.filter.name();
+        match self.by {
+            SizeBy::Content if self.has_two_sizes() => format!("{name}, by file size"),
+            _ => name,
         }
     }
 
     fn set_filter(&mut self, filter: Filter, by: SizeBy, cx: &mut Context<Self>) {
         self.filter = filter;
         self.by = by;
-        if self.place().is_some_and(|place| place.local().is_some()) {
-            cx.global_mut::<Shared>().by = by;
-        }
+        cx.global_mut::<Shared>().by = by;
         self.make_board(cx);
         cx.emit(TabEvent::Commands);
         cx.notify();
@@ -927,11 +923,14 @@ impl StorageTab {
         let run = self.run.as_ref()?;
         let place = self.place()?;
         let this = cx.weak_entity();
-        let try_again = |id: &'static str, name: &'static str| {
+        let try_again = || {
             let this = this.clone();
-            Button::new(id, name).on_press(move |_, _, cx| {
-                this.update(cx, |this, _| this.rescan()).ok();
-            })
+            Button::new("storage.tryagain", "Try again")
+                .disabled(self.is_scanning())
+                .track_focus(&self.message_focus)
+                .on_press(move |_, _, cx| {
+                    this.update(cx, |this, _| this.try_again()).ok();
+                })
         };
         if let Phase::Failed(error) = &run.status.phase
             && self
@@ -941,38 +940,42 @@ impl StorageTab {
                 .is_none_or(|board| board.total == 0)
         {
             let name = self.name_of(run.scan.root(), cx);
-            let button = try_again("storage.tryagain", "Try again");
-            return Some(self.in_the_middle(text::failure(&name, error), None, Some(button), cx));
+            let why = text::failure(&name, error);
+            return Some(self.in_the_middle(why, None, Some(try_again()), cx));
         }
         if self.is_in(&Phase::Scanning) {
             return None;
         }
         let Some(board) = self.picture.read(cx).board() else {
-            if self.making.is_some() || self.is_stale {
+            if !self.is_gone {
                 return None;
             }
             let name = self.name_of(place, cx);
             let gone = Error::new(ErrorKind::NotFound);
-            return Some(self.in_the_middle(text::failure(&name, &gone), None, None, cx));
+            let why = text::failure(&name, &gone);
+            return Some(self.in_the_middle(why, None, Some(try_again()), cx));
         };
         if board.overview.size() > 0 {
             return None;
         }
         if board.total > 0 {
+            if self.filter == Filter::default() {
+                return None; // the board without the filter is on its way
+            }
             let this = this.clone();
             let by = self.by;
-            let button =
-                Button::new("storage.showall", "Show all files").on_press(move |_, _, cx| {
+            let button = Button::new("storage.showall", "Show all files")
+                .track_focus(&self.message_focus)
+                .on_press(move |_, _, cx| {
                     this.update(cx, |this, cx| this.set_filter(Filter::default(), by, cx))
                         .ok();
                 });
             let sentence = text::nothing_left(&self.filter.name());
             return Some(self.in_the_middle(sentence, None, Some(button), cx));
         }
-        if board.unreadable.is_some() {
-            let gone = Error::new(board.unreadable?);
-            let name = self.name_of(place, cx);
-            return Some(self.in_the_middle(text::failure(&name, &gone), None, None, cx));
+        if let Some(kind) = board.unreadable {
+            let why = text::failure(&self.name_of(place, cx), &Error::new(kind));
+            return Some(self.in_the_middle(why, None, Some(try_again()), cx));
         }
         let first = if board.tree.children(board.at).next().is_none() {
             "This folder is empty."
@@ -1037,9 +1040,9 @@ fn menu_entries(tab: &WeakEntity<StorageTab>, window: &Window, cx: &App) -> Opti
         }
     }
     if item.is_some() {
-        groups.push(command("storage.delete").into_iter().collect());
+        groups.push(command("files.delete").into_iter().collect());
         groups.push(
-            [command("storage.copy_path"), command("files.properties")]
+            [command("files.copy_path"), command("files.properties")]
                 .into_iter()
                 .flatten()
                 .collect(),
@@ -1090,7 +1093,7 @@ fn filter_menu(tab: &StorageTab, this: WeakEntity<StorageTab>) -> Vec<MenuEntry>
         age("unchanged1year", "Not changed for 1 year", 1),
         age("unchanged3years", "Not changed for 3 years", 3),
     ];
-    if tab.place().is_some_and(|place| place.local().is_some()) {
+    if tab.has_two_sizes() {
         entries.extend([
             MenuEntry::Separator,
             choice(
@@ -1102,7 +1105,7 @@ fn filter_menu(tab: &StorageTab, this: WeakEntity<StorageTab>) -> Vec<MenuEntry>
             ),
             choice(
                 "filesize",
-                "Size of the files",
+                "File size",
                 by == SizeBy::Content,
                 filter,
                 SizeBy::Content,
@@ -1235,9 +1238,17 @@ impl TabItem for StorageTab {
             .as_ref()
             .zip(request.select.as_ref())
             .and_then(|(place, name)| place.child(name, Kind::File));
+        let is_here = same_place(self.place(), place.as_ref());
         self.go(place, window, cx);
         if select.is_some() {
             self.pick_next = select;
+        }
+        // No other board is on its way then.
+        if is_here
+            && let Some(board) = self.picture.read(cx).board().cloned()
+            && let Some(node) = self.find_picked(&board)
+        {
+            self.select(Some(Target::Item(node)), cx);
         }
         true
     }
@@ -1285,7 +1296,7 @@ impl TabItem for StorageTab {
         let (Some(folder), Some(run)) = (path.get(crumb - 1).cloned(), &self.run) else {
             return Task::ready(Vec::new());
         };
-        let (tree, by, format) = (run.scan.tree(), self.by, self.format.clone());
+        let (tree, by, format) = (run.scan.tree(), self.by(), self.format.clone());
         let found = cx.background_spawn(async move {
             let Some(folder) = tree.find(&folder) else {
                 return Vec::new();
@@ -1324,7 +1335,7 @@ impl TabItem for StorageTab {
             join(vec![
                 group(&["files.undo", "files.redo"]),
                 group(&["storage.open", "storage.rescan_folder"]),
-                group(&["storage.copy_path", "terminal.new"]),
+                group(&["files.copy_path", "terminal.new"]),
                 group(&["files.properties", "app.settings"]),
             ])
         };
@@ -1334,11 +1345,11 @@ impl TabItem for StorageTab {
                 BarItem::labelled("storage.stop"),
                 BarItem::Divider,
                 BarItem::labelled("storage.open_location"),
-                BarItem::icon("storage.delete"),
+                BarItem::icon("files.delete"),
                 BarItem::Divider,
                 BarItem::Menu(BarMenu {
                     automation_id: "commands.filter".into(),
-                    name: self.filter.name().into(),
+                    name: self.filter_name().into(),
                     icon: IconName::Filter.into(),
                     enabled: self.place().is_some(),
                     entries: Rc::new(entries),
@@ -1347,6 +1358,14 @@ impl TabItem for StorageTab {
             more: Some(Rc::new(more)),
             end: Vec::new(),
         }
+    }
+
+    fn refusal(&self, command: &str, _: &App) -> Option<SharedString> {
+        let deletes = matches!(command, "files.delete" | "files.delete_permanently");
+        let picked = self.picked.as_ref().filter(|_| deletes)?;
+        picked
+            .in_use_by_windows
+            .then(|| "Windows uses this file. Change its size in Windows Settings.".into())
     }
 
     fn status(&self, cx: &App) -> Vec<StatusText> {
@@ -1359,7 +1378,7 @@ impl TabItem for StorageTab {
             text: format!("{} in {}", board.total_text, board.files_text).into(),
         }];
         if let Some(item) = self.picked() {
-            let size = match self.by {
+            let size = match self.by() {
                 SizeBy::OnDisk => item.entry.allocated.unwrap_or(item.entry.size),
                 SizeBy::Content => item.entry.size,
             };
@@ -1432,7 +1451,12 @@ fn describe(place: &Location, name: &str) -> String {
 }
 
 impl Render for StorageTab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let message = self.message(cx);
+        if message.is_none() && self.message_focus.is_focused(window) {
+            // Its button did what it was for. The keyboard goes on with the map.
+            window.focus(&self.focus, cx);
+        }
         let page = div()
             .size_full()
             .relative()
@@ -1441,11 +1465,6 @@ impl Render for StorageTab {
             .on_action(cx.listener(Self::on_rescan_folder))
             .on_action(cx.listener(Self::on_open_folder))
             .on_action(cx.listener(Self::on_open_location))
-            .on_action(cx.listener(Self::on_copy_path))
-            .on_action(cx.listener(|this, _: &Delete, window, cx| this.delete(false, window, cx)))
-            .on_action(cx.listener(|this, _: &DeletePermanently, window, cx| {
-                this.delete(true, window, cx);
-            }))
             .p(metrics::SPACE_L)
             .pt(metrics::SPACE_M)
             .flex()
@@ -1490,7 +1509,7 @@ impl Render for StorageTab {
                         .min_w_0()
                         .h_full()
                         .child(self.map.clone())
-                        .children(self.message(cx)),
+                        .children(message),
                 )
                 .when(is_wide, |row| {
                     row.child(
