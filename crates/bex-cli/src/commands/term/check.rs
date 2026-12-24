@@ -105,6 +105,10 @@ pub fn run(context: &mut Context, shell: Shell) -> Result<(), Failure> {
         );
         return finish(report);
     }
+    // The mark comes first, the text after it.
+    terminal.until(Duration::from_secs(1), |terminal, _| {
+        terminal.screen.text().trim_end().ends_with('>')
+    });
     let shown = terminal.screen.text();
     report.check(
         "the prompt is on the screen",
@@ -475,6 +479,19 @@ pub fn run(context: &mut Context, shell: Shell) -> Result<(), Failure> {
         terminal.screen.text().contains("\nworks"),
         last_line(&terminal.screen.text()),
     );
+    // Not by its prompt: the next one belongs to the clearing.
+    terminal.session.clear();
+    terminal.session.input(format!("{many}\r"));
+    terminal.until(LONG, |terminal, _| {
+        terminal.screen.text().contains("\nnumber 300\n")
+    });
+    terminal.until(Duration::from_millis(300), |_, _| false);
+    let (missing, twice) = count_numbers(&terminal.everything(), 300);
+    report.check(
+        "what a command prints right after it stays",
+        missing.is_empty() && twice == 0,
+        format!("missing {missing:?}, {twice} twice"),
+    );
 
     // --- another height, with a history above
 
@@ -736,7 +753,57 @@ pub fn run(context: &mut Context, shell: Shell) -> Result<(), Failure> {
         show(&terminal.session.folder()),
     );
     drop(terminal);
+
+    // Every administrator's Windows shares its drives with itself.
+    let share = LocalPath::parse(r"\\localhost\C$\Windows");
+    if share.as_ref().is_some_and(|at| at.to_path_buf().is_dir()) {
+        check_share(&mut report, Launch::new(shell, share), size);
+    }
     finish(report)
+}
+
+/// Command Prompt needs a drive letter there, which nobody should see or find afterwards.
+fn check_share(report: &mut Report<'_>, launch: Launch, size: Size) {
+    let drives = || -> String {
+        ('A'..='Z')
+            .filter(|letter| std::path::Path::new(&format!("{letter}:\\")).exists())
+            .collect()
+    };
+    let before = drives();
+    let mut terminal = Terminal::start(launch.clone(), size);
+    terminal.until_prompt();
+    let at = terminal.session.folder();
+    terminal.until(Duration::from_millis(100), |_, _| false);
+    let prompt = last_line(&terminal.screen.text());
+    let good = at.is_some() && at == launch.folder;
+    report.check(
+        "a folder on a share",
+        good,
+        format!("{}, {prompt}", show(&at)),
+    );
+    terminal.command("cd Fonts");
+    let fonts = terminal.session.folder();
+    let wanted = launch.folder.as_ref().and_then(|at| at.join("Fonts"));
+    let good = fonts.is_some() && fonts == wanted;
+    report.check("and one in it", good, show(&fonts));
+    let during = drives();
+    terminal.session.input("exit\r");
+    terminal.until(LONG, |terminal, _| terminal.has_ended());
+    terminal.session.restart();
+    terminal.until_prompt();
+    let now = terminal.session.folder();
+    let good = now.is_some() && now == wanted;
+    report.check("starts again on the share", good, show(&now));
+    let start = Instant::now();
+    terminal.session.close();
+    let good = terminal.session.wait_closed(LONG);
+    let took = ms(start.elapsed());
+    let after = drives();
+    report.check(
+        "no drive letter stays",
+        good && after == before,
+        format!("{before}, then {during}, {after} at the end, closed in {took:.0} ms"),
+    );
 }
 
 fn check_keys(report: &mut Report<'_>, terminal: &mut Terminal) {

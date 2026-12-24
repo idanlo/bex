@@ -50,6 +50,7 @@ pub fn run(
     terminal.look();
     type_letters(out, &mut terminal)?;
     writeln!(out, "waiting at prompt  {}", memory())?;
+    out.flush()?;
 
     let by_line = match shell.kind {
         ShellKind::Cmd => "type flood.txt",
@@ -91,6 +92,7 @@ pub fn run(
         )?;
         writeln!(out, "  update of a frame  {}", spread(flood.updates))?;
         writeln!(out, "  after it           {}", memory())?;
+        out.flush()?;
     }
 
     let start = Instant::now();
@@ -132,6 +134,8 @@ pub fn run(
     std::thread::sleep(Duration::from_millis(300));
     writeln!(out, "closed             {}", memory())?;
 
+    paste(out, Launch::new(shell.clone(), folder.local()), size)?;
+    out.flush()?;
     for round in 1..=4 {
         let mut terminal = Terminal::start(Launch::new(shell.clone(), folder.local()), size);
         terminal.until_prompt();
@@ -228,9 +232,18 @@ fn type_letters(out: &mut impl Write, terminal: &mut Terminal) -> Result<(), Fai
     writeln!(out, "key to letter      {}", spread(echoes))?;
     writeln!(out, "  the call         {}", spread(calls))?;
 
-    // A long text, while the program doesn't read: it can't do that before the last one is through.
+    Ok(())
+}
+
+/// A long text for a program that doesn't read, each time before the last one is through. In a terminal of its own,
+/// because the shell would read all of it afterwards.
+fn paste(out: &mut impl Write, launch: Launch, size: Size) -> Result<(), Failure> {
+    let mut terminal = Terminal::start(launch, size);
+    terminal.until_prompt();
+    terminal.session.input("ping -n 1000 127.0.0.1\r");
+    std::thread::sleep(Duration::from_secs(1));
     let mut calls = Vec::new();
-    for _ in 0..30 {
+    for _ in 0..100 {
         let text = vec![b' '; 100_000];
         let start = Instant::now();
         terminal.session.input(text);
@@ -238,8 +251,15 @@ fn type_letters(out: &mut impl Write, terminal: &mut Terminal) -> Result<(), Fai
         std::thread::sleep(Duration::from_millis(5));
     }
     writeln!(out, "pasting 100 KB     {}", spread(calls))?;
-    terminal.session.input("\x03");
-    terminal.until(Duration::from_secs(3), |_, _| false);
+    let start = Instant::now();
+    terminal.session.close();
+    let closed = terminal.session.wait_closed(LONG);
+    writeln!(
+        out,
+        "  closed with it   after {:.0} ms{}",
+        ms(start.elapsed()),
+        if closed { "" } else { ", NEVER" }
+    )?;
     Ok(())
 }
 
