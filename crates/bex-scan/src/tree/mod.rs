@@ -347,15 +347,31 @@ impl Tree {
         Ok(node)
     }
 
-    /// Orders two items by their paths, folder by folder.
+    /// Orders two items by their paths, folder by folder. Used for sorting thousands of items of the same size, which
+    /// on a disk are the normal case, and so without allocating anything.
     pub(crate) fn compare_paths(&self, a: NodeId, b: NodeId) -> Ordering {
-        let path = |node| {
-            let mut path: Vec<_> = std::iter::once(node).chain(self.ancestors(node)).collect();
-            path.reverse();
-            path
+        let name = |node: NodeId| {
+            let (at, len) = self.nodes.name(node.0);
+            self.names.slice(at, len)
         };
-        let names = |path: Vec<NodeId>| path.into_iter().map(|node| self.name(node));
-        names(path(a)).cmp(names(path(b)))
+        if self.nodes.inside(a.0) == self.nodes.inside(b.0) {
+            // S3 can have a file and a folder with one name.
+            let kind = |node| self.is_folder(node);
+            return name(a).cmp(name(b)).then(kind(a).cmp(&kind(b)));
+        }
+        let up = |node| std::iter::once(node).chain(self.ancestors(node));
+        let (deep_a, deep_b) = (up(a).count(), up(b).count());
+        let common = deep_a.min(deep_b);
+        // The first pair on the way up that is in one folder decides.
+        let pairs = up(a).skip(deep_a - common).zip(up(b).skip(deep_b - common));
+        let mut last = Ordering::Equal;
+        for (a, b) in pairs {
+            if a == b {
+                break;
+            }
+            last = name(a).cmp(name(b)).then(last);
+        }
+        last.then(deep_a.cmp(&deep_b))
     }
 
     /// The number of items, without the top.

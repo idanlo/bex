@@ -1,8 +1,8 @@
 //! Where the tiles of a treemap go: rectangles whose areas are in proportion to sizes, as square as possible.
 //!
 //! Everything here is arithmetic on a few hundred numbers and takes microseconds, so the main thread can do it on
-//! every step of a resize. The same input always gives the same tiles: nothing depends on the time, on the order in
-//! which a scan found things, or on what was drawn before.
+//! every step of a resize: [`stretch`]. The same input always gives the same tiles: nothing depends on the time, on the
+//! order in which a scan found things, or on what was drawn before.
 
 use crate::{category::Category, tree::NodeId};
 
@@ -148,21 +148,70 @@ pub(crate) struct Area {
     pub h: f64,
 }
 
+/// The nearest edge of a pixel.
+fn pixel(at: f64, style: &MapStyle) -> f64 {
+    let scale = f64::from(style.scale.max(0.1));
+    (at * scale).round() / scale
+}
+
 impl Area {
+    /// What to divide so that the tiles fill `rect`. Every tile has a gap on its right and below it, and the last ones
+    /// have theirs outside.
+    pub fn around(rect: Rect, style: &MapStyle) -> Self {
+        let gap = f64::from(style.gap);
+        Self {
+            x: rect.x.into(),
+            y: rect.y.into(),
+            w: f64::from(rect.w) + gap,
+            h: f64::from(rect.h) + gap,
+        }
+        .on_pixels(style)
+    }
+
+    /// Both edges are rounded, not the size: neighbours have the same edge and keep it.
+    fn on_pixels(self, style: &MapStyle) -> Self {
+        let (x, y) = (pixel(self.x, style), pixel(self.y, style));
+        Self {
+            x,
+            y,
+            w: pixel(self.x + self.w, style) - x,
+            h: pixel(self.y + self.h, style) - y,
+        }
+    }
+
+    /// The part of a group that its tiles divide.
+    pub fn below_label(self, style: &MapStyle) -> Self {
+        let whole = self.on_pixels(style);
+        let label = pixel(style.label.into(), style).min(whole.h);
+        Self {
+            y: whole.y + label,
+            h: whole.h - label,
+            ..whole
+        }
+    }
+
     /// On whole pixels, without the gap that belongs to it at the right and at the bottom.
     pub fn to_rect(self, style: &MapStyle) -> Rect {
-        let scale = f64::from(style.scale.max(0.1));
-        let edge = |at: f64| (at * scale).round() / scale;
-        // Both edges are rounded, not the size: neighbours have the same edge and keep it.
-        let (x, y) = (edge(self.x), edge(self.y));
-        let gap = (f64::from(style.gap) * scale).round() / scale;
-        let size = |from: f64, to: f64| (edge(to) - from - gap).max(0.0) as f32;
+        let whole = self.on_pixels(style);
+        let gap = pixel(style.gap.into(), style);
         Rect {
-            x: x as f32,
-            y: y as f32,
-            w: size(x, self.x + self.w),
-            h: size(y, self.y + self.h),
+            x: whole.x as f32,
+            y: whole.y as f32,
+            w: (whole.w - gap).max(0.0) as f32,
+            h: (whole.h - gap).max(0.0) as f32,
         }
+    }
+
+    /// Where a tile was before [`to_rect`](Self::to_rect).
+    fn from_rect(rect: Rect, style: &MapStyle) -> Self {
+        let gap = pixel(style.gap.into(), style);
+        Self {
+            x: rect.x.into(),
+            y: rect.y.into(),
+            w: f64::from(rect.w) + gap,
+            h: f64::from(rect.h) + gap,
+        }
+        .on_pixels(style)
     }
 }
 
@@ -251,8 +300,12 @@ pub(crate) fn squarify(sizes: &[u64], area: Area, out: &mut Vec<Area>) {
     }
 }
 
+/// The least width and height of the tile for all that is left, gap included. It needs no room for a name, but it must
+/// be possible to see it, to hit it, and to draw a focus ring in it.
+const LEAST_REST: f64 = 9.0;
+
 /// How many of `items`, which go from large to small, get a tile of their own, if the others join `rest`. Fills `out`
-/// with their areas and, if anything is left, that of the rest.
+/// with their areas and, if anything is left and there is more than a sliver for it, that of the rest.
 pub(crate) fn fit(items: &[u64], rest: u64, area: Area, least: f64, out: &mut Vec<Area>) -> usize {
     let sum = items.iter().sum::<u64>() + rest;
     let per_byte = area.w * area.h / (sum as f64).max(1.0);
@@ -269,12 +322,62 @@ pub(crate) fn fit(items: &[u64], rest: u64, area: Area, least: f64, out: &mut Ve
         squarify(&sizes, area, out);
         // An eighth of a unit doesn't matter, and half the tiles in a strip shouldn't go because of it.
         let fits = |tile: &Area| tile.w.min(tile.h) >= least - 0.125;
-        match out[..count].iter().position(|tile| !fits(tile)) {
+        if let Some(first) = out[..count].iter().position(|tile| !fits(tile)) {
             // The strips it is in get thicker as the rest grows, so maybe not all of the following have to go.
-            Some(first) => count -= ((count - first) / 4).max(1),
-            None => return count,
+            count -= ((count - first) / 4).max(1);
+            continue;
         }
+        let is_sliver = |tile: &Area| tile.w.min(tile.h) < LEAST_REST;
+        if count == 0 || !out.get(count).is_some_and(is_sliver) {
+            return count;
+        }
+        // It is less than a hundredth of the map, and the others can have that.
+        squarify(&sizes[..count], area, out);
+        if out.iter().all(fits) {
+            return count;
+        }
+        count -= 1;
     }
+}
+
+/// The tiles of a [layout](crate::Overview::layout) in another area, with every tile where it was in relation to the
+/// others. For while a person resizes the window: tiles that change places under the pointer can't be followed.
+///
+/// `tiles` are those that were laid out in `from`. Always start with them and not with stretched ones, because edges are
+/// rounded to pixels every time. Tiles can get narrower than [`MapStyle::least`], so lay out anew when the size has
+/// settled.
+pub fn stretch(tiles: &[Tile], from: Rect, to: Rect, style: &MapStyle) -> Vec<Tile> {
+    let map = (Area::around(from, style), Area::around(to, style));
+    // An edge is as far along as it was. No tile gets out, also when rounding had moved its edge a little.
+    let along = |at: f64, (old, old_size): (f64, f64), (new, new_size): (f64, f64)| {
+        let share = (at - old) / old_size.max(f64::MIN_POSITIVE);
+        new + share.clamp(0.0, 1.0) * new_size
+    };
+    let mut group: Option<(Rect, Area, Area)> = None;
+    let mut out = Vec::with_capacity(tiles.len());
+    for tile in tiles {
+        // The tiles of a folder come right after its label.
+        let r = tile.rect;
+        group = group.filter(|(rect, ..)| rect.contains(r.x, r.y) && tile.kind != TileKind::Group);
+        let (old, new) = group.map_or(map, |(_, old, new)| (old, new));
+        let before = Area::from_rect(r, style);
+        let x = |at: f64| along(at, (old.x, old.w), (new.x, new.w));
+        let y = |at: f64| along(at, (old.y, old.h), (new.y, new.h));
+        let after = Area {
+            x: x(before.x),
+            y: y(before.y),
+            w: x(before.x + before.w) - x(before.x),
+            h: y(before.y + before.h) - y(before.y),
+        };
+        if tile.kind == TileKind::Group {
+            group = Some((r, before.below_label(style), after.below_label(style)));
+        }
+        out.push(Tile {
+            rect: after.to_rect(style),
+            ..*tile
+        });
+    }
+    out
 }
 
 #[cfg(test)]
@@ -363,6 +466,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_sliver_for_the_rest_goes_to_the_others() {
+        let mut tiles = Vec::new();
+        let area = area(800.0, 600.0);
+        // A thousandth of 800 by 600, which would be a strip that is not even a pixel wide.
+        assert_eq!(fit(&[500, 499], 1, area, 24.0, &mut tiles), 2);
+        assert_eq!(tiles.len(), 2);
+        assert!((tiles[0].w + tiles[1].w - area.w).abs() < 1e-6, "{tiles:?}");
+        assert_eq!(fit(&[500, 400], 100, area, 24.0, &mut tiles), 2);
+        assert_eq!(tiles.len(), 3);
+        // Nothing else to show.
+        assert_eq!(fit(&[], 1, self::area(800.0, 3.0), 24.0, &mut tiles), 0);
+        assert_eq!(tiles.len(), 1);
+    }
+
     fn tile(x: f32, y: f32, w: f32, h: f32) -> Tile {
         Tile {
             rect: Rect::new(x, y, w, h),
@@ -446,11 +564,23 @@ mod tests {
             sizes.sort_unstable_by(|a, b| b.cmp(a));
             let mut tiles = Vec::new();
             let count = fit(&sizes, rest, area(w, h), 24.0, &mut tiles);
-            let is_rest = usize::from(rest > 0 || count < sizes.len());
-            prop_assert_eq!(tiles.len(), count + is_rest);
+            // Only a sliver of a rest may be left out, and only if there is something else.
+            let left = rest + sizes[count..].iter().sum::<u64>();
+            let sum = rest + sizes.iter().sum::<u64>();
+            if tiles.len() == count {
+                let sliver = LEAST_REST / w.min(h);
+                prop_assert!(left == 0 || count > 0 && left as f64 / sum as f64 <= sliver);
+            } else {
+                prop_assert_eq!(tiles.len(), count + 1);
+            }
             for tile in &tiles[..count] {
                 prop_assert!(tile.w.min(tile.h) >= 23.8, "{:?}", tile);
             }
+            if let Some(rest) = tiles.get(count).filter(|_| count > 0) {
+                prop_assert!(rest.w.min(rest.h) >= LEAST_REST, "{:?}", rest);
+            }
+            let filled: f64 = tiles.iter().map(|tile| tile.w * tile.h).sum();
+            prop_assert!(tiles.is_empty() || (filled / w / h - 1.0).abs() < 1e-6);
         }
     }
 }

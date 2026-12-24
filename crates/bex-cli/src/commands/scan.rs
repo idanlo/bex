@@ -20,10 +20,11 @@ use crate::{Args, Command, Context, Failure};
 pub const COMMAND: Command = Command {
     name: "scan",
     usage: "<place> [--top N] [--inside FOLDER] [--by content|disk] [--larger BYTES] [--time] [--repeat N] [--rescan] \
-            [--stop-after MS] [--save FILE] [--resume FILE]",
+            [--refresh FOLDER] [--stop-after MS] [--save FILE] [--resume FILE]",
     about: "Adds up what a drive, a folder or a bucket contains: in all, by category, by folder, and the N largest \n\
             items, files and folders. --inside shows a folder of it. --time prints how long it took; --repeat scans \n\
-            again and prints each, --rescan reads everything once more into the same tree. \n\
+            again and prints each, --rescan reads everything once more into the same tree, and --refresh reads one \n\
+            folder again, as after a change in it. \n\
             --save keeps the result in a file, and --resume starts from it instead of from nothing.",
     run,
 };
@@ -55,13 +56,9 @@ impl Options {
             at_least: args.option("--larger")?.unwrap_or(0),
             unchanged_since: None,
         };
-        let inside = args.option::<String>("--inside")?;
-        let inside = inside.map(|text| {
-            Location::parse(&text).map_err(|_| Failure::Usage(format!("{text:?} is not a place")))
-        });
         Ok(Self {
+            inside: place_option(args, "--inside")?,
             place: args.place()?,
-            inside: inside.transpose()?,
             show,
         })
     }
@@ -73,6 +70,14 @@ impl Options {
         tree.find(inside)
             .ok_or_else(|| Failure::Usage(format!("{inside} is not in {}", self.place)))
     }
+}
+
+fn place_option(args: &mut Args, name: &str) -> Result<Option<Location>, Failure> {
+    let text = args.option::<String>(name)?;
+    let place = text.map(|text| {
+        Location::parse(&text).map_err(|_| Failure::Usage(format!("{text:?} is not a place")))
+    });
+    place.transpose()
 }
 
 /// Times of one scan, from the call that starts it.
@@ -89,6 +94,7 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
     let time = args.flag("--time");
     let repeat = args.option("--repeat")?.unwrap_or(1usize).max(1);
     let rescan = args.flag("--rescan");
+    let refresh = place_option(&mut args, "--refresh")?;
     let stop_after = args.option("--stop-after")?.map(Duration::from_millis);
     let save = args.option::<PathBuf>("--save")?;
     let resume = args.option::<PathBuf>("--resume")?;
@@ -126,6 +132,15 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
             let _ = rx.recv(); // it has begun
             let result = follow(&scan, &rx, start, None);
             report(context, "rescan", &scan, &result)?;
+        }
+        if let Some(folder) = &refresh {
+            let before = scan.tree();
+            let start = Instant::now();
+            scan.refresh(vec![folder.clone()]);
+            // It says nothing when it begins, and the scan may still have been about to say that it was done.
+            while Arc::ptr_eq(&before, &scan.tree()) && rx.recv().is_ok() {}
+            let took = ms(start.elapsed());
+            writeln!(context.out, "time: refresh of {folder} {took:.1} ms")?;
         }
         last = Some(scan);
     }

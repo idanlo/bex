@@ -268,6 +268,14 @@ impl Tree {
         self.links.settled = Arc::new(links);
     }
 
+    /// The same for all files, as if they had just been found.
+    #[cfg(test)]
+    pub(crate) fn settle_all_links(&mut self) {
+        let settled = std::mem::take(&mut self.links.settled);
+        self.links.noted.splice(0..0, settled.iter().copied());
+        self.settle_links(&mut |_| None);
+    }
+
     /// Decides about one file.
     fn settle_file(&mut self, names: &[Link], ask: &mut dyn FnMut(&Location) -> Option<Entry>) {
         let better = |a: &&Link, b: &&Link| self.better_name(NodeId(a[2]), NodeId(b[2]));
@@ -333,7 +341,85 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
+    use bex_core::{
+        entry::{Kind, Time},
+        name::NameRef,
+        testing::at,
+    };
+
     use super::*;
+    use crate::{
+        category::Region,
+        tree::{Listing, Reading},
+    };
+
+    fn file(name: &str, size: u64, changed: i64) -> Entry {
+        Entry {
+            size,
+            allocated: Some(size.next_multiple_of(4096)),
+            modified: Time::from_unix(changed, 0),
+            id: Some(FileId::new(77)),
+            ..Entry::new(NameRef::new(name).to_name(), Kind::File)
+        }
+    }
+
+    /// `C:\top` and `C:\a\deep` are one file, and the folders say different things about it.
+    fn two_names(top: Entry, deep: Entry) -> Tree {
+        let mut tree = Tree::new(at(r"C:\"));
+        let region = Region::of(tree.root());
+        let mut reading = Reading::new(true);
+        let mut enter = |tree: &mut Tree, folder, entries: Vec<Entry>| {
+            let mut listing = Listing::default();
+            for entry in entries {
+                listing.push(&entry, region);
+            }
+            tree.apply(folder, &listing, &mut reading).unknown
+        };
+        let folder = Entry::new(NameRef::new("a").to_name(), Kind::Folder);
+        let below = enter(&mut tree, 0, vec![top, folder]);
+        enter(&mut tree, below[0], vec![deep]);
+        tree
+    }
+
+    #[test]
+    fn names_that_disagree() {
+        // It grew through the deep name, and the folder of the other one says what it was before.
+        let (top, deep) = (file("top", 0, 100), file("deep", 200_000, 500));
+        let tree = two_names(top, deep.clone());
+
+        let mut asked = Vec::new();
+        let mut settled = tree.clone();
+        settled.settle_links(&mut |at| {
+            asked.push(at.to_string());
+            Some(file("top", 300_000, 700)) // more was written since
+        });
+        assert_eq!(asked, [r"C:\top"]);
+        let check = |tree: &Tree, size: u64, time: i64| {
+            let total = tree.total();
+            assert_eq!((total.size, total.files), (size, 2));
+            assert_eq!(total.on_disk, size.next_multiple_of(4096));
+            for (name, elsewhere) in [(r"C:\top", false), (r"C:\a\deep", true)] {
+                let node = tree.find(&at(name)).unwrap();
+                assert_eq!(tree.is_counted_elsewhere(node), elsewhere);
+                assert_eq!((tree.size(node), tree.is_hard_link(node)), (size, true));
+                assert_eq!(tree.modified(node), Time::from_unix(time, 0));
+            }
+        };
+        check(&settled, 300_000, 700);
+        settled.settle_links(&mut |_| panic!("nothing has changed"));
+        settled.settle_all_links();
+        check(&settled, 300_000, 700);
+
+        // It can't be asked: the folder that was brought up to date last is right.
+        let mut settled = tree;
+        settled.settle_links(&mut |_| None);
+        check(&settled, 200_000, 500);
+
+        // Nobody is asked when they agree.
+        let mut settled = two_names(file("top", 200_000, 500), deep);
+        settled.settle_links(&mut |_| panic!("they agree"));
+        check(&settled, 200_000, 500);
+    }
 
     #[test]
     fn keys() {

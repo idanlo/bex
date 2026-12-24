@@ -337,12 +337,31 @@ fn dropping_ends_everything() {
     let running = test.start(r"C:\");
     gate.wait();
     let shared = Arc::downgrade(&running.scan.0);
+    let tree = Arc::downgrade(&running.scan.tree());
     drop(running);
     let end = Instant::now() + WAIT;
-    while shared.strong_count() > 0 {
+    while shared.strong_count() > 0 || tree.strong_count() > 0 {
         assert!(Instant::now() < end);
         thread::sleep(Duration::from_millis(1));
     }
+}
+
+/// The last one to let go of a tree frees it, and that should not be the main thread.
+#[test]
+fn a_tree_is_freed_elsewhere() {
+    let test = Test::new(PROJECT);
+    let running = test.scan(r"C:\");
+    let tree = Arc::downgrade(&running.scan.tree());
+    let worker = running.scan.0.worker.clone();
+    let (tx, rx) = channel::<()>();
+    worker.post(move || _ = rx.recv());
+    drop(running);
+    assert_eq!(tree.strong_count(), 1, "waits for its turn");
+    drop(tx);
+    let (tx, rx) = channel();
+    worker.post(move || tx.send(()).unwrap());
+    rx.recv_timeout(WAIT).unwrap();
+    assert_eq!(tree.strong_count(), 0);
 }
 
 #[test]
@@ -747,6 +766,11 @@ proptest! {
         }
         running.scan.refresh(touched);
         running.wait();
+        // Only what is new was settled, and that is as good as everything.
+        let tree = running.scan.tree();
+        let mut settled = Tree::clone(&tree);
+        settled.settle_all_links();
+        prop_assert_eq!(dump(&tree), dump(&settled));
         let fresh = test.scan(r"C:\");
         if !links {
             prop_assert_eq!(dump(&running.scan.tree()), dump(&fresh.scan.tree()));
