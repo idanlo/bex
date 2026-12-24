@@ -2497,6 +2497,96 @@ fn back_shows_where_it_leads(cx: &mut TestAppContext) {
     assert_eq!(fixture.titles(), ["b"]);
 }
 
+/// Pressed and released as a person does it: what the press did is on the screen before the button comes up.
+#[gpui::test]
+fn chevrons_in_the_address_list_folders(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a/b/c"], cx);
+    for (chevron, next) in [
+        ("address.crumb:0.menu", "address.crumb:1.menu"),
+        ("address.crumb:1.menu", "address.crumb:0.menu"),
+    ] {
+        let at = fixture.center(chevron);
+        fixture
+            .cx
+            .simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        fixture.settle();
+        assert!(fixture.shown(next), "{chevron}: still no text field");
+        fixture
+            .cx
+            .simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        fixture.settle();
+        assert!(fixture.shown("menu.sub"), "{chevron}");
+        fixture.keys("escape");
+        assert!(!fixture.shown("menu"));
+    }
+}
+
+/// Drives with long names, as network drives have.
+struct TestDrives;
+
+impl NavSection for TestDrives {
+    fn nodes(&self, _: &App) -> Vec<NavNode> {
+        let drive = |letter: char, name: &str| {
+            let id = format!("nav.drive:{letter}");
+            let mut node = NavNode::new(id, name.to_owned(), IconName::Folder);
+            node.meter = Some(0.5);
+            node.detail = Some("886 GB free".into());
+            node
+        };
+        vec![
+            drive('C', "Windows (C:)"),
+            drive('P', r"names (\\fileserver.example.com\projects) (P:)"),
+        ]
+    }
+    fn set_expanded(&mut self, _: &SharedString, _: bool, _: &mut Window, _: &mut Context<Self>) {}
+    fn activate(
+        &mut self,
+        _: &SharedString,
+        _: OpenIn,
+        _: &Entity<Workbench>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+    }
+    fn menu(
+        &mut self,
+        _: &SharedString,
+        _: &Entity<Workbench>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Vec<MenuEntry> {
+        Vec::new()
+    }
+}
+
+#[gpui::test]
+fn a_drive_never_loses_its_letter(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::with(&["a"], cx, |cx| {
+        let drives = cx.new(|_| TestDrives);
+        register_nav_section(1, drives, cx);
+    });
+    let mut within = |part: &'static str, row: &'static str| {
+        let row = fixture.cx.debug_bounds(row).expect(row);
+        let part = fixture.cx.debug_bounds(part).expect(part);
+        part.size.width > px(0.) && part.intersect(&row) == part
+    };
+    let (c, p) = ("nav.drive:C", "nav.drive:P");
+    assert!(within("nav.drive:C.letter", c));
+    assert!(within("nav.drive:P.letter", p));
+    assert!(within("nav.drive:C.detail", c), "there is room for both");
+    fixture
+        .cx
+        .update(|_, cx| ShellLayout::update(cx, |layout| layout.nav_width = px(180.)));
+    fixture.settle();
+    let mut bounds = |id: &'static str| fixture.cx.debug_bounds(id).expect(id);
+    let row = bounds(p);
+    let letter = bounds("nav.drive:P.letter");
+    assert_eq!(letter.intersect(&row), letter);
+    assert!(letter.right() > row.right() - px(20.), "it uses the room");
+    let detail = bounds("nav.drive:P.detail");
+    assert!(detail.top() >= letter.bottom(), "below what is seen");
+}
+
 #[gpui::test]
 fn crumbs_go_there_and_open_tabs(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["a/b/c"], cx);

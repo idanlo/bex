@@ -1104,6 +1104,8 @@ impl NavigationRow {
         )
         .size(CHEVRON_WIDTH, px(24.))
         .subdued()
+        // Otherwise the press itself starts editing, and this button is gone before it is released.
+        .occlude()
         .expanded(open)
         .when_some(self.address.handle(&id), |button, handle| {
             button.track_focus(&handle)

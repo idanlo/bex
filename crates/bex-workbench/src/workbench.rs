@@ -11,7 +11,7 @@ use gpui::{
     Action, App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle, Global,
     InteractiveElement as _, IntoElement, MouseButton, NavigationDirection, ParentElement as _,
     Pixels, Render, Role, SharedString, StyleRefinement, Styled as _, Subscription, WeakEntity,
-    Window, WindowControlArea, WindowId, div, prelude::FluentBuilder as _, px,
+    Window, WindowControlArea, WindowId, div, prelude::FluentBuilder as _,
 };
 
 use crate::{
@@ -1561,15 +1561,9 @@ impl Workbench {
         Self::open_beside(tab, window, cx);
     }
 
-    /// Opens another window, one step down and to the right, as Windows places a second one, so that both can be seen.
+    /// Opens another window, one step further, so that both can be seen.
     fn open_beside(tab: Option<TabRequest>, window: &mut Window, cx: &mut App) {
-        let bounds = match window.window_bounds() {
-            gpui::WindowBounds::Windowed(mut bounds) => {
-                bounds.origin += gpui::point(px(26.), px(26.));
-                Some(gpui::WindowBounds::Windowed(bounds))
-            }
-            _ => None,
-        };
+        let bounds = crate::window::beside(window.window_bounds(), cx);
         crate::window::open_and_forget(
             WindowRequest {
                 tabs: tab.into_iter().collect(),
