@@ -2,11 +2,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use bex_core::{
-    Location, Name,
-    dir::{Item, Snapshot},
-    entry::Attrs,
-};
+use bex_core::{dir::Item, entry::Attrs};
 use bex_platform::{IconOf, Services};
 use gpui::SharedString;
 

@@ -3,11 +3,11 @@
 use std::{ops::ControlFlow, rc::Rc};
 
 use bex_core::{Entry, Location, dir::SortBy, entry::Kind, job::Cancel};
-use bex_platform::{OpenAs, Owner};
+use bex_platform::{FileIntent, OpenAs, Owner};
 use bex_ui::IconName;
 use bex_workbench::{
-    Availability, BarItem, BarMenu, Command, CommandBarLayout, CommandScope, MenuEntry, MenuItem,
-    MenuItemKind, OpenIn, TabItem as _, register_command,
+    Availability, BarItem, BarMenu, Command, CommandBarLayout, CommandScope, Dialog, MenuEntry,
+    MenuItem, MenuItemKind, OpenIn, TabItem as _, register_command, show_dialog,
 };
 use gpui::{
     App, AppContext as _, AsyncApp, Context, InteractiveElement, SharedString, Task, WeakEntity,
@@ -15,6 +15,8 @@ use gpui::{
 };
 
 use crate::{
+    context_menu::new_menu,
+    extract::Into,
     shared::{Shared, settings_changed},
     tab::{FilesTab, is_archive_file},
 };
@@ -40,6 +42,38 @@ actions!(
         StopLoading,
         /// Space in the list.
         QuickLook,
+        /// Ctrl+X.
+        Cut,
+        /// Ctrl+C.
+        Copy,
+        /// Ctrl+V: into the folder on the screen.
+        Paste,
+        /// Ctrl+Shift+C.
+        CopyPath,
+        /// Delete: to the Recycle Bin.
+        Delete,
+        /// Shift+Delete.
+        DeletePermanently,
+        /// Ctrl+Shift+N.
+        NewFolder,
+        /// Ctrl+Z: takes the last file operation back.
+        Undo,
+        /// Ctrl+Y.
+        Redo,
+        /// Alt+Enter.
+        Properties,
+        /// Ctrl+Shift+Enter: starts the selected program with an administrator's rights.
+        RunAsAdministrator,
+        /// Unpacks beside the archive.
+        ExtractHere,
+        /// Unpacks into a folder with the name of the archive.
+        ExtractAll,
+        /// Unpacks where the person says.
+        ExtractTo,
+        /// Packs what is selected into a zip.
+        Compress,
+        /// Windows' own context menu.
+        MoreOptions,
         /// Shows or hides hidden items, everywhere.
         ToggleHidden,
         /// Shows or hides file name extensions, everywhere.
@@ -69,6 +103,160 @@ fn in_folder(scope: &CommandScope, cx: &App) -> Availability {
     } else {
         Availability::Disabled
     }
+}
+
+/// Something is selected, in a folder where things can be changed.
+pub(crate) fn can_change(scope: &CommandScope, cx: &App) -> Availability {
+    if can_add(scope, cx) == Availability::Enabled {
+        has_selection(scope, cx)
+    } else {
+        Availability::Disabled
+    }
+}
+
+/// The folder on the screen can take new files.
+fn can_add(scope: &CommandScope, cx: &App) -> Availability {
+    tab_of(scope)
+        .is_some_and(|tab| tab.read(cx).writable().is_some())
+        .into()
+}
+
+/// The place is on a disk, so Windows knows it.
+fn on_disk(scope: &CommandScope, cx: &App) -> Availability {
+    let Some(tab) = tab_of(scope) else {
+        return Availability::Disabled;
+    };
+    let tab = tab.read(cx);
+    let on_page = tab.listing.is_none() && !scope.selection(cx).is_empty();
+    (on_page || tab.place().local().is_some()).into()
+}
+
+fn can_paste(scope: &CommandScope, cx: &App) -> Availability {
+    let has_files = Shared::of(cx).clipboard.read(cx).has_files();
+    if has_files {
+        can_add(scope, cx)
+    } else {
+        Availability::Disabled
+    }
+}
+
+/// An archive is open, or only archives are selected, and there is a folder on a disk beside it.
+fn can_extract(scope: &CommandScope, cx: &App) -> Availability {
+    let Some(tab) = tab_of(scope) else {
+        return Availability::Disabled;
+    };
+    let archives = tab.read(cx).archives(cx);
+    let beside = |archive: &Location| matches!(archive.parent(), Some(Location::Local(_)));
+    (!archives.is_empty() && archives.iter().all(beside)).into()
+}
+
+/// The name of the folder that "Extract to" makes.
+fn extract_name(scope: &CommandScope, cx: &App) -> SharedString {
+    let Some(tab) = tab_of(scope) else {
+        return "Extract to a folder".into();
+    };
+    let tab = tab.read(cx);
+    if matches!(tab.place(), Location::Archive { .. }) {
+        return "Extract all".into();
+    }
+    match tab.archives(cx).as_slice() {
+        [one] => {
+            let name = one.file_name().unwrap_or_default();
+            let stem = name.as_ref().split_for_rename().0.display().into_owned();
+            format!("Extract to “{stem}\\”").into()
+        }
+        _ => "Extract each to its own folder".into(),
+    }
+}
+
+/// "Undo move".
+fn undo_name(redo: bool) -> impl Fn(&CommandScope, &App) -> SharedString {
+    move |_, cx| {
+        let engine = &Shared::of(cx).services.ops;
+        let (word, next) = if redo {
+            ("Redo", engine.next_redo())
+        } else {
+            ("Undo", engine.next_undo())
+        };
+        match next {
+            Some(next) => format!("{word} {}", crate::words::verb(next.kind)).into(),
+            None => word.into(),
+        }
+    }
+}
+
+fn file_commands() -> Vec<Command> {
+    vec![
+        Command::new("files.cut", "Cut", Cut)
+            .icon(IconName::Cut)
+            .enabled(can_change),
+        Command::new("files.copy", "Copy", Copy)
+            .icon(IconName::Copy)
+            .enabled(|scope: &CommandScope, cx: &App| {
+                if on_disk(scope, cx).is_enabled() {
+                    has_selection(scope, cx)
+                } else {
+                    Availability::Disabled
+                }
+            }),
+        Command::new("files.paste", "Paste", Paste)
+            .icon(IconName::Paste)
+            .enabled(can_paste),
+        Command::new("files.copy_path", "Copy as path", CopyPath)
+            .icon(IconName::CopyTo)
+            .enabled(on_disk),
+        Command::new("files.delete", "Delete", Delete)
+            .icon(IconName::Delete)
+            .enabled(can_change),
+        Command::new(
+            "files.delete_permanently",
+            "Delete permanently",
+            DeletePermanently,
+        )
+        .enabled(can_change),
+        Command::new("files.new_folder", "Folder", NewFolder)
+            .icon(IconName::NewFolder)
+            .enabled(can_add),
+        Command::new("files.undo", "Undo", Undo)
+            .icon(IconName::Undo)
+            .name_when(undo_name(false))
+            .enabled(|_: &CommandScope, cx: &App| {
+                Shared::of(cx).services.ops.next_undo().is_some()
+            }),
+        Command::new("files.redo", "Redo", Redo)
+            .name_when(undo_name(true))
+            .enabled(|_: &CommandScope, cx: &App| {
+                Shared::of(cx).services.ops.next_redo().is_some()
+            }),
+        Command::new("files.properties", "Properties", Properties)
+            .icon(IconName::Info)
+            .enabled(on_disk),
+        Command::new(
+            "files.run_as_administrator",
+            "Run as administrator",
+            RunAsAdministrator,
+        )
+        .icon(IconName::Shield)
+        .enabled(can_change),
+        Command::new("files.extract_here", "Extract here", ExtractHere)
+            .icon(IconName::Extract)
+            .enabled(can_extract),
+        Command::new("files.extract_all", "Extract to a folder", ExtractAll)
+            .icon(IconName::Extract)
+            .name_when(extract_name)
+            .enabled(can_extract),
+        Command::new("files.extract_to", "Extract to…", ExtractTo).enabled(
+            |scope: &CommandScope, cx: &App| {
+                tab_of(scope).is_some_and(|tab| !tab.read(cx).archives(cx).is_empty())
+            },
+        ),
+        Command::new("files.compress", "Compress to ZIP file", Compress)
+            .icon(IconName::Compress)
+            .enabled(can_change),
+        Command::new("files.more_options", "Show more options", MoreOptions)
+            .icon(IconName::OpenNew)
+            .enabled(on_disk),
+    ]
 }
 
 pub(crate) fn register(cx: &mut App) {
@@ -117,7 +305,7 @@ pub(crate) fn register(cx: &mut App) {
         Command::new("view.extensions", "File name extensions", ToggleExtensions)
             .toggled(|_, cx| Shared::of(cx).services.settings.get().show_extensions),
     ];
-    for command in commands {
+    for command in commands.into_iter().chain(file_commands()) {
         register_command(command, cx);
     }
 }
@@ -125,7 +313,9 @@ pub(crate) fn register(cx: &mut App) {
 impl FilesTab {
     /// Answers the commands of the list on its element.
     pub(crate) fn actions<E: InteractiveElement>(&self, element: E, cx: &Context<Self>) -> E {
+        let element = crate::rename::actions(self.file_actions(element, cx), cx);
         element
+            .on_action(cx.listener(Self::menu_key))
             .on_action(cx.listener(Self::move_in_list))
             .on_action(cx.listener(|tab, _: &Open, window, cx| {
                 tab.open_selected(OpenIn::Here, window, cx);
@@ -154,9 +344,53 @@ impl FilesTab {
             }))
     }
 
+    fn file_actions<E: InteractiveElement>(&self, element: E, cx: &Context<Self>) -> E {
+        element
+            .on_action(cx.listener(|tab, _: &Cut, window, cx| {
+                tab.copy_files(FileIntent::Cut, window, cx);
+            }))
+            .on_action(cx.listener(|tab, _: &Copy, window, cx| {
+                tab.copy_files(FileIntent::Copy, window, cx);
+            }))
+            .on_action(cx.listener(|tab, _: &Paste, window, cx| {
+                if let Some(folder) = tab.writable().cloned() {
+                    tab.paste(folder, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|tab, _: &CopyPath, window, cx| tab.copy_paths(window, cx)))
+            .on_action(cx.listener(|tab, _: &Delete, window, cx| tab.delete(false, window, cx)))
+            .on_action(cx.listener(|tab, _: &DeletePermanently, window, cx| {
+                tab.delete(true, window, cx);
+            }))
+            .on_action(cx.listener(|tab, _: &NewFolder, window, cx| tab.new_folder(window, cx)))
+            .on_action(cx.listener(|tab, _: &Undo, window, cx| tab.undo(false, window, cx)))
+            .on_action(cx.listener(|tab, _: &Redo, window, cx| tab.undo(true, window, cx)))
+            .on_action(cx.listener(|tab, _: &Properties, window, cx| tab.properties(window, cx)))
+            .on_action(cx.listener(|tab, _: &RunAsAdministrator, window, cx| {
+                for item in tab.selection(cx).items() {
+                    if !item.entry.kind.is_container() {
+                        tab.open_file(item.location, OpenAs::Administrator, window, cx);
+                    }
+                }
+            }))
+            .on_action(cx.listener(|tab, _: &ExtractHere, window, cx| {
+                tab.extract(Into::Here, window, cx);
+            }))
+            .on_action(cx.listener(|tab, _: &ExtractAll, window, cx| {
+                tab.extract(Into::Folder, window, cx);
+            }))
+            .on_action(cx.listener(|tab, _: &ExtractTo, window, cx| {
+                tab.extract(Into::Chosen, window, cx);
+            }))
+            .on_action(cx.listener(|tab, _: &Compress, window, cx| tab.compress(window, cx)))
+            .on_action(cx.listener(|tab, _: &MoreOptions, window, cx| {
+                tab.show_more_options(false, window, cx);
+            }))
+    }
+
     /// Esc: the first of these that applies (ux-spec.md, section 2).
-    fn cancel(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if self.cancel_marquee(cx) || self.stop_loading(cx) {
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cancel_marquee(cx) || self.stop_loading(cx) || self.cancel_cut(window, cx) {
             return;
         }
         self.typed.forget();
@@ -222,7 +456,7 @@ impl FilesTab {
         cx: &mut Context<Self>,
     ) {
         let Some(path) = file.local().cloned() else {
-            return; // a file in an archive has to be extracted before a program can have it
+            return self.open_from_archive(file, how, window, cx);
         };
         let services = Shared::of(cx).services.clone();
         services.state.update(|state| {
@@ -248,6 +482,7 @@ impl FilesTab {
             );
             target
         });
+        let handle = window.window_handle();
         cx.spawn(async move |this, cx: &mut AsyncApp| {
             if let Some(target) = target
                 && let Ok(Some(target)) = target.await
@@ -268,20 +503,41 @@ impl FilesTab {
                 && !error.is_cancelled()
             {
                 log::warn!("cannot open {}: {error}", path.display());
-                this.update(cx, |tab, cx| tab.could_not_open(&path, &error, cx))
+                handle
+                    .update(cx, |_, window, cx| {
+                        this.update(cx, |tab, cx| {
+                            tab.could_not_open(&Location::Local(path), &error, window, cx);
+                        })
+                        .ok();
+                    })
                     .ok();
             }
         })
         .detach();
     }
 
-    fn could_not_open(
+    pub(crate) fn could_not_open(
         &mut self,
-        path: &bex_core::path::LocalPath,
+        at: &Location,
         error: &bex_core::Error,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        _ = (path, error, cx);
+        use bex_core::error::ErrorKind;
+        let name = at.title();
+        let text = match error.kind() {
+            ErrorKind::NotFound => format!("“{name}” was moved or deleted."),
+            ErrorKind::AccessDenied => format!("You don't have permission to open “{name}”."),
+            ErrorKind::Auth => {
+                format!("“{name}” is in a protected archive. Extract the archive to open it.")
+            }
+            _ => format!("Windows says: {error}"),
+        };
+        let dialog = Dialog::new("open", format!("Can't open “{name}”"), "Close")
+            .message(text)
+            .without_cancel()
+            .for_tab(cx.entity_id());
+        show_dialog(dialog, window, cx);
     }
 }
 
@@ -388,8 +644,8 @@ pub(crate) fn folders_menu(
     })
 }
 
-/// The command bar of a folder.
-pub(crate) fn bar() -> CommandBarLayout {
+/// The command bar of a folder. `extract`: there is an archive to extract.
+pub(crate) fn bar(extract: bool) -> CommandBarLayout {
     let menu = |id: &'static str, name: &'static str, icon: IconName, entries| {
         BarItem::Menu(BarMenu {
             automation_id: id.into(),
@@ -399,7 +655,7 @@ pub(crate) fn bar() -> CommandBarLayout {
             entries,
         })
     };
-    CommandBarLayout {
+    let mut layout = CommandBarLayout {
         items: vec![
             menu("commands.new", "New", IconName::Add, Rc::new(new_menu)),
             BarItem::Divider,
@@ -407,7 +663,6 @@ pub(crate) fn bar() -> CommandBarLayout {
             BarItem::icon("files.copy"),
             BarItem::icon("files.paste"),
             BarItem::icon("files.rename"),
-            BarItem::icon("files.share"),
             BarItem::icon("files.delete"),
             BarItem::Divider,
             menu("commands.sort", "Sort", IconName::Sort, Rc::new(sort_menu)),
@@ -415,7 +670,27 @@ pub(crate) fn bar() -> CommandBarLayout {
         ],
         more: Some(Rc::new(more_menu)),
         end: vec![BarItem::labelled("preview.toggle")],
+    };
+    if extract {
+        let entries = |scope: &CommandScope, cx: &App| {
+            let ids = [
+                "files.extract_all",
+                "files.extract_here",
+                "files.extract_to",
+            ];
+            command_entries(&ids, scope, cx)
+        };
+        layout.items.extend([
+            BarItem::Divider,
+            menu(
+                "commands.extract",
+                "Extract",
+                IconName::Extract,
+                Rc::new(entries),
+            ),
+        ]);
     }
+    layout
 }
 
 /// Registered commands as entries, without those nobody has registered.
@@ -433,10 +708,6 @@ pub(crate) fn command_entries(ids: &[&str], scope: &CommandScope, cx: &App) -> V
         }
     }
     entries
-}
-
-fn new_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
-    command_entries(&["files.new_folder"], scope, cx)
 }
 
 pub(crate) fn sort_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {

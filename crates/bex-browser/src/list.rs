@@ -4,12 +4,12 @@ use std::{ops::Range, rc::Rc};
 
 use bex_core::dir::RowCache;
 use bex_ui::{
-    ActiveTheme as _, ControlExt as _, Icon, Label, ProgressBar, Scrollbar, Shorten, TypeExt as _,
-    metrics,
+    ActiveTheme as _, ControlExt as _, Icon, Label, ProgressBar, Scrollbar, Shorten, TextField,
+    TypeExt as _, metrics,
 };
 use bex_workbench::context;
 use gpui::{
-    AnyElement, Context, HighlightStyle, InteractiveElement as _, IntoElement, MouseButton,
+    AnyElement, Context, Entity, HighlightStyle, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     StyledText, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
@@ -93,6 +93,8 @@ impl FilesTab {
                     .overflow_hidden()
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::left_down))
                     .on_mouse_down(MouseButton::Middle, cx.listener(Self::middle_down))
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::right_down))
+                    .on_mouse_up(MouseButton::Right, cx.listener(Self::right_up))
                     .children(list)
                     .children(self.render_pointer(cx))
                     .children(message.map(|message| self.render_message(message, cx)))
@@ -147,6 +149,9 @@ impl FilesTab {
         let slot = |row: usize| listing.snapshot.slot(row);
         let selected = |row: usize| slot(row).is_some_and(|slot| listing.selection.contains(slot));
         let focus = listing.selection.focus();
+        let renaming = self.renaming.as_ref();
+        let on_clipboard = Shared::of(cx).clipboard.read(cx);
+        let cut = on_clipboard.cut_in(listing.location());
         range
             .zip(prepared)
             .map(|(index, row)| {
@@ -158,8 +163,15 @@ impl FilesTab {
                     below: selected(index + 1),
                     focused,
                     matched: if focused { self.typed.matched } else { 0 },
+                    cut: cut.is_some_and(|names| {
+                        let item = listing.snapshot.row(index);
+                        item.is_some_and(|item| names.contains(item.name.as_bytes()))
+                    }),
                 };
-                render_row(&row, state, look, cx)
+                let field = renaming
+                    .filter(|renaming| slot(index) == Some(renaming.slot))
+                    .map(|renaming| &renaming.field);
+                render_row(&row, state, field, look, cx)
             })
             .collect()
     }
@@ -175,9 +187,17 @@ struct RowState {
     focused: bool,
     /// Letters at the start of the name that were typed.
     matched: usize,
+    /// It is on the clipboard to be moved.
+    cut: bool,
 }
 
-fn render_row(row: &Row, state: RowState, look: &Look, cx: &Context<FilesTab>) -> AnyElement {
+fn render_row(
+    row: &Row,
+    state: RowState,
+    field: Option<&Entity<TextField>>,
+    look: &Look,
+    cx: &Context<FilesTab>,
+) -> AnyElement {
     let theme = cx.theme();
     let colors = theme.colors;
     let RowState {
@@ -212,10 +232,21 @@ fn render_row(row: &Row, state: RowState, look: &Look, cx: &Context<FilesTab>) -
                 .child(
                     div()
                         .flex_none()
-                        .when(row.hidden, |icon| icon.opacity(0.5))
+                        .when(row.hidden || state.cut, |icon| icon.opacity(0.5))
                         .child(Icon::new(row.icon.source()).size(metrics::ICON_SIZE)),
                 )
-                .child(name_text(text, state.matched, cx))
+                .map(|cell| match field {
+                    Some(field) => cell.child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            // A click in the field is not a click on the row.
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                            .child(field.clone()),
+                    ),
+                    None => cell.child(name_text(text, state.matched, cx)),
+                })
         } else {
             cell.when(column.right, |cell| cell.justify_end().tabular_digits())
                 .text_color(colors.text_fill_color_secondary)
@@ -234,7 +265,11 @@ fn render_row(row: &Row, state: RowState, look: &Look, cx: &Context<FilesTab>) -
         .aria_position_in_set(index + 1)
         .aria_size_of_set(look.row_count)
         .when(look.described, |content| {
-            content.aria_description(row.description())
+            content.aria_description(if state.cut {
+                format!("{}, cut", row.description()).into()
+            } else {
+                row.description()
+            })
         })
         .when(state.focused, |content| content.aria_active_descendant())
         .relative()

@@ -25,7 +25,10 @@
 //! Ownership and boundaries: see `docs/architecture.md`, section 3.
 
 mod addresses;
+mod clipboard;
 mod commands;
+mod context_menu;
+mod extract;
 mod header;
 mod home;
 mod icons;
@@ -36,15 +39,20 @@ mod messages;
 mod mouse;
 mod nav;
 mod places;
+mod questions;
+mod rename;
 mod rows;
 mod shared;
 mod tab;
 #[cfg(test)]
 mod tests;
+mod words;
+mod work;
 
 pub use header::ColumnLayout;
 pub use shared::{BrowserServices, QuickLook, set_quick_look, settings_changed};
 pub use tab::{FilesTab, KIND};
+pub use work::set_operations_ui;
 
 use bex_ui::IconName;
 use bex_workbench::{NewTabEntry, TabKind, TabRequest, register_tab_kind, set_default_tab};
@@ -57,6 +65,8 @@ use gpui::{App, AppContext as _};
 pub fn init(services: BrowserServices, cx: &mut App) {
     shared::install(services, cx);
     commands::register(cx);
+    rename::register(cx);
+    work::register(cx);
     register_tab_kind(
         TabKind::new(KIND, 0, |request, workbench, window, cx| {
             let request = request.clone();

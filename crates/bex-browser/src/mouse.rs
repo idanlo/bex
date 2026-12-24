@@ -35,6 +35,8 @@ pub(crate) struct Press {
     pub slot: Option<Slot>,
     /// On the icon, the name, or an item that was selected already: moving drags files.
     pub on_item: bool,
+    /// On the name of the only selected item, while the list had the keyboard: the second click of a rename.
+    again: bool,
     /// Several were selected, and this was one of them. Selecting only this one waits for the button to come up.
     waits: bool,
 }
@@ -98,6 +100,11 @@ impl FilesTab {
             row_height: self.row_height,
             rows: listing.snapshot.len(),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn row_of_slot(&self, slot: Slot) -> Option<usize> {
+        self.ready()?.snapshot.row_of(slot)
     }
 
     /// The row at a point of the window.
@@ -165,12 +172,20 @@ impl FilesTab {
             return self.open_selected(OpenIn::Here, window, cx);
         }
         let waits = plain && was_selected && several;
+        let again = plain
+            && was_selected
+            && !several
+            && event.click_count == 1
+            && self.focus_handle.is_focused(window)
+            && row.is_some_and(|row| self.on_name(row, event.position, window, cx));
+        self.second_click = None;
         self.pointer.press = Some(Press {
             at: event.position,
             modifiers,
             slot,
             on_item: row
                 .is_some_and(|row| was_selected || self.on_name(row, event.position, window, cx)),
+            again,
             waits,
         });
         match row {
@@ -308,6 +323,12 @@ impl FilesTab {
 
     fn left_up(&mut self, _: &MouseUpEvent, cx: &mut Context<Self>) {
         let pointer = std::mem::take(&mut self.pointer);
+        if let (None, Some(press)) = (&pointer.marquee, &pointer.press)
+            && press.again
+            && let Some(slot) = press.slot
+        {
+            self.clicked_again(slot, cx);
+        }
         if pointer.marquee.is_none()
             && let Some(press) = pointer.press
             && press.waits

@@ -5,7 +5,7 @@ use std::{sync::Arc, time::Duration};
 use bex_archive::Archives;
 use bex_core::{
     Entry, Name,
-    backend::Backends,
+    backend::{Backend as _, Backends},
     dir::DirEngine,
     entry::{Attrs, Kind},
     error::ErrorKind,
@@ -651,4 +651,182 @@ fn the_tree_says_what_is_on_the_screen(cx: &mut TestAppContext) {
         assert!(f.cx.debug_bounds(id).is_some(), "{id}");
     }
     let _ = (Kind::File, &f.workbench);
+}
+
+/// Files that are changed, copied and deleted.
+mod files {
+    use super::*;
+
+    impl Fixture {
+        fn types(&mut self, text: &str) {
+            self.cx.simulate_input(text);
+            self.settle();
+        }
+
+        fn field(&mut self) -> Option<(String, String)> {
+            self.tab.read_with(&self.cx, |tab, cx| {
+                let field = tab.renaming.as_ref()?.field.read(cx);
+                Some((field.text().to_string(), field.selected_text().to_owned()))
+            })
+        }
+
+        fn has(&mut self, name: &str) -> bool {
+            self.names().iter().any(|there| there == name)
+        }
+
+        fn exists(&self, path: &str) -> bool {
+            self.disk.stat(&at(path)).is_ok()
+        }
+    }
+
+    #[gpui::test]
+    fn a_name_is_edited_in_place(cx: &mut TestAppContext) {
+        let mut f = Fixture::new(cx, r"C:\work", small);
+        f.click(2, Modifiers::none());
+        f.keys("f2");
+        assert_eq!(f.field(), Some(("a.txt".into(), "a".into())));
+        f.types("zebra");
+        f.keys("enter");
+        f.until("the name is saved", |tab| tab.renaming.is_none());
+        f.until("the new name shows", |tab| {
+            let listing = tab.listing.as_ref().expect("a folder");
+            listing
+                .snapshot
+                .find(bex_core::NameRef::new("zebra.txt"))
+                .is_some()
+        });
+        assert!(f.exists(r"C:\work\zebra.txt") && !f.exists(r"C:\work\a.txt"));
+        // It keeps its row and stays selected, and the list has the keyboard again.
+        assert_eq!(f.names()[2], "zebra.txt");
+        assert_eq!(f.selected(), ["zebra.txt"]);
+        f.keys("down");
+        assert_eq!(f.selected(), ["b.txt"]);
+    }
+
+    #[gpui::test]
+    fn esc_keeps_the_name_and_tab_goes_on(cx: &mut TestAppContext) {
+        let mut f = Fixture::new(cx, r"C:\work", small);
+        f.click(2, Modifiers::none());
+        f.keys("f2");
+        f.types("nothing");
+        f.keys("escape");
+        assert_eq!(f.field(), None);
+        assert!(f.exists(r"C:\work\a.txt"));
+        f.keys("f2");
+        f.types("first");
+        f.keys("tab");
+        f.until("the next one is edited", |tab| {
+            tab.renaming
+                .as_ref()
+                .is_some_and(|renaming| tab.row_of_slot(renaming.slot) == Some(3))
+        });
+        assert_eq!(f.field(), Some(("b.txt".into(), "b".into())));
+        assert!(f.exists(r"C:\work\first.txt"));
+    }
+
+    #[gpui::test]
+    fn names_that_cannot_be(cx: &mut TestAppContext) {
+        let mut f = Fixture::new(cx, r"C:\work", small);
+        f.click(2, Modifiers::none());
+        f.keys("f2");
+        // Refused characters never arrive.
+        f.types("x");
+        f.types("?");
+        assert_eq!(f.field().map(|field| field.0), Some("x.txt".into()));
+        f.keys("backspace");
+        f.types("b");
+        f.keys("enter");
+        // `b.txt` is there already, so the field stays open.
+        assert_eq!(f.field().map(|field| field.0), Some("b.txt".into()));
+        assert!(f.exists(r"C:\work\a.txt"));
+    }
+
+    #[gpui::test]
+    fn a_new_folder_wants_a_name(cx: &mut TestAppContext) {
+        let mut f = Fixture::new(cx, r"C:\work", small);
+        f.keys("ctrl-shift-n");
+        f.until("the name is edited", |tab| tab.renaming.is_some());
+        assert_eq!(f.field(), Some(("New folder".into(), "New folder".into())));
+        f.types("reports");
+        f.keys("enter");
+        f.until("the name is saved", |tab| tab.renaming.is_none());
+        assert!(f.exists(r"C:\work\reports"));
+    }
+
+    #[gpui::test]
+    fn deleting_goes_on_with_the_next_item(cx: &mut TestAppContext) {
+        let mut f = Fixture::new(cx, r"C:\work", small);
+        f.click(4, Modifiers::none()); // c.txt
+        f.click(5, ctrl()); // d.txt
+        f.keys("shift-delete");
+        // The question starts on Cancel.
+        f.keys("enter");
+        assert!(f.exists(r"C:\work\c.txt"));
+        f.keys("shift-delete");
+        f.keys("shift-tab"); // to "Delete permanently"
+        f.keys("enter");
+        f.until("they are gone", |tab| {
+            let listing = tab.listing.as_ref().expect("a folder");
+            listing.snapshot.len() == 10 && listing.selection.len() == 1
+        });
+        assert!(!f.exists(r"C:\work\c.txt") && !f.exists(r"C:\work\d.txt"));
+        assert_eq!(f.selected(), ["e.txt"]);
+    }
+
+    #[gpui::test]
+    fn copies_arrive_and_are_selected(cx: &mut TestAppContext) {
+        let mut f = Fixture::new(cx, r"C:\work", small);
+        f.click(2, Modifiers::none());
+        f.click(3, ctrl());
+        f.keys("ctrl-c");
+        // Into the same folder: new names, and no question.
+        f.keys("ctrl-v");
+        f.until("the copies are selected", |tab| {
+            let listing = tab.listing.as_ref().expect("a folder");
+            listing.snapshot.len() == 14 && listing.selection.len() == 2
+        });
+        assert_eq!(f.selected(), ["a - Copy.txt", "b - Copy.txt"]);
+        // Undo takes them away again.
+        f.click(4, Modifiers::none());
+        f.keys("ctrl-x");
+        f.settle();
+        f.keys("home");
+        f.keys("enter");
+        f.loaded();
+        let target = f.place();
+        f.keys("ctrl-v");
+        f.until("the cut file is here", |tab| {
+            let listing = tab.listing.as_ref().expect("a folder");
+            listing.snapshot.len() == 1 && listing.selection.len() == 1
+        });
+        let moved = f.selected().remove(0);
+        assert!(f.exists(&format!(r"{target}\{moved}")));
+        assert!(!f.exists(&format!(r"C:\work\{moved}")));
+        assert!(f.has(&moved));
+    }
+
+    #[gpui::test]
+    fn the_menu_opens_at_the_item(cx: &mut TestAppContext) {
+        let mut f = Fixture::new(cx, r"C:\work", small);
+        let row = f.row(3);
+        f.cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
+        f.settle();
+        // Selected on the way down, and the menu comes on the way up.
+        assert_eq!(f.selected(), ["b.txt"]);
+        let open = |f: &mut Fixture| {
+            f.cx.update(|window, cx| {
+                !bex_workbench::OverlayStack::of(window, cx)
+                    .read(cx)
+                    .is_empty()
+            })
+        };
+        assert!(!open(&mut f));
+        f.cx.simulate_mouse_up(row, MouseButton::Right, Modifiers::none());
+        f.settle();
+        assert!(open(&mut f));
+        f.keys("escape");
+        assert!(!open(&mut f));
+        f.keys("shift-f10");
+        assert!(open(&mut f));
+    }
 }

@@ -16,8 +16,8 @@ use bex_workbench::{
     StatusText, TabEvent, TabItem, TabRequest, TabSelection, Workbench,
 };
 use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels, Render, SharedString,
-    Task, WeakEntity, Window, px,
+    AnyWindowHandle, App, Context, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels,
+    Point, Render, SharedString, Task, WeakEntity, Window, px,
 };
 use serde_json::Value;
 
@@ -27,7 +27,9 @@ use crate::{
     keys::TypeAhead,
     listing::{Kept, Listing, Wake, next_wakes},
     messages, mouse,
+    rename::Renaming,
     shared::Shared,
+    work::{Expected, Leaving},
 };
 
 /// The id of the tab kind. It is saved in the session.
@@ -82,6 +84,18 @@ pub struct FilesTab {
     pub(crate) row_height: Pixels,
     /// Physical pixels in one of ours, when it was drawn last.
     pub(crate) scale: f32,
+    pub(crate) window: AnyWindowHandle,
+    /// Grows with everything the person selects.
+    pub(crate) choices: usize,
+    pub(crate) expected: Option<Expected>,
+    pub(crate) leaving: Option<Leaving>,
+    pub(crate) renaming: Option<Renaming>,
+    /// Waits to see whether a second click becomes a double click.
+    pub(crate) second_click: Option<Task<()>>,
+    /// The right button went down in the list.
+    pub(crate) right_button: bool,
+    /// Where the last context menu opened, in the window.
+    pub(crate) menu_at: Point<Pixels>,
     /// For the performance log: what the next frame shows for the first time.
     pub(crate) to_mark: Option<&'static str>,
 }
@@ -139,6 +153,14 @@ impl FilesTab {
             search: None,
             row_height: cx.theme().sizes.row_height,
             scale: window.scale_factor(),
+            window: window.window_handle(),
+            choices: 0,
+            expected: None,
+            leaving: None,
+            renaming: None,
+            second_click: None,
+            right_button: false,
+            menu_at: Point::default(),
             to_mark: None,
         };
         tab.icon = tab.place_icon(cx);
@@ -236,6 +258,8 @@ impl FilesTab {
         self.search = None;
         self.typed.forget();
         self.pointer = mouse::Pointer::default();
+        (self.expected, self.leaving) = (None, None);
+        (self.renaming, self.second_click) = (None, None);
         self.page.focus_first();
         self.icon = self.place_icon(cx);
         let location = self.place().clone();
@@ -376,12 +400,15 @@ impl FilesTab {
         } else if finished && !was_finished {
             cx.emit(TabEvent::Commands); // what can be done here is known now
         }
+        self.items_left(cx);
+        self.items_arrived(cx);
         cx.emit(TabEvent::Status);
         cx.notify();
     }
 
     /// The selection, the focus or both were changed by the person.
     pub(crate) fn selection_changed(&mut self, cx: &mut Context<Self>) {
+        self.choices += 1;
         if let Some(listing) = &mut self.listing {
             listing.fresh = false;
             listing.restore = None;
@@ -723,8 +750,8 @@ impl TabItem for FilesTab {
         commands::folders_menu(folder, next, cx)
     }
 
-    fn command_bar(&self, _: &App) -> CommandBarLayout {
-        commands::bar()
+    fn command_bar(&self, cx: &App) -> CommandBarLayout {
+        commands::bar(!self.archives(cx).is_empty())
     }
 
     fn status(&self, cx: &App) -> Vec<StatusText> {

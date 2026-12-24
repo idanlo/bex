@@ -176,6 +176,10 @@ impl FilesTab {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.renaming.is_some() {
+            return; // letters belong to the name
+        }
+        self.second_click = None;
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
         if modifiers.control || modifiers.alt || modifiers.platform {
