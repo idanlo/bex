@@ -312,13 +312,16 @@ pub(crate) fn accept_drops(
     }
 }
 
+/// Takes the paths of dropped files.
+type TakePaths = Rc<dyn Fn(&[LocalPath], &mut Window, &mut App)>;
+
 /// An element under the pointer that takes files by their names. See [`take_dropped_paths`].
 #[derive(Clone)]
 pub struct PathTaker {
     /// The tag beside the pointer: "Paste path".
     pub tag: SharedString,
     /// Takes them.
-    pub take: Rc<dyn Fn(&[LocalPath], &mut Window, &mut App)>,
+    pub take: TakePaths,
 }
 
 #[derive(Default)]
