@@ -5,7 +5,9 @@ use std::{collections::HashMap, ops::ControlFlow};
 use bex_core::{Location, backend::Backends, error::Result, job::Cancel, location::ConnId};
 use bex_s3::Action;
 use bex_ui::IconName;
-use bex_workbench::{MenuEntry, MenuItem, NavNode, NavSection, OpenIn, Workbench, nav_key};
+use bex_workbench::{
+    AppState, MenuEntry, MenuItem, NavNode, NavSection, OpenIn, Workbench, nav_key,
+};
 use gpui::{App, Context, Entity, SharedString, Subscription, Task, Window};
 
 use crate::{
@@ -23,7 +25,6 @@ const MOST_REQUESTS: usize = 10;
 
 pub(crate) struct S3Section {
     places: Entity<S3Places>,
-    expanded: bool,
     /// The rows that were opened, by id.
     branches: HashMap<SharedString, Branch>,
     /// The way to where the current tab is. Rows open along it as they become known.
@@ -72,10 +73,28 @@ impl S3Section {
         cx.observe(&places, |_, _, cx| cx.notify()).detach();
         Self {
             places,
-            expanded: true,
             branches: HashMap::new(),
             revealing: Vec::new(),
             _changes: changes,
+        }
+    }
+
+    /// Whether the section itself is open. Bex remembers it for the next start.
+    fn is_open(cx: &App) -> bool {
+        !AppState::get(cx)
+            .closed_sections
+            .iter()
+            .any(|id| id == HEADER)
+    }
+
+    fn set_open(open: bool, cx: &mut App) {
+        if open != Self::is_open(cx) {
+            AppState::update(cx, |state| {
+                state.closed_sections.retain(|id| id != HEADER);
+                if !open {
+                    state.closed_sections.push(HEADER.into());
+                }
+            });
         }
     }
 
@@ -303,7 +322,7 @@ impl NavSection for S3Section {
             .map(|folder| self.location_node(folder, cx))
             .collect();
         rows.push(NavNode::new(ADD, "Add S3 location\u{2026}", IconName::Add));
-        vec![NavNode::header(HEADER, "S3", self.expanded, rows)]
+        vec![NavNode::header(HEADER, "S3", Self::is_open(cx), rows)]
     }
 
     fn set_expanded(
@@ -314,7 +333,7 @@ impl NavSection for S3Section {
         cx: &mut Context<Self>,
     ) {
         if id == HEADER {
-            self.expanded = expanded;
+            Self::set_open(expanded, cx);
         } else if expanded {
             if let Some(folder) = self.find(id, cx) {
                 self.open(&folder, cx);
@@ -354,7 +373,7 @@ impl NavSection for S3Section {
             .iter()
             .any(|folder| keys.contains(&nav_key(&folder.location)));
         if mine {
-            self.expanded = true;
+            Self::set_open(true, cx);
             self.revealing = keys.to_vec();
             self.continue_reveal(cx);
             cx.notify();
@@ -445,5 +464,49 @@ impl NavSection for S3Section {
             );
         }
         entries
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bex_core::backend::Backends;
+    use bex_platform::Services;
+    use bex_settings::{Connections, Store};
+    use gpui::{AppContext as _, TestAppContext};
+
+    use super::*;
+    use crate::state::{Setup, places};
+
+    #[gpui::test]
+    fn a_closed_section_stays_closed(cx: &mut TestAppContext) {
+        let services = Services::fallback();
+        let store = Store::in_memory(Connections::default());
+        let setup = Setup {
+            s3: bex_s3::S3::new(store.clone(), services.secrets.clone()),
+            store,
+            format: services.format.clone(),
+            backends: Backends::new(),
+        };
+        cx.update(|cx| {
+            bex_ui::Theme::init(bex_ui::ThemeChoice::Dark, cx);
+            bex_workbench::init(cx);
+            crate::init(setup, cx);
+        });
+        let is_open = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                // A new one, as after the next start.
+                let section = cx.new(|cx| S3Section::new(places(cx), cx));
+                section.read(cx).nodes(cx)[0].expanded
+            })
+        };
+        assert_eq!(is_open(cx), Some(true));
+        let mut window = cx.add_empty_window();
+        window.update(|window, cx| {
+            let section = cx.new(|cx| S3Section::new(places(cx), cx));
+            section.update(cx, |section, cx| {
+                section.set_expanded(&HEADER.into(), false, window, cx);
+            });
+        });
+        assert_eq!(is_open(cx), Some(false));
     }
 }
