@@ -911,8 +911,8 @@ impl StorageTab {
         }
     }
 
-    /// Whether an item has a tile or a row that is there now. Next to the preview pane there is no room for the list, and
-    /// a small map has no room for the smallest tiles.
+    /// Whether an item has a tile or a row that is there now. A narrow window has no room for the list, and a small map
+    /// has none for the smallest tiles.
     fn is_on_screen(&self, node: NodeId, board: &Board, cx: &App) -> bool {
         self.map.read(cx).has_tile(node, &board.tree) || self.is_wide && board.has_row(node)
     }

@@ -942,7 +942,7 @@ fn a_folder_goes_with_what_the_filter_hides_only_after_a_question(cx: &mut TestA
     assert_eq!(fixture.asked(), [(sam, false)]);
 }
 
-/// The preview pane takes the room of the list, and with it the row of what is selected.
+/// A narrow window has no room for the list, and with it goes the row of what is selected.
 #[gpui::test]
 fn an_item_without_a_tile_or_a_row_goes_only_after_a_question(cx: &mut TestAppContext) {
     let mut fixture = Fixture::on(disk_with_notes(), cx, Some(r"C:\"));
@@ -955,7 +955,7 @@ fn an_item_without_a_tile_or_a_row_goes_only_after_a_question(cx: &mut TestAppCo
     fixture.rest();
     assert!(!fixture.has("storage.largest"));
     let notes = r"C:\Work\2025\notes".to_owned();
-    // The pane shows it, so it stays selected.
+    // Quick Look can still show it, so it stays selected.
     assert_eq!(fixture.picked().as_ref(), Some(&notes));
     fixture.press("delete");
     assert!(fixture.has("dialog.delete"));
