@@ -11,6 +11,7 @@
 //! | `BEX_DATA_DIR` | Where settings and logs go. `%LOCALAPPDATA%\Bex` when it is not set |
 //! | `BEX_LOG` | `error`, `warn`, `info`, `debug` or `trace`. `info` when it is not set |
 //! | `BEX_THEME` | `light` or `dark` instead of what Windows says |
+//! | `BEX_STORAGE` | For tests until places can be given on the command line: what takes up space there, in the first tab |
 //! | `BEX_LAYOUT` | For tests until there are settings, with commas between: `side` or `collapsed` puts the tabs down the side, `preview` shows the preview pane |
 #![windows_subsystem = "windows"]
 
@@ -21,6 +22,8 @@ mod system_look;
 
 use std::time::Instant;
 
+use bex_core::{Location, backend::Backends};
+use bex_platform::{Services, register_disks};
 use bex_ui::{Theme, ThemeChoice, gallery::Gallery};
 use bex_workbench::{ShellLayout, WindowRequest, open_window};
 use gpui::{
@@ -68,6 +71,10 @@ fn theme_choice() -> ThemeChoice {
 fn open_workbench(started: Instant, cx: &mut App) {
     bex_workbench::init(cx);
     placeholder::init(cx);
+    let services = Services::new();
+    let backends = Backends::new();
+    register_disks(&backends);
+    bex_storage_ui::init(&backends, &services, cx);
     let layout = std::env::var("BEX_LAYOUT").unwrap_or_default();
     if !layout.is_empty() {
         ShellLayout::update(cx, |shell| {
@@ -81,7 +88,12 @@ fn open_workbench(started: Instant, cx: &mut App) {
             }
         });
     }
-    let opening = open_window(WindowRequest::default(), cx);
+    let mut request = WindowRequest::default();
+    let storage = std::env::var("BEX_STORAGE").unwrap_or_default();
+    if let Ok(place) = Location::parse(&storage) {
+        request.tabs = vec![bex_storage_ui::request(place)];
+    }
+    let opening = open_window(request, cx);
     cx.spawn(async move |cx| {
         let window = match opening.await {
             Ok(window) => window,
