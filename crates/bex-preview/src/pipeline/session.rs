@@ -352,15 +352,16 @@ impl<P: Clone> Session<P> {
         self.want(want, doc);
     }
 
-    /// Whether all rows of the current table can be read because somebody looks at the first ones. Over a network that
-    /// may be the whole file, and out of an archive all of it in memory.
+    /// Whether all rows of the current table can be read because somebody looks at the first ones. From a server that
+    /// may be the whole file, and out of an archive all of it in memory, unless it is there already.
     fn can_read_all(&self) -> bool {
         self.current.as_ref().is_some_and(|current| {
             let source = current.task.opened.get().map(|opened| &opened.source);
             // Until then the job that opened the file is at it.
             current.stage == Stage::Done
                 && source.is_some_and(|source| {
-                    source.reach() != Reach::Remote && !source.keeps_what_it_reads()
+                    let there = source.held_bytes() as u64 >= source.len();
+                    source.reach() != Reach::Remote && (there || !source.keeps_what_it_reads())
                 })
         })
     }
