@@ -75,14 +75,14 @@ pub(crate) fn read(
         encoding,
         &mut contents,
         cancel,
-        &mut |_, _, _| Ok(()),
+        &mut |_, _, _| Ok(Rest::Gone),
     )?;
     contents.tree.finish();
     Ok(contents)
 }
 
 /// Goes through a tar that can only be read from start to end. `f` gets every file in it with its data, and may leave
-/// the data unread.
+/// the data unread. It ends soon after `cancel`, whatever is in the archive.
 pub(crate) fn stream(
     reader: impl Read,
     encoding: Option<Encoding>,
@@ -99,6 +99,7 @@ pub(crate) fn stream(
         left: &left,
     });
     let entries = archive.entries().map_err(from_decoder)?;
+    let mut scrap = vec![0; 64 * 1024];
     walk(
         entries,
         &left,
@@ -107,9 +108,16 @@ pub(crate) fn stream(
         cancel,
         &mut |contents, id, entry| {
             f(contents, id, entry)?;
-            // Skipped here and not by the iterator, which only gets a small ration.
-            io::copy(entry, &mut io::sink()).map_err(from_decoder)?;
-            Ok(())
+            // The iterator skips what is left of a file with holes, and sees only what is stored. Reading it here would
+            // make up the holes, and a hundred bytes can claim to hold exabytes of them.
+            if contents.tree.items[id as usize].flags & SPARSE != 0 {
+                return Ok(Rest::Left);
+            }
+            // The others here, so that damage is this file's.
+            while entry.read(&mut scrap).map_err(from_decoder)? > 0 {
+                cancel.check()?;
+            }
+            Ok(Rest::Gone)
         },
     )?;
     drop(archive);
@@ -117,7 +125,13 @@ pub(crate) fn stream(
     Ok(())
 }
 
-type Each<'f, 'a, R> = &'f mut dyn FnMut(&mut Contents, u32, &mut Entry<'a, R>) -> Result<()>;
+/// Whether the iterator will read over the data of an entry to get to the next one.
+enum Rest {
+    Gone,
+    Left,
+}
+
+type Each<'f, 'a, R> = &'f mut dyn FnMut(&mut Contents, u32, &mut Entry<'a, R>) -> Result<Rest>;
 
 fn walk<'a, R: Read>(
     mut entries: tar::Entries<'a, R>,
@@ -127,9 +141,11 @@ fn walk<'a, R: Read>(
     cancel: &Cancel,
     f: Each<'_, 'a, R>,
 ) -> Result<()> {
+    // What the iterator reads over before it gets to the next header.
+    let mut rest = 0;
     loop {
         cancel.check()?;
-        left.set(LARGEST_HEADERS);
+        left.set(LARGEST_HEADERS.saturating_add(rest));
         let entry = entries.next();
         left.set(u64::MAX);
         let mut entry = match entry {
@@ -139,6 +155,11 @@ fn walk<'a, R: Read>(
         };
         let kind = entry.header().entry_type();
         let folder = kind.is_dir();
+        rest = if kind.is_gnu_sparse() {
+            entry.header().entry_size().unwrap_or(0) // `size` counts the holes
+        } else {
+            entry.size()
+        };
         if kind.is_pax_global_extensions() || kind.as_byte() == b'V' {
             continue; // remarks about the whole archive
         }
@@ -178,16 +199,19 @@ fn walk<'a, R: Read>(
             item.size = 0;
         }
         item.what = what;
-        if let Some(Added::Item(id)) = contents.add(&name, folder, item)
-            && let Err(e) = f(contents, id, &mut entry)
-        {
+        let Some(Added::Item(id)) = contents.add(&name, folder, item) else {
+            continue;
+        };
+        match f(contents, id, &mut entry) {
+            Ok(Rest::Gone) => rest = 0,
+            Ok(Rest::Left) => {}
             // Anything but damaged data has nothing to do with the archive.
-            if !crate::error::is_damaged(&e) {
-                return Err(e);
+            Err(e) if !crate::error::is_damaged(&e) => return Err(e),
+            Err(e) => {
+                let path = contents.tree.path(Node::Item(id));
+                contents.problems.add(path, Why::Failed(e.clone()));
+                return stop(contents, e);
             }
-            let path = contents.tree.path(Node::Item(id));
-            contents.problems.add(path, Why::Failed(e.clone()));
-            return stop(contents, e);
         }
     }
 }
@@ -204,7 +228,7 @@ fn stop(contents: &mut Contents, e: Error) -> Result<()> {
 
 /// The file that a hard link means. Its own target if it is a hard link itself.
 fn original(tree: &Tree, path: &str) -> Option<u32> {
-    let path = split(path, Separators::Slash)?.join("/");
+    let path = split(path, Separators::Slash).ok()?.join("/");
     let Some(Node::Item(id)) = tree.find(&path) else {
         return None;
     };

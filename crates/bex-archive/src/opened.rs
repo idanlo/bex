@@ -18,8 +18,9 @@ use crate::{
     format::{self, Codec, Format},
     names::{Encoding, Separators},
     out::{SMALL, read_small},
+    pipe,
     sevenz::{self, Blocks, NO_BLOCK, NO_CRC},
-    source::{Cancellable, Section, Source, Spool, copy, cut},
+    source::{Cancellable, Section, Source, Spool, cut},
     tar::{self, SPARSE},
     tree::{Item, Stamp, Tree, What},
     zip::{self, ENCRYPTED},
@@ -123,11 +124,14 @@ impl Opened {
     /// Lists a packed tar by unpacking all of it, and keeps what was unpacked so that its files can be read
     /// afterwards. If it is larger than `most`, only the list is made. Other archives come back as they are.
     ///
+    /// It isn't kept either if it is suspiciously large for its archive: nobody should lose gigabytes of disk space by
+    /// looking into a download.
+    ///
     /// `progress` is called for every file with what is known so far, which is how a list can grow on the screen.
     pub fn unpack_tar(
         self,
         encoding: Option<Encoding>,
-        most: u64,
+        most: impl FnOnce() -> u64,
         cancel: &Cancel,
         progress: &mut dyn FnMut(&Contents),
     ) -> Result<Self> {
@@ -138,7 +142,7 @@ impl Opened {
         let mut tee = Tee {
             inner: format::decoder(codec, section, threads())?,
             copy: Some(Spool::default()),
-            most,
+            most: most().min(suspicious(self.index.packed)),
         };
         let mut contents = tar::contents();
         tar::stream(
@@ -169,6 +173,20 @@ impl Opened {
         &self.index.contents.tree
     }
 
+    /// What is wrong with a file whose sizes can't be true. Found without reading it, so that it doesn't count when
+    /// somebody adds up how much will be unpacked.
+    pub fn damage(&self, item: &Item) -> Option<Error> {
+        match self.index.access {
+            Access::Zip => zip::damage(item, self.source.len()),
+            Access::Tar if item.flags & SPARSE == 0 => {
+                let end = item.at.checked_add(item.size);
+                let there = end.is_some_and(|end| end <= self.source.len());
+                (!there).then(|| damaged("it ends too early"))
+            }
+            _ => None,
+        }
+    }
+
     /// Calls `f` with the unpacked contents of one file. Kind `Auth` if the password is missing or wrong.
     ///
     /// In a 7z this unpacks everything before it in the same block, and in a packed tar everything before it.
@@ -182,6 +200,9 @@ impl Opened {
         let item = &self.tree().items[id as usize];
         if item.what == What::Link {
             return Err(Error::unsupported().with_text("link"));
+        }
+        if let Some(damage) = self.damage(item) {
+            return Err(damage);
         }
         match &self.index.access {
             Access::Zip => zip::with_reader(&self.source, item, password, f),
@@ -252,18 +273,18 @@ impl Opened {
         }
     }
 
-    /// Opens one file for reading, or a part of it.
-    ///
-    /// Where the bytes can't be handed out as they are unpacked, they are unpacked up to the end of the range first:
-    /// into memory, or into a temporary file if there are many.
+    /// Opens one file for reading, or a part of it. A missing or wrong password is an error here, as far as it can be
+    /// told from the first megabyte, and otherwise at the end.
     pub fn open_read(
         &self,
         id: u32,
         range: Option<Range<u64>>,
         password: Option<&Secret>,
-        cancel: &Cancel,
     ) -> Result<Box<dyn Read + Send>> {
         let item = &self.tree().items[id as usize];
+        if let Some(damage) = self.damage(item) {
+            return Err(damage);
+        }
         match &self.index.access {
             Access::Zip if item.what != What::Link => {
                 if zip::is_plain(item) && item.method == zip::STORED && range.is_some() {
@@ -283,13 +304,10 @@ impl Opened {
             }
             _ => {}
         }
-        let end = range.as_ref().map_or(u64::MAX, |range| range.end);
-        let mut spool = Spool::default();
-        self.with_reader(id, password, cancel, &mut |reader| {
-            copy(&mut reader.take(end), &mut spool, cancel)?;
-            Ok(())
-        })?;
-        Ok(Box::new(Section::all(spool.finish()?).part(range)))
+        let (opened, password) = (self.clone(), password.cloned());
+        pipe::start(range, move |cancel, each| {
+            opened.with_reader(id, password.as_ref(), cancel, each)
+        })
     }
 
     /// Whether a password opens the files, by unpacking the smallest encrypted one. `Err` with kind `Auth` if not.
@@ -298,7 +316,8 @@ impl Opened {
     pub fn check_password(&self, password: Option<&Secret>, cancel: &Cancel) -> Result<()> {
         let items = self.tree().items.iter().zip(0..);
         let smallest = items
-            .filter(|(item, _)| item.flags & ENCRYPTED != 0 && item.packed + item.size > 0)
+            .filter(|(item, _)| item.flags & ENCRYPTED != 0 && (item.packed > 0 || item.size > 0))
+            .filter(|(item, _)| self.damage(item).is_none())
             .min_by_key(|(item, id)| match self.index.access {
                 // What comes before it in the block has to be unpacked as well.
                 Access::SevenZ(_) => u64::from(*id),
@@ -328,6 +347,16 @@ impl Opened {
             other => other,
         }
     }
+}
+
+/// Unpacking to more than this, and to more than so many times the size of the archive, is worth a question.
+const LARGE: u64 = 1_000_000_000;
+const LARGE_RATIO: u64 = 200;
+
+/// From how many bytes on it is suspicious that an archive of a size unpacks to so many: a log file does that, and an
+/// archive that is made to fill the disk.
+pub(crate) fn suspicious(packed: u64) -> u64 {
+    packed.saturating_mul(LARGE_RATIO).max(LARGE)
 }
 
 /// Threads for decoders that can use more than one.

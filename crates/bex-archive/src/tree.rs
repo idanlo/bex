@@ -15,7 +15,7 @@ use bex_core::{
 };
 use bex_platform::legacy::LocalTime;
 
-use crate::names::{Separators, fold, numbered, split};
+use crate::names::{BadPath, Separators, fold, numbered, split};
 
 /// Position of a folder in [`Tree::folders`].
 pub(crate) type FolderId = u32;
@@ -130,10 +130,21 @@ pub(crate) enum Node {
 pub(crate) enum Refused {
     /// Its path leads out of the archive.
     Outside,
+    /// Its path has too many folders or characters.
+    TooLong,
     /// It has no name.
     Nameless,
     /// The tree is full.
     TooMany,
+}
+
+impl From<BadPath> for Refused {
+    fn from(why: BadPath) -> Self {
+        match why {
+            BadPath::Outside => Self::Outside,
+            BadPath::TooLong => Self::TooLong,
+        }
+    }
 }
 
 /// Where an entry went.
@@ -202,6 +213,9 @@ impl Lists {
 
 /// More entries than this are refused. They would need more than a gigabyte of memory.
 const MOST: usize = 10_000_000;
+/// So are more letters in all names together. An honest archive needs about 20 for each name, and in a packed tar
+/// a name of 255 costs a hostile one next to nothing.
+const MOST_TEXT: usize = 256 << 20;
 
 impl Tree {
     pub fn new(separators: Separators) -> Self {
@@ -249,11 +263,13 @@ impl Tree {
     }
 
     fn keep(&mut self, name: &str) -> Option<Span> {
-        let start = u32::try_from(self.text.len()).ok()?;
-        u32::try_from(self.text.len() + name.len()).ok()?;
+        let start = self.text.len();
+        if start + name.len() > MOST_TEXT {
+            return None;
+        }
         self.text.push_str(name);
         Some(Span {
-            start,
+            start: start as u32,
             len: name.len() as u32,
         })
     }
@@ -319,18 +335,18 @@ impl Tree {
             let (above, name) = path.split_at(cut);
             if self.last.0 != above {
                 let mut parent = TOP;
-                for name in split(above, self.separators).ok_or(Refused::Outside)? {
+                for name in split(above, self.separators)? {
                     parent = self.folder(parent, &name)?;
                 }
                 self.last = (above.to_owned(), parent);
             }
             let parent = self.last.1;
-            let mut names = split(name, self.separators).ok_or(Refused::Outside)?;
+            let mut names = split(name, self.separators)?;
             let name = names.pop().ok_or(Refused::Nameless)?;
             return self.file(parent, &name, item);
         }
         let mut id = TOP;
-        for name in split(path, self.separators).ok_or(Refused::Outside)? {
+        for name in split(path, self.separators)? {
             id = self.folder(id, &name)?;
         }
         if id == TOP {
@@ -545,14 +561,20 @@ mod tests {
     #[test]
     fn entries_that_have_no_place() {
         let mut tree = Tree::new(Separators::Both);
-        let mut add = |path, folder| tree.add(path, folder, Item::default());
+        let mut add = |path: &str, folder| tree.add(path, folder, Item::default());
         assert_eq!(add("../x", false), Err(Refused::Outside));
         assert_eq!(add("a/../../x/", true), Err(Refused::Outside));
         assert_eq!(add("", false), Err(Refused::Nameless));
         assert_eq!(add("./", true), Err(Refused::Nameless));
         assert_eq!(add("/", false), Err(Refused::Nameless));
         assert_eq!(add("..", false), Err(Refused::Outside));
+        assert_eq!(add(&"a/".repeat(100_000), true), Err(Refused::TooLong));
+        assert_eq!(
+            add(&("a/".repeat(100_000) + "f"), false),
+            Err(Refused::TooLong)
+        );
         assert_eq!(add("C:/ok", false), Ok(Added::Item(0)));
+        assert_eq!(tree.folders.len(), 1); // nothing was made for the ones that were refused
     }
 
     #[test]
