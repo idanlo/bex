@@ -6,6 +6,7 @@
 #   tools/bench-kit arm64 --bex ~/.cache/bex/out/<stage>/bex.exe               the one for the test VMs
 #   tools/bench-kit --pack x64 --bex ...       only the texts and the zip again, around the BexBench.exe that is there
 #
+# --to FOLDER puts it there instead of into ~/.cache/bex/bench, to try a change of the kit itself.
 # Out come ~/.cache/bex/bench/BexBench-<version>-<x64|arm64>/, the zip beside it, and a file with the SHA-256 sums.
 # Copying, deleting and zips are measured with the engine inside BexBench.exe. So bex.exe must have the version of this
 # checkout and must be built from the same engine crates; its commit is read from its version resource, or from
@@ -13,17 +14,18 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 SOURCE="crates/bex-bench/kit"
-PACK=""; KIND=""; BEX=""; COMMIT=""
+PACK=""; KIND=""; BEX=""; COMMIT=""; INTO=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --pack) PACK=1; shift ;;
     --bex) BEX="$2"; shift 2 ;;
     --commit) COMMIT="$2"; shift 2 ;;
+    --to) INTO="$2"; shift 2 ;;
     x64|arm64) KIND="$1"; shift ;;
     *) echo "bench-kit: unknown word $1" >&2; exit 2 ;;
   esac
 done
-[ -n "$KIND" ] && [ -n "$BEX" ] || { sed -n '2,12s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+[ -n "$KIND" ] && [ -n "$BEX" ] || { sed -n '2,13s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 [ -f "$BEX" ] || { echo "bench-kit: there is no $BEX" >&2; exit 1; }
 VERSION="$(cargo pkgid --offline -p bex-bench | sed 's/.*[@#]//')"
 
@@ -72,7 +74,9 @@ fi
 # The results name the commit, because the kit has Bex's engine for copying and zips inside.
 BEX_BENCH_COMMIT="$(git rev-parse --short=12 HEAD)"
 [ -z "$(git status --porcelain -uno)" ] || BEX_BENCH_COMMIT="$BEX_BENCH_COMMIT with changes"
-export BEX_BENCH_COMMIT
+# Which bex.exe has the same engine: the check above is only about this one.
+BEX_BENCH_BEX="$(shasum -a 256 < "$BEX" | cut -d' ' -f1)"
+export BEX_BENCH_COMMIT BEX_BENCH_BEX
 # The licences of the libraries inside. Bex's own list has them all as long as the kit uses nothing that Bex does not.
 NOTICES="crates/bex-app/resources/third-party-notices.txt"
 crates_of() {
@@ -82,19 +86,22 @@ OTHERS="$(comm -23 <(crates_of -p bex-bench) <(crates_of -p bex-app -p bex-cli) 
 [ -z "$OTHERS" ] || { printf 'bench-kit: not in %s:\n%s\n' "$NOTICES" "$OTHERS" >&2; exit 1; }
 
 NAME="BexBench-$VERSION-$KIND"
-TO="$HOME/.cache/bex/bench/$NAME"
+STAGE="bench-$KIND"
+# A kit that is only tried out stays away from the stage of the real one.
+[ -z "$INTO" ] || STAGE="$(basename "$PWD")-bench-$KIND"
+TO="${INTO:-$HOME/.cache/bex/bench}/$NAME"
 if [ -n "$PACK" ]; then
   [ -f "$TO/BexBench.exe" ] || { echo "bench-kit: no program in $TO yet" >&2; exit 1; }
 elif [ "$KIND" = x64 ]; then
   # Without this the exe names the folders of whoever built it.
   CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="--remap-path-prefix=$HOME=/b" \
-    tools/build-win --release --x64 --stage bench-x64 -p bex-bench
+    tools/build-win --release --x64 --stage "$STAGE" -p bex-bench
 else
   # The same flags would compile everything below it once more, and this one never leaves this Mac.
-  tools/build-win --release --stage bench-arm64 -p bex-bench
+  tools/build-win --release --stage "$STAGE" -p bex-bench
 fi
 mkdir -p "$TO"
-[ -n "$PACK" ] || cp "$HOME/.cache/bex/out/bench-$KIND/BexBench.exe" "$TO/"
+[ -n "$PACK" ] || cp "$HOME/.cache/bex/out/$STAGE/BexBench.exe" "$TO/"
 cp "$BEX" "$TO/bex.exe"
 chmod 644 "$TO/BexBench.exe" "$TO/bex.exe"
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
@@ -112,6 +119,8 @@ folder, kind, version, home = sys.argv[1:]
 data = open(os.path.join(folder, 'BexBench.exe'), 'rb').read()
 if f'BexBench {version}'.encode() not in data:
     sys.exit(f'bench-kit: BexBench.exe is not {version}. Leave out --pack')
+if hashlib.sha256(open(os.path.join(folder, 'bex.exe'), 'rb').read()).hexdigest().encode() not in data:
+    sys.exit('bench-kit: BexBench.exe was packed with another bex.exe. Leave out --pack')
 pe = struct.unpack_from('<I', data, 0x3c)[0]
 if kind == 'x64':
     low = data.lower()

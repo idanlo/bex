@@ -35,7 +35,9 @@ use crate::{
     Fail, Options,
     data::{self, Amounts, Home, SEED},
     html,
-    report::{Fact, LISTENER, Line, Private, Report, Row, Scenario, Turn, Unit},
+    report::{
+        Fact, LISTENER, Line, Private, Report, Row, Scenario, Turn, Unit, engine_fact, engine_note,
+    },
     stop,
 };
 
@@ -63,6 +65,14 @@ const COMMIT: &str = match option_env!("BEX_BENCH_COMMIT") {
     Some(commit) => commit,
     None => "unknown",
 };
+/// The SHA-256 of the bex.exe that `tools/bench-kit` packed this kit with, after it had compared the engine's source.
+const PACKED_WITH: Option<&str> = option_env!("BEX_BENCH_BEX");
+
+/// The numbers of File Explorer's memory. "The kit's first window", because the person has had one before it: the one of
+/// the kit's folder.
+const ADDED: &str = "added by the kit's first window";
+const BEFORE: &str = "before the kit opened a window of it";
+const WITH: &str = "all of it, with the kit's first window";
 
 pub fn main(options: Options) -> ExitCode {
     // Before the first line is printed: from then on a click could stop it.
@@ -73,13 +83,19 @@ pub fn main(options: Options) -> ExitCode {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
     facts::listen_for_stop();
-    let result = run(&options);
+    let mut has_tables = false;
+    let result = run(&options, &mut has_tables);
     // The time in it stands still from now on.
     console::title("Bex benchmark");
     let code = match result {
         Ok(()) => 0,
         Err(fail) if fail.stopped => {
             eprintln!("\nStopped. Nothing was left behind.");
+            if !has_tables {
+                eprintln!(
+                    "There are no results: it was stopped before the first table was finished."
+                );
+            }
             3
         }
         Err(fail) => {
@@ -96,7 +112,8 @@ pub fn main(options: Options) -> ExitCode {
     ExitCode::from(code)
 }
 
-fn run(options: &Options) -> Result<(), Fail> {
+/// `has_tables` says whether any table was finished, also if the run did not reach its end.
+fn run(options: &Options, has_tables: &mut bool) -> Result<(), Fail> {
     if !facts::is_alone() {
         return Err(Fail::new("another benchmark is running on this PC"));
     }
@@ -167,6 +184,7 @@ fn run(options: &Options) -> Result<(), Fail> {
         bench.close_what_is_left();
         // Also half a run is worth keeping, and says that it is one.
         let written = bench.write(&results, measured.as_ref().err());
+        *has_tables = !bench.report.scenarios.is_empty();
         measured.and(written)
     });
     stop::cleaning();
@@ -283,6 +301,8 @@ struct Bench<'a> {
     alone: Option<f64>,
     /// How fresh the process of File Explorer was before the run.
     fresh: Fresh,
+    /// The bex.exe that is measured, if this kit was packed with it: then both have the same engine.
+    packed_with: Option<String>,
     /// How busy the PC was before the run, in percent.
     busy: f64,
     /// Whether somebody listened to accessibility events, and whether there was a screen reader, before the run.
@@ -397,6 +417,7 @@ impl<'a> Bench<'a> {
             memory: None,
             alone: None,
             fresh: Fresh::now(),
+            packed_with: None,
             busy: 0.0,
             listeners: facts::listeners(),
             bex_frame: Cell::default(),
@@ -612,8 +633,12 @@ impl<'a> Bench<'a> {
         let bex_version = version(bex);
         // With the build, as Properties, Details of bex.exe says it.
         let bex_build = facts::product(bex).unwrap_or_else(|| bex_version.clone());
+        let bex_sha = sha256(bex)?;
+        if PACKED_WITH == Some(bex_sha.as_str()) {
+            self.packed_with = Some(bex_build.clone());
+        }
         let mut facts = vec![
-            Fact::new("Bex", format!("{bex_build}, SHA-256 {}", sha256(bex)?)),
+            Fact::new("Bex", format!("{bex_build}, SHA-256 {bex_sha}")),
             Fact::new(
                 "File Explorer",
                 facts::explorer_version(&self.contenders[1].exe),
@@ -628,10 +653,10 @@ impl<'a> Bench<'a> {
             Fact::new(
                 "This kit",
                 format!(
-                    "BexBench {}, built from commit {COMMIT}, SHA-256 {}. Bex's engine for copying, deleting and zips is \
-                     the one built into this kit, not the bex.exe above",
+                    "BexBench {}, built from commit {COMMIT}, SHA-256 {}. {}",
                     env!("CARGO_PKG_VERSION"),
-                    sha256(&kit)?
+                    sha256(&kit)?,
+                    engine_fact(COMMIT, self.packed_with.as_deref())
                 ),
             ),
         ];
@@ -1050,7 +1075,7 @@ impl<'a> Bench<'a> {
                 "read from Windows about 3 seconds after the list was settled. Private: what is in memory and belongs to \
                  the program alone, the number in Task Manager. Working set: with what it shares with other programs. \
                  Committed: what Windows has promised it, in memory or not. {EXPLORER} was read before the kit had opened \
-                 any window of it, and again with its first one."
+                 a window of it, and again with the first one that the kit opened."
             ),
             unit: Unit::Megabytes,
             ..Scenario::default()
@@ -1058,30 +1083,43 @@ impl<'a> Bench<'a> {
         memory.notes.push(format!(
             "{EXPLORER} has its windows in the process that also is the desktop and the taskbar, and that process keeps \
              growing with every window. So there is one reading in a run of the kit, and not eight: a second one would \
-             count what the kit did before. The memory of one window alone can't be told; \"more than before\" is the nearest \
-             to it, and \"with its first window\" is all of it. Compare several runs of the kit, each after a restart."
+             count what the kit did before. The memory of one window alone can't be told; \"{ADDED}\" is the \
+             nearest to it. Compare several runs of the kit, each after a restart."
+        ));
+        memory.notes.push(format!(
+            "\"{BEFORE}\" does not mean that {EXPLORER} had never had one: whoever starts the kit has opened its folder \
+             in a window and closed it again. What {EXPLORER} loads for its very first window may be in that number then, \
+             and not in what was added."
         ));
         memory
             .notes
-            .push(format!("{BEX} is a new program in every run."));
-        let (more, with) = ("more than before", "with its first window");
+            .push(format!(
+            "{BEX} is a new program in every run, so its number is always the whole program with its window. In the short \
+             table it stands beside both numbers of {EXPLORER}. \"About the same\" there means less than a fifth apart."
+        ));
         let line = |kind: &str, what: &str| {
-            let remark = if what == more {
-                "what File Explorer's first window added: the steadier number, see the notes there"
-            } else if self.fresh.is_fresh() {
-                "all of File Explorer, with the desktop and the taskbar"
+            let is_whole = what == WITH;
+            let remark = is_whole && !self.fresh.is_fresh();
+            let task = if is_whole {
+                format!(
+                    "Memory of the whole program with that window open (for {EXPLORER}: with the desktop and the taskbar)"
+                )
             } else {
-                "File Explorer was not fresh: don't quote, see the notes there"
+                format!(
+                    "Memory that one open window with {files} files adds (for {BEX}: the whole program)"
+                )
             };
             Line {
-                task: format!("Memory, {files} files open: {kind}, {what}"),
+                task: format!("{task}, {kind}"),
                 bex: (BEX.into(), kind.into()),
                 explorer: (EXPLORER.into(), format!("{kind}, {what}")),
-                remark: Some(remark.into()),
+                remark: remark.then(|| {
+                    "but don't quote it: File Explorer was not fresh, see the notes there".into()
+                }),
             }
         };
         // First the one that stayed the same in a second run without a restart, when the other one doubled.
-        memory.summary = vec![line("private", more), line("private", with)];
+        memory.summary = vec![line("private", ADDED), line("private", WITH)];
         if let Some(warning) = self.fresh.warning() {
             memory.notes.insert(0, warning);
         }
@@ -1097,7 +1135,7 @@ impl<'a> Bench<'a> {
         let (mut before, start) = (read(shell)?, Instant::now());
         if before.private.is_none() {
             // The number that every Windows says stands in the short table as well then.
-            let lines = [line("committed", more), line("committed", with)];
+            let lines = [line("committed", ADDED), line("committed", WITH)];
             memory.summary.extend(lines);
             memory.notes.insert(0, NO_PRIVATE_NOTE.into());
         }
@@ -1134,11 +1172,10 @@ impl<'a> Bench<'a> {
             Err(e) if e.stopped => return Err(e),
             Err(e) => {
                 // Bex's memory is still worth reading.
-                for what in [
-                    "private, more than before",
-                    "private, with its first window",
-                ] {
-                    memory.row(EXPLORER, what).fail(&e.why);
+                for what in [ADDED, WITH] {
+                    memory
+                        .row(EXPLORER, &format!("private, {what}"))
+                        .fail(&e.why);
                 }
                 self.memory = Some(memory);
                 return Ok(());
@@ -1151,10 +1188,10 @@ impl<'a> Bench<'a> {
             place: 1,
         };
         let is_fresh = self.fresh.is_fresh();
-        let mut add = |what: &str, value: Option<f64>| {
-            let row = memory.row(EXPLORER, what);
+        let mut add = |kind: &str, what: &str, value: Option<f64>| {
+            let row = memory.row(EXPLORER, &format!("{kind}, {what}"));
             // What was there before is not in the growth.
-            if !is_fresh && !what.ends_with("more than before") {
+            if !is_fresh && what != ADDED {
                 row.caution = Some("not fresh, see the notes".into());
             }
             match value {
@@ -1167,25 +1204,24 @@ impl<'a> Bench<'a> {
         if is_one {
             let more = now.private.zip(before.private);
             let more = more.map(|(now, before)| mb(now) - mb(before));
-            add("private, more than before", more);
-            add("private, before any window", private(before));
+            add("private", ADDED, more);
+            add("private", BEFORE, private(before));
         }
-        add("private, with its first window", private(now));
-        add(
-            "working set, with its first window",
-            Some(mb(now.working_set)),
-        );
-        add("committed, with its first window", Some(mb(now.committed)));
+        add("private", WITH, private(now));
+        add("working set", WITH, Some(mb(now.working_set)));
+        add("committed", WITH, Some(mb(now.committed)));
         if is_one {
             let more = mb(now.committed) - mb(before.committed);
-            add("committed, more than before", Some(more));
+            add("committed", ADDED, Some(more));
         } else {
-            for what in ["private, more than before", "committed, more than before"] {
-                memory.row(EXPLORER, what).is_missing(NOT_ONE);
+            for kind in ["private", "committed"] {
+                memory
+                    .row(EXPLORER, &format!("{kind}, {ADDED}"))
+                    .is_missing(NOT_ONE);
             }
             memory.notes.push(format!(
                 "On this PC {EXPLORER} has its folder windows in a process of their own, apart from the desktop (\"Launch \
-                 folder windows in a separate process\" in its options). That process is new with its first window, so \
+                 folder windows in a separate process\" in its options). That process is new with its window, so \
                  there is nothing it was before, and its number is not the one that a PC with the usual setting gives."
             ));
         }
@@ -2191,7 +2227,9 @@ impl<'a> Bench<'a> {
         });
         for scenario in [&mut copying, &mut deleting] {
             scenario.rows.sort_by_key(|row| engine_order(&row.program));
-            scenario.notes.push(engine_note());
+            scenario
+                .notes
+                .push(engine_note(COMMIT, self.packed_with.as_deref()));
             scenario.notes.extend(pace.note());
         }
         copying.notes.push(
@@ -2362,7 +2400,9 @@ impl<'a> Bench<'a> {
             (&mut packing, &paces[1], "make"),
         ] {
             scenario.rows.sort_by_key(|row| engine_order(&row.program));
-            scenario.notes.push(engine_note());
+            scenario
+                .notes
+                .push(engine_note(COMMIT, self.packed_with.as_deref()));
             scenario.notes.extend(pace.note());
             scenario.summary.push(Line {
                 task: scenario.title.clone(),
@@ -2571,7 +2611,7 @@ const CLEAR: &str = "rows fully visible";
 const PAUSE: Duration = Duration::from_millis(300);
 
 /// What the process of File Explorer went through before this run. It keeps memory of every window that it ever had, and
-/// its number was twice as high in a second run without a restart, while Bex is a new program every time.
+/// its number was two to three times as high in a second run without a restart, while Bex is a new program every time.
 struct Fresh {
     /// This kit has opened windows of it before.
     used: bool,
@@ -2617,9 +2657,10 @@ impl Fresh {
         };
         Some(format!(
             "File Explorer was not freshly started: {why}. Its process keeps memory of every window that it ever had, so \
-             its whole memory is higher than after a restart (in a test it was twice as high in a second run), and Bex, which is a \
+             its whole memory is higher than after a restart (in tests a second run without a restart showed two to three \
+             times as much as the first), and Bex, which is a \
              new program every time, looks better than it should. Don't quote File Explorer's whole memory from this run, \
-             only \"more than before\". Restart the PC and run again."
+             only the memory that one open window adds. Restart the PC and run again."
         ))
     }
 }
@@ -2766,13 +2807,6 @@ fn already_running() -> String {
     format!(
         "{EXPLORER} runs all the time as the desktop and the taskbar: for it this is a new window, for {BEX} it is a whole \
          program."
-    )
-}
-
-fn engine_note() -> String {
-    format!(
-        "{BEX}'s engine is the code of commit {COMMIT}, built into this kit. It is not the bex.exe that is named above; in \
-         a bex.exe of the same commit it is the same code."
     )
 }
 
