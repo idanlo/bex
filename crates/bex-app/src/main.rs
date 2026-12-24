@@ -313,7 +313,10 @@ fn open_workbench(
                 window.on_next_frame(|_, _| perf::mark("first frame"));
                 let storage = std::env::var("BEX_STORAGE").unwrap_or_default();
                 if let Ok(place) = Location::parse(&storage) {
-                    bex_storage_ui::show(place, OpenIn::NewTab, window, cx);
+                    // Here the workbench is being updated, and a new tab updates it too.
+                    window.defer(cx, |window, cx| {
+                        bex_storage_ui::show(place, OpenIn::NewTab, window, cx);
+                    });
                 }
             })
             .ok();
