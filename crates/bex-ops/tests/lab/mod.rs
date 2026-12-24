@@ -144,10 +144,12 @@ impl MemFast {
 impl MemFast {
     fn real_path(&self, path: &LocalPath) -> Result<LocalPath> {
         self.0.stat(&local(path))?;
-        // `X:\...` is what `subst X: C:\` makes.
+        // `X:\...` is what `subst X: C:\` makes. The disk in memory takes it for another volume, which Windows doesn't.
+        // `C:\link` leads to `C:\` as well, and is on one volume with it here too.
         let text = path.display().into_owned();
         let real = text
             .strip_prefix(r"X:\")
+            .or_else(|| text.strip_prefix(r"C:\link\"))
             .map_or(text.clone(), |rest| format!(r"C:\{rest}"));
         LocalPath::parse(&real).ok_or_else(Error::unsupported)
     }
