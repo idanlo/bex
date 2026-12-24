@@ -7,7 +7,7 @@ use crate::model::{Cell, TableRow};
 /// Rows in a chunk. Only the last of a table has fewer.
 pub const ROWS: usize = 256;
 /// Characters of a cell that are kept. Nobody reads more in a grid.
-const LONGEST: usize = 512;
+pub const LONGEST: usize = 512;
 /// Columns that are kept. Excel allows 16,384, which is a trap when every row uses them.
 pub const COLUMNS: usize = 1024;
 
@@ -34,6 +34,13 @@ impl Chunk {
     /// Cells of the row that isn't ended yet.
     pub fn open_cells(&self) -> usize {
         self.ends.len() - self.rows.last().map_or(0, |end| *end as usize)
+    }
+
+    /// Takes back what was added since the last row ended.
+    pub fn drop_open_row(&mut self) {
+        self.ends.truncate(self.ends.len() - self.open_cells());
+        self.text
+            .truncate(self.end_before(self.ends.len()) as usize);
     }
 
     pub fn end_row(&mut self) {
@@ -99,6 +106,11 @@ impl Chunk {
         self.text.capacity() + (self.ends.capacity() + self.rows.capacity()) * size_of::<u32>()
     }
 
+    /// What it will hold once it has shrunk.
+    pub fn used(&self) -> usize {
+        self.text.len() + (self.ends.len() + self.rows.len()) * size_of::<u32>()
+    }
+
     /// Gives back the room that was reserved for more.
     pub fn shrink(&mut self) {
         self.text.shrink_to_fit();
@@ -148,6 +160,17 @@ mod tests {
         assert_eq!(texts(2), ["two lines 漢字"]);
         assert!(chunk.row(0)[2].numeric && !chunk.row(0)[0].numeric);
         assert_eq!(chunk.widths(), [14, 0, 3]);
+
+        let used = chunk.used();
+        chunk.cell("not", false);
+        chunk.cell("this", true);
+        chunk.drop_open_row();
+        chunk.drop_open_row();
+        assert_eq!(
+            (chunk.used(), chunk.open_cells(), chunk.len()),
+            (used, 0, 3)
+        );
+        assert_eq!(&*chunk.row(2)[0].text, "two lines 漢字");
 
         let mut long = Chunk::default();
         long.cell(&"é".repeat(5000), false);

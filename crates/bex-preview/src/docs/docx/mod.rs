@@ -69,7 +69,7 @@ fn load(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> {
     let mut reader = Reader::new(relations, styles, numbering);
     let mut flow = Flow::default();
     {
-        let mut xml = package.xml(&main)?.ok_or(Fail::Damaged)?;
+        let mut xml = package.main_xml(&main)?.ok_or(Fail::Damaged)?;
         let read = reader.document(&mut xml, &mut flow, &mut |blocks| {
             emit(Content::Blocks(blocks.into()));
         });
