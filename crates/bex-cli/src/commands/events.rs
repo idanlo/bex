@@ -62,11 +62,13 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
                 write!(
                     out,
                     ": dark {}, accent #{r:02X}{g:02X}{b:02X}, contrast {}, animations {}, transparency {}, \
+                     Mica: {}, \
                      text {}, energy saver {}",
                     look.dark,
                     look.contrast.is_some(),
                     look.animations,
                     look.transparency,
+                    look.no_mica.unwrap_or("drawn"),
                     look.text_scale,
                     services.system.battery_saver()
                 )?;

@@ -29,6 +29,10 @@ use windows::{
             Power::{
                 HPOWERNOTIFY, RegisterPowerSettingNotification, UnregisterPowerSettingNotification,
             },
+            RemoteDesktop::{
+                NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
+                WTSUnRegisterSessionNotification,
+            },
             SystemServices::GUID_POWER_SAVING_STATUS,
         },
         UI::WindowsAndMessaging::*,
@@ -365,7 +369,14 @@ fn watch_look(window: HWND) -> windows::core::Result<Registration> {
         };
         registered.map_or(0, |power| power.0)
     });
+    // A session goes on when the person takes it over from another computer, and then nothing is behind windows any more.
+    // SAFETY: our window. Ended before the window is destroyed.
+    if let Err(e) = unsafe { WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) } {
+        log::warn!("Remote Desktop won't be noticed at once: {}", error(e));
+    }
     Ok(Registration::new(move || {
+        // SAFETY: registered above. It fails when that did, and does nothing then.
+        let _ = unsafe { WTSUnRegisterSessionNotification(HWND(target as *mut c_void)) };
         let _ = settings.RemoveColorValuesChanged(colors);
         let _ = settings.RemoveAnimationsEnabledChanged(animations);
         let _ = settings.RemoveAdvancedEffectsEnabledChanged(effects);
@@ -451,7 +462,8 @@ unsafe extern "system" fn procedure(
                 later(window, Topic::Drives, DRIVES_SETTLE);
             }
         }
-        WM_CHANGED | WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED | WM_POWERBROADCAST => {
+        WM_CHANGED | WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED | WM_POWERBROADCAST
+        | WM_WTSSESSION_CHANGE => {
             if watched(Topic::Look) {
                 check_look();
                 later(window, Topic::Look, LOOK_AGAIN);

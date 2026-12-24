@@ -118,8 +118,8 @@ pub struct SystemLook {
     pub accent: AccentRamp,
     /// "Animation effects" is off in Windows. Everything that would move happens at once.
     pub reduced_motion: bool,
-    /// "Transparency effects" is on. Without it, Windows draws no Mica and Bex paints a solid backdrop.
-    pub transparency: bool,
+    /// Why Windows draws no Mica behind the window, in a few words for the log. `None`: it does. See [`Theme::mica`].
+    pub no_mica: Option<&'static str>,
     /// Settings > Accessibility > Text size: 1 at 100%, 2.25 at the most.
     pub text_scale: f32,
     /// How long the text caret stays on and off, `GetCaretBlinkTime`. `None` when it should not blink.
@@ -131,7 +131,8 @@ impl Default for SystemLook {
         Self {
             accent: AccentRamp::default(),
             reduced_motion: false,
-            transparency: true,
+            // A grey bar for a moment is better than one that the person sees through.
+            no_mica: Some("Windows was not asked yet"),
             text_scale: 1.,
             caret_blink: Some(Duration::from_millis(530)),
         }
@@ -155,6 +156,8 @@ pub struct Theme {
     pub density: Density,
     /// The person switched animation off in Bex, whatever Windows says.
     pub still: bool,
+    /// The person wants a plain background, whatever Windows can draw.
+    pub solid: bool,
     /// What Windows says.
     pub system: SystemLook,
 }
@@ -181,6 +184,7 @@ impl Theme {
             choice,
             density: Density::Default,
             still: false,
+            solid: false,
             system,
         });
         cx.set_global(ActiveThemeGlobal(RefCell::new(theme)));
@@ -203,7 +207,19 @@ impl Theme {
         Self::apply_motion(cx);
     }
 
-    /// Takes over what Windows says now: accent colour, animation, transparency, text size, caret.
+    /// Paints the background of every window instead of leaving it to Windows, or leaves it to Windows again where that
+    /// draws one.
+    pub fn set_solid(solid: bool, cx: &mut App) {
+        Self::update(cx, |theme| theme.solid = solid);
+    }
+
+    /// Mica is behind the window. Everywhere else nothing is, so the root of the window has to be painted with
+    /// `solid_background_fill_color_base_alt`.
+    pub fn mica(&self) -> bool {
+        !self.solid && self.system.no_mica.is_none()
+    }
+
+    /// Takes over what Windows says now: accent colour, animation, Mica, text size, caret.
     pub fn set_system(system: SystemLook, cx: &mut App) {
         Self::update(cx, |theme| theme.system = system);
         Self::apply_motion(cx);
@@ -393,7 +409,7 @@ mod tests {
                 SystemLook {
                     accent,
                     reduced_motion: true,
-                    transparency: false,
+                    no_mica: Some("it is a test"),
                     ..SystemLook::default()
                 },
                 cx,
@@ -414,6 +430,27 @@ mod tests {
             assert!(cx.reduce_motion());
             Theme::set_still(false, cx);
             assert!(!cx.reduce_motion());
+        });
+    }
+
+    #[gpui::test]
+    fn mica_needs_windows_and_the_person(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            Theme::init(ThemeChoice::Light, cx);
+            assert!(!cx.theme().mica(), "nobody has asked Windows yet");
+            let look = |no_mica| SystemLook {
+                no_mica,
+                ..SystemLook::default()
+            };
+            Theme::set_system(look(None), cx);
+            assert!(cx.theme().mica());
+            Theme::set_solid(true, cx);
+            assert!(!cx.theme().mica());
+            Theme::set_system(look(Some("this is a remote session")), cx);
+            Theme::set_solid(false, cx);
+            assert!(!cx.theme().mica());
+            Theme::set_system(look(None), cx);
+            assert!(cx.theme().mica());
         });
     }
 

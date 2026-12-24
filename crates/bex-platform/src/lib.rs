@@ -77,10 +77,10 @@ pub use programs::{find_program, start_program};
 pub use recycle_bin::{Recyclable, RecycleBin, Recycled};
 pub use secrets::{Secret, Secrets};
 pub use shell::{App, MenuChoice, MenuItem, MenuTarget, NewContent, NewItem, OpenAs, Shell};
-pub use system::{Accent, ContrastColors, Look, Rgb, System};
+pub use system::{Accent, BackdropFacts, ContrastColors, Look, Rgb, System};
 pub use unsupported::Unsupported;
 pub use watcher::{WatchEvent, Watcher};
-pub use window::place_behind;
+pub use window::{keeps_mica, place_behind};
 pub use zone::ZoneMark;
 
 #[cfg(windows)]

@@ -34,3 +34,35 @@ pub fn place_behind(window: Owner, front: Owner) {
     #[cfg(not(windows))]
     let _ = (window, front);
 }
+
+/// Whether Windows still knows that this window wants the Mica of a window with tabs. A program that changes the frames of
+/// other windows can have taken it away, and then the person sees through the window. True where nobody can say.
+///
+/// Quick: a question about the window alone, as GPUI asks them too.
+pub fn keeps_mica(window: Owner) -> bool {
+    #[cfg(windows)]
+    if window != Owner::NONE {
+        use windows::Win32::{
+            Foundation::HWND,
+            Graphics::Dwm::{
+                DWM_SYSTEMBACKDROP_TYPE, DWMSBT_TABBEDWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+                DwmGetWindowAttribute,
+            },
+        };
+        let mut kind = DWM_SYSTEMBACKDROP_TYPE::default();
+        // SAFETY: Windows writes one number of the size it is told.
+        let asked = unsafe {
+            DwmGetWindowAttribute(
+                HWND(window.0 as *mut _),
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                (&raw mut kind).cast(),
+                size_of_val(&kind) as u32,
+            )
+        };
+        // Only a Windows that has no Mica either doesn't know the question.
+        return asked.is_ok() && kind == DWMSBT_TABBEDWINDOW;
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+    true
+}
