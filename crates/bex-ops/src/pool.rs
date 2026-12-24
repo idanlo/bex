@@ -1,0 +1,574 @@
+//! The threads of a job, and what they do next.
+//!
+//! A job starts with one thread, which looks through folders and helps out when there are none left. It hires more as
+//! long as there is work for them. All of them end when nothing is left to do, also when questions are open: an idle
+//! Bex has no threads of its own (architecture.md, section 1).
+
+use std::{
+    cmp::Reverse,
+    collections::{BinaryHeap, VecDeque},
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
+
+use bex_core::{
+    job::{Cancel, JobCtl},
+    location::Location,
+};
+use bex_platform::Owner;
+
+use crate::{
+    engine::RunExternal,
+    job::{Inner, JobId, Phase},
+    journal::Record,
+    request::{Ask, OnConflict, OnError, Outcome, Problem, Question, QuestionId},
+    work::{Folder, Item},
+};
+
+/// Files from this size on go to the lane for large files.
+pub(crate) const LARGE: u64 = 1 << 20;
+/// Whoever looks through folders waits when so many items are queued, to keep the memory bounded.
+const ENOUGH: usize = 50_000;
+/// Problems that are kept for the list. All of them are counted.
+const PROBLEMS: usize = 1000;
+
+/// How many files of a job are copied at once.
+///
+/// Two lanes, because a few large files keep a disk busy and small ones mostly wait for the file system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lanes {
+    /// Threads for files under 1 MiB, and for everything that only touches folders. The thread that looks through the
+    /// folders helps them once it has seen everything.
+    pub small: usize,
+    /// Threads for larger files. 0 means that one thread at a time copies, whatever the size: for disks that have to
+    /// seek.
+    pub large: usize,
+}
+
+impl Lanes {
+    pub(crate) const SSD: Self = Self { small: 8, large: 2 };
+    pub(crate) const HDD: Self = Self { small: 1, large: 0 };
+    pub(crate) const NETWORK: Self = Self { small: 4, large: 1 };
+}
+
+/// A piece of work for one thread.
+pub(crate) enum Work {
+    /// One item, whatever comes next for it.
+    Item(Box<Item>),
+    /// Items that go to Windows or a server in one call.
+    Batch(Vec<Item>),
+    /// The rest of a folder whose listing broke off.
+    List(Arc<Folder>),
+    /// Everything in a folder is done. What remains is the folder itself.
+    Close(Arc<Folder>),
+    /// The person wants to go on without it.
+    Skip(Box<Work>),
+    /// Things that need an administrator.
+    Elevated(Vec<Work>, Owner),
+    /// Checks a journal, and plans how to take it back.
+    Undo(Record),
+    /// Somebody else's work in our list of jobs.
+    External(RunExternal),
+}
+
+impl Work {
+    /// Finding something may add to the totals. As long as there is such work, they are not final.
+    fn finds(&self) -> bool {
+        match self {
+            Self::Item(item) => item.finds(),
+            Self::Skip(work) => work.finds(),
+            Self::List(_) | Self::Undo(_) | Self::Elevated(..) | Self::External(_) => true,
+            Self::Batch(_) | Self::Close(_) => false,
+        }
+    }
+
+    fn is_large(&self) -> bool {
+        matches!(self, Self::Item(item) if item.is_large_copy())
+    }
+
+    /// The same with a clean slate for automatic attempts.
+    pub fn fresh(mut self) -> Self {
+        match &mut self {
+            Self::Item(item) => item.tries = 0,
+            Self::Batch(items) => items.iter_mut().for_each(|item| item.tries = 0),
+            Self::List(folder) | Self::Close(folder) => folder.state.lock().tries = 0,
+            _ => {}
+        }
+        self
+    }
+}
+
+/// Work that waits for an answer.
+pub(crate) struct Open {
+    pub id: u64,
+    pub ask: Ask,
+    pub work: Vec<Work>,
+    /// The whole job waits for this one.
+    pub stops: bool,
+}
+
+impl Open {
+    pub fn public(&self) -> Question {
+        Question {
+            id: QuestionId(self.id),
+            ask: self.ask.clone(),
+        }
+    }
+}
+
+/// Work that is done after everything before it: undoing a move first makes folders, then fills them.
+pub(crate) struct Stage {
+    pub works: Vec<Work>,
+    /// One after the other, in this order.
+    pub in_order: bool,
+}
+
+pub(crate) struct Later {
+    due: Instant,
+    order: u64,
+    work: Work,
+}
+
+impl PartialEq for Later {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+impl Eq for Later {}
+impl PartialOrd for Later {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for Later {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.due, self.order).cmp(&(other.due, other.order))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Role {
+    /// Looks through folders first. The first thread of a job, and the only one of a small job.
+    Lead,
+    Small,
+    Large,
+}
+
+/// The part of a job that threads share, behind one lock that is never held during I/O.
+pub(crate) struct State {
+    find: Vec<Work>,
+    small: VecDeque<Work>,
+    large: VecDeque<Work>,
+    later: BinaryHeap<Reverse<Later>>,
+    pub stages: VecDeque<Stage>,
+    in_order: bool,
+
+    pub threads: usize,
+    small_threads: usize,
+    large_threads: usize,
+    idle: usize,
+    /// Pieces of work that threads have in their hands.
+    running: usize,
+    running_large: usize,
+    /// Work that may still add to the totals, queued or running.
+    finding: usize,
+    pub lanes: Lanes,
+
+    pub questions: Vec<Open>,
+    next: u64,
+    /// The disk is full or the connection is lost. Nobody starts anything until that question is answered.
+    pub halted: bool,
+    pub on_conflict: OnConflict,
+    pub on_error: OnError,
+
+    pub problems: Vec<Problem>,
+    pub problem_count: usize,
+    pub skipped: u64,
+    pub skipped_bytes: u64,
+    /// By the number of the chosen item.
+    pub results: Vec<Option<Location>>,
+    pub folders: Vec<Location>,
+
+    pub waiting: Option<(JobId, Location)>,
+    active: Duration,
+    since: Option<Instant>,
+    pub outcome: Option<Outcome>,
+}
+
+impl State {
+    pub fn new(on_conflict: OnConflict, on_error: OnError, results: usize) -> Self {
+        Self {
+            find: Vec::new(),
+            small: VecDeque::new(),
+            large: VecDeque::new(),
+            later: BinaryHeap::new(),
+            stages: VecDeque::new(),
+            in_order: false,
+            threads: 1,
+            small_threads: 0,
+            large_threads: 0,
+            idle: 0,
+            running: 0,
+            running_large: 0,
+            finding: 0,
+            lanes: Lanes::SSD,
+            questions: Vec::new(),
+            next: 0,
+            halted: false,
+            on_conflict,
+            on_error,
+            problems: Vec::new(),
+            problem_count: 0,
+            skipped: 0,
+            skipped_bytes: 0,
+            results: vec![None; results],
+            folders: Vec::new(),
+            waiting: None,
+            active: Duration::ZERO,
+            since: Some(Instant::now()),
+            outcome: None,
+        }
+    }
+
+    pub fn is_over(&self) -> bool {
+        self.outcome.is_some()
+    }
+
+    pub fn public_phase(&self, ctl: &JobCtl) -> Phase {
+        match &self.outcome {
+            Some(outcome) if outcome.cancelled => return Phase::Cancelled,
+            Some(_) => return Phase::Finished,
+            None => {}
+        }
+        if ctl.is_cancelled() {
+            Phase::Stopping
+        } else if ctl.is_paused() {
+            Phase::Paused
+        } else if let Some((behind, at)) = &self.waiting {
+            Phase::Waiting {
+                behind: *behind,
+                at: at.clone(),
+            }
+        } else if self.threads == 0 && !self.questions.is_empty() {
+            Phase::NeedsAnswer
+        } else {
+            Phase::Running
+        }
+    }
+
+    pub fn start_clock(&mut self) {
+        self.since.get_or_insert_with(Instant::now);
+    }
+
+    pub fn stop_clock(&mut self) {
+        if let Some(since) = self.since.take() {
+            self.active += since.elapsed();
+        }
+    }
+
+    pub fn active(&self) -> Duration {
+        self.active + self.since.map_or(Duration::ZERO, |since| since.elapsed())
+    }
+
+    pub fn push(&mut self, work: Work) {
+        if work.finds() {
+            self.finding += 1;
+            self.find.push(work);
+        } else if work.is_large() {
+            self.large.push_back(work);
+        } else {
+            self.small.push_back(work);
+        }
+    }
+
+    pub fn push_later(&mut self, work: Work, delay: Duration) {
+        if work.finds() {
+            self.finding += 1;
+        }
+        self.next += 1;
+        self.later.push(Reverse(Later {
+            due: Instant::now() + delay,
+            order: self.next,
+            work,
+        }));
+    }
+
+    pub fn ask(&mut self, ask: Ask, work: Work, stops: bool) {
+        if stops {
+            self.halted = true;
+            // One question for everything that fails for the same reason.
+            if let Some(open) = self.questions.iter_mut().find(|open| open.stops) {
+                open.work.push(work);
+                return;
+            }
+        }
+        self.next += 1;
+        self.questions.push(Open {
+            id: self.next,
+            ask,
+            work: vec![work],
+            stops,
+        });
+    }
+
+    pub fn note(&mut self, problem: Problem) {
+        self.problem_count += 1;
+        if self.problems.len() < PROBLEMS {
+            self.problems.push(problem);
+        }
+    }
+
+    fn queued(&self) -> usize {
+        self.small.len() + self.large.len()
+    }
+
+    /// The next piece of work for a thread, if there is one it may do.
+    fn take(&mut self, role: Role) -> Option<Work> {
+        if self.halted || (self.in_order && self.running > 0) {
+            return None;
+        }
+        if self
+            .later
+            .peek()
+            .is_some_and(|later| later.0.due <= Instant::now())
+            && let Some(Reverse(later)) = self.later.pop()
+        {
+            // Counted already.
+            self.running_large += usize::from(later.work.is_large());
+            return Some(later.work);
+        }
+        let one_lane = self.lanes.large == 0;
+        let large_is_free = self.running_large < self.lanes.large.max(1);
+        let find_first = role == Role::Lead && self.queued() < ENOUGH;
+        if find_first && let Some(work) = self.find.pop() {
+            return Some(work);
+        }
+        // A disk that has to seek gets one thread that reads or writes, beside the one that looks through folders.
+        if role == Role::Lead && one_lane && self.small_threads > 0 {
+            return self.find.pop();
+        }
+        if role != Role::Large
+            && let Some(work) = self.small.pop_front()
+        {
+            return Some(work);
+        }
+        if (role != Role::Small || one_lane)
+            && large_is_free
+            && let Some(work) = self.large.pop_front()
+        {
+            self.running_large += 1;
+            return Some(work);
+        }
+        if role == Role::Large {
+            return None;
+        }
+        self.find.pop()
+    }
+
+    /// Whether another thread would have something to do, and which.
+    fn wanted(&mut self) -> Option<Role> {
+        if self.idle > 0 || self.halted || self.in_order {
+            return None;
+        }
+        let small = self.small.len() + self.find.len();
+        if small > 0 && self.small_threads < self.lanes.small {
+            self.small_threads += 1;
+            return Some(Role::Small);
+        }
+        if !self.large.is_empty() && self.large_threads < self.lanes.large {
+            self.large_threads += 1;
+            return Some(Role::Large);
+        }
+        None
+    }
+
+    fn nothing_left(&self) -> bool {
+        self.halted || (self.find.is_empty() && self.queued() == 0 && self.later.is_empty())
+    }
+
+    /// Everything that will not be done any more.
+    fn take_all(&mut self) -> Vec<Work> {
+        let mut works: Vec<_> = std::mem::take(&mut self.find);
+        works.extend(self.small.drain(..).chain(self.large.drain(..)));
+        works.extend(self.later.drain().map(|later| later.0.work));
+        for question in self.questions.drain(..) {
+            works.extend(question.work);
+        }
+        works.extend(self.stages.drain(..).flat_map(|stage| stage.works));
+        self.halted = false;
+        works
+    }
+}
+
+enum Turn {
+    Do(Work),
+    /// The job was cancelled. These will not be done, but the folders they are in have to be written down.
+    Drop(Vec<Work>),
+    /// The last thread sees that everything is done.
+    Finish,
+    Leave,
+}
+
+impl Inner {
+    /// Starts a thread. It was counted in [`State::threads`] before.
+    pub fn spawn(self: &Arc<Self>, role: Role) {
+        let job = self.clone();
+        let name = format!("bex-fileop-{}", self.id.0);
+        let started = thread::Builder::new()
+            .name(name)
+            .spawn(move || job.thread(role));
+        if let Err(e) = started {
+            log::error!("can't start a thread for a file operation: {e}");
+            let mut state = self.state.lock();
+            state.threads -= 1;
+            if state.threads == 0 {
+                // Nobody else is there. The next answer or cancel tries again.
+                state.stop_clock();
+            }
+        }
+    }
+
+    /// What a thread does, from its first piece of work to its last.
+    pub fn thread(self: Arc<Self>, role: Role) {
+        loop {
+            let work = match self.turn(role) {
+                Turn::Do(work) => work,
+                Turn::Drop(works) => {
+                    works.into_iter().for_each(|work| self.drop_work(work));
+                    continue;
+                }
+                Turn::Finish => return self.finish(),
+                Turn::Leave => return,
+            };
+            let (large, finds) = (work.is_large(), work.finds());
+            if catch_unwind(AssertUnwindSafe(|| self.perform(work, role == Role::Lead))).is_err() {
+                // The hook has logged the details. The item is lost to the counters, the others are not.
+                log::error!("a step of a file operation panicked");
+                self.ctl.cancel();
+            }
+            let mut state = self.state.lock();
+            state.running -= 1;
+            state.running_large -= usize::from(large);
+            state.finding -= usize::from(finds);
+            if state.finding == 0 && state.stages.is_empty() {
+                self.ctl.stats.finish_total();
+            }
+            if state.idle > 0 {
+                self.wake.notify_all();
+            }
+        }
+    }
+
+    fn turn(self: &Arc<Self>, role: Role) -> Turn {
+        let mut state = self.state.lock();
+        loop {
+            if self.ctl.is_cancelled() {
+                if state.running == 0 {
+                    let works = state.take_all();
+                    if !works.is_empty() {
+                        return Turn::Drop(works);
+                    }
+                }
+            } else if let Some(work) = state.take(role) {
+                state.running += 1;
+                // With one lane, whoever is hired would copy beside this thread.
+                let copies_alone = state.lanes.large == 0 && role == Role::Lead && !work.finds();
+                let hire = if copies_alone { None } else { state.wanted() };
+                state.threads += usize::from(hire.is_some());
+                let more = state.idle > 0 && state.queued() + state.find.len() > 0;
+                drop(state);
+                if let Some(role) = hire {
+                    self.spawn(role);
+                }
+                if more {
+                    self.wake.notify_one();
+                }
+                return Turn::Do(work);
+            }
+            let over = self.ctl.is_cancelled() || state.nothing_left();
+            if over && state.running == 0 {
+                if state.threads > 1 {
+                    self.leave(&mut state, role);
+                    self.wake.notify_all();
+                    return Turn::Leave;
+                }
+                if !self.ctl.is_cancelled() {
+                    if !state.questions.is_empty() {
+                        self.leave(&mut state, role);
+                        state.stop_clock();
+                        drop(state);
+                        if let Some(engine) = self.engine.upgrade() {
+                            engine.release(self);
+                        }
+                        self.changed();
+                        return Turn::Leave;
+                    }
+                    if let Some(stage) = state.stages.pop_front() {
+                        state.in_order = stage.in_order;
+                        // `find` is a stack.
+                        for work in stage.works.into_iter().rev() {
+                            if work.finds() {
+                                state.push(work);
+                            } else {
+                                state.small.push_front(work);
+                            }
+                        }
+                        continue;
+                    }
+                }
+                return Turn::Finish;
+            }
+            state.idle += 1;
+            match state.later.peek().map(|later| later.0.due) {
+                Some(due) if !state.halted => {
+                    self.wake.wait_until(&mut state, due);
+                }
+                _ => self.wake.wait(&mut state),
+            }
+            state.idle -= 1;
+        }
+    }
+
+    fn leave(&self, state: &mut State, role: Role) {
+        state.threads -= 1;
+        match role {
+            Role::Small => state.small_threads -= 1,
+            Role::Large => state.large_threads -= 1,
+            Role::Lead => {}
+        }
+    }
+
+    /// Adds what was found in a folder. Waits while the queue is full, if this thread is the one that should.
+    pub fn found(self: &Arc<Self>, works: Vec<Work>, may_wait: bool) {
+        let mut state = self.state.lock();
+        works.into_iter().for_each(|work| state.push(work));
+        // This thread may be busy with the folder for a while. The one that is hired hires the next.
+        if let Some(role) = state.wanted() {
+            state.threads += 1;
+            drop(state);
+            self.spawn(role);
+            state = self.state.lock();
+        }
+        if state.idle > 0 {
+            self.wake.notify_all();
+        }
+        // Other threads look through folders only when nothing else is left, so they never fill the queue for long.
+        while may_wait
+            && state.queued() > ENOUGH
+            && state.threads > 1
+            && !state.halted
+            && !self.ctl.is_cancelled()
+        {
+            state.idle += 1;
+            self.wake.wait_for(&mut state, Duration::from_millis(50));
+            state.idle -= 1;
+        }
+    }
+
+    /// The flag for calls that can only be cancelled.
+    pub fn cancel_flag(&self) -> &Cancel {
+        self.ctl.cancel_flag()
+    }
+}

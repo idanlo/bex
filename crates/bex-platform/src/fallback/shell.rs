@@ -153,6 +153,10 @@ impl Shell for GenericShell {
         reply(start(&path, true));
     }
 
+    fn who_uses(&self, _: Vec<LocalPath>, reply: Reply<Vec<String>>) {
+        reply(Ok(Vec::new()));
+    }
+
     fn prepare_menu(&self, _: MenuTarget) {}
 
     fn show_menu(&self, _: MenuTarget, _: i32, _: i32, _: bool, reply: Reply<MenuChoice>) {

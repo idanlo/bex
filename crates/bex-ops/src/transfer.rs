@@ -1,0 +1,146 @@
+//! Getting the content of one file from one place to another.
+
+use std::{
+    io::{Read, Write},
+    ops::ControlFlow,
+    sync::mpsc,
+    thread,
+};
+
+use bex_core::{
+    backend::{Backend, WriteOpts},
+    error::{Error, ErrorKind, Result},
+    location::Location,
+};
+
+use crate::{
+    job::Inner,
+    work::{Item, Sides},
+};
+
+/// How much is read at once. Between two reads the job can be paused.
+const CHUNK: usize = 1 << 20;
+/// Chunks that are read ahead of the writer. Reading and writing at the same time is what makes S3 quick.
+const AHEAD: usize = 4;
+
+/// Copies a file and counts its bytes. A copy that doesn't finish leaves nothing behind, neither at the target nor in
+/// the counters.
+pub(crate) fn copy(job: &Inner, item: &Item, sides: &Sides, target: &Location) -> Result<()> {
+    let stats = &job.ctl.stats;
+    let mut counted = 0;
+    let mut count = |done: u64| {
+        if done >= counted {
+            stats.add_bytes(done - counted);
+        } else {
+            stats.undo_bytes(counted - done);
+        }
+        counted = done;
+        match job.ctl.checkpoint() {
+            Ok(()) => ControlFlow::Continue(()),
+            Err(_) => ControlFlow::Break(()),
+        }
+    };
+    let copied = match (item.from.local(), target.local()) {
+        (Some(from), Some(to)) if sides.real => {
+            let fast = &job.tools.fast;
+            fast.copy_known(from, &item.entry, to, item.replace, &job.ctl, &mut |done| {
+                count(done)
+            })
+        }
+        _ => copy_elsewhere(job, item, sides, target, &mut count),
+    };
+    match &copied {
+        // The size in the listing is what the totals were made of, also if the file has grown since.
+        Ok(()) if counted <= item.entry.size => stats.add_bytes(item.entry.size - counted),
+        Ok(()) => stats.undo_bytes(counted - item.entry.size),
+        Err(_) => stats.undo_bytes(counted),
+    }
+    copied
+}
+
+fn copy_elsewhere(
+    job: &Inner,
+    item: &Item,
+    sides: &Sides,
+    target: &Location,
+    count: &mut dyn FnMut(u64) -> ControlFlow<()>,
+) -> Result<()> {
+    let to = sides.to.as_ref().ok_or_else(Error::unsupported)?;
+    // Within S3 the content doesn't have to come here. It can't replace anything, though: the old object would be
+    // gone before the new one is complete.
+    if item.from.scheme() == target.scheme() && !item.replace {
+        match to.copy_native(&item.from, target, false, job.cancel_flag(), count) {
+            Err(e) if e.kind() == ErrorKind::Unsupported => {}
+            other => return other,
+        }
+    }
+    let options = WriteOpts {
+        replace: item.replace,
+        size_hint: Some(item.entry.size),
+        modified: item
+            .entry
+            .modified
+            .is_known()
+            .then_some(item.entry.modified),
+    };
+    // First the target: if the name is taken, nothing has to be read.
+    let mut sink = to.open_write(target, &options)?;
+    if item.entry.size <= CHUNK as u64 {
+        let mut source = sides.from.open_read(&item.from, None)?;
+        let mut content = Vec::with_capacity(item.entry.size as usize + 1);
+        source.read_to_end(&mut content)?;
+        sink.write_all(&content)?;
+        if count(content.len() as u64).is_break() {
+            return Err(Error::cancelled());
+        }
+    } else {
+        stream(&*sides.from, &item.from, &mut *sink, count)?;
+    }
+    sink.commit()
+}
+
+/// Reads on another thread, so that a slow reader and a slow writer don't add up.
+fn stream(
+    backend: &dyn Backend,
+    from: &Location,
+    sink: &mut dyn Write,
+    count: &mut dyn FnMut(u64) -> ControlFlow<()>,
+) -> Result<()> {
+    let mut source = backend.open_read(from, None)?;
+    let (full, chunks) = mpsc::sync_channel::<Result<Vec<u8>>>(AHEAD);
+    let (empty, spare) = mpsc::channel::<Vec<u8>>();
+    let reader = move || {
+        loop {
+            let mut chunk = spare.try_recv().unwrap_or_default();
+            chunk.clear();
+            chunk.reserve_exact(CHUNK);
+            let read = (&mut source).take(CHUNK as u64).read_to_end(&mut chunk);
+            let last = !matches!(read, Ok(count) if count > 0);
+            // It fails when the writer has given up.
+            if full.send(read.map(|_| chunk).map_err(Error::from)).is_err() || last {
+                return;
+            }
+        }
+    };
+    // Not a scoped thread: after a cancel, nobody waits for a server that doesn't answer.
+    thread::Builder::new()
+        .name("bex-fileop-read".into())
+        .spawn(reader)
+        .map_err(Error::from)?;
+    let mut done = 0;
+    loop {
+        // The reader ends with an empty chunk or an error. If it just vanishes, it panicked.
+        let chunk = chunks
+            .recv()
+            .map_err(|_| Error::other("reading stopped"))??;
+        if chunk.is_empty() {
+            return Ok(());
+        }
+        sink.write_all(&chunk)?;
+        done += chunk.len() as u64;
+        if count(done).is_break() {
+            return Err(Error::cancelled());
+        }
+        let _ = empty.send(chunk);
+    }
+}
