@@ -1,9 +1,10 @@
-//! The accent colour and the animation and transparency switches of Windows, now and whenever they change.
+//! The accent colour, the text size, and the animation and transparency switches of Windows, now and whenever they
+//! change.
 //!
 //! `UISettings` answers in about 2 ms the first time and it is COM, so a thread of its own asks. Later changes arrive on
 //! threads of Windows. This moves to `bex-platform` when that crate exists.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::Result;
 use bex_ui::{AccentRamp, SystemLook, Theme};
@@ -12,6 +13,7 @@ use gpui::{App, Hsla, rgb};
 use windows::{
     Foundation::TypedEventHandler,
     UI::ViewManagement::{UIColorType, UISettings},
+    Win32::UI::WindowsAndMessaging::GetCaretBlinkTime,
 };
 
 /// Applies the look and keeps following it.
@@ -65,6 +67,11 @@ fn watch(sender: mpsc::UnboundedSender<SystemLook>) -> Result<Arc<UISettings>> {
         on_animations();
         Ok(())
     }))?;
+    let on_text = send.clone();
+    settings.TextScaleFactorChanged(&TypedEventHandler::new(move |_, _| {
+        on_text();
+        Ok(())
+    }))?;
     settings.AdvancedEffectsEnabledChanged(&TypedEventHandler::new(move |_, _| {
         send();
         Ok(())
@@ -88,5 +95,18 @@ fn read(settings: &UISettings) -> Result<SystemLook> {
         },
         reduced_motion: !settings.AnimationsEnabled()?,
         transparency: settings.AdvancedEffectsEnabled()?,
+        text_scale: settings.TextScaleFactor()? as f32,
+        caret_blink: caret_blink(),
     })
+}
+
+/// Half a blink. `None` when the caret does not blink. There is no event for it: it is right again after another change
+/// or the next start.
+fn caret_blink() -> Option<Duration> {
+    const NEVER: u32 = u32::MAX;
+    // SAFETY: It takes nothing and only reads a setting of the session.
+    match unsafe { GetCaretBlinkTime() } {
+        0 | NEVER => None,
+        milliseconds => Some(Duration::from_millis(milliseconds.into())),
+    }
 }

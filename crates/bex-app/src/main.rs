@@ -11,7 +11,7 @@
 //! | `BEX_DATA_DIR` | Where settings and logs go. `%LOCALAPPDATA%\Bex` when it is not set |
 //! | `BEX_LOG` | `error`, `warn`, `info`, `debug` or `trace`. `info` when it is not set |
 //! | `BEX_THEME` | `light` or `dark` instead of what Windows says |
-//! | `BEX_LAYOUT` | `side` or `collapsed` puts the tabs down the side, for tests until there are settings |
+//! | `BEX_LAYOUT` | For tests until there are settings, with commas between: `side` or `collapsed` puts the tabs down the side, `preview` shows the preview pane |
 #![windows_subsystem = "windows"]
 
 mod logging;
@@ -68,13 +68,18 @@ fn theme_choice() -> ThemeChoice {
 fn open_workbench(started: Instant, cx: &mut App) {
     bex_workbench::init(cx);
     placeholder::init(cx);
-    match std::env::var("BEX_LAYOUT").as_deref() {
-        Ok("side") => ShellLayout::update(cx, |layout| layout.side_tabs = true),
-        Ok("collapsed") => ShellLayout::update(cx, |layout| {
-            layout.side_tabs = true;
-            layout.tabs_collapsed = true;
-        }),
-        _ => {}
+    let layout = std::env::var("BEX_LAYOUT").unwrap_or_default();
+    if !layout.is_empty() {
+        ShellLayout::update(cx, |shell| {
+            for word in layout.split(',') {
+                match word.trim() {
+                    "side" => shell.side_tabs = true,
+                    "collapsed" => (shell.side_tabs, shell.tabs_collapsed) = (true, true),
+                    "preview" => shell.preview = true,
+                    other => log::warn!("BEX_LAYOUT: {other:?} is not known"),
+                }
+            }
+        });
     }
     let opening = open_window(WindowRequest::default(), cx);
     cx.spawn(async move |cx| {
