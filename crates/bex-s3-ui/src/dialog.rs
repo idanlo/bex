@@ -319,7 +319,11 @@ impl LocationDialog {
     fn form(&self, cx: &App) -> Form {
         let text = |field: &Entity<TextField>| field.read(cx).text().to_string();
         let secret = text(&self.fields.secret);
-        let profile = self.profile.read(cx).selected();
+        // With another sign-in, the one that is preselected in its hidden list was chosen by nobody.
+        let profile = match self.kind {
+            SignInKind::Profile => self.profile.read(cx).selected(),
+            _ => None,
+        };
         Form {
             name: text(&self.fields.name),
             endpoint: text(&self.fields.endpoint),
@@ -438,7 +442,8 @@ impl LocationDialog {
     /// Gives the location a name of its own while nobody has typed one.
     fn fill_name(&mut self, cx: &mut Context<Self>) {
         if !self.name_typed {
-            let name = self.form(cx).suggested_name();
+            let saved = self.places.read(cx).connections();
+            let name = self.form(cx).suggested_name(&saved);
             self.fields.name.update(cx, |field, cx| {
                 field.set_text(name, cx);
                 field.set_error(None, cx);
