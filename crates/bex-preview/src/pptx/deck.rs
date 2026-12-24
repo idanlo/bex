@@ -76,10 +76,7 @@ impl Deck {
     /// Opens a deck: the zip directory, the presentation part and nothing else.
     pub fn open(source: Arc<dyn ByteSource>, cancel: &Cancel) -> Result<Deck, Fail> {
         let package = Package::open(source, cancel)?;
-        let main = read_rels(&package, "", cancel)?
-            .into_iter()
-            .find(|rel| &*rel.kind == "officeDocument" && !rel.external)
-            .map_or_else(|| "ppt/presentation.xml".into(), |rel| rel.target);
+        let main = main_part(&package, cancel)?;
         let presentation = Arc::new(read_part(&package, &main, cancel)?);
         let root = presentation.doc.root();
         if root.name() != "presentation" {
@@ -94,13 +91,7 @@ impl Deck {
             .filter(|rel| !rel.external)
             .map(|rel| rel.target.clone())
             .collect();
-        let size = root.child("sldSz");
-        let side = |name, default| {
-            let side = size.and_then(|el| el.num(name)).unwrap_or(default);
-            // PowerPoint allows 1 to 56 inches.
-            (side * EMU).clamp(36.0, 8064.0)
-        };
-        let size = (side("cx", 9_144_000.0), side("cy", 6_858_000.0));
+        let size = slide_size(root);
         let first_number = root
             .attr("firstSlideNum")
             .and_then(|text| text.parse().ok())
@@ -207,6 +198,13 @@ impl Deck {
         }
     }
 
+    /// The size of a deck's slides without opening the deck. `None` if that cannot be read.
+    pub fn slide_size(package: &Package, cancel: &Cancel) -> Option<(f32, f32)> {
+        let main = main_part(package, cancel).ok()?;
+        let doc = Doc::parse(&package.read(&main, cancel).ok()?, cancel).ok()?;
+        Some(slide_size(doc.root()))
+    }
+
     /// The small picture of the first slide that PowerPoint saves with a deck.
     pub fn thumbnail(package: &Package, cancel: &Cancel) -> Option<Arc<str>> {
         read_rels(package, "", cancel)
@@ -225,6 +223,25 @@ impl Deck {
             .sum();
         self.package.byte_len() + self.presentation.byte_len() + shared
     }
+}
+
+/// The name of the part that lists the slides.
+fn main_part(package: &Package, cancel: &Cancel) -> Result<Arc<str>, Fail> {
+    let main = read_rels(package, "", cancel)?
+        .into_iter()
+        .find(|rel| &*rel.kind == "officeDocument" && !rel.external);
+    Ok(main.map_or_else(|| "ppt/presentation.xml".into(), |rel| rel.target))
+}
+
+/// What a presentation says about the size of its slides, in points.
+fn slide_size(presentation: El<'_>) -> (f32, f32) {
+    let size = presentation.child("sldSz");
+    let side = |name, default| {
+        let side = size.and_then(|el| el.num(name)).unwrap_or(default);
+        // PowerPoint allows 1 to 56 inches.
+        (side * EMU).clamp(36.0, 8064.0)
+    };
+    (side("cx", 9_144_000.0), side("cy", 6_858_000.0))
 }
 
 fn read_part(package: &Package, name: &str, cancel: &Cancel) -> Result<Part, Fail> {

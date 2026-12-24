@@ -96,7 +96,11 @@ fn gradient(el: El<'_>, scope: Scope<'_>) -> Option<Fill> {
             scaled: lin.and_then(|el| el.flag("scaled")).unwrap_or(false),
         }
     };
-    Some(Fill::Gradient(Gradient { stops, kind }))
+    Some(Fill::Gradient(Gradient {
+        stops,
+        kind,
+        level: el.flag("rotWithShape") == Some(false),
+    }))
 }
 
 /// A picture from `blipFill`. `None` if it has no stored picture, or only a link to one: links are not followed.
@@ -231,6 +235,10 @@ pub fn stroke_in(layers: &[(El<'_>, Scope<'_>)]) -> Option<Stroke> {
         },
         head: arrow("headEnd"),
         tail: arrow("tailEnd"),
+        double: matches!(
+            layers.iter().find_map(|(el, _)| el.attr("cmpd")),
+            Some("dbl" | "thickThin" | "thinThick" | "tri")
+        ),
     })
 }
 

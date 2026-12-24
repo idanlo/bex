@@ -11,12 +11,16 @@ use super::{
     numbers,
     paint::{self, EMU, Scope},
     scene::{
-        Align, Anchor, Bullet, CharStyle, Fill, Gradient, Mark, Paragraph, Run, Spacing, TabKind,
-        TextBody,
+        Align, Anchor, Bullet, CharStyle, Fill, Gradient, Mark, Paragraph, Run, Shrink, Spacing,
+        TabKind, TextBody,
     },
     theme::{Script, Theme, Which},
     xml::El,
 };
+
+/// No more letters of one text body than this are drawn, with a paragraph counting as a few. It is many times what fits
+/// on a slide, and keeps a file that is all text from taking seconds.
+const MOST_LETTERS: usize = 50_000;
 
 /// Settings that do not come from a list style: a shape style's font, or a table style's text.
 #[derive(Clone, Copy, Debug, Default)]
@@ -117,18 +121,30 @@ impl<'a> Inherited<'a> {
         });
         // PowerPoint stores by how much it shrank the text to make it fit.
         let shrunk = autofit.filter(|el| el.name() == "normAutofit");
+        // By how much a layout's sample text was shrunk says nothing about the text of a slide.
+        let own = self.bodies.first().and_then(|el| el.child("normAutofit"));
+        let stored = own.is_some_and(|el| {
+            ["fontScale", "lnSpcReduction"]
+                .iter()
+                .any(|name| el.num(name).is_some())
+        });
         let share = |name, default: f32| {
-            let stored = shrunk.and_then(|el| el.num(name));
+            let stored = own.and_then(|el| el.num(name));
             stored.unwrap_or(default * 100_000.0) / 100_000.0
         };
         let scale = share("fontScale", 1.0).clamp(0.05, 2.0);
         let tighter = share("lnSpcReduction", 0.0).clamp(0.0, 0.9);
 
         let mut numbering = Numbering::default();
-        let paragraphs: Vec<_> = body
-            .all("p")
-            .map(|p| self.paragraph(p, scale, tighter, &mut numbering))
-            .collect();
+        let mut left = MOST_LETTERS;
+        let mut paragraphs = Vec::new();
+        for p in body.all("p") {
+            if left == 0 {
+                break;
+            }
+            paragraphs.push(self.paragraph(p, scale, tighter, &mut numbering, &mut left));
+            left = left.saturating_sub(20);
+        }
         if !paragraphs
             .iter()
             .any(|p| p.runs.iter().any(|run| !run.text.trim().is_empty()))
@@ -152,7 +168,11 @@ impl<'a> Inherited<'a> {
                     .unwrap_or(0.0)
                     * EMU,
             ),
-            shrink: shrunk.is_some(),
+            shrink: match shrunk {
+                None => Shrink::No,
+                Some(_) if stored => Shrink::Stored,
+                Some(_) => Shrink::Wanted,
+            },
         })
     }
 
@@ -213,6 +233,7 @@ impl<'a> Inherited<'a> {
         scale: f32,
         tighter: f32,
         numbering: &mut Numbering,
+        left: &mut usize,
     ) -> Paragraph {
         let (sources, level) = self.sources(p);
         let mut runs: Vec<Run> = Vec::new();
@@ -229,6 +250,8 @@ impl<'a> Inherited<'a> {
             }
             // A vertical tab is how some programs write a line break inside a run.
             let text = text.replace(['\u{B}', '\n'], "\u{2028}").replace('\r', "");
+            let text: String = text.chars().take(*left).collect();
+            *left -= text.chars().count();
             let own = el.child("rPr");
             let style = self.style(own, &sources, scale);
             let caps = sources.run(own, |el| el.attr("cap"));
@@ -605,7 +628,7 @@ pub fn label(text: &str, style: CharStyle, align: Align, wrap: bool) -> TextBody
         center_block: false,
         wrap,
         columns: (1, 0.0),
-        shrink: false,
+        shrink: Shrink::No,
     }
 }
 

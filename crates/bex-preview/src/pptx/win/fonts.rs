@@ -200,6 +200,11 @@ fn stand_ins(name: &str) -> &'static [&'static str] {
             &["Verdana"],
         ),
         (&["zapf dingbats", "zapfdingbats"], &["Segoe UI Symbol"]),
+        // Narrow and heavy, for headlines. Anything wider breaks them into more lines.
+        (
+            &["bebas", "bebas neue", "oswald", "anton", "league gothic"],
+            &["Impact", "Arial Black"],
+        ),
     ];
     if let Some((_, instead)) = exact.iter().find(|(names, _)| names.contains(&name)) {
         return instead;
@@ -252,14 +257,9 @@ fn stand_ins(name: &str) -> &'static [&'static str] {
         &["Malgun Gothic"]
     } else if has(&["mono", "code", "menlo", "monaco", "typewriter", "terminal"]) {
         &["Consolas", "Courier New"]
-    } else if has(&[
-        "black",
-        "impact",
-        "bebas",
-        "oswald",
-        "anton",
-        "league gothic",
-    ]) {
+    } else if has(&["impact", "bebas", "oswald", "condensed black"]) {
+        &["Impact", "Arial Black"]
+    } else if has(&["black"]) {
         &["Arial Black"]
     } else if has(&["franklin gothic"]) {
         &["Franklin Gothic Medium", "Arial"]
@@ -305,6 +305,9 @@ mod tests {
         assert_eq!(stand_ins("noto sans")[0], "Arial");
         assert_eq!(stand_ins("david clm")[0], "Times New Roman");
         assert_eq!(stand_ins("century gothic")[0], "Arial");
+        assert_eq!(stand_ins("league gothic")[0], "Impact");
+        assert_eq!(stand_ins("oswald semibold")[0], "Impact");
+        assert_eq!(stand_ins("lato black")[0], "Arial Black");
         assert_eq!(stand_ins("something nobody has")[0], "Arial");
     }
 }
