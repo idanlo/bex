@@ -124,7 +124,11 @@ impl<'a> NameRef<'a> {
         self.0.is_empty()
     }
 
-    /// Whether NTFS would treat both as the same name.
+    /// Whether NTFS takes both for the same name, by the table it keeps for that.
+    ///
+    /// Use it to find an item again. To learn whether a name is free, create the file and look for
+    /// [`AlreadyExists`](crate::error::ErrorKind::AlreadyExists): other file systems have other tables, and a folder
+    /// can be set to tell `a` from `A`.
     pub fn eq_ignore_case(self, other: NameRef<'_>) -> bool {
         wtf8::eq_ignore_case(self.0, other.0)
     }
@@ -230,6 +234,67 @@ impl NameRef<'_> {
         let port = matches!(stem, [a, b, c, digit @ ..]
             if (device_prefix([*a, *b, *c])) && matches!(digit, [b'0'..=b'9'] | [0xC2, 0xB9 | 0xB2 | 0xB3]));
         device(&["CON", "PRN", "AUX", "NUL"]) || port
+    }
+}
+
+impl NameRef<'_> {
+    /// The nearest name that Windows accepts: for unpacking archives and downloading objects, whose names follow other
+    /// rules. The same name if it is fine already, that is if [`problem`](Self::problem) finds nothing.
+    ///
+    /// - Characters Windows refuses become `_`. That includes separators, so the result is always one name, and the
+    ///   colon, which would write to an alternate stream.
+    /// - A dot or space at the end becomes `_`: `..` gives `._`, which leads nowhere.
+    /// - `CON`, `nul.txt` and so on get a `_` in front.
+    /// - Names over 255 UTF-16 units are cut, and keep their extension.
+    ///
+    /// Two names can become the same one. Create files with `replace: false`, and use another name on `AlreadyExists`.
+    pub fn to_windows(self) -> Name {
+        if self.problem().is_none() {
+            return self.to_name();
+        }
+        let bad = |b: u8| b < 0x20 || br#"\/:*?"<>|"#.contains(&b);
+        let mut out: SmallVec<[u8; 40]> = self
+            .0
+            .iter()
+            .map(|&b| if bad(b) { b'_' } else { b })
+            .collect();
+        if wtf8::utf16_len(&out) > 255 {
+            let name = NameRef(&out);
+            // An "extension" that is longer than this is a sentence with a dot in it.
+            let (stem, ext) = match name.split_for_rename() {
+                (stem, ext) if ext.utf16_len() <= 32 => (stem, ext),
+                _ => (name, NameRef(b"")),
+            };
+            let stem = wtf8::cut(stem.0, 255 - ext.utf16_len());
+            out = SmallVec::from_vec([stem, ext.0].concat());
+        }
+        if let Some(last) = out.last_mut()
+            && b". ".contains(last)
+        {
+            *last = b'_';
+        }
+        if out.is_empty() || NameRef(&out).is_reserved() {
+            out.insert(0, b'_');
+        }
+        Name(out)
+    }
+
+    /// The path of an archive's entry as names for folders and a file below the place it is unpacked to: each made
+    /// with [`to_windows`](Self::to_windows).
+    ///
+    /// Drive letters and separators at the start are dropped, `\` separates like `/` does, and `.` is skipped. `None`
+    /// for a path with `..` in it: leave the entry out and say so. An empty list is the top itself, as in `./`.
+    ///
+    /// Not for S3 keys, where `\` is an ordinary character: use [`to_windows`](Self::to_windows) on each part.
+    pub fn to_windows_path(self) -> Option<Vec<Name>> {
+        let path = match self.0 {
+            [letter, b':', rest @ ..] if letter.is_ascii_alphabetic() => rest,
+            path => path,
+        };
+        path.split(|b| b"/\\".contains(b))
+            .filter(|part| !matches!(*part, b"" | b"."))
+            .map(|part| (part != b"..").then(|| NameRef(part).to_windows()))
+            .collect()
     }
 }
 
@@ -355,6 +420,69 @@ mod tests {
         assert_eq!(problem(&"é".repeat(256)), Some(NameProblem::TooLong));
         for name in ["CON", "nul.txt", "aux .log", "com1", "LPT\u{b2}.x"] {
             assert_eq!(problem(name), Some(NameProblem::Reserved), "{name}");
+        }
+    }
+
+    #[test]
+    fn names_from_elsewhere_become_names_windows_takes() {
+        let long = "x".repeat(300);
+        for (from, to) in [
+            // terminal-s3.md, `local_name`
+            ("ok.txt", "ok.txt"),
+            ("..", "._"),
+            ("a:b?.txt", "a_b_.txt"),
+            ("NUL.txt", "_NUL.txt"),
+            ("com1", "_com1"),
+            ("COM10", "COM10"),
+            ("x.", "x_"),
+            ("", "_"),
+            ("a\\b", "a_b"),
+            // engines.md, section 4
+            ("a/b", "a_b"),
+            ("name:stream", "name_stream"),
+            ("x ", "x_"),
+            ("tab\there", "tab_here"),
+            ("aux .log", "_aux .log"),
+            (&format!("{long}.txt"), &format!("{}.txt", &long[..251])),
+            (&"é".repeat(256), &"é".repeat(255)),
+            (&format!("{}😀", "é".repeat(254)), &"é".repeat(254)), // not half of a pair
+            (&format!("a. {long}"), &format!("a. {}", &long[..252])),
+        ] {
+            let name = NameRef::new(from).to_windows();
+            assert_eq!(name.display(), to, "{from:?}");
+            assert_eq!(name.as_ref().problem(), None, "{from:?}");
+            assert_eq!(name.as_ref().to_windows(), name);
+        }
+        let odd = Name::from_utf16(&[0xD800, b':' as u16]);
+        assert_eq!(
+            odd.as_ref().to_windows().as_ref().to_utf16(),
+            [0xD800, b'_' as u16]
+        );
+    }
+
+    #[test]
+    fn archive_paths_stay_below_their_folder() {
+        let path = |s: &str| {
+            let parts = NameRef::new(s).to_windows_path()?;
+            let text: Vec<_> = parts.iter().map(Name::display).collect();
+            Some(text.join("|"))
+        };
+        for (from, to) in [
+            ("a/b/c.txt", "a|b|c.txt"),
+            ("a\\b.txt", "a|b.txt"),
+            ("/etc/passwd", "etc|passwd"),
+            ("C:\\Windows\\x.dll", "Windows|x.dll"),
+            ("c:x", "x"),
+            ("\\\\server\\share\\x", "server|share|x"),
+            ("./a//b/", "a|b"),
+            ("a/x:y/NUL", "a|x_y|_NUL"),
+            ("...", ".._"),
+            ("./", ""),
+        ] {
+            assert_eq!(path(from).as_deref(), Some(to), "{from:?}");
+        }
+        for bad in ["..", "../x", "a/../../x", "a\\..\\x", "C:..\\x"] {
+            assert_eq!(path(bad), None, "{bad:?}");
         }
     }
 

@@ -47,6 +47,16 @@ fn time(result: io::Result<SystemTime>) -> Time {
     }
 }
 
+#[cfg(unix)]
+fn allocated(about: &fs::Metadata) -> Option<u64> {
+    Some(std::os::unix::fs::MetadataExt::blocks(about) * 512)
+}
+
+#[cfg(not(unix))]
+fn allocated(_: &fs::Metadata) -> Option<u64> {
+    None // the standard library doesn't say
+}
+
 /// `about` describes the item itself, not what a link leads to.
 fn entry(name: Name, about: &fs::Metadata) -> Entry {
     let mut attrs = Attrs::empty();
@@ -60,6 +70,7 @@ fn entry(name: Name, about: &fs::Metadata) -> Entry {
         modified: time(about.modified()),
         created: time(about.created()),
         attrs,
+        allocated: allocated(about).filter(|_| !folder),
         ..Entry::new(name, Kind::File)
     }
 }
@@ -151,7 +162,12 @@ impl Backend for StdDisk {
         Err(Error::unsupported())
     }
 
-    fn delete_many(&self, _: &[Location], _: &Cancel) -> Result<Vec<(Location, Error)>> {
+    fn delete_many(
+        &self,
+        _: &[Location],
+        _: &Cancel,
+        _: &mut dyn FnMut(u64, &Location) -> ControlFlow<()>,
+    ) -> Result<Vec<(Location, Error)>> {
         Err(Error::unsupported())
     }
 }
