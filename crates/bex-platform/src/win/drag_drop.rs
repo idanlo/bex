@@ -128,7 +128,7 @@ impl DragDrop for WindowsDragDrop {
             VK_LBUTTON
         };
         // SAFETY: only asks. Released already: OLE would take that for a drop, right where the drag started.
-        if drag.items.is_empty() || unsafe { GetKeyState(button.0 as i32) } >= 0 {
+        if unsafe { GetKeyState(button.0 as i32) } >= 0 {
             return Ok(DropEffects::empty());
         }
         // SAFETY: OLE is there on the main thread. The object lives until everybody has let go of it.
@@ -138,8 +138,12 @@ impl DragDrop for WindowsDragDrop {
             let data: IDataObject =
                 in_background(SHCreateDataObject(None, None, None::<&IDataObject>).map_err(error)?);
             let paths: Vec<_> = drag.items.iter().map(|item| item.path.clone()).collect();
-            ole::set(&data, FILES, &hdrop::encode(&paths)).map_err(error)?;
-            if let Some(names) = item_list::encode(&drag.items) {
+            if !paths.is_empty() {
+                ole::set(&data, FILES, &hdrop::encode(&paths)).map_err(error)?;
+            }
+            if !paths.is_empty()
+                && let Some(names) = item_list::encode(&drag.items)
+            {
                 let _ = ole::set(&data, ole::format(CFSTR_SHELLIDLIST), &names);
             }
             if let Some(image) = &drag.image

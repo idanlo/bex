@@ -233,7 +233,7 @@ A drag starts after 4 px (the system drag distance) from an icon, a name, or any
 - Targets: folders in the list, empty space (this folder), breadcrumbs, navigation pane items, tabs, and the Pinned section, where the tag says "Pin releases".
 - Resting on a tab for 500 ms switches to it. Resting on a closed navigation pane item for 800 ms opens it. Folders in the list don't open by themselves.
 - Dropping a folder on itself or inside itself is not allowed. Dropping items where they already are does nothing, except with Ctrl, which makes copies.
-- Esc cancels. Dropping outside Bex gives the files to the other program, with real paths. Files from S3 are downloaded first.
+- Esc cancels. Dropping outside Bex gives the files to the other program, with real paths. What comes from S3 can be dropped on every folder, tab and place in Bex, and on nothing outside it yet: other programs refuse it.
 
 ### Columns
 
@@ -620,10 +620,13 @@ Files extracted from an archive that came from the internet keep that mark.
 ### Changing
 
 - Download goes to Downloads, and "Download to…" asks. Upload, download and copy use the flyout, run several parts at once, and resume after a lost connection.
-- Paste and drop upload. A file dragged out is downloaded.
-- Rename copies and then deletes. For a folder: "Rename this folder? S3 will copy 1,204 objects (86.0 GB) and delete the originals."
-- Delete always asks: "Delete 2 objects (81.9 GB) from backups-prod? S3 has no Recycle Bin." with "Delete permanently" and "Cancel". If the bucket keeps versions, the second sentence is "Earlier versions stay in the bucket."
-- "New folder" makes an empty object that ends in `/`.
+- Paste and drop upload. What is dragged to a folder on this PC is downloaded, and to another place in S3 copied.
+- Opening an object opens a copy in the temporary folder. The copy is read-only, so that a program asks where to save instead of saving where nobody looks. The status bar says "Opened a read-only copy of “report.docx”. Changes to it don't go to S3." until something else is selected. Copies are deleted after a day, but never one that somebody changed, nor what was saved beside it.
+- Rename copies and then deletes. For a folder with objects in it: "Rename this folder? S3 will copy 1,204 objects (86.0 GB) and delete the originals." with "Rename" and "Cancel". An empty folder is renamed at once.
+- Delete always asks: "Delete 2 objects (81.9 GB) from backups-prod? S3 has no Recycle Bin." with "Delete permanently" and "Cancel". If the bucket keeps versions, the second sentence is "Earlier versions stay in the bucket." With a folder among them, the title has its name and the last line says what is in it: "Delete “nightly” from backups-prod? S3 has no Recycle Bin. You can't undo this." and "Deletes 1,204 objects (86.0 GB).", or "There are no objects in it."
+- Both questions show at once and count while they are open: "Counting…", then "Counting… 3,000 objects so far". "Rename" waits for the count. "Delete permanently" doesn't. If counting fails, the question says so: "Bex couldn't count what is in it."
+- "New folder" makes an empty object that ends in `/`, and opens its name for typing.
+- The address of an object opens its folder with the object selected. An address where nothing is: "There's nothing in S3 at “nightly”." and "Check the address. What you upload here makes the folder."
 - When a location is read-only, Upload, Rename, Delete and New folder are disabled, with the tooltip "This profile can't change objects here."
 
 | Problem | Text | Button |
@@ -862,9 +865,10 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `menu`, `menu.choice:0` and on, in the list of a dropdown | The dropdown's name, the choice | `ListBox`, `ListBoxOption` | List, ListItem |
 | `tooltip` | The text | `Tooltip` | ToolTip |
 | **Dialogs** | | | |
-| `dialog.conflict`, `dialog.delete`, `dialog.s3`, … | The title | `Dialog` | Window |
+| `dialog.conflict`, `dialog.delete`, `dialog.rename`, `dialog.s3`, … | The title | `Dialog` | Window |
 | `dialog.closetab`, `dialog.closewindow` | The question about a tab or a window that is busy | `Dialog` | Window |
 | `dialog.primary`, `dialog.secondary`, `dialog.cancel` | The button's text | `Button` | Button |
+| `dialog.objects` | How many objects of S3 the question is about | `Status` | Text |
 | `conflict.row:0`, `conflict.row:0.choice` | File name, "Choice for report.pdf" | `ListItem`, `ComboBox` | ListItem, ComboBox |
 | `conflict.all.replace`, `.skip`, `.keepboth`, `.older` | The button's text | `Button` | Button |
 | `s3.name`, `.endpoint`, `.region`, `.bucket`, `.prefix`, `.profile`, `.keyid`, `.secret` | The field's label | `TextInput`, `PasswordInput` for the secret | Edit |

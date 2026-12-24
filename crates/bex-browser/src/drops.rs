@@ -29,6 +29,8 @@ const REST_ON_TAB: Duration = Duration::from_millis(500);
 #[derive(Default)]
 struct Dragging {
     paths: Rc<[LocalPath]>,
+    /// What comes from S3 has no path. It can go to every place that Bex shows, and to no other program.
+    ours: Rc<[Location]>,
     allowed: DropEffects,
     over: Option<Over>,
     /// What is known about the place under the pointer, because thousands of files can be dragged.
@@ -38,6 +40,12 @@ struct Dragging {
 }
 
 impl Global for Dragging {}
+
+/// What of S3 is being dragged out of a list, until Windows says that the drag is over.
+#[derive(Default)]
+struct Outgoing(Rc<RefCell<Rc<[Location]>>>);
+
+impl Global for Outgoing {}
 
 /// What the pointer is on.
 struct Over {
@@ -62,6 +70,7 @@ impl Global for Windows {}
 
 pub(crate) fn register(cx: &mut App) {
     cx.set_global(Dragging::default());
+    cx.set_global(Outgoing::default());
     cx.set_global(Windows::default());
     cx.observe_new::<Workbench>(|_, window, cx| {
         if let Some(window) = window {
@@ -113,8 +122,13 @@ pub(crate) fn dragged(event: DropEvent, window: &mut Window, cx: &mut App) -> Dr
             state,
         } => {
             let files = ExternalPaths(paths.iter().map(LocalPath::to_path_buf).collect());
+            let ours = match paths.is_empty() {
+                true => cx.global::<Outgoing>().0.borrow().clone(),
+                false => Rc::default(),
+            };
             *cx.global_mut::<Dragging>() = Dragging {
                 paths: paths.into(),
+                ours,
                 allowed,
                 ..Dragging::default()
             };
@@ -139,9 +153,11 @@ pub(crate) fn dragged(event: DropEvent, window: &mut Window, cx: &mut App) -> Dr
                 let (tab, _) = over.list.as_ref()?;
                 tab.upgrade()
             });
-            let paths = over(window, cx);
+            let Dragging { paths, ours, .. } = over(window, cx);
             if let Some(into) = into.filter(|_| !answer.effect.is_empty()) {
-                put(&paths, into, answer.effect, tab, window, cx);
+                let paths = paths.iter().cloned().map(Location::Local);
+                let from = ours.iter().cloned().chain(paths).collect();
+                put(from, into, answer.effect, tab, window, cx);
             }
             answer
         }
@@ -158,6 +174,10 @@ fn look(
     cx.global_mut::<Dragging>().over = None;
     window.dispatch_event(PlatformInput::FileDrop(event), cx);
     let dragging = cx.global_mut::<Dragging>();
+    if let (Some(Over { into, .. }), [_, ..]) = (&dragging.over, &*dragging.ours) {
+        let answer = look_from_s3(&dragging.ours, into);
+        return (answer, Some(into.clone()));
+    }
     let into = match &dragging.over {
         Some(Over { into, .. }) if elsewhere::takes_files(into) => {
             if !dragging.allowed.contains(DropEffects::COPY) || dragging.paths.is_empty() {
@@ -202,23 +222,53 @@ fn look(
     (answer, Some(Location::Local(into)))
 }
 
+/// What dropping things from S3 does: a copy, wherever that is.
+fn look_from_s3(ours: &[Location], into: &Location) -> DropAnswer {
+    let (text, name) = match into {
+        Location::Local(path) if !path.is_server() => {
+            ("Download to %1", path.name_or_root().display().into_owned())
+        }
+        at if elsewhere::takes_files(at) => ("Copy to %1", at.title()),
+        _ => return DropAnswer::NO,
+    };
+    // A folder has everything in it whose name starts with its own.
+    let is_inside = |folder: &Location| match (folder, into) {
+        (
+            Location::S3 { conn, bucket, key },
+            Location::S3 {
+                conn: to_conn,
+                bucket: to_bucket,
+                key: to,
+            },
+        ) => (conn, bucket) == (to_conn, to_bucket) && key.ends_with('/') && to.starts_with(&**key),
+        _ => false,
+    };
+    if ours.iter().any(is_inside) {
+        return DropAnswer::new(DropEffects::empty(), "Can't copy here", "");
+    }
+    let there = |at: &Location| at.parent().is_some_and(|folder| folder.is_same(into));
+    if ours.iter().all(there) {
+        return DropAnswer::NO;
+    }
+    DropAnswer::new(DropEffects::COPY, text, name)
+}
+
 /// The drag has gone. Returns what was dragged.
-fn over(window: &mut Window, cx: &mut App) -> Rc<[LocalPath]> {
+fn over(window: &mut Window, cx: &mut App) -> Dragging {
     let dragging = std::mem::take(cx.global_mut::<Dragging>());
     window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Exited), cx);
-    dragging.paths
+    dragging
 }
 
 /// Starts copying or moving what was dropped.
 fn put(
-    paths: &[LocalPath],
+    from: Vec<Location>,
     into: Location,
     effect: DropEffects,
     tab: Option<Entity<FilesTab>>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let from: Vec<Location> = paths.iter().cloned().map(Location::Local).collect();
     let request = if effect == DropEffects::MOVE {
         Request::move_to(from, into)
     } else {
@@ -346,6 +396,10 @@ impl FilesTab {
         // The button comes up in Windows' hands, not in ours.
         self.pointer = crate::mouse::Pointer::default();
         cx.notify();
+        let ours = self.chosen_elsewhere(cx);
+        if !ours.is_empty() {
+            return drag_ours(ours, window, cx);
+        }
         let Some(listing) = self.ready() else {
             return;
         };
@@ -375,5 +429,34 @@ impl FilesTab {
         if let Err(error) = service.start_drag(owner_of(window), drag, done) {
             log::warn!("cannot drag files: {error}");
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn set_outgoing(ours: Vec<Location>, cx: &App) {
+    *cx.global::<Outgoing>().0.borrow_mut() = ours.into();
+}
+
+/// Drags things of S3. Other programs see that there is a drag, and nothing in it they could take.
+fn drag_ours(ours: Vec<Location>, window: &Window, cx: &App) {
+    let outgoing = cx.global::<Outgoing>().0.clone();
+    *outgoing.borrow_mut() = ours.into();
+    let drag = Drag {
+        items: Vec::new(),
+        allowed: DropEffects::COPY,
+        image: None,
+        right_button: false,
+    };
+    let dragged = outgoing.clone();
+    let done = Box::new(move |result| {
+        *dragged.borrow_mut() = Rc::default();
+        if let Err(error) = result {
+            log::warn!("the drag did not work: {error}");
+        }
+    });
+    let service = Shared::of(cx).services.platform.drag_drop.clone();
+    if let Err(error) = service.start_drag(owner_of(window), drag, done) {
+        *outgoing.borrow_mut() = Rc::default();
+        log::warn!("cannot drag from S3: {error}");
     }
 }

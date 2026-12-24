@@ -1,7 +1,7 @@
 //! Archives in the list: extracting, compressing, and opening a file that is inside one.
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::mpsc::{SyncSender, sync_channel},
     time::{Duration, SystemTime},
 };
@@ -9,7 +9,7 @@ use std::{
 use bex_archive::{Answers, Ask, Conflict, CreateOptions, ExtractOptions, Layout, Resolution, Why};
 use bex_core::{Location, error::Error, path::LocalPath};
 use bex_ops::JobKind;
-use bex_platform::{OpenAs, Secret};
+use bex_platform::{OpenAs, PARTIAL_SUFFIX, Secret};
 use bex_ui::{FieldLook, TextField};
 use bex_workbench::{Dialog, DialogAnswer, TabItem as _, show_dialog};
 use futures::{StreamExt as _, channel::mpsc};
@@ -22,7 +22,7 @@ use crate::{
     work::Then,
 };
 
-/// Copies of files that were opened inside archives are deleted after this long, when Bex starts.
+/// Copies of files that were opened inside archives or in S3 are deleted after this long, when Bex starts.
 const KEEP_OPENED: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Where the files go.
@@ -323,12 +323,7 @@ impl FilesTab {
             let done = archives.extract(&backends, &file, &place, &options, &answers, &ctl)?;
             let made = done.created.into_iter().next();
             let made = made.ok_or_else(|| Error::other("It could not be extracted"))?;
-            let path = made.to_path_buf();
-            if let Ok(about) = std::fs::metadata(&path) {
-                let mut permissions = about.permissions();
-                permissions.set_readonly(true);
-                std::fs::set_permissions(&path, permissions).ok();
-            }
+            make_read_only(&made.to_path_buf()).ok();
             Ok::<_, Error>(made)
         });
         let handle = window.window_handle();
@@ -370,34 +365,65 @@ fn unique() -> String {
     format!("{:x}-{:x}", std::process::id(), now.as_nanos())
 }
 
-/// Deletes what was opened from archives more than a day ago. Blocks.
+/// Makes a file one that programs don't change. Blocks.
+pub(crate) fn make_read_only(file: &Path) -> Result<(), Error> {
+    set_read_only(file, true).map_err(Error::from)
+}
+
+fn set_read_only(file: &Path, on: bool) -> std::io::Result<()> {
+    let mut permissions = std::fs::metadata(file)?.permissions();
+    permissions.set_readonly(on);
+    std::fs::set_permissions(file, permissions)
+}
+
+/// Deletes the copies that were opened from archives and from S3 more than a day ago. Blocks.
 pub(crate) fn forget_opened() {
-    let Ok(folders) = std::fs::read_dir(opened_folder()) else {
+    forget_opened_in(&opened_folder(), KEEP_OPENED);
+}
+
+fn forget_opened_in(opened: &Path, keep: Duration) {
+    let Ok(folders) = std::fs::read_dir(opened) else {
         return; // there never was one
     };
     for folder in folders.flatten() {
-        let old = folder
-            .metadata()
-            .and_then(|about| about.modified())
-            .is_ok_and(|made| made.elapsed().is_ok_and(|age| age > KEEP_OPENED));
-        if !old {
+        let Ok(about) = folder.metadata() else {
+            continue;
+        };
+        let modified = about.modified();
+        let old = modified.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > keep));
+        // The time it was made is asked for because the other one changes with every file that comes or goes.
+        if old && let Ok(made) = about.created() {
+            forget_copies(&folder.path(), made);
+        }
+    }
+}
+
+/// Deletes the copies in a folder that was made for them, and the folder if nothing else is in it.
+///
+/// A copy is read-only, and has the date of its original. One that hasn't was changed by somebody all the same, or saved
+/// beside the copy, because that is the folder their program offered. It is their work, and there may be no other copy
+/// of it.
+fn forget_copies(folder: &Path, made: SystemTime) {
+    for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let (path, Ok(about)) = (file.path(), file.metadata()) else {
+            continue;
+        };
+        if about.is_dir() {
+            forget_copies(&path, made);
             continue;
         }
-        // Read-only files can't be deleted, and these are.
-        for file in std::fs::read_dir(folder.path())
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            if let Ok(about) = file.metadata() {
-                let mut permissions = about.permissions();
-                #[expect(clippy::permissions_set_readonly_false, reason = "a file of ours")]
-                permissions.set_readonly(false);
-                std::fs::set_permissions(file.path(), permissions).ok();
+        let unfinished = file.file_name().to_string_lossy().ends_with(PARTIAL_SUFFIX);
+        let untouched =
+            about.permissions().readonly() && about.modified().is_ok_and(|at| at <= made);
+        if untouched || unfinished {
+            // Windows doesn't delete read-only files. One that a program has open stays what it was.
+            let deleted = set_read_only(&path, false).and_then(|()| std::fs::remove_file(&path));
+            if deleted.is_err() && untouched {
+                set_read_only(&path, true).ok();
             }
         }
-        std::fs::remove_dir_all(folder.path()).ok();
     }
+    std::fs::remove_dir(folder).ok();
 }
 
 fn answer(question: Question, window: &mut Window, cx: &mut gpui::App) {
@@ -475,5 +501,59 @@ fn answer(question: Question, window: &mut Window, cx: &mut gpui::App) {
                 cx,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Somebody's work is never deleted, whatever their program did with the copy.
+    #[test]
+    fn only_untouched_copies_are_forgotten() {
+        let opened = tempfile::tempdir().expect("a folder");
+        let copy = |folder: &str, name: &str| {
+            let folder = opened.path().join(folder);
+            std::fs::create_dir_all(&folder).expect("a folder");
+            let file = folder.join(name);
+            std::fs::write(&file, name).expect("a file");
+            file
+        };
+        // With the date of its original, as copies have.
+        let ours = |folder: &str, name: &str| {
+            let file = copy(folder, name);
+            let original = SystemTime::now() - Duration::from_secs(1000);
+            let open = std::fs::File::options().write(true).open(&file);
+            open.and_then(|open| open.set_modified(original))
+                .expect("a date");
+            make_read_only(&file).expect("it is ours");
+            file
+        };
+        let untouched = ours("1", "readme.txt");
+        let below = ours("2/docs", "guide.txt");
+        let half = copy("3", &format!("video.mp4{PARTIAL_SUFFIX}"));
+        // The program took the mark away and saved.
+        let changed = copy("4", "plan.docx");
+        // It offered to save under another name, in the same folder.
+        let original = ours("5", "notes.txt");
+        let beside = copy("5", "notes 2.txt");
+        // Some programs put the mark back after they have saved.
+        std::thread::sleep(Duration::from_millis(20));
+        let marked_again = copy("6", "todo.txt");
+        make_read_only(&marked_again).expect("it is ours");
+
+        forget_opened_in(opened.path(), Duration::from_secs(3600));
+        assert!(untouched.exists(), "opened a moment ago");
+
+        std::thread::sleep(Duration::from_millis(20));
+        forget_opened_in(opened.path(), Duration::ZERO);
+        for gone in [&untouched, &below, &half, &original] {
+            assert!(!gone.exists(), "{}", gone.display());
+        }
+        for kept in [&changed, &beside, &marked_again] {
+            assert!(kept.exists(), "{}", kept.display());
+        }
+        let left = std::fs::read_dir(opened.path()).expect("the folder");
+        assert_eq!(left.count(), 3, "empty folders are gone");
     }
 }
