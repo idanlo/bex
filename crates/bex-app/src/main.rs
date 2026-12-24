@@ -24,6 +24,7 @@
 #[cfg(test)]
 mod guide;
 mod look;
+mod notices;
 mod place;
 mod services;
 mod tabs;
@@ -297,6 +298,7 @@ fn init_features(services: &Services, views: Store<FolderViews>, cache: &Path, c
         cx,
     );
     tabs::init(services, cache, cx);
+    notices::init(services, cx);
 }
 
 fn open_workbench(

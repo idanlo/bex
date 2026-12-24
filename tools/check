@@ -4,10 +4,10 @@
 #   tools/check                    the whole workspace
 #   tools/check -p bex-workbench   one crate (repeatable), while you work on it
 #
-# Formatting, the manifests (one list of Windows features, one GPUI, no GPL), clippy with warnings as errors on the Mac
-# and for Windows, and the tests on the Mac. All steps run, also after one has failed, and the end says which did. The
-# Windows step type-checks everything that only exists there; it builds no .exe and cannot run the Windows tests. For
-# that there is tools/build-win and a VM.
+# Formatting, the manifests (one list of Windows features, one GPUI, no GPL), the licence notices (they fit Cargo.lock),
+# clippy with warnings as errors on the Mac and for Windows, and the tests on the Mac. All steps run, also after one has
+# failed, and the end says which did. The Windows step type-checks everything that only exists there; it builds no .exe
+# and cannot run the Windows tests. For that there is tools/build-win and a VM.
 set -uo pipefail
 
 cd "$(git rev-parse --show-toplevel)" || exit 1
@@ -91,6 +91,7 @@ sys.exit(bool(problems))
 
 step "format" cargo fmt "${FORMAT[@]}" -- --check
 step "manifests" manifests
+step "notices" tools/notices --check
 step "clippy" tools/clippy "${PACKAGES[@]}"
 step "windows" tools/clippy "${PACKAGES[@]}" --target aarch64-pc-windows-msvc
 step "tests" cargo test "${PACKAGES[@]}"

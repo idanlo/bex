@@ -1,0 +1,489 @@
+#!/usr/bin/env python3
+"""The licences and copyright notices of everything that is inside bex.exe, as one text.
+
+    tools/notices                  write crates/bex-app/resources/third-party-notices.txt again (after Cargo.lock changed)
+    tools/notices --check          fail if that file is not what this would write; tools/check does this
+    tools/notices --copy-to FILE   check, then copy it: "Third-party notices.txt" beside bex.exe in the package
+
+The file is checked in and bex.exe carries it (Settings, About), so building Bex never needs this script. What is in it:
+
+  - the crates of the Windows x64 build, from the folders cargo has them in. `cargo tree` says which: `cargo metadata`
+    turns on the features that only tests ask for, and would add a hundred crates that no program of ours has.
+    Macros and what they are made of are listed too, though only what they write gets into the exe
+  - Rust's own library, from the toolchain
+  - what was copied into Bex and is no crate: third_party/notices/parts.toml
+
+It stops, and names the crate, at a licence that Bex may not have (CLAUDE.md, rule 7) or that nobody has looked at yet
+(FREE below), and when there is no text for one. It opens no connection, unless cargo still has to fetch a crate.
+"""
+import argparse
+import html
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import textwrap
+import tomllib
+import zlib
+from collections import defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+RESULT = ROOT / "crates/bex-app/resources/third-party-notices.txt"
+OURS = ROOT / "third_party/notices"
+TARGET = "x86_64-pc-windows-msvc"
+# Both programs, because tools/build-win builds them together and they then share the features of their crates.
+PROGRAMS = ["bex-app", "bex-cli"]
+
+# Licences that Bex may use, with their names. Of "A OR B" the first one here is taken: Apache-2.0 has one text for all.
+FREE = {
+    "Apache-2.0": "Apache License 2.0",
+    "MIT": "MIT License",
+    "BSD-2-Clause": "BSD 2-Clause License",
+    "BSD-3-Clause": "BSD 3-Clause License",
+    "Zlib": "zlib License",
+    "MIT-0": "MIT No Attribution",
+    "0BSD": "BSD Zero Clause License",
+    "ISC": "ISC License",
+    "Unicode-3.0": "Unicode License v3",
+    "bzip2-1.0.6": "bzip2 License",
+    "CC0-1.0": "Creative Commons Zero 1.0",
+    "Unlicense": "The Unlicense",
+    "Apache-2.0 WITH LLVM-exception": "Apache License 2.0 with LLVM Exceptions",
+}
+NOT_IN_BEX = re.compile(r"GPL|MPL|EUPL|CDDL|SSPL|BUSL")
+
+LICENCE_FILE = re.compile(r"licen[cs]e|copying|notice|copyright|third.?party|^authors|^patents", re.I)
+NOT_SHIPPED = {"tests", "test", "benches", "examples", "fuzz", "target", ".git", ".github"}
+NOT_TEXT = {".rs", ".py", ".toml", ".bin", ".json", ".html", ".sh", ".yml", ".svg", ".png"}
+
+problems = []
+
+
+@dataclass
+class Part:
+    """A crate, or something else with a licence of its own."""
+
+    name: str
+    where: str
+    licence: str
+    what: str = ""
+    # What it says for itself: (text, whether it is there for certain, whatever licence is chosen).
+    files: list = field(default_factory=list)
+    copyrights: list = field(default_factory=list)
+    authors: list = field(default_factory=list)
+
+
+# --- Licence expressions ----------------------------------------------------
+
+
+def alternatives(expression):
+    """`(MIT OR Apache-2.0) AND Unicode-3.0` as a list of choices, each a set of licences that all apply."""
+    tokens = re.findall(r"\(|\)|/|[^\s()/]+", expression)
+
+    def either():
+        result = every()
+        while tokens and tokens[0] in ("OR", "/"):
+            tokens.pop(0)
+            result = result + every()
+        return result
+
+    def every():
+        result = one()
+        while tokens and tokens[0] == "AND":
+            tokens.pop(0)
+            right = one()
+            result = [a | b for a in result for b in right]
+        return result
+
+    def one():
+        token = tokens.pop(0)
+        if token == "(":
+            inner = either()
+            tokens.pop(0)
+            return inner
+        if tokens[:1] == ["WITH"]:
+            tokens.pop(0)
+            token = f"{token} WITH {tokens.pop(0)}"
+        return [frozenset([token])]
+
+    return either()
+
+
+def choose(part, there):
+    """The licences to use the part under: free ones, and rather those whose text it brings."""
+    allowed = [choice for choice in alternatives(part.licence) if all(one in FREE for one in choice)]
+    if not allowed:
+        why = "Bex may not have it" if NOT_IN_BEX.search(part.licence) else "nobody has looked at it: see FREE"
+        problems.append(f"{part.name} has the licence {part.licence}: {why}")
+        return None
+    order = list(FREE)
+    return min(allowed, key=lambda c: (len(c - there), sum(order.index(one) for one in c)))
+
+
+# --- Texts ------------------------------------------------------------------
+
+
+def words(text):
+    # How an address is written, and markup, make no other licence.
+    return [word for word in re.findall(r"[a-z0-9]+", text.lower()) if word not in ("http", "https", "www")]
+
+
+def standard(licence):
+    path = OURS / "standard" / f"{licence}.txt"
+    if licence == "Apache-2.0 WITH LLVM-exception":
+        return standard("Apache-2.0") + "\n\n" + (OURS / "standard/LLVM-exception.txt").read_text()
+    return path.read_text() if path.exists() else None
+
+
+APACHE = words(standard("Apache-2.0"))
+APACHE = APACHE[: " ".join(APACHE).split(" end of terms and conditions")[0].count(" ") + 1]
+APACHE_HOW_TO = re.compile(
+    r"(end of terms and conditions)?( ?appendix how to apply the apache license to your work.*?same printed page.*?)?"
+    r"( ?(copyright yyyy name of copyright owner )?licensed under the apache license version 2 0 the license you may not"
+    r" use this file except in compliance with the license.*limitations under the license)?"
+)
+
+
+def which(text):
+    """The licences whose text this is or contains."""
+    t = " ".join(words(text))
+    found = set()
+    if "terms and conditions for use reproduction and distribution" in t and "apache license" in t:
+        found.add("Apache-2.0")
+        if "llvm exceptions" in t:
+            found.add("Apache-2.0 WITH LLVM-exception")
+    if "permission is hereby granted free of charge to any person obtaining a copy of this software" in t:
+        found.add("MIT" if "shall be included in all" in t else "MIT-0")
+    if "redistribution and use in source and binary forms" in t:
+        if "altered from any source distribution" in t or "altered source versions must be plainly marked" in t:
+            found.add("bzip2-1.0.6")
+        else:
+            found.add("BSD-3-Clause" if "endorse or promote" in t else "BSD-2-Clause")
+    elif "altered source versions must be plainly marked" in t:
+        found.add("Zlib")
+    if "permission to use copy modify and or distribute this software for any purpose" in t:
+        found.add("ISC" if "provided that the above copyright notice" in t else "0BSD")
+    if "unicode license v3" in t or "unicode inc license agreement data files and software" in t:
+        found.add("Unicode-3.0")
+        found.discard("MIT-0")
+    if "free and unencumbered software released into the public domain" in t:
+        found.add("Unlicense")
+    if "cc0 1 0 universal" in t:
+        found.add("CC0-1.0")
+    if re.search(r"gnu (lesser |affero |library )?general public license version \d", t):
+        found.add("GPL")
+    return found
+
+
+# A line that names an owner. Not one in which running text only begins with the word: "copyright notice that is",
+# "(c) You must retain". One that this misses stays in its text, which is then shown for that piece alone.
+COPYRIGHT = re.compile(
+    r"[\s*#>/]*("
+    r"(Copyright|COPYRIGHT)\s*(\(c\)|\(C\)|©|&copy;|\d{4}|by\b|[Tt]he\b)"
+    r"|Copyright (?!License|Notice|Holder|Statement|Owner)[A-Z]"
+    r"|(\(c\)|\(C\)|©)\s*\d{4}"
+    r")"
+)
+IN_PLACE_OF_A_NAME = re.compile(r"[\[{<](yyyy|year|name of copyright owner|copyright holders|fullname)", re.I)
+TITLE = re.compile(r"^(the )?(mit|isc|zlib|bsd( [23]| zero)?( clause)?)( 3 clause new or revised)? licen[cs]e( mit| zlib)? ")
+
+
+def split(text):
+    """A licence without its copyright lines, and those. One text then serves everybody who uses it."""
+    lines, rest, after = [], [], False
+    for line in text.splitlines():
+        if COPYRIGHT.match(line) and not IN_PLACE_OF_A_NAME.search(line) and len(line) < 240:
+            lines.append(" ".join(re.sub(r"^[\s*#>/]+", "", line).split()).rstrip("\\ "))
+            after = True
+        elif after and re.fullmatch(r"\W*all rights reserved\W*", line, re.I):
+            lines[-1] += " All rights reserved."
+        else:
+            after = after and not line.strip()
+            rest.append(line)
+    return "\n".join(rest), lines
+
+
+def kind(text, found):
+    """What is equal for two texts that say the same."""
+    w = words(text)
+    if found == {"Apache-2.0"} and w[: len(APACHE)] == APACHE:
+        if APACHE_HOW_TO.fullmatch(" ".join(w[len(APACHE) :])):
+            return "Apache-2.0"
+    return TITLE.sub("", " ".join(w))
+
+
+def tidy(text):
+    text = text.replace("\r\n", "\n").replace("\f", "\n").expandtabs(4)
+    lines = [line.rstrip() for line in text.splitlines()]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip("\n")
+
+
+# --- What is in the exe -----------------------------------------------------
+
+
+def wrapped(text):
+    """Some texts have a paragraph on one line. Programs that don't break lines would show a part of it."""
+    lines = []
+    for line in text.splitlines():
+        indent = re.match(r"\s*", line)[0]
+        lines += textwrap.wrap(line, 100, subsequent_indent=indent, break_long_words=False) if len(line) > 110 else [line]
+    return "\n".join(lines)
+
+
+def run(*command):
+    done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+    if done.returncode:
+        sys.exit(f"notices: {' '.join(command)} failed:\n{done.stderr}")
+    return done.stdout
+
+
+def crates():
+    names = [word for name in PROGRAMS for word in ("-p", name)]
+    tree = run("cargo", "tree", "--locked", *names, "-e", "normal", "--target", TARGET, "--prefix", "none", "-f", "{p}")
+    # Two copies of a crate can have one version: the one that was published, and a commit of its repository.
+    built = {(*line.split()[:2], "(http" in line) for line in tree.splitlines() if line}
+    metadata = json.loads(run("cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", TARGET))
+    key = lambda p: (p["name"], "v" + p["version"], (p["source"] or "").startswith("git+"))
+    found = [package for package in metadata["packages"] if key(package) in built]
+    missing = built - {key(package) for package in found}
+    if missing:
+        sys.exit(f"notices: cargo tree and cargo metadata disagree about {sorted(missing)}")
+    for package in found:
+        folder = Path(package["manifest_path"]).parent
+        if folder.is_relative_to(ROOT / "crates"):
+            continue  # Bex itself
+        yield crate(package, folder)
+
+
+def crate(package, folder):
+    source = package["source"] or ""
+    if folder.is_relative_to(ROOT):
+        where = f"changed by Bex, {folder.relative_to(ROOT)} in its source; {package['repository']}"
+    elif source.startswith("git+"):
+        address, _, commit = source.removeprefix("git+").partition("#")
+        where = f"{address.partition('?')[0]}, commit {commit[:12]}"
+    else:
+        where = f"https://crates.io/crates/{package['name']}/{package['version']}"
+    part = Part(f"{package['name']} {package['version']}", where, package["license"] or "", authors=package["authors"])
+    if not part.licence:
+        problems.append(f"{part.name} doesn't say what licence it has")
+    if source.startswith("git+"):
+        # A notice for the whole repository is at its top.
+        top = next((up for up in folder.parents if (up / ".git").exists()), folder)
+        part.files += [(read(path), True) for path in sorted(top.glob("NOTICE*"))]
+    for at, folders, files in os.walk(folder):
+        folders[:] = sorted(f for f in folders if f not in NOT_SHIPPED)
+        for name in sorted(files):
+            path = Path(at) / name
+            if LICENCE_FILE.search(name) and path.suffix.lower() not in NOT_TEXT:
+                own = Path(at) == folder and not re.search(r"notice|third.?party", name, re.I)
+                part.files.append((read(path), not own))
+    return part
+
+
+def read(path):
+    return tidy(path.read_text(encoding="utf-8", errors="replace"))
+
+
+def colours():
+    """two-face carries the grammars and colours for source code, each with a licence of its own, in a packed list."""
+    for part in PARTS:
+        if part.name.startswith("two-face "):
+            [folder] = Path.home().glob(f".cargo/registry/src/*/{part.name.replace(' ', '-')}")
+            data = zlib.decompress((folder / "generated/acknowledgements_full.bin").read_bytes())
+            break
+    else:
+        return
+    at = 0
+
+    def number(form):
+        nonlocal at
+        (value,) = struct.unpack_from(form, data, at)
+        at += struct.calcsize(form)
+        return value
+
+    def text():
+        nonlocal at
+        length = number("<Q")
+        value = data[at : at + length].decode()
+        at += length
+        return value
+
+    # The order of its LicenseType. The names are left out where the text is a licence of its own making.
+    names = [None, "MIT", "BSD-2-Clause", "BSD-2-Clause", "Unlicense", "BSD-3-Clause", "Apache-2.0", None]
+    for kind_of in ("Grammar", "Colours"):
+        for _ in range(number("<Q")):
+            licence, said, path = names[number("<I")], tidy(text()), text()
+            folder = re.sub(r"^(syntaxes|themes)/(\d+_\w+/)?", "", str(Path(path).parent))
+            yield Part(f"{kind_of} {folder}", f"in {part.name}", licence or "", files=[(said, licence is None)])
+    if at != len(data):
+        sys.exit(f"notices: {part.name} packs its licences in another way now")
+
+
+def rust():
+    """Rust's library, and the crates inside it. The toolchain has their texts."""
+    top = Path(run("rustc", "--print", "sysroot").strip())
+    version = run("rustc", "--version").split()[1]
+    page = (top / "share/doc/rust/COPYRIGHT-library.html").read_text()
+    own, _, others = page.partition('id="out-of-tree-dependencies"')
+    if not others:
+        sys.exit("notices: Rust lists the parts of its library in another way now")
+    plain = lambda text: html.unescape(re.sub(r"<[^>]+>", "", text)).strip()
+    said = {plain(line) for line in re.findall(r"<b>Copyright:</b>(.*?)</p>", own)}
+    part = Part(
+        f"Rust standard library {version}",
+        "https://github.com/rust-lang/rust",
+        # The parts of LLVM's compiler-rt, and Unicode's tables, are in it whatever is chosen for the rest.
+        "(MIT OR Apache-2.0) AND Apache-2.0 WITH LLVM-exception AND Unicode-3.0",
+        copyrights=sorted("Copyright " + line for line in said),
+    )
+    texts = [read(top / f"share/doc/rust/licenses/{name}.txt") for name in ("Apache-2.0", "LLVM-exception", "Unicode-3.0")]
+    part.files = [(texts[0], False), (texts[0] + "\n\n" + texts[1], False), (texts[2], False)]
+    yield part
+
+    libraries = top / f"lib/rustlib/{TARGET}/lib"
+    linked = {path.name[3:].rpartition("-")[0].replace("_", "-") for path in libraries.glob("lib*.rlib")}
+    if "std" not in linked:
+        sys.exit(f"notices: rustup has no library for {TARGET}: rustup target add {TARGET}")
+    for block in others.split("<h3>")[1:]:
+        name = plain(block.partition("</h3>")[0]).split()[-1]
+        name, version = re.fullmatch(r"(.+?)-(\d.*)", name).groups()
+        if name.replace("_", "-") in linked:
+            licence = plain(re.search(r"<b>License:</b>(.*?)</p>", block, re.S)[1])
+            texts = [(tidy(html.unescape(text)), False) for text in re.findall(r"<pre>(.*?)</pre>", block, re.S)]
+            yield Part(f"{name} {version}", "in Rust's standard library", licence, files=texts)
+
+
+def copied():
+    here = {part.name.partition(" ")[0] for part in PARTS}
+    for one in tomllib.loads((OURS / "parts.toml").read_text())["part"]:
+        if one.get("crate", "") in here or "crate" not in one:
+            files = [(read(OURS / name), "notice" in name) for name in one.get("files", [])]
+            yield Part(one["name"], one["where"], one["licence"], one["what"], files, one.get("copyright", []))
+
+
+# --- The file ---------------------------------------------------------------
+
+
+def group():
+    """The licences, each with its text and the parts under it; and the further notices in the same form."""
+    licences, notices = {}, {}
+    for part in PARTS:
+        known = {one for choice in alternatives(part.licence) for one in choice} if part.licence else set()
+        texts = [(text, *split(text), which(text), always) for text, always in part.files if text]
+        there = {one for *_, found, always in texts if not always or found & known for one in found}
+        chosen = choose(part, there) if part.licence else frozenset()
+        if chosen is None:
+            continue
+        said = list(dict.fromkeys(line for _, _, lines, _, always in texts if not always for line in lines))
+        part.copyrights = said + [line for line in part.copyrights if line not in said]
+        without = set(chosen)
+        for whole, rest, lines, found, always in texts:
+            if "GPL" in found and "GPL" not in part.licence:
+                problems.append(f"{part.name} says {part.licence}, but brings the text of the GPL")
+            if found & chosen:
+                name = " and ".join(FREE[one] for one in FREE if one in found)
+                name = FREE["Apache-2.0 WITH LLVM-exception"] if "Apache-2.0 WITH LLVM-exception" in found else name
+                shown = standard("Apache-2.0") if (key := kind(rest, found)) == "Apache-2.0" else rest
+                entry = licences.setdefault(key, [name, tidy(shown), {}, whole])
+                entry[2].setdefault(id(part), (part, chosen, lines if always else part.copyrights, False))
+                without -= found
+            elif always or not found or not found & known:
+                # Not a licence we chose, and none we could have chosen: something in it, or a word about it.
+                notices.setdefault(" ".join(words(whole)), [whole, []])[1].append(part)
+        for one in sorted(without, key=list(FREE).index):
+            text = standard(one)
+            if text is None:
+                problems.append(f"{part.name} brings no text for {one}, and third_party/notices/standard has none")
+                continue
+            rest = split(re.sub(r"(?m)^(Copyright )?.*<(year|copyright notice)>.*$", "", text))[0]
+            key = kind(rest, which(text))
+            entry = licences.setdefault(key, [FREE[one], tidy(rest), {}, tidy(rest)])
+            entry[2].setdefault(id(part), (part, chosen, part.copyrights, True))
+    for entry in licences.values():
+        if len(entry[2]) == 1:
+            # Nobody shares it, and some are several licences with the owner of each in its place.
+            entry[1] = entry[3]
+    order = list(FREE.values())
+    rank = lambda entry: (order.index(entry[0]) if entry[0] in order else len(order), -len(entry[2]), entry[1])
+    return sorted(licences.values(), key=rank), sorted(notices.values(), key=lambda e: (e[1][0].name.lower(), e[0]))
+
+
+LINE = "=" * 100
+
+
+def write(licences, notices):
+    out = []
+    say = lambda *lines: out.extend(lines)
+    number = len({id(part) for _, _, parts, _ in licences for part, *_ in parts.values()} | {id(p) for e in notices for p in e[1]})
+    gpui = next(n for n, (_, _, parts, _) in enumerate(licences, 1) if any(p.name.startswith("gpui ") for p, *_ in parts.values()))
+    head = HEAD.format(number=number, gpui=gpui, last=len(licences) + 1)
+    say("THIRD-PARTY NOTICES", "", *head.splitlines(), "")
+    for index, (name, _, parts, _) in enumerate(licences, 1):
+        say(f"{index:4}  {name}, for {count(len(parts))}")
+    say(f"{len(licences) + 1:4}  Further notices", "")
+    for index, (name, text, parts, _) in enumerate(licences, 1):
+        say("", LINE, f"{index}. {name}", LINE, "", f"This text is for {count(len(parts))}:", "")
+        for part, chosen, copyrights, by_standard in sorted(parts.values(), key=lambda p: (p[0].name.lower(), p[0].where)):
+            say(f"  {part.name}", f"      {part.where}")
+            if part.what:
+                say(f"      {part.what}")
+            if part.licence not in chosen:
+                say(f"      Licence: {part.licence}. Used here: {' AND '.join(sorted(chosen, key=list(FREE).index))}.")
+            if by_standard:
+                say("      It comes without a text of the licence. This is the standard text.")
+                if not copyrights and part.authors:
+                    copyrights = ["Authors: " + ", ".join(re.sub(r"\s*<[^>]*>", "", name) for name in part.authors)]
+            say(*(f"      {line}" for line in copyrights))
+        say("", "-" * 100, "", wrapped(text), "")
+    say("", LINE, f"{len(licences) + 1}. Further notices", LINE, "", "What parts of Bex say beside their licence, or about something that is inside them.", "")
+    for text, parts in notices:
+        say("-" * 100, "", *(f"  {name}" for name in sorted({part.name for part in parts}, key=str.lower)), "")
+        say(wrapped(text), "")
+    return "\n".join(out).rstrip() + "\n"
+
+
+HEAD = """\
+Bex is built with the {number} pieces of software in this list: libraries, Rust's own library, grammars for
+colouring source code, fonts and tables. Each belongs to its authors and comes under its own licence. This
+file has those licences and notices, as they ask for. Where a piece offers a choice of licences, the one that
+is used here is named.
+
+GPUI, which draws the window, is in section {gpui}, with its compiled shaders. The only fonts inside Bex are the
+substitutes for PDF files, from PDFium: see hayro-font in section {last}. The letters and signs in the window are
+Windows' own fonts, and the app icon was drawn for Bex.
+
+bex.exe also holds the start-up code and C library of Microsoft Visual C++, under Microsoft's terms.
+
+This file is made by tools/notices in the source of Bex, for the Windows x64 program."""
+
+
+def count(number):
+    return "1 piece" if number == 1 else f"{number} pieces"
+
+
+arguments = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+arguments.add_argument("--check", action="store_true")
+arguments.add_argument("--copy-to", type=Path, metavar="FILE")
+arguments = arguments.parse_args()
+
+PARTS = list(crates())
+PARTS += list(colours())
+PARTS += list(rust())
+PARTS += list(copied())
+text = write(*group())
+if problems:
+    sys.exit("notices: " + "\nnotices: ".join(sorted(set(problems))))
+if arguments.check or arguments.copy_to:
+    if not RESULT.exists() or RESULT.read_text(encoding="utf-8") != text:
+        sys.exit(f"notices: {RESULT.relative_to(ROOT)} doesn't fit Cargo.lock. Run tools/notices and commit the result.")
+    if arguments.copy_to:
+        shutil.copyfile(RESULT, arguments.copy_to)
+else:
+    RESULT.write_text(text, encoding="utf-8", newline="\n")
+print(f"notices: {len(PARTS)} pieces, {len(text.encode()) // 1024} KB")

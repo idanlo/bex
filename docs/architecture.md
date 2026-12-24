@@ -353,12 +353,14 @@ Bex is compiled on the Mac and run in Windows 11 ARM64 VMs through the VMPal too
 The user's own PC is most likely x86-64, so releases are built for both.
 
 ```
-tools/check [-p <crate>]                 all of the next four. Must be clean before a commit reaches `dev`
+tools/check [-p <crate>]                 the next four, and `tools/notices --check`. Must be clean before a commit
+                                         reaches `dev`
 cargo fmt --all -- --check               formatting
 tools/clippy --workspace                 lints, warnings as errors, on the Mac
 tools/clippy --workspace --target aarch64-pc-windows-msvc    the same for the Windows code, which it type-checks
 cargo test --workspace                   tests on the Mac (pure logic and GPUI's headless test window)
 tools/build-win [--release] [--x64]      build bex.exe and bex-cli.exe, staged to ~/.cache/bex/out/<stage>/
+tools/notices                            write the licences of what is in bex.exe again, after `Cargo.lock` changed
 tools/vm/lane acquire | release <n>      exclusive use of one test VM
 ```
 
