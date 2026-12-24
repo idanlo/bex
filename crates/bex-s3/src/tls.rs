@@ -24,7 +24,13 @@ use ureq::{
     },
 };
 
-use crate::{certificate::ServerCertificate, problem::Fault, sign, wire};
+use crate::{
+    certificate::ServerCertificate,
+    evidence::Evidence,
+    greeting::Listener,
+    problem::{Fault, Problem},
+    sign, wire,
+};
 
 /// Decides about certificates for one location.
 #[derive(Debug, Default)]
@@ -82,8 +88,14 @@ impl Judge {
     }
 
     /// `der` is the certificate that the server at `address` has shown, and `verdict` what Windows says about it. An error
-    /// ends the connection, and carries the certificate for the person to look at.
-    fn judge(&self, address: &str, der: &[u8], verdict: io::Result<()>) -> io::Result<()> {
+    /// ends the connection, and carries the certificate for the person to look at, with the `evidence`.
+    fn judge(
+        &self,
+        address: &str,
+        der: &[u8],
+        verdict: io::Result<()>,
+        evidence: impl FnOnce() -> Evidence,
+    ) -> io::Result<()> {
         let Err(refusal) = verdict else {
             // With a file of one's own, it wasn't Windows that decided.
             if let (Some(Vouched(tell)), None) = (&self.vouched, &self.roots) {
@@ -99,7 +111,12 @@ impl Judge {
             return Ok(());
         }
         log::info!("{address}: the certificate {sha256} is refused. {words}");
-        let certificate = ServerCertificate::new(address, der, problem, code);
+        let evidence = Evidence {
+            address: address.into(),
+            chosen: self.roots.as_ref().map(Vec::len),
+            ..evidence()
+        };
+        let certificate = ServerCertificate::new(address, der, problem, code).with(evidence);
         Err(wire::carry_io(Fault {
             certificate: Some(Arc::new(certificate)),
             ..Fault::new(problem, format!("{words} (SHA-256 {sha256})"))
@@ -137,12 +154,16 @@ impl<In: Transport> Connector<In> for Secure {
             TransportAdapter::new(Box::new(transport) as _, details.current_time.clone());
         below.set_timeout(details.timeout);
         let failure = Failure::default();
+        let listener = Listener::default();
         let below = Below {
             transport: below,
             failure: failure.clone(),
+            listener: Some(listener.clone()),
         };
-        let stream = system::connect(host, address_of(details.uri), self.0.clone(), below)
-            .map_err(|error| failure.take().unwrap_or_else(|| error.into()))?;
+        let address = address_of(details.uri);
+        let mut stream = system::connect(host, address.clone(), self.0.clone(), below)
+            .map_err(|error| not_encrypted(address, &listener, failure.take(), error))?;
+        stream.get_mut().listener = None;
         let config = details.config;
         Ok(Some(Either::B(Encrypted {
             stream,
@@ -150,6 +171,56 @@ impl<In: Transport> Connector<In> for Secure {
             buffers: LazyBuffers::new(config.input_buffer_size(), config.output_buffer_size()),
         })))
     }
+}
+
+/// What it means that a connection didn't get encrypted. `below` is what broke underneath, if that was it.
+fn not_encrypted(
+    address: String,
+    listener: &Listener,
+    below: Option<ureq::Error>,
+    error: io::Error,
+) -> ureq::Error {
+    let error = match below {
+        Some(ureq::Error::Io(error)) => error,
+        // Out of time, or stopped.
+        Some(other) => return other,
+        None => error,
+    };
+    if wire::is_carried(&error) || error.kind() == io::ErrorKind::TimedOut {
+        return error.into();
+    }
+    let greeting = listener.heard();
+    let hung_up = (greeting.closed && greeting.alert.is_none() && greeting.other.is_none())
+        || matches!(
+            error.kind(),
+            io::ErrorKind::UnexpectedEof
+                | io::ErrorKind::ConnectionReset
+                | io::ErrorKind::ConnectionAborted
+                | io::ErrorKind::BrokenPipe
+        );
+    let words = wire::plain(&error);
+    let evidence = Evidence {
+        address,
+        greeting,
+        failure: Some((error.raw_os_error().map(|code| code as u32), words.clone())),
+        hung_up,
+        ..Evidence::default()
+    };
+    log::info!(
+        "{}: no encryption, {:?}. {words}",
+        evidence.address,
+        evidence.cause()
+    );
+    // It can be a moment's trouble, and is worth another try: see `Fault::in_the_end`.
+    let problem = if hung_up {
+        Problem::Disconnected
+    } else {
+        Problem::Tls
+    };
+    wire::carry(Fault {
+        evidence: Some(Arc::new(evidence)),
+        ..Fault::new(problem, words)
+    })
 }
 
 /// Why the connection below broke. What encrypts may pass on only that it did.
@@ -172,21 +243,33 @@ impl Failure {
 pub(crate) struct Below {
     transport: TransportAdapter,
     failure: Failure,
+    /// Until it is encrypted.
+    listener: Option<Listener>,
 }
 
 impl Read for Below {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.transport
+        let got = self
+            .transport
             .read(buffer)
-            .map_err(|error| self.failure.note(error))
+            .map_err(|error| self.failure.note(error))?;
+        if let Some(listener) = &self.listener {
+            listener.received(&buffer[..got]);
+        }
+        Ok(got)
     }
 }
 
 impl Write for Below {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        self.transport
+        let sent = self
+            .transport
             .write(buffer)
-            .map_err(|error| self.failure.note(error))
+            .map_err(|error| self.failure.note(error))?;
+        if let Some(listener) = &self.listener {
+            listener.sent(&buffer[..sent]);
+        }
+        Ok(sent)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -249,12 +332,13 @@ mod system {
 
     use schannel::{
         cert_context::CertContext,
-        cert_store::{CertAdd, CertStore, Memory},
+        cert_store::{CertAdd, CertStore, CertStoreBuilder, Memory},
         schannel_cred::{Direction, Protocol, SchannelCred, is_build},
-        tls_stream::{Builder, HandshakeError, TlsStream},
+        tls_stream::{Builder, CHAIN_FLAGS, HandshakeError, Judgement, TlsStream},
     };
 
     use super::{Below, Judge};
+    use crate::evidence::{Evidence, Found, Link};
 
     pub(super) type Stream = TlsStream<Below>;
 
@@ -269,6 +353,7 @@ mod system {
         let credentials = SchannelCred::builder()
             .enabled_protocols(versions(is_build(FIRST_WITH_TLS_1_3)))
             .acquire(Direction::Outbound)?;
+        let listener = below.listener.clone();
         let mut builder = Builder::new();
         builder.domain(host);
         let roots = judge.roots.as_deref().map(store).transpose()?;
@@ -291,7 +376,15 @@ mod system {
                     verdict = Err(io::Error::from_raw_os_error(CERT_E_UNTRUSTEDROOT));
                 }
             }
-            judge.judge(&address, found.server_certificate().to_der(), verdict)
+            let own = found.server_certificate().to_der();
+            judge.judge(&address, own, verdict, || Evidence {
+                greeting: listener.as_ref().map(|l| l.heard()).unwrap_or_default(),
+                ..said(
+                    own,
+                    found.judgement(),
+                    judge.roots.as_deref().unwrap_or_default(),
+                )
+            })
         });
         match builder.connect(credentials, below) {
             Ok(stream) => Ok(stream),
@@ -311,6 +404,54 @@ mod system {
         } else {
             &[Protocol::Tls12]
         }
+    }
+
+    /// Everything Windows said to the certificate `own`.
+    fn said(own: &[u8], judgement: Judgement, roots: &[Vec<u8>]) -> Evidence {
+        let mut sent = judgement.sent;
+        // Its own comes first. Windows has them in no order.
+        sent.retain(|one| one != own);
+        sent.insert(0, own.to_vec());
+        let stores = stores();
+        let chain = judgement.chain.into_iter().map(|link| Link {
+            found: if sent.contains(&link.der) {
+                Found::Sent
+            } else if roots.contains(&link.der) {
+                Found::Chosen
+            } else {
+                let has =
+                    |(_, store): &&(_, CertStore)| store.certs().any(|c| c.to_der() == link.der);
+                stores
+                    .iter()
+                    .find(has)
+                    .map_or(Found::Windows, |(name, _)| Found::Store(name))
+            },
+            der: link.der,
+            trust: link.trust,
+        });
+        Evidence {
+            chain: chain.collect(),
+            sent,
+            trust: judgement.trust,
+            policy: Some(judgement.policy),
+            flags: CHAIN_FLAGS,
+            ..Evidence::default()
+        }
+    }
+
+    /// Those that Windows looks for issuers in. What the PC has is in the person's stores too, so it comes first.
+    fn stores() -> Vec<(&'static str, CertStore)> {
+        let mut reader = CertStoreBuilder::new();
+        reader.read_only();
+        [
+            (r"LocalMachine\Root", reader.open_local_machine("Root")),
+            (r"LocalMachine\CA", reader.open_local_machine("CA")),
+            (r"CurrentUser\Root", reader.open_current_user("Root")),
+            (r"CurrentUser\CA", reader.open_current_user("CA")),
+        ]
+        .into_iter()
+        .filter_map(|(name, store)| Some((name, store.ok()?)))
+        .collect()
     }
 
     fn store(roots: &[Vec<u8>]) -> io::Result<CertStore> {
@@ -336,6 +477,7 @@ mod system {
     };
 
     use super::{Below, Judge};
+    use crate::evidence::Evidence;
 
     pub(super) type Stream = SslStream<Below>;
 
@@ -346,6 +488,7 @@ mod system {
         below: Below,
     ) -> io::Result<Stream> {
         let wrong = |error: security_framework::base::Error| io::Error::other(error.to_string());
+        let listener = below.listener.clone();
         let mut context = SslContext::new(SslProtocolSide::CLIENT, SslConnectionType::STREAM)
             .and_then(|mut context| {
                 context.set_peer_domain_name(host)?;
@@ -389,7 +532,12 @@ mod system {
                 .map_err(|error| io::Error::other(error.to_string()));
             #[allow(deprecated)] // what replaces it needs a feature that native-tls leaves off
             let shown = trust.certificate_at_index(0).ok_or_else(nothing)?;
-            judge.judge(&address, &shown.to_der(), verdict)?;
+            let shown = shown.to_der();
+            judge.judge(&address, &shown, verdict, || Evidence {
+                greeting: listener.as_ref().map(|l| l.heard()).unwrap_or_default(),
+                sent: vec![shown.clone()],
+                ..Evidence::default()
+            })?;
             context = paused.handshake();
         }
     }
@@ -412,18 +560,34 @@ mod tests {
         let nas = "https://nas:9000";
         let judge = Judge::new(Accepted::new(vec![accepted(nas, SHOWN)]), None);
         let refused = || Err(io::Error::other("not trusted"));
-        assert!(judge.judge(nas, SHOWN, refused()).is_ok());
-        assert!(judge.judge(nas, OTHER, refused()).is_err());
+        assert!(
+            judge
+                .judge(nas, SHOWN, refused(), Evidence::default)
+                .is_ok()
+        );
+        assert!(
+            judge
+                .judge(nas, OTHER, refused(), Evidence::default)
+                .is_err()
+        );
         // Another port and another name are other servers.
         for elsewhere in [
             "https://nas:9001",
             "https://nas.local:9000",
             "https://nas:443",
         ] {
-            assert!(judge.judge(elsewhere, SHOWN, refused()).is_err());
+            assert!(
+                judge
+                    .judge(elsewhere, SHOWN, refused(), Evidence::default)
+                    .is_err()
+            );
         }
         // What Windows trusts needs nobody's word.
-        assert!(judge.judge("https://nas:443", OTHER, Ok(())).is_ok());
+        assert!(
+            judge
+                .judge("https://nas:443", OTHER, Ok(()), Evidence::default)
+                .is_ok()
+        );
 
         // It is only told of what Windows accepted, and decides nothing.
         let told = Arc::new(Mutex::new(Vec::new()));
@@ -437,11 +601,23 @@ mod tests {
         };
         let judge =
             Judge::new(Accepted::new(vec![accepted(nas, SHOWN)]), None).telling(Some(tell.clone()));
-        assert!(judge.judge(nas, OTHER, Ok(())).is_ok());
-        assert!(judge.judge(nas, SHOWN, refused()).is_ok());
-        assert!(judge.judge(nas, OTHER, refused()).is_err());
+        assert!(judge.judge(nas, OTHER, Ok(()), Evidence::default).is_ok());
+        assert!(
+            judge
+                .judge(nas, SHOWN, refused(), Evidence::default)
+                .is_ok()
+        );
+        assert!(
+            judge
+                .judge(nas, OTHER, refused(), Evidence::default)
+                .is_err()
+        );
         let with_file = Judge::new(Accepted::default(), Some(Vec::new())).telling(Some(tell));
-        assert!(with_file.judge(nas, OTHER, Ok(())).is_ok());
+        assert!(
+            with_file
+                .judge(nas, OTHER, Ok(()), Evidence::default)
+                .is_ok()
+        );
         assert_eq!(
             *told.lock().unwrap(),
             [(nas.to_owned(), sign::sha256_hex(OTHER))]
@@ -452,7 +628,11 @@ mod tests {
             let mut cut = accepted(nas, SHOWN);
             cut.sha256 = part.into();
             let judge = Judge::new(Accepted::new(vec![cut]), None);
-            assert!(judge.judge(nas, SHOWN, refused()).is_err());
+            assert!(
+                judge
+                    .judge(nas, SHOWN, refused(), Evidence::default)
+                    .is_err()
+            );
         }
     }
 
@@ -464,6 +644,7 @@ mod tests {
                 "https://nas:9000",
                 SHOWN,
                 Err(io::Error::other("not trusted")),
+                Evidence::default,
             )
             .unwrap_err();
         let fault = wire::fault(error.into());

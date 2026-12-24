@@ -45,6 +45,12 @@ impl CertChainContext {
         None
     }
 
+    /// Bex: `CERT_TRUST_STATUS` of all chains together: what is wrong, and how they were built.
+    pub fn trust(&self) -> (u32, u32) {
+        let status = unsafe { (*self.0).TrustStatus };
+        (status.dwErrorStatus, status.dwInfoStatus)
+    }
+
     /// Retrieves the specified chain from the context.
     pub fn get_chain(&self, index: usize) -> Option<CertChain> {
         let cert_chain = unsafe {
@@ -98,6 +104,15 @@ impl CertChain {
             mem::forget(cert);
             rc_cert
         })
+    }
+
+    /// Bex: `CERT_TRUST_STATUS` of the n-th certificate: what is wrong, and how it was found. Zeros if there is none.
+    pub fn trust(&self, idx: usize) -> (u32, u32) {
+        if idx >= self.len() {
+            return (0, 0);
+        }
+        let status = unsafe { (**(*self.0).rgpElement.add(idx)).TrustStatus };
+        (status.dwErrorStatus, status.dwInfoStatus)
     }
 
     /// Return an iterator over all certificates in this chain

@@ -22,6 +22,7 @@ use crate::{
     aws_files::Surroundings,
     certificate::ServerCertificate,
     client::{Call, Client, Teller},
+    evidence::Evidence,
     parts::Pending,
     place::{Access, Place, Shared},
     problem::{Action, Fault, Problem},
@@ -97,6 +98,8 @@ pub struct Refused {
     pub error: Error,
     /// The server's certificate, if that is what was refused. See [`ServerCertificate::accept`].
     pub certificate: Option<Arc<ServerCertificate>>,
+    /// How far the connection got, if there is no encryption for another reason.
+    pub evidence: Option<Arc<Evidence>>,
 }
 
 impl S3 {
@@ -369,6 +372,13 @@ impl S3 {
         open.get(id)?.1.client.refused_certificate()
     }
 
+    /// The last connection to a location's server that could not be encrypted, for another reason than its certificate.
+    /// Quick.
+    pub fn unencrypted(&self, id: &ConnId) -> Option<Arc<Evidence>> {
+        let open = self.0.open.lock();
+        open.get(id)?.1.client.unencrypted()
+    }
+
     /// Accepts a certificate for a saved location, at the address that showed it and nowhere else. Only for one that a
     /// person has seen and decided about. Blocks like [`save`](Self::save).
     pub fn accept(&self, id: &ConnId, certificate: &ServerCertificate) -> Result<Connection> {
@@ -440,6 +450,7 @@ impl S3 {
                 .problem
                 .explain(&connection, &connection.bucket, action),
             certificate: fault.certificate.clone(),
+            evidence: fault.evidence.clone(),
             error: fault.into(),
         })
     }

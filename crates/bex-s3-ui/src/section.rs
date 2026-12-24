@@ -190,7 +190,7 @@ impl S3Section {
                     Action::List
                 };
                 let shown = places.s3.refused_certificate(&connection.conn_id());
-                let (text, _) = explain::browsing(
+                let (mut text, _) = explain::browsing(
                     problem,
                     (&connection, &places.connections()),
                     &connection.bucket,
@@ -198,6 +198,10 @@ impl S3Section {
                     shown.as_deref(),
                     &*places.format,
                 );
+                if problem == Problem::Tls {
+                    let evidence = places.s3.unencrypted(&connection.conn_id());
+                    text = explain::not_encrypted(text, evidence.as_deref());
+                }
                 node.detail = Some(explain::in_short(problem).into());
                 node.description = Some(text.into());
                 node.unavailable = true;

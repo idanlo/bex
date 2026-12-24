@@ -17,7 +17,7 @@ use std::{
 
 use bex_core::{backend::Backend as _, error::Error, job::Cancel, location::Location};
 use bex_platform::{MemorySecrets, Secret};
-use bex_s3::{Problem, S3, ServerCertificate};
+use bex_s3::{Cause, Problem, S3, ServerCertificate};
 use bex_settings::{Connection, DataFolder, SignIn};
 use native_tls::{Certificate, Identity, Protocol, TlsAcceptor};
 
@@ -369,4 +369,79 @@ fn what_is_running_follows_the_decision() {
     list().unwrap();
     bex.s3.remove(&id).unwrap();
     assert!(refused(&list().unwrap_err()));
+}
+
+/// Answers the greeting with an alert, or not at all.
+fn unfriendly(answer: &'static [u8]) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("https://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            _ = stream.read(&mut [0; 4096]);
+            _ = stream.write_all(answer);
+        }
+    });
+    address
+}
+
+#[test]
+fn no_encryption_is_no_refused_certificate() {
+    // SSL alerts of the server: protocol_version, bad_certificate, unknown_ca. And one that only hangs up.
+    let answers: [(&'static [u8], Cause); 4] = [
+        (&[21, 3, 3, 0, 2, 2, 70], Cause::NothingInCommon),
+        (&[21, 3, 3, 0, 2, 2, 42], Cause::WantsCertificate),
+        (&[21, 3, 3, 0, 2, 2, 48], Cause::WantsCertificate),
+        (&[], Cause::HungUp),
+    ];
+    for (answer, cause) in answers {
+        let connection = Connection {
+            endpoint: Some(unfriendly(answer)),
+            ..Server::new().connection()
+        };
+        let bex = Bex::new(connection.clone());
+        let error = bex.list().expect_err("no encryption");
+        eprintln!("{answer:?}: {error}");
+        assert_eq!(Problem::of(&error), Some(Problem::Tls), "{error}");
+        let evidence = bex.s3.unencrypted(&connection.conn_id());
+        let evidence = evidence.expect("what was heard");
+        assert_eq!(evidence.cause(), cause);
+        let text = bex_s3::details(Some(&evidence), "", "Can't.");
+        assert!(
+            text.contains("TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("KEYID") && !text.contains("top-secret"),
+            "{text}"
+        );
+        assert!(bex.s3.refused_certificate(&connection.conn_id()).is_none());
+    }
+}
+
+#[test]
+fn the_details_of_a_refusal() {
+    let server = Server::with(Some(Protocol::Tlsv12));
+    let bex = Bex::new(server.connection());
+    let shown = bex.refused();
+    let text = bex_s3::details(Some(&shown.evidence), "", "It isn't trusted.");
+    eprintln!("{text}");
+    for part in [
+        "Bex said: It isn't trusted.",
+        "The server chose: TLS 1.2, TLS_",
+        "CERTIFICATES THE SERVER SENT: 1, only its own",
+        "For: localhost, 127.0.0.1",
+        &shown.fingerprint(),
+    ] {
+        assert!(text.contains(part), "{part:?} isn't in\n{text}");
+    }
+    if cfg!(windows) {
+        assert!(text.contains("CERT_E_UNTRUSTEDROOT"), "{text}");
+        assert!(text.contains("Windows 10.0."), "{text}");
+        assert!(text.contains("CACHE_ONLY_URL_RETRIEVAL"), "{text}");
+    }
+    assert!(
+        !text.contains("KEYID") && !text.contains("top-secret"),
+        "{text}"
+    );
 }

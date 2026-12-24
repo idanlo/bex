@@ -30,8 +30,11 @@ ureq = { workspace = true }
 [target.'cfg(windows)'.dependencies]
 schannel = { workspace = true }
 windows = { workspace = true, features = [
+    "Wdk_System_SystemServices",
     "Win32_Foundation",
     "Win32_Networking_WinHttp",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
 ] }
 
 [target.'cfg(not(windows))'.dependencies]

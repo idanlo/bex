@@ -340,7 +340,7 @@ struct Note {
 struct Notes(Entity<Note>);
 impl Global for Notes {}
 
-fn note(text: String, cx: &mut App) {
+pub(crate) fn note(text: impl Into<SharedString>, cx: &mut App) {
     let note = cx.global::<Notes>().0.clone();
     note.update(cx, |note, cx| {
         note.text = Some(text.into());

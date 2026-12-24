@@ -30,6 +30,9 @@ of the connection itself, as SChannel has it. The published crate only gives the
 or somebody else's certificate when that went wrong. `bex-s3` (`src/tls.rs`) needs it to compare the fingerprint with the
 ones a person has accepted, and to show a refused certificate.
 
+**It says all that Windows said.** `CertValidationResult::judgement` has the certificates the server sent, the chain
+Windows built with the status of each, and the unchanged verdict. "Copy details" in Bex shows them.
+
 `VALIDATES_OFFLINE` in `src/lib.rs` is there for `bex-s3` to refer to: without the patch, the Windows build fails instead
 of quietly going online again.
 

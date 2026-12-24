@@ -7,7 +7,7 @@ use std::{
 
 use bex_core::job::Cancel;
 use bex_platform::Secret;
-use bex_s3::{ServerCertificate, Tested};
+use bex_s3::{Evidence, ServerCertificate, Tested};
 use bex_settings::{AcceptedCertificate, Connection, Trust};
 use bex_ui::{
     ActiveTheme as _, Button, Checkbox, ControlExt as _, Icon, IconButton, IconName, Label,
@@ -30,6 +30,7 @@ use gpui::{
 use crate::{
     certificate::{self, Decision},
     combo::{Chosen, ComboBox},
+    details,
     explain::{self, Diagnosis, Remedy},
     form::{self, Field, Form, SignInKind},
     state::{PATIENCE, S3Places, on_thread, places},
@@ -66,6 +67,8 @@ enum Outcome {
         remedies: Vec<Remedy>,
         /// For [`Remedy::ShowCertificate`].
         certificate: Option<Arc<ServerCertificate>>,
+        /// For [`Remedy::CopyDetails`].
+        evidence: Option<Arc<Evidence>>,
     },
 }
 
@@ -519,6 +522,7 @@ impl LocationDialog {
                     text: error.to_string(),
                     remedies: Vec::new(),
                     certificate: None,
+                    evidence: None,
                 })
             });
             dialog
@@ -595,6 +599,7 @@ impl LocationDialog {
                     text: diagnosis.text.into(),
                     remedies: diagnosis.remedies,
                     certificate: diagnosis.certificate,
+                    evidence: diagnosis.evidence,
                 });
                 self.tried = Some(form);
             }
@@ -627,6 +632,7 @@ impl LocationDialog {
                                 text: format!("Windows didn't save this location: {error}").into(),
                                 remedies: Vec::new(),
                                 certificate: None,
+                                evidence: None,
                             });
                         }
                     }
@@ -654,6 +660,12 @@ impl LocationDialog {
                 }
             }
             Remedy::ChooseCertificate => self.choose_certificate(window, cx),
+            Remedy::CopyDetails => {
+                if let Some(Outcome::Fails { text, evidence, .. }) = &self.outcome {
+                    let endpoint = self.fields.endpoint.read(cx).text().to_string();
+                    details::copy(evidence.clone(), endpoint, text.to_string(), cx);
+                }
+            }
             Remedy::OpenTimeSettings => cx.open_url("ms-settings:dateandtime"),
             Remedy::TryAgain | Remedy::Stop | Remedy::EditLocation | Remedy::OpenTerminal => {}
         }
@@ -663,12 +675,13 @@ impl LocationDialog {
     fn show_certificate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Outcome::Fails {
             certificate: Some(shown),
+            text,
             ..
         }) = &self.outcome
         else {
             return;
         };
-        let shown = shown.clone();
+        let (shown, said) = (shown.clone(), text.to_string());
         let format = self.places.read(cx).format.clone();
         let saved = self.places.read(cx).connections();
         let known = certificate::known(&shown, &self.form(cx).connection(), &saved);
@@ -685,7 +698,7 @@ impl LocationDialog {
             })
             .ok();
         };
-        certificate::show(shown, &known, &*format, decide, window, cx);
+        certificate::show(shown, &known, said, &*format, decide, window, cx);
     }
 
     fn forget_accepted(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -925,6 +938,7 @@ impl LocationDialog {
                         let remedy = *remedy;
                         let id = match remedy {
                             Remedy::ShowCertificate => "s3.result.certificate",
+                            Remedy::CopyDetails => "s3.result.details",
                             _ => "s3.result.action",
                         };
                         Button::new(id, remedy.label())

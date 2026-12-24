@@ -4,7 +4,7 @@ use std::{fmt::Write as _, sync::Arc};
 
 use bex_core::{entry::Time, error::Error};
 use bex_platform::Format;
-use bex_s3::{Action, CertificateFault, Problem, Refused, ServerCertificate};
+use bex_s3::{Action, Cause, CertificateFault, Evidence, Problem, Refused, ServerCertificate};
 use bex_settings::{Connection, Connections, Trust};
 
 use crate::{certificate, form};
@@ -27,8 +27,10 @@ pub enum Remedy {
     OpenTerminal,
     /// "Show certificate…": what the server has shown, and the button that trusts it.
     ShowCertificate,
-    /// "Choose certificate…": whom this location should trust. Only the dialog offers it.
+    /// "Choose certificate…": whom this location should trust.
     ChooseCertificate,
+    /// "Copy details": what is known about a connection that couldn't be encrypted, for whoever can explain it.
+    CopyDetails,
     /// "Use http://". Only the dialog offers it.
     UsePlainHttp,
 }
@@ -44,6 +46,7 @@ impl Remedy {
             Self::OpenTerminal => "Open terminal",
             Self::ShowCertificate => "Show certificate\u{2026}",
             Self::ChooseCertificate => "Choose certificate\u{2026}",
+            Self::CopyDetails => "Copy details",
             Self::UsePlainHttp => "Use http://",
         }
     }
@@ -69,9 +72,17 @@ pub(crate) fn browsing(
         }
     };
     let remedies = match problem {
+        // The one that a file from IT solves for good.
+        Problem::CertificateIssuerMissing if shown.is_some() => vec![
+            Remedy::ShowCertificate,
+            Remedy::ChooseCertificate,
+            Remedy::EditLocation,
+        ],
         problem if problem.is_about_certificate() && shown.is_some() => {
             vec![Remedy::ShowCertificate, Remedy::EditLocation]
         }
+        // Nothing here can be trusted or typed otherwise to make it work: IT has to look at the server.
+        Problem::Tls => vec![Remedy::TryAgain, Remedy::EditLocation, Remedy::CopyDetails],
         Problem::ClockWrong { .. } => vec![Remedy::OpenTimeSettings, Remedy::TryAgain],
         Problem::SignInExpired => vec![Remedy::OpenTerminal, Remedy::TryAgain],
         // The server may only be off, and the address may be wrong.
@@ -98,8 +109,8 @@ pub(crate) fn in_short(problem: Problem) -> &'static str {
         Problem::CertificateUntrusted
         | Problem::CertificateIssuerMissing
         | Problem::CertificateName
-        | Problem::CertificateExpired
-        | Problem::Tls => "Not trusted",
+        | Problem::CertificateExpired => "Not trusted",
+        Problem::Tls => "No secure connection",
         Problem::Settings
         | Problem::NoCertificateFile
         | Problem::NotACertificate
@@ -120,6 +131,8 @@ pub(crate) struct Diagnosis {
     pub remedies: Vec<Remedy>,
     /// For [`Remedy::ShowCertificate`].
     pub certificate: Option<Arc<ServerCertificate>>,
+    /// For [`Remedy::CopyDetails`].
+    pub evidence: Option<Arc<Evidence>>,
 }
 
 /// More exact than [`browsing`], because the person is just typing these settings and can correct them.
@@ -150,6 +163,10 @@ pub(crate) fn diagnose(
             }
             let text = refused.text.clone();
             refused_certificate(problem, text, connection, saved, shown, format)
+        }
+        Problem::Tls => {
+            remedies.push(Remedy::CopyDetails);
+            not_encrypted(refused.text.clone(), refused.evidence.as_deref())
         }
         Problem::HostUnknown => format!(
             "This PC can't find a server named {host}. Check the spelling of the endpoint, or the network and VPN."
@@ -227,7 +244,42 @@ pub(crate) fn diagnose(
         text,
         remedies,
         certificate: refused.certificate.clone(),
+        evidence: refused.evidence.clone(),
     }
+}
+
+/// Why there is no encryption at all, and who can do something about it. `text` is the sentence for the problem alone.
+///
+/// No certificate was judged, so none of this may sound as if trusting one could help.
+pub(crate) fn not_encrypted(text: String, evidence: Option<&Evidence>) -> String {
+    let Some(evidence) = evidence else {
+        return text;
+    };
+    let allow = if evidence.has_tls_1_3() {
+        "Ask IT: the server has to allow TLS 1.2 or 1.3, with a cipher that Windows has."
+    } else {
+        "Ask IT: the server has to allow TLS 1.2, because this PC doesn't have TLS 1.3. No Windows 10 has it."
+    };
+    let why = match evidence.cause() {
+        Cause::NothingInCommon => {
+            format!("This PC and the server have no version of encryption in common. {allow}")
+        }
+        Cause::MaybeNothingInCommon => {
+            format!("This PC and the server may have no version of encryption in common. {allow}")
+        }
+        Cause::HungUp => {
+            format!("The server hangs up when encryption begins. It may not like the version. {allow}")
+        }
+        Cause::WantsCertificate => {
+            "The server refused this PC. It may want a certificate from it, which Bex can't give. Ask IT.".into()
+        }
+        Cause::NotEncrypted => {
+            "What answers there doesn't use encryption. Check the port in the endpoint, or ask IT.".into()
+        }
+        Cause::Unknown(Some(code)) => format!("Windows' number for the reason is 0x{code:08X}."),
+        Cause::Unknown(None) => return text,
+    };
+    format!("{text} {why}")
 }
 
 /// Why a certificate was refused, and what can be done. `text` is the sentence for the problem alone.
@@ -272,6 +324,19 @@ fn refused_certificate(
         }
         (_, Some(CertificateFault::UnknownAuthority)) if by_windows => {
             format!("{text} This PC doesn't know whoever issued it.{ASK}")
+        }
+        (_, Some(CertificateFault::IssuerMissing)) if by_windows => {
+            if shown.evidence.steps().is_empty() {
+                text + ASK
+            } else if shown.evidence.has_issuer() {
+                format!(
+                    "The certificate for {host} can't be checked: this PC doesn't know the authority above whoever issued it. IT can install that authority's certificate.{ASK}"
+                )
+            } else {
+                format!(
+                    "The certificate for {host} can't be checked: this PC doesn't have the certificate of whoever issued it, and the server doesn't send it. Other programs on this PC may accept the server, because they fetch that certificate from the network. Bex fetches nothing.{ASK}"
+                )
+            }
         }
         // The sentence says already what is missing.
         (_, Some(CertificateFault::UnknownAuthority | CertificateFault::IssuerMissing))
@@ -380,6 +445,7 @@ mod tests {
             text: problem.explain(connection, "b", Action::List),
             error: Error::other(format!("{problem:?}: {words}")),
             certificate: shown.cloned().map(Arc::new),
+            evidence: None,
         };
         let services = bex_platform::Services::fallback();
         diagnose(
@@ -460,7 +526,41 @@ mod tests {
             self_signed: false,
             names: vec!["minio.local".into(), "10.0.0.7".into()],
             valid: Some((Time::from_unix(0, 0), Time::from_unix(86_400 * 30, 0))),
+            evidence: Arc::default(),
         }
+    }
+
+    #[test]
+    fn no_encryption_is_not_a_matter_of_trust() {
+        let nas = connection("https://nas");
+        let services = bex_platform::Services::fallback();
+        // No certificate was judged: nothing may send the person to look for a button that trusts one.
+        assert_eq!(in_short(Problem::Tls), "No secure connection");
+        let found = say_of(Problem::Tls, "", &nas, None);
+        assert_eq!(found.remedies, [Remedy::CopyDetails]);
+        let old = shown(Problem::CertificateUntrusted);
+        for before in [None, Some(&old)] {
+            let of = (&nas, &Connections::default());
+            let (text, remedies) = browsing(
+                Problem::Tls,
+                of,
+                "b",
+                Action::List,
+                before,
+                &*services.format,
+            );
+            assert_eq!(
+                remedies,
+                [Remedy::TryAgain, Remedy::EditLocation, Remedy::CopyDetails]
+            );
+            assert!(
+                !text.contains("trust") && !text.contains("ertificate"),
+                "{text}"
+            );
+        }
+        // With nothing known, there is nothing to add.
+        let alone = Problem::Tls.explain(&nas, "b", Action::List);
+        assert_eq!(not_encrypted(alone.clone(), None), alone);
     }
 
     #[test]
@@ -482,8 +582,19 @@ mod tests {
 
         let missing = Problem::CertificateIssuerMissing;
         let (text, remedies) = say(missing, &nas, &shown(missing));
-        assert!(text.contains("neither the server nor Windows"), "{text}");
+        assert!(text.contains("a certificate above it is missing"), "{text}");
         assert_eq!(remedies, both);
+        // In a tab too: a file from IT solves it for good.
+        let services = bex_platform::Services::fallback();
+        let (_, remedies) = browsing(
+            missing,
+            (&nas, &Connections::default()),
+            "b",
+            Action::List,
+            Some(&shown(missing)),
+            &*services.format,
+        );
+        assert!(remedies.starts_with(&both), "{remedies:?}");
         // With a chosen certificate that isn't the issuer's, that one is the point.
         let chosen = Connection {
             trust: Trust::File("C:\\ca.pem".into()),
@@ -631,6 +742,7 @@ mod tests {
                 text: String::new(),
                 error: Error::other("x"),
                 certificate: None,
+                evidence: None,
             };
             let found = diagnose(&refused, connection, saved, &*services.format);
             let offers = found.remedies.contains(&Remedy::UsePlainHttp);

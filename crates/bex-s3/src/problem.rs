@@ -5,7 +5,7 @@ use std::{fmt::Write as _, sync::Arc};
 use bex_core::error::{Error, ErrorKind, Reason};
 use bex_settings::{Connection, SignIn, Trust};
 
-use crate::certificate::ServerCertificate;
+use crate::{certificate::ServerCertificate, evidence::Evidence};
 
 /// What went wrong with a connection or a request, in more detail than [`ErrorKind`] has.
 ///
@@ -351,9 +351,12 @@ impl Problem {
                 out,
                 "Can't reach {host} through the proxy. Check the proxy."
             ),
-            Self::CertificateUntrusted | Self::CertificateIssuerMissing
-                if let Trust::File(path) = &connection.trust =>
-            {
+            Self::CertificateIssuerMissing if let Trust::File(path) = &connection.trust => write!(
+                out,
+                "Bex can't get from the certificate for {host} to the one in {}: one in between is missing, or it is the wrong file. Ask IT for one file with all certificates above the server's.",
+                path.display()
+            ),
+            Self::CertificateUntrusted if let Trust::File(path) = &connection.trust => {
                 write!(
                     out,
                     "The certificate for {host} isn't signed by the one in {}.",
@@ -365,7 +368,7 @@ impl Problem {
             }
             Self::CertificateIssuerMissing => write!(
                 out,
-                "The certificate for {host} can't be checked: neither the server nor Windows has the certificate of whoever issued it."
+                "The certificate for {host} can't be checked: a certificate above it is missing on this PC, and the server doesn't send it."
             ),
             Self::CertificateName => {
                 write!(out, "The certificate of this server isn't for {host}.")
@@ -472,6 +475,8 @@ pub(crate) struct Fault {
     pub unheard: bool,
     /// The one that was refused, if that is the problem.
     pub certificate: Option<Arc<ServerCertificate>>,
+    /// How far the connection got, if there is no encryption for another reason.
+    pub evidence: Option<Arc<Evidence>>,
 }
 
 pub(crate) type Result<T, E = Fault> = std::result::Result<T, E>;
@@ -486,6 +491,7 @@ impl Fault {
             region: None,
             unheard: false,
             certificate: None,
+            evidence: None,
         }
     }
 
@@ -550,11 +556,24 @@ impl Fault {
             region: None,
             unheard: false,
             certificate: None,
+            evidence: None,
         }
     }
 
     pub fn is_cancelled(&self) -> bool {
         self.problem == Problem::Cancelled
+    }
+
+    /// What to call it when there is no point in trying again. A server that closes the connection each time it is
+    /// greeted is there: it is the encryption that doesn't work out, and not the network.
+    pub fn in_the_end(self) -> Self {
+        if self.problem == Problem::Disconnected && self.evidence.is_some() {
+            return Self {
+                problem: Problem::Tls,
+                ..self
+            };
+        }
+        self
     }
 }
 

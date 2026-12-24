@@ -292,10 +292,35 @@ pub enum HandshakeError<S> {
     Interrupted(MidHandshakeTlsStream<S>),
 }
 
+/// Bex: what Windows said about a server's certificate.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Judgement {
+    /// The certificates that the server sent, its own among them, in no order.
+    pub sent: Vec<Vec<u8>>,
+    /// The chain that Windows built, from the server's certificate up.
+    pub chain: Vec<Link>,
+    /// `CERT_TRUST_STATUS` of the whole: what is wrong (`dwErrorStatus`), and how it was built (`dwInfoStatus`).
+    pub trust: (u32, u32),
+    /// What `CertVerifyCertificateChainPolicy` said to that, before `CERT_E_UNTRUSTEDROOT` became `CERT_E_CHAINING`.
+    pub policy: u32,
+}
+
+/// Bex: a certificate in the chain that Windows built.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Link {
+    /// The certificate itself.
+    pub der: Vec<u8>,
+    /// Its own `CERT_TRUST_STATUS`.
+    pub trust: (u32, u32),
+}
+
 /// A struct used to wrap various cert chain validation results for callback processing.
 pub struct CertValidationResult {
     // Bex: see `server_certificate`.
     certificate: CertContext,
+    // Bex: see `judgement`.
+    sent: Vec<Vec<u8>>,
+    policy: u32,
     chain: CertChainContext,
     res: i32,
     chain_index: i32,
@@ -307,6 +332,26 @@ impl CertValidationResult {
     /// fails if the server doesn't have the key of this one.
     pub fn server_certificate(&self) -> &CertContext {
         &self.certificate
+    }
+
+    /// Bex: everything Windows said, for whoever has to find out from afar why a certificate was refused.
+    pub fn judgement(&self) -> Judgement {
+        let chain = self.chain.final_chain().map_or_else(Vec::new, |chain| {
+            chain
+                .certificates()
+                .enumerate()
+                .map(|(index, one)| Link {
+                    der: one.to_der().to_vec(),
+                    trust: chain.trust(index),
+                })
+                .collect()
+        });
+        Judgement {
+            sent: self.sent.clone(),
+            chain,
+            trust: self.chain.trust(),
+            policy: self.policy,
+        }
     }
 
     /// Returns the certificate that failed validation if applicable
@@ -696,6 +741,11 @@ where
             ret => ret?,
         };
 
+        // Bex: before the chosen certificates join them below.
+        let sent: Vec<Vec<u8>> = cert_context.cert_store().map_or_else(Vec::new, |store| {
+            store.certs().map(|one| one.to_der().to_vec()).collect()
+        });
+
         let cert_chain = unsafe {
             let cert_store = match (cert_context.cert_store(), &self.cert_store) {
                 (Some(ref mut chain_certs), &Some(ref extra_certs)) => {
@@ -787,6 +837,7 @@ where
                 return Err(io::Error::last_os_error());
             }
             // Bex: nobody has the issuer's certificate, which Windows calls a root that isn't trusted here.
+            let policy = status.dwError;
             let trust = (*cert_chain.0).TrustStatus.dwErrorStatus;
             if status.dwError == CERT_E_UNTRUSTEDROOT && trust & CERT_TRUST_IS_PARTIAL_CHAIN != 0 {
                 status.dwError = CERT_E_CHAINING;
@@ -802,6 +853,8 @@ where
             if let Some(ref callback) = self.verify_callback {
                 verify_result = callback(CertValidationResult {
                     certificate: cert_context.clone(),
+                    sent,
+                    policy,
                     chain: cert_chain,
                     res: status.dwError as i32,
                     chain_index: status.lChainIndex,

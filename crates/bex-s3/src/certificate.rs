@@ -7,10 +7,12 @@
 //! Whoever made the certificate wrote its names, and that may be an attacker. They are cleaned here, where they are read,
 //! so that none of them can look like words of Bex: see [`one_line`] and [`server_name`].
 
+use std::sync::Arc;
+
 use bex_core::entry::Time;
 use bex_settings::AcceptedCertificate;
 
-use crate::{problem::Problem, sign};
+use crate::{evidence::Evidence, problem::Problem, sign};
 
 /// A certificate that a server showed and that was refused. Accepting it makes an [`AcceptedCertificate`] of this very
 /// one.
@@ -34,6 +36,8 @@ pub struct ServerCertificate {
     pub names: Vec<String>,
     /// From when until when it is valid.
     pub valid: Option<(Time, Time)>,
+    /// The connection that showed it, and all that Windows said to it.
+    pub evidence: Arc<Evidence>,
 }
 
 impl ServerCertificate {
@@ -53,6 +57,14 @@ impl ServerCertificate {
             self_signed: read.self_signed,
             names: read.names,
             valid: read.valid,
+            evidence: Arc::default(),
+        }
+    }
+
+    pub(crate) fn with(self, evidence: Evidence) -> Self {
+        Self {
+            evidence: Arc::new(evidence),
+            ..self
         }
     }
 
@@ -190,16 +202,16 @@ pub fn fingerprint(sha256: &str) -> String {
 
 /// What a certificate says.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Read {
-    subject: String,
-    issuer: String,
-    self_signed: bool,
-    names: Vec<String>,
-    valid: Option<(Time, Time)>,
+pub(crate) struct Read {
+    pub subject: String,
+    pub issuer: String,
+    pub self_signed: bool,
+    pub names: Vec<String>,
+    pub valid: Option<(Time, Time)>,
 }
 
 /// Reads the parts of an X.509 certificate that people understand.
-fn read(der: &[u8]) -> Option<Read> {
+pub(crate) fn read(der: &[u8]) -> Option<Read> {
     let mut certificate = Der(der).inside(SEQUENCE)?;
     let mut fields = certificate.inside(SEQUENCE)?;
     if fields.0.first() == Some(&0xA0) {
@@ -232,7 +244,7 @@ fn read(der: &[u8]) -> Option<Read> {
     })
 }
 
-const SEQUENCE: u8 = 0x30;
+pub(crate) const SEQUENCE: u8 = 0x30;
 
 /// Instead of a name that no server can have.
 pub const UNREADABLE: &str = "a name that can't be shown";
@@ -242,7 +254,7 @@ const NAME_LENGTH: usize = 64;
 /// A name out of a certificate as one short line: without line breaks, characters that nobody sees, those that turn the
 /// direction of the text around, and marks that can be piled up over the lines around it. Hebrew and the like stay as
 /// they are.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     let unseen = |c: char| {
         matches!(c,
             '\u{AD}' | '\u{300}'..='\u{36F}' | '\u{61C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}'
@@ -285,11 +297,11 @@ fn server_name(name: &str) -> String {
 
 /// Some DER, read from the front.
 #[derive(Clone, Copy)]
-struct Der<'a>(&'a [u8]);
+pub(crate) struct Der<'a>(pub &'a [u8]);
 
 impl<'a> Der<'a> {
     /// The next value: its tag and its content.
-    fn next(&mut self) -> Option<(u8, &'a [u8])> {
+    pub fn next(&mut self) -> Option<(u8, &'a [u8])> {
         let (&tag, rest) = self.0.split_first()?;
         let (&first, rest) = rest.split_first()?;
         let (length, rest) = if first < 0x80 {
@@ -312,7 +324,7 @@ impl<'a> Der<'a> {
     }
 
     /// The content of the next value, if it has this tag.
-    fn inside(&mut self, wanted: u8) -> Option<Der<'a>> {
+    pub fn inside(&mut self, wanted: u8) -> Option<Der<'a>> {
         self.next()
             .filter(|(tag, _)| *tag == wanted)
             .map(|(_, content)| Der(content))
@@ -362,22 +374,27 @@ fn common_name(mut name: Der) -> Option<String> {
                 _ => continue,
             };
             if let Some((tag, value)) = pair.next() {
-                let text = match tag {
-                    // BMPString: UTF-16, the big end first.
-                    0x1E => {
-                        let (units, _) = value.as_chunks::<2>();
-                        let units = units.iter().map(|unit| u16::from_be_bytes(*unit));
-                        char::decode_utf16(units)
-                            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
-                            .collect()
-                    }
-                    _ => String::from_utf8_lossy(value).into_owned(),
-                };
-                found[place] = Some(one_line(&text)).filter(|text| !text.is_empty());
+                found[place] = Some(text_of(tag, value)).filter(|text| !text.is_empty());
             }
         }
     }
     found.into_iter().flatten().next()
+}
+
+/// A text in a name, cleaned.
+pub(crate) fn text_of(tag: u8, value: &[u8]) -> String {
+    let text = match tag {
+        // BMPString: UTF-16, the big end first.
+        0x1E => {
+            let (units, _) = value.as_chunks::<2>();
+            let units = units.iter().map(|unit| u16::from_be_bytes(*unit));
+            char::decode_utf16(units)
+                .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+                .collect()
+        }
+        _ => String::from_utf8_lossy(value).into_owned(),
+    };
+    one_line(&text)
 }
 
 /// The names in the "subject alternative name" extension.
