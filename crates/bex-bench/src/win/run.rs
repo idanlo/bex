@@ -634,7 +634,8 @@ impl<'a> Bench<'a> {
         // With the build, as Properties, Details of bex.exe says it.
         let bex_build = facts::product(bex).unwrap_or_else(|| bex_version.clone());
         let bex_sha = sha256(bex)?;
-        if PACKED_WITH == Some(bex_sha.as_str()) {
+        // In one piece in the program, where `tools/bench-kit` looks for it: a plain comparison is taken apart.
+        if std::hint::black_box(PACKED_WITH) == Some(bex_sha.as_str()) {
             self.packed_with = Some(bex_build.clone());
         }
         let mut facts = vec![
