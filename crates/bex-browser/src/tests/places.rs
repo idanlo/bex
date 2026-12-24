@@ -599,7 +599,7 @@ fn every_item_of_see_more_can_be_clicked(cx: &mut TestAppContext) {
             _ => None,
         })
         .collect();
-    assert!(ids.iter().any(|id| id == "menu.fileexplorer"), "{ids:?}");
+    assert!(ids.iter().any(|id| id == "fileexplorer"), "{ids:?}");
     let different: std::collections::HashSet<_> = ids.iter().collect();
     assert_eq!(different.len(), ids.len(), "{ids:?}");
 
