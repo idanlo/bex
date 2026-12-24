@@ -34,7 +34,9 @@ The kit covers the desktop with a plain grey sheet and puts every measured windo
 (1240 x 820 pixels at a scale of 100%, or what fits on the screen). In the middle of the list it watches one rectangle, the
 same for all programs (440 x 320 pixels at 100%). It copies that rectangle from the screen with `BitBlt`, compares it with the
 copy before, and starts again at once. The column headers, the scroll bar, the navigation pane and the status bar are
-not in it. The programs have columns of different widths, so the rectangle shows icons and names in Bex, and the end of the names,
+not in it. Explorer is brought there by closing a window of its own at that place, because it opens the next one where the last one
+was. Where it does not do that, the kit moves each new window as soon as it is on the screen, and the results say so.
+The programs have columns of different widths, so the rectangle shows icons and names in Bex, and the end of the names,
 dates and types in Explorer. It is the same rows of the same files in both.
 
 - **The clock starts** right before `SendInput` sends the key or the click, or right before `CreateProcess`.

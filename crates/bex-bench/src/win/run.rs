@@ -191,6 +191,8 @@ struct Bench<'a> {
     parts: (usize, usize),
     /// What is measured now.
     title: String,
+    /// Explorer opens its windows somewhere else than where its last one was closed.
+    strays: bool,
 }
 
 impl<'a> Bench<'a> {
@@ -287,6 +289,7 @@ impl<'a> Bench<'a> {
             began: Instant::now(),
             parts: (0, 0),
             title: String::new(),
+            strays: false,
         })
     }
 
@@ -569,7 +572,12 @@ impl<'a> Bench<'a> {
         let begin = Instant::now();
         let mut act = || {
             match who.kind {
-                Kind::Explorer => explorer::open_folder(folder),
+                Kind::Explorer => {
+                    explorer::open_folder(folder);
+                    if self.strays {
+                        bring_into_place(old.clone(), self.place);
+                    }
+                }
                 _ => program = Some(Program::start(&start)?),
             }
             Ok(())
@@ -686,6 +694,9 @@ impl<'a> Bench<'a> {
                 folders.push(root);
             }
         }
+        let Some(last) = folders.last().cloned() else {
+            return Ok(());
+        };
         for folder in folders {
             if self.explorer_was.is_none() {
                 self.first_explorer_window(&folder)?;
@@ -706,6 +717,20 @@ impl<'a> Bench<'a> {
                 self.report.warnings.push(note.into());
                 break;
             }
+        }
+        // It usually opens a window where its last one was closed, but not on every PC.
+        let window = self.plain_explorer_window(&last)?;
+        let (at, to) = (window.area(), self.place);
+        let far = [at.x - to.x, at.y - to.y, at.w - to.w, at.h - to.h];
+        self.strays = far.iter().any(|by| by.abs() > 2);
+        window.close_and_wait(Duration::from_secs(5));
+        if self.strays {
+            self.report.warnings.push(
+                "File Explorer opens its windows on this PC at a place of its own. So for the start in a folder the kit \
+                 moved each new window to the common place as soon as it was on the screen. That is in Explorer's number, \
+                 and without it the number could be a little lower."
+                    .into(),
+            );
         }
         Ok(())
     }
@@ -1644,6 +1669,21 @@ impl<'a> Bench<'a> {
         println!("\nThe results are in:\n  {}", folder.display());
         Ok(())
     }
+}
+
+/// Moves the window that Explorer is about to open, while somebody else watches the screen.
+fn bring_into_place(old: Vec<Window>, place: Area) {
+    std::thread::spawn(move || {
+        let start = Instant::now();
+        while start.elapsed() < PATIENCE {
+            let new = |window: &Window| !old.contains(window) && window.class() == "CabinetWClass";
+            if let Some(window) = desktop::all().into_iter().find(new) {
+                window.place(place);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
 }
 
 fn own_log_note() -> String {
