@@ -4,9 +4,12 @@
 //! replaces files, which can't be undone. So a key only answers when the person can have seen the question. Nothing here
 //! runs by itself: the time is measured when a key arrives.
 
-use std::{cell::Cell, rc::Rc, time::Duration, time::Instant};
+use std::{cell::Cell, ops::Range, rc::Rc, time::Duration, time::Instant};
 
-use gpui::{App, Keystroke, Subscription, Window};
+use gpui::{
+    App, Bounds, InputHandler, IntoElement, Keystroke, Pixels, Point, Styled as _, Subscription,
+    UTF16Selection, Window, canvas,
+};
 
 use crate::model;
 
@@ -59,6 +62,13 @@ impl State {
         }
         is_for_it || !is_quiet
     }
+
+    /// Text came without a key, as remote-control programs and the touch keyboard send it. It is typing like any other.
+    fn hear_text(&mut self, now: Instant) {
+        if self.unseen.is_some() {
+            (self.early, self.text) = (Some(now), Some(now));
+        }
+    }
 }
 
 /// The keyboard of one window.
@@ -85,6 +95,22 @@ impl Attention {
             }
         });
         Self { state, _keys: keys }
+    }
+
+    /// Hears the text that comes without a key. Draws nothing. Belongs into the window while a question is open, before
+    /// what has fields: the last one who listens gets the text.
+    pub fn listen(&self) -> impl IntoElement + use<> {
+        let state = self.state.clone();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, cx| {
+                if let Some(focus) = window.focused(cx) {
+                    window.handle_input(&focus, Listener(state), cx);
+                }
+            },
+        )
+        .absolute()
+        .size_0()
     }
 
     /// A question opens that nobody asked for.
@@ -116,6 +142,82 @@ impl Attention {
     }
 }
 
+/// Notices that there was text, and keeps none of it.
+struct Listener(Rc<Cell<State>>);
+
+impl InputHandler for Listener {
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        _: &str,
+        _: &mut Window,
+        _: &mut App,
+    ) {
+        let mut state = self.0.get();
+        state.hear_text(model::now());
+        self.0.set(state);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        _: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.replace_text_in_range(range, text, window, cx);
+    }
+
+    /// The buttons keep their keys, and no touch keyboard comes up for them.
+    fn accepts_text_input(&mut self, _: &mut Window, _: &mut App) -> bool {
+        false
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Option<UTF16Selection> {
+        None
+    }
+
+    fn marked_text_range(&mut self, _: &mut Window, _: &mut App) -> Option<Range<usize>> {
+        None
+    }
+
+    fn text_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Option<String> {
+        None
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut App) {}
+
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Option<Bounds<Pixels>> {
+        None
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Option<usize> {
+        None
+    }
+}
+
 /// The time to see the question begins now, if it hasn't been seen yet.
 fn again(state: &Cell<State>) {
     let now = state.get();
@@ -129,8 +231,8 @@ fn again(state: &Cell<State>) {
 mod tests {
     use super::*;
 
-    /// Types keys, each this many milliseconds after the one before. The question opens after `^`. Returns the first
-    /// key that gets through to it, if any of them would press a button.
+    /// Types keys, each this many milliseconds after the one before. The question opens after `^`, and `text` is a
+    /// character without a key. Returns the first key that gets through to it, if any of them would press a button.
     fn answered_by(keys: &[(&'static str, u64)]) -> Option<usize> {
         let mut now = Instant::now();
         let mut state = State::default();
@@ -139,6 +241,10 @@ mod tests {
             now += Duration::from_millis(*after);
             if *key == "^" {
                 state.unseen = Some(now);
+                continue;
+            }
+            if *key == "text" {
+                state.hear_text(now);
                 continue;
             }
             let key = Keystroke::parse(key).expect("a key");
@@ -184,6 +290,25 @@ mod tests {
                 assert_eq!(answered_by(&keys), None, "{next} after {pause} ms");
             }
         }
+    }
+
+    #[test]
+    fn text_without_keys_is_typing_too() {
+        for pause in [20, 300, 450, 900, 2000, 2900] {
+            for next in ["space", "enter"] {
+                let keys = [("ctrl-v", 0), ("^", 100), ("text", pause), ("text", pause)];
+                let mut keys = [keys.as_slice(), &[(next, pause); 3]].concat();
+                // A slow hand has read the question after the first of these keys, whatever it wanted to write.
+                keys.truncate(if pause < 500 { 7 } else { 5 });
+                assert_eq!(answered_by(&keys), None, "{next}, {pause} ms apart");
+            }
+        }
+        // It can be read as well as after a key.
+        let noticed = [("ctrl-v", 0), ("^", 80), ("text", 300), ("enter", 3000)];
+        assert_eq!(answered_by(&noticed), Some(3));
+        // What came before the question is not heard: nobody listens then.
+        let before = [("text", 0), ("ctrl-v", 300), ("^", 80), ("enter", 1000)];
+        assert_eq!(answered_by(&before), Some(3));
     }
 
     #[test]
