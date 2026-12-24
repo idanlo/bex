@@ -101,7 +101,7 @@ Spacing is a 4 px grid: 4 inside a group, 8 between an icon and its label, 12 to
 | `bex-navrow-height` | 44 | 32 px controls, 6 above and below |
 | `bex-commandbar-height` | 40 | 32 px buttons, 2 above and 6 below |
 | `bex-columnheader-height` | 28 | Then 2 px before the first row |
-| `bex-row-height-compact` / `bex-row-height` / `bex-row-height-comfortable` | 24 / 28 / 32 | View > Row height. Also sets navigation rows. Drive rows are 8 px taller than the row |
+| `bex-row-height-compact` / `bex-row-height` / `bex-row-height-comfortable` | 24 / 28 / 32 | View > Row height. Also sets navigation rows. Drive rows are 8 px taller than the row. All of them grow with Windows' text size: use `theme.sizes`, not a constant |
 | `bex-group-header-height` | 32 | |
 | `bex-statusbar-height` | 24 | |
 | `bex-navpane-width` | 248 | Resizable, 180 to 480. Remembered |
@@ -123,7 +123,7 @@ The smallest window is 640 x 400. Panes give way in this order, and come back in
 | Window width | What happens |
 | --- | --- |
 | Under 1,100 | The preview pane shrinks to 280 |
-| Under 960 | The preview pane hides. Its button stays, and pressing it opens Quick Look instead |
+| Under 960 | The preview pane hides. Its button stays, and pressing it opens Quick Look instead. The setting is not changed |
 | Under 860 | Command labels hide, icons stay. Then commands move into See more, from the right |
 | Under 760 | The search box becomes a 32 px button that expands over the address bar |
 | Under 720 | The navigation pane hides. A button before Back opens it over the list |
@@ -134,17 +134,21 @@ The breadcrumb always keeps the last folder. Earlier folders collapse, from the 
 
 ### How surfaces stack
 
-Nothing paints the window background: that is Mica Alt, set through GPUI's `WindowBackgroundAppearance::MicaAltBackdrop`. Everything above it is a
-translucent layer, so colors must be composed in this order. **[source]** Microsoft's layering guidance for Mica Alt
+The strip of tabs is Mica Alt, set through GPUI's `WindowBackgroundAppearance::MicaAltBackdrop`. Everything below the navigation row is opaque, as in
+File Explorer: names are read there all day, and the wallpaper must not tint them.
 
 1. **Backdrop.** Mica Alt. Tab strip and title bar. When it is unavailable (Windows 10, transparency off, battery saver, remote session), paint `solid-background-fill-color-base-alt`.
-2. **Commanding layer.** `layer-on-mica-base-alt-fill-color-default`. The selected tab, navigation row, command bar, navigation pane and status bar are one continuous surface.
-3. **Content layer.** `layer-fill-color-default`, with a 1 px `card-stroke-color-default` edge on the left, top and bottom and an 8 px top-left corner. List and preview pane.
-4. **Overlay.** `solid-background-fill-color-quarternary`, opaque. Menus, flyouts, dialogs, Quick Look.
+2. **Commanding layer.** `layer-on-mica-base-alt-fill-color-default`, translucent. The selected tab and the navigation row are one continuous surface. **[source]** Microsoft's layering guidance for Mica Alt
+3. **Chrome.** `surface-chrome`, opaque. Command bar, navigation pane and status bar.
+4. **Content.** `surface-content`, opaque, with a 1 px `card-stroke-color-default` edge on the left, top and bottom and an 8 px top-left corner. List and preview pane. It is one step lighter than the chrome in both themes.
+5. **Overlay.** `solid-background-fill-color-quarternary`, opaque. Menus, flyouts, dialogs, Quick Look.
 
-Paint each layer once. A row that repeats the content layer's fill gets it twice and turns lighter than its neighbours.
+An earlier version made 3 and 4 translucent layers too. On a VM a dark wallpaper then turned the light theme grey and gave the list a hue, and an inactive window
+swapped which of the two was lighter.
 
-When the window is inactive, Mica changes by itself. Bex changes two things: selected rows use `bex-selection-fill-inactive`, and tab text uses `text-fill-color-secondary`.
+The window paints all of these except the overlays. A tab, a pane or a row does not paint them again.
+
+When the window is inactive, Mica changes by itself. Bex changes two things: selected rows use `bex-selection-fill-inactive`, and the selected tab's text uses `text-fill-color-secondary`.
 
 ### Tokens
 
@@ -208,9 +212,9 @@ Percentages are alpha. All WinUI values are **[source]**.
 | `solid-background-fill-color-base` | `SolidBackgroundFillColorBase` | `#F3F3F3` | `#202020` | Backdrop when Mica is unavailable; dialog button row |
 | `solid-background-fill-color-tertiary` | `SolidBackgroundFillColorTertiary` | `#F9F9F9` | `#282828` | Dragged tab |
 | `solid-background-fill-color-quarternary` | `SolidBackgroundFillColorQuarternary` | `#FFFFFF` | `#2C2C2C` | Opaque menu, dialog and Quick Look surface |
-| `layer-on-mica-base-alt-fill-color-default` | `LayerOnMicaBaseAltFillColorDefault` | `#FFFFFF` 70.2% | `#3A3A3A` 45.1% | Commanding layer: selected tab, navigation row, command bar, nav pane, status bar |
+| `layer-on-mica-base-alt-fill-color-default` | `LayerOnMicaBaseAltFillColorDefault` | `#FFFFFF` 70.2% | `#3A3A3A` 45.1% | Commanding layer: selected tab, navigation row |
 | `layer-on-mica-base-alt-fill-color-secondary` | `LayerOnMicaBaseAltFillColorSecondary` | `#000000` 3.9% | `#FFFFFF` 5.9% | Unselected tab, hover |
-| `layer-fill-color-default` | `LayerFillColorDefault` | `#FFFFFF` 50.2% | `#3A3A3A` 29.8% | Content layer: file list, preview pane |
+| `layer-fill-color-default` | `LayerFillColorDefault` | `#FFFFFF` 50.2% | `#3A3A3A` 29.8% | Nothing in the window: `surface-content` took its place |
 | `layer-fill-color-alt` | `LayerFillColorAlt` | `#FFFFFF` | `#FFFFFF` 5.1% | Dialog content area |
 | `card-background-fill-color-default` | `CardBackgroundFillColorDefault` | `#FFFFFF` 70.2% | `#FFFFFF` 5.1% | Settings group |
 | `card-background-fill-color-secondary` | `CardBackgroundFillColorSecondary` | `#F6F6F6` 50.2% | `#FFFFFF` 3.1% | Settings group row, hover |
@@ -243,6 +247,8 @@ Percentages are alpha. All WinUI values are **[source]**.
 
 | Token | Light | Dark | Used for |
 | --- | --- | --- | --- |
+| `surface-chrome` | `#F3F3F3` | `#202020` | Command bar, navigation pane, status bar |
+| `surface-content` | `#F9F9F9` | `#282828` | File list, preview pane, the view of every other tab |
 | `bex-caption-close-fill` | `#C42B1C` | `#C42B1C` | Close button, hover. Its glyph turns white |
 | `bex-selection-fill` | `#0067C0` 12% | `#4CC2FF` 16% | Selected row, list has focus |
 | `bex-selection-fill-hover` | `#0067C0` 17% | `#4CC2FF` 22% | Selected row, hover; drop target |
@@ -261,21 +267,21 @@ colors are the fill color at the alphas above, so they follow. The ramp for the 
 
 ### Contrast
 
-Measured on the opaque result over the fallback backdrop. AA needs 4.5 for this text.
+Worked out for the opaque surfaces, and for the backdrop when Mica is off. AA needs 4.5 for this text.
 
 | Theme | Surface | Opaque result | Primary text | Secondary text | Tertiary text |
 | --- | --- | --- | --- | --- | --- |
 | Light | Backdrop fallback | `#DADADA` | 12.8 | 5.5 | 3.1 |
-| Light | Commanding layer | `#F4F4F4` | 15.8 | 6.0 | 3.3 |
-| Light | Content layer | `#FAFAFA` | 16.5 | 6.1 | 3.3 |
-| Light | Selected row | `#DCE8F3` | 14.2 | 5.7 | 3.2 |
-| Light | Selected row, hover | `#CFE1F0` | 13.3 | 5.6 | 3.2 |
-| Light | Selected row, inactive | `#E8E8E8` | 14.4 | 5.8 | 3.2 |
+| Light | Chrome | `#F3F3F3` | 15.7 | 6.0 | 3.3 |
+| Light | Content | `#F9F9F9` | 16.5 | 6.1 | 3.3 |
+| Light | Selected row | `#DBE7F2` | 14.1 | 5.7 | 3.2 |
+| Light | Selected row, hover | `#CFE0EF` | 13.2 | 5.6 | 3.2 |
+| Light | Selected row, inactive | `#E8E8E8` | 14.3 | 5.8 | 3.2 |
 | Dark | Backdrop fallback | `#0A0A0A` | 19.8 | 11.7 | 5.9 |
-| Dark | Commanding layer | `#202020` | 16.4 | 10.2 | 5.5 |
-| Dark | Content layer | `#282828` | 14.8 | 9.4 | 5.2 |
-| Dark | Selected row | `#2D404A` | 10.8 | 7.2 | 4.3 |
-| Dark | Selected row, hover | `#304957` | 9.4 | 6.4 | 3.9 |
+| Dark | Chrome | `#202020` | 16.3 | 10.1 | 5.5 |
+| Dark | Content | `#282828` | 14.7 | 9.4 | 5.2 |
+| Dark | Selected row | `#2E414A` | 10.7 | 7.1 | 4.3 |
+| Dark | Selected row, hover | `#304A57` | 9.4 | 6.4 | 3.9 |
 | Dark | Selected row, inactive | `#3B3B3B` | 11.2 | 7.5 | 4.4 |
 
 Two rules follow. `text-fill-color-tertiary` fails in light, so it never carries information by itself. Everything a person needs to read uses primary or secondary.
@@ -329,6 +335,8 @@ Segoe UI Variable has three optical cuts. Name the cut, because that is the pred
 - That File Explorer's list uses the same 12 px is **[inferred]** from the shell's 9 pt default.
 - Numbers in columns, meters and the status bar use tabular figures: GPUI `font_features` with `tnum`. File names do not, so that they keep the font's normal spacing.
 - Dates, sizes and paths are not monospace.
+- Text is greyscale, not ClearType as in File Explorer's list, so it looks slightly lighter at 100%. GPUI uses ClearType only in a window with an opaque background (`can_use_subpixel_rendering` at the pinned commit), and Mica needs
+  a translucent one. With transparency effects off in Windows, or without Mica, it is ClearType. Not worth chasing before GPUI decides it per surface.
 - Sentence case everywhere. No all-caps, no letter spacing.
 - File names shorten in the middle, so the extension survives: `text_ellipsis_middle`. Everything else shortens at the end. The mockups shorten names at the end because HTML can't do it.
 
@@ -457,8 +465,11 @@ States are listed as rest, hover, pressed, disabled. `transparent` means `subtle
 
 ### Window frame
 
-**Caption buttons.** 46 x 40, glyph 10. Rest transparent, hover `subtle-fill-color-secondary`, pressed `subtle-fill-color-tertiary`. Close: hover `bex-caption-close-fill` with a white glyph, pressed the same at 90%. **[inferred]** Glyph
+**Caption buttons.** 46 x 40, glyph 10. In File Explorer they are about 30 high, at the top of its bar. **[measured]** Bex keeps the full 40 on purpose: the whole column is a target, down to the edge of the bar, and
+the glyphs line up with the tabs beside them. Rest transparent, hover `subtle-fill-color-secondary`, pressed `subtle-fill-color-tertiary`. Close: hover `bex-caption-close-fill` with a white glyph, pressed the same at 90%. **[inferred]** Glyph
 `text-fill-color-disabled` when the window is inactive.
+
+**Edges.** The top 8 px of a window that is not maximized belong to resizing, above the tabs and the caption buttons too. A press there never reaches what is below it.
 
 **Tab, on top.** 32 high, 8 px from the top of the window, first tab 8 px from the left. Padding 10 left, 4 right. Icon 16, gap 8, label, close button 24 x 24 with a 4 px radius.
 
@@ -466,20 +477,20 @@ States are listed as rest, hover, pressed, disabled. `transparent` means `subtle
 | --- | --- | --- |
 | Rest | none | `text-fill-color-secondary` |
 | Hover | `layer-on-mica-base-alt-fill-color-secondary` | `text-fill-color-secondary`, close button appears |
-| Selected | `layer-on-mica-base-alt-fill-color-default` | `text-fill-color-primary`, close button always shown |
+| Selected | `layer-on-mica-base-alt-fill-color-default` | `text-fill-color-primary`, or `text-fill-color-secondary` while the window is inactive. Close button always shown |
 | Dragged | `solid-background-fill-color-tertiary`, `bex-elevation-flyout` | `text-fill-color-primary` |
 | Files dragged over it | as hover, then selects after 500 ms | |
 
 - A 1 px divider, inset 8 at top and bottom, separates two tabs that are both unselected.
 - Tabs narrower than 120 show the close button only on the selected tab.
-- New tab `+` and the chevron for other kinds: 32 x 24, 4 px apart, right after the last tab. Both stay visible when tabs scroll.
+- New tab `+` (glyph 12) and the chevron for other kinds: 32 x 24, 4 px apart, right after the last tab. Both stay visible when tabs scroll.
 
 **Tab, down the side.** 32 high, 2 px apart, radius 4, padding 10 left. The strip sits on the backdrop, 4 px of padding on each side. Its head is as tall as the navigation row and holds the collapse
 button and `+`. Collapsed, it is 48 wide with centered icons, and the tooltip shows the full path.
 
 ### Navigation row
 
-Padding 8 left and right, 4 between items. Back, Forward, Up, Refresh: 32 x 32, radius 4, glyph 16.
+Padding 8 left and right, 4 between items. Back, Forward, Up, Refresh: 32 x 32, radius 4, glyph 14: at 16 the arrows are heavier than the text beside them.
 
 **Address bar.** 32 high, radius 4, fill `control-fill-color-default`, border 1 px `control-stroke-color-default`. Hover `control-fill-color-secondary`.
 - Location icon 16 with 8 px before it. Each folder is a 24 px high button with 6 px side padding. The 16 x 24 chevron between folders is a separate button that opens a menu of subfolders.
@@ -502,7 +513,8 @@ Commands that don't apply are disabled, not removed, so that positions stay lear
 
 ### Navigation pane
 
-Rows have a 4 px margin at each side of the pane, radius 4. Chevron column 16, icon 16, gap 8. Children indent 16 per level.
+Rows have a 4 px margin at each side of the pane, radius 4. Chevron column 16, icon 16, gap 8. Children indent 16 per level. The chevron answers to a press in 24 px over the whole height of the row, and has a hover fill of
+its own there, because it does something else than the row.
 
 - **Rest, hover, selected:** transparent, `subtle-fill-color-secondary`, `subtle-fill-color-secondary`. Selected also has the 3 x 16 indicator, radius 2, `accent-fill-color-default`, at the left edge. The indicator doesn't slide.
 - **Section header:** same row, 6 px extra space above, chevron and label. The label is regular weight.
@@ -597,7 +609,8 @@ Facts never repeat what the list already shows. No toolbar: zoom is Ctrl+wheel, 
 - Shortcut: right-aligned, 12 px, `text-fill-color-secondary`, at least 24 px from the label. Submenu chevron: 12 px.
 - Highlighted (pointer or keyboard): `subtle-fill-color-secondary`. Pressed `subtle-fill-color-tertiary`. Checked: `E73E` in the icon slot. One of a set: `E915` in the slot.
 - Separator: 1 px, full width, 3 px above and below.
-- The file menu starts with a row of verbs: Cut, Copy, Rename, Share, Delete. Each is 48 high with a 16 px icon, 5 px, and a 12 px label.
+- The file menu starts with a row of verbs: Cut, Copy, Rename, Share, Delete. Each is 48 high with a 16 px icon, 5 px, and a 12 px label. Left and Right move in it.
+- A submenu whose items are looked up when it opens says "Loading…" until they are there, and "Nothing here" when there are none.
 - Menus open at the pointer, or 2 px below their button, left edges aligned. They stay inside the window, 8 px from its edge, because GPUI can't draw outside it. A menu taller than the window scrolls.
 
 ### Tooltip
@@ -661,7 +674,8 @@ in `text-fill-color-secondary`, and only where the name isn't enough.
 
 ## 9. Density and scale
 
-Row height is one setting with three values. It changes list rows and navigation rows, and nothing else. Text stays 12 px.
+Row height is one setting with three values. It changes list rows and navigation rows, and nothing else. Text stays 12 px, times Settings > Accessibility > Text size in Windows.
+A larger text size makes rows and menu items taller by as much as their line of text grew. Bars and tabs keep their height.
 
 At 125%, 150% and 200%, multiply everything, then round positions to whole device pixels. Never scale a rendered bitmap: ask for shell icons at the real size (16 px at 150% is a 24 px icon).
 
@@ -676,8 +690,8 @@ The question for each row is "how often, and what would be lost without it?" Any
 | Menu or flyout opened with the mouse | Opacity 0 to 1, 4 px from the side of its button or the pointer | `bex-duration-menu-in` 140 ms | `bex-ease-out` | Ties the menu to what was clicked |
 | The same, dismissed by clicking elsewhere or Esc | Opacity to 0 | `bex-duration-menu-out` 80 ms | `bex-ease-out` | Leaves without a blink. Input is never blocked while it fades |
 | Tooltip, first one | Opacity 0 to 1, 2 px from the target, after 500 ms of rest | `bex-duration-tooltip-in` 120 ms | `bex-ease-out` | Avoids flicker while the pointer crosses the toolbar |
-| Dialog opens | Opacity 0 to 1, dialog and smoke together | `bex-duration-dialog-in` 160 ms | `bex-ease-out` | The window changes mode. This is rare |
-| Dialog closes | Opacity to 0 | `bex-duration-dialog-out` 100 ms | `bex-ease-out` | Faster out than in |
+| Dialog opened with the mouse | Opacity 0 to 1, dialog and smoke together | `bex-duration-dialog-in` 160 ms | `bex-ease-out` | The window changes mode. This is rare |
+| Dialog closes with the mouse | Opacity to 0 | `bex-duration-dialog-out` 100 ms | `bex-ease-out` | Faster out than in |
 | Operations flyout opens by itself | Opacity 0 to 1, 8 px up | `bex-duration-dialog-in` 160 ms | `bex-ease-out` | The person didn't ask for it, so it must be seen arriving |
 | Folder opened in the treemap with the mouse | The folder's rectangle grows to fill the map, labels appear at the end | `bex-duration-drill` 180 ms | `bex-ease-in-out` | Shows that the new map is the inside of that rectangle. The one orchestrated moment |
 | Treemap, back up | The reverse | `bex-duration-drill-out` 140 ms | `bex-ease-in-out` | Same, faster |
@@ -695,7 +709,7 @@ The question for each row is "how often, and what would be lost without it?" Any
 | Hover and press on anything | Next frame. The fill changes, nothing scales |
 | Switching, opening or closing a tab | Next frame |
 | Quick Look, palette, address edit, search, rename | Next frame, both ways |
-| Any menu opened or operated by keyboard | Next frame |
+| Any menu or dialog opened or answered by keyboard | Next frame |
 | Choosing a menu item | The menu disappears at once: the command is the feedback |
 | A second tooltip within 1 second of the last | No delay, no fade |
 | Tooltip leaves | At once |

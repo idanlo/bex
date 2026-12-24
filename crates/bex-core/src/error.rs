@@ -34,17 +34,128 @@ pub enum ErrorKind {
     TooLong,
     /// The sign-in was refused: wrong password, wrong key, expired session.
     Auth,
+    /// It isn't the version that was asked for any more: somebody changed it since.
+    Changed,
     /// Anything else. Show the system's text and code.
     Other,
 }
 
+/// Why, where the kind alone would give the wrong message or the wrong buttons.
+///
+/// This is the one table from causes to texts: each reason stands for one row of ux-spec.md, and no caller compares
+/// codes or texts to find out. An error without a reason gets the message of its [`ErrorKind`].
+///
+/// | Reason | Kind | Who finds out | Text in ux-spec.md |
+/// | --- | --- | --- | --- |
+/// | [`ReadOnly`](Self::ReadOnly) | `AccessDenied` | backends | 13, "Read-only": "Change it anyway" |
+/// | [`WriteProtected`](Self::WriteProtected) | `AccessDenied` | Windows, 19 | none yet: "No permission" would offer what can't help |
+/// | [`NeedsAdmin`](Self::NeedsAdmin) | `AccessDenied` | Windows, 740 and 1314 | 13, "No permission" |
+/// | [`TooLarge`](Self::TooLarge) | `NoSpace` | Windows, 223 | 13, "Too large for the drive" |
+/// | [`BadName`](Self::BadName) | `Other` | Windows, 123 | 13, "Name not allowed" |
+/// | [`NoDisk`](Self::NoDisk) | `Offline` | Windows, 21 | 20, "Drive not ready" |
+/// | [`Locked`](Self::Locked) | `AccessDenied` | Windows, BitLocker | 20, "BitLocker" |
+/// | [`Damaged`](Self::Damaged) | `Other` | Windows, 23, 1392, 1393; archives | 14 and 20, "Damaged" |
+/// | [`NeedsPassword`](Self::NeedsPassword) | `Auth` | archives | 14, "Encrypted" |
+/// | [`WrongPassword`](Self::WrongPassword) | `Auth` | archives | 14, "Wrong password" |
+/// | [`MissingPart`](Self::MissingPart) | `NotFound` | archives | 14, "Missing part" |
+/// | [`WrongKey`](Self::WrongKey) | `Auth` | S3 | 15, "Wrong key" |
+/// | [`WrongSecret`](Self::WrongSecret) | `Auth` | S3 | 15, "Wrong secret" |
+/// | [`SessionExpired`](Self::SessionExpired) | `Auth` | S3 | 15, "Sign-in expired" |
+/// | [`ClockSkew`](Self::ClockSkew) | `Auth` | S3 | 15, "Clock is wrong" |
+/// | [`NoSuchBucket`](Self::NoSuchBucket) | `NotFound` | S3 | 15, "No such bucket" |
+/// | [`BadCertificate`](Self::BadCertificate) | `Offline` | S3 | 15, "Untrusted certificate" |
+/// | [`Busy`](Self::Busy) | `Offline` | S3 | 15, "Slow down" |
+/// | [`Archived`](Self::Archived) | `AccessDenied` | S3 | 15, Glacier: "Restore…" |
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Reason {
+    /// The item is marked read-only. [`Backend::set_meta`](crate::backend::Backend::set_meta) can change that.
+    ReadOnly,
+    /// The whole disk is: a switch on the card, or a disc.
+    WriteProtected,
+    /// It would work as an administrator.
+    NeedsAdmin,
+    /// The file is larger than this file system allows, as FAT32 does above 4 GB. There may be plenty of room.
+    TooLarge,
+    /// This place doesn't accept the name.
+    BadName,
+    /// There is no disk in the drive.
+    NoDisk,
+    /// BitLocker has the drive locked.
+    Locked,
+    /// The disk or the archive is damaged.
+    Damaged,
+    /// The content is encrypted and nobody gave a password.
+    NeedsPassword,
+    /// The password doesn't open the archive. A share that refuses a sign-in is `Auth` without a reason.
+    WrongPassword,
+    /// A part of a split archive isn't there. [`Error::location`] says which one.
+    MissingPart,
+    /// S3 doesn't know the access key.
+    WrongKey,
+    /// The secret doesn't belong to the access key.
+    WrongSecret,
+    /// The session has ended: sign in again.
+    SessionExpired,
+    /// This PC's clock is too far off for signed requests. [`Error::code`] has how many minutes.
+    ClockSkew,
+    /// There is no bucket with that name.
+    NoSuchBucket,
+    /// Windows doesn't trust the server's certificate.
+    BadCertificate,
+    /// The server asks to slow down. The backend has tried again for a while already.
+    Busy,
+    /// The object is in cold storage and has to be restored first, which takes hours.
+    Archived,
+}
+
+impl Reason {
+    /// The kind an error with this reason has.
+    pub fn kind(self) -> ErrorKind {
+        match self {
+            Self::ReadOnly
+            | Self::WriteProtected
+            | Self::NeedsAdmin
+            | Self::Locked
+            | Self::Archived => ErrorKind::AccessDenied,
+            Self::TooLarge => ErrorKind::NoSpace,
+            Self::NoDisk | Self::BadCertificate | Self::Busy => ErrorKind::Offline,
+            Self::BadName | Self::Damaged => ErrorKind::Other,
+            Self::NeedsPassword
+            | Self::WrongPassword
+            | Self::WrongKey
+            | Self::WrongSecret
+            | Self::SessionExpired
+            | Self::ClockSkew => ErrorKind::Auth,
+            Self::MissingPart | Self::NoSuchBucket => ErrorKind::NotFound,
+        }
+    }
+
+    /// The reason behind a Win32 error code or an `HRESULT`, for the codes that have one.
+    fn from_windows(code: u32) -> Option<Self> {
+        Some(match code {
+            19 => Self::WriteProtected,
+            21 => Self::NoDisk,
+            // CRC, FILE_CORRUPT, DISK_CORRUPT
+            23 | 1392 | 1393 => Self::Damaged,
+            123 => Self::BadName,
+            223 => Self::TooLarge,
+            // ELEVATION_REQUIRED, PRIVILEGE_NOT_HELD
+            740 | 1314 => Self::NeedsAdmin,
+            0x8031_0000 => Self::Locked, // FVE_E_LOCKED_VOLUME
+            _ => return None,
+        })
+    }
+}
+
 /// An error with everything needed to tell a person about it.
 ///
-/// The parts are facts, not messages. What people read is written by the UI from [`kind`](Self::kind) and
-/// [`location`](Self::location). `Display` is for logs.
+/// The parts are facts, not messages. What people read is written by the UI from [`reason`](Self::reason), or
+/// [`kind`](Self::kind) where there is none, and [`location`](Self::location). `Display` is for logs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {
     kind: ErrorKind,
+    reason: Option<Reason>,
     code: Option<u32>,
     location: Option<Box<Location>>,
     text: Option<Box<str>>,
@@ -55,9 +166,18 @@ impl Error {
     pub fn new(kind: ErrorKind) -> Self {
         Self {
             kind,
+            reason: None,
             code: None,
             location: None,
             text: None,
+        }
+    }
+
+    /// An error of the kind that belongs to a reason.
+    pub fn because(reason: Reason) -> Self {
+        Self {
+            reason: Some(reason),
+            ..Self::new(reason.kind())
         }
     }
 
@@ -85,9 +205,11 @@ impl Error {
         } else {
             code
         };
+        let reason = Reason::from_windows(code);
         let error = Self {
             code: Some(code),
-            ..Self::new(ErrorKind::from_windows(code))
+            reason,
+            ..Self::new(reason.map_or_else(|| ErrorKind::from_windows(code), Reason::kind))
         };
         // Only Windows knows the texts. Elsewhere the number would be looked up as an errno, which is nonsense.
         if cfg!(windows) {
@@ -123,6 +245,11 @@ impl Error {
         self.kind
     }
 
+    /// Why, if that is known and the kind doesn't say it.
+    pub fn reason(&self) -> Option<Reason> {
+        self.reason
+    }
+
     /// The item it is about, if known.
     pub fn location(&self) -> Option<&Location> {
         self.location.as_deref()
@@ -130,8 +257,7 @@ impl Error {
 
     /// The system's error code: a Win32 code on Windows, an errno elsewhere. For S3 the HTTP status.
     ///
-    /// Tells apart what the kinds don't. 21: no disk in the drive. 19: write-protected. 223: too large for the file
-    /// system. 1392 and 1393: damaged. Those are Win32 codes.
+    /// For the log and "Copy details". What a message depends on is in [`reason`](Self::reason).
     pub fn code(&self) -> Option<u32> {
         self.code
     }
@@ -144,6 +270,12 @@ impl Error {
     /// Whether the operation was stopped on request, which is not a failure.
     pub fn is_cancelled(&self) -> bool {
         self.kind == ErrorKind::Cancelled
+    }
+
+    /// Adds the reason, for callers that know more than the code says. The kind stays as it is.
+    pub fn with_reason(mut self, reason: Reason) -> Self {
+        self.reason = Some(reason);
+        self
     }
 
     /// Sets the code, for backends whose codes are not Win32 codes.
@@ -227,7 +359,7 @@ impl ErrorKind {
             Self::Unsupported => io::ErrorKind::Unsupported,
             Self::TooLong => io::ErrorKind::InvalidFilename,
             // Not `Interrupted`: `io::copy` and friends would silently try again.
-            Self::Cancelled | Self::Other => io::ErrorKind::Other,
+            Self::Cancelled | Self::Changed | Self::Other => io::ErrorKind::Other,
         }
     }
 }
@@ -270,6 +402,9 @@ impl From<Error> for io::Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:?}", self.kind)?;
+        if let Some(reason) = self.reason {
+            write!(f, ", {reason:?}")?;
+        }
         if let Some(text) = &self.text {
             write!(f, ": {text}")?;
         }
@@ -307,7 +442,32 @@ mod tests {
             let wrapped = Error::from_windows(0x8007_0000 | code);
             assert_eq!((wrapped.kind(), wrapped.code()), (kind, Some(code)));
         }
-        assert_eq!(Error::from_windows(0x8031_0000).code(), Some(0x8031_0000)); // BitLocker: not a Win32 code
+    }
+
+    #[test]
+    fn reasons_behind_windows_codes() {
+        for (code, kind, reason) in [
+            (5, ErrorKind::AccessDenied, None),
+            (19, ErrorKind::AccessDenied, Some(Reason::WriteProtected)),
+            (21, ErrorKind::Offline, Some(Reason::NoDisk)),
+            (112, ErrorKind::NoSpace, None),
+            (123, ErrorKind::Other, Some(Reason::BadName)),
+            (223, ErrorKind::NoSpace, Some(Reason::TooLarge)),
+            (740, ErrorKind::AccessDenied, Some(Reason::NeedsAdmin)),
+            (1326, ErrorKind::Auth, None), // a share asks for a sign-in: not the text for archives
+            (1392, ErrorKind::Other, Some(Reason::Damaged)),
+            // BitLocker's is not a Win32 code.
+            (0x8031_0000, ErrorKind::AccessDenied, Some(Reason::Locked)),
+        ] {
+            let error = Error::from_windows(code);
+            assert_eq!((error.kind(), error.reason()), (kind, reason), "{code}");
+            assert_eq!(error.code(), Some(code));
+        }
+        let expired = Error::because(Reason::SessionExpired).with_code(403);
+        assert_eq!(expired.kind(), ErrorKind::Auth);
+        assert_eq!(expired.to_string(), "Auth, SessionExpired (403)");
+        let io: io::Error = expired.clone().into();
+        assert_eq!(Error::from(io), expired);
     }
 
     #[test]

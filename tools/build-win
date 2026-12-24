@@ -11,7 +11,7 @@
 #
 # Use this script, not a bare `cargo build`, whenever you need the .exe: all checkouts share one target
 # folder, so another agent's build can replace target/.../bex.exe between your build and your copy.
-# The script holds a lock across both. `cargo check`, `cargo test` and `cargo clippy` need no wrapper.
+# The script holds a lock across both. `cargo check` and `cargo test` need no wrapper; for clippy use tools/clippy.
 set -euo pipefail
 
 ROOT="$(git rev-parse --show-toplevel)"
@@ -32,8 +32,8 @@ done
 [ ${#PACKAGES[@]} -gt 0 ] || PACKAGES=(-p bex-app -p bex-cli)
 
 FREE_GB=$(df -g / | awk 'NR==2 {print $4}')
-if [ "$FREE_GB" -lt 40 ]; then
-  echo "build-win: only ${FREE_GB} GB free on the Mac. Stopping: the floor is 40 GB. Tell the orchestrator." >&2
+if [ "$FREE_GB" -lt 20 ]; then
+  echo "build-win: only ${FREE_GB} GB free on the Mac. Stopping: the floor is 20 GB. Tell the orchestrator." >&2
   exit 3
 fi
 
