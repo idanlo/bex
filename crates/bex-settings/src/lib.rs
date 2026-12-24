@@ -32,7 +32,9 @@ mod settings;
 mod state;
 mod store;
 
-pub use connections::{Addressing, Connection, Connections, Proxy, SignIn, Trust};
+pub use connections::{
+    AcceptedCertificate, Addressing, Connection, Connections, Proxy, SignIn, Trust,
+};
 pub use folders::{Column, FolderView, FolderViews, ViewMode};
 pub use place::Place;
 pub use settings::{Animation, NewTab, PreviewLimit, RowHeight, Settings, TabPosition, Theme};

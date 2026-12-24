@@ -15,11 +15,12 @@ use bex_core::{
     location::{ConnId, Location, Scheme},
 };
 use bex_platform::{Secret, Secrets};
-use bex_settings::{Connection, Connections, Proxy, SignIn, Store};
+use bex_settings::{AcceptedCertificate, Connection, Connections, Proxy, SignIn, Store};
 use parking_lot::Mutex;
 
 use crate::{
     aws_files::Surroundings,
+    certificate::ServerCertificate,
     client::{Call, Client, Teller},
     parts::Pending,
     place::{Access, Place, Shared},
@@ -91,6 +92,8 @@ pub struct Refused {
     pub text: String,
     /// With the words of the server or the system, for the log and for people who want to know.
     pub error: Error,
+    /// The server's certificate, if that is what was refused. See [`ServerCertificate::accept`].
+    pub certificate: Option<Arc<ServerCertificate>>,
 }
 
 impl S3 {
@@ -302,6 +305,7 @@ impl S3 {
             // It was for another proxy or another person.
             None => self.forget(&name),
         }
+        log_accepted(old, &connection);
         self.0.store.update(|all| {
             let old = all.connections.iter_mut().find(|c| c.id == connection.id);
             match old {
@@ -312,6 +316,39 @@ impl S3 {
         // Its keys may have changed without anything else.
         self.0.open.lock().remove(&connection.conn_id());
         Ok(connection)
+    }
+
+    /// The last certificate that a location's server showed and that was refused: what to show the person, and to accept
+    /// with [`accept`](Self::accept). Quick.
+    pub fn refused_certificate(&self, id: &ConnId) -> Option<Arc<ServerCertificate>> {
+        let open = self.0.open.lock();
+        open.get(id)?.1.client.refused_certificate()
+    }
+
+    /// Accepts a certificate for a saved location, at the address that showed it and nowhere else. Only for one that a
+    /// person has seen and decided about. Blocks like [`save`](Self::save).
+    pub fn accept(&self, id: &ConnId, certificate: &ServerCertificate) -> Result<Connection> {
+        let mut connection = self.saved(id)?;
+        let accepted = certificate.accept();
+        connection.accepted.retain(|old| !is_same(old, &accepted));
+        connection.accepted.push(accepted);
+        self.save(connection, None)
+    }
+
+    /// Takes that back. From the next connection on, the certificate is refused again unless Windows trusts it by now.
+    pub fn forget_accepted(
+        &self,
+        id: &ConnId,
+        accepted: &AcceptedCertificate,
+    ) -> Result<Connection> {
+        let mut connection = self.saved(id)?;
+        connection.accepted.retain(|old| !is_same(old, accepted));
+        self.save(connection, None)
+    }
+
+    fn saved(&self, id: &ConnId) -> Result<Connection> {
+        let gone = || Error::from(Fault::new(Problem::Settings, "the location is gone"));
+        self.connections().get(id).cloned().ok_or_else(gone)
     }
 
     /// Removes a secret that isn't needed any more. It's only untidy if it stays.
@@ -356,6 +393,7 @@ impl S3 {
             text: fault
                 .problem
                 .explain(&connection, &connection.bucket, action),
+            certificate: fault.certificate.clone(),
             error: fault.into(),
         })
     }
@@ -444,6 +482,37 @@ fn describe(access: Access, connection: &Connection) -> String {
         (None, None) => Ok(()),
     };
     text
+}
+
+fn is_same(a: &AcceptedCertificate, b: &AcceptedCertificate) -> bool {
+    a.address == b.address && a.sha256 == b.sha256
+}
+
+/// Whoever looks into it later should find who was trusted, and since when.
+fn log_accepted(old: Option<&Connection>, new: &Connection) {
+    let before = old.map_or(&[][..], |old| &old.accepted);
+    let (name, now) = (&new.name, &new.accepted);
+    for one in now
+        .iter()
+        .filter(|one| !before.iter().any(|b| is_same(b, one)))
+    {
+        log::warn!(
+            "{name}: the certificate {} at {} is accepted from now on, although it was refused: {}",
+            one.sha256,
+            one.address,
+            one.reason
+        );
+    }
+    for one in before
+        .iter()
+        .filter(|one| !now.iter().any(|n| is_same(n, one)))
+    {
+        log::warn!(
+            "{name}: the certificate {} at {} isn't accepted any more",
+            one.sha256,
+            one.address
+        );
+    }
 }
 
 /// As people meant it.

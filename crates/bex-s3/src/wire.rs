@@ -216,6 +216,11 @@ fn carry(fault: Fault) -> ureq::Error {
     ureq::Error::Other(Box::new(Carried(fault)))
 }
 
+/// The same for what encrypts, which passes on nothing but errors of the system.
+pub(crate) fn carry_io(fault: Fault) -> std::io::Error {
+    std::io::Error::other(Carried(fault))
+}
+
 /// Makes connections. Names are looked up here too, and only when a new connection is needed.
 #[derive(Debug)]
 pub(crate) struct Dial;
@@ -491,15 +496,6 @@ pub(crate) fn fault(error: ureq::Error) -> Fault {
             });
             Fault::new(problem, plain(&e))
         }
-        ureq::Error::NativeTls(e) => {
-            let text = e.to_string();
-            let problem = if cfg!(windows) {
-                system_code(&text).and_then(certificate_problem)
-            } else {
-                tls_problem_by_text(&text)
-            };
-            Fault::new(problem.unwrap_or(Problem::Tls), without_code(&text))
-        }
         ureq::Error::Timeout(_) => Fault::new(Problem::NoAnswer, error.to_string()),
         ureq::Error::ConnectProxyFailed(why) => Fault::new(Problem::Proxy, why),
         ureq::Error::Protocol(_) | ureq::Error::LargeResponseHeader(..) => {
@@ -512,7 +508,7 @@ pub(crate) fn fault(error: ureq::Error) -> Fault {
     }
 }
 
-/// Windows' reasons for refusing a certificate, as SChannel gives them.
+/// SChannel's errors while a connection is being encrypted.
 fn tls_problem(e: &std::io::Error) -> Option<Problem> {
     if !cfg!(windows) {
         return None;
@@ -520,11 +516,18 @@ fn tls_problem(e: &std::io::Error) -> Option<Problem> {
     certificate_problem(e.raw_os_error()?)
 }
 
-/// The number the standard library puts behind the system's text, as `(os error -2146762481)`. native-tls passes on
-/// nothing but the text, which is in the language of Windows.
-fn system_code(text: &str) -> Option<i32> {
-    let (_, code) = text.rsplit_once(CODE)?;
-    code.strip_suffix(')')?.parse().ok()
+/// What a refusal of a certificate means, with Windows' number for it. All that reaches this is about a certificate, also
+/// a number that isn't known here.
+pub(crate) fn why_refused(refusal: &std::io::Error) -> (Problem, Option<u32>) {
+    let code = refusal.raw_os_error();
+    let problem = match code {
+        Some(code) => certificate_problem(code).filter(|problem| problem.is_about_certificate()),
+        None => tls_problem_by_text(&refusal.to_string()),
+    };
+    (
+        problem.unwrap_or(Problem::CertificateUntrusted),
+        code.map(|code| code as u32),
+    )
 }
 
 fn certificate_problem(code: i32) -> Option<Problem> {
@@ -532,9 +535,9 @@ fn certificate_problem(code: i32) -> Option<Problem> {
         // CERT_E_CHAINING
         0x800B_010A => Problem::CertificateIssuerMissing,
         // SEC_E_UNTRUSTED_ROOT, CERT_E_UNTRUSTEDROOT, CERT_E_UNTRUSTEDCA, SEC_E_CERT_UNKNOWN, CERT_E_WRONG_USAGE,
-        // TRUST_E_CERT_SIGNATURE, CRYPT_E_REVOKED, CERT_E_REVOKED
+        // TRUST_E_CERT_SIGNATURE, CRYPT_E_REVOKED, CERT_E_REVOKED, TRUST_E_EXPLICIT_DISTRUST
         0x8009_0325 | 0x800B_0109 | 0x800B_0112 | 0x8009_0327 | 0x800B_0110 | 0x8009_6004
-        | 0x8009_2010 | 0x800B_010C => Problem::CertificateUntrusted,
+        | 0x8009_2010 | 0x800B_010C | 0x800B_0111 => Problem::CertificateUntrusted,
         // SEC_E_WRONG_PRINCIPAL, CERT_E_CN_NO_MATCH
         0x8009_0322 | 0x800B_010F => Problem::CertificateName,
         // SEC_E_CERT_EXPIRED, CERT_E_EXPIRED
@@ -565,34 +568,27 @@ mod tests {
 
     #[test]
     fn certificates_are_judged_by_the_number() {
-        let problem = |text| system_code(text).and_then(certificate_problem);
-        for (text, expected) in [
-            (
-                "The certificate's CN name does not match the passed value. (os error -2146762481)",
-                Some(Problem::CertificateName),
-            ),
-            (
-                "שרשרת אישורים עובדה, אך הסתיימה באישור בסיס (שאינו מהימן). (os error -2146762487)",
-                Some(Problem::CertificateUntrusted),
-            ),
-            (
-                "x (os error -2146762495)",
-                Some(Problem::CertificateExpired),
-            ),
-            (
-                "A certificate chain could not be built. (os error -2146762486)",
-                Some(Problem::CertificateIssuerMissing),
-            ),
-            (
-                "The token is wrong. (os error -2146893048)",
-                Some(Problem::Tls),
-            ),
-            ("Something else (os error 5)", None),
-            ("no number", None),
-            ("(os error many)", None),
+        use std::io::Error;
+        for (code, expected) in [
+            (0x800B_010F_u32, Problem::CertificateName),
+            (0x800B_0109, Problem::CertificateUntrusted),
+            (0x800B_0101, Problem::CertificateExpired),
+            (0x800B_010A, Problem::CertificateIssuerMissing),
+            // One that isn't in the list, and one that says nothing about a certificate.
+            (0x800B_0105, Problem::CertificateUntrusted),
+            (0x8009_0308, Problem::CertificateUntrusted),
         ] {
-            assert_eq!(problem(text), expected, "{text}");
+            let refusal = Error::from_raw_os_error(code as i32);
+            assert_eq!(why_refused(&refusal), (expected, Some(code)));
         }
+        let by_text = Error::other("\u{201C}nas\u{201D} certificate is expired");
+        assert_eq!(why_refused(&by_text), (Problem::CertificateExpired, None));
+        // While the connection is made, it is only trouble with encryption.
+        assert_eq!(
+            certificate_problem(0x8009_0308_u32 as i32),
+            Some(Problem::Tls)
+        );
+        assert_eq!(certificate_problem(5), None);
         assert_eq!(without_code("No. (os error -5)"), "No.");
         assert_eq!(without_code("No."), "No.");
     }

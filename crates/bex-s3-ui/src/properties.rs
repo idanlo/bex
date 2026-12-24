@@ -3,7 +3,11 @@
 use bex_core::{Location, entry::Entry, job::Cancel};
 use bex_platform::Format;
 use bex_s3::{Action, Details, Restore, Totals};
-use bex_ui::{ActiveTheme as _, Button, ControlExt as _, TypeExt as _, metrics};
+use bex_settings::AcceptedCertificate;
+use bex_ui::{
+    ActiveTheme as _, Button, ControlExt as _, Label, TooltipExt as _, TooltipPlacement,
+    TypeExt as _, metrics,
+};
 use bex_workbench::{Dialog, show_dialog};
 use futures::{StreamExt as _, channel::mpsc::unbounded};
 use gpui::{
@@ -13,6 +17,7 @@ use gpui::{
 };
 
 use crate::{
+    certificate, change,
     state::{on_thread, places},
     trouble,
 };
@@ -47,6 +52,8 @@ struct Properties {
     /// Ends what is going on when the dialog closes.
     cancel: Cancel,
     count_button: FocusHandle,
+    /// One for each trusted certificate.
+    forget_buttons: Vec<FocusHandle>,
     _asking: Task<()>,
 }
 
@@ -85,6 +92,8 @@ impl Properties {
                 .ok();
             });
         }
+        // Forgetting a certificate changes the list that is on the screen.
+        cx.observe(&places(cx), |_, _, cx| cx.notify()).detach();
         Self {
             location,
             lines: Vec::new(),
@@ -93,8 +102,81 @@ impl Properties {
             counting: None,
             cancel,
             count_button: cx.focus_handle().tab_index(0).tab_stop(true),
+            forget_buttons: Vec::new(),
             _asking: asking,
         }
+    }
+
+    /// The certificates that are trusted for the saved location, at its start and at the top of a bucket. Further down
+    /// they would only be in the way.
+    fn accepted(&self, cx: &App) -> Vec<AcceptedCertificate> {
+        let Some(connection) = places(cx).read(cx).connection_of(&self.location) else {
+            return Vec::new();
+        };
+        let at_top = matches!(&self.location, Location::S3 { key, .. } if key.is_empty());
+        if at_top || self.location.is_same(&connection.location()) {
+            connection.accepted
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn forget(&mut self, certificate: AcceptedCertificate, window: &mut Window, cx: &mut App) {
+        let Some(connection) = places(cx).read(cx).connection_of(&self.location) else {
+            return;
+        };
+        let conn = connection.conn_id();
+        change(
+            move |s3| s3.forget_accepted(&conn, &certificate),
+            window,
+            cx,
+        );
+    }
+
+    fn render_accepted(&mut self, cx: &mut Context<Self>) -> Vec<Div> {
+        let accepted = self.accepted(cx);
+        while self.forget_buttons.len() < accepted.len() {
+            let button = cx.focus_handle().tab_index(0).tab_stop(true);
+            self.forget_buttons.push(button);
+        }
+        let format = places(cx).read(cx).format.clone();
+        let secondary = cx.theme().colors.text_fill_color_secondary;
+        let rows = accepted.into_iter().zip(&self.forget_buttons).enumerate();
+        rows.map(|(index, (accepted, stop))| {
+            let text = SharedString::from(certificate::in_short(&accepted, &*format));
+            div()
+                .flex()
+                .items_center()
+                .gap(metrics::SPACE_M)
+                .child(
+                    div()
+                        .flex_none()
+                        .w(LABEL_WIDTH)
+                        .text_color(secondary)
+                        .child("Trusted certificate"),
+                )
+                .child(
+                    div()
+                        .control(format!("s3.accepted:{index}"), Role::Label, text.clone())
+                        .aria_description(certificate::in_full(&accepted, &*format))
+                        .flex_1()
+                        .min_w_0()
+                        .child(Label::new(text))
+                        .tooltip_text(
+                            format!("s3.accepted:{index}"),
+                            certificate::in_full(&accepted, &*format),
+                            TooltipPlacement::Below,
+                        ),
+                )
+                .child(
+                    Button::new(format!("s3.accepted:{index}.forget"), "Forget")
+                        .track_focus(stop)
+                        .on_press(cx.listener(move |view, _, window, cx| {
+                            view.forget(accepted.clone(), window, cx);
+                        })),
+                )
+        })
+        .collect()
     }
 
     /// One request for each 1,000 objects, so only when somebody asks.
@@ -196,6 +278,7 @@ fn lines(details: &Details, format: &dyn Format) -> Vec<Line> {
 
 impl Render for Properties {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let accepted = self.render_accepted(cx);
         let theme = cx.theme();
         let colors = theme.colors;
         let line = |index: usize, name: &'static str, value: SharedString| -> Div {
@@ -250,6 +333,7 @@ impl Render for Properties {
             .w(WIDTH)
             .type_body(&theme.fonts)
             .children(rows)
+            .children(accepted)
             .when(folder && self.counted.is_none(), |view| {
                 view.child(
                     div().flex().pl(LABEL_WIDTH + metrics::SPACE_M).child(

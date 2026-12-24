@@ -119,6 +119,7 @@ impl Server {
             sign_in: SignIn::AccessKey("test".into()),
             addressing: Addressing::Automatic,
             trust: Trust::System,
+            accepted: Vec::new(),
             proxy: Default::default(),
         }
     }
@@ -864,7 +865,6 @@ fn encryption() {
     let data = content(30 << 20);
     put(&place, "big", &data, false).unwrap();
     assert!(get(&place, "big", None).unwrap() == data);
-    assert!(open(Trust::Anyone).stat(&at("big")).is_ok());
     // Another address of the same server, which the certificate doesn't have.
     let mut other = server.connection("box");
     other.endpoint = Some(format!("https://[::1]:{}", server.port));

@@ -39,6 +39,9 @@ use crate::{secbuf, secbuf_desc, Inner, ACCEPT_REQUESTS, INIT_REQUESTS};
 const CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL: u32 = 0x4;
 const CERT_CHAIN_DISABLE_AUTH_ROOT_AUTO_UPDATE: u32 = 0x100;
 const CERT_CHAIN_DISABLE_AIA: u32 = 0x2000;
+const CERT_TRUST_IS_PARTIAL_CHAIN: u32 = 0x0001_0000;
+const CERT_E_UNTRUSTEDROOT: u32 = 0x800B_0109;
+const CERT_E_CHAINING: u32 = 0x800B_010A;
 
 /// A builder type for `TlsStream`s.
 pub struct Builder {
@@ -283,6 +286,8 @@ pub enum HandshakeError<S> {
 
 /// A struct used to wrap various cert chain validation results for callback processing.
 pub struct CertValidationResult {
+    // Bex: see `server_certificate`.
+    certificate: CertContext,
     chain: CertChainContext,
     res: i32,
     chain_index: i32,
@@ -290,6 +295,12 @@ pub struct CertValidationResult {
 }
 
 impl CertValidationResult {
+    /// Bex: the certificate this connection is encrypted with, whatever is wrong with it and its chain. The handshake
+    /// fails if the server doesn't have the key of this one.
+    pub fn server_certificate(&self) -> &CertContext {
+        &self.certificate
+    }
+
     /// Returns the certificate that failed validation if applicable
     pub fn failed_certificate(&self) -> Option<CertContext> {
         if let Some(cert_chain) = self.chain.get_chain(self.chain_index as usize) {
@@ -773,6 +784,11 @@ where
             if res == 0 {
                 return Err(io::Error::last_os_error());
             }
+            // Bex: nobody has the issuer's certificate, which Windows calls a root that isn't trusted here.
+            let trust = (*cert_chain.0).TrustStatus.dwErrorStatus;
+            if status.dwError == CERT_E_UNTRUSTEDROOT && trust & CERT_TRUST_IS_PARTIAL_CHAIN != 0 {
+                status.dwError = CERT_E_CHAINING;
+            }
 
             let mut verify_result = if status.dwError != ERROR_SUCCESS as u32 {
                 Err(io::Error::from_raw_os_error(status.dwError as i32))
@@ -783,6 +799,7 @@ where
             // check if there's a user-specified verify callback
             if let Some(ref callback) = self.verify_callback {
                 verify_result = callback(CertValidationResult {
+                    certificate: cert_context.clone(),
                     chain: cert_chain,
                     res: status.dwError as i32,
                     chain_index: status.lChainIndex,

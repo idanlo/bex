@@ -4,6 +4,7 @@
 
 mod address;
 mod aws_files;
+mod certificate;
 mod client;
 mod copy;
 mod delete;
@@ -19,6 +20,7 @@ mod sign;
 #[cfg(test)]
 mod tests;
 mod time;
+mod tls;
 mod transit;
 mod upload;
 #[cfg(windows)]
@@ -27,11 +29,20 @@ mod wire;
 mod xml;
 
 pub use address::Pasted;
+pub use certificate::{Fault as CertificateFault, ServerCertificate, fingerprint};
 pub use hub::{Refused, S3, Tested};
 pub use place::{
     Access, Details, Listed, OpenUpload, Place, Restore, ShareLink, StorageClass, Totals,
 };
 pub use problem::{Action, Problem};
+
+/// The address that an [`AcceptedCertificate`](bex_settings::AcceptedCertificate) for an endpoint counts for. Empty if
+/// the endpoint is none.
+pub fn certificate_address(endpoint: &str) -> String {
+    endpoint
+        .parse()
+        .map_or_else(|_| String::new(), |uri| tls::address_of(&uri))
+}
 
 /// The name under which the secret of a connection is kept.
 fn secret_name(connection: &str) -> String {

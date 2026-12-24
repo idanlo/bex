@@ -1,14 +1,18 @@
 //! "Add S3 location", and the same dialog for editing one.
 
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use bex_core::job::Cancel;
 use bex_platform::Secret;
-use bex_s3::Tested;
-use bex_settings::{Connection, Trust};
+use bex_s3::{ServerCertificate, Tested};
+use bex_settings::{AcceptedCertificate, Connection, Trust};
 use bex_ui::{
     ActiveTheme as _, Button, Checkbox, ControlExt as _, Icon, IconButton, IconName, Label,
-    ProgressBar, Scrollbar, TextField, TextFieldEvent, Theme, TypeExt as _, metrics,
+    ProgressBar, Scrollbar, TextField, TextFieldEvent, Theme, TooltipExt as _, TooltipPlacement,
+    TypeExt as _, metrics,
 };
 use bex_workbench::{
     OverlayOptions,
@@ -24,6 +28,7 @@ use gpui::{
 };
 
 use crate::{
+    certificate::{self, Decision},
     combo::{Chosen, ComboBox},
     explain::{self, Diagnosis, Remedy},
     form::{self, Field, Form, SignInKind},
@@ -57,7 +62,10 @@ enum Outcome {
     Works(SharedString),
     Fails {
         text: SharedString,
-        remedy: Option<Remedy>,
+        /// The main one first, and two at most.
+        remedies: Vec<Remedy>,
+        /// For [`Remedy::ShowCertificate`].
+        certificate: Option<Arc<ServerCertificate>>,
     },
 }
 
@@ -91,7 +99,9 @@ struct Stops {
     reveal: FocusHandle,
     path_style: FocusHandle,
     forget_certificate: FocusHandle,
-    remedy: FocusHandle,
+    remedies: [FocusHandle; 2],
+    /// "Forget", one for each trusted certificate.
+    forget: Vec<FocusHandle>,
     primary: FocusHandle,
     test: FocusHandle,
     cancel: FocusHandle,
@@ -107,6 +117,7 @@ pub(crate) struct LocationDialog {
     profile: Entity<ComboBox>,
     path_style: bool,
     trust: Trust,
+    accepted: Vec<AcceptedCertificate>,
     secret_shown: bool,
     /// The person gave it a name, which stays whatever the bucket is called.
     name_typed: bool,
@@ -219,6 +230,7 @@ impl LocationDialog {
             kind: form.sign_in,
             path_style: form.path_style,
             trust: form.trust.clone(),
+            accepted: form.accepted.clone(),
             endpoint_before: form.endpoint.clone().into(),
             bucket_before: form.bucket.clone().into(),
             start: form,
@@ -233,7 +245,8 @@ impl LocationDialog {
                 reveal: stop(cx),
                 path_style: stop(cx),
                 forget_certificate: stop(cx),
-                remedy: stop(cx),
+                remedies: [stop(cx), stop(cx)],
+                forget: Vec::new(),
                 primary: stop(cx),
                 test: stop(cx),
                 cancel: stop(cx),
@@ -297,6 +310,7 @@ impl LocationDialog {
                 .then(|| Secret::new(secret)),
             path_style: self.path_style,
             trust: self.trust.clone(),
+            accepted: self.accepted.clone(),
             ..self.start.clone()
         }
     }
@@ -499,7 +513,8 @@ impl LocationDialog {
             let result = testing.await.unwrap_or_else(|error| {
                 Err(Diagnosis {
                     text: error.to_string(),
-                    remedy: None,
+                    remedies: Vec::new(),
+                    certificate: None,
                 })
             });
             dialog
@@ -574,7 +589,8 @@ impl LocationDialog {
             Err(diagnosis) => {
                 self.outcome = Some(Outcome::Fails {
                     text: diagnosis.text.into(),
-                    remedy: diagnosis.remedy,
+                    remedies: diagnosis.remedies,
+                    certificate: diagnosis.certificate,
                 });
                 self.tried = Some(form);
             }
@@ -605,7 +621,8 @@ impl LocationDialog {
                             log::error!("can't save an S3 location: {error}");
                             dialog.outcome = Some(Outcome::Fails {
                                 text: format!("Windows didn't save this location: {error}").into(),
-                                remedy: None,
+                                remedies: Vec::new(),
+                                certificate: None,
                             });
                         }
                     }
@@ -617,7 +634,10 @@ impl LocationDialog {
     }
 
     fn apply(&mut self, remedy: Remedy, window: &mut Window, cx: &mut Context<Self>) {
+        // The button may be gone soon, and the keyboard with it. What opens now gives it back to this one.
+        window.focus(&self.stops.test, cx);
         match remedy {
+            Remedy::ShowCertificate => self.show_certificate(window, cx),
             Remedy::UsePlainHttp => {
                 let endpoint = self.fields.endpoint.read(cx).text().clone();
                 if let Some((_, rest)) = endpoint.split_once("://") {
@@ -633,27 +653,47 @@ impl LocationDialog {
             Remedy::OpenTimeSettings => cx.open_url("ms-settings:dateandtime"),
             Remedy::TryAgain | Remedy::Stop | Remedy::EditLocation | Remedy::OpenTerminal => {}
         }
-        // The button may be gone, and the keyboard with it.
+    }
+
+    /// What the test has just met. Trusting it counts from the next test on, and is saved with the location.
+    fn show_certificate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Outcome::Fails {
+            certificate: Some(shown),
+            ..
+        }) = &self.outcome
+        else {
+            return;
+        };
+        let shown = shown.clone();
+        let format = self.places.read(cx).format.clone();
+        let this = cx.weak_entity();
+        let accepted = shown.clone();
+        let decide = move |decision: Decision, window: &mut Window, cx: &mut App| {
+            this.update(cx, |dialog, cx| match decision {
+                Decision::Trust => {
+                    dialog.accepted.push(accepted.accept());
+                    dialog.changed(cx);
+                    dialog.press_test(window, cx);
+                }
+                Decision::ChooseFile => dialog.choose_certificate(window, cx),
+            })
+            .ok();
+        };
+        certificate::show(shown, &self.accepted, &*format, decide, window, cx);
+    }
+
+    fn forget_accepted(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index < self.accepted.len() {
+            self.accepted.remove(index);
+        }
+        self.changed(cx);
         window.focus(&self.stops.test, cx);
     }
 
     fn choose_certificate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
-        });
+        let picked = pick_certificate(cx);
         cx.spawn_in(window, async move |dialog, cx| {
-            let path = match picked.await {
-                Ok(Ok(Some(paths))) => paths.into_iter().next(),
-                Ok(Err(error)) => {
-                    log::warn!("can't choose a file: {error:#}");
-                    None
-                }
-                _ => None,
-            };
-            let Some(path) = path else { return };
+            let Some(path) = picked.await else { return };
             dialog
                 .update_in(cx, |dialog, window, cx| {
                     dialog.set_trust(Trust::File(path), cx);
@@ -681,6 +721,24 @@ impl LocationDialog {
         self.fields.secret = field;
         cx.notify();
     }
+}
+
+/// Asks for a file with a certificate.
+pub(crate) fn pick_certificate(cx: &mut App) -> Task<Option<PathBuf>> {
+    let picked = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: None,
+    });
+    cx.spawn(async move |_| match picked.await {
+        Ok(Ok(Some(paths))) => paths.into_iter().next(),
+        Ok(Err(error)) => {
+            log::warn!("can't choose a file: {error:#}");
+            None
+        }
+        _ => None,
+    })
 }
 
 /// As in Windows' own dialogs: who comes with Tab writes over what is there, who clicks puts the caret somewhere in it.
@@ -763,7 +821,6 @@ impl LocationDialog {
         let text: SharedString = match &self.trust {
             Trust::System => return None,
             Trust::File(path) => file_name(path),
-            Trust::Anyone => "Any, also a false one".into(),
         };
         Some(
             div()
@@ -793,6 +850,41 @@ impl LocationDialog {
         )
     }
 
+    /// Certificates that Windows refuses and somebody trusts, each with "Forget".
+    fn render_accepted(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<Div> {
+        let format = self.places.read(cx).format.clone();
+        let rows = self.accepted.iter().zip(&self.stops.forget).enumerate();
+        rows.map(|(index, (accepted, stop))| {
+            let text = SharedString::from(certificate::in_short(accepted, &*format));
+            let what = div()
+                .flex()
+                .items_center()
+                .gap(metrics::SPACE_S)
+                .child(
+                    div()
+                        .control(format!("s3.accepted:{index}"), Role::Label, text.clone())
+                        .aria_description(certificate::in_full(accepted, &*format))
+                        .flex_1()
+                        .min_w_0()
+                        .child(Label::new(text))
+                        .tooltip_text(
+                            format!("s3.accepted:{index}"),
+                            certificate::in_full(accepted, &*format),
+                            TooltipPlacement::Below,
+                        ),
+                )
+                .child(
+                    Button::new(format!("s3.accepted:{index}.forget"), "Forget")
+                        .track_focus(stop)
+                        .on_press(cx.listener(move |dialog, _, window, cx| {
+                            dialog.forget_accepted(index, window, cx);
+                        })),
+                );
+            row(theme, "Trusted certificate", what)
+        })
+        .collect()
+    }
+
     fn render_outcome(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let colors = theme.colors;
         if let Some(text) = self.working.as_ref().and_then(|w| w.shown.clone()) {
@@ -819,26 +911,36 @@ impl LocationDialog {
                 Some((IconName::Done, colors.system_fill_color_success)),
                 colors.system_fill_color_success_background,
             ),
-            Outcome::Fails { text, remedy } => {
-                let remedy = *remedy;
+            Outcome::Fails { text, remedies, .. } => {
+                let buttons: Vec<_> = remedies
+                    .iter()
+                    .zip(&self.stops.remedies)
+                    .map(|(remedy, stop)| {
+                        let remedy = *remedy;
+                        let id = match remedy {
+                            Remedy::ShowCertificate => "s3.result.certificate",
+                            _ => "s3.result.action",
+                        };
+                        Button::new(id, remedy.label())
+                            .track_focus(stop)
+                            .on_press(cx.listener(move |dialog, _, window, cx| {
+                                dialog.apply(remedy, window, cx);
+                            }))
+                    })
+                    .collect();
                 result_bar(
                     theme,
                     text.clone(),
                     Some((IconName::Error, colors.system_fill_color_critical)),
                     colors.system_fill_color_critical_background,
                 )
-                .when_some(remedy, |bar, remedy| {
+                .when(!buttons.is_empty(), |bar| {
                     bar.child(
                         div()
                             .flex()
+                            .gap(metrics::SPACE_S)
                             .pl(metrics::ICON_SIZE + metrics::SPACE_M)
-                            .child(
-                                Button::new("s3.result.action", remedy.label())
-                                    .track_focus(&self.stops.remedy)
-                                    .on_press(cx.listener(move |dialog, _, window, cx| {
-                                        dialog.apply(remedy, window, cx);
-                                    })),
-                            ),
+                            .children(buttons),
                     )
                 })
             }
@@ -925,6 +1027,10 @@ impl Render for LocationDialog {
             (false, true) => "Save anyway",
         };
         let busy = self.working.is_some();
+        while self.stops.forget.len() < self.accepted.len() {
+            let stop = cx.focus_handle().tab_index(0).tab_stop(true);
+            self.stops.forget.push(stop);
+        }
         let window_size = window.viewport_size();
         let margin = metrics::OVERLAY_WINDOW_MARGIN * 2.;
 
@@ -970,6 +1076,13 @@ impl Render for LocationDialog {
                 row(&theme, "Certificate", trust),
                 &[&self.stops.forget_certificate],
             );
+        }
+        for (line, stop) in self
+            .render_accepted(&theme, cx)
+            .into_iter()
+            .zip(&self.stops.forget)
+        {
+            rows.add(line, &[stop]);
         }
         let this = cx.weak_entity();
         rows.add(

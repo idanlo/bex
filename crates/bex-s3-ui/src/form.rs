@@ -2,7 +2,9 @@
 
 use bex_platform::Secret;
 use bex_s3::Pasted;
-use bex_settings::{Addressing, Connection, Connections, Proxy, SignIn, Trust};
+use bex_settings::{
+    AcceptedCertificate, Addressing, Connection, Connections, Proxy, SignIn, Trust,
+};
 
 /// What most servers that are not Amazon's want to hear.
 pub(crate) const REGION: &str = "us-east-1";
@@ -66,6 +68,8 @@ pub(crate) struct Form {
     pub saved_key_id: Option<String>,
     pub path_style: bool,
     pub trust: Trust,
+    /// Certificates that were accepted in front of [`crate::certificate`].
+    pub accepted: Vec<AcceptedCertificate>,
     pub proxy: Proxy,
 }
 
@@ -86,6 +90,7 @@ impl Default for Form {
             // Every server that is not Amazon's understands these; the other kind needs a DNS entry for each bucket.
             path_style: true,
             trust: Trust::System,
+            accepted: Vec::new(),
             proxy: Proxy::Automatic,
         }
     }
@@ -108,6 +113,7 @@ impl Form {
             bucket: c.bucket,
             prefix: c.prefix,
             trust: c.trust,
+            accepted: c.accepted,
             proxy: c.proxy,
             ..Self::default()
         };
@@ -151,6 +157,7 @@ impl Form {
                 Addressing::VirtualHost
             },
             trust: self.trust.clone(),
+            accepted: self.accepted.clone(),
             proxy: self.proxy.clone(),
         }
     }
