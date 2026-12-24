@@ -4,14 +4,14 @@ use std::{ops::Range, rc::Rc};
 
 use bex_core::dir::RowCache;
 use bex_ui::{
-    ActiveTheme as _, ControlExt as _, Icon, Label, ProgressBar, Scrollbar, Shorten, TextField,
-    TypeExt as _, metrics,
+    ActiveTheme as _, ControlExt as _, Icon, Label, ProgressBar, Scrollbar, Shorten, TypeExt as _,
+    metrics,
 };
 use bex_workbench::context;
 use gpui::{
-    AnyElement, Context, Entity, HighlightStyle, InteractiveElement as _, IntoElement, MouseButton,
+    AnyElement, Context, HighlightStyle, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledText, Window, div, prelude::FluentBuilder as _, px, uniform_list,
+    StyledText, Window, anchored, deferred, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 
 use crate::{
@@ -19,6 +19,7 @@ use crate::{
     listing::Listing,
     messages,
     mouse::LIST_TOP,
+    rename::Renaming,
     rows::{Preparing, Row},
     shared::Shared,
     tab::{FilesTab, Slow},
@@ -168,10 +169,8 @@ impl FilesTab {
                         item.is_some_and(|item| names.contains(item.name.as_bytes()))
                     }),
                 };
-                let field = renaming
-                    .filter(|renaming| slot(index) == Some(renaming.slot))
-                    .map(|renaming| &renaming.field);
-                render_row(&row, state, field, look, cx)
+                let renaming = renaming.filter(|renaming| slot(index) == Some(renaming.slot));
+                render_row(&row, state, renaming, look, cx)
             })
             .collect()
     }
@@ -194,7 +193,7 @@ struct RowState {
 fn render_row(
     row: &Row,
     state: RowState,
-    field: Option<&Entity<TextField>>,
+    renaming: Option<&Renaming>,
     look: &Look,
     cx: &Context<FilesTab>,
 ) -> AnyElement {
@@ -235,15 +234,21 @@ fn render_row(
                         .when(row.hidden || state.cut, |icon| icon.opacity(0.5))
                         .child(Icon::new(row.icon.source()).size(metrics::ICON_SIZE)),
                 )
-                .map(|cell| match field {
-                    Some(field) => cell.child(
+                .map(|cell| match renaming {
+                    Some(renaming) => cell.child(
                         div()
                             .min_w_0()
                             .flex_1()
                             // A click in the field is not a click on the row.
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                            .child(field.clone()),
+                            .child(renaming.field.clone())
+                            .children(
+                                renaming
+                                    .problem
+                                    .clone()
+                                    .map(|problem| name_tip(problem, cx)),
+                            ),
                     ),
                     None => cell.child(name_text(text, state.matched, cx)),
                 })
@@ -303,6 +308,32 @@ fn render_row(
         .pr(metrics::SCROLLBAR_LANE)
         .child(content)
         .into_any_element()
+}
+
+/// What is wrong with a name that is being typed, under its field.
+fn name_tip(problem: SharedString, cx: &Context<FilesTab>) -> impl IntoElement {
+    let theme = cx.theme();
+    let colors = theme.colors;
+    // Drawn last and where there is room: the list would clip it.
+    deferred(
+        anchored()
+            .snap_to_window_with_margin(metrics::SPACE_S)
+            .child(
+                div()
+                    .control("files.rename.error", Role::Tooltip, problem.clone())
+                    .mt(metrics::SPACE_XS)
+                    .max_w(metrics::TOOLTIP_MAX_WIDTH)
+                    .px(metrics::SPACE_S)
+                    .py(metrics::SPACE_XS)
+                    .rounded(metrics::CONTROL_CORNER_RADIUS)
+                    .bg(colors.solid_background_fill_color_quarternary)
+                    .border_1()
+                    .border_color(colors.surface_stroke_color_flyout)
+                    .type_list(&theme.fonts)
+                    .text_color(colors.text_fill_color_primary)
+                    .child(problem),
+            ),
+    )
 }
 
 /// The name, with the letters marked that were typed to find it.

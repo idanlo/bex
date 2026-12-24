@@ -83,7 +83,7 @@ actions!(
 
 type Tab = WeakEntity<FilesTab>;
 
-fn tab_of(scope: &CommandScope) -> Option<gpui::Entity<FilesTab>> {
+pub(crate) fn tab_of(scope: &CommandScope) -> Option<gpui::Entity<FilesTab>> {
     scope.tab_as::<FilesTab>()
 }
 

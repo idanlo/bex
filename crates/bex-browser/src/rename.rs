@@ -56,7 +56,20 @@ pub(crate) struct Renaming {
     next: bool,
     /// The last change was our own, taking out a character that no name can have.
     refused: bool,
+    /// What is wrong with the name, shown under the field.
+    pub problem: Option<SharedString>,
     _events: Subscription,
+}
+
+impl Renaming {
+    fn say(&mut self, problem: Option<SharedString>, cx: &mut Context<FilesTab>) {
+        if self.problem != problem {
+            self.problem = problem.clone();
+            self.field
+                .update(cx, |field, cx| field.set_error(problem, cx));
+            cx.notify();
+        }
+    }
 }
 
 pub(crate) fn register(cx: &mut App) {
@@ -172,6 +185,7 @@ impl FilesTab {
             busy: false,
             next: false,
             refused: false,
+            problem: None,
             _events: events,
         });
         // The field is drawn first: only what is on the screen can have the keyboard.
@@ -184,24 +198,22 @@ impl FilesTab {
         let Some(renaming) = &mut self.renaming else {
             return;
         };
-        let field = renaming.field.clone();
-        let refused = &mut renaming.refused;
-        field.update(cx, |field, cx| {
-            let text = field.text().clone();
-            if !text.contains(REFUSED) {
-                // The text without the refused character is a change too, and must not take the message away again.
-                if !std::mem::take(refused) {
-                    field.set_error(None, cx);
-                }
-                return;
+        let text = renaming.field.read(cx).text().clone();
+        if !text.contains(REFUSED) {
+            // The text without the refused character is a change too, and must not take the message away again.
+            if !std::mem::take(&mut renaming.refused) {
+                renaming.say(None, cx);
             }
-            *refused = true;
+            return;
+        }
+        renaming.refused = true;
+        renaming.say(Some(REFUSED_TEXT.into()), cx);
+        renaming.field.update(cx, |field, cx| {
             let caret = field.selection().end;
             let before = text.get(..caret).unwrap_or(&text);
             let caret = before.replace(REFUSED, "").len();
             field.set_text(text.replace(REFUSED, ""), cx);
             field.select(caret..caret, cx);
-            field.set_error(Some(REFUSED_TEXT.into()), cx);
         });
     }
 
@@ -211,7 +223,7 @@ impl FilesTab {
         };
         renaming.busy = false;
         let field = renaming.field.clone();
-        field.update(cx, |field, cx| field.set_error(Some(error), cx));
+        renaming.say(Some(error), cx);
         window.focus(&field.focus_handle(cx), cx);
     }
 
