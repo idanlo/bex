@@ -1,0 +1,324 @@
+//! What previews are made of besides pixels: lines, blocks, tables, trees and cards.
+//!
+//! These are first drafts, written so that providers can be built side by side. Each part has one owner, who shapes it
+//! to what the format needs; the preview pane, which draws them, is written after and follows what is here.
+//!
+//! | Types | Owner |
+//! | --- | --- |
+//! | [`TextDoc`], [`TreeDoc`], [`InfoCard`], [`WebDoc`] | The pipeline, text and image providers |
+//! | [`Block`], [`TableDoc`] | The document providers (DOCX, Markdown, spreadsheets, CSV) |
+//!
+//! # Documents the UI scrolls through
+//!
+//! [`TextDoc`] and [`TableDoc`] stand for files far larger than memory, drawn by a virtual list on the main thread,
+//! which must never wait. So both work the same way: *quick* methods answer from memory and return `None` for what is
+//! not loaded; `fetch` blocks, runs on a worker, and makes a range available. The pipeline calls `fetch` and tells the
+//! UI to draw again.
+
+use std::{ops::Range, path::PathBuf, sync::Arc};
+
+use bex_core::entry::Time;
+
+use crate::api::{Bitmap, Cancel, Fail};
+
+/// Text shown line by line: plain text, code, logs, and bytes as hex.
+pub trait TextDoc: Send + Sync {
+    /// Lines found so far, and whether the whole file has been indexed. Quick. Grows while indexing goes on.
+    fn line_count(&self) -> (u64, bool);
+
+    /// The lines of `range` that are in memory, `None` in the place of each that is not. Quick.
+    fn lines(&self, range: Range<u64>) -> Vec<Option<TextLine>>;
+
+    /// Loads and decodes `range`, and indexes the file up to its end if that has not happened. Blocks.
+    fn fetch(&self, range: Range<u64>, cancel: &Cancel) -> Result<(), Fail>;
+
+    /// The encoding in use, as the footer shows it: `"UTF-8"`, `"Windows-1255"`. `"Hex"` for the hex view.
+    fn encoding(&self) -> Arc<str>;
+
+    /// What this holds in memory now. Quick.
+    fn byte_len(&self) -> usize;
+}
+
+/// One line of a [`TextDoc`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextLine {
+    /// The text without its line ending, cut at the display limit.
+    pub text: Arc<str>,
+    /// Coloured stretches, in order, as byte ranges of `text`. Empty until colouring has reached this line.
+    pub spans: Arc<[(Range<u32>, Tone)]>,
+    /// The line reads right to left: its first strong letter is Hebrew or Arabic.
+    pub rtl: bool,
+    /// The line was longer than what `text` holds.
+    pub cut: bool,
+}
+
+/// What a stretch of code is, for colouring. The UI maps these to theme colours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+#[allow(missing_docs)]
+pub enum Tone {
+    Plain,
+    Comment,
+    Keyword,
+    String,
+    Number,
+    Type,
+    Function,
+    Constant,
+    Punctuation,
+    Tag,
+    Attribute,
+    Added,
+    Removed,
+    /// The offset column of the hex view.
+    Offset,
+}
+
+/// A piece of a flowed document: Markdown and DOCX.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Block {
+    /// A heading of level 1 to 6.
+    Heading(u8, Rich),
+    /// A paragraph.
+    Paragraph(Rich),
+    /// One item of a list, `depth` levels in.
+    ListItem {
+        /// 0 for the outermost list.
+        depth: u8,
+        /// What stands before it.
+        marker: Marker,
+        /// The item's text.
+        text: Rich,
+    },
+    /// Quoted paragraphs.
+    Quote(Vec<Block>),
+    /// A block of code, with its language if the document names one.
+    Code(Option<Arc<str>>, Arc<str>),
+    /// A simple grid, row by row. The first `header_rows` rows are headers.
+    Table {
+        /// The cells.
+        rows: Vec<Vec<Rich>>,
+        /// How many rows at the top are headers.
+        header_rows: u8,
+    },
+    /// A picture in the flow, with its size in points as the document wants it.
+    Picture(Arc<Bitmap>, (f32, f32)),
+    /// A picture that is not shown, with the reason as text: remote, missing, unsupported.
+    PictureMissing(Arc<str>),
+    /// A horizontal line.
+    Rule,
+    /// A page ended here.
+    PageBreak,
+}
+
+/// What stands before a list item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Marker {
+    /// A bullet.
+    Bullet,
+    /// A number or letter as the document counts it: `"3."`, `"b)"`.
+    Number(Arc<str>),
+    /// A task-list box, ticked or not.
+    Task(bool),
+}
+
+/// Text with formatting.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Rich {
+    /// The text.
+    pub text: String,
+    /// Formatted stretches as byte ranges of `text`, in order, not overlapping.
+    pub runs: Vec<(Range<u32>, RunStyle)>,
+    /// The paragraph reads right to left.
+    pub rtl: bool,
+    /// How the paragraph is aligned.
+    pub align: Align,
+}
+
+/// How a stretch of [`Rich`] text looks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct RunStyle {
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strike: bool,
+    /// Inline code.
+    pub code: bool,
+    /// Raised or lowered: 1 superscript, -1 subscript.
+    pub shift: i8,
+    /// Red, green, blue, when the document sets a colour that is not its default text colour.
+    pub color: Option<[u8; 3]>,
+    /// Where a link leads. Shown, and opened only with Ctrl+click; never fetched.
+    pub link: Option<Arc<str>>,
+}
+
+/// Paragraph alignment. `Start` is left for left-to-right text and right for right-to-left.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum Align {
+    #[default]
+    Start,
+    Center,
+    End,
+    Justify,
+}
+
+/// Rows and columns: CSV and spreadsheets.
+pub trait TableDoc: Send + Sync {
+    /// The sheets, in the file's order. One for CSV. Quick.
+    fn sheets(&self) -> Arc<[Sheet]>;
+
+    /// The rows of `range` in a sheet, or `None` if not all of them are in memory. Quick.
+    fn rows(&self, sheet: usize, range: Range<u64>) -> Option<Arc<[TableRow]>>;
+
+    /// Loads `range` of a sheet. Blocks.
+    fn fetch(&self, sheet: usize, range: Range<u64>, cancel: &Cancel) -> Result<(), Fail>;
+
+    /// What this holds in memory now. Quick.
+    fn byte_len(&self) -> usize;
+}
+
+/// One sheet of a [`TableDoc`], as far as it is known.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sheet {
+    /// Its name on the tab.
+    pub name: Arc<str>,
+    /// Rows found so far.
+    pub rows: u64,
+    /// Columns found so far.
+    pub columns: u32,
+    /// Whether `rows` is final. False while a large sheet is still being read.
+    pub complete: bool,
+    /// Reading stopped at a limit: say "First 100,000 rows".
+    pub capped: bool,
+    /// A width for each column, in characters of the widest of the first rows.
+    pub widths: Arc<[u16]>,
+}
+
+/// One row of a table.
+pub type TableRow = Arc<[Cell]>;
+
+/// One cell, already formatted as the file's number formats say.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cell {
+    /// What to show.
+    pub text: Arc<str>,
+    /// Numbers and dates align to the end, text to the start.
+    pub numeric: bool,
+}
+
+/// Folders and files as a tree: the inside of an archive, or a folder.
+///
+/// Held in memory whole; listings too long for that are cut, and [`TreeDoc::summary`] says so.
+pub trait TreeDoc: Send + Sync {
+    /// Totals, and whether the listing is complete. Quick.
+    fn summary(&self) -> TreeSummary;
+
+    /// What is directly inside a folder, folders first; `None` asks for the top. Quick.
+    fn children(&self, parent: Option<u32>) -> Arc<[TreeNode]>;
+
+    /// What this holds in memory now. Quick.
+    fn byte_len(&self) -> usize;
+}
+
+/// Totals of a [`TreeDoc`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TreeSummary {
+    /// Files in all folders.
+    pub files: u64,
+    /// Folders in all folders.
+    pub folders: u64,
+    /// The files' sizes added up.
+    pub size: u64,
+    /// The same as stored in the archive, where that means something.
+    pub packed: Option<u64>,
+    /// Still being listed: ask again after the next notification.
+    pub complete: bool,
+    /// Listing stopped early: "Showing the first 50,000 items".
+    pub cut: bool,
+    /// Entries need a password to read, though their names were listed.
+    pub encrypted: bool,
+}
+
+/// One item of a [`TreeDoc`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeNode {
+    /// Identifies the item in its document, for [`TreeDoc::children`].
+    pub id: u32,
+    /// Its name, without the path.
+    pub name: Arc<str>,
+    /// Whether it is a folder.
+    pub folder: bool,
+    /// Its size; for a folder, of everything in it.
+    pub size: u64,
+    /// The size as stored, where the archive says.
+    pub packed: Option<u64>,
+    /// When it was last changed, or [`Time::UNKNOWN`].
+    pub modified: Time,
+    /// How many items are directly inside.
+    pub children: u32,
+}
+
+/// Facts about a file, shown when there is nothing to draw or as the reason why not.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InfoCard {
+    /// A large picture for the top: a big icon, a video's poster, a font sample. The UI uses the file's icon without.
+    pub picture: Option<Arc<Bitmap>>,
+    /// A line under the name: `"PDF Document"`, `"Application extension"`.
+    pub kind: Option<Arc<str>>,
+    /// Labelled facts, in order: `("Version", "10.0.26100.1")`.
+    pub facts: Vec<(Arc<str>, Arc<str>)>,
+    /// Why the content is not shown, if that is why this is a card.
+    pub reason: Option<CardReason>,
+    /// What the person can do from here.
+    pub actions: Vec<CardAction>,
+}
+
+/// Why a card stands where a preview would. The UI has the words for each (ux-spec.md).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CardReason {
+    /// There is no preview for this kind of file.
+    NoPreview,
+    /// A password is needed. With `true`: the one given was wrong.
+    NeedsPassword(bool),
+    /// The file is damaged.
+    Damaged,
+    /// The file is too large to load unasked: its size.
+    TooLarge(u64),
+    /// The file is in the cloud and would be downloaded: its size.
+    NotOnThisDevice(u64),
+    /// Windows has no codec for it: the codec's name, as the Store lists it.
+    MissingCodec(Arc<str>),
+    /// Previewing took too long and was given up.
+    TookTooLong,
+    /// A safety rule refused: the rule's name.
+    Blocked(Arc<str>),
+    /// Reading failed: the system's message.
+    ReadFailed(Arc<str>),
+}
+
+/// Something a card offers. The UI shows a button and asks the pipeline again with the matching option.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+#[allow(missing_docs)]
+pub enum CardAction {
+    ShowAsText,
+    ShowAsHex,
+    /// Load although it is large or has to be downloaded.
+    LoadAnyway,
+    EnterPassword,
+    /// Let the program registered with Windows for this type draw it (a shell preview handler).
+    UseWindowsPreview,
+}
+
+/// A page for the WebView2 host. The provider only decides that it is one; drawing is the UI's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebDoc {
+    /// The local file to show. Remote files are saved to a temporary file first, by the pipeline.
+    pub file: PathBuf,
+    /// The file came from the internet (it carries the mark): scripts and network stay off.
+    pub from_internet: bool,
+}

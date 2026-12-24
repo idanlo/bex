@@ -786,7 +786,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | AutomationId | Name | Role in GPUI | Control type |
 | --- | --- | --- | --- |
 | **Window** | | | |
-| `window` | Tab title, then " - Bex" | `Window` | Window |
+| none, see the notes | Tab title, then " - Bex" | `Window` | Window |
 | `caption.minimize`, `caption.maximize`, `caption.close` | "Minimize", "Maximize" or "Restore", "Close" | `Button` | Button |
 | **Tabs** | | | |
 | `tabs` | "Tabs" | `TabList` | Tab |
@@ -795,19 +795,25 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `tabs.new` | "New tab" | `Button` | Button |
 | `tabs.newmenu` | "New tab options" | `Button`, expanded | Button |
 | `tabs.collapse` | "Collapse tabs" or "Expand tabs" | `Button` | Button |
+| `tabs.scrollleft`, `tabs.scrollright` | "Scroll tabs left", "Scroll tabs right", only while the tabs do not fit | `Button` | Button |
 | **Navigation row** | | | |
 | `toolbar` | "Navigation" | `Toolbar` | ToolBar |
 | `toolbar.back`, `toolbar.forward`, `toolbar.up`, `toolbar.refresh` | "Back", "Forward", "Up", "Refresh" | `Button` | Button |
+| `toolbar.nav` | "Navigation pane", in a window too narrow for the pane | `Button`, expanded | Button |
 | `address` | "Address bar" | `Group` | Group |
+| `address.hidden` | "Hidden folders", while the address has no room for all of them | `Button`, expanded | Button |
 | `address.crumb:0` and on | Folder name | `Button` | Button |
 | `address.crumb:0.menu` | "Folders in Users" | `Button`, expanded | Button |
 | `address.recent` | "Recent locations" | `Button`, expanded | Button |
 | `address.edit` | "Address". Value: the text | `TextInput` | Edit |
+| `address.suggestions`, `address.suggestion:0` and on | "Suggestions", the place's name. Description: the path | `ListBox`, `ListBoxOption` | List, ListItem |
+| `address.note` | "No recent locations" | `Label` | Text |
 | `address.error` | The message | `Alert` | Text |
 | `search` | "Search Downloads". Value: the text | `SearchInput` | Edit |
 | `search.clear`, `search.scope` | "Clear search", "Search options" | `Button` | Button |
 | **Command bar** | | | |
 | `commands` | "Commands" | `Toolbar` | ToolBar |
+| `commands.<name>.menu` | "New terminal options": the chevron of a button that has variants | `Button`, expanded | Button |
 | `commands.new`, `.sort`, `.view`, `.extract`, `.more` | "New", "Sort", "View", "Extract", "See more" | `Button`, expanded | Button |
 | `commands.cut`, `.copy`, `.paste`, `.rename`, `.share`, `.delete` | "Cut", "Copy", "Paste", "Rename", "Share", "Delete" | `Button` | Button |
 | `commands.preview` | "Preview pane" | `Button`, toggled | Button |
@@ -817,6 +823,8 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | **Navigation pane** | | | |
 | `nav` | "Navigation pane" | `Tree` | Tree |
 | `nav.home` | "Home" | `TreeItem`, selected | TreeItem |
+| `nav.scrollbar` | "Vertical scroll bar" | `ScrollBar` | ScrollBar |
+| `nav.splitter`, `tabs.splitter`, `preview.splitter` | "Resize navigation pane", and so on. Value: the width | `Splitter` | Thumb |
 | `nav.pinned`, `nav.thispc`, `nav.s3`, `nav.network` | "Pinned", "This PC", "S3", "Network" | `TreeItem`, expanded | TreeItem |
 | `nav.pinned:Downloads` | "Downloads" | `TreeItem`, selected | TreeItem |
 | `nav.drive:C` | "Local Disk (C:)". Description: "71 GB free of 476 GB, 85% used" | `TreeItem`, selected, expanded | TreeItem |
@@ -842,10 +850,14 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | **Menus** | | | |
 | `menu` | "Context menu", or the button's name | `Menu` | Menu |
 | `menu.open`, `menu.quicklook`, `menu.extracthere`, … | The item's text | `MenuItem` | MenuItem |
+| `menu.sub` | The name of the item it belongs to | `Menu` | Menu |
+| `menu.loading`, `menu.empty` | "Loading…", "Nothing here", in a submenu that looks its items up | `MenuItem`, disabled | MenuItem |
+| `menu.history:0` and on | A place Back or Forward leads to, counted from the oldest | `MenuItem` | MenuItem |
 | Checkable items | The item's text | `MenuItemCheckBox`, `MenuItemRadio` | CheckBox, RadioButton |
 | `tooltip` | The text | `Tooltip` | ToolTip |
 | **Dialogs** | | | |
 | `dialog.conflict`, `dialog.delete`, `dialog.s3`, … | The title | `Dialog` | Window |
+| `dialog.closetab`, `dialog.closewindow` | The question about a tab or a window that is busy | `Dialog` | Window |
 | `dialog.primary`, `dialog.secondary`, `dialog.cancel` | The button's text | `Button` | Button |
 | `conflict.row:0`, `conflict.row:0.choice` | File name, "Choice for report.pdf" | `ListItem`, `ComboBox` | ListItem, ComboBox |
 | `conflict.all.replace`, `.skip`, `.keepboth`, `.older` | The button's text | `Button` | Button |
@@ -879,6 +891,8 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 
 Notes for building it:
 
+- The window itself has no AutomationId: GPUI makes its element, and gives no way to set one at the pinned commit. Find it by its class, `GPUI::Window`, and the process id.
+- `.aria_keyshortcuts(..)` does not reach Windows: AccessKit 0.35 has no property for it there. A tooltip and a menu show the shortcut. Until AccessKit supports it, a test reads keys from `keymap.rs` and not from the tree.
 - The list is virtual: only visible rows are in the tree. Give each `aria_position_in_set` and `aria_size_of_set`, so a screen reader says "row 212 of 40,000", and a test knows to scroll.
 - `uniform_list` can't take a role. Put `files` on the focused element around it, and `.aria_active_descendant()` on the focused row.
 - The treemap is painted on a canvas. Add its tiles with `.a11y_synthetic_children(..)`.
