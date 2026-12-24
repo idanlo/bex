@@ -6,7 +6,7 @@ use std::{
 };
 
 use bex_core::{
-    Entry, ErrorKind, Location, Scheme, Time,
+    Entry, ErrorKind, Kind, Location, Scheme, Time,
     backend::Backends,
     testing::{Gate, MemBackend, Op, at},
 };
@@ -15,19 +15,20 @@ use bex_scan::{
     Phase, SizeBy,
     map::{Rect, Tile, TileKind},
 };
-use bex_ui::{Theme, ThemeChoice};
+use bex_ui::{IconName, IconSource, Theme, ThemeChoice};
 use bex_workbench::{
     AppSettings, Availability, Command, CommandScope, MenuEntry, NavigateTo, OpenIn, SelectedItem,
     TabEvent, TabItem, TabRequest, TabSelection, WindowRequest, Workbench, open_window,
     register_action, register_command,
 };
 use gpui::{
-    AnyWindowHandle, App, Entity, Global, Modifiers, TestAppContext,
-    TestBackgroundExecutorExt as _, VisualTestContext, Window, actions, px, size,
+    AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    Global, IntoElement, Modifiers, Render, SharedString, TestAppContext,
+    TestBackgroundExecutorExt as _, VisualTestContext, Window, actions, div, px, size,
 };
 
 use super::{StorageTab, menu_entries};
-use crate::{Shared, cache::Cache, picture::Target};
+use crate::{Shared, cache::Cache, picture::Target, place_to_show};
 
 const MB: u64 = 1 << 20;
 
@@ -234,13 +235,13 @@ impl Fixture {
             .update(|_, cx| std::mem::take(&mut cx.global_mut::<Asked>().0))
     }
 
-    fn availability(&mut self, command: &str) -> Availability {
     /// What whoever deletes was told to say in the question.
     fn warning(&mut self) -> Option<String> {
         self.cx
             .update(|_, cx| std::mem::take(&mut cx.global_mut::<Asked>().1))
     }
 
+    fn availability(&mut self, command: &str) -> Availability {
         self.cx.update(|window, cx| {
             let workbench = Workbench::of(window, cx).expect("a workbench");
             let scope = workbench.read(cx).command_scope(window, cx);
@@ -781,7 +782,6 @@ fn a_rescan_says_when_the_place_is_gone(cx: &mut TestAppContext) {
     assert!(!fixture.has("storage.message"));
 }
 
-    fixture.click("storage.tryagain");
 #[gpui::test]
 fn a_folder_that_could_not_be_read_can_be_tried_again(cx: &mut TestAppContext) {
     let disk = disk();
@@ -793,6 +793,7 @@ fn a_folder_that_could_not_be_read_can_be_tried_again(cx: &mut TestAppContext) {
     fixture.wait("the folder", |tab, _| tab.making.is_none());
     assert!(fixture.has("storage.message"));
     fixture.disk.refuse(&private, None);
+    fixture.click("storage.tryagain");
     fixture.wait("its files", |tab, cx| {
         tab.board(cx).is_some_and(|board| board.total > 0)
     });
@@ -1012,8 +1013,8 @@ fn a_folder_goes_with_what_the_filter_hides_only_after_a_question(cx: &mut TestA
     fixture.select(&machines);
     fixture.press("delete");
     assert_eq!(fixture.asked(), [(machines, false)]);
-    // This one has a report too.
     assert_eq!(fixture.warning(), None);
+    // This one has a report too.
     let sam = r"C:\Users\sam".to_owned();
     fixture.select(&sam);
     fixture.press("delete");
@@ -1041,7 +1042,6 @@ fn a_folder_goes_with_what_the_filter_hides_only_after_a_question(cx: &mut TestA
         assert_eq!(fixture.asked(), [(sam.clone(), true)]);
         assert_eq!(fixture.warning().as_deref(), Some(hides));
     }
-    // Without the filter it is all there to see.
     // And if the settings say so for the Recycle Bin.
     let confirm = |yes: bool, fixture: &mut Fixture| {
         fixture.cx.update(|_, cx| {
@@ -1055,6 +1055,7 @@ fn a_folder_goes_with_what_the_filter_hides_only_after_a_question(cx: &mut TestA
     assert_eq!(fixture.warning().as_deref(), Some(hides));
     confirm(false, &mut fixture);
 
+    // Without the filter it is all there to see.
     fixture.filter(0, 0);
     assert_eq!(fixture.picked().as_ref(), Some(&sam));
     fixture.press("delete");
@@ -1312,4 +1313,81 @@ fn one_folder_can_be_read_again(cx: &mut TestAppContext) {
     fixture.wait("the other one", |tab, _| {
         knows(tab, r"C:\Users\sam\new.iso")
     });
+}
+
+/// A tab of another kind: a list, somewhere, with one item selected.
+struct List {
+    at: Location,
+    item: SelectedItem,
+    focus: FocusHandle,
+}
+
+impl EventEmitter<TabEvent> for List {}
+
+impl Focusable for List {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for List {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+impl TabItem for List {
+    fn kind(&self) -> &'static str {
+        "list"
+    }
+
+    fn title(&self, _: &App) -> SharedString {
+        self.at.title().into()
+    }
+
+    fn icon(&self, _: &App) -> IconSource {
+        IconName::Folder.into()
+    }
+
+    fn location(&self, _: &App) -> Option<Location> {
+        Some(self.at.clone())
+    }
+
+    fn selection(&self, _: &App) -> TabSelection {
+        let item = self.item.clone();
+        TabSelection::new(Some(item.clone()), true, 1, move || vec![item.clone()])
+    }
+}
+
+/// "Show in Storage" is for everything that has items in it, wherever it is listed.
+#[gpui::test]
+fn drives_and_shares_can_be_shown_like_folders(cx: &mut TestAppContext) {
+    let shown = |list: Location, item: &str, kind: Kind| {
+        cx.update(|cx| {
+            let item = SelectedItem {
+                location: at(item),
+                entry: Entry::new("item", kind),
+            };
+            let tab = cx.new(|cx| List {
+                at: list,
+                item,
+                focus: cx.focus_handle(),
+            });
+            let scope = CommandScope {
+                tab: Some(Box::new(tab)),
+                preview_shown: false,
+            };
+            place_to_show(&scope, cx).map(|place| place.to_string())
+        })
+    };
+    let some = |place: &str| Some(place.to_owned());
+    let (drive, mapped, share) = (r"C:\", r"X:\", r"\\server\projects");
+    assert_eq!(shown(Location::Home, drive, Kind::Drive), some(drive));
+    assert_eq!(shown(Location::ThisPc, mapped, Kind::Drive), some(mapped));
+    assert_eq!(shown(at(r"\\server"), share, Kind::Share), some(share));
+    let (folder, file) = (r"C:\VMs", r"C:\VMs\a.txt");
+    assert_eq!(shown(at(drive), folder, Kind::Folder), some(folder));
+    // For a file it is the folder that the tab shows, if it shows one.
+    assert_eq!(shown(at(folder), file, Kind::File), some(folder));
+    assert_eq!(shown(Location::Home, file, Kind::File), None);
 }
