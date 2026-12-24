@@ -1,0 +1,508 @@
+//! The shells there are, and how each is started so that it tells Bex its folder and where its prompts are.
+
+use bex_core::path::LocalPath;
+
+use crate::{
+    keys::{self, Mods},
+    screen::Modes,
+};
+
+/// What kind of shell it is. Decides how it is started and how paths are written for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShellKind {
+    /// PowerShell 7 or Windows PowerShell.
+    PowerShell,
+    /// `cmd.exe`.
+    Cmd,
+    /// A Linux distribution, by name.
+    Wsl(String),
+    /// Anything else. It gets no help from Bex.
+    Other,
+}
+
+/// A shell that a terminal can run. Shown in the "new tab" menu and in Settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shell {
+    /// Stays the same between starts, for settings: `pwsh`, `powershell`, `cmd`, `wsl:Ubuntu`.
+    pub id: String,
+    /// What people read: "PowerShell", "Windows PowerShell", "Command Prompt", "Ubuntu".
+    pub name: String,
+    /// What it is.
+    pub kind: ShellKind,
+    program: String,
+    /// Arguments of a shell that the person defined, as they wrote them.
+    arguments: Option<String>,
+}
+
+/// What to start.
+#[derive(Clone, Debug)]
+pub struct Launch {
+    /// The shell.
+    pub shell: Shell,
+    /// The folder to start in. `None`, or one that can't be used: the person's home folder.
+    pub folder: Option<LocalPath>,
+    /// Run this and end, instead of waiting for commands. For tests and tools.
+    pub command: Option<String>,
+    /// More environment variables. `None` as a value removes one.
+    pub environment: Vec<(String, Option<String>)>,
+}
+
+impl Launch {
+    /// An interactive shell in a folder.
+    pub fn new(shell: Shell, folder: Option<LocalPath>) -> Self {
+        Self {
+            shell,
+            folder,
+            command: None,
+            environment: Vec::new(),
+        }
+    }
+}
+
+/// One argument of a program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Argument {
+    /// The program should see exactly this.
+    Exact(String),
+    /// Already as it has to be on a Windows command line.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Written(String),
+}
+
+/// Ready to be started: how depends on the shell and the folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Start {
+    pub program: String,
+    pub arguments: Vec<Argument>,
+    /// `None`: the home folder.
+    pub folder: Option<LocalPath>,
+    pub environment: Vec<(String, Option<String>)>,
+    /// Put the marks of [`cmd_prompt`] around the PROMPT that the environment has.
+    pub marks_prompt: bool,
+}
+
+impl Shell {
+    pub(crate) fn new(id: &str, name: &str, kind: ShellKind, program: String) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            kind,
+            program,
+            arguments: None,
+        }
+    }
+
+    /// A shell the person defines: a name, and a command line such as `"C:\Program Files\Git\bin\bash.exe" -l -i`.
+    ///
+    /// Shells that Bex knows get its help all the same if the command line has no arguments.
+    pub fn custom(name: &str, command_line: &str) -> Self {
+        let line = command_line.trim();
+        let (program, arguments) = match line.strip_prefix('"') {
+            Some(rest) => rest.split_once('"').unwrap_or((rest, "")),
+            None => line.split_once(char::is_whitespace).unwrap_or((line, "")),
+        };
+        let file = program.rsplit(['\\', '/']).next().unwrap_or(program);
+        let kind = match file.to_ascii_lowercase().trim_end_matches(".exe") {
+            "pwsh" | "powershell" => ShellKind::PowerShell,
+            "cmd" => ShellKind::Cmd,
+            _ => ShellKind::Other,
+        };
+        let arguments = arguments.trim();
+        Self {
+            arguments: (!arguments.is_empty()).then(|| arguments.to_owned()),
+            ..Self::new(&format!("custom:{name}"), name, kind, program.to_owned())
+        }
+    }
+
+    /// The program's file name, for "Bex couldn't start pwsh.exe".
+    pub fn program_name(&self) -> &str {
+        self.program
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or(&self.program)
+    }
+
+    /// Paths as this shell wants them typed, with a space between. For files dropped on the terminal.
+    pub fn quote(&self, paths: &[LocalPath]) -> String {
+        let quoted: Vec<String> = paths.iter().map(|path| self.quote_one(path)).collect();
+        quoted.join(" ")
+    }
+
+    fn quote_one(&self, path: &LocalPath) -> String {
+        let text = path.display();
+        match self.kind {
+            // Nothing is special between single quotes. PowerShell takes the curly ones for quotes too.
+            ShellKind::PowerShell => {
+                let doubled = |char: char| match char {
+                    '\'' | '‘' | '’' | '‚' | '‛' => format!("{char}{char}"),
+                    char => char.to_string(),
+                };
+                format!("'{}'", text.chars().map(doubled).collect::<String>())
+            }
+            ShellKind::Wsl(_) => {
+                let text = match (path.drive_letter(), text.get(2..)) {
+                    (Some(drive), Some(rest)) => {
+                        format!(
+                            "/mnt/{}{}",
+                            drive.to_ascii_lowercase(),
+                            rest.replace('\\', "/")
+                        )
+                    }
+                    _ => text.replace('\\', "/"),
+                };
+                format!("'{}'", text.replace('\'', r"'\''"))
+            }
+            ShellKind::Cmd | ShellKind::Other => format!("\"{text}\""),
+        }
+    }
+
+    /// A folder as the shell reported it. `None` if it isn't one on this computer or on a share.
+    pub(crate) fn folder(&self, reported: &str) -> Option<LocalPath> {
+        let ShellKind::Wsl(distribution) = &self.kind else {
+            return LocalPath::parse(reported);
+        };
+        if !reported.starts_with('/') {
+            return LocalPath::parse(reported);
+        }
+        if let Some(rest) = reported.strip_prefix("/mnt/")
+            && let Some(drive) = rest.chars().next().filter(char::is_ascii_alphabetic)
+            && matches!(rest.as_bytes().get(1), None | Some(b'/'))
+        {
+            return LocalPath::parse(&format!("{drive}:\\{}", rest.get(2..).unwrap_or_default()));
+        }
+        LocalPath::parse(&format!(r"\\wsl.localhost\{distribution}{reported}"))
+    }
+
+    /// The keys that empty the screen and leave the prompt, for a shell that waits at one.
+    pub(crate) fn clear_keys(&self, modes: Modes) -> Option<Vec<u8>> {
+        match self.kind {
+            ShellKind::PowerShell | ShellKind::Wsl(_) => Some(b"\x0c".into()),
+            // Escape first: what is on the line would become a part of the command. It has to come as a key event,
+            // because ESC and a letter are Alt and that letter.
+            ShellKind::Cmd if modes.contains(Modes::WINDOWS_KEYS) => {
+                let mut keys = keys::encode("escape", Mods::default(), modes)?;
+                keys.extend(b"cls\r");
+                Some(keys)
+            }
+            ShellKind::Cmd | ShellKind::Other => None,
+        }
+    }
+}
+
+impl Launch {
+    pub(crate) fn start(&self) -> Start {
+        let mut start = Start {
+            program: self.shell.program.clone(),
+            arguments: Vec::new(),
+            folder: self.folder.clone(),
+            environment: vec![
+                ("COLORTERM".into(), Some("truecolor".into())),
+                ("TERM_PROGRAM".into(), Some("Bex".into())),
+                // Bex may have been started from another terminal.
+                ("WT_SESSION".into(), None),
+                ("WT_PROFILE_ID".into(), None),
+            ],
+            marks_prompt: false,
+        };
+        if cfg!(not(windows)) {
+            let term = Some("xterm-256color".to_owned());
+            start.environment.push(("TERM".into(), term));
+        }
+        start.environment.extend(self.environment.iter().cloned());
+        let exact = |text: &str| Argument::Exact(text.to_owned());
+        let written = |text: String| Argument::Written(text);
+        if let Some(arguments) = &self.shell.arguments {
+            start.arguments.push(written(arguments.clone()));
+        }
+        let plain = self.shell.arguments.is_none();
+        match (&self.shell.kind, &self.command) {
+            (ShellKind::Cmd, command) => {
+                let share = self.folder.as_ref().filter(|folder| folder.is_unc());
+                start.marks_prompt = command.is_none();
+                if share.is_some() {
+                    start.folder = None;
+                }
+                // cmd can't start in a folder on a share. `pushd` gives the share a drive letter for as long.
+                let enter = share.map(|folder| format!("pushd \"{}\"", folder.display()));
+                let run = match (enter, command) {
+                    (Some(enter), Some(command)) => Some(format!("{enter} && {command}")),
+                    (enter, command) => enter.or(command.clone()),
+                };
+                if let Some(run) = run.filter(|_| plain) {
+                    let stay = if command.is_some() { "/c" } else { "/k" };
+                    // With /s, cmd takes off exactly the outer quotes and leaves the rest alone.
+                    start
+                        .arguments
+                        .push(written(format!("/s {stay} \"{run}\"")));
+                }
+            }
+            (ShellKind::PowerShell, Some(command)) => {
+                start
+                    .arguments
+                    .extend([exact("-NoLogo"), exact("-Command"), exact(command)]);
+            }
+            (ShellKind::PowerShell, None) if plain => {
+                let arguments = ["-NoLogo", "-NoExit", "-Command", POWERSHELL_PROMPT];
+                start.arguments.extend(arguments.map(exact));
+            }
+            (ShellKind::Wsl(distribution), command) => {
+                start.arguments.extend([exact("-d"), exact(distribution)]);
+                if let Some(folder) = &self.folder {
+                    let folder = folder.display();
+                    start.arguments.extend([exact("--cd"), exact(&folder)]);
+                    // wsl.exe goes there itself, and also takes folders that Windows programs can't start in.
+                    start.folder = None;
+                }
+                if let Some(command) = command {
+                    start
+                        .arguments
+                        .extend(["--", "sh", "-c", command].map(exact));
+                }
+                // Tells wsl.exe which variables to hand on.
+                let passed = "COLORTERM:TERM_PROGRAM".to_owned();
+                start.environment.push(("WSLENV".into(), Some(passed)));
+            }
+            (ShellKind::Other, Some(command)) => {
+                start.arguments.extend([exact("-c"), exact(command)]);
+            }
+            _ => {}
+        }
+        start
+    }
+}
+
+/// The value of PROMPT that shows `prompt` and reports the folder and the ends of the prompt around it.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn cmd_prompt(prompt: &str) -> String {
+    format!(r"$e]133;D$e\$e]133;A$e\$e]9;9;$P$e\{prompt}$e]133;B$e\")
+}
+
+/// Runs after the person's profile and wraps the prompt they have, whether it is their own, oh-my-posh or the default.
+///
+/// Only single quotes, because it travels on a command line. What a prompt may show is kept: `$?` and
+/// `$LASTEXITCODE` are what the last command left. Reading a line goes through PSReadLine's function, which is wrapped
+/// to say when a command starts.
+const POWERSHELL_PROMPT: &str = concat!(
+    "$global:__bex=@{prompt=$function:prompt;read=$function:PSConsoleHostReadLine;ran=$false};",
+    "function global:prompt{",
+    "$ok=$?;$code=$global:LASTEXITCODE;Set-StrictMode -Off;",
+    "$e=[string][char]27;$st=$e+'\\';$out='';",
+    "if($global:__bex.ran){",
+    "$out+=$e+']133;D;'+$(if($ok){0}elseif($code){$code}else{1})+$st};",
+    "$global:__bex.ran=$true;",
+    "$out+=$e+']133;A'+$st;",
+    "$at=$ExecutionContext.SessionState.Path.CurrentLocation;",
+    "if($at.Provider.Name -eq 'FileSystem'){$out+=$e+']9;9;'+$at.ProviderPath+$st};",
+    "$global:LASTEXITCODE=$code;",
+    "if(-not $ok){Write-Error 'x' -ErrorAction Ignore};",
+    "$text=(& $global:__bex.prompt) -join ' ';",
+    "$global:LASTEXITCODE=$code;",
+    "$out+$text+$e+']133;B'+$st};",
+    "if($global:__bex.read){function global:PSConsoleHostReadLine{",
+    "$line=& $global:__bex.read;",
+    "[Console]::Write([char]27+']133;C'+[char]27+'\\');",
+    "$line}}",
+);
+
+/// Quotes one argument the way the C runtime and .NET take it apart again.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn quote_argument(argument: &str, line: &mut String) {
+    let plain = !argument.is_empty() && !argument.contains([' ', '\t', '\n', '"']);
+    if plain {
+        line.push_str(argument);
+        return;
+    }
+    line.push('"');
+    let mut backslashes = 0;
+    for char in argument.chars() {
+        match char {
+            '\\' => backslashes += 1,
+            '"' => {
+                // Those before a quote count double, and the quote needs one of its own.
+                line.extend(std::iter::repeat_n('\\', backslashes + 1));
+                backslashes = 0;
+            }
+            _ => backslashes = 0,
+        }
+        line.push(char);
+    }
+    line.extend(std::iter::repeat_n('\\', backslashes));
+    line.push('"');
+}
+
+/// The shells on this computer, the best first. The first is the default.
+///
+/// Blocks: looks for files and in the registry.
+pub fn installed() -> Vec<Shell> {
+    #[cfg(windows)]
+    return crate::win::shells::installed();
+    #[cfg(not(windows))]
+    {
+        let program = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+        let name = program.rsplit('/').next().unwrap_or("sh").to_owned();
+        vec![
+            Shell::new(&name, &name, ShellKind::Other, program),
+            Shell::new("sh", "sh", ShellKind::Other, "/bin/sh".into()),
+        ]
+    }
+}
+
+/// The shell with this id, name or program, or the first one.
+pub fn choose<'a>(shells: &'a [Shell], wanted: Option<&str>) -> Option<&'a Shell> {
+    let is = |shell: &&Shell| {
+        wanted.is_some_and(|wanted| {
+            [&shell.id, &shell.name, shell.program_name()]
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(wanted))
+        })
+    };
+    shells.iter().find(is).or(shells.first())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shell(kind: ShellKind) -> Shell {
+        Shell::new("x", "x", kind, r"C:\x\x.exe".into())
+    }
+
+    fn local(path: &str) -> LocalPath {
+        LocalPath::parse(path).unwrap()
+    }
+
+    fn line(start: &Start) -> String {
+        let mut line = String::new();
+        for argument in &start.arguments {
+            line.push(' ');
+            match argument {
+                Argument::Exact(text) => quote_argument(text, &mut line),
+                Argument::Written(text) => line.push_str(text),
+            }
+        }
+        line
+    }
+
+    #[test]
+    fn quoting_arguments() {
+        for (argument, quoted) in [
+            ("abc", "abc"),
+            ("", r#""""#),
+            ("a b", r#""a b""#),
+            (r"a\b", r"a\b"),
+            (r"C:\a b\", r#""C:\a b\\""#),
+            (r#"say "hi""#, r#""say \"hi\"""#),
+            (r#"a\"b"#, r#""a\\\"b""#),
+        ] {
+            let mut line = String::new();
+            quote_argument(argument, &mut line);
+            assert_eq!(line, quoted);
+        }
+    }
+
+    #[test]
+    fn cmd() {
+        let mut launch = Launch::new(shell(ShellKind::Cmd), Some(local(r"C:\a b")));
+        let start = launch.start();
+        assert_eq!(
+            (line(&start), start.folder),
+            (String::new(), launch.folder.clone())
+        );
+        launch.command = Some(r#"dir "C:\Program Files" & echo hi"#.into());
+        assert_eq!(
+            line(&launch.start()),
+            r#" /s /c "dir "C:\Program Files" & echo hi""#
+        );
+        launch.folder = Some(local(r"\\srv\share\x"));
+        launch.command = None;
+        let start = launch.start();
+        assert_eq!(line(&start), r#" /s /k "pushd "\\srv\share\x"""#);
+        assert_eq!(start.folder, None);
+    }
+
+    #[test]
+    fn powershell() {
+        let mut launch = Launch::new(shell(ShellKind::PowerShell), Some(local(r"\\srv\share")));
+        let start = launch.start();
+        assert!(line(&start).starts_with(" -NoLogo -NoExit -Command \"$global:__bex="));
+        assert_eq!(start.folder, launch.folder);
+        assert!(!POWERSHELL_PROMPT.contains('"'));
+        launch.command = Some("Write-Host \"a b\"".into());
+        assert_eq!(
+            line(&launch.start()),
+            r#" -NoLogo -Command "Write-Host \"a b\"""#
+        );
+    }
+
+    #[test]
+    fn defined_by_the_person() {
+        let git = Shell::custom("Git Bash", r#""C:\Program Files\Git\bin\bash.exe" -l -i"#);
+        assert_eq!(
+            (git.program.as_str(), &git.kind),
+            (r"C:\Program Files\Git\bin\bash.exe", &ShellKind::Other)
+        );
+        assert_eq!(line(&Launch::new(git.clone(), None).start()), " -l -i");
+        assert_eq!(git.program_name(), "bash.exe");
+        let dev = Shell::custom("Dev", r#"%comspec% /k "C:\vs\vars.bat""#);
+        assert_eq!(dev.program, "%comspec%");
+        let mine = Shell::custom("Mine", r"C:\tools\PWSH.EXE");
+        assert_eq!(mine.kind, ShellKind::PowerShell);
+        assert!(line(&Launch::new(mine, None).start()).contains("-NoExit"));
+        let bare = Shell::custom("Bare", "powershell -NoProfile");
+        assert_eq!(line(&Launch::new(bare, None).start()), " -NoProfile");
+    }
+
+    #[test]
+    fn dropped_files() {
+        let paths = [local(r"C:\it's\a b.txt"), local(r"\\srv\s\x")];
+        assert_eq!(
+            shell(ShellKind::Cmd).quote(&paths),
+            r#""C:\it's\a b.txt" "\\srv\s\x""#
+        );
+        assert_eq!(
+            shell(ShellKind::PowerShell).quote(&paths),
+            r"'C:\it''s\a b.txt' '\\srv\s\x'"
+        );
+        assert_eq!(
+            shell(ShellKind::Wsl("U".into())).quote(&paths[..1]),
+            r"'/mnt/c/it'\''s/a b.txt'"
+        );
+    }
+
+    #[test]
+    fn folders_in_linux() {
+        let wsl = shell(ShellKind::Wsl("Ubuntu".into()));
+        let folder = |path| wsl.folder(path).unwrap().display().into_owned();
+        assert_eq!(folder("/mnt/c/Users/me"), r"C:\Users\me");
+        assert_eq!(folder("/mnt/d"), r"D:\");
+        assert_eq!(folder("/home/me"), r"\\wsl.localhost\Ubuntu\home\me");
+        assert_eq!(folder("/mnt/data/x"), r"\\wsl.localhost\Ubuntu\mnt\data\x");
+        assert_eq!(
+            shell(ShellKind::Cmd).folder(r"C:\x"),
+            LocalPath::parse(r"C:\x")
+        );
+    }
+
+    #[test]
+    fn choosing() {
+        let shells = [
+            Shell::new(
+                "pwsh",
+                "PowerShell",
+                ShellKind::PowerShell,
+                r"C:\7\pwsh.exe".into(),
+            ),
+            Shell::new(
+                "cmd",
+                "Command Prompt",
+                ShellKind::Cmd,
+                r"C:\Windows\cmd.exe".into(),
+            ),
+        ];
+        let id = |wanted| choose(&shells, wanted).unwrap().id.as_str();
+        assert_eq!(id(None), "pwsh");
+        assert_eq!(id(Some("cmd.exe")), "cmd");
+        assert_eq!(id(Some("command prompt")), "cmd");
+        assert_eq!(id(Some("gone")), "pwsh");
+    }
+}
