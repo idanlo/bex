@@ -3,6 +3,7 @@
 mod format;
 mod list;
 mod places;
+mod s3;
 mod sortcheck;
 mod stat;
 mod sys;
@@ -17,6 +18,7 @@ pub const COMMANDS: &[Command] = &[
     sortcheck::COMMAND,
     format::COMMAND,
     sys::COMMAND,
+    s3::COMMAND,
 ];
 
 /// Milliseconds with one decimal more than anyone needs.
