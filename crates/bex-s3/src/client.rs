@@ -29,7 +29,7 @@ use crate::{
     address::Server,
     aws_files::Surroundings,
     certificate::ServerCertificate,
-    decide::Keeper,
+    decide::{ComesBack, Keeper},
     evidence::Evidence,
     keys::Keys,
     parts::Pending,
@@ -794,6 +794,7 @@ impl Client {
         };
         let mut failures: HashMap<std::mem::Discriminant<Problem>, u32> = HashMap::new();
         let (mut moved, mut renewed, mut unheard, mut mended) = (false, false, false, false);
+        let mut _comes_back = None;
         let (mut busy, mut lost) = (None, None);
         let start = Instant::now();
         loop {
@@ -826,8 +827,10 @@ impl Client {
             }
             if let Some(certificate) = &fault.certificate {
                 if !mended && let Some(keeper) = &self.keeper {
+                    // Once, whatever comes of it. The next refusal stands.
                     mended = true;
                     if keeper.mend(certificate, ready.proxy.clone(), &call.stop) {
+                        _comes_back = Some(ComesBack::after(certificate.clone()));
                         continue;
                     }
                 }

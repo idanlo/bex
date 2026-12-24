@@ -175,3 +175,79 @@ fn a_remembered_one_comes_back_as_it_was() {
     };
     assert!(ServerCertificate::of(&old).is_none());
 }
+
+/// A server that shows another certificate each time, to many connections at once: the last request that is left for its
+/// address is made once, however many have seen that it is left. What was fetched is asked for through a proxy here, so
+/// that the test has a port of its own.
+#[test]
+fn the_limit_holds_for_connections_at_the_same_time() {
+    use std::sync::{
+        Barrier,
+        atomic::{AtomicUsize, Ordering::SeqCst},
+    };
+
+    let missing = |pem: &[u8]| {
+        let der = native_tls::Certificate::from_pem(pem).unwrap();
+        let der = der.to_der().unwrap();
+        let code = Some(0x800B_010A);
+        let evidence = Evidence {
+            sent: vec![der.clone()],
+            chain: vec![crate::evidence::Link {
+                der: der.clone(),
+                trust: (0, 0),
+                found: crate::evidence::Found::Sent,
+            }],
+            ..Evidence::default()
+        };
+        ServerCertificate::new(NAS, &der, Problem::CertificateIssuerMissing, code).with(evidence)
+    };
+    let both = [
+        missing(include_bytes!("../../tests/data/chain/near.pem")),
+        missing(include_bytes!("../../tests/data/chain/far.pem")),
+    ];
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let proxy = ureq::Proxy::new(&proxy).unwrap();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counted = asked.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            counted.fetch_add(1, SeqCst);
+            drop(stream);
+        }
+    });
+
+    let folder = tempfile::tempdir().unwrap();
+    let all = Arc::new(Deciding::new(
+        bex_settings::DataFolder::at(folder.path()).store(),
+    ));
+    *all.rules.lock() = Arc::new(|| Rules {
+        unknown: UnknownCertificate::Ask,
+        fetch: true,
+    });
+    all.asked.lock().insert(NAS.into(), MOST_FETCHED - 1);
+    // Bex tells that it is checking after it has seen that a request is left, and before it makes it.
+    let (both_are_there, told) = (Barrier::new(2), AtomicUsize::new(0));
+    *all.tell.lock() = Some(Arc::new(move |_| {
+        if told.fetch_add(1, SeqCst) < 2 {
+            both_are_there.wait();
+        }
+    }));
+    let mut nas = crate::tests::connection(9000);
+    nas.endpoint = Some(NAS.into());
+    let keeper = Keeper::unsaved(all.clone(), nas, Accepted::default(), Links::default());
+    std::thread::scope(|scope| {
+        for shown in &both {
+            let (keeper, proxy) = (&keeper, proxy.clone());
+            scope.spawn(move || keeper.mend(shown, Some(proxy), &Stop::default()));
+        }
+    });
+    assert_eq!(all.asked.lock()[NAS], MOST_FETCHED);
+    assert_eq!(asked.load(SeqCst), 1);
+    // Both have come to nothing, and neither is asked for again.
+    for shown in &both {
+        assert!(!keeper.mend(shown, Some(proxy.clone()), &Stop::default()));
+    }
+    assert_eq!(asked.load(SeqCst), 1);
+}

@@ -54,6 +54,11 @@ struct Pki {
 impl Pki {
     fn new() -> Self {
         let pki = Self::default();
+        // Not while the tests of `bex-s3` use the address, here or in another checkout: see `only_here` there. The system
+        // gives it back when this program ends, and until then its server is there.
+        let here = std::env::temp_dir().join("bex-test-port-47816.lock");
+        let here = std::fs::File::create(here).unwrap();
+        here.lock().unwrap();
         let began = Instant::now();
         let listener = loop {
             match TcpListener::bind("127.0.0.1:47816") {
@@ -64,6 +69,7 @@ impl Pki {
         };
         let this = pki.clone();
         std::thread::spawn(move || {
+            let _here = here;
             for stream in listener.incoming() {
                 let (this, mut stream) = (this.clone(), stream.unwrap());
                 std::thread::spawn(move || {

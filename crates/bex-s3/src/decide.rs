@@ -12,7 +12,7 @@
 //! Nothing here decides without the person about a server that Windows trusted until now, about a certificate that was
 //! withdrawn, or where the person has taken trust back.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{cell::RefCell, collections::HashMap, sync::Arc, time::Duration};
 
 use bex_core::{entry::Time, location::ConnId};
 use bex_settings::{
@@ -25,6 +25,7 @@ use crate::{
     certificate::{self, ServerCertificate},
     issuer::{self, Missing, Offer, Unfetched},
     problem::Problem,
+    sign,
     tls::{Accepted, Links},
     wire::Stop,
 };
@@ -355,6 +356,35 @@ pub struct Decided {
     pub fetched: Vec<FetchedCertificate>,
 }
 
+thread_local! {
+    static REFUSED_BEFORE: RefCell<Option<Arc<ServerCertificate>>> = const { RefCell::new(None) };
+}
+
+/// While it is there, this thread connects again because of the certificate that it was refused with, and expects that
+/// one: another one at the same address isn't the first there, also if nothing was remembered yet.
+pub(crate) struct ComesBack(());
+
+impl ComesBack {
+    pub fn after(refused: Arc<ServerCertificate>) -> Self {
+        REFUSED_BEFORE.set(Some(refused));
+        Self(())
+    }
+
+    fn finds_another(shown: &ServerCertificate) -> bool {
+        REFUSED_BEFORE.with_borrow(|before| {
+            before
+                .as_ref()
+                .is_some_and(|one| one.address == shown.address && one.sha256 != shown.sha256)
+        })
+    }
+}
+
+impl Drop for ComesBack {
+    fn drop(&mut self) {
+        REFUSED_BEFORE.set(None);
+    }
+}
+
 /// Decides for the connections of one location.
 pub(crate) struct Keeper {
     all: Arc<Deciding>,
@@ -469,6 +499,7 @@ impl Keeper {
         };
         // First the certificate that is missing, if there is one to be had.
         self.offer(shown, &connection, &saved).is_none()
+            && !self.lacks_a_link(shown)
             && self.step(shown, &connection, &saved) != Step::Ask
     }
 
@@ -482,7 +513,13 @@ impl Keeper {
             return Step::Ask;
         }
         let known = Known::at(shown, connection, saved);
-        decide(shown, &known, self.all.rules().unknown, Time::now())
+        let step = decide(shown, &known, self.all.rules().unknown, Time::now());
+        if step == Step::Remember && ComesBack::finds_another(shown) {
+            let address = &shown.address;
+            log::warn!("{address} shows another certificate than a moment ago");
+            return Step::Ask;
+        }
+        step
     }
 
     /// Remembers a certificate, if that is what [`decide`] says now. Says whether the connection may be used.
@@ -541,9 +578,41 @@ impl Keeper {
         true
     }
 
-    /// What to fetch before anybody decides about a certificate: the one of its issuer, if the server leaves that out, the
-    /// server's own certificate says where it is, and nobody has tried yet.
+    /// What to fetch before anybody decides about a certificate: what is [`wanted`](Self::wanted), if nobody has tried yet.
     fn offer(
+        &self,
+        shown: &ServerCertificate,
+        connection: &Connection,
+        saved: &Connections,
+    ) -> Option<Offer> {
+        let offer = self.wanted(shown, connection, saved)?;
+        let is_open = match self.all.tried.lock().get(&shown.sha256) {
+            None => {
+                let asked = self.all.asked.lock().get(&shown.address).copied();
+                asked.unwrap_or_default() < MOST_FETCHED
+            }
+            Some(Ok(one)) => issuer::der(one).is_some_and(|der| !self.links.has(&der)),
+            Some(Err(_)) => false,
+        };
+        is_open.then_some(offer)
+    }
+
+    /// Whether the certificate that is missing was fetched, but only after this one had been judged.
+    fn lacks_a_link(&self, shown: &ServerCertificate) -> bool {
+        let is_missing = matches!(shown.missing(), Some(Missing::At(offer))
+            if shown.der() == Some(&offer.below));
+        let tried = self.all.tried.lock().get(&shown.sha256).cloned();
+        let link = tried.and_then(|result| issuer::der(&result.ok()?));
+        is_missing
+            && link.is_some_and(|der| {
+                let sha256 = sign::sha256_hex(&der);
+                self.links.has(&der) && !shown.evidence.fetched.iter().any(|o| o.sha256 == sha256)
+            })
+    }
+
+    /// The certificate of an issuer that the server leaves out, if the settings let Bex fetch it by itself and the server's
+    /// own certificate says where it is.
+    fn wanted(
         &self,
         shown: &ServerCertificate,
         connection: &Connection,
@@ -557,29 +626,35 @@ impl Keeper {
         };
         // Only what the server's own certificate names. Further up it would be a second request, to whoever the first
         // answer names.
-        if shown.der() != Some(&offer.below) {
-            return None;
-        }
-        let is_open = match self.all.tried.lock().get(&shown.sha256) {
-            None => {
-                let asked = self.all.asked.lock().get(&shown.address).copied();
-                asked.unwrap_or_default() < MOST_FETCHED
-            }
-            Some(Ok(one)) => issuer::der(one).is_some_and(|der| !self.links.has(&der)),
-            Some(Err(_)) => false,
-        };
-        is_open.then_some(offer)
+        (shown.der() == Some(&offer.below)).then_some(offer)
+    }
+
+    /// Whether a certificate that was refused because its issuer's was still to be fetched would not be refused like that
+    /// any more, because another connection has seen to it meanwhile. Then this one lost a race, and connects again.
+    ///
+    /// That trusts nothing. All that comes of it is a new connection, whose certificate is judged from the start like any
+    /// other: by Windows, now with what was fetched, and then by [`decide`] with what is known by then. Nothing is taken
+    /// over from here, and the certificate that is asked about here isn't accepted here. If the server shows another one
+    /// by then, it is refused as changed: by `decide`, if the first was remembered, and by [`ComesBack`] if not yet.
+    ///
+    /// It can't go round in circles either: `Client::run` asks once for each request, and the next refusal stands. And it
+    /// fetches nothing, so the limit for each address holds.
+    fn was_overtaken(&self, shown: &ServerCertificate) -> bool {
+        self.lacks_a_link(shown) || self.counts(shown) || self.would_keep(shown)
     }
 
     /// Fetches what is missing above a certificate that was just refused, without being asked: one request, once for each
     /// certificate while Bex runs. Says whether it is worth connecting again. Blocks for some seconds at most.
     pub fn mend(&self, shown: &ServerCertificate, proxy: Option<ureq::Proxy>, stop: &Stop) -> bool {
         let saved = self.all.store.get();
-        let offer = self
-            .connection(&saved)
-            .and_then(|connection| self.offer(shown, &connection, &saved));
-        let Some(offer) = offer else {
+        let Some(connection) = self.connection(&saved) else {
             return false;
+        };
+        if self.wanted(shown, &connection, &saved).is_none() {
+            return false;
+        }
+        let Some(offer) = self.offer(shown, &connection, &saved) else {
+            return self.was_overtaken(shown);
         };
         let id = self.id();
         let _checking = Checking::begin(&self.all, &id);
@@ -594,12 +669,17 @@ impl Keeper {
         let result = match before {
             Some(result) => result,
             None => {
-                *self
-                    .all
-                    .asked
-                    .lock()
-                    .entry(shown.address.clone())
-                    .or_default() += 1;
+                // Looked at and counted in one go: connections with different certificates come here at the same time.
+                let may_ask = {
+                    let mut asked = self.all.asked.lock();
+                    let count = asked.entry(shown.address.clone()).or_default();
+                    let may_ask = *count < MOST_FETCHED;
+                    *count += usize::from(may_ask);
+                    may_ask
+                };
+                if !may_ask {
+                    return self.was_overtaken(shown);
+                }
                 let result = issuer::fetch(&offer, proxy, &stop.clone().within(PATIENCE));
                 if stop.is_set() {
                     // Somebody went elsewhere. That says nothing about the address.
