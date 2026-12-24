@@ -26,7 +26,7 @@ use crate::{
     place::{Access, Place, Shared},
     problem::{Action, Fault, Problem},
     proxy, proxy_secret_name, secret_name,
-    tls::Vouched,
+    tls::{Accepted, Vouched},
     wire::Stop,
 };
 
@@ -65,6 +65,8 @@ struct Hub {
     secrets: Arc<dyn Secrets>,
     around: Surroundings,
     open: Mutex<HashMap<ConnId, (Connection, Arc<Shared>)>>,
+    /// What each saved location trusts, for everything that is open there, also since before it was changed.
+    accepted: Mutex<HashMap<ConnId, Accepted>>,
     /// Of all connections, saved or not.
     pending: Arc<Pending>,
     on_busy: Mutex<Option<Arc<OnBusy>>>,
@@ -124,6 +126,7 @@ impl S3 {
             secrets,
             around,
             open: Mutex::default(),
+            accepted: Mutex::default(),
             pending: Arc::default(),
             on_busy: Mutex::default(),
             clock_error,
@@ -222,7 +225,12 @@ impl S3 {
         let shared = match open.get(conn) {
             Some((with, shared)) if with == connection => shared.clone(),
             _ => {
-                let shared = self.shared(connection, None, Some(self.vouched(connection)));
+                let shared = self.shared(
+                    connection,
+                    None,
+                    Some(self.vouched(connection)),
+                    self.accepted(conn),
+                );
                 self.listen(conn, &shared);
                 open.insert(conn.clone(), (connection.clone(), shared.clone()));
                 shared
@@ -244,11 +252,22 @@ impl S3 {
         }))
     }
 
+    /// The list of a saved location, brought up to date with what is saved.
+    fn accepted(&self, id: &ConnId) -> Accepted {
+        let mut all = self.0.accepted.lock();
+        // Read under the lock: an older answer must not bring back what somebody has just forgotten.
+        let saved = self.connections();
+        let list = all.entry(id.clone()).or_default();
+        list.set(saved.get(id).map_or_else(Vec::new, |c| c.accepted.clone()));
+        list.clone()
+    }
+
     fn shared(
         &self,
         connection: &Connection,
         typed: Option<Secret>,
         vouched: Option<Vouched>,
+        accepted: Accepted,
     ) -> Arc<Shared> {
         let hub = &self.0;
         Arc::new(Shared::new(Client::new(
@@ -258,6 +277,7 @@ impl S3 {
             hub.around.clone(),
             hub.pending.clone(),
             vouched,
+            accepted,
             hub.clock_error,
         )))
     }
@@ -266,7 +286,9 @@ impl S3 {
     pub fn unsaved(&self, connection: &Connection, secret: Option<Secret>) -> Place {
         let connection = tidy(connection.clone());
         let bucket = connection.bucket.as_str().into();
-        Place::new(self.shared(&connection, secret, None), bucket)
+        // Of its own: what is trusted in an open dialog counts for nobody else before it is saved.
+        let accepted = Accepted::new(connection.accepted.clone());
+        Place::new(self.shared(&connection, secret, None, accepted), bucket)
     }
 
     /// Adds a connection, or changes the one with the same id. An empty id gets a new one. Returns it as it was saved:
@@ -333,6 +355,8 @@ impl S3 {
                 None => all.connections.push(connection.clone()),
             }
         });
+        // Before the next connection of a copy that is running.
+        self.accepted(&connection.conn_id());
         // Its keys may have changed without anything else.
         self.0.open.lock().remove(&connection.conn_id());
         Ok(connection)
@@ -355,7 +379,8 @@ impl S3 {
         self.save(connection, None)
     }
 
-    /// Takes that back. From the next connection on, the certificate is refused again unless Windows trusts it by now.
+    /// Takes that back. From the next connection on, also of what is running, the certificate is refused again unless
+    /// Windows trusts it by now. Connections that are open stay so.
     pub fn forget_accepted(
         &self,
         id: &ConnId,
@@ -382,6 +407,9 @@ impl S3 {
     pub fn remove(&self, id: &ConnId) -> Result<()> {
         self.0.store.update(|all| all.remove(id));
         self.0.open.lock().remove(id);
+        if let Some(list) = self.0.accepted.lock().remove(id) {
+            list.set(Vec::new());
+        }
         self.forget(&proxy_secret_name(id.as_str()));
         self.0.secrets.delete(&secret_name(id.as_str()))
     }

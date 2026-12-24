@@ -29,11 +29,32 @@ use crate::{certificate::ServerCertificate, problem::Fault, sign, wire};
 /// Decides about certificates for one location.
 #[derive(Debug, Default)]
 pub(crate) struct Judge {
-    accepted: Vec<AcceptedCertificate>,
+    accepted: Accepted,
     /// Only what these have signed is trusted, instead of what Windows trusts. DER.
     roots: Option<Vec<Vec<u8>>>,
     /// Hears of the ones that Windows accepts.
     vouched: Option<Vouched>,
+}
+
+/// The certificates that a person trusts for one location. All connections of a saved location look at the same list, at
+/// the moment they are made: a copy that was started before knows at once when somebody trusts or forgets one.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Accepted(Arc<Mutex<Vec<AcceptedCertificate>>>);
+
+impl Accepted {
+    pub fn new(accepted: Vec<AcceptedCertificate>) -> Self {
+        Self(Arc::new(Mutex::new(accepted)))
+    }
+
+    pub fn set(&self, accepted: Vec<AcceptedCertificate>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = accepted;
+    }
+
+    fn has(&self, address: &str, sha256: &str) -> bool {
+        let list = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        list.iter()
+            .any(|one| one.address == address && one.sha256 == sha256)
+    }
 }
 
 /// Is told the address and the SHA-256 of a certificate that Windows accepted. It has no say in the matter.
@@ -47,7 +68,7 @@ impl fmt::Debug for Vouched {
 }
 
 impl Judge {
-    pub fn new(accepted: Vec<AcceptedCertificate>, roots: Option<Vec<Vec<u8>>>) -> Self {
+    pub fn new(accepted: Accepted, roots: Option<Vec<Vec<u8>>>) -> Self {
         Self {
             accepted,
             roots,
@@ -73,11 +94,7 @@ impl Judge {
         let sha256 = sign::sha256_hex(der);
         let (problem, code) = wire::why_refused(&refusal);
         let words = wire::plain(&refusal);
-        if self
-            .accepted
-            .iter()
-            .any(|accepted| accepted.address == address && accepted.sha256 == sha256)
-        {
+        if self.accepted.has(address, &sha256) {
             log::debug!("{address}: the certificate {sha256} was accepted before. {words}");
             return Ok(());
         }
@@ -393,7 +410,7 @@ mod tests {
     #[test]
     fn only_the_accepted_certificate_at_its_address() {
         let nas = "https://nas:9000";
-        let judge = Judge::new(vec![accepted(nas, SHOWN)], None);
+        let judge = Judge::new(Accepted::new(vec![accepted(nas, SHOWN)]), None);
         let refused = || Err(io::Error::other("not trusted"));
         assert!(judge.judge(nas, SHOWN, refused()).is_ok());
         assert!(judge.judge(nas, OTHER, refused()).is_err());
@@ -418,11 +435,12 @@ mod tests {
                     .push((address.to_owned(), sha256.to_owned()));
             }))
         };
-        let judge = Judge::new(vec![accepted(nas, SHOWN)], None).telling(Some(tell.clone()));
+        let judge =
+            Judge::new(Accepted::new(vec![accepted(nas, SHOWN)]), None).telling(Some(tell.clone()));
         assert!(judge.judge(nas, OTHER, Ok(())).is_ok());
         assert!(judge.judge(nas, SHOWN, refused()).is_ok());
         assert!(judge.judge(nas, OTHER, refused()).is_err());
-        let with_file = Judge::new(Vec::new(), Some(Vec::new())).telling(Some(tell));
+        let with_file = Judge::new(Accepted::default(), Some(Vec::new())).telling(Some(tell));
         assert!(with_file.judge(nas, OTHER, Ok(())).is_ok());
         assert_eq!(
             *told.lock().unwrap(),
@@ -433,7 +451,7 @@ mod tests {
         for part in ["", "a", &accepted(nas, SHOWN).sha256[..32]] {
             let mut cut = accepted(nas, SHOWN);
             cut.sha256 = part.into();
-            let judge = Judge::new(vec![cut], None);
+            let judge = Judge::new(Accepted::new(vec![cut]), None);
             assert!(judge.judge(nas, SHOWN, refused()).is_err());
         }
     }
