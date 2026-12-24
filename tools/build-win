@@ -49,6 +49,21 @@ LOCKS="$HOME/.cache/bex/locks"
 LOCK="$LOCKS/build.lock"
 mkdir -p "$OUT" "$LOCKS"
 older_than() { [ $(( $(date +%s) - $(stat -f %m "$1" 2>/dev/null || date +%s) )) -gt "$2" ]; }
+# A build that is killed hard (a command's time limit, for one) never runs its exit trap, and what it held
+# would block everybody until it is old enough. So each holder leaves its process id, and whoever waits
+# clears a slot or lock whose holder is gone. Moved aside first and looked at again, because somebody
+# else may have taken it between the look and the move.
+reclaim() {
+  local d="$1" p t
+  p="$(cat "$d/pid" 2>/dev/null)" || return 1
+  [ -n "$p" ] || return 1
+  if kill -0 "$p" 2>/dev/null; then return 1; fi
+  t="$d.dead.$$"
+  mv "$d" "$t" 2>/dev/null || return 1
+  if [ "$(cat "$t/pid" 2>/dev/null)" = "$p" ]; then rm -rf "$t"; return 0; fi
+  mv "$t" "$d" 2>/dev/null || rm -rf "$t"
+  return 1
+}
 
 # A few compiles at a time, not one and not all: one made twenty engineers queue for minutes each, and
 # all at once pushes the Mac, which also runs the four VMs, into swap. A slot older than 40 minutes
@@ -58,7 +73,8 @@ SLOT=""
 while [ -z "$SLOT" ]; do
   for i in $(seq 1 "$SLOTS"); do
     if older_than "$LOCKS/compile.$i" 2400; then rm -rf "$LOCKS/compile.$i"; fi
-    if mkdir "$LOCKS/compile.$i" 2>/dev/null; then SLOT="$LOCKS/compile.$i"; break; fi
+    reclaim "$LOCKS/compile.$i" || true
+    if mkdir "$LOCKS/compile.$i" 2>/dev/null; then SLOT="$LOCKS/compile.$i"; echo $$ > "$SLOT/pid"; break; fi
   done
   [ -n "$SLOT" ] || sleep 2
 done
@@ -81,9 +97,11 @@ cargo xwin build $PROFILE_FLAG --target "$TRIPLE" "${PACKAGES[@]}"
 # Cargo also says which programs this build made: the folder has those of other checkouts too.
 until mkdir "$LOCK" 2>/dev/null; do
   if older_than "$LOCK" 1800; then rm -rf "$LOCK"; continue; fi
+  if reclaim "$LOCK"; then continue; fi
   sleep 1
 done
 HELD=1
+echo $$ > "$LOCK/pid"
 cargo xwin build $PROFILE_FLAG --target "$TRIPLE" "${PACKAGES[@]}" --message-format=json-render-diagnostics > "$BUILT"
 
 rm -f "$OUT"/*.exe
