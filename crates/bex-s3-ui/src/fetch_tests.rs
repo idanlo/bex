@@ -2,9 +2,11 @@
 //! server of that issuer. The certificates are those of `bex-s3`, and name http://127.0.0.1:47816.
 
 use std::{
+    fs::{File, TryLockError},
     io::Write as _,
     net::TcpListener,
     ops::ControlFlow,
+    path::Path,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -51,14 +53,35 @@ struct Pki {
     has: Arc<Mutex<Option<bool>>>,
 }
 
+/// Locks a file, unless another program keeps it for longer than `most`: a test that hangs while it has the lock must not
+/// make those of every other checkout wait for ever without a word.
+fn lock(path: &Path, most: Duration) -> Result<File, String> {
+    let file = File::create(path).map_err(|e| format!("can't open {}: {e}", path.display()))?;
+    let began = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if began.elapsed() < most => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => {
+                return Err(format!(
+                    "no lock on {} after {} s ({e}). Another test program has it and may hang: look with lsof",
+                    path.display(),
+                    began.elapsed().as_secs()
+                ));
+            }
+        }
+    }
+}
+
 impl Pki {
     fn new() -> Self {
         let pki = Self::default();
         // Not while the tests of `bex-s3` use the address, here or in another checkout: see `only_here` there. The system
         // gives it back when this program ends, and until then its server is there.
         let here = std::env::temp_dir().join("bex-test-port-47816.lock");
-        let here = std::fs::File::create(here).unwrap();
-        here.lock().unwrap();
+        let here = lock(&here, Duration::from_secs(600)).unwrap_or_else(|why| panic!("{why}"));
         let began = Instant::now();
         let listener = loop {
             match TcpListener::bind("127.0.0.1:47816") {

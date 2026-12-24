@@ -493,6 +493,20 @@ impl S3 {
         })
     }
 
+    /// Ends what is open to the saved locations that trust a certificate which Windows refuses. For when the settings let
+    /// that count no longer: the connections would notice at their next use, and until then nobody could tell. Returns the
+    /// locations. Quick, but for the last one that uses a connection, which closes it.
+    pub fn end_accepted(&self) -> Vec<ConnId> {
+        let saved = self.connections();
+        let trusts = |id: &ConnId| saved.get(id).is_some_and(|c| !c.accepted.is_empty());
+        // They close after the lock was given back.
+        let ended: Vec<_> = {
+            let mut open = self.0.open.lock();
+            open.extract_if(|id, _| trusts(id)).collect()
+        };
+        ended.into_iter().map(|(id, _)| id).collect()
+    }
+
     /// The person has read that Bex remembered this certificate. See [`Connection::told`].
     pub fn told(&self, id: &ConnId, sha256: &str) {
         self.0.store.update(|all| {

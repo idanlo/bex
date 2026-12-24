@@ -37,7 +37,10 @@
 //!   round. Half a file never has its final name: it disappears by itself when the copy ends early, also when Bex is
 //!   killed or the server goes away.
 //! - **"Replace all" is about what was there before.** Two items of one job that want the same name are both kept.
-//! - **An answer is about what the person saw.** If the file there has changed since, the question comes again.
+//! - **An answer is about what the person saw.** If the file that was to be replaced has changed since, the question
+//!   comes again, also after "Replace all" and "Replace older files". Those are rules only for files that were in no
+//!   question yet. "Skip" and "Keep both" touch nothing that is there, and into a place that is free by now the file
+//!   simply goes, so nobody is asked about these.
 //! - **Links are copied and deleted as links.** What they lead to is never touched.
 //! - **Every step is written to a journal** ([`Engine::undo`]), and an undo is a job as well.
 //!

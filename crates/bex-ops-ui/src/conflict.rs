@@ -229,10 +229,12 @@ impl ConflictDialog {
             operations.touch(job);
             if let Some(row) = operations.row(job) {
                 let job = row.job.clone();
-                // What is in the table first, exactly as it is in the table.
-                job.answer_many(answers);
-                if let Some(rule) = all {
-                    job.answer_conflicts(rule);
+                // What is in the table exactly as it is in the table.
+                match all {
+                    Some(rule) => job.answer_table(answers, rule),
+                    None => {
+                        job.answer_many(answers);
+                    }
                 }
             }
             operations.refresh(cx);
