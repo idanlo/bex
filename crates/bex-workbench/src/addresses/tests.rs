@@ -75,8 +75,47 @@ fn setup(cx: &mut TestAppContext) -> (MemBackend, Addresses) {
         bex_ui::Theme::init(bex_ui::ThemeChoice::Dark, cx);
         crate::init(cx);
     });
-    let addresses = Addresses::new(backends, Known::new(Arc::new(Home), variable));
+    let known = Known::new(Arc::new(Home), variable);
+    let addresses = Addresses::new(backends, known, Arc::new(Started::default()));
     (disk, addresses)
+}
+
+/// Remembers what would have been started.
+#[derive(Default)]
+struct Started {
+    log: Mutex<Vec<String>>,
+    /// `PATH` leads to a server that is off.
+    hangs: bool,
+}
+
+impl Programs for Started {
+    fn find(&self, name: &str) -> Option<PathBuf> {
+        if self.hangs {
+            std::thread::sleep(PATIENCE + Duration::from_millis(300));
+        }
+        ["notepad", "calc", "regedit", "broken", "my tool"]
+            .contains(&name)
+            .then(|| name.into())
+    }
+
+    fn start(
+        &self,
+        _: Owner,
+        program: &Path,
+        arguments: &str,
+        folder: Option<&LocalPath>,
+    ) -> bex_core::Result<()> {
+        let folder = folder.map(ToString::to_string).unwrap_or_default();
+        let program = program.display();
+        self.log
+            .lock()
+            .push(format!("{folder}> {program} [{arguments}]"));
+        match program.to_string().as_str() {
+            "regedit" => Err(Error::cancelled()),
+            "broken" => Err(Error::other("This is not a program.").with_code(193)),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// Where the text leads, in words.
@@ -118,7 +157,10 @@ async fn every_way_to_write_a_place(cx: &mut TestAppContext) {
     let work = r"C:\work";
     for (typed, leads_to) in [
         (r"C:\Users\sam", r"C:\Users\sam"),
-        ("  c:/users/SAM/ ", r"C:\users\sam"),
+        // As the disk writes it, in every part.
+        ("  c:/users/SAM/ ", r"C:\Users\sam"),
+        (r"c:\WORK\REPORT.pdf", r"C:\work > report.pdf"),
+        (r"\\files01\drops\IN", r"\\files01\drops\in"),
         (r"C:\", r"C:\"),
         (r"C:\work\report.pdf", r"C:\work > report.pdf"),
         (r"C:\work\REPORT.PDF", r"C:\work > report.pdf"),
@@ -143,6 +185,8 @@ async fn every_way_to_write_a_place(cx: &mut TestAppContext) {
         ("HOME", "Home"),
         (r"\\files01\drops", r"\\files01\drops"),
         (r"\\files01\drops\in", r"\\files01\drops\in"),
+        ("file:///C:/work/Release%20notes", r"C:\work\Release notes"),
+        ("FILE://files01/drops/in", r"\\files01\drops\in"),
     ] {
         assert_eq!(go(&addresses, typed, work, cx).await, leads_to, "{typed}");
     }
@@ -160,6 +204,8 @@ async fn what_is_not_there_is_said(cx: &mut TestAppContext) {
         r"%NOPE%\x",
         "a:b:c",
         r"..\..\..\nope",
+        "file:///C:/nowhere",
+        r"C:\work\notepad",
     ] {
         assert_eq!(
             go(&addresses, typed, r"C:\work", cx).await,
@@ -377,27 +423,151 @@ async fn enter_does_not_wait_for_a_server_that_hangs(cx: &mut TestAppContext) {
     assert_eq!(go(&addresses, r"C:\secret", "Home", cx).await, r"C:\secret");
 }
 
-#[test]
-fn words_are_split_like_in_a_command_prompt() {
+#[gpui::test]
+async fn programs_start_in_the_folder_of_the_tab(cx: &mut TestAppContext) {
+    let (_disk, mut addresses) = setup(cx);
+    let started = Arc::new(Started::default());
+    addresses.programs = started.clone();
+    let typed = r#"notepad "my notes.txt" /A"#;
+    assert_eq!(go(&addresses, typed, r"C:\work", cx).await, "elsewhere");
     assert_eq!(
-        split_words(r#"notepad "my notes.txt" /A"#),
-        ["notepad", "my notes.txt", "/A"]
+        go(&addresses, r#""my tool" x"#, "Home", cx).await,
+        "elsewhere"
     );
-    assert_eq!(split_words(r#"a ""  b"#), ["a", "", "b"]);
-    assert!(split_words("  ").is_empty());
+    assert_eq!(
+        go(&addresses, "regedit", "Home", cx).await,
+        "elsewhere",
+        "whoever says no to the administrator prompt knows that"
+    );
+    assert_eq!(
+        go(&addresses, "broken", "Home", cx).await,
+        "Windows can't start \u{201C}broken\u{201D}. This is not a program. (193)"
+    );
+    assert_eq!(
+        *started.log.lock(),
+        [
+            r#"C:\work> notepad ["my notes.txt" /A]"#,
+            r"C:\Users\sam> my tool [x]",
+            r"C:\Users\sam> regedit []",
+            r"C:\Users\sam> broken []",
+        ]
+    );
+}
+
+#[gpui::test]
+async fn a_program_that_is_found_too_late_does_not_start(cx: &mut TestAppContext) {
+    let (_disk, mut addresses) = setup(cx);
+    let started = Arc::new(Started {
+        hangs: true,
+        ..Started::default()
+    });
+    addresses.programs = started.clone();
+    let answer = go(&addresses, "notepad", r"C:\work", cx).await;
+    assert!(answer.starts_with("Bex can't find"), "{answer}");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(started.log.lock().is_empty());
+}
+
+#[gpui::test]
+async fn a_field_for_a_folder_starts_nothing(cx: &mut TestAppContext) {
+    let (_disk, mut addresses) = setup(cx);
+    let started = Arc::new(Started::default());
+    addresses.programs = started.clone();
+    let place = |text: &'static str| {
+        let addresses = addresses.clone();
+        move |cx: &mut App| addresses.resolve_place(text, None, cx)
+    };
+    for text in [
+        "calc",
+        "https://example.com",
+        "settings",
+        "shell:appsfolder",
+    ] {
+        let answer = cx.update(place(text)).await;
+        assert_eq!(answer.expect_err(text), not_found(text));
+    }
+    for (text, leads_to) in [("downloads", r"D:\Loads"), (r"c:\WORK", r"C:\work")] {
+        let Ok(Destination::Place { location, .. }) = cx.update(place(text)).await else {
+            panic!("{text} is a place");
+        };
+        assert_eq!(location.to_string(), leads_to);
+    }
+    assert!(started.log.lock().is_empty());
+}
+
+#[gpui::test]
+async fn back_in_a_folder_that_is_still_being_read(cx: &mut TestAppContext) {
+    let (disk, addresses) = setup(cx);
+    let gate = disk.stall(Op::List, 1);
+    let base = at(r"C:\work");
+    let ask = |text| {
+        let base = Some(&base);
+        cx.update(|cx| addresses.suggest(text, base, cx))
+    };
+    let first = ask(r"\\files01\drops\");
+    assert!(first.await.is_empty());
+    let deeper = ask(r"\\files01\drops\in\");
+    assert!(deeper.await.is_empty());
+    let again = ask(r"\\files01\drops\");
+    assert!(again.await.is_empty());
+    let later = cx.update(|cx| addresses.suggest_later(r"\\files01\drops\", cx));
+    gate.release();
+    let later = later.expect("it is still being read").await;
+    let later: Vec<_> = later.into_iter().map(|s| s.text).collect();
+    assert_eq!(later, [r"\\files01\drops\in"]);
+}
+
+#[gpui::test]
+async fn places_on_one_drive_are_looked_up_side_by_side(cx: &mut TestAppContext) {
+    let (_disk, addresses) = setup(cx);
+    let texts = [
+        r"C:\work",
+        r"C:\Users",
+        r"C:\nowhere",
+        r"C:\work\src",
+        r"D:\Loads",
+    ];
+    let looking = texts.map(|text| {
+        let (addresses, mut cx) = (addresses.clone(), cx.to_async());
+        async move { addresses.find_place(text, None, PATIENCE, &mut cx).await }
+    });
+    let found = futures::future::join_all(looking).await;
+    let there: Vec<bool> = found.iter().map(Option::is_some).collect();
+    assert_eq!(there, [true, true, false, true, true]);
 }
 
 #[test]
-fn programs_are_found_in_path_only() {
-    let known = |variable| Known::new(Arc::new(Home), variable);
-    let path = known(|name| (name == "PATH").then(|| "relative:/bin:/usr/bin".into()));
-    if cfg!(target_os = "macos") {
-        assert_eq!(find_program("ls", &path), Some(PathBuf::from("/bin/ls")));
+fn command_lines_are_taken_apart_once() {
+    let parts = |text: &str| command_line(text).map(|(name, rest)| format!("{name}|{rest}"));
+    assert_eq!(
+        parts(r#" notepad  "my notes.txt" /A "#).as_deref(),
+        Some(r#"notepad|"my notes.txt" /A"#)
+    );
+    assert_eq!(parts(r#""my tool" x"#).as_deref(), Some("my tool|x"));
+    assert_eq!(parts("code").as_deref(), Some("code|"));
+    assert_eq!(parts("  "), None);
+    assert_eq!(parts(r#""open"#), None);
+}
+
+#[test]
+fn file_addresses_are_paths() {
+    for (text, path) in [
+        ("file:///C:/Windows/Fonts", Some(r"C:\Windows\Fonts")),
+        ("file://C:/Windows", Some(r"C:\Windows")),
+        ("file:///C|/old", Some(r"C:\old")),
+        ("file://localhost/C:/a%20b%25.txt#top", Some(r"C:\a b%.txt")),
+        ("file://server/share/x", Some(r"\\server\share\x")),
+        ("file:////server/share", Some(r"\\server\share")),
+        ("file:///C:/%D7%90", Some("C:\\\u{5D0}")),
+        ("file:///C:/100% done", Some(r"C:\100% done")),
+        ("file:///C:/%FF", None),
+        ("file:///etc/hosts", None),
+        ("file:///", None),
+        ("file", None),
+        (r"C:\file", None),
+    ] {
+        assert_eq!(file_address(text).as_deref(), path, "{text}");
     }
-    assert_eq!(find_program("no-such-program", &path), None);
-    // With a folder it is a path, and that is not run.
-    assert!(!run_program("/bin/ls", None, &path));
-    assert!(!run_program("", None, &path));
 }
 
 #[test]

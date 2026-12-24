@@ -4,7 +4,10 @@ use bex_core::{entry::Time, location::Location};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Document, Place, store::skip_bad};
+use crate::{
+    Document, Place,
+    store::{mark_bad, skip_bad},
+};
 
 /// In `state.json`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -47,7 +50,7 @@ impl Document for State {
 
 /// A window.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "WrittenWindow")]
 pub struct WindowState {
     /// Left edge when not maximized, in GPUI's global pixels.
     pub x: f32,
@@ -60,10 +63,41 @@ pub struct WindowState {
     /// It filled the screen.
     pub maximized: bool,
     /// The tabs in order.
-    #[serde(deserialize_with = "skip_bad")]
     pub tabs: Vec<TabState>,
     /// Which one was active.
     pub active: usize,
+}
+
+/// A window as it is in the file, where a tab can be damaged.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct WrittenWindow {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    maximized: bool,
+    #[serde(deserialize_with = "mark_bad")]
+    tabs: Vec<Option<TabState>>,
+    active: usize,
+}
+
+impl From<WrittenWindow> for WindowState {
+    fn from(written: WrittenWindow) -> Self {
+        let before = written.tabs.iter().take(written.active);
+        // Without its own tab, the one after it comes to the front, as when a tab is closed.
+        let active = before.flatten().count();
+        let tabs: Vec<TabState> = written.tabs.into_iter().flatten().collect();
+        Self {
+            x: written.x,
+            y: written.y,
+            width: written.width,
+            height: written.height,
+            maximized: written.maximized,
+            active: active.min(tabs.len().saturating_sub(1)),
+            tabs,
+        }
+    }
 }
 
 /// A tab. Each kind keeps what it needs beyond the place in `data`.
@@ -189,7 +223,18 @@ mod tests {
             ["files", "settings"]
         );
         assert_eq!(tabs[0].data["scroll"], 12);
+        assert_eq!(state.windows[0].active, 1, "still the settings");
         let again = serde_json::from_str::<State>(&serde_json::to_string(&state).unwrap()).unwrap();
         assert_eq!(again, state);
+
+        let front = |tabs: &str, active: usize| {
+            let text = format!(r#"{{"tabs": [{tabs}], "active": {active}}}"#);
+            serde_json::from_str::<WindowState>(&text).unwrap().active
+        };
+        let good = r#"{"kind": "files", "location": null}"#;
+        assert_eq!(front(&format!("{good}, 5, {good}"), 1), 1, "the next one");
+        assert_eq!(front(&format!("{good}, 5"), 1), 0, "there is no next one");
+        assert_eq!(front(good, 99), 0);
+        assert_eq!(front("", 3), 0);
     }
 }

@@ -12,6 +12,7 @@ pub use rows::{
 
 use std::collections::HashMap;
 
+use bex_core::Location;
 use bex_settings::{NewTab, TabPosition};
 use bex_ui::{
     ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, Button, ControlExt as _, Dropdown,
@@ -27,9 +28,9 @@ use gpui::{
 use serde_json::Value;
 
 use crate::{
-    Address, AppSettings, Command, Crumb, Destination, OpenIn, OverlayStack, ShellLayout, TabEvent,
-    TabItem, TabKind, TabRequest, Workbench, actions::OpenSettings, register_action,
-    register_command, register_tab_kind, registry::Registry,
+    Address, AppSettings, Command, Crumb, OpenIn, OverlayStack, ShellLayout, TabEvent, TabItem,
+    TabKind, TabRequest, Workbench, actions::OpenSettings, find_folder, register_action,
+    register_command, register_tab_kind,
 };
 use rows::{Added, Control};
 
@@ -160,6 +161,14 @@ impl TabItem for SettingsPage {
         if active {
             cx.notify();
         }
+    }
+}
+
+/// The folder that new tabs open, as text. Empty when they open something else.
+fn saved_folder(cx: &App) -> SharedString {
+    match &AppSettings::get(cx).new_tab {
+        NewTab::Folder(place) => place.0.to_string().into(),
+        _ => SharedString::default(),
     }
 }
 
@@ -297,13 +306,10 @@ impl SettingsPage {
     // The folder for new tabs
 
     fn folder_field(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextField> {
-        let folder = match &AppSettings::get(cx).new_tab {
-            NewTab::Folder(place) => SharedString::from(place.0.to_string()),
-            _ => SharedString::default(),
-        };
         if let Some(line) = &self.folder {
             return line.field.clone();
         }
+        let folder = saved_folder(cx);
         let field = cx.new(|cx| {
             TextField::new("settings.newtabfolder", "Folder for new tabs", window, cx)
                 .with_text(folder)
@@ -342,8 +348,12 @@ impl SettingsPage {
             return;
         };
         let text = line.field.read(cx).text().clone();
-        let addresses = Registry::get(cx).addresses.clone();
-        let place = addresses.resolve(text.trim(), None, cx);
+        if saved_folder(cx) == text.trim() {
+            // Nothing to look up, and nothing that was wrong with it before is any more.
+            line.checking = None;
+            return;
+        }
+        let place = find_folder(&text, None, cx);
         line.checking = Some(cx.spawn_in(window, async move |page, cx| {
             let place = place.await;
             page.update_in(cx, |page, _, cx| page.folder_checked(place, cx))
@@ -351,14 +361,9 @@ impl SettingsPage {
         }));
     }
 
-    fn folder_checked(&mut self, place: Result<Destination, SharedString>, cx: &mut Context<Self>) {
+    fn folder_checked(&mut self, place: Result<Location, SharedString>, cx: &mut Context<Self>) {
         let Some(line) = &self.folder else {
             return;
-        };
-        let place = match place {
-            Ok(Destination::Place { location, .. }) => Ok(location),
-            Ok(_) => Err("Type the path of a folder.".into()),
-            Err(message) => Err(message),
         };
         match place {
             Ok(location) => {

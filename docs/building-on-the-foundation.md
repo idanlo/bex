@@ -457,6 +457,21 @@ Places come to the address bar by themselves when a `Backend` is registered for 
 asking the backend on a thread. `register_address_words` is for words that are no place, as `cmd` and `powershell` open a
 terminal, and `Workbench::open_location` opens any place in the tab kind that serves it.
 
+A field that asks for a folder ("Extract to") understands the same text through `find_folder`. Do not call the resolver
+of the address bar for that: it starts programs, and the text of a field may be half typed.
+
+```rust
+use bex_core::Location;
+use bex_workbench::find_folder;
+use gpui::{App, SharedString, Task};
+
+/// Keep the task: dropping it stops the lookup, after another letter for example.
+fn extract_to(typed: &str, folder: &Location, cx: &mut App) -> Task<Result<Location, SharedString>> {
+    // The error is a sentence for `TextField::set_error`.
+    find_folder(typed, Some(folder), cx)
+}
+```
+
 ## A control
 
 Controls live in `bex-ui`, keep no state, and report what the person did. The first page of `bex-ui` has a complete one

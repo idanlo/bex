@@ -371,7 +371,7 @@ impl TabStrip {
             MenuItem::new("reopenclosedtab", "Reopen closed tab")
                 .shortcut(keymap::shortcut("tab.reopen", cx))
                 .icon(IconName::History)
-                .disabled(!workbench.has_closed_tabs())
+                .disabled(!workbench.has_closed_tabs(cx))
                 .on_choose(|window, cx| Workbench::run(&ReopenTab, window, cx))
                 .into(),
             MenuEntry::Separator,

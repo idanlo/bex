@@ -305,6 +305,13 @@ thread_local! {
 pub(crate) fn skip_bad<'de, D: Deserializer<'de>, T: DeserializeOwned>(
     from: D,
 ) -> Result<Vec<T>, D::Error> {
+    Ok(mark_bad(from)?.into_iter().flatten().collect())
+}
+
+/// Like [`skip_bad`], with a `None` in the place of an item that makes no sense, for lists whose items are counted.
+pub(crate) fn mark_bad<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    from: D,
+) -> Result<Vec<Option<T>>, D::Error> {
     let items = Vec::<Value>::deserialize(from)?;
     let good = |item| {
         serde_json::from_value(item).inspect_err(|e| {
@@ -312,10 +319,7 @@ pub(crate) fn skip_bad<'de, D: Deserializer<'de>, T: DeserializeOwned>(
             SKIPPED.set(true);
         })
     };
-    Ok(items
-        .into_iter()
-        .filter_map(|item| good(item).ok())
-        .collect())
+    Ok(items.into_iter().map(|item| good(item).ok()).collect())
 }
 
 /// The content of a file, and whether it may be written.

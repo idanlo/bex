@@ -9,8 +9,8 @@ use std::{ops::Range, time::Duration};
 use bex_core::Location;
 use bex_ui::{
     ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, ControlExt as _, FieldLook, FocusExt as _,
-    Fonts, Icon, IconButton, IconName, IconSource, Label, Press, Roving, TextField, TextFieldEvent,
-    TypeExt as _, list_text_width, metrics,
+    Fonts, Icon, IconButton, IconName, IconSource, Label, Press, ProgressBar, Roving, TextField,
+    TextFieldEvent, TypeExt as _, list_text_width, metrics,
 };
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, ClipboardKind, Context, Div,
@@ -29,7 +29,7 @@ use crate::{
         GoToAddressInNewTab, GoUp, LeaveAddress, MoveDown, MoveFirst, MoveLast, MoveLeft,
         MoveRight, MoveUp, NextMatch, PreviousMatch, Refresh, ShowContextMenu, ShowRecentLocations,
     },
-    address::{AddressList, ListContent, SuggestionChosen, not_found},
+    address::{AddressList, ListContent, SuggestionChosen, bare, not_found},
     caption, context, keymap,
     overlay::OpenMenu,
     registry::{Registry, accept_drops},
@@ -67,6 +67,11 @@ const DRAG_WIDTH: Pixels = px(32.);
 const HOLD: Duration = Duration::from_millis(400);
 /// Distance between the address and the list below it.
 const LIST_GAP: Pixels = px(4.);
+/// Distance between the address and the bar that moves while a server is slow.
+const WAITING_GAP: Pixels = px(2.);
+/// How long looking up an address may take before a bar says that it is going on. The moving bar of bex-ui keeps to the
+/// same.
+const BAR_DELAY: Duration = Duration::from_millis(300);
 
 /// The view.
 pub(crate) struct NavigationRow {
@@ -99,12 +104,28 @@ pub(crate) struct NavigationRow {
 /// The address while it is edited.
 struct Editing {
     field: Entity<TextField>,
+    /// What the field said when it was looked at last.
+    text: SharedString,
+    /// Somebody typed in it. Until then Tab leaves it, as it does every other field.
+    is_edited: bool,
     list: Option<OpenList>,
-    /// What could be meant, asked for after the last letter.
+    /// What could be meant, asked for after the last letter. `None` once everything has been answered.
     suggesting: Option<Task<()>>,
+    /// Tab was pressed before the answer was there. It takes the first suggestion when it comes.
+    takes_first: bool,
     /// Enter was pressed.
-    going: Option<Task<()>>,
+    going: Option<Going>,
     _field: Subscription,
+}
+
+/// A place that is being looked up, to go there.
+struct Going {
+    text: SharedString,
+    open_in: OpenIn,
+    /// Whether the waiting bar is drawn. A moving one hides itself for the first moment, a still one cannot.
+    shows_bar: bool,
+    _task: Task<()>,
+    _bar: Option<Task<()>>,
 }
 
 /// The list below the address.
@@ -324,7 +345,7 @@ impl NavigationRow {
         let field = cx.new(|cx| {
             TextField::new("address.edit", "Address", window, cx)
                 .look(FieldLook::Bar)
-                .with_text(text)
+                .with_text(text.clone())
                 .occlude()
         });
         field.update(cx, |field, cx| field.select_all(cx));
@@ -339,8 +360,11 @@ impl NavigationRow {
         });
         self.editing = Some(Editing {
             field,
+            text,
+            is_edited: false,
             list: None,
             suggesting: None,
+            takes_first: false,
             going: None,
             _field: events,
         });
@@ -450,50 +474,94 @@ impl NavigationRow {
 
     fn address_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let base = self.tab(cx).and_then(|tab| tab.location(cx));
-        let is_note = self
-            .list(window, cx)
-            .is_some_and(|list| !list.read(cx).has_suggestions());
-        if is_note {
-            self.close_list(window, cx);
-        }
+        let list = self.list(window, cx);
+        let chosen = list.as_ref().and_then(|list| {
+            let chosen = list.read(cx).highlighted()?.text.clone();
+            // Home and This PC are no folders in a path.
+            let is_page = matches!(
+                Location::parse(&chosen),
+                Ok(Location::Home | Location::ThisPc)
+            );
+            (!is_page).then_some(chosen)
+        });
         let Some(editing) = &mut self.editing else {
             return;
         };
-        editing.going = None;
+        let mut text = editing.field.read(cx).text().clone();
+        // A separator after a suggestion that was gone to with the arrows: it goes on inside that folder.
+        if let Some(chosen) = chosen
+            && let Some(separator) = separator_after(&editing.text, &text)
+        {
+            text = format!("{}{separator}", chosen.trim_end_matches(['\\', '/'])).into();
+            editing
+                .field
+                .update(cx, |field, cx| field.set_text(text.clone(), cx));
+        }
+        editing.text = text.clone();
+        editing.is_edited = true;
+        editing.takes_first = false;
+        if editing.going.take().is_some() {
+            cx.notify();
+        }
         editing
             .field
             .update(cx, |field, cx| field.set_error(None, cx));
-        let text = editing.field.read(cx).text().clone();
         let suggestions =
             Registry::get(cx)
                 .addresses
                 .clone()
                 .suggest(bare(&text), base.as_ref(), cx);
-        // Until the answer is there the old list stays, so that it does not flicker with every letter.
-        editing.suggesting = Some(cx.spawn_in(window, async move |row, cx| {
-            let suggestions = suggestions.await;
-            let later = row.update_in(cx, |row, window, cx| {
-                row.show_suggestions(suggestions, window, cx);
-                let addresses = Registry::get(cx).addresses.clone();
-                addresses.suggest_later(bare(&text), cx)
-            });
-            if let Ok(Some(later)) = later {
-                let suggestions = later.await;
-                row.update_in(cx, |row, window, cx| {
-                    row.show_suggestions(suggestions, window, cx);
-                })
-                .ok();
+        editing.suggesting = Some(cx.spawn_in(window, {
+            let text = text.clone();
+            async move |row, cx| {
+                let suggestions = suggestions.await;
+                let later = row.update_in(cx, |row, window, cx| {
+                    let addresses = Registry::get(cx).addresses.clone();
+                    let later = addresses.suggest_later(bare(&text), cx);
+                    row.show_suggestions(suggestions, later.is_none(), window, cx);
+                    later
+                });
+                if let Ok(Some(later)) = later {
+                    let suggestions = later.await;
+                    row.update_in(cx, |row, window, cx| {
+                        row.show_suggestions(suggestions, true, window, cx);
+                    })
+                    .ok();
+                }
             }
         }));
+        // Until the answer is there, what still fits stays, so that the list does not flicker with every letter.
+        let fits =
+            list.is_some_and(|list| list.update(cx, |list, cx| list.keep_fitting(bare(&text), cx)));
+        if !fits {
+            self.close_list(window, cx);
+        }
     }
 
+    /// `all`: nothing follows for this text.
     fn show_suggestions(
         &mut self,
         suggestions: Vec<Suggestion>,
+        all: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if suggestions.is_empty() {
+        let is_chosen = self
+            .list(window, cx)
+            .is_some_and(|list| list.read(cx).highlighted().is_some());
+        let Some(editing) = &mut self.editing else {
+            return;
+        };
+        if all {
+            editing.suggesting = None;
+            if std::mem::take(&mut editing.takes_first)
+                && let Some(first) = suggestions.first()
+            {
+                self.take_suggestion(first.text.clone(), window, cx);
+                return;
+            }
+        }
+        if suggestions.is_empty() && !is_chosen {
             self.close_list(window, cx);
         } else {
             self.show_list(ListContent::Suggestions(suggestions), window, cx);
@@ -509,21 +577,35 @@ impl NavigationRow {
         }
     }
 
-    /// Tab: takes over the highlighted suggestion, or the first one. Without one it is an ordinary Tab.
+    /// Tab: takes over the highlighted suggestion, or the first one, as soon as it is there. It never costs what was
+    /// typed; Esc is for that. In an address that nobody has changed it is an ordinary Tab.
     fn complete(&mut self, _: &CompleteAddress, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.list(window, cx).and_then(|list| {
             let list = list.read(cx);
             let suggestion = list.highlighted().or_else(|| list.suggestion(0))?;
             Some(suggestion.text.clone())
         });
-        let (Some(text), Some(editing)) = (text, &self.editing) else {
-            cx.propagate();
+        match (text, &mut self.editing) {
+            (Some(text), Some(_)) => self.take_suggestion(text, window, cx),
+            (None, Some(editing)) if editing.is_edited => {
+                editing.takes_first = editing.suggesting.is_some();
+            }
+            _ => cx.propagate(),
+        }
+    }
+
+    fn take_suggestion(&mut self, text: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_list(window, cx);
+        let Some(editing) = &mut self.editing else {
             return;
         };
+        editing.text = text.clone();
+        editing.is_edited = true;
+        editing.takes_first = false;
+        editing.suggesting = None;
         editing
             .field
             .update(cx, |field, cx| field.set_text(text, cx));
-        self.close_list(window, cx);
     }
 
     /// Enter: the highlighted suggestion, or what the field says.
@@ -556,7 +638,15 @@ impl NavigationRow {
             self.end_editing(window, cx);
             return;
         }
+        // Enter again, because the server is slow. Asking it anew would only take longer.
+        let is_going = |going: &Going| going.text == text && going.open_in == open_in;
+        if editing.going.as_ref().is_some_and(is_going) {
+            return;
+        }
         // Also when a suggestion was chosen: it is what is wrong if it leads nowhere.
+        editing.text = text.clone();
+        editing.takes_first = false;
+        editing.suggesting = None;
         editing
             .field
             .update(cx, |field, cx| field.set_text(text.clone(), cx));
@@ -565,14 +655,40 @@ impl NavigationRow {
                 .addresses
                 .clone()
                 .resolve(bare(&text), base.as_ref(), cx);
-        editing.suggesting = None;
-        editing.going = Some(cx.spawn_in(window, async move |row, cx| {
-            let destination = destination.await;
-            row.update_in(cx, |row, window, cx| {
-                row.arrive(&text, destination, open_in, window, cx);
+        let looking = cx.spawn_in(window, {
+            let text = text.clone();
+            async move |row, cx| {
+                let destination = destination.await;
+                row.update_in(cx, |row, window, cx| {
+                    row.arrive(&text, destination, open_in, window, cx);
+                })
+                .ok();
+            }
+        });
+        let shows_bar = !cx.reduce_motion();
+        let bar = (!shows_bar).then(|| {
+            cx.spawn(async move |row, cx| {
+                cx.background_executor().timer(BAR_DELAY).await;
+                row.update(cx, |row, cx| {
+                    let editing = row.editing.as_mut();
+                    if let Some(going) = editing.and_then(|editing| editing.going.as_mut()) {
+                        going.shows_bar = true;
+                        cx.notify();
+                    }
+                })
+                .ok();
             })
-            .ok();
-        }));
+        });
+        editing.going = Some(Going {
+            text,
+            open_in,
+            shows_bar,
+            _task: looking,
+            _bar: bar,
+        });
+        // The answer to the key press while the place is looked up. After 300 ms there is a waiting bar too.
+        self.close_list(window, cx);
+        cx.notify();
     }
 
     fn arrive(
@@ -595,7 +711,8 @@ impl NavigationRow {
         let destination = match destination {
             Ok(destination) => destination,
             Err(message) => {
-                if let Some(editing) = &self.editing {
+                if let Some(editing) = &mut self.editing {
+                    editing.going = None;
                     let error = Some(message.clone());
                     editing
                         .field
@@ -1104,6 +1221,8 @@ impl NavigationRow {
         )
         .size(CHEVRON_WIDTH, px(24.))
         .subdued()
+        // Otherwise the press itself starts editing, and this button is gone before it is released.
+        .occlude()
         .expanded(open)
         .when_some(self.address.handle(&id), |button, handle| {
             button.track_focus(&handle)
@@ -1241,7 +1360,12 @@ impl NavigationRow {
     }
 
     /// The field in place of the crumbs. It keeps the place and the name of the address.
-    fn render_editing(&self, field: Entity<TextField>, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_editing(
+        &self,
+        field: Entity<TextField>,
+        shows_bar: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         div()
             .control("address", Role::Group, "Address bar")
             .key_context(context::ADDRESS_BAR)
@@ -1264,9 +1388,25 @@ impl NavigationRow {
             }))
             .on_mouse_down_out(cx.listener(Self::pressed_outside))
             .probe_bounds(&self.address_bounds)
+            .relative()
             .flex_1()
             .min_w_0()
             .child(field)
+            .when(shows_bar, |address| {
+                // Below the field, because the line at its lower edge says that it has the keyboard.
+                address.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top_full()
+                        .mt(WAITING_GAP)
+                        .child(ProgressBar::waiting(
+                            "address.waiting",
+                            "Looking up the address",
+                        )),
+                )
+            })
     }
 
     fn render_search(
@@ -1416,9 +1556,11 @@ enum SearchPlace {
 /// The kind of tab that "Open in terminal" makes. It is there when a crate has registered it.
 const TERMINAL_KIND: &str = "terminal";
 
-/// What was typed without the spaces and quotes that come along when a path is copied from somewhere.
-fn bare(text: &str) -> &str {
-    text.trim().trim_matches('"').trim()
+/// The separator, when it is all that was typed since `before`: behind it, or in place of all of it while it was selected.
+fn separator_after(before: &str, now: &str) -> Option<char> {
+    let typed = now.strip_prefix(before).unwrap_or(now);
+    let separator = typed.chars().next()?;
+    (typed.len() == 1 && matches!(separator, '\\' | '/')).then_some(separator)
 }
 
 /// Opens a folder of the address in a tab behind the current one.
@@ -1471,7 +1613,13 @@ impl Render for NavigationRow {
         } else {
             SearchPlace::Button
         };
-        let editing = self.editing.as_ref().map(|editing| editing.field.clone());
+        let editing = self.editing.as_ref().map(|editing| {
+            let going = editing.going.as_ref();
+            (
+                editing.field.clone(),
+                going.is_some_and(|going| going.shows_bar),
+            )
+        });
 
         let crumbs = address.as_ref().map_or(&[][..], |address| &address.crumbs);
         let count = crumbs.len();
@@ -1521,7 +1669,7 @@ impl Render for NavigationRow {
             .child(self.render_toolbar(navigation, with_nav_button, cx))
             .map(|row| match editing {
                 _ if search == SearchPlace::OverAddress => row,
-                Some(field) => row.child(self.render_editing(field, cx)),
+                Some((field, shows_bar)) => row.child(self.render_editing(field, shows_bar, cx)),
                 None => row.child(self.render_address(icon, address, shown, cx)),
             })
             .child(self.render_search(search, searchable, window, cx))
@@ -1539,10 +1687,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quotes_around_a_path_do_not_count() {
-        assert_eq!(bare("  \"C:\\Program Files\" "), "C:\\Program Files");
-        assert_eq!(bare("releases"), "releases");
-        assert_eq!(bare(" \" "), "");
+    fn a_separator_is_seen_wherever_it_replaces_everything() {
+        assert_eq!(separator_after("wi", "wi\\"), Some('\\'));
+        assert_eq!(separator_after("wi", "wi/"), Some('/'));
+        assert_eq!(separator_after(r"C:\work", r"\"), Some('\\'));
+        for (before, now) in [("wi", "win"), ("wi", "w"), ("wi", ""), ("wi", r"w\i")] {
+            assert_eq!(separator_after(before, now), None, "{now}");
+        }
     }
 
     #[test]

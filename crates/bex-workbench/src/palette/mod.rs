@@ -37,6 +37,9 @@ const ROWS_VISIBLE: f32 = 8.;
 const MOST_ROWS: usize = 60;
 /// How many of the last used commands are at the top while nothing is typed.
 const LAST_USED: usize = 5;
+/// What is at the top before anything was used. The first row is chosen already, and nobody who presses Enter by habit
+/// wants to have closed a tab.
+const FIRST_TIME: [&str; 4] = ["settings.open", "tab.new", "search.focus", "address.edit"];
 
 /// At equal fit commands come before tabs, tabs before pinned folders, and those before recent ones.
 const COMMANDS: f32 = 6.;
@@ -239,16 +242,18 @@ impl Palette {
         let state = AppState::get(cx);
         if text.is_empty() {
             // The last used ones, then every other one by name, so that the list shows what there is.
-            let last_used = |row: &Row| match &row.act {
-                Act::Run(command) => state
-                    .recent_commands
-                    .iter()
-                    .take(LAST_USED)
-                    .position(|id| id == command.id)
-                    .unwrap_or(LAST_USED),
-                _ => LAST_USED,
+            let mut top: Vec<&str> = state.recent_commands.iter().map(String::as_str).collect();
+            top.truncate(LAST_USED);
+            if top.is_empty() {
+                top.extend(FIRST_TIME);
+            }
+            let place = |row: &Row| match &row.act {
+                Act::Run(command) => top.iter().position(|id| *id == command.id),
+                _ => None,
             };
-            commands.sort_by_cached_key(|row| (last_used(row), row.name.to_lowercase()));
+            commands.sort_by_cached_key(|row| {
+                (place(row).unwrap_or(top.len()), row.name.to_lowercase())
+            });
             return commands;
         }
 
