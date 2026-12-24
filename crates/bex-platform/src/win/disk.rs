@@ -129,6 +129,10 @@ impl LocalBackend {
     /// shows as taking nothing. Nor does the folder know about files that Windows compressed. Such files are asked
     /// about one by one, a few microseconds each; all others cost nothing. On a server they are not, because every
     /// question is a trip.
+    ///
+    /// Data that Windows still has to write out takes nothing yet. After 200 MB went into a sparse file on a busy disk,
+    /// this said 0, 99 MB ten seconds later, and all of it after 50 seconds: that much was allocated, whichever way one
+    /// asks. Once a program has flushed the file, the number is right at once.
     pub fn list_usage(
         &self,
         at: &Location,
@@ -286,7 +290,7 @@ fn allocated_at(path: &LocalPath) -> Option<u64> {
     (low != INVALID_FILE_SIZE || high != 0).then(|| u64::from(high) << 32 | u64::from(low))
 }
 
-/// The same for a file in an open folder, without opening the file: 3 microseconds and not 20. `None` if that doesn't
+/// The same for a file in an open folder, without opening the file: 4 microseconds and not 20. `None` if that doesn't
 /// work here, which depends on the file system and on what else has a hand in it.
 fn allocated_in(folder: &OwnedHandle, entry: &Entry) -> Option<u64> {
     if entry.attrs.contains(Attrs::REPARSE_POINT) {
@@ -918,8 +922,11 @@ fn shares(server: NameRef<'_>) -> Result<Vec<Entry>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bex_core::entry::Attrs;
-    use std::io::Write;
+    use std::{
+        io::Write,
+        thread,
+        time::{Duration, Instant},
+    };
     use windows::Win32::System::Ioctl::{FSCTL_SET_COMPRESSION, FSCTL_SET_SPARSE};
 
     /// A folder that goes away with everything in it.
@@ -1238,14 +1245,28 @@ mod tests {
             .collect();
             file.write_all(&noise).unwrap();
         }
-        let usage = t.usage();
+        // A hole takes nothing until Windows has written out what came into it.
+        let start = Instant::now();
+        let mut usage = t.usage();
+        while usage.iter().any(|file| file.0 < 20_000_000) && start.elapsed().as_secs() < 60 {
+            thread::sleep(Duration::from_millis(10));
+            usage = t.usage();
+        }
         for (name, (allocated, _, size)) in ["compressed", "sparse"].iter().zip(&usage) {
             assert_eq!(*size, LENGTH, "{name}");
             assert!(*allocated >= 20_000_000, "{name}: {allocated}");
-            // Both ways to ask give the same.
+            // Opening the file gives the same.
             assert_eq!(allocated_at(t.at(*name).local().unwrap()), Some(*allocated));
         }
         assert!(usage[1].0 < 21_000_000, "the hole at the end takes nothing");
+        let access = FILE_LIST_DIRECTORY.0 | SYNCHRONIZE.0;
+        let folder = path(&t.folder).and_then(|at| open(at, access, FILE_FLAGS_AND_ATTRIBUTES(0)));
+        let entry = t.disk.stat(&t.at("sparse")).unwrap();
+        assert_eq!(
+            allocated_in(&folder.unwrap(), &entry),
+            Some(usage[1].0),
+            "without opening it"
+        );
     }
 
     #[test]
