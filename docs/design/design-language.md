@@ -608,7 +608,7 @@ Facts never repeat what the list already shows. No toolbar: zoom is Ctrl+wheel, 
 - Item: 28 px shape, radius 4, margin 2 above and below and 4 at the sides, 10 px side padding, 16 px icon slot, gap 12, label 14 / 20. The slot is reserved in every item once one item of the menu has an icon or a mark, so labels align; a menu without any has no slot **[measured]**. A menu with marks and icons has a slot for each **[measured]**.
 - Shortcut: in a column of its own whose left edges align, as in File Explorer **[measured]**, 12 px, `text-fill-color-secondary`, at least 24 px from the label. Submenu chevron: 12 px.
 - Highlighted (pointer or keyboard): `subtle-fill-color-secondary`. Pressed `subtle-fill-color-tertiary`. Checked: `E73E` in the icon slot. One of a set: `E915` in the slot.
-- Separator: 1 px, full width, 3 px above and below.
+- Separator: 1 px, full width, 4 px above and below, so that the next item is 41 px down, as in the menus of File Explorer **[measured]**.
 - The file menu starts with a row of verbs: Cut, Copy, Rename, Share, Delete. Each is 48 high with a 16 px icon, 5 px, and a 12 px label. Left and Right move in it.
 - A submenu whose items are looked up when it opens says "Loading…" until they are there, and "Nothing here" when there are none.
 - Menus open at the pointer, or 2 px below their button, left edges aligned. They stay inside the window, 8 px from its edge, because GPUI can't draw outside it. Where there is no room they open to the other side of the pointer or the button, as in Windows. A menu taller than the window scrolls.

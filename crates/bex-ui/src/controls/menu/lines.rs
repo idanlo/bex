@@ -109,10 +109,10 @@ mod tests {
     fn lines_have_the_heights_of_the_design() {
         let lines = lines(2);
         assert_eq!(lines.extent(0), px(2.)..px(54.));
-        assert_eq!(lines.extent(1), px(54.)..px(61.));
-        assert_eq!(lines.extent(2), px(61.)..px(93.));
-        assert_eq!(lines.height(), px(127.));
-        assert_eq!(lines.extent(9), px(125.)..px(125.));
+        assert_eq!(lines.extent(1), px(54.)..px(63.));
+        assert_eq!(lines.extent(2), px(63.)..px(95.));
+        assert_eq!(lines.height(), px(129.));
+        assert_eq!(lines.extent(9), px(127.)..px(127.));
     }
 
     #[test]
@@ -120,10 +120,10 @@ mod tests {
         let lines = lines(2);
         assert_eq!(lines.at(px(1.)), None);
         assert_eq!(lines.at(px(2.)), Some(0));
-        assert_eq!(lines.at(px(60.9)), Some(1));
-        assert_eq!(lines.at(px(61.)), Some(2));
-        assert_eq!(lines.at(px(124.9)), Some(3));
-        assert_eq!(lines.at(px(125.)), None);
+        assert_eq!(lines.at(px(62.9)), Some(1));
+        assert_eq!(lines.at(px(63.)), Some(2));
+        assert_eq!(lines.at(px(126.9)), Some(3));
+        assert_eq!(lines.at(px(127.)), None);
     }
 
     #[test]

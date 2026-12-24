@@ -80,7 +80,7 @@ pub const MENU_ITEM_MARGIN_X: Pixels = px(4.);
 /// Space above and below the shape of a menu item, and at the top and the bottom of a menu.
 pub const MENU_ITEM_MARGIN_Y: Pixels = px(2.);
 /// Space above and below a line between groups of a menu.
-pub const MENU_SEPARATOR_MARGIN: Pixels = px(3.);
+pub const MENU_SEPARATOR_MARGIN: Pixels = px(4.);
 /// How far a submenu reaches over the edge of its menu.
 pub const MENU_SUBMENU_OVERLAP: Pixels = px(5.);
 /// Width of the bar that marks the current choice of a dropdown.
