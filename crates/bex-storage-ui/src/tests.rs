@@ -932,6 +932,35 @@ fn the_mouse_zooms_and_comes_to_rest(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn coming_out_of_a_deep_folder_selects_what_has_the_ring(cx: &mut TestAppContext) {
+    let disk = disk();
+    for i in 0..40 {
+        let file = at(&format!(r"C:\Work\2025\notes\{i}.txt"));
+        disk.add_file(&file, "");
+        disk.edit(&file, |entry| entry.size = 5 * MB);
+        disk.add_file(&at(&format!(r"C:\Work\2026\{i}.txt")), "");
+    }
+    let mut fixture = Fixture::on(disk, cx, Some(r"C:\Work\2025\notes"));
+    fixture.finish();
+    fixture.go(r"C:\");
+    fixture.finish();
+    // The folder has no tile of its own on the map of the drive. "Delete" must not take less than what the ring is around.
+    assert_eq!(fixture.picked().as_deref(), Some(r"C:\Work\2025"));
+    let picked = fixture.cx.read(|cx| {
+        let board = fixture.tab.read(cx).board(cx).expect("a board");
+        board.tree.find(&at(r"C:\Work\2025"))
+    });
+    let (tiles, _) = fixture.tiles();
+    assert!(tiles.iter().any(|tile| Some(tile.node) == picked));
+    // One with a tile is selected itself, however deep it is.
+    fixture.go(r"C:\Users\sam\Videos");
+    fixture.finish();
+    fixture.go(r"C:\");
+    fixture.finish();
+    assert_eq!(fixture.picked().as_deref(), Some(r"C:\Users\sam\Videos"));
+}
+
+#[gpui::test]
 fn a_later_visit_begins_with_the_last_map(cx: &mut TestAppContext) {
     let folder = std::env::temp_dir().join(format!("bex-storage-tab-{}", std::process::id()));
     _ = std::fs::remove_dir_all(&folder);

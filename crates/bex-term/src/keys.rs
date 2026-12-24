@@ -181,7 +181,8 @@ fn control_code(key: &str) -> Option<u8> {
 /// Escape has to, the console no longer takes the end of what is typed for the end of a sequence: after ESC it waits.
 /// So nothing may be sent that begins like a longer one, or everything after it is swallowed. Alt+] is `ESC ]`, and
 /// after that not even Ctrl+C would stop a program. All keys with Alt that type something go this way for that reason,
-/// and Ctrl+C itself, to be sure of it.
+/// and Ctrl+C itself, to be sure of it. Ctrl+Alt and a letter is an ESC with a control character, which the console
+/// takes for whole. As an event it would reach programs from Unix without the ESC.
 fn as_windows_events(key: &str, mut mods: Mods) -> Option<Vec<u8>> {
     let (code, scan, character) = match key {
         "enter" if mods.ctrl => (13, 28, 10),
@@ -194,8 +195,8 @@ fn as_windows_events(key: &str, mut mods: Mods) -> Option<Vec<u8>> {
                 return None;
             };
             let letter = char.is_ascii_alphabetic();
-            let as_a_byte = letter && char != b'c' && !mods.shift && !mods.alt;
-            if as_a_byte || !(mods.ctrl || mods.alt) {
+            let as_bytes = mods.ctrl && letter && !mods.shift && (mods.alt || char != b'c');
+            if as_bytes || !(mods.ctrl || mods.alt) {
                 return None;
             }
             let (code, scan, shift) = place_of(char)?;
@@ -429,7 +430,7 @@ mod tests {
             ("7", ALT, events(55, 8, 55, 2)),
             ("backspace", ALT, events(8, 14, 8, 2)),
             ("c", CTRL, events(67, 46, 3, 8)),
-            ("c", ctrl_alt, events(67, 46, 3, 10)),
+            ("c", ctrl_alt, "\x1b\x03".to_owned()),
             ("3", ctrl_alt, events(51, 4, 27, 10)),
             ("0", CTRL, events(48, 11, 0, 8)),
             (".", CTRL, events(190, 52, 0, 8)),
@@ -446,7 +447,11 @@ mod tests {
                 let Action::Send(bytes) = action(&key.to_string(), mods, modes, false) else {
                     continue;
                 };
-                let alone = matches!(bytes.as_slice(), [byte] if *byte < 0x20 && *byte != 0x1b);
+                let alone = match bytes.as_slice() {
+                    [0x1b, code] => (1..=26).contains(code),
+                    [code] => *code < 0x20 && *code != 0x1b,
+                    _ => false,
+                };
                 let whole = bytes.starts_with(b"\x1b[") && bytes.ends_with(b"_");
                 assert!(alone || whole, "{key} {mods:?}: {bytes:?}");
             }

@@ -35,6 +35,8 @@ mod fallback;
 mod fast_ops;
 mod format;
 #[cfg(any(windows, test))]
+mod hangs;
+#[cfg(any(windows, test))]
 mod hdrop;
 mod images;
 pub mod instance;
@@ -49,6 +51,7 @@ mod places;
 #[cfg(any(windows, test))]
 mod pool;
 pub mod process;
+mod programs;
 mod recycle_bin;
 mod secrets;
 mod shell;
@@ -66,10 +69,11 @@ pub use drag_drop::{
     DropHandler, DropTag, default_drop_effect,
 };
 pub use fallback::{MemoryClipboard, MemorySecrets, StdDisk, StdFileOps};
-pub use fast_ops::{AdminTask, FastOps, PARTIAL_SUFFIX};
+pub use fast_ops::{AdminTask, FastOps, PARTIAL_SUFFIX, partial_name};
 pub use format::Format;
 pub use images::{IconOf, Icons, Image, ThumbnailRequest, Thumbnails};
 pub use places::{Drive, DriveKind, KnownFolder, Places, VolumeInfo, VolumeProbe};
+pub use programs::{find_program, start_program};
 pub use recycle_bin::{Recyclable, RecycleBin, Recycled};
 pub use secrets::{Secret, Secrets};
 pub use shell::{App, MenuChoice, MenuItem, MenuTarget, NewContent, NewItem, OpenAs, Shell};
@@ -96,6 +100,9 @@ pub fn compare_like_explorer(
 }
 
 /// Takes the answer of a service. Called once, on a thread of the service: do nothing slow in it.
+///
+/// On Windows that is never the thread that asked, so whoever asks may hold a lock that the answer needs. The fallback,
+/// for tests and the Mac, answers before the call returns.
 pub type Reply<T> = Box<dyn FnOnce(Result<T>) + Send>;
 
 /// Called when something changed, on any thread, possibly several times for one change. Only wake somebody in it.
@@ -163,7 +170,7 @@ impl Services {
             drag_drop: Arc::new(win::drag_drop::WindowsDragDrop),
             recycle_bin: Arc::new(win::file_operation::WindowsRecycleBin),
             fast_ops: Arc::new(win::file_ops::WindowsFileOps),
-            watcher: Arc::new(win::watcher::WindowsWatcher),
+            watcher: Arc::new(win::watcher::WindowsWatcher::default()),
             format: Arc::new(win::format::WindowsFormat),
             system: Arc::new(win::system::WindowsSystem),
             secrets: Arc::new(win::secrets::WindowsSecrets),

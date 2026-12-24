@@ -7,7 +7,10 @@ use gpui::{
 };
 
 use super::*;
-use crate::{Theme, ThemeChoice};
+use crate::{
+    Theme, ThemeChoice,
+    controls::{at_once, press_and_move},
+};
 
 /// A header with one row under it, as a list has it.
 struct Host {
@@ -264,6 +267,72 @@ fn a_header_moves_its_column(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_drag_is_faster_than_the_next_frame(cx: &mut TestAppContext) {
+    let mut f = fixture(cx);
+    let (size_header, modified) = (f.bounds("header.size"), f.bounds("header.modified"));
+    let to = modified.center() - point(px(40.), px(0.));
+    at_once(press_and_move(&[size_header.center(), to], true), &mut f.cx);
+    f.settle();
+    assert_eq!(f.order(), ["name", "size", "modified", "type"]);
+    assert_eq!(f.take(), [ColumnHeaderEvent::Moved], "and it is not sorted");
+
+    let at = f.bounds("header.type").center();
+    at_once(press_and_move(&[at], true), &mut f.cx);
+    f.settle();
+    assert_eq!(f.take(), [sort("type", false)]);
+
+    let before = f.bounds("header.type");
+    let edge = point(before.right(), before.center().y);
+    let to = edge + point(px(30.), px(0.));
+    at_once(press_and_move(&[edge, to], true), &mut f.cx);
+    f.settle();
+    let width = f.bounds("header.type").size.width;
+    assert_eq!(width, before.size.width + px(30.));
+    assert_eq!(f.take(), [ColumnHeaderEvent::Resized]);
+}
+
+#[gpui::test]
+fn esc_puts_back_what_was_dragged(cx: &mut TestAppContext) {
+    let mut f = fixture(cx);
+    let none = Modifiers::none();
+    let columns = |f: &Fixture| {
+        f.header
+            .read_with(&f.cx, |header, _| header.columns().to_vec())
+    };
+    let before = columns(&f);
+    let (size_header, modified) = (f.bounds("header.size"), f.bounds("header.modified"));
+
+    // A header. Coming back over it and letting go is no click either.
+    let from = size_header.center();
+    f.cx.simulate_mouse_down(from, MouseButton::Left, none);
+    f.cx.simulate_mouse_move(modified.center(), MouseButton::Left, none);
+    f.keys("escape");
+    f.cx.simulate_mouse_move(from, MouseButton::Left, none);
+    f.cx.simulate_mouse_up(from, MouseButton::Left, none);
+    f.settle();
+    assert_eq!((columns(&f), f.take()), (before.clone(), vec![]));
+
+    // A divider. Name fills the room again.
+    let edge = point(modified.right(), modified.center().y);
+    let to = edge + point(px(30.), px(0.));
+    f.cx.simulate_mouse_down(edge, MouseButton::Left, none);
+    f.cx.simulate_mouse_move(to, MouseButton::Left, none);
+    f.settle();
+    assert_ne!(columns(&f), before);
+    f.keys("escape");
+    assert_eq!(columns(&f), before);
+    f.cx.simulate_mouse_move(edge, MouseButton::Left, none);
+    f.cx.simulate_mouse_up(edge, MouseButton::Left, none);
+    f.settle();
+    assert_eq!((columns(&f), f.take()), (before, vec![]));
+
+    // The next click sorts.
+    f.cx.simulate_click(from, none);
+    f.settle();
+    assert_eq!(f.take(), [sort("size", true)]);
+}
+
+#[gpui::test]
 fn the_keyboard_sorts_and_resizes(cx: &mut TestAppContext) {
     let mut f = fixture(cx);
     f.cx.update(|window, cx| {
@@ -300,6 +369,14 @@ fn the_keyboard_sorts_and_resizes(cx: &mut TestAppContext) {
     assert_eq!(f.bounds("header.modified").size.width, before + px(16.));
     assert_eq!(f.take(), vec![ColumnHeaderEvent::Resized; 4]);
     f.check_lines();
+    // The keys of the window are not the divider's.
+    f.keys("alt-left ctrl-right shift-left");
+    assert_eq!(f.take(), []);
+    // The widest one is as wide as the list.
+    f.keys("end");
+    assert_eq!(f.bounds("header.modified").size.width, px(800.));
+    f.keys("home");
+    assert_eq!(f.bounds("header.modified").size.width, px(48.));
 }
 
 #[gpui::test]

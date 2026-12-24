@@ -215,9 +215,9 @@ error, and the others are simple stand-ins; the first page of the crate says wha
 | `Secrets` | Windows Credential Manager, for S3 keys | terminal-s3.md B3 |
 
 COM threads are Bex's own and named: `bex-shell` for icons and names, `bex-shell-far` for icons of items on network
-drives, two `bex-thumbs`, one `bex-menu` per context menu, one `bex-open` per file that is opened or whose properties
-are shown, one `bex-fileop-shell` per use of the Recycle Bin. A slow program that extends the shell can so hold up only
-its own request.
+drives, two `bex-thumbs` and two `bex-thumbs-far` in the same way, one `bex-menu` per context menu, one `bex-open` per
+file that is opened or whose properties are shown, one `bex-fileop-shell` per use of the Recycle Bin. A slow program that
+extends the shell can so hold up only its own request.
 
 `DoDragDrop` has to run on the main thread and has a message loop of its own. It is started from a posted window
 message, as `DragDrop::start_drag` does. Neither an entity update nor a spawned task may start it: from a task it stops
@@ -289,17 +289,22 @@ every other task of the window until the drag ends (measured: 0 timer ticks in 2
 | `bex-list-notices` | One per open folder: looks up what a watcher reported | Same |
 | `bex-places`, `bex-look` | Known folders and drives; accent, text size and the other switches of Windows | Same |
 | `bex-volume` | Label and free space of a drive, one thread per drive that is being asked | Until the drive answers |
+| `bex-complete`, `bex-address` | What is typed into the address bar: folders to complete, and whether a place exists. One of each per drive or share that is asked | Until it answers, then as `bex-model` |
+| `bex-run` | Finding and starting a program typed into the address bar, one per start | Until it has started, or the question of Windows is answered |
+| `bex-instance` | Waits for other starts of Bex on a named pipe | Always. No processor time while it waits |
 | `bex-settings`, `bex-log` | Writing the files of section 8 | Same as `bex-model` |
 | `bex-events` | Platform: drives, network, colours and file types that change | While somebody listens |
 | `bex-watch` | Platform: one per watched folder | Until its registration is dropped |
+| `bex-watch-stop` | Platform: gets a `bex-watch` out of a call to a server that doesn't answer | Until that call has ended |
 | `bex-clipboard` | Platform: reads the clipboard, because the program that owns it can be slow | For the read |
-| `bex-shell`, `bex-shell-far`, two `bex-thumbs` | Platform, COM single-threaded apartments: icons, type names, thumbnails | From first use, asleep between requests |
+| `bex-shell`, `bex-shell-far`, two `bex-thumbs`, two `bex-thumbs-far` | Platform, COM single-threaded apartments: icons, type names, thumbnails | From first use, asleep between requests |
 | `bex-watchdog` | Platform: replaces a thread of the line above, or gives up a menu, that a call holds too long | While something is asked |
 | `bex-menu`, `bex-open` | Platform: one per native menu, and per file opened or shown in Properties | For the request |
 | `bex-fileop-*` | Copies, moves, deletes and archives: a few workers per operation, `-read` and `-write` beside a large file, `-shell` for the Recycle Bin | For the operation |
 | Two `bex-preview`, `bex-prefetch` | Preview pipeline, one-job mailboxes: a new request replaces the waiting one | End 30 s after the last preview |
 | `bex-preview-time` | Preview pipeline: "after 80 ms of rest", spinners, tidying up | While a moment is waited for |
 | `bex-pdf` | One per open PDF: its fonts and glyphs can't change threads. At most two may be busy with a page nobody wants any more | Ends 5 s after its last page |
+| `bex.exe --pdf-helper`, a process | Windows' own PDF renderer, for pages that hayro can't draw and for large files on shares. Nothing else can stop it or limit its memory (1 GB). `main` begins with `bex_preview::pdf::serve_if_asked`, which turns the process into it | Ends 5 s after its last page, when nobody wants that page any more, after 30 s with one page, and with Bex |
 | `bex-scan`, `bex-find` | Storage scan and search below a folder, up to `min(cores, 8)`; 8 on a server, 1 on a hard disk. Their priority is the lowest, so that the window stays quick | For the scan or the search |
 | `bex-s3-*` | Parts of an upload, reading ahead, copies, deletes, connecting, tidying up. Everything else runs on the caller's thread | For the request |
 | `bex-term`, `-read`, `-write`, `-find` | Terminal: start and wait for the shell, its output, what is typed, searching | For the session or the search |

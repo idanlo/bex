@@ -14,7 +14,7 @@ use bex_ui::{
 use bex_workbench::{
     CommandBarLayout, SelectedItem, ShellLayout, StatusText, TabEvent, TabItem, TabKind,
     TabRequest, TabSelection, WindowRequest,
-    actions::{ListMove, ListStep, MoveInList},
+    actions::{ListMove, ListStep, MoveInList, Refresh},
     context, open_window, register_tab_kind, set_default_tab,
 };
 use gpui::{
@@ -78,7 +78,22 @@ impl EventEmitter<TabEvent> for Demo {}
 
 impl Demo {
     fn new(folder: PathBuf, cx: &mut Context<Self>) -> Self {
-        let path = folder.clone();
+        let this = Self {
+            folder,
+            items: Arc::new([]),
+            problem: None,
+            focused: None,
+            anchor: 0,
+            scroll: UniformListScrollHandle::new(),
+            focus: cx.focus_handle().tab_index(0).tab_stop(true),
+        };
+        this.read(cx);
+        this
+    }
+
+    /// Lists the folder. It is not watched: F5 lists it again.
+    fn read(&self, cx: &mut Context<Self>) {
+        let path = self.folder.clone();
         let read = cx.background_spawn(async move { list(&path) });
         cx.spawn(async move |this, cx| {
             let read = read.await;
@@ -87,6 +102,13 @@ impl Demo {
                     Ok(items) => {
                         log::info!("preview demo: {} items", items.len());
                         this.items = items.into();
+                        if let Some(last) = this.items.len().checked_sub(1) {
+                            this.focused = this.focused.map(|row| row.min(last));
+                            this.anchor = this.anchor.min(last);
+                            cx.emit(TabEvent::Selection);
+                        } else {
+                            this.focused = None;
+                        }
                     }
                     Err(error) => this.problem = Some(error.to_string().into()),
                 }
@@ -95,15 +117,6 @@ impl Demo {
             .ok();
         })
         .detach();
-        Self {
-            folder,
-            items: Arc::new([]),
-            problem: None,
-            focused: None,
-            anchor: 0,
-            scroll: UniformListScrollHandle::new(),
-            focus: cx.focus_handle().tab_index(0).tab_stop(true),
-        }
     }
 
     fn item(&self, at: usize) -> Option<SelectedItem> {
@@ -320,6 +333,7 @@ impl Render for Demo {
             .key_context(context::FILE_LIST)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::move_by_key))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.read(cx)))
             .child(rows)
             .child(Scrollbar::for_list("demo.scroll", &self.scroll))
             .children(self.problem.clone().map(|problem| {

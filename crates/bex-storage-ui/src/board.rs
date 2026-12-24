@@ -316,6 +316,22 @@ impl Board {
         }
     }
 
+    /// What stands for a folder that somebody came out of: the folder itself if it has a tile, or else what it is in that
+    /// has one. The ring on the map is then around what is selected, and "Delete" doesn't take something inside of it.
+    pub fn shown_for(&self, node: NodeId) -> NodeId {
+        let mut nearest = node;
+        for up in std::iter::once(node).chain(self.tree.ancestors(node)) {
+            if up == self.at {
+                break;
+            }
+            nearest = up;
+            if self.words.contains_key(&up) {
+                break;
+            }
+        }
+        nearest
+    }
+
     /// The size that isn't shown, if it is much different. In S3 both are the same.
     fn other_size(&self, node: NodeId, format: &dyn Format) -> Option<SharedString> {
         let usage = self.tree.usage(node);

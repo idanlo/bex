@@ -4,14 +4,26 @@
 
 mod lab;
 
-use std::{collections::BTreeMap, thread, time::Duration};
+use std::{
+    collections::BTreeMap,
+    io::Read,
+    ops::{ControlFlow, Range},
+    sync::Arc,
+    thread,
+    time::Duration,
+};
 
 use bex_core::{
-    entry::{Attrs, Time},
-    error::{ErrorKind, Reason},
-    testing::{Op, at},
+    backend::{Backend, Caps, Sink, VolumeKey, WriteOpts},
+    entry::{Attrs, Entry, Extra, Time},
+    error::{Error, ErrorKind, Reason, Result},
+    job::{Cancel, JobCtl},
+    location::{ConnId, Location, Scheme},
+    path::LocalPath,
+    testing::{MemBackend, Op, at},
 };
 use bex_ops::*;
+use bex_platform::FastOps;
 use lab::*;
 
 /// Three files that meet another of the same name, one newer, one older, one the same, and one that meets nobody.
@@ -309,24 +321,95 @@ fn a_lost_connection_is_tried_again() {
 #[test]
 fn a_listing_that_breaks_off_goes_on() {
     for real in BOTH {
-        let lab = Lab::new(real);
-        for n in 0..50 {
-            lab.file(&format!(r"C:\in\{n:02}.txt"), "x");
+        type Start = fn() -> Request;
+        let moves: Start = || Request::move_to([at(r"C:\in")], at(r"D:\out"));
+        let merges: Start = || Request::move_to([at(r"C:\in")], at(r"C:\out"));
+        let copies: Start = || Request::copy([at(r"C:\in")], at(r"D:\out"));
+        let deletes: Start = || Request::delete([at(r"C:\in")]);
+        for (request, target) in [
+            (moves, r"D:\out\in"),
+            (merges, r"C:\out\in"),
+            (copies, r"D:\out\in"),
+            (deletes, ""),
+        ] {
+            if target.is_empty() && !real {
+                continue; // one call to the server
+            }
+            let lab = Lab::new(real);
+            for n in 0..50 {
+                lab.file(&format!(r"C:\in\{n:02}.txt"), "x");
+            }
+            lab.disk.add_dir(&at(r"C:\out\in"));
+            lab.disk.set_batch(10);
+            lab.disk.fail(Op::Batch, 4, ErrorKind::Other);
+            let job = lab.engine.start(request());
+            let questions = lab.asks(&job);
+            assert_eq!(problem(&questions[0]).at, at(r"C:\in"));
+            assert_eq!(job.status().progress.items_done, 30);
+            job.retry_problems();
+            // The first thirty may have gone, so nobody can count past them.
+            let outcome = lab.ends(&job);
+            assert_eq!((outcome.items, outcome.skipped), (51, 0), "{outcome:?}");
+            assert_eq!(lab.below(target).len() % 50, 0);
+            let stays = lab.disk.stat(&at(r"C:\in")).is_ok();
+            assert_eq!(stays, job.about().kind == JobKind::Copy);
         }
-        lab.disk.set_batch(10);
-        lab.disk.fail(Op::Batch, 4, ErrorKind::Other);
-        let job = lab
-            .engine
-            .start(Request::move_to([at(r"C:\in")], at(r"D:\out")));
+    }
+}
+
+#[test]
+fn what_comes_into_a_folder_while_it_moves_is_told() {
+    for target in [r"D:\out", r"C:\out"] {
+        let lab = Lab::new(true);
+        lab.tree();
+        lab.disk.add_dir(&at(r"C:\out\in\sub"));
+        // After the listing of `sub`, which is what makes it late.
+        let disk = lab.disk.clone();
+        *lab.crowd.after_copy.lock().unwrap() = Some(Box::new(move |to| {
+            if to.to_string().ends_with("b.txt") {
+                disk.add_file(&at(r"C:\in\sub\late.txt"), "late");
+            }
+            Ok(())
+        }));
+        let request = Request::move_to([at(r"C:\in")], at(target));
+        let outcome = lab.run(request);
+        assert_eq!(lab.below(r"C:\in"), ["sub", r"sub\late.txt"], "{target}");
+        assert_eq!(outcome.problem_count, 1);
+        let problem = &outcome.problems[0];
+        assert_eq!(
+            (problem.kind, &problem.at),
+            (ProblemKind::Changed, &at(r"C:\in\sub"))
+        );
+    }
+}
+
+/// `E:` can't hold a second stream. A copy leaves the original as it is, so only a move has to ask.
+#[test]
+fn a_move_that_would_lose_data_asks() {
+    for to in [r"E:\out", "s3://bucket/x/"] {
+        let lab = Lab::new(true);
+        for name in ["plain.txt", "streams 1.txt", "streams 2.txt"] {
+            lab.file(&format!(r"C:\in\{name}"), "x");
+        }
+        assert_eq!(
+            lab.run(Request::copy([at(r"C:\in")], at(to))).problem_count,
+            0
+        );
+        let move_to = || Request::move_to([at(r"C:\in")], at(to)).on_conflict(OnConflict::Replace);
+        let job = lab.engine.start(move_to());
         let questions = lab.asks(&job);
-        assert_eq!(problem(&questions[0]).at, at(r"C:\in"));
-        assert_eq!(lab.below(r"D:\out\in").len(), 30);
-        assert!(!job.status().progress.items_done.is_multiple_of(51));
-        job.retry_problems();
-        // The first thirty have gone, so counting past them leaves some behind. They are not lost, only not moved.
-        let outcome = lab.ends(&job);
-        let (there, here) = (lab.below(r"D:\out\in").len(), lab.below(r"C:\in").len());
-        assert_eq!(there + here, 50, "{outcome:?}");
+        assert_eq!(questions.len(), 2);
+        assert_eq!(lab.below(r"C:\in").len(), 2);
+        assert!(!job.answer(questions[0].id, Answer::ChangeAnyway));
+        for (question, answer) in questions.iter().zip([Answer::GoOn, Answer::Skip]) {
+            assert_eq!(problem(question).kind, ProblemKind::LosesData);
+            assert!(job.answer(question.id, answer));
+        }
+        assert_eq!(lab.ends(&job).skipped, 1);
+        assert_eq!(lab.below(r"C:\in").len(), 1);
+        let outcome = lab.run(move_to().on_error(OnError::Skip));
+        assert_eq!(outcome.problems[0].kind, ProblemKind::LosesData);
+        assert_eq!(lab.below(r"C:\in").len(), 1);
     }
 }
 
@@ -473,6 +556,65 @@ fn a_folder_that_only_administrators_may_delete() {
     );
 }
 
+/// The question names what is locked. Windows only says that it was refused.
+#[test]
+fn what_the_administrator_is_needed_for() {
+    let locked = |request: Request, lock: &dyn Fn(&bex_core::testing::MemBackend)| {
+        let lab = Lab::new(true);
+        lab.file(r"C:\in\a.txt", "x");
+        lab.file(r"C:\locked\b.txt", "x");
+        lock(&lab.disk);
+        let job = lab.engine.start(request);
+        let questions = lab.asks(&job);
+        let problem = problem(&questions[0]);
+        assert_eq!(problem.kind, ProblemKind::NoPermission);
+        assert!(problem.can_elevate);
+        problem.error.location().cloned().unwrap()
+    };
+    let denied = ErrorKind::AccessDenied;
+    let (free, taken) = (r"C:\in\a.txt", r"C:\locked\b.txt");
+    let copy = || Request::copy([at(free)], at(r"D:\out"));
+    let move_to = |item| Request::move_to([at(item)], at(r"C:\out"));
+
+    let there = locked(copy(), &|disk| {
+        disk.refuse(&at(r"D:\out\a.txt"), Some(denied))
+    });
+    assert_eq!(there, at(r"D:\out"));
+    let unreadable = locked(copy(), &|disk| {
+        for nth in [1, 2] {
+            disk.fail(Op::OpenRead, nth, denied);
+        }
+    });
+    assert_eq!(unreadable, at(free));
+    let there = locked(move_to(free), &|disk| {
+        disk.refuse(&at(r"C:\out\a.txt"), Some(denied));
+    });
+    assert_eq!(there, at(r"C:\out"));
+    let stuck = locked(move_to(taken), &|disk| disk.fail(Op::Rename, 1, denied));
+    assert_eq!(stuck, at(taken));
+    let new = Request::new_folder(at(r"C:\out"), "New".into());
+    let there = locked(new, &|disk| disk.refuse(&at(r"C:\out\New"), Some(denied)));
+    assert_eq!(there, at(r"C:\out"));
+}
+
+/// Windows can't be asked to go on in the middle of a folder, so that must not be offered.
+#[test]
+fn a_folder_that_cannot_be_read() {
+    let lab = Lab::new(true);
+    lab.file(r"C:\in\a.txt", "x");
+    lab.disk
+        .refuse(&at(r"C:\in\"), Some(ErrorKind::AccessDenied));
+    let job = lab
+        .engine
+        .start(Request::copy([at(r"C:\in")], at(r"D:\out")));
+    let questions = lab.asks(&job);
+    let problem = problem(&questions[0]);
+    assert_eq!(
+        (problem.kind, problem.can_elevate),
+        (ProblemKind::NoPermission, false)
+    );
+}
+
 #[test]
 fn an_item_is_never_replaced_by_itself() {
     // `X:` leads to `C:`, as with `subst`. Replacing and then deleting the source would lose the file.
@@ -488,6 +630,166 @@ fn an_item_is_never_replaced_by_itself() {
     lab.ends(&job);
     assert_eq!(lab.text(r"C:\in\a.txt").unwrap(), "precious");
     assert_eq!(lab.text(r"X:\in\a.txt").unwrap(), "precious");
+}
+
+/// `C:\in\team` shared as the drive `S:`. Windows can't look above the top of a share, so nothing tells beforehand
+/// that a folder on it is inside `C:\in`.
+struct Share(MemBackend);
+
+fn behind(at_: &Location) -> Location {
+    let text = at_.to_string();
+    text.strip_prefix(r"S:\")
+        .map_or(at_.clone(), |rest| at(&format!(r"C:\in\team\{rest}")))
+}
+
+impl Backend for Share {
+    fn caps(&self) -> Caps {
+        self.0.caps()
+    }
+    fn volume(&self, at: &Location) -> VolumeKey {
+        self.0.volume(at)
+    }
+    fn list(
+        &self,
+        at: &Location,
+        cancel: &Cancel,
+        sink: &mut dyn FnMut(Vec<Entry>) -> ControlFlow<()>,
+    ) -> Result<()> {
+        self.0.list(&behind(at), cancel, sink)
+    }
+    fn stat(&self, at: &Location) -> Result<Entry> {
+        self.0.stat(&behind(at))
+    }
+    fn open_read(&self, at: &Location, range: Option<Range<u64>>) -> Result<Box<dyn Read + Send>> {
+        self.0.open_read(&behind(at), range)
+    }
+    fn open_write(&self, at: &Location, options: &WriteOpts) -> Result<Box<dyn Sink + '_>> {
+        self.0.open_write(&behind(at), options)
+    }
+    fn create_dir(&self, at: &Location) -> Result<()> {
+        self.0.create_dir(&behind(at))
+    }
+    fn delete(&self, at: &Location) -> Result<()> {
+        self.0.delete(&behind(at))
+    }
+    fn delete_many(
+        &self,
+        items: &[Location],
+        cancel: &Cancel,
+        each: &mut dyn FnMut(u64, &Location) -> ControlFlow<()>,
+    ) -> Result<Vec<(Location, Error)>> {
+        let items: Vec<_> = items.iter().map(behind).collect();
+        self.0.delete_many(&items, cancel, each)
+    }
+}
+
+struct ShareFast(MemFast);
+
+impl FastOps for ShareFast {
+    fn is_same(&self, a: &LocalPath, b: &LocalPath) -> Result<bool> {
+        let behind = |path: &LocalPath| behind(&Location::Local(path.clone()));
+        Ok(behind(a).is_same(&behind(b)))
+    }
+    fn is_inside(&self, _: &LocalPath, _: &LocalPath) -> Result<bool> {
+        Ok(false)
+    }
+    fn rename(&self, from: &LocalPath, to: &LocalPath, replace: bool) -> Result<()> {
+        self.0.rename(from, to, replace)
+    }
+    fn copy(
+        &self,
+        from: &LocalPath,
+        to: &LocalPath,
+        replace: bool,
+        job: &JobCtl,
+        progress: &mut dyn FnMut(u64) -> ControlFlow<()>,
+    ) -> Result<()> {
+        self.0.copy(from, to, replace, job, progress)
+    }
+    fn delete(&self, path: &LocalPath) -> Result<()> {
+        self.0.delete(path)
+    }
+    fn is_link(&self, path: &LocalPath) -> Result<bool> {
+        self.0.is_link(path)
+    }
+}
+
+#[test]
+fn a_copy_never_goes_into_itself_through_a_share() {
+    for merge in [false, true] {
+        let lab = Lab::with(false, |setup| {
+            let disk = MemBackend::new();
+            for (path, text) in [(r"C:\in\a.txt", "a"), (r"C:\in\team\b.txt", "b")] {
+                disk.add_file(&at(path), text);
+            }
+            if merge {
+                disk.add_file(&at(r"C:\in\team\in\old.txt"), "old");
+            }
+            setup.fast_ops = Arc::new(ShareFast(MemFast(disk.clone(), Arc::default())));
+            let disk = Arc::new(Share(disk));
+            let scheme = Scheme::Local;
+            setup
+                .backends
+                .register(scheme, move |_, _| Ok(disk.clone()));
+        });
+        let job = lab.engine.start(Request::copy([at(r"C:\in")], at(r"S:\")));
+        let questions = lab.asks(&job);
+        assert_eq!(questions.len(), 1, "{questions:?}");
+        assert_eq!(problem(&questions[0]).kind, ProblemKind::IntoItself);
+        assert_eq!(problem(&questions[0]).at, at(r"C:\in\team\in"));
+        job.skip_problems();
+        let outcome = lab.ends(&job);
+        assert_eq!(
+            (outcome.items, outcome.skipped),
+            (4, 1),
+            "the rest is there"
+        );
+    }
+}
+
+#[test]
+fn an_object_is_not_deleted_as_its_own_original() {
+    // Two connections to one server. The copy has replaced the original: same content, same version, a new date.
+    let lab = Lab::new(false);
+    let place = |conn: &str| Location::S3 {
+        conn: ConnId::new(conn),
+        bucket: "bucket".into(),
+        key: "a.txt".into(),
+    };
+    let day = |day: i64| Time::from_unix(day * 86_400, 0);
+    let describe = |conn: &str, date: i64| {
+        lab.cloud.edit(&place(conn), |entry| {
+            entry.modified = day(date);
+            entry.extra = Some(Arc::new(Extra {
+                version: Some("same".into()),
+                ..Extra::default()
+            }));
+        });
+    };
+    for one_server in [true, false] {
+        for conn in ["work", "admin"] {
+            lab.cloud.add_file(&place(conn), "precious");
+            describe(conn, 1);
+        }
+        let copying = lab.cloud.stall(Op::CopyNative, 1);
+        let to = place("admin").parent().unwrap();
+        let request = Request::move_to([place("work")], to).on_conflict(OnConflict::Replace);
+        let job = lab.engine.start(request.on_error(OnError::Skip));
+        copying.wait();
+        if one_server {
+            lab.cloud
+                .edit(&place("work"), |entry| entry.modified = day(9));
+        }
+        copying.release();
+        let outcome = lab.ends(&job);
+        let kinds: Vec<_> = outcome.problems.iter().map(|p| p.kind).collect();
+        assert_eq!(
+            lab.cloud.content(&place("work")).is_some(),
+            one_server,
+            "{kinds:?}"
+        );
+        assert_eq!(kinds == [ProblemKind::IntoItself], one_server);
+    }
 }
 
 #[test]

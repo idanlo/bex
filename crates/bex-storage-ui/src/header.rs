@@ -344,7 +344,7 @@ impl Render for Header {
                             .control("storage.summary", Role::Heading, words.headline.clone())
                             .type_subtitle(&theme.fonts)
                             .text_color(colors.text_fill_color_primary)
-                            .child(words.headline.clone()),
+                            .child(bex_ui::name_from_left(words.headline.clone())),
                     )
                     .child(
                         div()

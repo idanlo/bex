@@ -11,7 +11,7 @@ use gpui::{
     Action, App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle, Global,
     InteractiveElement as _, IntoElement, MouseButton, NavigationDirection, ParentElement as _,
     Pixels, Render, Role, SharedString, StyleRefinement, Styled as _, Subscription, WeakEntity,
-    Window, WindowControlArea, WindowId, div, prelude::FluentBuilder as _, px,
+    Window, WindowControlArea, WindowId, div, prelude::FluentBuilder as _,
 };
 
 use crate::{
@@ -29,9 +29,6 @@ use crate::{
     status_bar::StatusBar,
     tab_strip::TabStrip,
 };
-
-/// How many closed tabs can be opened again.
-const CLOSED_TABS_KEPT: usize = 20;
 
 /// Something changed that more than one part of the window shows.
 ///
@@ -133,7 +130,6 @@ pub struct Workbench {
     active: usize,
     /// How many tabs were opened next to the current one since it came to the front.
     opened_after_active: usize,
-    closed: VecDeque<TabRequest>,
     closing: Option<Closing>,
     title: SharedString,
 
@@ -202,11 +198,6 @@ impl Workbench {
             tabs: Vec::new(),
             active: 0,
             opened_after_active: 0,
-            closed: AppState::get(cx)
-                .closed_tabs
-                .iter()
-                .map(session::tab_request)
-                .collect(),
             closing: None,
             title: SharedString::default(),
             tab_strip: cx.new(|cx| TabStrip::new(&this, window, cx)),
@@ -318,9 +309,9 @@ impl Workbench {
             .collect()
     }
 
-    /// Whether [`Workbench::reopen_closed_tab`] has something to open.
-    pub fn has_closed_tabs(&self) -> bool {
-        !self.closed.is_empty()
+    /// Whether [`Workbench::reopen_closed_tab`] has something to open. All windows share the closed tabs.
+    pub fn has_closed_tabs(&self, cx: &App) -> bool {
+        !AppState::get(cx).closed_tabs.is_empty()
     }
 
     /// What it takes to open this window again.
@@ -666,10 +657,6 @@ impl Workbench {
             workbench.tabs.remove(index);
             if let Some(request) = request {
                 AppState::update(cx, |state| state.tab_closed(session::tab_state(&request)));
-                workbench.closed.push_back(request);
-                if workbench.closed.len() > CLOSED_TABS_KEPT {
-                    workbench.closed.pop_front();
-                }
             }
             let was_active = index == workbench.active;
             if index < workbench.active {
@@ -805,15 +792,38 @@ impl Workbench {
                     (None, guard(&workbench, window, cx))
                 }
             };
-            match (decision, tab) {
-                (
-                    CloseDecision::Ask {
-                        title,
-                        message,
-                        confirm,
-                    },
-                    _,
-                ) => {
+            let id = if tab.is_some() {
+                "closetab"
+            } else {
+                "closewindow"
+            };
+            let question = match decision {
+                CloseDecision::Close => None,
+                CloseDecision::Ask {
+                    title,
+                    message,
+                    confirm,
+                } => {
+                    let dialog = Dialog::new(id, title, confirm).message(message);
+                    Some((dialog, DialogAnswer::Primary, None))
+                }
+                CloseDecision::AskOrWait {
+                    title,
+                    message,
+                    wait,
+                    on_wait,
+                    confirm,
+                    stay,
+                } => {
+                    let dialog = Dialog::new(id, title, wait)
+                        .message(message)
+                        .secondary(confirm)
+                        .cancel(stay);
+                    Some((dialog, DialogAnswer::Secondary, Some(on_wait)))
+                }
+            };
+            match (question, tab) {
+                (Some((dialog, closes, on_wait)), _) => {
                     // The person should see what they are asked about.
                     if let Some(index) = tab.and_then(|id| workbench.read(cx).index_of(id)) {
                         let previous = workbench.read(cx).active;
@@ -821,18 +831,13 @@ impl Workbench {
                             Self::show_tab(&workbench, index, Some(previous), window, cx);
                         }
                     }
-                    let id = if tab.is_some() {
-                        "closetab"
-                    } else {
-                        "closewindow"
-                    };
                     let this = this.clone();
-                    let mut dialog = Dialog::new(id, title, confirm).message(message).on_answer(
-                        move |answer, window, cx| {
-                            let close = answer == DialogAnswer::Primary;
-                            Self::close_answered(&this, tab, close, window, cx);
-                        },
-                    );
+                    let mut dialog = dialog.on_answer(move |answer, window, cx| {
+                        Self::close_answered(&this, tab, answer == closes, window, cx);
+                        if let (DialogAnswer::Primary, Some(on_wait)) = (answer, on_wait) {
+                            (on_wait.0)(window, cx);
+                        }
+                    });
                     if let Some(tab) = tab {
                         dialog = dialog.for_tab(tab);
                     }
@@ -843,10 +848,10 @@ impl Workbench {
                         }
                     });
                 }
-                (CloseDecision::Close, Some(tab)) if !whole_window => {
+                (None, Some(tab)) if !whole_window => {
                     Self::let_tab_go(this, tab, window, cx);
                 }
-                (CloseDecision::Close, _) => {}
+                (None, _) => {}
             }
         }
     }
@@ -952,15 +957,12 @@ impl Workbench {
         cx.emit(WorkbenchEvent::TabsChanged);
     }
 
-    /// Opens the tab that was closed last.
+    /// Opens the tab that was closed last, in whichever window that was.
     pub fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(request) = self.closed.pop_back() {
-            AppState::update(cx, |state| {
-                let tab = session::tab_state(&request);
-                if let Some(at) = state.closed_tabs.iter().rposition(|other| *other == tab) {
-                    state.closed_tabs.remove(at);
-                }
-            });
+        let mut last = None;
+        AppState::update(cx, |state| last = state.closed_tabs.pop());
+        if let Some(tab) = last {
+            let request = session::tab_request(&tab);
             self.open_tab(request, TabPosition::End, true, window, cx);
         }
     }
@@ -1577,15 +1579,9 @@ impl Workbench {
         Self::open_beside(tab, window, cx);
     }
 
-    /// Opens another window, one step down and to the right, as Windows places a second one, so that both can be seen.
+    /// Opens another window, one step further, so that both can be seen.
     fn open_beside(tab: Option<TabRequest>, window: &mut Window, cx: &mut App) {
-        let bounds = match window.window_bounds() {
-            gpui::WindowBounds::Windowed(mut bounds) => {
-                bounds.origin += gpui::point(px(26.), px(26.));
-                Some(gpui::WindowBounds::Windowed(bounds))
-            }
-            _ => None,
-        };
+        let bounds = crate::window::beside(window.window_bounds(), cx);
         crate::window::open_and_forget(
             WindowRequest {
                 tabs: tab.into_iter().collect(),

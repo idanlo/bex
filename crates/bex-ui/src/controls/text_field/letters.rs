@@ -46,13 +46,13 @@ pub(super) struct Letters {
 }
 
 impl Letters {
-    /// `text` is what `line` was shaped from.
-    pub(super) fn new(text: &str, line: &LineLayout) -> Self {
+    /// `line` was shaped from `text`, with `in_front` bytes before it that nobody sees.
+    pub(super) fn new(text: &str, line: &LineLayout, in_front: usize) -> Self {
         let glyphs = line
             .runs
             .iter()
             .flat_map(|run| run.glyphs.iter())
-            .map(|glyph| (glyph.index, glyph.position.x));
+            .filter_map(|glyph| Some((glyph.index.checked_sub(in_front)?, glyph.position.x)));
         Self::from_glyphs(text, glyphs, line.width)
     }
 
@@ -211,13 +211,14 @@ fn divide(
     sides(sharing - 1)
 }
 
-/// For each byte whether it is part of text that runs from right to left. Empty when nothing does.
+/// For each byte whether it is part of text that runs from right to left. Empty when nothing does. The line as a whole
+/// runs from left to right.
 fn directions(text: &str) -> Vec<bool> {
     // Hebrew is the first script that runs leftwards, at U+0590, and nearly every name ends before it.
     if text.chars().all(|c| c < '\u{590}') {
         return Vec::new();
     }
-    let bidi = unicode_bidi::BidiInfo::new(text, None);
+    let bidi = unicode_bidi::BidiInfo::new(text, Some(unicode_bidi::Level::ltr()));
     let mut leftwards = vec![false; text.len()];
     for paragraph in &bidi.paragraphs {
         for (byte, level) in bidi
@@ -291,6 +292,21 @@ mod tests {
             "b, the space and the first Hebrew letter"
         );
         assert_eq!(line.cover(&(0..9)), [px(0.)..px(60.)]);
+    }
+
+    #[test]
+    fn a_hebrew_name_has_its_extension_at_the_right() {
+        // "של.txt" as every name is drawn: ל ש . t x t
+        let line = letters("של.txt", &[2, 0, 4, 5, 6, 7]);
+        assert_eq!(line.caret(0), px(20.), "before the first Hebrew letter");
+        assert_eq!(line.caret(2), px(10.));
+        assert_eq!(line.caret(4), px(0.), "behind the last one");
+        assert_eq!(line.caret(5), px(30.), "behind the dot");
+        assert_eq!(line.caret(8), px(60.));
+        assert_eq!(line.nearest(px(1.)), 4);
+        assert_eq!(line.nearest(px(59.)), 8);
+        assert_eq!(line.cover(&(0..4)), [px(0.)..px(20.)], "without extension");
+        assert_eq!(line.cover(&(0..8)), [px(0.)..px(60.)]);
     }
 
     #[test]

@@ -57,6 +57,8 @@ impl Places for StdPlaces {
             root,
             kind: DriveKind::Fixed,
             remote: None,
+            label: None,
+            connected: true,
         })
         .into_iter()
         .collect()

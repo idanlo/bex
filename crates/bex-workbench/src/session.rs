@@ -17,7 +17,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AppSettings, AppState, Destination, TabEvent, TabRequest, WindowRequest, Workbench,
-    WorkbenchEvent, addresses::Addresses, open_window, window::open,
+    WorkbenchEvent,
+    addresses::Addresses,
+    open_window,
+    window::{beside, open},
 };
 
 /// Dragging a window or a splitter changes something with every frame. This long after the first change all is written.
@@ -49,8 +52,19 @@ pub(crate) fn init(cx: &mut App) {
         }
         let session = cx.global_mut::<Session>();
         // The last one stays: it is the one that comes back.
-        if session.windows.len() > 1 {
-            session.windows.retain(|(window, ..)| *window != id);
+        if session.windows.len() > 1
+            && let Some(at) = session
+                .windows
+                .iter()
+                .position(|(window, ..)| *window == id)
+        {
+            let (.., closed) = session.windows.remove(at);
+            // The tabs of the others can be opened again, one after the other in the order they had.
+            AppState::update(cx, |state| {
+                for tab in closed.tabs.into_iter().rev() {
+                    state.tab_closed(tab);
+                }
+            });
             write_down(cx);
         }
     })
@@ -408,7 +422,8 @@ fn move_back(
     }
 }
 
-fn owner(window: AnyWindowHandle, cx: &mut App) -> Owner {
+/// For Windows' own dialogs. It has none while something of the window is being updated.
+pub(crate) fn owner(window: AnyWindowHandle, cx: &mut App) -> Owner {
     // Not for the whole file: `Window` has a method of its own with the same name.
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     window
@@ -421,24 +436,25 @@ fn owner(window: AnyWindowHandle, cx: &mut App) -> Owner {
         .unwrap_or(Owner::NONE)
 }
 
+/// The window that was used last. While another program is in front, as when Bex is started from there, none is active.
+fn last_in_front(cx: &App) -> Option<AnyWindowHandle> {
+    let session = cx.try_global::<Session>();
+    let last = session.and_then(|session| session.windows.last());
+    last.map(|(_, window, _)| *window)
+}
+
 /// Opens a new window for another start of `bex.exe`, and brings it to the front. The task ends when it is there.
 pub fn open_launched(launch: LaunchRequest, cx: &mut App) -> Task<()> {
     let looking = find_places(launch, LAUNCH_PATIENCE * 5, cx);
     cx.spawn(async move |cx| {
         let tabs = looking.await;
         let opening = cx.update(|cx| {
-            let front = cx.active_window().and_then(|window| {
+            let front = last_in_front(cx).and_then(|window| {
                 window
                     .update(cx, |_, window, _| window.window_bounds())
                     .ok()
             });
-            let bounds = match front {
-                Some(WindowBounds::Windowed(mut bounds)) => {
-                    bounds.origin += point(px(26.), px(26.));
-                    Some(WindowBounds::Windowed(bounds))
-                }
-                _ => None,
-            };
+            let bounds = front.and_then(|front| beside(front, cx));
             let active = tabs.len().saturating_sub(1);
             open_window(
                 WindowRequest {
@@ -470,11 +486,14 @@ fn find_places(launch: LaunchRequest, patience: Duration, cx: &mut App) -> Task<
         return Task::ready(Vec::new());
     };
     cx.spawn(async move |cx| {
+        // All at once: several on servers that are off take no longer than one.
+        let looking = launch.open.iter().map(|text| {
+            let (addresses, base, mut cx) = (&addresses, base.as_ref(), cx.clone());
+            async move { addresses.find_place(text, base, patience, &mut cx).await }
+        });
+        let places = futures::future::join_all(looking).await;
         let mut tabs = Vec::new();
-        for text in launch.open {
-            let found = addresses
-                .find_place(&text, base.as_ref(), patience, cx)
-                .await;
+        for (text, found) in launch.open.iter().zip(places) {
             let Some(Destination::Place { location, select }) = found else {
                 log::warn!("there is no {text:?} to open");
                 continue;

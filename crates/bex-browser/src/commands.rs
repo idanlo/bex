@@ -7,8 +7,8 @@ use bex_platform::{FileIntent, OpenAs, Owner};
 use bex_ui::IconName;
 use bex_workbench::{
     AppSettings, AppState, Availability, BarItem, BarMenu, Command, CommandBarLayout, CommandScope,
-    Dialog, MenuEntry, MenuItem, MenuItemKind, OpenIn, TabItem as _, Workbench, register_action,
-    register_command, show_dialog,
+    Dialog, DialogAnswer, MenuEntry, MenuItem, MenuItemKind, OpenIn, SelectedItem, TabItem as _,
+    Workbench, register_action, register_command, show_dialog,
 };
 use gpui::{
     App, AppContext as _, AsyncApp, Context, InteractiveElement, SharedString, Task, WeakEntity,
@@ -92,6 +92,9 @@ actions!(
 
 type Tab = WeakEntity<FilesTab>;
 
+/// More items than this are not opened without a question, as in Explorer.
+const MANY: usize = 15;
+
 pub(crate) fn tab_of(scope: &CommandScope) -> Option<gpui::Entity<FilesTab>> {
     scope.tab_as::<FilesTab>()
 }
@@ -116,7 +119,7 @@ fn in_folder(scope: &CommandScope, cx: &App) -> Availability {
 
 /// Something is selected, in a folder where things can be changed.
 pub(crate) fn can_change(scope: &CommandScope, cx: &App) -> Availability {
-    if can_add(scope, cx) == Availability::Enabled {
+    if tab_of(scope).is_some_and(|tab| tab.read(cx).changeable().is_some()) {
         has_selection(scope, cx)
     } else {
         Availability::Disabled
@@ -486,7 +489,11 @@ impl FilesTab {
 
     /// Esc: the first of these that applies (ux-spec.md, section 2).
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.cancel_marquee(cx) || self.stop_loading(cx) || self.cancel_cut(window, cx) {
+        if self.cancel_marquee(cx)
+            || self.end_search(cx)
+            || self.stop_loading(cx)
+            || self.cancel_cut(window, cx)
+        {
             return;
         }
         self.typed.forget();
@@ -517,6 +524,31 @@ impl FilesTab {
             Some(thing) if self.listing.is_none() => vec![thing.item()],
             _ => self.selection(cx).items(),
         };
+        if items.len() > MANY {
+            let tab = cx.weak_entity();
+            let title = format!("Open {}?", crate::words::items(items.len() as u64));
+            let dialog = Dialog::new("open_many", title, "Open")
+                .message("Each file opens in its app, and each folder in a tab.")
+                .for_tab(cx.entity_id())
+                .on_answer(move |answer, window, cx| {
+                    if answer == DialogAnswer::Primary {
+                        tab.update(cx, |tab, cx| tab.open_items(items, open_in, window, cx))
+                            .ok();
+                    }
+                });
+            show_dialog(dialog, window, cx);
+            return;
+        }
+        self.open_items(items, open_in, window, cx);
+    }
+
+    fn open_items(
+        &mut self,
+        items: Vec<SelectedItem>,
+        open_in: OpenIn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut folders = Vec::new();
         let mut files = Vec::new();
         for item in items {
@@ -630,7 +662,10 @@ impl FilesTab {
             ErrorKind::Auth => {
                 format!("“{name}” is in a protected archive. Extract the archive to open it.")
             }
-            _ => format!("Windows says: {error}"),
+            _ => match crate::words::system(error) {
+                Some(text) => format!("Windows says: {text}"),
+                None => "Windows doesn't say why.".into(),
+            },
         };
         let dialog = Dialog::new("open", format!("Can't open “{name}”"), "Close")
             .message(text)

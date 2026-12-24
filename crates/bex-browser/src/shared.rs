@@ -76,7 +76,8 @@ impl Shared {
 
 pub(crate) fn install(services: BrowserServices, cx: &mut App) {
     let icons = cx.new(|cx| Icons::new(&services.platform, cx));
-    let places = cx.new(|cx| Places::new(&services, icons.clone(), cx));
+    let asked = crate::ahead::take_places(cx);
+    let places = cx.new(|cx| Places::new(&services, icons.clone(), asked, cx));
     let work = cx.new(|cx| Work::new(&services.ops, cx));
     let clipboard = cx.new(|cx| OnClipboard::new(services.platform.clipboard.clone(), cx));
     cx.set_global(Shared {

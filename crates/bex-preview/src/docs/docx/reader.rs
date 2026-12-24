@@ -962,7 +962,7 @@ fn is_transparent(name: &str) -> bool {
 }
 
 /// The address in `HYPERLINK "https://example.com" \o "tip"`.
-fn link_of(instruction: &str) -> Option<Arc<str>> {
+pub(in crate::docs) fn link_of(instruction: &str) -> Option<Arc<str>> {
     let rest = instruction.trim().strip_prefix("HYPERLINK")?.trim_start();
     let address = match rest.strip_prefix('"') {
         Some(quoted) => quoted.split('"').next()?,
@@ -1021,7 +1021,7 @@ fn is_private(c: char) -> bool {
 }
 
 /// Symbol and Wingdings have their signs where other fonts have nothing. Those that documents use, as what they are.
-fn symbol(c: char) -> Option<char> {
+pub(in crate::docs) fn symbol(c: char) -> Option<char> {
     if !is_private(c) {
         return Some(c);
     }

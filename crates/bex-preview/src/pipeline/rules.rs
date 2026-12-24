@@ -12,11 +12,13 @@ pub struct Rules {
     /// A selection this long after the one before is loaded in full at once: a single key press gets its preview
     /// without waiting.
     pub at_once_after: Duration,
-    /// Otherwise the full tier waits until the selection has rested for this long.
+    /// Otherwise what takes longer than a held key waits until the selection has rested for this long. What is as
+    /// quick as that is loaded for every item that a worker gets to, also while the key repeats.
     pub rest: Duration,
     /// The same for loads that cost [`Heavy`](crate::Cost::Heavy).
     pub heavy_rest: Duration,
-    /// Rest before neighbours are loaded ahead.
+    /// Rest before neighbours are loaded ahead. While the selection moves on, the one after the next is loaded without:
+    /// it is there by the time it is selected, which the next one would not be.
     pub prefetch_rest: Duration,
     /// Rest after the last change of the preview's size, before pictures are decoded again for it.
     pub resize_rest: Duration,
@@ -30,9 +32,11 @@ pub struct Rules {
     pub reload_most: Duration,
     /// A load that has not ended after this long is given up for a newer version of the file.
     pub reload_patience: Duration,
-    /// How long the previous preview stays while the next one loads, counted from when it may begin.
+    /// How long a preview stays after its item is no longer selected, if nothing else can be shown. Counted from then
+    /// and not from the newest selection: with a held key it would otherwise stand under the name of every file that
+    /// goes by.
     pub hold_previous: Duration,
-    /// When a preview that is still loading may say so. Counted like `hold_previous`.
+    /// When a preview that is still loading may say so, counted from when it may begin.
     pub spinner: Duration,
     /// How long a decoder may take to react to being cancelled before its thread is given up.
     pub stuck: Duration,
@@ -62,6 +66,9 @@ pub struct Rules {
     pub largest_remote: u64,
     /// Whether neighbours are loaded ahead at all. Off while Windows saves energy.
     pub prefetch: bool,
+    /// Whether the UI's browser control is running. Then a web page is shown as fast as anything else, and its source
+    /// isn't needed to pass the time.
+    pub warm_browser: bool,
 }
 
 impl Default for Rules {
@@ -93,6 +100,7 @@ impl Default for Rules {
             largest_share: 64 << 20,
             largest_remote: 8 << 20,
             prefetch: true,
+            warm_browser: false,
         }
     }
 }

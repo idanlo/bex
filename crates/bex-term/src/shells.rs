@@ -297,6 +297,13 @@ pub(crate) fn cmd_prompt(prompt: &str, secret: &str) -> String {
 ///
 /// Where a company allows only its own programs, PowerShell doesn't let scripts call .NET. `Write-Host` works there,
 /// but ends up in transcripts.
+///
+/// PSReadLine makes the last letters of the prompt red while there is a mistake in the line. It finds out for itself
+/// which those are, once, but not from inside the function that is wrapped here. So it is told, unless the person did.
+/// It only works for a prompt that ends with these letters, without a mark after them.
+///
+/// Without PSReadLine, removed after the start, the wrapped function reads nothing and PowerShell reads the line itself.
+/// No command has started then.
 const POWERSHELL_PROMPT: &str = concat!(
     "$global:__bex=@{prompt=$function:prompt;read=$function:PSConsoleHostReadLine;ran=$false;told=$false;",
     "here={",
@@ -312,13 +319,17 @@ const POWERSHELL_PROMPT: &str = concat!(
     "$e=[string][char]27;$st=$e+'\\';$out='';",
     "if($global:__bex.ran){",
     "$out+=$e+']133;D;'+$(if($ok){0}elseif($code){$code}else{1})+$st};",
-    "$global:__bex.ran=$true;$global:__bex.told=$true;",
+    "$first=-not $global:__bex.ran;$global:__bex.ran=$true;$global:__bex.told=$true;",
     "$out+=& $global:__bex.here;",
     "$global:LASTEXITCODE=$code;",
     "if(-not $ok){Write-Error 'x' -ErrorAction Ignore};",
     "$text=(& $global:__bex.prompt) -join ' ';",
+    "if($first -and $global:__bex.read -and $text -match '^[^\\x1b]*?(\\S\\s*)$' ",
+    "-and $ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage'){",
+    "$set=[Microsoft.PowerShell.PSConsoleReadLine]::GetOptions();",
+    "if(-not $set.PromptText){$set.PromptText=$Matches[1]}};",
     "$global:LASTEXITCODE=$code;",
-    "$out+$text+$e+']133;B'+$st};",
+    "$out+$text};",
     "if($global:__bex.read){function global:PSConsoleHostReadLine{",
     "$ok=$?;Set-StrictMode -Off;",
     "$e=[string][char]27;$st=$e+'\\';",
@@ -327,7 +338,7 @@ const POWERSHELL_PROMPT: &str = concat!(
     "$global:__bex.told=$false;",
     "if(-not $ok){Write-Error 'x' -ErrorAction Ignore};",
     "$line=& $global:__bex.read;",
-    "& $global:__bex.say ($e+']133;C'+$st);",
+    "if($null -ne $line){& $global:__bex.say ($e+']133;C'+$st)};",
     "$line}}",
 );
 
@@ -454,6 +465,7 @@ mod tests {
         assert!(line(&start).starts_with(" -NoLogo -NoExit -Command \"$global:__bex="));
         assert_eq!(start.folder, launch.folder);
         assert!(!POWERSHELL_PROMPT.contains('"'));
+        assert!(POWERSHELL_PROMPT.contains("$out+$text};"), "PSReadLine");
         assert!(line(&start).contains("aid=s3cret") && !line(&start).contains("SECRET"));
         launch.command = Some("Write-Host \"a b\"".into());
         assert_eq!(

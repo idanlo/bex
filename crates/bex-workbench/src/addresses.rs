@@ -1,5 +1,5 @@
 //! What text in the address bar means on a real computer: paths, `..\releases`, `%TEMP%`, `~`, `shell:downloads`,
-//! `notepad notes.txt`. ux-spec.md section 5 has the table.
+//! `file:///C:/My%20files`, `notepad notes.txt`. ux-spec.md section 5 has the table.
 //!
 //! Every question to a disk or a server is asked on a thread that belongs to that drive or share. A server that does not
 //! answer therefore holds up its own thread and nothing else, and one more question waits behind it at the most.
@@ -7,20 +7,19 @@
 use std::{
     cell::RefCell,
     collections::HashMap,
-    path::PathBuf,
-    process::Command,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 
 use bex_core::{
-    Attrs, Backends, Cancel, ConnId, Entry, Error, ErrorKind, Kind, LocalPath, Location, Name,
-    Reason, Scheme,
+    Attrs, Backend, Backends, Cancel, ConnId, Entry, Error, ErrorKind, Kind, LocalPath, Location,
+    Name, Reason, Scheme,
     sort::{NaturalKeyer, SortKeyer as _},
     worker::Worker,
 };
-use bex_platform::{KnownFolder, Places};
+use bex_platform::{KnownFolder, Owner, Places};
 use bex_ui::{IconName, IconSource};
 use futures::{FutureExt as _, channel::oneshot};
 use gpui::{App, AppContext as _, AsyncApp, Global, SharedString, Task};
@@ -29,11 +28,16 @@ use serde_json::json;
 
 use crate::{
     AddressResolver, AppState, Destination, Suggestion, TabRequest, not_found,
-    register_address_resolver, registry::Registry,
+    register_address_resolver, registry::Registry, session,
 };
 
 /// How long Enter waits to hear whether a place exists. After that the tab goes there, and says itself that it is waiting.
+/// A program is not looked for longer than this either.
 const PATIENCE: Duration = Duration::from_secs(1);
+/// What a guess gets at least, after the ones before it have used up the time: enough for a disk in this computer.
+const LEAST_PATIENCE: Duration = Duration::from_millis(100);
+/// How long a place that exists is asked for the true spelling of the folders above it.
+const SPELLING: Duration = Duration::from_millis(50);
 /// How long suggestions wait for a folder before the history is shown without it. The folder follows when it is read.
 const SUGGEST_AFTER: Duration = Duration::from_millis(250);
 /// How long the content of a folder is good for. Every letter asks for the same folder again.
@@ -62,6 +66,7 @@ pub fn init_addresses(backends: Backends, places: Arc<dyn Places>, cx: &mut App)
     let addresses = Addresses::new(
         backends,
         Known::new(places, |name| std::env::var(name).ok()),
+        Arc::new(OfWindows),
     );
     cx.set_global(addresses.clone());
     register_address_resolver(addresses, cx);
@@ -75,14 +80,16 @@ pub(crate) struct Addresses {
     known: Arc<Known>,
     listing: Arc<Listing>,
     lookups: Arc<Lanes>,
+    programs: Arc<dyn Programs>,
     backends: Backends,
     /// The folder that suggestions did not wait for, and the text it was for.
     late: Rc<RefCell<Option<(String, Typed)>>>,
 }
 
 impl Addresses {
-    fn new(backends: Backends, known: Known) -> Self {
+    fn new(backends: Backends, known: Known, programs: Arc<dyn Programs>) -> Self {
         Self {
+            programs,
             known: Arc::new(known),
             listing: Arc::new(Listing {
                 backends: backends.clone(),
@@ -95,7 +102,8 @@ impl Addresses {
         }
     }
 
-    /// The place that a path means, waiting this long at the most for a disk or a server. `None` if there is none.
+    /// The place that a path means, waiting about this long for a disk or a server. `None` if there is none. Several can
+    /// be asked for at the same time.
     pub(crate) async fn find_place(
         &self,
         text: &str,
@@ -117,6 +125,7 @@ impl Addresses {
         patience: Duration,
         cx: &mut AsyncApp,
     ) -> Option<Destination> {
+        let until = cx.background_executor().now() + patience;
         for Guess { at, sure } in guesses {
             // Pages always exist. For S3 the tab asks: it has the sign-in, and it can say what is wrong.
             if matches!(at.scheme(), Scheme::Page | Scheme::S3) {
@@ -126,7 +135,9 @@ impl Addresses {
                 });
             }
             let answer = {
-                let mut timer = cx.background_executor().timer(patience).fuse();
+                let left = until.saturating_duration_since(cx.background_executor().now());
+                let left = left.max(LEAST_PATIENCE);
+                let mut timer = cx.background_executor().timer(left).fuse();
                 let mut entry = self.look(&at).fuse();
                 futures::select_biased! {
                     entry = entry => entry.ok(),
@@ -134,7 +145,7 @@ impl Addresses {
                 }
             };
             match answer {
-                Some(Ok(entry)) => return Some(found(at, entry)),
+                Some(Ok((at, entry))) => return Some(found(at, entry)),
                 // `backup.zip\` can be a folder with that name, and the next guess says so.
                 Some(Err(error))
                     if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::Unsupported)
@@ -152,15 +163,81 @@ impl Addresses {
         None
     }
 
-    /// Asks what is at a place.
-    fn look(&self, at: &Location) -> oneshot::Receiver<bex_core::Result<Entry>> {
+    /// Asks what is at a place, and how the place is really written.
+    fn look(&self, at: &Location) -> oneshot::Receiver<bex_core::Result<(Location, Entry)>> {
         let (answer, receiver) = oneshot::channel();
         let (backends, place) = (self.backends.clone(), at.clone());
-        self.lookups.run(at, move |_| {
-            let entry = backends.for_location(&place).and_then(|b| b.stat(&place));
-            answer.send(entry).ok();
+        self.lookups.queue(at, move || {
+            // Behind one that a server held up for long. Nobody waits for it any more.
+            if answer.is_canceled() {
+                return;
+            }
+            let found = backends.for_location(&place).and_then(|backend| {
+                let entry = backend.stat(&place)?;
+                Ok((true_spelling(&*backend, &place, &entry), entry))
+            });
+            answer.send(found).ok();
         });
         receiver
+    }
+
+    /// Runs `notepad notes.txt` in the folder of the tab.
+    async fn run_program(
+        &self,
+        text: &str,
+        base: Option<&Location>,
+        cx: &mut AsyncApp,
+    ) -> Result<Destination, SharedString> {
+        let Some((name, arguments)) = command_line(text) else {
+            return Err(not_found(text));
+        };
+        let folder = base.and_then(Location::local).cloned();
+        // The prompt for an administrator belongs to the window. Windows are not in use in here, unlike in `resolve`.
+        let owner = cx.update(|cx| {
+            let window = cx.active_window();
+            window.map_or(Owner::NONE, |window| session::owner(window, cx))
+        });
+        let (found, mut finding) = oneshot::channel();
+        let (started, starting) = oneshot::channel();
+        // A thread of its own each time. `PATH` can lead to a server that is off, and Windows can have a question that
+        // stays open for as long as the person likes.
+        let worker = Worker::with_idle("bex-run", Duration::ZERO);
+        worker.post({
+            let (known, programs, name) = (self.known.clone(), self.programs.clone(), name.clone());
+            move || {
+                let Some(program) = programs.find(&name) else {
+                    return;
+                };
+                // Nobody waits any more: the person has read that there is no such thing, or gave up. It must not
+                // start now.
+                if found.send(()).is_err() {
+                    return;
+                }
+                let folder = folder.or_else(|| known.folder(KnownFolder::Profile));
+                let result = programs.start(owner, &program, &arguments, folder.as_ref());
+                started.send(result).ok();
+            }
+        });
+        let mut timer = cx.background_executor().timer(PATIENCE).fuse();
+        let is_found = futures::select_biased! {
+            found = finding => found.is_ok(),
+            _ = timer => {
+                // From here on the thread cannot start it any more. It may have been quicker by a hair.
+                finding.close();
+                matches!(finding.try_recv(), Ok(Some(())))
+            }
+        };
+        if !is_found {
+            return Err(not_found(text));
+        }
+        match starting.await {
+            Ok(Err(error)) if !error.is_cancelled() => {
+                log::warn!("could not start {name}: {error}");
+                Err(did_not_start(&name, &error))
+            }
+            // It runs, or the person said no to the administrator prompt and knows that.
+            _ => Ok(Destination::Elsewhere),
+        }
     }
 }
 
@@ -214,14 +291,20 @@ impl AddressResolver for Addresses {
                 cx.update(|cx| cx.open_url(&shell));
                 return Ok(Destination::Elsewhere);
             }
-            let started = cx.background_spawn({
-                let (known, text) = (this.known.clone(), text.clone());
-                async move { run_program(&text, base.as_ref(), &known) }
-            });
-            match started.await {
-                true => Ok(Destination::Elsewhere),
-                false => Err(not_found(&text)),
-            }
+            this.run_program(&text, base.as_ref(), cx).await
+        })
+    }
+
+    fn resolve_place(
+        &self,
+        text: &str,
+        base: Option<&Location>,
+        cx: &mut App,
+    ) -> Task<Result<Destination, SharedString>> {
+        let (this, text, base) = (self.clone(), text.to_owned(), base.cloned());
+        cx.spawn(async move |cx| {
+            let place = this.find_place(&text, base.as_ref(), PATIENCE, cx).await;
+            place.ok_or_else(|| not_found(&text))
         })
     }
 
@@ -349,20 +432,82 @@ fn shell_folder_of_explorer(text: &str) -> Option<String> {
         .then(|| format!("shell:{rest}"))
 }
 
+/// A path as `file:///C:/My%20files` and `file://server/share`, which browsers and mail programs copy.
+fn file_address(text: &str) -> Option<String> {
+    let start = text.get(..7)?;
+    if !start.eq_ignore_ascii_case("file://") {
+        return None;
+    }
+    // What follows these is a place in a web page.
+    let rest = text[start.len()..].split(['#', '?']).next()?;
+    let path = percent_decoded(rest)?.replace('/', "\\");
+    let inside = path.trim_start_matches('\\');
+    let inside = match inside.get(..10) {
+        Some(host) if host.eq_ignore_ascii_case("localhost\\") => &inside[host.len()..],
+        _ => inside,
+    };
+    let has_drive = inside.chars().nth(1).is_some_and(|c| c == ':' || c == '|');
+    match has_drive {
+        true => Some(inside.replacen('|', ":", 1)),
+        // Three separators and no drive is a file on this computer without a drive. There is no such thing in Windows.
+        false if path.starts_with('\\') && !path.starts_with(r"\\") => None,
+        false => (!inside.is_empty()).then(|| format!(r"\\{inside}")),
+    }
+}
+
+/// `%20` is a space. `None` when what comes out is no text.
+fn percent_decoded(text: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&first, after)) = rest.split_first() {
+        let digit = |at: usize| (*after.get(at)? as char).to_digit(16);
+        match (first, digit(0), digit(1)) {
+            (b'%', Some(high), Some(low)) => {
+                bytes.push((high * 16 + low) as u8);
+                rest = &after[2..];
+            }
+            _ => {
+                bytes.push(first);
+                rest = after;
+            }
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// `c:\users\SAM` as the disk writes it: `C:\Users\sam`. The disk only gives the name of the last part, so the folders on
+/// the way are asked too. When that takes long, because they are far away, the rest stays as it was typed. Blocks.
+fn true_spelling(disk: &dyn Backend, at: &Location, entry: &Entry) -> Location {
+    let Location::Local(path) = at else {
+        return at.clone();
+    };
+    // A drive, a share, a server.
+    if path.file_name().is_none() {
+        return at.clone();
+    }
+    let until = Instant::now() + SPELLING;
+    let mut names = vec![entry.name.clone()];
+    let mut above = path.parent();
+    while let Some(folder) = above.filter(|folder| folder.file_name().is_some()) {
+        let asked = (Instant::now() < until)
+            .then(|| disk.stat(&Location::Local(folder.clone())).ok())
+            .flatten();
+        names.push(asked.map_or_else(|| folder.name_or_root(), |entry| entry.name));
+        above = folder.parent();
+    }
+    let root = Some(path.root());
+    let spelled = names
+        .iter()
+        .rev()
+        .fold(root, |folder, name| folder?.join(name));
+    spelled.map_or_else(|| at.clone(), Location::Local)
+}
+
 /// Where an item that exists is shown: a folder itself, a file in its folder.
 fn found(at: Location, entry: Entry) -> Destination {
-    let true_spelling = |kind| {
-        // `c:\users` becomes `C:\Users`. The name that Windows gives is only that of the last part.
-        let parent = at.parent().filter(|_| at.file_name().is_some())?;
-        parent.child(&entry.name, kind)
-    };
     if entry.kind.is_container() {
-        let location = match at.scheme() {
-            Scheme::Local => true_spelling(entry.kind).unwrap_or(at),
-            _ => at,
-        };
         return Destination::Place {
-            location,
+            location: at,
             select: None,
         };
     }
@@ -401,7 +546,7 @@ fn guesses<'a>(
             all.push(Guess { at: plain, sure });
         }
     };
-    let expanded = known.expand(text);
+    let expanded = file_address(text).unwrap_or_else(|| known.expand(text));
     if let Some(folder) = shell_folder(&expanded, known) {
         add(folder.into(), true);
         return all;
@@ -635,86 +780,59 @@ fn shell_folder(text: &str, known: &Known) -> Option<LocalPath> {
 
 // Programs
 
-/// Starts `notepad notes.txt` in the folder of the tab. Returns whether there is such a program. Blocks.
-///
-/// Only the folders of `PATH` are searched, never the folder of the tab: a download called `code.exe` must not run
-/// because somebody typed `code`.
-fn run_program(text: &str, base: Option<&Location>, known: &Known) -> bool {
-    let mut words = split_words(text).into_iter();
-    let Some(name) = words.next() else {
-        return false;
-    };
-    if name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
-        return false;
+/// Finds and starts programs. Both block, so not on the main thread. Tests have their own, which starts nothing.
+trait Programs: Send + Sync {
+    fn find(&self, name: &str) -> Option<PathBuf>;
+    fn start(
+        &self,
+        owner: Owner,
+        program: &Path,
+        arguments: &str,
+        folder: Option<&LocalPath>,
+    ) -> bex_core::Result<()>;
+}
+
+/// The programs of this computer.
+struct OfWindows;
+
+impl Programs for OfWindows {
+    fn find(&self, name: &str) -> Option<PathBuf> {
+        bex_platform::find_program(name)
     }
-    let Some(program) = find_program(&name, known) else {
-        return false;
-    };
-    let folder = base
-        .and_then(Location::local)
-        .cloned()
-        .or_else(|| known.folder(KnownFolder::Profile));
-    let mut command = Command::new(&program);
-    command.args(words);
-    if let Some(folder) = folder {
-        command.current_dir(folder.to_path_buf());
-    }
-    match command.spawn() {
-        Ok(_) => true,
-        Err(error) => {
-            log::warn!("could not start {}: {error}", program.display());
-            false
-        }
+
+    fn start(
+        &self,
+        owner: Owner,
+        program: &Path,
+        arguments: &str,
+        folder: Option<&LocalPath>,
+    ) -> bex_core::Result<()> {
+        bex_platform::start_program(owner, program, arguments, folder)
     }
 }
 
-fn find_program(name: &str, known: &Known) -> Option<PathBuf> {
-    let endings = (known.variable)("PATHEXT").unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into());
-    let lower = name.to_lowercase();
-    let has_ending = endings
-        .split(';')
-        .any(|ending| !ending.is_empty() && lower.ends_with(&ending.to_lowercase()));
-    let names: Vec<String> = if has_ending || cfg!(not(windows)) {
-        vec![name.into()]
-    } else {
-        let endings = endings.split(';').filter(|ending| ending.starts_with('.'));
-        endings.map(|ending| format!("{name}{ending}")).collect()
+/// The name of the program and what follows it, as it was typed: programs read their quotes themselves.
+fn command_line(text: &str) -> Option<(String, String)> {
+    let text = text.trim();
+    let (name, arguments) = match text.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"')?,
+        None => text.split_once(' ').unwrap_or((text, "")),
     };
-    let path = (known.variable)("PATH")?;
-    std::env::split_paths(&path)
-        .filter(|folder| folder.is_absolute())
-        .flat_map(|folder| {
-            names
-                .iter()
-                .map(move |name| folder.join(name))
-                .collect::<Vec<_>>()
-        })
-        // Programs from the Store are links that can't be followed, only started.
-        .find(|file| file.symlink_metadata().is_ok_and(|about| !about.is_dir()))
+    let name = name.trim();
+    (!name.is_empty()).then(|| (name.into(), arguments.trim().into()))
 }
 
-/// Splits at spaces that are not in quotes.
-fn split_words(text: &str) -> Vec<String> {
-    let (mut words, mut word, mut quoted, mut started) = (Vec::new(), String::new(), false, false);
-    for letter in text.trim().chars() {
-        match letter {
-            '"' => (quoted, started) = (!quoted, true),
-            ' ' if !quoted => {
-                if started {
-                    words.push(std::mem::take(&mut word));
-                }
-                started = false;
-            }
-            letter => {
-                word.push(letter);
-                started = true;
-            }
-        }
+/// The sentence for a program that is there but does not start.
+fn did_not_start(name: &str, error: &Error) -> SharedString {
+    let start = format!("Windows can't start \u{201C}{name}\u{201D}.");
+    let why = error.text().map(str::trim).filter(|text| !text.is_empty());
+    let code = error.code().map(|code| format!(" ({code})"));
+    match (why, code) {
+        (Some(why), code) => format!("{start} {why}{}", code.unwrap_or_default()),
+        (None, Some(code)) => format!("{start}{code}"),
+        (None, None) => start,
     }
-    if started {
-        words.push(word);
-    }
-    words
+    .into()
 }
 
 // Suggestions
@@ -874,8 +992,18 @@ type Names = Arc<[Found]>;
 struct ListingState {
     /// By [`Location::to_key`], the latest last.
     kept: Vec<(String, Instant, Names)>,
-    /// Folders that are being read or wait for it, and who wants to know.
-    asked: HashMap<String, Vec<oneshot::Sender<Names>>>,
+    /// Folders that are being read or wait for it.
+    asked: HashMap<String, Reading>,
+    /// How many reads there have been, to tell them apart.
+    reads: u64,
+}
+
+struct Reading {
+    number: u64,
+    /// Set when a question for another folder came. Then this read gives no answer.
+    cancel: Cancel,
+    /// Who wants to know.
+    waiting: Vec<oneshot::Sender<Names>>,
 }
 
 impl Listing {
@@ -883,7 +1011,8 @@ impl Listing {
     fn ask(self: &Arc<Self>, folder: &Location) -> oneshot::Receiver<Names> {
         let (answer, receiver) = oneshot::channel();
         let key = folder.to_key();
-        {
+        let cancel = Cancel::new();
+        let number = {
             let mut state = self.state.lock();
             let kept = state
                 .kept
@@ -893,36 +1022,40 @@ impl Listing {
                 answer.send(names.clone()).ok();
                 return receiver;
             }
-            let waiting = state.asked.entry(key.clone()).or_default();
+            let mut waiting = match state.asked.get_mut(&key) {
+                Some(reading) if !reading.cancel.is_cancelled() => {
+                    reading.waiting.push(answer);
+                    return receiver;
+                }
+                // The person has been elsewhere and is back. The folder is read again, for everybody who waits.
+                Some(reading) => std::mem::take(&mut reading.waiting),
+                None => Vec::new(),
+            };
             waiting.push(answer);
-            if waiting.len() > 1 {
-                return receiver;
-            }
-        }
-        let (this, at) = (self.clone(), folder.clone());
-        let forget = Forget {
-            listing: self.clone(),
-            key: key.clone(),
+            state.reads += 1;
+            let number = state.reads;
+            let reading = Reading {
+                number,
+                cancel: cancel.clone(),
+                waiting,
+            };
+            state.asked.insert(key.clone(), reading);
+            number
         };
-        self.lanes.run(folder, move |cancel| {
+        let (this, at) = (self.clone(), folder.clone());
+        let end = EndOfRead {
+            listing: self.clone(),
+            key,
+            number,
+        };
+        self.lanes.run(folder, cancel.clone(), move || {
             // Also when it is replaced by a later question before its turn, or panics.
-            let forget = forget;
-            let names = this.read(&at, cancel);
+            let end = end;
+            let names = this.read(&at, &cancel);
             if cancel.is_cancelled() {
                 return;
             }
-            let waiting = {
-                let mut state = this.state.lock();
-                state.kept.retain(|(k, _, _)| *k != forget.key);
-                if state.kept.len() >= KEPT_FOLDERS {
-                    state.kept.remove(0);
-                }
-                state
-                    .kept
-                    .push((forget.key.clone(), Instant::now(), names.clone()));
-                state.asked.remove(&forget.key)
-            };
-            for answer in waiting.into_iter().flatten() {
+            for answer in end.keep(&names) {
                 answer.send(names.clone()).ok();
             }
         });
@@ -962,15 +1095,44 @@ impl Listing {
     }
 }
 
-/// Lets those who wait for a folder go when nobody will read it.
-struct Forget {
+/// One read of a folder. When it ends without names, those who wait for it are let go.
+struct EndOfRead {
     listing: Arc<Listing>,
     key: String,
+    number: u64,
 }
 
-impl Drop for Forget {
+impl EndOfRead {
+    /// Keeps the names for the next letters. Gives those who wait for them.
+    fn keep(&self, names: &Names) -> Vec<oneshot::Sender<Names>> {
+        let mut state = self.listing.state.lock();
+        state.kept.retain(|(key, _, _)| *key != self.key);
+        if state.kept.len() >= KEPT_FOLDERS {
+            state.kept.remove(0);
+        }
+        state
+            .kept
+            .push((self.key.clone(), Instant::now(), names.clone()));
+        self.take(&mut state)
+    }
+
+    /// The ones who wait for this read. A later one of the same folder has its own.
+    fn take(&self, state: &mut ListingState) -> Vec<oneshot::Sender<Names>> {
+        match state.asked.get(&self.key) {
+            Some(reading) if reading.number == self.number => state
+                .asked
+                .remove(&self.key)
+                .map_or_else(Vec::new, |reading| reading.waiting),
+            _ => Vec::new(),
+        }
+    }
+}
+
+impl Drop for EndOfRead {
     fn drop(&mut self) {
-        self.listing.state.lock().asked.remove(&self.key);
+        let waiting = self.take(&mut self.listing.state.lock());
+        // It wakes them, which is nothing to do under the lock.
+        drop(waiting);
     }
 }
 
@@ -982,13 +1144,19 @@ struct Lanes {
 
 struct Lane {
     worker: Worker,
-    /// What to do next. Only the latest question counts: the ones before were for text that is gone.
-    next: Mutex<Option<Job>>,
-    /// Stops what is running.
-    running: Mutex<Cancel>,
+    /// For [`Lanes::run`].
+    latest: Mutex<Latest>,
 }
 
-type Job = Box<dyn FnOnce(&Cancel) + Send>;
+#[derive(Default)]
+struct Latest {
+    /// What to do next. Only the latest question counts: the ones before were for text that is gone.
+    next: Option<(Cancel, Job)>,
+    /// Stops what is running.
+    running: Cancel,
+}
+
+type Job = Box<dyn FnOnce() + Send>;
 
 impl Lanes {
     fn new(name: &'static str) -> Self {
@@ -998,41 +1166,60 @@ impl Lanes {
         }
     }
 
-    /// Runs a job on the thread of the drive or server that `at` is on. It is dropped without having run when another one
-    /// for the same drive comes before its turn, or when too many servers hang.
-    fn run(&self, at: &Location, job: impl FnOnce(&Cancel) + Send + 'static) {
+    /// The thread of the drive or server that `at` is on. `None` when too many of them hang.
+    fn lane(&self, at: &Location) -> Option<Arc<Lane>> {
         let key = root_of(at);
-        let lane = {
-            let mut lanes = self.lanes.lock();
-            if !lanes.contains_key(&key) {
-                lanes.retain(|_, lane| lane.worker.is_running());
-                if lanes.len() >= LANES {
-                    log::warn!("too many drives and servers do not answer");
-                    return;
-                }
+        let mut lanes = self.lanes.lock();
+        if !lanes.contains_key(&key) {
+            lanes.retain(|_, lane| lane.worker.is_running());
+            if lanes.len() >= LANES {
+                log::warn!("too many drives and servers do not answer");
+                return None;
             }
-            let new = || {
-                Arc::new(Lane {
-                    worker: Worker::new(self.name),
-                    next: Mutex::default(),
-                    running: Mutex::default(),
-                })
-            };
-            lanes.entry(key).or_insert_with(new).clone()
+        }
+        let new = || {
+            Arc::new(Lane {
+                worker: Worker::new(self.name),
+                latest: Mutex::default(),
+            })
         };
-        lane.running.lock().cancel();
-        // Dropped after the lock is gone: a job tells others when it goes.
-        let replaced = lane.next.lock().replace(Box::new(job));
+        Some(lanes.entry(key).or_insert_with(new).clone())
+    }
+
+    /// Runs a job after the others for the same drive or server.
+    fn queue(&self, at: &Location, job: impl FnOnce() + Send + 'static) {
+        if let Some(lane) = self.lane(at) {
+            lane.worker.post(job);
+        }
+    }
+
+    /// Runs a job instead of the others for the same drive or server: `cancel` of the one that runs is set, and one that
+    /// waits is dropped without having run.
+    fn run(&self, at: &Location, cancel: Cancel, job: impl FnOnce() + Send + 'static) {
+        let Some(lane) = self.lane(at) else {
+            return;
+        };
+        let replaced = {
+            let mut latest = lane.latest.lock();
+            latest.running.cancel();
+            latest.next.replace((cancel, Box::new(job)))
+        };
+        // Dropped now, after the lock is gone: a job tells others when it goes. The post for it takes the new one.
         if replaced.is_some() {
             return;
         }
         let worker = lane.worker.clone();
         worker.post(move || {
-            let cancel = Cancel::new();
-            *lane.running.lock() = cancel.clone();
-            let job = lane.next.lock().take();
-            if let Some(job) = job {
-                job(&cancel);
+            let next = {
+                let mut latest = lane.latest.lock();
+                let next = latest.next.take();
+                if let Some((cancel, _)) = &next {
+                    latest.running = cancel.clone();
+                }
+                next
+            };
+            if let Some((_, job)) = next {
+                job();
             }
         });
     }

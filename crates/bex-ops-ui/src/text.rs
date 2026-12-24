@@ -2,11 +2,16 @@
 //!
 //! Nothing here looks at a window or asks the system anything, so all of it is tested as plain functions.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
-use bex_core::{ErrorKind, Location, NameRef, Progress, Time, sort::natural_key};
+use bex_core::{ErrorKind, Location, NameRef, Progress, Reason, Scheme, Time, sort::natural_key};
 use bex_ops::{
     About, Age, Conflict, Direction, JobKind, Outcome, Phase, Problem, ProblemKind, Status,
+    Undoable,
 };
 use bex_platform::Format;
 
@@ -18,6 +23,10 @@ pub(crate) struct Words {
     format: Arc<dyn Format>,
     /// "Projects (P:)", by what [`disk_of`] says.
     disks: HashMap<String, String>,
+    /// Those that are a share with a letter.
+    networks: HashSet<String>,
+    /// Goes up whenever a sentence that was made with these words can have changed.
+    pub version: usize,
 }
 
 impl Words {
@@ -25,6 +34,8 @@ impl Words {
         Self {
             format,
             disks: HashMap::new(),
+            networks: HashSet::new(),
+            version: 0,
         }
     }
 
@@ -45,9 +56,18 @@ impl Words {
         self.disks.contains_key(&disk_of(at))
     }
 
-    /// Remembers what a disk is called.
-    pub fn name_disk(&mut self, at: &Location, name: String) {
-        self.disks.insert(disk_of(at), name);
+    /// Remembers what a disk is called, and whether it is somewhere else in the network.
+    pub fn name_disk(&mut self, at: &Location, name: String, is_network: bool) {
+        let root = disk_of(at);
+        if is_network {
+            self.networks.insert(root.clone());
+        }
+        self.disks.insert(root, name);
+        self.version += 1;
+    }
+
+    fn is_network(&self, at: &Location) -> bool {
+        at.local().is_some_and(|path| path.is_unc()) || self.networks.contains(&disk_of(at))
     }
 
     /// "Projects (P:)", or `P:` while the name isn't known.
@@ -140,6 +160,34 @@ pub(crate) fn plain_verb(kind: JobKind) -> &'static str {
     verb(kind).plain
 }
 
+/// "Undoing", "Undid" and "undo", or the same for a redo.
+fn taking_back(direction: Direction) -> (&'static str, &'static str, &'static str) {
+    match direction {
+        Direction::Redo => ("Redoing", "Redid", "redo"),
+        _ => ("Undoing", "Undid", "undo"),
+    }
+}
+
+/// "Cancel copy", "Cancel undo".
+pub(crate) fn cancel(about: &About) -> String {
+    match about.direction {
+        Direction::Forward => format!("Cancel {}", plain_verb(about.kind)),
+        direction => format!("Cancel {}", taking_back(direction).2),
+    }
+}
+
+/// "Couldn't copy 3 items", "Couldn't undo the copy".
+pub(crate) fn could_not(about: &About, what: &str) -> String {
+    match about.direction {
+        Direction::Forward => format!("Couldn't {} {what}", verb(about.kind).plain),
+        direction => format!(
+            "Couldn't {} the {}",
+            taking_back(direction).2,
+            noun(about.kind)
+        ),
+    }
+}
+
 /// "move", "new folder": what stands after "Undo" and "Redo".
 pub(crate) fn noun(kind: JobKind) -> &'static str {
     match kind {
@@ -169,10 +217,7 @@ pub(crate) fn title(about: &About, what: &str, phase: &Phase, outcome: Option<&O
     match about.direction {
         Direction::Forward => {}
         direction => {
-            let (doing, done, plain) = match direction {
-                Direction::Redo => ("Redoing", "Redid", "redo"),
-                _ => ("Undoing", "Undid", "undo"),
-            };
+            let (doing, done, plain) = taking_back(direction);
             let noun = noun(about.kind);
             return match (failed, finished) {
                 (true, _) => format!("Couldn't {plain} the {noun}"),
@@ -217,15 +262,58 @@ pub(crate) fn what_was_done(about: &About, outcome: &Outcome, words: &Words) -> 
         .then(|| items(outcome.items, words))
 }
 
+/// How many files an undo of this leaves as they are or can't bring back, when it can undo the rest.
+pub(crate) fn stays(outcome: &Outcome) -> u64 {
+    match outcome.undo {
+        Undoable::Partly => outcome.not_undoable,
+        _ => 0,
+    }
+}
+
+/// "Undo won't bring back the 3 files it replaced.", behind what was done. Said before anybody relies on it.
+fn undo_is_partial(kind: JobKind, stays: u64, words: &Words) -> String {
+    let what = match (kind, stays) {
+        (_, 0) => return String::new(),
+        (JobKind::Recycle, 1) => "the one that was deleted permanently".into(),
+        (JobKind::Recycle, stays) => {
+            format!("the {} that were deleted permanently", words.number(stays))
+        }
+        (_, 1) => "the file it replaced".into(),
+        (_, stays) => format!("the {} files it replaced", words.number(stays)),
+    };
+    format!(". Undo won't bring back {what}.")
+}
+
+/// ", except 3 that replaced other files", behind what was undone. What was moved goes back in any case, and only what it
+/// replaced is missing.
+fn undone_except(kind: JobKind, stays: u64, words: &Words) -> String {
+    let number = words.number(stays);
+    match (kind, stays) {
+        (_, 0) => String::new(),
+        (JobKind::Move | JobKind::Rename, 1) => {
+            ". The file it replaced can't be brought back.".into()
+        }
+        (JobKind::Move | JobKind::Rename, _) => {
+            format!(". The {number} files it replaced can't be brought back.")
+        }
+        (JobKind::Recycle, 1) => ", except 1 that was deleted permanently".into(),
+        (JobKind::Recycle, _) => format!(", except {number} that were deleted permanently"),
+        (_, 1) => ", except 1 that replaced another file".into(),
+        (_, _) => format!(", except {number} that replaced other files"),
+    }
+}
+
 /// What the status bar says when an operation is over: "Moved 12 items". `None` for one that was stopped before it did
-/// anything.
+/// anything. `stays` is, for an undo, what [`stays`] said of the job it takes back.
 pub(crate) fn notice(
     about: &About,
     what: &str,
+    stays: u64,
     outcome: &Outcome,
     words: &Words,
 ) -> Option<String> {
-    if outcome.problem_count > 0 && about.direction != Direction::Forward {
+    let forward = about.direction == Direction::Forward;
+    if outcome.problem_count > 0 && !forward {
         return Some(cannot_undo(
             about,
             outcome.problems.first(),
@@ -237,7 +325,7 @@ pub(crate) fn notice(
         return Some(match outcome.problem_count {
             1 => outcome.problems.first().map_or_else(
                 || format!("Couldn't {} 1 item", verb(about.kind).plain),
-                |only| problem(only, about.kind, Progress::default(), words),
+                |only| problem(only, about, Progress::default(), words),
             ),
             count => format!(
                 "Couldn't {} {}",
@@ -246,16 +334,27 @@ pub(crate) fn notice(
             ),
         });
     }
+    let limits = match about.direction {
+        Direction::Forward => undo_is_partial(about.kind, self::stays(outcome), words),
+        Direction::Undo => undone_except(about.kind, stays, words),
+        Direction::Redo => String::new(),
+    };
     if outcome.cancelled {
         return (outcome.items > 0).then(|| {
+            let doing = match about.direction {
+                Direction::Forward => verb(about.kind).doing.to_lowercase(),
+                direction => {
+                    format!("{} the {}", taking_back(direction).0, noun(about.kind)).to_lowercase()
+                }
+            };
+            let limits = if forward { &*limits } else { "" };
             format!(
-                "Stopped {} after {}",
-                verb(about.kind).doing.to_lowercase(),
+                "Stopped {doing} after {}{limits}",
                 items(outcome.items, words)
             )
         });
     }
-    if about.direction == Direction::Forward && nothing_done(outcome) {
+    if forward && nothing_done(outcome) {
         return Some(format!("Skipped {}", items(outcome.skipped, words)));
     }
     let to_nowhere = About {
@@ -264,30 +363,30 @@ pub(crate) fn notice(
     };
     let done = title(&to_nowhere, what, &Phase::Finished, None);
     Some(match outcome.skipped {
-        0 => done,
-        skipped => format!("{done}, skipped {}", words.number(skipped)),
+        0 => format!("{done}{limits}"),
+        skipped => format!("{done}, skipped {}{limits}", words.number(skipped)),
     })
 }
 
 /// "Can't undo the move. “report.pdf” has changed since."
 fn cannot_undo(about: &About, why: Option<&Problem>, done: u64, words: &Words) -> String {
     let noun = noun(about.kind);
-    let plain = match about.direction {
-        Direction::Redo => "redo",
-        _ => "undo",
-    };
+    let (_, _, plain) = taking_back(about.direction);
     let start = match done {
         0 => format!("Can't {plain} the {noun}."),
         _ => format!("Couldn't {plain} all of the {noun}."),
     };
+    let why = why.and_then(|why| match why.kind {
+        // What the sentence would start with has been said.
+        ProblemKind::Other => what_the_system_says(why),
+        ProblemKind::ConnectionLost => Some(format!(
+            "Bex can't reach {}.",
+            server_of(why.to.as_ref().unwrap_or(&why.at), words)
+        )),
+        _ => Some(problem(why, about, Progress::default(), words)),
+    });
     match why {
-        Some(why) if why.kind == ProblemKind::Changed => {
-            format!("{start} {} has changed since.", quoted(&why.at))
-        }
-        Some(why) => format!(
-            "{start} {}",
-            problem(why, about.kind, Progress::default(), words)
-        ),
+        Some(why) => format!("{start} {why}"),
         None => start,
     }
 }
@@ -295,6 +394,7 @@ fn cannot_undo(about: &About, why: Option<&Problem>, done: u64, words: &Words) -
 /// The grey line under an operation's meter.
 pub(crate) fn second_line(
     about: &About,
+    stays: u64,
     status: &Status,
     outcome: Option<&Outcome>,
     words: &Words,
@@ -338,18 +438,24 @@ pub(crate) fn second_line(
             words.number(outcome.map_or(progress.items_done, |outcome| outcome.items)),
             items(progress.items_total, words)
         ),
-        Phase::Finished => finished(about, progress, outcome, words),
+        Phase::Finished => finished(about, stays, progress, outcome, words),
     }
 }
 
-fn finished(about: &About, progress: Progress, outcome: Option<&Outcome>, words: &Words) -> String {
+fn finished(
+    about: &About,
+    stays: u64,
+    progress: Progress,
+    outcome: Option<&Outcome>,
+    words: &Words,
+) -> String {
     let Some(outcome) = outcome else {
         return items(progress.items_done, words);
     };
     if outcome.problem_count > 0 {
         // A single one is the whole story. Several are behind the button.
         if let (1, Some(only)) = (outcome.problem_count, outcome.problems.first()) {
-            return problem(only, about.kind, progress, words);
+            return problem(only, about, progress, words);
         }
         let all = progress
             .items_total
@@ -369,7 +475,22 @@ fn finished(about: &About, progress: Progress, outcome: Option<&Outcome>, words:
         0 => String::new(),
         skipped => format!(", {} skipped", words.number(skipped)),
     };
-    format!("{amount} in {}{skipped}", took(outcome.took))
+    let limits = match (about.direction, self::stays(outcome)) {
+        (Direction::Forward, 1..) => {
+            format!(", {} can't be undone", words.number(self::stays(outcome)))
+        }
+        (Direction::Undo, _)
+            if stays > 0 && matches!(about.kind, JobKind::Move | JobKind::Rename) =>
+        {
+            format!(", {} replaced can't be brought back", words.number(stays))
+        }
+        (Direction::Undo, _) if stays == 1 => ", 1 stays as it is".into(),
+        (Direction::Undo, _) if stays > 1 => {
+            format!(", {} stay as they are", words.number(stays))
+        }
+        _ => String::new(),
+    };
+    format!("{amount} in {}{skipped}{limits}", took(outcome.took))
 }
 
 /// "0.4 seconds", "12 seconds", "3 minutes".
@@ -452,13 +573,17 @@ fn round_time(seconds: f64) -> u64 {
     }
 }
 
-/// `C:` or `\\server\share`: what to call a disk whose name is not known.
+/// `C:`, `\\server\share` or the name of the bucket: what to call the place that is full, or whose name is not known.
 pub(crate) fn disk_of(at: &Location) -> String {
-    let mut top = at.clone();
-    while let Some(parent) = top.parent().filter(|parent| parent.local().is_some()) {
-        top = parent;
+    match at {
+        Location::Local(path) => match path.root() {
+            root if root.is_unc() => root.display().to_string(),
+            root => root.name_or_root().display().into_owned(),
+        },
+        Location::S3 { bucket, .. } if !bucket.is_empty() => bucket.to_string(),
+        Location::Archive { file, .. } => disk_of(file),
+        _ => at.title(),
     }
-    top.title()
 }
 
 /// What went wrong with one item, and what helps.
@@ -466,10 +591,11 @@ pub(crate) fn disk_of(at: &Location) -> String {
 /// `progress` is that of the whole job, for a connection that was lost.
 pub(crate) fn problem(
     problem: &Problem,
-    kind: JobKind,
+    about: &About,
     progress: Progress,
     words: &Words,
 ) -> String {
+    let kind = about.kind;
     let at = quoted(&problem.at);
     let on = problem.to.as_ref().unwrap_or(&problem.at);
     match problem.kind {
@@ -485,7 +611,8 @@ pub(crate) fn problem(
             ),
         },
         ProblemKind::NoPermission if problem.can_elevate => {
-            format!("You need administrator permission to change {at}.")
+            let what = quoted(problem.error.location().unwrap_or(&problem.at));
+            format!("You need administrator permission to change {what}.")
         }
         ProblemKind::NoPermission => format!("You don't have permission to change {at}."),
         ProblemKind::ReadOnly => format!("{at} is read-only."),
@@ -498,13 +625,18 @@ pub(crate) fn problem(
                 words.size(needs)
             ),
         },
-        ProblemKind::ConnectionLost => format!(
-            "Lost the connection to {}. {} of {} were {}.",
-            server_of(on, words),
-            words.number(progress.items_done),
-            items(progress.items_total, words),
-            verb(kind).participle
-        ),
+        ProblemKind::ConnectionLost => {
+            let start = format!("Lost the connection to {}.", server_of(on, words));
+            if about.direction != Direction::Forward || progress.items_total == 0 {
+                return start;
+            }
+            format!(
+                "{start} {} of {} were {}.",
+                words.number(progress.items_done),
+                items(progress.items_total, words),
+                verb(kind).participle
+            )
+        }
         ProblemKind::SignIn => format!("{} wants you to sign in.", server_of(on, words)),
         ProblemKind::TooLarge => format!(
             "{at} is too large for {}. Files on FAT32 drives can be up to 4 GB.",
@@ -526,42 +658,70 @@ pub(crate) fn problem(
                 quoted(wanted)
             )
         }
-        ProblemKind::IntoItself => format!("{at} can't go into itself."),
-        ProblemKind::NoRecycleBin => {
-            format!("{at} is on a drive that has no Recycle Bin.")
+        // The place it was to go is where it is: one folder under two names, such as a letter and its share.
+        ProblemKind::IntoItself if problem.error.kind() == ErrorKind::AlreadyExists => {
+            format!("{at} is in that folder already.")
         }
+        ProblemKind::IntoItself => format!("{at} can't go into itself."),
+        ProblemKind::NoRecycleBin => match why_no_bin(problem, words) {
+            NoBin::Network => format!("{at} is on a network drive, which has no Recycle Bin."),
+            NoBin::TooLarge => format!("{at} is too large for the Recycle Bin."),
+            NoBin::S3 => format!("{at} is in S3, which has no Recycle Bin."),
+            NoBin::Drive | NoBin::Several => {
+                format!("{at} is on a drive that has no Recycle Bin.")
+            }
+        },
         ProblemKind::Link => format!("{at} is a link, and this drive can't hold links."),
+        ProblemKind::Changed
+            if (about.kind, about.direction) == (JobKind::Recycle, Direction::Undo)
+                && problem.error.kind() == ErrorKind::NotFound =>
+        {
+            format!("{at} isn't in the Recycle Bin any more.")
+        }
+        ProblemKind::LosesData => format!(
+            "{at} has additional data that {} can't hold. If you move it there, that data is lost.",
+            words.disk(on)
+        ),
         ProblemKind::Changed => format!("{at} has changed since."),
         ProblemKind::Other => {
-            let start = format!("Couldn't {} {at}.", verb(kind).plain);
-            let text = problem
-                .error
-                .text()
-                .map(str::to_owned)
-                .or_else(|| windows_says(problem.error.code()?))
-                .map(|text| text.trim().trim_end_matches('.').to_owned());
-            let code = problem.error.code().map(|code| match code {
-                // The short number of an error is not what people find when they search for it.
-                0..=0xFFFF => code | 0x8007_0000,
-                _ => code,
-            });
-            match (text, code) {
-                (Some(text), Some(code)) => {
-                    format!("{start} Windows says: {text} (0x{code:08X}).")
-                }
-                (Some(text), None) => format!("{start} {text}."),
-                (None, Some(code)) => format!("{start} Windows gives the error 0x{code:08X}."),
-                (None, None) => match problem.error.kind() {
-                    ErrorKind::NotFound => {
-                        let missing = problem.error.location().unwrap_or(&problem.at);
-                        format!("{start} Bex can't find {}.", quoted(missing))
-                    }
-                    ErrorKind::Unsupported => format!("{start} This location can't do that."),
-                    _ => start,
-                },
+            let start = match about.direction {
+                Direction::Forward => format!("{}.", could_not(about, &at)),
+                _ => format!("{} of {at}.", could_not(about, "")),
+            };
+            match what_the_system_says(problem) {
+                Some(why) => format!("{start} {why}"),
+                None => start,
             }
         }
     }
+}
+
+/// "Windows says: The file or directory is corrupted and unreadable (0x80070570)."
+fn what_the_system_says(problem: &Problem) -> Option<String> {
+    let text = problem
+        .error
+        .text()
+        .map(str::to_owned)
+        .or_else(|| windows_says(problem.error.code()?))
+        .map(|text| text.trim().trim_end_matches('.').to_owned());
+    let code = problem.error.code().map(|code| match code {
+        // The short number of an error is not what people find when they search for it.
+        0..=0xFFFF => code | 0x8007_0000,
+        _ => code,
+    });
+    Some(match (text, code) {
+        (Some(text), Some(code)) => format!("Windows says: {text} (0x{code:08X})."),
+        (Some(text), None) => format!("{text}."),
+        (None, Some(code)) => format!("Windows gives the error 0x{code:08X}."),
+        (None, None) => match problem.error.kind() {
+            ErrorKind::NotFound => {
+                let missing = problem.error.location().unwrap_or(&problem.at);
+                format!("Bex can't find {}.", quoted(missing))
+            }
+            ErrorKind::Unsupported => "This location can't do that.".into(),
+            _ => return None,
+        },
+    })
 }
 
 /// The sentence that Windows has for an error, in the language of the system.
@@ -575,6 +735,25 @@ fn windows_says(code: u32) -> Option<String> {
         .rsplit_once(" (os error")
         .map_or(&*text, |(text, _)| text);
     (!text.trim().is_empty() && !text.starts_with("OS Error")).then(|| text.to_owned())
+}
+
+/// What several problems have in common that all want an administrator for the same folder: as one problem. `None` when
+/// they are about several places.
+pub(crate) fn one_lock<'a>(problems: impl Iterator<Item = &'a Problem>) -> Option<Problem> {
+    let problems: Vec<_> = problems.collect();
+    let (first, others) = problems.split_first()?;
+    let place = |problem: &Problem| problem.error.location().unwrap_or(&problem.at).clone();
+    let is_same = |place_of: &dyn Fn(&Problem) -> Option<Location>| {
+        let place = place_of(first)?;
+        let same = |other: &&Problem| place_of(other).is_some_and(|other| other.is_same(&place));
+        others.iter().all(same).then_some(place)
+    };
+    // Items that can't be changed themselves are locked with the folder they are in.
+    let place = is_same(&|problem| Some(place(problem)))
+        .or_else(|| is_same(&|problem| place(problem).parent()))?;
+    let mut one = Problem::clone(first);
+    one.error = one.error.at(&place);
+    Some(one)
 }
 
 /// `\\files01`.
@@ -620,6 +799,48 @@ pub(crate) enum NoBin {
     S3,
     /// Not the same for all of them.
     Several,
+}
+
+/// Why the Recycle Bin didn't take this one.
+pub(crate) fn why_no_bin(problem: &Problem, words: &Words) -> NoBin {
+    if problem.error.reason() == Some(Reason::TooLarge) {
+        NoBin::TooLarge
+    } else if problem.at.scheme() == Scheme::S3 {
+        NoBin::S3
+    } else if words.is_network(&problem.at) {
+        NoBin::Network
+    } else {
+        NoBin::Drive
+    }
+}
+
+/// The question about everything the Recycle Bin didn't take, title and text. An undo also comes here: what was copied
+/// to a network drive can only be deleted for good.
+pub(crate) fn no_bin_question<'a>(
+    about: &About,
+    problems: impl Iterator<Item = &'a Problem>,
+    words: &Words,
+) -> (String, String) {
+    let mut chosen = Vec::new();
+    let mut why = None;
+    for problem in problems {
+        chosen.push(problem.at.clone());
+        let this = why_no_bin(problem, words);
+        why = Some(match why {
+            Some(before) if before != this => NoBin::Several,
+            _ => this,
+        });
+    }
+    let (title, message) = delete_question(&chosen, None, why, words);
+    if about.direction != Direction::Undo {
+        return (title, message);
+    }
+    let them = if chosen.len() == 1 { "it" } else { "them" };
+    let noun = noun(about.kind);
+    (
+        title,
+        format!("Undoing the {noun} removes {them}. {message}"),
+    )
 }
 
 /// The question before something is deleted for good. `size` is left out when it isn't known.
@@ -784,8 +1005,9 @@ mod tests {
     #[test]
     fn the_result_is_one_short_line() {
         let words = words();
-        let notice =
-            |about: &About, outcome: &Outcome| notice(about, &what(about, &words), outcome, &words);
+        let notice = |about: &About, outcome: &Outcome| {
+            notice(about, &what(about, &words), 0, outcome, &words)
+        };
         let moved = about(JobKind::Move, 12, Some(r"P:\releases"));
         assert_eq!(
             notice(&moved, &done(12, 0)).as_deref(),
@@ -819,13 +1041,14 @@ mod tests {
     #[test]
     fn problems_use_the_words_of_the_spec() {
         let mut words = words();
-        words.name_disk(&at(r"P:\x"), "Projects (P:)".into());
+        words.name_disk(&at(r"P:\x"), "Projects (P:)".into(), true);
         let progress = Progress {
             items_done: 812,
             items_total: 1914,
             ..Progress::default()
         };
-        let say = |wrong: &Problem| problem(wrong, JobKind::Copy, progress, &words);
+        let copy = about(JobKind::Copy, 3, Some(r"P:\releases"));
+        let say = |wrong: &Problem| problem(wrong, &copy, progress, &words);
 
         let mut open = wrong(ProblemKind::InUse);
         assert_eq!(
@@ -868,6 +1091,197 @@ mod tests {
             say(&other),
             "Couldn't copy “plan.docx”. Windows says: The file or directory is corrupted and unreadable \
              (0x80070570)."
+        );
+    }
+
+    #[test]
+    fn a_full_disk_is_named_after_the_disk() {
+        let words = words();
+        let copy = about(JobKind::Copy, 3, None);
+        let mut full = wrong(ProblemKind::DiskFull);
+        for (to, says) in [
+            (r"P:\releases\plan.docx", "P: is full."),
+            (
+                r"\\files01\releases\a\plan.docx",
+                r"\\files01\releases is full.",
+            ),
+            (
+                "s3://backups-prod/nightly/plan.docx",
+                "backups-prod is full.",
+            ),
+        ] {
+            full.to = Some(at(to));
+            let said = problem(&full, &copy, Progress::default(), &words);
+            assert_eq!(said, says);
+        }
+        let mut lost = wrong(ProblemKind::ConnectionLost);
+        lost.at = at("s3://backups-prod/nightly/plan.docx");
+        let progress = Progress {
+            items_done: 1,
+            items_total: 3,
+            ..Progress::default()
+        };
+        assert_eq!(
+            problem(&lost, &copy, progress, &words),
+            "Lost the connection to backups-prod. 1 of 3 items were copied."
+        );
+    }
+
+    #[test]
+    fn an_undo_that_cannot_undo_everything_says_so_before_and_after() {
+        let words = words();
+        let moved = about(JobKind::Move, 5, Some(r"P:\releases"));
+        let copied = about(JobKind::Copy, 5, Some(r"P:\releases"));
+        let recycled = about(JobKind::Recycle, 5, None);
+        let say = |about: &About, direction: Direction, stays: u64| {
+            let (outcome, about) = (
+                Outcome {
+                    undo: if stays > 0 {
+                        Undoable::Partly
+                    } else {
+                        Undoable::Yes
+                    },
+                    not_undoable: stays,
+                    ..done(5, 0)
+                },
+                About {
+                    direction,
+                    ..about.clone()
+                },
+            );
+            notice(&about, "5 items", stays, &outcome, &words).expect("a sentence")
+        };
+        use Direction::{Forward, Redo, Undo};
+        for (about, direction, stays, says) in [
+            (&moved, Forward, 0, "Moved 5 items"),
+            (
+                &moved,
+                Forward,
+                1,
+                "Moved 5 items. Undo won't bring back the file it replaced.",
+            ),
+            (
+                &moved,
+                Forward,
+                3,
+                "Moved 5 items. Undo won't bring back the 3 files it replaced.",
+            ),
+            (
+                &moved,
+                Undo,
+                3,
+                "Undid move of 5 items. The 3 files it replaced can't be brought back.",
+            ),
+            (
+                &copied,
+                Undo,
+                3,
+                "Undid copy of 5 items, except 3 that replaced other files",
+            ),
+            (&moved, Redo, 3, "Redid move of 5 items"),
+            (
+                &recycled,
+                Forward,
+                1,
+                "Deleted 5 items. Undo won't bring back the one that was deleted permanently.",
+            ),
+            (
+                &recycled,
+                Undo,
+                2,
+                "Undid delete of 5 items, except 2 that were deleted permanently",
+            ),
+        ] {
+            assert_eq!(say(about, direction, stays), says);
+        }
+    }
+
+    #[test]
+    fn an_undo_that_does_not_work_says_why() {
+        let words = words();
+        let undo = |kind: JobKind| About {
+            direction: Direction::Undo,
+            ..about(kind, 1, None)
+        };
+        let say = |about: &About, problem: Problem| {
+            let outcome = Outcome {
+                problems: vec![problem],
+                problem_count: 1,
+                ..Outcome::default()
+            };
+            notice(about, "plan.docx", 0, &outcome, &words).expect("a sentence")
+        };
+        let mut away = wrong(ProblemKind::ConnectionLost);
+        away.at = at(r"\\files01\releases\plan.docx");
+        assert_eq!(
+            say(&undo(JobKind::Move), away),
+            r"Can't undo the move. Bex can't reach \\files01."
+        );
+        let mut emptied = wrong(ProblemKind::Changed);
+        emptied.error = ErrorKind::NotFound.into();
+        assert_eq!(
+            say(&undo(JobKind::Recycle), emptied),
+            "Can't undo the delete. “plan.docx” isn't in the Recycle Bin any more."
+        );
+        assert_eq!(
+            say(&undo(JobKind::Copy), wrong(ProblemKind::Other)),
+            "Can't undo the copy. Windows gives the error 0x80070570."
+        );
+        assert_eq!(
+            problem(
+                &wrong(ProblemKind::Other),
+                &undo(JobKind::Copy),
+                Progress::default(),
+                &words
+            ),
+            "Couldn't undo the copy of “plan.docx”. Windows gives the error 0x80070570."
+        );
+    }
+
+    #[test]
+    fn what_has_no_recycle_bin_says_why() {
+        let mut words = words();
+        words.name_disk(&at(r"P:\"), "projects (P:)".into(), true);
+        let gone = about(JobKind::Recycle, 2, None);
+        let no_bin = |path: &str, too_large: bool| {
+            let mut problem = wrong(ProblemKind::NoRecycleBin);
+            problem.at = at(path);
+            problem.error = Error::unsupported();
+            if too_large {
+                problem.error = Error::because(Reason::TooLarge);
+            }
+            problem
+        };
+        let ask =
+            |about: &About, problems: &[Problem]| no_bin_question(about, problems.iter(), &words);
+        assert_eq!(
+            ask(
+                &gone,
+                &[no_bin(r"P:\a.txt", false), no_bin(r"\\nas\x\b.txt", false)]
+            ),
+            (
+                "Delete 2 items permanently?".into(),
+                "They're on a network drive, which has no Recycle Bin. You can't undo this.".into()
+            )
+        );
+        assert_eq!(
+            ask(&gone, &[no_bin(r"C:\a.iso", true)]),
+            (
+                "Delete “a.iso” permanently?".into(),
+                "It's too large for the Recycle Bin. You can't undo this.".into()
+            )
+        );
+        assert_eq!(
+            ask(&gone, &[no_bin(r"C:\a", true), no_bin(r"E:\b", false)]).1,
+            "The Recycle Bin can't take them. You can't undo this."
+        );
+        let undo = About {
+            direction: Direction::Undo,
+            ..about(JobKind::Copy, 1, None)
+        };
+        assert_eq!(
+            ask(&undo, &[no_bin(r"P:\a.txt", false)]).1,
+            "Undoing the copy removes it. It's on a network drive, which has no Recycle Bin. You can't undo this."
         );
     }
 
@@ -957,6 +1371,7 @@ mod tests {
             to: at(r"P:\releases\report.pdf"),
             new,
             old,
+            from_this_job: false,
         };
         assert_eq!(
             ages(&conflict(entry(9, 1), entry(1, 1))),
@@ -971,5 +1386,32 @@ mod tests {
             format!("{before}{place}{after}"),
             r"3 files in P:\releases have the same names as files you're copying."
         );
+    }
+
+    #[test]
+    fn what_wants_an_administrator_is_named_once() {
+        let locked = |at_: &str, place: &str| Problem {
+            at: at(at_),
+            error: Error::new(ErrorKind::AccessDenied).at(&at(place)),
+            can_elevate: true,
+            ..wrong(ProblemKind::NoPermission)
+        };
+        let place = |problems: &[Problem]| {
+            let one = one_lock(problems.iter())?;
+            one.error.location().map(Location::title)
+        };
+        let copies = [
+            locked(r"C:\in\a.txt", r"C:\tools"),
+            locked(r"D:\b.txt", r"C:\Tools"),
+        ];
+        let (one, two) = (locked(r"C:\etc\hosts", r"C:\etc\hosts"), r"C:\etc\networks");
+        for (problems, says) in [
+            (&copies[..], "tools"),
+            (std::slice::from_ref(&one), "hosts"),
+            (&[one.clone(), locked(two, two)], "etc"),
+        ] {
+            assert_eq!(place(problems).as_deref(), Some(says));
+        }
+        assert_eq!(place(&[one, copies[0].clone()]), None);
     }
 }

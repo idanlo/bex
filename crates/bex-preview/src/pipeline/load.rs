@@ -100,6 +100,10 @@ pub(super) enum Event {
         px: (u16, u16),
         result: Result<Bitmap, Fail>,
     },
+    /// A table has more rows than were known.
+    Grown {
+        number: u64,
+    },
     /// Lines, rows or pages: whatever `Want` asked for is there or can't be had.
     Viewed {
         ticket: u64,
@@ -146,7 +150,8 @@ pub(super) struct Tools {
 /// How far an opening job goes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Depth {
-    /// Only what is quick. With `thumbnail`, not even a small picture: there is one.
+    /// The selection moves on. What is quick, and the full tier if that takes no longer than the next key press. With
+    /// `thumbnail` no small picture: there is one.
     Quick { thumbnail: bool },
     /// The full tier too, unless it is heavy.
     Full { thumbnail: bool },
@@ -187,7 +192,14 @@ pub(super) fn open(task: Arc<Task>, depth: Depth, tools: &Tools, rules: &Rules) 
     let out = &tools.out;
     let mut goes_on = false;
     guarded(&task, Tier::Quick, out, || {
-        let opened = look(&task, tools)?;
+        let mut opened = look(&task, tools)?;
+        if opened.kind == FileKind::Html
+            && rules.warm_browser
+            && opened.source.reach() == Reach::Local
+        {
+            opened.cost = Cost::Fast;
+        }
+        let kind = opened.kind;
         let request = opened.request(&task);
         let first = opened.providers.first().cloned();
         let cost = opened.cost;
@@ -206,17 +218,26 @@ pub(super) fn open(task: Arc<Task>, depth: Depth, tools: &Tools, rules: &Rules) 
                 goes_on = cost < Cost::Heavy;
                 thumbnail
             }
-            Depth::Quick { thumbnail } => thumbnail,
+            Depth::Quick { thumbnail } => {
+                // Text is there without the full tier, which then only adds colours.
+                let full_only = first
+                    .as_ref()
+                    .is_none_or(|first| first.cost(Tier::Quick, &request).is_none());
+                goes_on =
+                    cost <= Cost::Fast && (full_only || is_picture(kind) || kind == FileKind::Html);
+                thumbnail
+            }
             Depth::Ahead => true,
         };
         out.send(Event::Opened {
             task: task.clone(),
             goes_on,
         });
-        // A picture's quick tier is a thumbnail. Everything that is as fast itself goes without.
-        let picture = |kind| is_picture(kind) && thumbnail;
-        let quick =
-            !(goes_on && cost <= Cost::Fast) && !picture(request.kind) && depth != Depth::Ahead;
+        // A picture's quick tier is a thumbnail. Everything that is as fast itself goes without, unless the next key press
+        // may come before it is done.
+        let hurried = matches!(depth, Depth::Quick { .. }) && is_picture(kind);
+        let as_fast = goes_on && cost <= Cost::Fast && !hurried;
+        let quick = !as_fast && !(is_picture(kind) && thumbnail) && depth != Depth::Ahead;
         if let Some(first) = first
             && quick
             && first.cost(Tier::Quick, &request).is_some()
@@ -329,12 +350,15 @@ pub(super) fn full(task: Arc<Task>, tools: &Tools, rules: &Rules) {
         for provider in &opened.providers {
             let mut any = false;
             let mut first_page = None;
+            let mut table = None;
             let mut stays_open = false;
             let mut picture = false;
             result = provider.load(Tier::Full, &request, &mut |content| {
                 any = true;
-                if let Content::Pages(doc) = &content {
-                    first_page = Some(doc.clone());
+                match &content {
+                    Content::Pages(doc) => first_page = Some(doc.clone()),
+                    Content::Table(doc) => table = Some(doc.clone()),
+                    _ => {}
                 }
                 picture = matches!(content, Content::Image(_));
                 stays_open = matches!(
@@ -371,6 +395,21 @@ pub(super) fn full(task: Arc<Task>, tools: &Tools, rules: &Rules) {
                     Err(e) => log::debug!("no facts about {}: {e}", request.name),
                 }
             }
+            // The scroll bar is only right when the last row is known. From a server that would load all of the file.
+            if result.is_ok()
+                && source.reach() != Reach::Remote
+                && let Some(doc) = table
+            {
+                let number = task.number;
+                let read = doc.read_to_end(0, &task.cancel, &mut || {
+                    out.send(Event::Grown { number });
+                });
+                match read {
+                    Err(Fail::Cancelled) => result = Err(Fail::Cancelled),
+                    Err(e) => log::debug!("the end of {}: {e}", task.item.entry.name.display()),
+                    Ok(()) => out.send(Event::Grown { number }),
+                }
+            }
             if !stays_open {
                 source.release(); // so that it can be renamed while its picture is shown
             }
@@ -401,8 +440,13 @@ fn page(task: &Task, doc: &dyn PagedDoc, page: usize, px: (u16, u16), out: &Out)
 pub(super) enum Want {
     Lines(Range<u64>),
     Rows(usize, Range<u64>),
+    /// All rows of a sheet, after its first ones.
+    End(usize),
     /// In this order.
     Pages(Vec<usize>, (u16, u16)),
+    /// Pages that are on screen, once more: something may be missing in them that Windows can draw. It can take long, so
+    /// anything else comes first.
+    Better(Vec<usize>, (u16, u16)),
 }
 
 impl Want {
@@ -412,6 +456,7 @@ impl Want {
         match (self, other) {
             (Self::Lines(a), Self::Lines(b)) => both(a, b),
             (Self::Rows(s, a), Self::Rows(t, b)) => s == t && both(a, b),
+            (Self::End(s), Self::End(t)) => s == t,
             // The page that is being drawn is one of the first.
             (Self::Pages(a, px), Self::Pages(b, other)) => {
                 px == other && a.iter().any(|page| b.contains(page))
@@ -433,6 +478,10 @@ pub(super) fn view(task: &Task, doc: &Doc, want: &Want, ticket: u64, cancel: &Ca
     let run = || match (doc, want) {
         (Doc::Text(doc), Want::Lines(range)) => doc.fetch(range.clone(), cancel),
         (Doc::Table(doc), Want::Rows(sheet, range)) => doc.fetch(*sheet, range.clone(), cancel),
+        (Doc::Table(doc), Want::End(sheet)) => {
+            let number = task.number;
+            doc.read_to_end(*sheet, cancel, &mut || out.send(Event::Grown { number }))
+        }
         (Doc::Pages(doc), Want::Pages(pages, px)) => {
             for page in pages {
                 cancel.check()?;
@@ -446,6 +495,22 @@ pub(super) fn view(task: &Task, doc: &Doc, want: &Want, ticket: u64, cancel: &Ca
                     px: *px,
                     result,
                 });
+            }
+            Ok(())
+        }
+        (Doc::Pages(doc), Want::Better(pages, px)) => {
+            for page in pages {
+                match doc.refine(*page, *px, cancel) {
+                    Ok(Some(better)) => out.send(Event::Page {
+                        number: task.number,
+                        page: *page,
+                        px: *px,
+                        result: Ok(better),
+                    }),
+                    Ok(None) => {}
+                    Err(Fail::Cancelled) => return Err(Fail::Cancelled),
+                    Err(e) => log::debug!("page {page} stays as it is: {e}"),
+                }
             }
             Ok(())
         }

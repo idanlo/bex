@@ -101,8 +101,6 @@ pub const MENU_MIN_WIDTH: Pixels = px(180.);
 pub const MENU_MAX_WIDTH: Pixels = px(456.);
 /// Smallest width of a dialog.
 pub const DIALOG_MIN_WIDTH: Pixels = px(320.);
-/// Smallest width of each of several buttons of a dialog: enough for "Delete permanently".
-pub const DIALOG_BUTTON_MIN_WIDTH: Pixels = px(148.);
 /// Largest width of a dialog.
 pub const DIALOG_MAX_WIDTH: Pixels = px(548.);
 /// Width of a dialog with a table in it: the files that are already there.

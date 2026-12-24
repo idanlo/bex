@@ -18,7 +18,7 @@
 //!   FileList | Terminal | Storage    what the current tab shows
 //!     TextField                      a rename box or another field inside it
 //! Menu | Dialog | QuickLook | Palette    overlays: NOT inside Workbench
-//!   TextField
+//!   TextField | Choice
 //! ```
 //!
 //! Nesting alone is not enough for a field inside a list. A key that the field has no use for would go on to the list:
@@ -65,6 +65,8 @@ pub mod context {
     pub const FILE_LIST: &str = "FileList";
     /// Any field that is being edited. `bex_ui::TextField` sets it by itself.
     pub const TEXT_FIELD: &str = "TextField";
+    /// A check box, a switch or a group of radio buttons. The controls of `bex_ui` set it by themselves.
+    pub const CHOICE: &str = "Choice";
     /// A terminal.
     pub const TERMINAL: &str = "Terminal";
     /// The storage map.
@@ -202,8 +204,10 @@ pub const DEFAULT_KEYS: &[Keys] = &[
     within(IN_LIST, "files.delete", "ctrl-d"),
     within(IN_LIST, "files.delete_permanently", "shift-delete"),
     within(IN_LIST, "files.copy", "ctrl-c"),
+    within(IN_LIST, "files.copy", "ctrl-insert"),
     within(IN_LIST, "files.cut", "ctrl-x"),
     within(IN_LIST, "files.paste", "ctrl-v"),
+    within(IN_LIST, "files.paste", "shift-insert"),
     within(IN_LIST, "files.copy_path", "ctrl-shift-c"),
     within(IN_LIST, "files.undo", "ctrl-z"),
     within(IN_LIST, "files.redo", "ctrl-y"),
@@ -312,8 +316,9 @@ pub const DEFAULT_KEYS: &[Keys] = &[
     within(DIALOG, "focus.next", "tab"),
     within(DIALOG, "focus.previous", "shift-tab"),
     within(DIALOG, "overlay.dismiss", "escape"),
-    // On a button Enter presses that button. In a field it means the main button.
+    // On a button Enter presses that button. In a field or on a check box it means the main button.
     within("Dialog > TextField", "dialog.confirm", "enter"),
+    within("Dialog > Choice", "dialog.confirm", "enter"),
     // Quick Look gets these before the list does, which keeps the keyboard. All others go to the list: Up and Down
     // change the selection, and Enter, F2 and Delete do what they always do.
     within(QUICK_LOOK, "overlay.dismiss", "escape"),

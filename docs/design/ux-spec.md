@@ -226,6 +226,7 @@ A drag starts after 4 px (the system drag distance) from an icon, a name, or any
 | Alt, or Ctrl+Shift | Shortcut | "Create link in …" |
 | Any, to or from S3 | Copy | "Upload to nightly", "Download to Downloads" |
 | Over a program | Open with it | "Open with Notepad" |
+| Any, over a terminal | Types the paths, quoted | "Paste path" |
 | Not allowed | Nothing | "Can't move here", with the no-drop pointer |
 
 - Changing the modifier during the drag changes the tag at once.
@@ -268,6 +269,7 @@ Up goes to the parent folder, from a drive to This PC, from This PC to Home. Hom
 - The full path appears, selected. Known folders show their real path.
 - Suggestions come from the folders below what has been typed, then from history. They never overwrite the text. Down goes into the list, Tab takes the first suggestion, and `\` continues inside it.
 - Enter goes there. Ctrl+Enter opens a new tab. Esc or clicking elsewhere restores the breadcrumb.
+- Enter closes the suggestions at once. If finding the place takes longer than 300 ms, a thin moving bar below the field says that it goes on. Esc gives up.
 - Spaces and quotes around the text are ignored, and `/` counts as `\` in Windows paths.
 
 | Typed | Result |
@@ -276,13 +278,14 @@ Up goes to the parent folder, from a drive to This PC, from This PC to Home. Hom
 | `C:\…\report.pdf` | Its folder, with the file selected |
 | `..\releases`, `releases` | From the current folder |
 | `~` | The user's folder |
+| `file:///C:/My%20files` | The same as a path |
 | `\\files01\drops`, `\\files01` | The share, or the list of shares |
 | `%APPDATA%`, `%TEMP%\logs` | Expanded, then as a path |
 | `shell:downloads`, `shell:startup` | The folder. If it isn't a real folder, such as `shell:appsfolder`, it opens in File Explorer |
 | `Downloads`, `This PC`, `Home`, `Storage` | That place, when no folder with that name is here |
 | `s3://backups-prod/nightly/` | An S3 tab. The bucket's saved location is used. If there is none, "Add S3 location" opens with the bucket filled in |
 | `cmd`, `powershell`, `pwsh`, `wsl` | A new terminal tab in this folder. The address stays |
-| `notepad notes.txt`, `code .` | Runs the program with this folder as its working directory |
+| `notepad notes.txt`, `code .`, `services.msc` | Runs the program with this folder as its working directory. If Windows refuses: "Windows can't start “code”." and Windows' reason. Nothing when the person said no to the administrator prompt |
 | `https://…` | The default browser |
 | Anything else | "Bex can't find “dowloads”. Check the spelling and try again." appears under the field, and the text stays for correction |
 
@@ -347,6 +350,7 @@ If two folder tabs have the same title, each adds its parent: "logs (site-a)", "
 - **Pin:** "Pin to navigation pane" in a folder's menu, or drag into the section. **Unpin:** in its menu. **Reorder:** drag, with a 2 px accent line showing the place.
 - A pinned folder that is gone stays, greyed. Clicking it says "“Vendor drops” isn't available." with "Unpin" and "Try again".
 - Drives show "71 GB free". From 90% used, the meter is red. A drive that hasn't answered within a second shows its name only, and never blocks the rest.
+- Network drives that Windows remembers but has not connected show "Not connected" there. Opening one connects it.
 - Free space updates every 30 seconds while the window is active, and after each operation.
 - Section headers open and close with a click, and remember it.
 
@@ -429,10 +433,13 @@ Shows the focused item when one is selected.
 | One folder | Icon, number of items and size, counted while you wait |
 | Several | "3 items selected", total size, and the count of each type |
 | An archive | Its list of files |
+| A sheet of more than 100,000 rows | The first of them, and "First 100,000 rows" below |
 | A file it can't show | Large icon, and "No preview for .bak files." |
 | A file over the limit | "This file is too large to preview (4.20 GB)." with "Preview anyway" |
+| A damaged file | "This file is damaged or not what its name says." |
+| One that takes too much | "This file took too long to open." or "This file is too large or complex to preview." |
 
-- It waits for 80 ms of rest before loading, so holding Down stays smooth. The old preview stays until the new one is ready.
+- While Down is held, what is quick to show is shown, and the rest waits for 80 ms of rest: the list always goes first. The old preview stays until the new one is ready, for a tenth of a second at most. After that the icon stands there, so that no content is seen under another file's name ([preview.md](../research/preview.md), section 8.3).
 - Leaving a file stops its loading and releases the file, so it can always be renamed or deleted.
 - Media doesn't start by itself. Pages scroll, Ctrl+wheel zooms, Ctrl+0 fits.
 - Text can be selected and copied. Nothing can be edited.
@@ -521,7 +528,9 @@ Titles: "Copying 214 items to P:\releases", "Moving…", "Deleting…", "Extract
 
 The taskbar button shows the combined progress, red when something failed, yellow when something waits.
 
-Closing the last window while something runs asks: "2 operations are still running." with "Finish, then close", "Cancel them and close" and "Keep Bex open".
+Closing the last window while something runs asks: "2 operations are still running. If you cancel them, what is done so far stays as it is." with "Finish, then close", "Cancel them and close" and "Keep Bex open". After the first one the status bar says "Bex closes when this is done." with "Keep Bex open", and the flyout opens. If one of them fails, Bex stays open.
+
+**When a question comes by itself.** Within 5 seconds of starting or answering the operation, its dialog opens. Later, and whenever the keyboard is in a text field or a terminal, only the flyout opens, without taking the keyboard. A dialog that came by itself ignores keys until none was pressed for half a second. After "Decide later" the operation asks nothing by itself any more until the person answers one of its questions.
 
 ### Conflicts
 
@@ -540,7 +549,7 @@ Files without a conflict are copied first. Then one dialog asks about the rest.
 
 - Delete moves to the Recycle Bin without asking, unless the setting says to: "Move 12 items to the Recycle Bin?" with "Move to Recycle Bin" and "Cancel".
 - Shift+Delete always asks. One item: "Delete “report.pdf” permanently? You can't undo this." Several: "Delete 12 items (148 MB) permanently? You can't undo this." Buttons "Delete permanently" and "Cancel". Focus starts on Cancel.
-- Where there is no Recycle Bin: "“old.bak” is on a network drive, which has no Recycle Bin. Delete it permanently?"
+- Where there is no Recycle Bin, one question for all of them: "Delete 12 items permanently? They're on a network drive, which has no Recycle Bin. You can't undo this." Other reasons: "It's on a drive that has no Recycle Bin." "It's too large for the Recycle Bin." "It's in S3, which has no Recycle Bin." and, for several reasons, "The Recycle Bin can't take them." Same buttons, and focus starts on Cancel. What the Recycle Bin does take goes there without waiting for the answer.
 
 ### Problems
 
@@ -556,12 +565,22 @@ The rest of the operation goes on. Problems are collected in one list with "Try 
 | Connection lost | "Lost the connection to \\files01. 812 of 1,914 items were copied." | Resume, Stop |
 | Name not allowed | "“aux.txt” isn't a name Windows allows." | Rename, Skip |
 | Read-only | "“plan.docx” is read-only." | Change it anyway, Skip |
+| Into itself | "“team” can't go into itself." If it is the same folder under another name: "“a.txt” is in that folder already." | Skip |
+| Moving would lose data (alternate streams, to FAT, exFAT or S3) | "“plan.docx” has additional data that USB (E:) can't hold. If you move it there, that data is lost." | Move it anyway, Skip |
 | Unknown | "Couldn't copy “x.bin”. Windows says: *system text* (0x80070570)." | Try again, Skip |
+
+What needs an administrator is asked once for all of it, with one prompt from Windows, and the text names the folder when that is what is protected: "You need administrator permission to change “tools”."
 
 ### Undo
 
 Undo and redo cover move, copy, rename, new folder or file, delete to the Recycle Bin, extract and compress. Fifty steps, shared by all windows, until Bex closes. Undoing a copy or an extract moves the new files to the Recycle Bin. If something changed since, Bex says so and does nothing:
 "Can't undo the move. “report.pdf” has changed since." Permanent deletes and everything in S3 can't be undone, and say so before they happen.
+
+- Pressing Undo several times undoes one after the other. If one of them doesn't work, those after it are not tried.
+- A copy that replaced another file stays, because the other one is gone. That is said at once: "Copied 5 items. Undo won't bring back the 3 files it replaced." and afterwards: "Undid copy of 5 items, except 3 that replaced other files". What was moved goes back in any case: "Undid move of 5 items. The 3 files it replaced can't be brought back." For a delete: "Deleted 5 items. Undo won't bring back the one that was deleted permanently."
+- When it doesn't work now but may later, it can be tried again: "Can't undo the move. Bex can't reach \\files01."
+- "Can't undo the delete. “report.pdf” isn't in the Recycle Bin any more."
+- Undoing a copy where there is no Recycle Bin asks first: "Delete 3 items permanently? Undoing the copy removes them. They're on a network drive, which has no Recycle Bin. You can't undo this."
 
 ## 14. Archives
 
@@ -655,6 +674,7 @@ Files extracted from an archive that came from the internet keep that mark.
 | Ctrl+Shift+W, Ctrl+Shift+T, Ctrl+Shift+N | Close tab, reopen closed tab, new window |
 | Ctrl+Shift+P | Command palette |
 | Ctrl+Shift+F | Find in terminal |
+| Enter or F3, Shift+Enter or Shift+F3, in Find | The match above, the match below. The keyboard stays in the box: a command at the prompt must not run |
 | Ctrl+Shift+C, Ctrl+Shift+V | Copy, paste |
 | Ctrl+C | Copies if text is selected. Otherwise goes to the program |
 | Ctrl+V | Paste |
@@ -769,7 +789,7 @@ Messages sit in the middle of the list, 14 / 20: one sentence in primary text, a
 | Home, no recent files | "Files you open will show up here." | |
 | No S3 locations yet | Only the "Add S3 location…" row | |
 | Empty bucket or prefix | "Nothing in nightly/ yet. Drop files here to upload them." | Upload files |
-| Terminal find, none | "No matches" inside the search box | |
+| Terminal find, none | "No matches" inside the search box. Otherwise "12 matches", and "3 of 12" at one of them | |
 
 If a folder disappears while it is open, the tab stays and shows the message: it doesn't jump to the parent. When it comes back, for example a USB stick, the list returns by itself.
 
@@ -813,6 +833,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `address.suggestions`, `address.suggestion:0` and on | "Suggestions", the place's name. Description: the path | `ListBox`, `ListBoxOption` | List, ListItem |
 | `address.note` | "No recent locations" | `Label` | Text |
 | `address.error` | The message | `Alert` | Text |
+| `address.waiting` | "Looking up the address", while that takes longer than 300 ms | `ProgressIndicator` | ProgressBar |
 | `search` | "Search Downloads". Value: the text | `SearchInput` | Edit |
 | `search.clear`, `search.scope` | "Clear search", "Search options" | `Button` | Button |
 | **Command bar** | | | |
@@ -837,20 +858,24 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | **List** | | | |
 | `files` | "Files". Description: the folder's path | `List` | List |
 | `files.row:0` and on | File name. Description: "PDF Document, 3.61 MB, modified 12/23/2026 8:55 AM" and "cut" when it is | `ListItem`, selected, position and size of set | ListItem |
-| `files.row:0.name`, `.modified`, `.type`, `.size` | The text in that column | `Label` | Text |
+| `files.row:0.name`, `.modified`, `.type`, `.size`, in search results also `.folder` | The text in that column | `Label` | Text |
 | `files.group:Today` | "Today, 4 items" | `Button`, expanded | Button |
-| `files.header.name`, `.modified`, `.type`, `.size` | "Name", and so on. Description: "Sorted, ascending" | `ColumnHeader` | DataItem |
+| `files.header.name`, `.modified`, `.type`, `.size`, in search results also `.folder` | "Name", and so on. Description: "Sorted, ascending" | `ColumnHeader` | DataItem |
 | `files.rename` | "Rename". Value: the text | `TextInput` | Edit |
 | `files.message` | The empty or error text | `Label` | Text |
 | `files.message.action:0` | The button's text | `Button` | Button |
 | `files.scroll` | "Vertical scroll bar" | `ScrollBar` | ScrollBar |
+| `files.scroll.across` | "Horizontal scroll bar", when the columns need more room than there is | `ScrollBar` | ScrollBar |
 | `files.loading` | "Loading" | `ProgressIndicator` | ProgressBar |
 | **Preview and Quick Look** | | | |
 | `preview`, `quicklook` | "Preview of report.pdf", "Quick Look, report.pdf" | `Region`, `Dialog` | Group, Window |
 | `preview.content`, `quicklook.content` | The text where there is any, otherwise "Picture, 2560 by 1440" | `Document` | Document |
 | `preview.open`, `quicklook.open` | "Open", "Open with PowerPoint" | `Button` | Button |
 | `quicklook.previous`, `.next`, `.fullscreen`, `.close` | "Previous item", "Next item", "Full screen", "Close" | `Button` | Button |
+| `preview.page`, `quicklook.page` | "Page 3 of 12", "Slide 3 of 12" | `Label` | Text |
+| `quicklook.position` | "Item 2 of 3" | `Label` | Text |
 | `preview.fact:pages` | "Pages: 6, A4 portrait" | `Label` | Text |
+| `preview.first_only`, `quicklook.first_only` | "First 100,000 rows" | `Label` | Text |
 | **Menus** | | | |
 | `menu` | "Context menu", or the button's name | `Menu` | Menu |
 | `menu.open`, `menu.quicklook`, `menu.extracthere`, … | The item's text | `MenuItem` | MenuItem |

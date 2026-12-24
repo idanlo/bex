@@ -4,12 +4,14 @@ use std::time::{Duration, Instant};
 
 use bex_core::dir::{Selection, Snapshot};
 use bex_workbench::actions::{ListMove, ListStep, MoveInList};
-use gpui::{Context, KeyDownEvent, Pixels, ScrollStrategy, Task, Window, px};
+use gpui::{Context, KeyDownEvent, Pixels, ScrollStrategy, Task, Window, point, px};
 
 use crate::{listing::Listing, tab::FilesTab};
 
 /// After this long without a letter, typing starts over.
 const TYPING_ENDS: Duration = Duration::from_millis(1000);
+/// How far Left and Right scroll a list whose columns don't fit.
+const SIDEWAYS: Pixels = px(48.);
 
 /// What was typed to find a name.
 #[derive(Default)]
@@ -34,29 +36,32 @@ impl TypeAhead {
 
     /// Takes one more letter and finds the row it leads to. `focus` is where the keyboard is; `fresh` when that item
     /// has not been chosen by anybody.
-    fn add(
+    /// `find` looks for the first name with a start, from a row on and then from the top.
+    pub fn add(
         &mut self,
         typed: &str,
         now: Instant,
         focus: Option<usize>,
         fresh: bool,
-        snapshot: &Snapshot,
+        find: impl FnOnce(&str, usize) -> Option<usize>,
     ) -> Option<usize> {
         if !self.is_live(now) {
             self.text.clear();
         }
         self.last = Some(now);
-        let typed = typed.to_lowercase();
-        // The same letter again goes on to the next item that starts with it.
-        let repeated = self.text == typed;
-        if !repeated {
-            self.text.push_str(&typed);
-        }
-        let next = repeated || self.text == typed;
-        let start = focus.map_or(0, |focus| focus + usize::from(next && !fresh));
-        let found = snapshot.find_prefix(&self.text, start);
+        self.text.push_str(&typed.to_lowercase());
+        // Only one letter so far, however often: it goes on to the next item that starts with it. As soon as another
+        // one follows, all of them are the start of a name, so that `11` cycles and `110` finds `1100.txt`.
+        let first = self.text.chars().next();
+        let one_letter = self.text.chars().all(|letter| Some(letter) == first);
+        let wanted = match first {
+            Some(letter) if one_letter => &self.text[..letter.len_utf8()],
+            _ => &self.text,
+        };
+        let start = focus.map_or(0, |focus| focus + usize::from(one_letter && !fresh));
+        let found = find(wanted, start);
         if found.is_some() {
-            self.matched = self.text.chars().count();
+            self.matched = wanted.chars().count();
         }
         found
     }
@@ -85,7 +90,7 @@ fn target(step: ListStep, listing: &Listing, row_height: Pixels) -> Option<usize
         ListStep::Up | ListStep::Down if listing.fresh => focus,
         ListStep::Up => focus.saturating_sub(1),
         ListStep::Down => (focus + 1).min(last),
-        // Every column fits, so there is nothing to scroll sideways to.
+        // These scroll sideways, see `move_in_list`.
         ListStep::Left | ListStep::Right => return None,
         ListStep::First => 0,
         ListStep::Last => last,
@@ -113,6 +118,18 @@ impl FilesTab {
         let Some(listing) = self.ready() else {
             return;
         };
+        if matches!(action.to, ListStep::Left | ListStep::Right) {
+            let handle = listing.scroll.0.borrow().base_handle.clone();
+            let step = if action.to == ListStep::Left {
+                SIDEWAYS
+            } else {
+                -SIDEWAYS
+            };
+            let hidden = handle.max_offset().x;
+            let across = (handle.offset().x + step).clamp(-hidden.max(px(0.)), px(0.));
+            handle.set_offset(point(across, handle.offset().y));
+            return cx.notify();
+        }
         let Some(row) = target(action.to, listing, row_height) else {
             return;
         };
@@ -188,7 +205,7 @@ impl FilesTab {
         let Some(typed) = keystroke.key_char.as_deref() else {
             return;
         };
-        if typed.is_empty() || typed.chars().any(char::is_control) || self.listing.is_none() {
+        if typed.is_empty() || typed.chars().any(char::is_control) {
             return;
         }
         cx.stop_propagation();
@@ -197,12 +214,16 @@ impl FilesTab {
 
     fn type_letter(&mut self, typed: &str, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
+        if self.listing.is_none() {
+            return self.type_on_page(typed, cx);
+        }
         let Some(listing) = self.listing.as_ref().filter(|_| self.old.is_none()) else {
             return;
         };
         let focus = listing.selection.focused_row(&listing.snapshot);
         let (snapshot, fresh) = (listing.snapshot.clone(), listing.fresh);
-        let found = self.typed.add(typed, now, focus, fresh, &snapshot);
+        let find = |text: &str, start| snapshot.find_prefix(text, start);
+        let found = self.typed.add(typed, now, focus, fresh, find);
         self.typed.ends = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(TYPING_ENDS).await;
             this.update(cx, |tab, cx| {

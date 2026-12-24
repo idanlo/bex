@@ -17,7 +17,7 @@ use std::{
 };
 
 use bex_preview::{
-    Cancel, Content, FileKind, Identity, Key, Request, Tier, registry::providers_for,
+    Cancel, Content, Fail, FileKind, Identity, Key, Request, Tier, registry::providers_for,
     source::MemSource,
 };
 
@@ -235,9 +235,13 @@ fn preview(name: &str, bytes: Vec<u8>) {
     };
     let mut last = None;
     let mut result = String::new();
+    // Only as far as the pipeline goes: the last provider makes a card of anything, and would hide the document.
     for provider in providers_for(kind) {
         let loaded = provider.load(Tier::Full, &request, &mut |content| last = Some(content));
-        _ = write!(result, "{:?}", loaded.map_err(|fail| fail.to_string()));
+        if !matches!(loaded, Err(Fail::Unsupported)) {
+            _ = write!(result, "{:?}", loaded.map_err(|fail| fail.to_string()));
+            break;
+        }
     }
     let held = match &last {
         Some(Content::Pages(doc)) => {
@@ -258,7 +262,7 @@ fn preview(name: &str, bytes: Vec<u8>) {
             doc.byte_len()
         }
         Some(Content::Blocks(blocks)) => blocks.iter().map(|block| block.byte_len()).sum(),
-        _ => 0,
+        _ => panic!("{name}: no document, so nothing was tested: {result}"),
     };
     let mb = |bytes: usize| bytes.div_ceil(1 << 20);
     println!(

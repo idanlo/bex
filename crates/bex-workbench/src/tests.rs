@@ -6,7 +6,8 @@ use std::{
 };
 
 use bex_core::{Entry, Kind, Location, NameRef};
-use bex_ui::{ControlExt as _, IconName, IconSource, Theme, ThemeChoice};
+use bex_ui::{Checkbox, ControlExt as _, IconName, IconSource, RadioGroup, Theme, ThemeChoice};
+use futures::channel::oneshot;
 use gpui::{
     AnyWindowHandle, App, AppContext as _, ClipboardKind, Context, DismissEvent, Entity, EntityId,
     EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, Modifiers,
@@ -1695,6 +1696,165 @@ fn a_dialog_waits_until_it_is_ready(cx: &mut TestAppContext) {
     assert_eq!(*answers.borrow(), [DialogAnswer::Primary]);
 }
 
+/// What a dialog asks with: a name, a check box and radio buttons.
+struct Form {
+    name: Entity<TextField>,
+    all: bool,
+    choice: usize,
+    stops: [FocusHandle; 2],
+}
+
+impl Form {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            name: cx.new(|cx| TextField::new("form.name", "Name", window, cx)),
+            all: false,
+            choice: 0,
+            stops: [(); 2].map(|()| cx.focus_handle().tab_index(0).tab_stop(true)),
+        }
+    }
+}
+
+impl Render for Form {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .child(self.name.clone())
+            .child(
+                Checkbox::new("form.all", "Do this for all", self.all)
+                    .track_focus(&self.stops[0])
+                    .on_change(cx.processor(|form: &mut Form, all, _, cx| {
+                        form.all = all;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                RadioGroup::new("form.choice", "Choice", Some(self.choice))
+                    .option("form.one", "One")
+                    .option("form.two", "Two")
+                    .track_focus(&self.stops[1])
+                    .on_select(cx.processor(|form: &mut Form, choice, _, cx| {
+                        form.choice = choice;
+                        cx.notify();
+                    })),
+            )
+    }
+}
+
+/// Opens a dialog with a form that is ready when it has a name.
+fn show_form(
+    fixture: &mut Fixture,
+    more: impl FnOnce(Dialog, &Form) -> Dialog,
+) -> (Entity<Form>, Rc<RefCell<Vec<DialogAnswer>>>) {
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let told = answers.clone();
+    let form = fixture.cx.update(|window, cx| {
+        let form = cx.new(|cx| Form::new(window, cx));
+        let name = form.read(cx).name.clone();
+        let dialog = Dialog::new("test", "New folder", "Create")
+            .content(form.clone())
+            .ready_when(move |cx| !name.read(cx).text().is_empty())
+            .on_answer(move |answer, _, _| told.borrow_mut().push(answer));
+        let dialog = more(dialog, form.read(cx));
+        show_dialog(dialog, window, cx);
+        form
+    });
+    fixture.settle();
+    (form, answers)
+}
+
+#[gpui::test]
+fn a_dialog_starts_where_the_answer_goes(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    let (form, answers) = show_form(&mut fixture, |dialog, _| dialog);
+    fixture.type_text("Holiday");
+    let name = form.read_with(&fixture.cx, |form, cx| form.name.read(cx).text().clone());
+    assert_eq!(name, "Holiday");
+    fixture.keys("enter");
+    assert_eq!(*answers.borrow(), [DialogAnswer::Primary]);
+
+    // In something else than the first field, if the owner says so.
+    let (form, answers) = show_form(&mut fixture, |dialog, form| dialog.start_on(&form.stops[1]));
+    fixture.keys("down");
+    assert_eq!(form.read_with(&fixture.cx, |form, _| form.choice), 1);
+    fixture.keys("escape");
+    assert_eq!(*answers.borrow(), [DialogAnswer::Cancel]);
+
+    // On Cancel, if a wrong Enter would do harm, also with fields.
+    let (_, answers) = show_form(&mut fixture, |dialog, _| dialog.start_on_cancel());
+    fixture.keys("enter");
+    assert_eq!(*answers.borrow(), [DialogAnswer::Cancel]);
+
+    // Never on a button that is greyed out.
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let told = answers.clone();
+    fixture.cx.update(|window, cx| {
+        let dialog = Dialog::new("test", "Wait", "Go on")
+            .ready_when(|_| false)
+            .on_answer(move |answer, _, _| told.borrow_mut().push(answer));
+        show_dialog(dialog, window, cx);
+    });
+    fixture.settle();
+    fixture.keys("enter");
+    assert_eq!(*answers.borrow(), [DialogAnswer::Cancel]);
+    assert_eq!(fixture.pane(), Some(Pane::Content));
+
+    // Nor behind the dialog, when it has nothing for the keyboard yet.
+    let ready = Rc::new(Cell::new(false));
+    let is_ready = ready.clone();
+    let page = fixture.cx.update(|window, cx| {
+        let page = cx.new(|_| Vanishing { focus_handle: None });
+        let dialog = Dialog::new("test", "Wait", "Close")
+            .content(page.clone())
+            .without_cancel()
+            .ready_when(move |_| is_ready.get());
+        show_dialog(dialog, window, cx);
+        page
+    });
+    fixture.settle();
+    fixture.keys("delete");
+    assert_eq!(fixture.current(|tab| tab.deleted), 0);
+    ready.set(true);
+    page.update(&mut fixture.cx, |_, cx| cx.notify());
+    fixture.settle();
+    fixture.keys("enter");
+    assert!(!fixture.shown("dialog.test"));
+}
+
+#[gpui::test]
+fn tab_goes_around_in_a_dialog(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    let (form, answers) = show_form(&mut fixture, |dialog, _| dialog);
+    fixture.type_text("a");
+    // Check box, radio buttons, Create, Cancel, and the name again. Shift+Tab goes back to the check box.
+    fixture.keys("tab tab tab tab tab b tab tab shift-tab space");
+    let (name, all) = form.read_with(&fixture.cx, |form, cx| {
+        (form.name.read(cx).text().clone(), form.all)
+    });
+    assert!(name.contains('b') && all, "{name} {all}");
+    assert_eq!(*answers.borrow(), []);
+}
+
+#[gpui::test]
+fn enter_on_a_check_box_answers_the_dialog(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    for stop in 0..2 {
+        let (form, answers) = show_form(&mut fixture, |dialog, form| {
+            dialog.start_on(&form.stops[stop])
+        });
+        // Not yet: there is no name. And Enter does not check the box instead.
+        fixture.keys("enter");
+        assert_eq!(*answers.borrow(), []);
+        assert!(!form.read_with(&fixture.cx, |form, _| form.all));
+
+        let name = form.read_with(&fixture.cx, |form, _| form.name.clone());
+        name.update(&mut fixture.cx, |name, cx| name.set_text("a", cx));
+        fixture.settle();
+        fixture.keys("space enter");
+        assert_eq!(form.read_with(&fixture.cx, |form, _| form.all), stop == 0);
+        assert_eq!(*answers.borrow(), [DialogAnswer::Primary]);
+    }
+}
+
 #[gpui::test]
 fn a_dialog_fades_for_the_mouse_and_not_for_the_keyboard(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["a", "busy"], cx);
@@ -1781,6 +1941,33 @@ fn a_window_asks_its_tabs_and_then_the_other_crates(cx: &mut TestAppContext) {
     fixture.settle();
     assert_eq!(fixture.overlays_drawn(), 1);
     fixture.keys("enter");
+    assert!(!fixture.window_exists());
+}
+
+#[gpui::test]
+fn a_window_can_wait_for_what_runs_in_it(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::with(&["a"], cx, |cx| {
+        register_close_guard(
+            0,
+            |_, _, _| CloseDecision::AskOrWait {
+                title: "2 operations are still running.".into(),
+                message: "What is done stays.".into(),
+                wait: "Finish, then close".into(),
+                on_wait: OnWait(|window, _| window.set_window_title("waits")),
+                confirm: "Cancel them and close".into(),
+                stay: "Keep Bex open".into(),
+            },
+            cx,
+        );
+    });
+    let title = |fixture: &mut Fixture| fixture.cx.window_title();
+    fixture.keys("ctrl-w escape");
+    assert!(fixture.window_exists());
+    assert_ne!(title(&mut fixture).as_deref(), Some("waits"));
+    fixture.keys("ctrl-w enter");
+    assert!(fixture.window_exists(), "not yet");
+    assert_eq!(title(&mut fixture).as_deref(), Some("waits"));
+    fixture.keys("ctrl-w tab enter");
     assert!(!fixture.window_exists());
 }
 
@@ -2354,6 +2541,214 @@ fn suggestions_never_take_the_keyboard(cx: &mut TestAppContext) {
     assert_eq!(fixture.overlays_drawn(), 0);
 }
 
+/// The texts that were asked about, and where the answers go.
+type Questions<T> = Rc<RefCell<Vec<(String, oneshot::Sender<T>)>>>;
+
+/// Answers when the test says so, as a slow server does.
+#[derive(Clone, Default)]
+struct SlowAddresses {
+    asked: Questions<Vec<Suggestion>>,
+    going: Questions<Destination>,
+}
+
+impl AddressResolver for SlowAddresses {
+    fn resolve(
+        &self,
+        text: &str,
+        _: Option<&Location>,
+        cx: &mut App,
+    ) -> Task<Result<Destination, SharedString>> {
+        let (sender, answer) = oneshot::channel();
+        self.going.borrow_mut().push((text.to_owned(), sender));
+        let text = text.to_owned();
+        cx.spawn(async move |_| answer.await.map_err(|_| not_found(&text)))
+    }
+    fn suggest(&self, text: &str, _: Option<&Location>, cx: &mut App) -> Task<Vec<Suggestion>> {
+        let (sender, answer) = oneshot::channel();
+        self.asked.borrow_mut().push((text.to_owned(), sender));
+        cx.spawn(async move |_| answer.await.unwrap_or_default())
+    }
+}
+
+impl SlowAddresses {
+    fn fixture(tabs: &[&str], cx: &mut TestAppContext) -> (Fixture, Self) {
+        let slow = Self::default();
+        let addresses = slow.clone();
+        let mut fixture = Fixture::with(tabs, cx, move |cx| {
+            register_address_resolver(addresses, cx);
+        });
+        // The waiting bar would move until there is an answer, and the window would not come to rest.
+        fixture.cx.update(|_, cx| cx.set_reduce_motion(true));
+        (fixture, slow)
+    }
+
+    /// Answers the last question, which was for this text. The ones before are not waited for any more.
+    fn answer(&self, text: &str, paths: &[&str], fixture: &mut Fixture) {
+        let (asked, sender) = self.asked.borrow_mut().pop().expect("a question");
+        assert_eq!(asked, text);
+        self.asked.borrow_mut().clear();
+        let paths = paths.iter().map(|path| suggestion(path)).collect();
+        assert!(sender.send(paths).is_ok(), "somebody waits for {text:?}");
+        fixture.settle();
+    }
+
+    /// Where Enter led to.
+    fn gone(&self) -> Vec<String> {
+        self.going.borrow().iter().map(|(t, _)| t.clone()).collect()
+    }
+}
+
+#[gpui::test]
+fn tab_waits_for_the_suggestions(cx: &mut TestAppContext) {
+    let (mut fixture, slow) = SlowAddresses::fixture(&["a"], cx);
+    fixture.keys("ctrl-l");
+    fixture.type_text("windows/sys");
+    fixture.keys("tab");
+    assert_eq!(fixture.address().as_deref(), Some("windows/sys"));
+    slow.answer(
+        "windows/sys",
+        &["windows/system32", "windows/systemapps"],
+        &mut fixture,
+    );
+    assert_eq!(fixture.address().as_deref(), Some("windows/system32"));
+    assert!(!fixture.shown("address.suggestions"));
+    // Nothing more to complete. The text is not thrown away for that.
+    fixture.keys("tab");
+    assert_eq!(fixture.address().as_deref(), Some("windows/system32"));
+
+    // There is no such folder.
+    fixture.type_text("/x");
+    fixture.keys("tab");
+    slow.answer("windows/system32/x", &[], &mut fixture);
+    assert_eq!(fixture.address().as_deref(), Some("windows/system32/x"));
+
+    // Another letter after Tab: the person goes on by hand.
+    fixture.type_text("y");
+    fixture.keys("tab");
+    fixture.type_text("z");
+    slow.answer(
+        "windows/system32/xyz",
+        &["windows/system32/xyz1"],
+        &mut fixture,
+    );
+    assert_eq!(fixture.address().as_deref(), Some("windows/system32/xyz"));
+
+    // Untouched, it is a field like others.
+    fixture.keys("escape ctrl-l tab");
+    assert_eq!(fixture.address(), None);
+}
+
+#[gpui::test]
+fn only_what_fits_the_text_can_be_taken(cx: &mut TestAppContext) {
+    let (mut fixture, slow) = SlowAddresses::fixture(&["a"], cx);
+    fixture.keys("ctrl-l");
+    fixture.type_text("windows/");
+    slow.answer(
+        "windows/",
+        &["windows/addins", "windows/system32"],
+        &mut fixture,
+    );
+    fixture.type_text("sys");
+    assert!(fixture.shown("address.suggestion:0"));
+    assert!(!fixture.shown("address.suggestion:1"), "addins is gone");
+    fixture.keys("tab");
+    assert_eq!(fixture.address().as_deref(), Some("windows/system32"));
+
+    // Nothing in the old list fits: there is no list until the answer comes.
+    fixture.keys("ctrl-a");
+    fixture.type_text("w");
+    slow.answer("w", &["windows"], &mut fixture);
+    fixture.type_text("x");
+    assert!(!fixture.shown("address.suggestions"));
+    fixture.keys("tab");
+    slow.answer("wx", &["wxyz"], &mut fixture);
+    assert_eq!(fixture.address().as_deref(), Some("wxyz"));
+}
+
+#[gpui::test]
+fn a_chosen_suggestion_stays_chosen(cx: &mut TestAppContext) {
+    let (mut fixture, slow) = SlowAddresses::fixture(&["a"], cx);
+    fixture.keys("ctrl-l");
+    fixture.type_text("w");
+    slow.answer("w", &["windows", "work", "world"], &mut fixture);
+    fixture.type_text("o");
+    fixture.keys("down down");
+    assert_eq!(
+        fixture.selected("address.suggestion:"),
+        "address.suggestion:1"
+    );
+    slow.answer("wo", &["wolf", "work", "world"], &mut fixture);
+    assert_eq!(
+        fixture.selected("address.suggestion:"),
+        "address.suggestion:2"
+    );
+    fixture.keys("enter");
+    assert_eq!(slow.gone(), ["world"]);
+    fixture.keys("escape");
+
+    // It is not even in the new list.
+    fixture.keys("ctrl-l");
+    fixture.type_text("w");
+    slow.answer("w", &["work"], &mut fixture);
+    fixture.type_text("o");
+    fixture.keys("down");
+    slow.answer("wo", &[], &mut fixture);
+    fixture.keys("enter");
+    assert_eq!(slow.gone(), ["world", "work"]);
+}
+
+#[gpui::test]
+fn a_separator_goes_on_inside_the_chosen_folder(cx: &mut TestAppContext) {
+    let (mut fixture, slow) = SlowAddresses::fixture(&["a"], cx);
+    for separator in ["\\", "/"] {
+        fixture.keys("ctrl-l");
+        fixture.type_text("C:/w");
+        slow.answer("C:/w", &["C:/windows", "C:/work"], &mut fixture);
+        fixture.keys("down down");
+        assert_eq!(fixture.address().as_deref(), Some("C:/w"), "not yet");
+        fixture.type_text(separator);
+        let inside = format!("C:/work{separator}");
+        assert_eq!(fixture.address().as_deref(), Some(inside.as_str()));
+        fixture.type_text("s");
+        slow.answer(&format!("{inside}s"), &[], &mut fixture);
+        // Without a choice it is only a letter.
+        fixture.type_text(separator);
+        assert_eq!(fixture.address(), Some(format!("{inside}s{separator}")));
+        fixture.keys("escape");
+    }
+}
+
+#[gpui::test]
+fn enter_shows_that_it_was_heard(cx: &mut TestAppContext) {
+    let (mut fixture, slow) = SlowAddresses::fixture(&["a"], cx);
+    fixture.keys("ctrl-l");
+    fixture.type_text("server/x");
+    slow.answer("server/x", &["server/xx"], &mut fixture);
+    assert!(!fixture.shown("address.waiting"));
+    fixture.keys("enter");
+    assert!(!fixture.shown("address.suggestions"));
+    // Most places are found at once, and a bar that comes and goes would only flicker.
+    assert!(!fixture.shown("address.waiting"));
+    let clock = fixture.cx.scheduler().clone();
+    clock.advance_clock(std::time::Duration::from_millis(300));
+    fixture.settle();
+    assert!(fixture.shown("address.waiting"));
+    // Again, because it takes long. That asks nobody a second time.
+    fixture.keys("enter");
+    assert_eq!(slow.gone(), ["server/x"]);
+    // Dropping the sender is "not found".
+    slow.going.borrow_mut().clear();
+    fixture.settle();
+    assert!(!fixture.shown("address.waiting"));
+    assert!(fixture.shown("address.error"));
+    fixture.keys("enter");
+    assert_eq!(slow.gone(), ["server/x"], "now it is a new question");
+    fixture.type_text("y");
+    clock.advance_clock(std::time::Duration::from_millis(300));
+    fixture.settle();
+    assert!(!fixture.shown("address.waiting"), "it is being changed");
+}
+
 #[gpui::test]
 fn the_menu_of_the_address_field_does_not_end_editing(cx: &mut TestAppContext) {
     let (mut fixture, _) = with_addresses(&["a"], cx);
@@ -2495,6 +2890,96 @@ fn back_shows_where_it_leads(cx: &mut TestAppContext) {
     fixture.settle();
     assert!(fixture.shown("menu"));
     assert_eq!(fixture.titles(), ["b"]);
+}
+
+/// Pressed and released as a person does it: what the press did is on the screen before the button comes up.
+#[gpui::test]
+fn chevrons_in_the_address_list_folders(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a/b/c"], cx);
+    for (chevron, next) in [
+        ("address.crumb:0.menu", "address.crumb:1.menu"),
+        ("address.crumb:1.menu", "address.crumb:0.menu"),
+    ] {
+        let at = fixture.center(chevron);
+        fixture
+            .cx
+            .simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        fixture.settle();
+        assert!(fixture.shown(next), "{chevron}: still no text field");
+        fixture
+            .cx
+            .simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        fixture.settle();
+        assert!(fixture.shown("menu.sub"), "{chevron}");
+        fixture.keys("escape");
+        assert!(!fixture.shown("menu"));
+    }
+}
+
+/// Drives with long names, as network drives have.
+struct TestDrives;
+
+impl NavSection for TestDrives {
+    fn nodes(&self, _: &App) -> Vec<NavNode> {
+        let drive = |letter: char, name: &str| {
+            let id = format!("nav.drive:{letter}");
+            let mut node = NavNode::new(id, name.to_owned(), IconName::Folder);
+            node.meter = Some(0.5);
+            node.detail = Some("886 GB free".into());
+            node
+        };
+        vec![
+            drive('C', "Windows (C:)"),
+            drive('P', r"names (\\fileserver.example.com\projects) (P:)"),
+        ]
+    }
+    fn set_expanded(&mut self, _: &SharedString, _: bool, _: &mut Window, _: &mut Context<Self>) {}
+    fn activate(
+        &mut self,
+        _: &SharedString,
+        _: OpenIn,
+        _: &Entity<Workbench>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+    }
+    fn menu(
+        &mut self,
+        _: &SharedString,
+        _: &Entity<Workbench>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Vec<MenuEntry> {
+        Vec::new()
+    }
+}
+
+#[gpui::test]
+fn a_drive_never_loses_its_letter(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::with(&["a"], cx, |cx| {
+        let drives = cx.new(|_| TestDrives);
+        register_nav_section(1, drives, cx);
+    });
+    let mut within = |part: &'static str, row: &'static str| {
+        let row = fixture.cx.debug_bounds(row).expect(row);
+        let part = fixture.cx.debug_bounds(part).expect(part);
+        part.size.width > px(0.) && part.intersect(&row) == part
+    };
+    let (c, p) = ("nav.drive:C", "nav.drive:P");
+    assert!(within("nav.drive:C.letter", c));
+    assert!(within("nav.drive:P.letter", p));
+    assert!(within("nav.drive:C.detail", c), "there is room for both");
+    fixture
+        .cx
+        .update(|_, cx| ShellLayout::update(cx, |layout| layout.nav_width = px(180.)));
+    fixture.settle();
+    let mut bounds = |id: &'static str| fixture.cx.debug_bounds(id).expect(id);
+    let row = bounds(p);
+    let letter = bounds("nav.drive:P.letter");
+    assert_eq!(letter.intersect(&row), letter);
+    assert!(letter.right() > row.right() - px(20.), "it uses the room");
+    let detail = bounds("nav.drive:P.detail");
+    assert!(detail.top() >= letter.bottom(), "below what is seen");
 }
 
 #[gpui::test]

@@ -5,6 +5,9 @@
 //! one that is stuck in a call to a dead server ends when that call does.
 //!
 //! There are as many of them as cores, and on a fast disk they are busy all the time, so they give way to the window.
+//! Measured twice on four cores of a busy machine: a step of a resize during a scan took 13 to 14 ms instead of 44 to 55.
+//! The scan took a tenth longer in one series, 40 % in another. A priority only one lower helped less; one thread less
+//! instead helped as much in one of the two rounds and much less in the other.
 
 use std::{
     collections::VecDeque,

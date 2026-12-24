@@ -9,14 +9,17 @@
 
 use std::time::Duration;
 
-/// How long a second start waits for the first Bex to say that it has opened a window. After that it opens its own.
+/// How long a second start waits for the first Bex to take its message. After that it opens its own window.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(3);
+/// How long it waits for the window once the message was taken. It ends either way then: it is only still there so that
+/// Windows lets the other process come to the front.
+pub(crate) const WINDOW_PATIENCE: Duration = Duration::from_secs(10);
 
 /// What this process is.
 pub enum Instance {
     /// Nobody else runs. Give it something to do with [`Listener::serve`], and keep it as long as Bex runs.
     First(Listener),
-    /// Another Bex has taken the message and shows a window. End now.
+    /// Another Bex has taken the message and shows a window, or will. End now.
     Forwarded,
     /// Another Bex runs, but it doesn't answer, or nobody can tell. Start as usual, without listening.
     Alone,
@@ -25,14 +28,27 @@ pub enum Instance {
 /// Where other starts of Bex arrive.
 pub struct Listener(#[cfg(windows)] crate::win::instance::Pipe);
 
-/// Tells the other process that its message was dealt with. When it is dropped without that, the other one opens a window
-/// itself.
-pub struct Done(std::sync::mpsc::SyncSender<()>);
+/// Tells the other process what became of its message. When it is dropped before the message was accepted, the other one
+/// opens a window itself.
+pub struct Done(std::sync::mpsc::SyncSender<Answer>);
+
+/// What the other process is told, one after the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Answer {
+    Accepted,
+    Done,
+}
 
 impl Done {
+    /// There will be a window. Say it as soon as the main thread has the message, before anything is looked up: a place on
+    /// a server that is off must not make the other process open a second Bex, which would write the same files.
+    pub fn accept(&self) {
+        self.0.try_send(Answer::Accepted).ok();
+    }
+
     /// The window is there.
     pub fn done(self) {
-        self.0.try_send(()).ok();
+        self.0.try_send(Answer::Done).ok();
     }
 }
 
@@ -44,7 +60,7 @@ impl Instance {
         return crate::win::instance::claim(key, message, PATIENCE);
         #[cfg(not(windows))]
         {
-            let _ = (key, message, PATIENCE);
+            let _ = (key, message, PATIENCE, WINDOW_PATIENCE);
             Self::First(Listener())
         }
     }
@@ -52,7 +68,8 @@ impl Instance {
 
 impl Listener {
     /// Starts a thread, `bex-instance`, that waits for other starts and uses no processor time meanwhile. `on_message` is
-    /// called on it: send the message on to the main thread, and call [`Done::done`] when the window is there.
+    /// called on it: send the message on to the main thread, call [`Done::accept`] there at once, and [`Done::done`] when
+    /// the window is there.
     pub fn serve(self, on_message: impl FnMut(Vec<u8>, Done) + Send + 'static) {
         #[cfg(windows)]
         self.0.serve(on_message);
@@ -67,7 +84,7 @@ pub(crate) fn listener(pipe: crate::win::instance::Pipe) -> Listener {
 }
 
 #[cfg(windows)]
-pub(crate) fn done() -> (Done, std::sync::mpsc::Receiver<()>) {
-    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+pub(crate) fn done() -> (Done, std::sync::mpsc::Receiver<Answer>) {
+    let (sender, receiver) = std::sync::mpsc::sync_channel(2);
     (Done(sender), receiver)
 }

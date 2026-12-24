@@ -13,7 +13,9 @@ use bex_platform::{
     default_drop_effect,
 };
 use bex_ui::ActiveTheme as _;
-use bex_workbench::{DropPart, DropTarget, Workbench, register_drop_targets};
+use bex_workbench::{
+    DropPart, DropTarget, PathTaker, Workbench, path_taker, register_drop_targets,
+};
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Context, Div, DragMoveEvent, Entity, EntityId,
     ExternalPaths, FileDropEvent, Global, InteractiveElement as _, PlatformInput, Stateful,
@@ -31,6 +33,8 @@ struct Dragging {
     paths: Rc<[LocalPath]>,
     allowed: DropEffects,
     over: Option<Over>,
+    /// The pointer is on something that wants only the paths: a terminal.
+    taker: Option<PathTaker>,
     /// What is known about the place under the pointer, because thousands of files can be dragged.
     checked: Option<Checked>,
     /// The tab the pointer rests on, until it comes to the front.
@@ -139,8 +143,11 @@ pub(crate) fn dragged(event: DropEvent, window: &mut Window, cx: &mut App) -> Dr
                 let (tab, _) = over.list.as_ref()?;
                 tab.upgrade()
             });
+            let taker = cx.global_mut::<Dragging>().taker.take();
             let paths = over(window, cx);
-            if let Some(into) = into.filter(|_| !answer.effect.is_empty()) {
+            if let Some(taker) = taker {
+                (taker.take)(&paths, window, cx);
+            } else if let Some(into) = into.filter(|_| !answer.effect.is_empty()) {
                 put(&paths, into, answer.effect, tab, window, cx);
             }
             answer
@@ -156,8 +163,17 @@ fn look(
     cx: &mut App,
 ) -> (DropAnswer, Option<Location>) {
     cx.global_mut::<Dragging>().over = None;
+    path_taker(cx);
     window.dispatch_event(PlatformInput::FileDrop(event), cx);
+    let taker = path_taker(cx);
     let dragging = cx.global_mut::<Dragging>();
+    // Always "copy": after that no program deletes its files.
+    let takes = !dragging.paths.is_empty() && dragging.allowed.contains(DropEffects::COPY);
+    dragging.taker = taker.filter(|_| takes && dragging.over.is_none());
+    if let Some(taker) = &dragging.taker {
+        let answer = DropAnswer::new(DropEffects::COPY, taker.tag.as_str(), "");
+        return (answer, None);
+    }
     let into = match &dragging.over {
         Some(Over { into, .. }) if elsewhere::takes_files(into) => {
             if !dragging.allowed.contains(DropEffects::COPY) || dragging.paths.is_empty() {

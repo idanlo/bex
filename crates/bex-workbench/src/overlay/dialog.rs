@@ -2,7 +2,7 @@ use bex_ui::{Button, DialogFrame};
 use gpui::{
     AnyView, App, AppContext as _, Context, DismissEvent, EntityId, EventEmitter, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    Window, div, prelude::FluentBuilder as _,
+    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
 };
 
 use super::{OverlayId, OverlayOptions, show_overlay};
@@ -38,6 +38,7 @@ pub struct Dialog {
     secondary: Option<SharedString>,
     cancel: Option<SharedString>,
     start_on_cancel: bool,
+    start_on: Option<FocusHandle>,
     wide: bool,
     ready: Option<Ready>,
     tab: Option<EntityId>,
@@ -60,6 +61,7 @@ impl Dialog {
             secondary: None,
             cancel: Some("Cancel".into()),
             start_on_cancel: false,
+            start_on: None,
             wide: false,
             ready: None,
             tab: None,
@@ -73,7 +75,8 @@ impl Dialog {
         self
     }
 
-    /// A view under the text: fields, a list of files. Enter in one of its fields presses the main button.
+    /// A view under the text: fields, a list of files. The keyboard starts on the first thing in it that Tab reaches.
+    /// Enter in one of its fields, on a check box or on a radio button presses the main button.
     pub fn content(mut self, content: impl Into<AnyView>) -> Self {
         self.content = Some(content.into());
         self
@@ -82,6 +85,12 @@ impl Dialog {
     /// A second button between the main one and Cancel.
     pub fn secondary(mut self, name: impl Into<SharedString>) -> Self {
         self.secondary = Some(name.into());
+        self
+    }
+
+    /// What Cancel is called, where the plain word could mean two things: "Keep Bex open".
+    pub fn cancel(mut self, name: impl Into<SharedString>) -> Self {
+        self.cancel = Some(name.into());
         self
     }
 
@@ -94,6 +103,13 @@ impl Dialog {
     /// Starts the keyboard on Cancel. For everything that cannot be undone: Enter alone must not lose data.
     pub fn start_on_cancel(mut self) -> Self {
         self.start_on_cancel = true;
+        self
+    }
+
+    /// Starts the keyboard here, in something of [`Dialog::content`] that is not the first: the name, when a list comes
+    /// before it.
+    pub fn start_on(mut self, handle: &FocusHandle) -> Self {
+        self.start_on = Some(handle.clone());
         self
     }
 
@@ -130,13 +146,23 @@ impl Dialog {
     }
 }
 
-/// Opens a dialog. The main button has the keyboard, unless [`Dialog::start_on_cancel`] says otherwise.
+/// Opens a dialog.
+///
+/// The keyboard starts on the first field of [`Dialog::content`], so that a person can type at once, and without one on the
+/// main button. [`Dialog::start_on_cancel`] and [`Dialog::start_on`] say otherwise. It never starts on a button that is
+/// greyed out.
 pub fn show_dialog(dialog: Dialog, window: &mut Window, cx: &mut App) -> OverlayId {
     let mut options = OverlayOptions::dialog();
     options.tab = dialog.tab;
-    let view = cx.new(|cx| DialogView {
-        dialog,
-        stops: [(); 3].map(|()| cx.focus_handle().tab_index(0).tab_stop(true)),
+    let view = cx.new(|cx| {
+        let body = cx.focus_handle();
+        DialogView {
+            dialog,
+            stops: [(); 3].map(|()| cx.focus_handle().tab_index(0).tab_stop(true)),
+            // What Tab reaches is known after the first frame. This runs at the end of it, before the next key.
+            _enter: cx.on_focus(&body, window, DialogView::enter_content),
+            body,
+        }
     });
     show_overlay(view, options, window, cx)
 }
@@ -145,20 +171,49 @@ struct DialogView {
     dialog: Dialog,
     /// Primary, secondary, cancel.
     stops: [FocusHandle; 3],
+    /// Around the content. It has the keyboard only until the first thing inside takes it.
+    body: FocusHandle,
+    _enter: Subscription,
 }
 
 impl EventEmitter<DismissEvent> for DialogView {}
 
 impl Focusable for DialogView {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        let on_cancel = self.dialog.start_on_cancel && self.dialog.cancel.is_some();
-        self.stops[if on_cancel { 2 } else { 0 }].clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        let dialog = &self.dialog;
+        if dialog.cancel.is_some() && dialog.start_on_cancel {
+            return self.stops[2].clone();
+        }
+        if let Some(handle) = &dialog.start_on {
+            return handle.clone();
+        }
+        if dialog.content.is_some() {
+            return self.body.clone();
+        }
+        let greyed_out = !self.is_ready(cx);
+        self.stops[if greyed_out && dialog.cancel.is_some() {
+            2
+        } else {
+            0
+        }]
+        .clone()
     }
 }
 
 impl DialogView {
     fn is_ready(&self, cx: &App) -> bool {
         self.dialog.ready.as_ref().is_none_or(|ready| ready(cx))
+    }
+
+    /// Goes on from the content as a whole to the first thing in it, or to the buttons if nothing in it takes the keyboard.
+    fn enter_content(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus_next(cx);
+        let inside = self.body.contains_focused(window, cx)
+            || self.stops.iter().any(|stop| stop.is_focused(window));
+        if !inside {
+            // There is only a button that is greyed out. The keys must not go to the list behind the dialog.
+            window.focus(&self.stops[0], cx);
+        }
     }
 
     fn answer(&mut self, answer: DialogAnswer, window: &mut Window, cx: &mut Context<Self>) {
@@ -189,7 +244,14 @@ impl Render for DialogView {
         let frame = DialogFrame::new(format!("dialog.{}", dialog.id), dialog.title.clone())
             .wide(dialog.wide)
             .when_some(dialog.message.clone(), DialogFrame::message)
-            .children(dialog.content.clone())
+            .children(dialog.content.clone().map(|content| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .track_focus(&self.body)
+                    .child(content)
+            }))
             .button(button(
                 "dialog.primary",
                 &dialog.primary,

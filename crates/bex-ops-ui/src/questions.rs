@@ -5,8 +5,15 @@ use gpui::{App, Entity, Window};
 
 use crate::{conflict, model::Operations, problems, status};
 
-/// Shows the open questions of a job, conflicts before problems, or the problems of a finished one.
-pub(crate) fn show(operations: &Entity<Operations>, id: JobId, window: &mut Window, cx: &mut App) {
+/// Shows the open questions of a job, conflicts before problems, or the problems of a finished one. `by_itself` when the
+/// person hasn't pressed anything for it.
+pub(crate) fn show(
+    operations: &Entity<Operations>,
+    id: JobId,
+    by_itself: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let Some(row) = operations.read(cx).row(id) else {
         return;
     };
@@ -23,5 +30,5 @@ pub(crate) fn show(operations: &Entity<Operations>, id: JobId, window: &mut Wind
         // Answered in another window a moment ago.
         return;
     };
-    status::question_opened(id, opened, window, cx);
+    status::question_opened(id, opened, by_itself, window, cx);
 }

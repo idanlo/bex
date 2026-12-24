@@ -4,14 +4,15 @@ use std::{ops::Range, rc::Rc};
 
 use bex_core::dir::{LoadState, RowCache};
 use bex_ui::{
-    ActiveTheme as _, ControlExt as _, Icon, Label, ProgressBar, Scrollbar, Shorten, TypeExt as _,
-    metrics,
+    ActiveTheme as _, ControlExt as _, Icon, LIST, Label, ProgressBar, Scrollbar, Shorten,
+    TypeExt as _, metrics,
 };
 use bex_workbench::context;
 use gpui::{
-    AnyElement, Context, HighlightStyle, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledText, Window, anchored, deferred, div, prelude::FluentBuilder as _, px, uniform_list,
+    AnyElement, Context, HighlightStyle, InteractiveElement as _, IntoElement,
+    ListHorizontalSizingBehavior, MouseButton, ParentElement as _, Pixels, Role, ScrollEvent,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window, anchored,
+    deferred, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 
 use crate::{
@@ -29,8 +30,13 @@ use crate::{
 const NEAR_END: usize = 200;
 
 /// How a row looks besides its texts.
+#[derive(Clone)]
 struct Look {
     columns: Rc<[ColumnLayout]>,
+    /// Of a row.
+    width: Pixels,
+    /// A list that is narrower than this scrolls sideways.
+    needed: Pixels,
     /// The list has the keyboard and the window is in front.
     active: bool,
     /// The focused item shows its ring.
@@ -46,47 +52,65 @@ impl FilesTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let columns: Rc<[ColumnLayout]> = self.columns().into();
+        let fonts = cx.theme().fonts.clone();
+        let row_height = cx.theme().sizes.row_height;
         let path: SharedString = self.place().to_string().into();
-        let Some(listing) = self.old.as_ref().or(self.listing.as_ref()) else {
+        let Some(listing) = self.shown() else {
             return div().into_any_element();
         };
         let (scroll, rows) = (listing.scroll.clone(), listing.snapshot.len());
+        let handle = scroll.0.borrow().base_handle.clone();
+        let sideways = handle.max_offset().x > px(0.);
         let message = self
             .ready()
             .and_then(|listing| messages::message(listing, self.slow, self.search.as_deref(), cx));
         let waiting = self.slow > Slow::No;
-        let look = Rc::new(Look {
-            columns: columns.clone(),
+        let look = Look {
+            columns: self.columns.shown(),
+            width: self.columns.width(),
+            needed: self.columns.needed(),
             active: self.focus_handle.contains_focused(window, cx) && window.is_window_active(),
             ring: self.focus_handle.is_focused(window) && window.last_input_was_keyboard(),
             described: window.is_a11y_active() || cfg!(test),
             row_count: rows,
-        });
+        };
         let list = message.is_none().then(|| {
             uniform_list(
                 "files.rows",
                 rows,
                 cx.processor(move |tab: &mut Self, range: Range<usize>, _, cx| {
+                    // The header has found out since how much room there is.
+                    let look = Look {
+                        columns: tab.columns.shown(),
+                        width: tab.columns.width(),
+                        needed: tab.columns.needed(),
+                        ..look.clone()
+                    };
                     tab.render_rows(range, &look, cx)
                 }),
             )
+            .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
             .track_scroll(&scroll)
+            // One line of the wheel is one row. The rows set their own height of a line again.
+            .line_height(row_height)
             .size_full()
             .pt(LIST_TOP)
+            // The last row ends above the bar at the bottom.
+            .when(sideways, |list| list.pb(metrics::SCROLLBAR_LANE))
         });
-        self.actions(div(), cx)
+        let list = self
+            .actions(div(), cx)
             .control("files", Role::List, "Files")
             .aria_description(path)
             .key_context(context::FILE_LIST)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
-            .size_full()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .flex()
             .flex_col()
-            .type_list(&theme.fonts)
-            .child(header::header(self, &columns, cx))
+            .type_list(&fonts)
             .child(
                 div()
                     .id("files.body")
@@ -99,7 +123,15 @@ impl FilesTab {
                     .on_mouse_down(MouseButton::Middle, cx.listener(Self::middle_down))
                     .on_mouse_down(MouseButton::Right, cx.listener(Self::right_down))
                     .on_mouse_up(MouseButton::Right, cx.listener(Self::right_up))
+                    .on_mouse_up(MouseButton::Left, cx.listener(Self::left_up))
                     .on_drag_move(cx.listener(Self::dragged_over))
+                    .on_mouse_move(cx.listener(Self::pointer_over))
+                    .on_hover(cx.listener(|tab, over: &bool, _, cx| {
+                        if !over {
+                            tab.hide_tip(cx);
+                        }
+                    }))
+                    .on_scroll(cx.listener(|tab, _: &ScrollEvent, _, cx| tab.hide_tip(cx)))
                     .children(list)
                     .children(self.render_pointer(cx))
                     .children(message.map(|message| self.render_message(message, cx)))
@@ -113,8 +145,16 @@ impl FilesTab {
                                 .child(ProgressBar::waiting("files.loading", "Loading")),
                         )
                     })
-                    .child(Scrollbar::for_list("files.scroll", &scroll)),
-            )
+                    .child(Scrollbar::horizontal("files.scroll.across", &handle).shares_corner())
+                    .child(Scrollbar::for_list("files.scroll", &scroll).shares_corner()),
+            );
+        // Beside the list and not in it: the keys of the list would come first.
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(self.render_header(cx))
+            .child(list)
             .into_any_element()
     }
 
@@ -124,9 +164,10 @@ impl FilesTab {
         let (services, icons) = (shared.services.clone(), shared.icons.clone());
         let show_extensions = services.settings.get().show_extensions;
         let icon_size = (metrics::ICON_SIZE * self.scale).round();
-        let Some(listing) = self.old.as_mut().or(self.listing.as_mut()) else {
+        let Some(listing) = self.shown_mut() else {
             return Vec::new();
         };
+        let within = (listing.tally.as_ref()).map(|_| listing.dir.location().clone());
         let Listing { rows, snapshot, .. } = listing;
         icons.update(cx, |icons, _| {
             let mut preparing = Preparing {
@@ -134,11 +175,22 @@ impl FilesTab {
                 icons,
                 icon_size: f32::from(icon_size) as u32,
                 show_extensions,
+                within: within.as_ref(),
             };
             let row =
                 |item| RowCache::get(rows, snapshot, item, |item| preparing.row(item)).clone();
             snapshot.rows(range).map(row).collect()
         })
+    }
+
+    /// Before it asks for the rows on the screen, the list asks for the first one, twice, to see how high a row is.
+    fn only_measures(&self, range: &Range<usize>) -> bool {
+        let Some(listing) = self.shown() else {
+            return false;
+        };
+        let shown = listing.scroll.0.borrow().last_item_size;
+        let several = shown.is_some_and(|shown| shown.item.height > self.row_height * 2.);
+        *range == (0..1) && listing.snapshot.len() > 1 && several
     }
 
     fn render_rows(
@@ -147,6 +199,13 @@ impl FilesTab {
         look: &Look,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        if self.only_measures(&range) {
+            let row = div()
+                .w_full()
+                .min_w(look.needed)
+                .h(cx.theme().sizes.row_height);
+            return vec![row.into_any_element()];
+        }
         if let Some(listing) = self.ready()
             && *listing.snapshot.state() == LoadState::Partial
             && range.end + NEAR_END >= listing.snapshot.len()
@@ -154,7 +213,7 @@ impl FilesTab {
             listing.dir.load_more();
         }
         let prepared = self.prepare(range.clone(), cx);
-        let Some(listing) = self.old.as_ref().or(self.listing.as_ref()) else {
+        let Some(listing) = self.shown() else {
             return Vec::new();
         };
         let slot = |row: usize| listing.snapshot.slot(row);
@@ -216,7 +275,7 @@ fn render_row(
     let RowState {
         index, selected, ..
     } = state;
-    let ids = row.ids(index);
+    let id = row.id(index);
     let radius = metrics::CONTROL_CORNER_RADIUS;
     let fill = if look.active {
         colors.bex_selection_fill
@@ -229,57 +288,48 @@ fn render_row(
         (true, false) => colors.bex_selection_fill_inactive,
     };
     let cells = look.columns.iter().map(|column| {
-        let (text, id) = match column.id {
-            "name" => (&row.name, &ids.name),
-            "modified" => (&row.modified, &ids.modified),
-            "type" => (&row.type_name, &ids.type_name),
-            _ => (&row.size, &ids.size),
+        let text = match column.id {
+            "name" => &row.name,
+            "modified" => &row.modified,
+            "type" => &row.type_name,
+            "folder" => &row.folder,
+            _ => &row.size,
         };
-        let cell = header::place(div(), column)
-            .flex()
-            .items_center()
-            .h_full()
-            .px(metrics::SPACE_S);
+        let cell = header::place(div(), column).h_full().px(metrics::SPACE_S);
         let cell = if column.id == "name" {
-            cell.gap(metrics::SPACE_S)
-                .child(
-                    div()
-                        .flex_none()
-                        .when(row.hidden || state.cut, |icon| icon.opacity(0.5))
-                        .child(Icon::new(row.icon.source()).size(metrics::ICON_SIZE)),
-                )
+            cell.flex()
+                .items_center()
+                .gap(metrics::SPACE_S)
+                .child(icon(row, state.cut))
                 .map(|cell| match renaming {
-                    Some(renaming) => cell.child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            // A click in the field is not a click on the row.
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                            .child(renaming.field.clone())
-                            .children(
-                                renaming
-                                    .problem
-                                    .clone()
-                                    .map(|problem| name_tip(problem, cx)),
-                            ),
-                    ),
+                    Some(renaming) => cell.child(name_field(renaming, cx)),
                     None => cell.child(name_text(text, state.matched, cx)),
                 })
         } else {
-            cell.when(column.right, |cell| cell.justify_end().tabular_digits())
+            // The text is in the cell itself, in a line as high as the row: every element less counts here.
+            cell.line_height(theme.sizes.row_height)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .when(column.right, |cell| cell.text_right().tabular_digits())
                 .text_color(colors.text_fill_color_secondary)
-                .child(Label::new(text.clone()))
+                .child(text.clone())
         };
         if look.described {
-            cell.control(id.clone(), Role::Label, text.clone())
+            let id = format!("{id}.{}", column.id);
+            cell.control(id, Role::Label, text.clone())
                 .into_any_element()
         } else {
             cell.into_any_element()
         }
     });
+    // Drawn over the row, so that neither takes room.
+    let frame = |color: gpui::Hsla| {
+        let frame = div().absolute().inset_0().rounded(radius);
+        frame.border_1().border_color(color)
+    };
     let content = div()
-        .control(ids.row.clone(), Role::ListItem, row.name.clone())
+        .control(id.clone(), Role::ListItem, row.name.clone())
         .aria_selected(selected)
         .aria_position_in_set(index + 1)
         .aria_size_of_set(look.row_count)
@@ -291,11 +341,15 @@ fn render_row(
             })
         })
         .when(state.focused, |content| content.aria_active_descendant())
-        .relative()
-        .size_full()
+        .absolute()
+        .top_0()
+        .left(ROW_MARGIN)
+        .h_full()
+        .w(look.width)
         .flex()
         .items_center()
         .rounded(radius)
+        .line_height(LIST.scaled(theme.fonts.scale).line_height)
         .text_color(colors.text_fill_color_primary)
         .when(selected, |content| {
             content
@@ -304,27 +358,50 @@ fn render_row(
                 .when(state.below, |content| content.rounded_b(px(0.)))
         })
         .hover(|style| style.bg(hover))
-        .when(state.drop, |content| {
-            content.bg(colors.bex_selection_fill_hover)
-        })
         .children(cells)
+        .when(state.drop, |content| {
+            content
+                .bg(colors.bex_selection_fill_hover)
+                .child(frame(colors.accent_fill_color_default))
+        })
         .when(state.focused && look.ring, |content| {
-            content.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(radius)
-                    .border_1()
-                    .border_color(colors.focus_stroke_color_outer),
-            )
+            content.child(frame(colors.focus_stroke_color_outer))
         });
+    // The list asks its first row how wide it wants to be. That is not the length of a name, so the content, which has a
+    // place of its own, has no say in it.
     div()
+        .relative()
         .w_full()
+        .min_w(look.needed)
         .h(theme.sizes.row_height)
-        .pl(ROW_MARGIN)
-        .pr(metrics::SCROLLBAR_LANE)
         .child(content)
         .into_any_element()
+}
+
+fn icon(row: &Row, cut: bool) -> AnyElement {
+    let icon = Icon::new(row.icon.source()).size(metrics::ICON_SIZE);
+    if row.hidden || cut {
+        div()
+            .flex_none()
+            .opacity(0.5)
+            .child(icon)
+            .into_any_element()
+    } else {
+        icon.into_any_element()
+    }
+}
+
+/// The name while it is being typed.
+fn name_field(renaming: &Renaming, cx: &Context<FilesTab>) -> impl IntoElement {
+    let problem = renaming.problem.clone();
+    div()
+        .min_w_0()
+        .flex_1()
+        // A click in the field is not a click on the row.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .child(renaming.field.clone())
+        .children(problem.map(|problem| name_tip(problem, cx)))
 }
 
 /// What is wrong with a name that is being typed, under its field.
@@ -348,7 +425,7 @@ fn name_tip(problem: SharedString, cx: &Context<FilesTab>) -> impl IntoElement {
                     .border_color(colors.surface_stroke_color_flyout)
                     .type_list(&theme.fonts)
                     .text_color(colors.text_fill_color_primary)
-                    .child(problem),
+                    .child(bex_ui::name_from_left(problem)),
             ),
     )
 }
@@ -364,6 +441,8 @@ fn name_text(name: &SharedString, matched: usize, cx: &Context<FilesTab>) -> Any
         .char_indices()
         .nth(matched)
         .map_or(name.len(), |(index, _)| index);
+    let drawn = bex_ui::name_from_left(name.clone());
+    let in_front = drawn.len() - name.len();
     let mark = HighlightStyle {
         background_color: Some(cx.theme().colors.bex_find_match_fill),
         ..HighlightStyle::default()
@@ -372,6 +451,6 @@ fn name_text(name: &SharedString, matched: usize, cx: &Context<FilesTab>) -> Any
         .min_w_0()
         .overflow_hidden()
         .whitespace_nowrap()
-        .child(StyledText::new(name.clone()).with_highlights([(0..end, mark)]))
+        .child(StyledText::new(drawn).with_highlights([(in_front..in_front + end, mark)]))
         .into_any_element()
 }

@@ -1,12 +1,11 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gpui::{
-    AccessibleAction, App, Bounds, DispatchPhase, EntityId, HitboxBehavior, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseExitEvent,
-    MouseMoveEvent, MouseUpEvent, Orientation, ParentElement as _, PathBuilder, Pixels, Point,
-    RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Task, UniformListScrollHandle, Window, accesskit::ActionData, canvas, div, fill, point,
-    prelude::FluentBuilder as _, px, size,
+    AnyElement, App, Bounds, DispatchPhase, EntityId, HitboxBehavior, Hsla, IntoElement,
+    MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Orientation,
+    ParentElement as _, PathBuilder, Pixels, Point, RenderOnce, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, UniformListScrollHandle, Window, canvas,
+    container_query, div, fill, point, prelude::FluentBuilder as _, px, size,
 };
 
 use crate::{
@@ -26,7 +25,8 @@ type DragLabel = Rc<dyn Fn(&mut App) -> Option<SharedString>>;
 /// The scroll bar of a list, a tree or a page. It is there whenever there is something to scroll: in a folder of 40,000
 /// files the position is information.
 ///
-/// Put it over the end of the pane that scrolls, after the content, inside a parent that is `.relative()`:
+/// Put it over the end of the pane that scrolls, after the content, inside a parent that is `.relative()`. For a list that
+/// also scrolls sideways use a [`crate::ScrollPane`], which finds the place for both bars.
 ///
 /// ```
 /// use bex_ui::Scrollbar;
@@ -50,7 +50,7 @@ type DragLabel = Rc<dyn Fn(&mut App) -> Option<SharedString>>;
 /// Dragging the thumb follows the pointer. A click beside it goes one page towards the pointer and goes on while the
 /// button is held; with Shift the thumb jumps to the pointer. An arrow goes one row, see [`Scrollbar::row`]. All of the
 /// lane, [`metrics::SCROLLBAR_LANE`] wide, takes the pointer, so keep content out of it. The keyboard scrolls the list
-/// itself.
+/// itself. With nothing to scroll the bar is not there at all, for accessibility tools neither.
 #[derive(IntoElement)]
 pub struct Scrollbar {
     id: SharedString,
@@ -70,6 +70,12 @@ enum Held {
     Thumb(Pixels),
     /// Pages or rows go by.
     Repeats { _repeat: Task<()> },
+}
+
+impl Held {
+    fn is_something(&self) -> bool {
+        !matches!(self, Self::Nothing)
+    }
 }
 
 /// One press on something beside the thumb.
@@ -123,9 +129,16 @@ impl Scrollbar {
         self
     }
 
-    /// For an element with a bar along each edge: while the other one shows, this one ends before the corner.
+    /// For an element with a bar along each edge, both over its content: while the other one shows, this one ends before
+    /// the corner. A [`crate::ScrollPane`] does this by itself.
     pub fn shares_corner(mut self) -> Self {
         self.shares_corner = true;
+        self
+    }
+
+    /// For a pane that gives each bar a place of its own.
+    pub(super) fn alone(mut self) -> Self {
+        self.shares_corner = false;
         self
     }
 
@@ -243,7 +256,25 @@ impl Axis {
 }
 
 impl RenderOnce for Scrollbar {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        // The bar is made when the content before it has been laid out. In `render` itself the handle still has the sizes of
+        // the frame before, and nothing would ask for another frame to put a wrong bar right.
+        container_query(move |_, window, cx| self.bar(window, cx))
+            .absolute()
+            .top_0()
+            .left_0()
+    }
+}
+
+impl Scrollbar {
+    fn bar(self, window: &mut Window, cx: &mut App) -> AnyElement {
+        let axis = Axis {
+            handle: self.handle,
+            horizontal: self.horizontal,
+        };
+        if axis.hidden() <= px(0.) {
+            return div().into_any_element();
+        }
         let theme = cx.theme();
         // The view around the bar draws what scrolls, so it is the one to draw again.
         let view = window.current_view();
@@ -255,10 +286,6 @@ impl RenderOnce for Scrollbar {
             )
             .read(cx)
             .clone();
-        let axis = Axis {
-            handle: self.handle,
-            horizontal: self.horizontal,
-        };
         let dragged = matches!(state.borrow().held, Held::Thumb(_));
         // Where two bars meet, the corner belongs to neither.
         let corner = if self.shares_corner && axis.hidden_across() > px(0.) {
@@ -274,15 +301,10 @@ impl RenderOnce for Scrollbar {
             .and_then(|label| label(cx))
             .zip(axis.thumb(length - arrows * 2.));
         let row = self.row.unwrap_or(theme.sizes.row_height);
+        let progress = f64::from(axis.scrolled() / axis.hidden()) * 100.;
 
-        let progress = match axis.hidden() {
-            hidden if hidden > px(0.) => f64::from(axis.scrolled() / hidden) * 100.,
-            _ => 0.,
-        };
-        let lane = lane(axis.clone(), state, view, row, &theme.colors);
-        // With nothing to scroll there is nothing to see, and nothing to tell accessibility tools.
-        let bar = if axis.hidden() > px(0.) {
-            div().control(
+        let bar = div()
+            .control(
                 self.id,
                 Role::ScrollBar,
                 if self.horizontal {
@@ -291,66 +313,57 @@ impl RenderOnce for Scrollbar {
                     "Vertical scroll bar"
                 },
             )
-        } else {
-            div().id(self.id)
-        };
-        bar.aria_orientation(if self.horizontal {
-            Orientation::Horizontal
-        } else {
-            Orientation::Vertical
-        })
-        .aria_numeric_value(progress)
-        .aria_min_numeric_value(0.)
-        .aria_max_numeric_value(100.)
-        .on_a11y_action(AccessibleAction::SetValue, {
-            let axis = axis.clone();
-            move |data, _, cx| {
-                if let Some(ActionData::NumericValue(value)) = data {
-                    let part = (value / 100.).clamp(0., 1.) as f32;
-                    axis.scroll_to(axis.hidden() * part);
-                    cx.notify(view);
-                }
-            }
-        })
-        .absolute()
-        .map(|bar| {
-            if self.horizontal {
-                bar.left_0()
-                    .right(corner)
-                    .bottom_0()
-                    .h(metrics::SCROLLBAR_LANE)
+            .aria_orientation(if self.horizontal {
+                Orientation::Horizontal
             } else {
-                bar.top_0()
-                    .bottom(corner)
-                    .right_0()
-                    .w(metrics::SCROLLBAR_LANE)
-            }
-        })
-        .child(lane)
-        .when_some(label, |bar, (text, thumb)| {
-            bar.child(
-                div()
-                    .absolute()
-                    .right(metrics::SCROLLBAR_LANE + metrics::SPACE_XS)
-                    .top(arrows + thumb.start + (thumb.length - px(28.)) / 2.)
-                    .px(metrics::SPACE_S)
-                    .py(px(5.))
-                    .rounded(metrics::CONTROL_CORNER_RADIUS)
-                    .bg(theme.colors.solid_background_fill_color_quarternary)
-                    .border_1()
-                    .border_color(theme.colors.surface_stroke_color_flyout)
-                    .elevation(Elevation::Tooltip, &theme)
-                    .type_list(&theme.fonts)
-                    .text_color(theme.colors.text_fill_color_primary)
-                    .whitespace_nowrap()
-                    .child(text),
-            )
-        })
+                Orientation::Vertical
+            })
+            // Windows gets this as a value that can only be read: AccessKit lets nobody set the value of a scroll bar.
+            .aria_numeric_value(progress)
+            .aria_min_numeric_value(0.)
+            .aria_max_numeric_value(100.)
+            .absolute()
+            .map(|bar| {
+                if self.horizontal {
+                    bar.left_0()
+                        .right(corner)
+                        .bottom_0()
+                        .h(metrics::SCROLLBAR_LANE)
+                } else {
+                    bar.top_0()
+                        .bottom(corner)
+                        .right_0()
+                        .w(metrics::SCROLLBAR_LANE)
+                }
+            })
+            .child(lane(axis, state, view, row, &theme.colors))
+            .when_some(label, |bar, (text, thumb)| {
+                bar.child(
+                    div()
+                        .absolute()
+                        .right(metrics::SCROLLBAR_LANE + metrics::SPACE_XS)
+                        .top(arrows + thumb.start + (thumb.length - px(28.)) / 2.)
+                        .px(metrics::SPACE_S)
+                        .py(px(5.))
+                        .rounded(metrics::CONTROL_CORNER_RADIUS)
+                        .bg(theme.colors.solid_background_fill_color_quarternary)
+                        .border_1()
+                        .border_color(theme.colors.surface_stroke_color_flyout)
+                        .elevation(Elevation::Tooltip, &theme)
+                        .type_list(&theme.fonts)
+                        .text_color(theme.colors.text_fill_color_primary)
+                        .whitespace_nowrap()
+                        .child(text),
+                )
+            });
+        div().relative().size_full().child(bar).into_any_element()
     }
 }
 
-/// Paints the thumb and listens to the pointer. It measures the scrolled element after this frame's layout; reading
-/// the handle while rendering would be a frame behind every resize.
+/// Paints the thumb and listens to the pointer.
+///
+/// The listeners are there in every frame and look at [`Pointer`] when an event comes. Were they there only while the
+/// button is down, a button that comes up before the next frame would find nobody listening, and the pages would go on.
 fn lane(
     axis: Axis,
     state: State,
@@ -379,11 +392,10 @@ fn lane(
             let Some((hitbox, thumb, arrows, track)) = prepared else {
                 return;
             };
-            let (over, held) = {
+            let wide = {
                 let state = state.borrow();
-                (state.over, !matches!(state.held, Held::Nothing))
+                state.over || state.held.is_something()
             };
-            let wide = over || held;
             if wide {
                 window.paint_quad(fill(lane, backdrop));
                 if arrows > px(0.) {
@@ -410,9 +422,11 @@ fn lane(
             window.on_mouse_event({
                 let (hitbox, state) = (hitbox.clone(), state.clone());
                 move |_: &MouseMoveEvent, phase, window, cx| {
-                    let now = hitbox.is_hovered(window);
-                    if phase == DispatchPhase::Bubble && now != over {
-                        state.borrow_mut().over = now;
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+                    let over = hitbox.is_hovered(window);
+                    if std::mem::replace(&mut state.borrow_mut().over, over) != over {
                         cx.notify(view);
                     }
                 }
@@ -458,14 +472,11 @@ fn lane(
                     cx.notify(view);
                 }
             });
-            if !held {
-                return;
-            }
-            // Listeners of the window: the thumb stays with the pointer when that leaves the lane.
+            // In the capture phase and for all of the window: the thumb stays with the pointer when that leaves the lane.
             window.on_mouse_event({
                 let (axis, state) = (axis.clone(), state.clone());
                 move |event: &MouseMoveEvent, phase, _, cx| {
-                    if phase != DispatchPhase::Capture {
+                    if phase != DispatchPhase::Capture || !state.borrow().held.is_something() {
                         return;
                     }
                     if event.pressed_button != Some(MouseButton::Left) {
@@ -486,8 +497,11 @@ fn lane(
                 }
             });
             window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-                    let mut state = state.borrow_mut();
+                let mut state = state.borrow_mut();
+                if phase == DispatchPhase::Capture
+                    && event.button == MouseButton::Left
+                    && state.held.is_something()
+                {
                     state.held = Held::Nothing;
                     // While the button was down nobody asked where the pointer is.
                     state.over = lane.contains(&event.position);
@@ -608,11 +622,15 @@ fn repeat(step: Step, axis: &Axis, track: Pixels, view: EntityId, cx: &mut App) 
 #[cfg(test)]
 mod tests {
     use gpui::{
-        Context, Modifiers, Render, TestAppContext, TestBackgroundExecutorExt as _, uniform_list,
+        Context, InteractiveElement as _, Modifiers, Render, TestAppContext,
+        TestBackgroundExecutorExt as _, uniform_list,
     };
 
     use super::*;
-    use crate::{Theme, ThemeChoice};
+    use crate::{
+        Theme, ThemeChoice,
+        controls::{at_once, press_and_move},
+    };
 
     #[test]
     fn the_thumb_shows_how_much_and_where() {
@@ -719,6 +737,87 @@ mod tests {
         cx.simulate_mouse_down(lane(380.), MouseButton::Left, Modifiers::shift());
         assert_eq!(handle.offset().y, px(-3600.));
         cx.simulate_mouse_up(lane(380.), MouseButton::Left, none);
+    }
+
+    #[gpui::test]
+    fn a_press_is_over_before_the_next_frame(cx: &mut TestAppContext) {
+        cx.update(|cx| Theme::init(ThemeChoice::Light, cx));
+        let handle = ScrollHandle::new();
+        let window = cx.add_window({
+            let handle = handle.clone();
+            |_, _| Page { handle }
+        });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_resize(size(px(400.), px(400.)));
+        cx.run_until_parked();
+        let lane = |y: f32| point(px(393.), px(y));
+        let wait = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..20 {
+                cx.executor().advance_clock(REPEAT_DELAY);
+                cx.run_until_parked();
+            }
+        };
+        // In the lane one page, on an arrow one row, and nothing goes on.
+        at_once(press_and_move(&[lane(300.)], true), &mut cx);
+        wait(&mut cx);
+        assert_eq!(handle.offset().y, px(-400.));
+        at_once(press_and_move(&[lane(392.)], true), &mut cx);
+        wait(&mut cx);
+        assert_eq!(handle.offset().y, px(-428.));
+        at_once(press_and_move(&[lane(8.)], true), &mut cx);
+        wait(&mut cx);
+        assert_eq!(handle.offset().y, px(-400.));
+
+        // The thumb goes along with the first move already.
+        let thumb = 16. + 368. * 0.9 * (400. / 3600.) + 4.;
+        at_once(press_and_move(&[lane(thumb), lane(399.)], false), &mut cx);
+        assert_eq!(handle.offset().y, px(-3600.));
+        cx.simulate_mouse_up(lane(399.), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(lane(100.), None, Modifiers::none());
+        assert_eq!(handle.offset().y, px(-3600.));
+    }
+
+    /// A page that scrolls both ways, with both bars over it.
+    struct Sheet {
+        handle: ScrollHandle,
+    }
+
+    impl Render for Sheet {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .relative()
+                .size_full()
+                .child(
+                    div()
+                        .id("sheet")
+                        .size_full()
+                        .overflow_scroll()
+                        .track_scroll(&self.handle)
+                        .child(div().h(px(4000.)).w(px(500.))),
+                )
+                .child(Scrollbar::vertical("down", &self.handle).shares_corner())
+                .child(Scrollbar::horizontal("across", &self.handle).shares_corner())
+        }
+    }
+
+    #[gpui::test]
+    fn two_bars_are_right_in_the_first_frame(cx: &mut TestAppContext) {
+        cx.update(|cx| Theme::init(ThemeChoice::Light, cx));
+        let window = cx.add_window(|_, _| Sheet {
+            handle: ScrollHandle::new(),
+        });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        for (width, both) in [(300., true), (800., false), (300., true)] {
+            cx.simulate_resize(size(px(width), px(200.)));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let down = cx.debug_bounds("down").expect("the bar at the right");
+            assert_eq!(down.bottom(), px(if both { 184. } else { 200. }));
+            let across = cx.debug_bounds("across");
+            assert_eq!(
+                across.map(|bar| (bar.right(), bar.bottom())),
+                both.then_some((px(width - 16.), px(200.)))
+            );
+        }
     }
 
     const ROWS: usize = 500_000;

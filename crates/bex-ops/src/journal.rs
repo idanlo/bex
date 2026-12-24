@@ -7,7 +7,7 @@
 //! dates. That is enough to notice a change, and it keeps the journal small.
 
 use std::{
-    collections::{HashSet, hash_map::DefaultHasher},
+    collections::{HashSet, VecDeque, hash_map::DefaultHasher},
     fs::{self, File},
     hash::{Hash, Hasher},
     io::{BufRead, BufReader, BufWriter, Write},
@@ -25,7 +25,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::{
     job::JobId,
-    request::{JobKind, Undoable, same_date},
+    request::{Direction, JobKind, Undoable, same_date},
 };
 
 /// How many jobs can be undone (ux-spec.md, section 13).
@@ -108,15 +108,31 @@ impl Content {
                     .hash(&mut hasher)
             }
         }
-        self.count += 1;
+        self.count = self.count.wrapping_add(1);
         self.hash = self.hash.wrapping_add(hasher.finish());
+    }
+
+    /// Takes back an [`add`](Self::add) with the same facts.
+    pub fn remove(&mut self, name: &[u8], facts: Facts) {
+        let mut one = Self::default();
+        one.add(name, facts);
+        self.count = self.count.wrapping_sub(one.count);
+        self.hash = self.hash.wrapping_sub(one.hash);
+    }
+
+    /// Both together.
+    pub fn plus(self, other: Self) -> Self {
+        Self {
+            count: self.count.wrapping_add(other.count),
+            hash: self.hash.wrapping_add(other.hash),
+        }
     }
 }
 
 /// Something that was done and can be taken back, or not.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Step {
-    /// A file, a link or an empty folder that wasn't there before.
+    /// A file or a link that wasn't there before.
     #[serde(rename = "made")]
     Made { at: Key, is: Facts },
     /// A folder that wasn't there before, with what the job put in it.
@@ -136,7 +152,14 @@ pub(crate) enum Step {
     Moved { from: Key, to: Key, is: Facts },
     /// A folder that was empty after its content had moved into one that was there already.
     #[serde(rename = "emptied")]
-    Emptied { at: Key, modified: i64, attrs: u32 },
+    Emptied {
+        at: Key,
+        modified: i64,
+        /// Unknown in journals from before it was written down.
+        #[serde(default)]
+        created: i64,
+        attrs: u32,
+    },
     /// The opposite, by an undo: made again, so that things could move back into it.
     #[serde(rename = "refilled")]
     Refilled { at: Key },
@@ -150,7 +173,7 @@ pub(crate) enum Step {
     /// has to know whether it still is.
     #[serde(rename = "had")]
     Had { at: Key, has: Content },
-    /// Replaced or deleted for good.
+    /// Replaced or deleted for good. If the same job had put something there before, that is gone as well.
     #[serde(rename = "lost")]
     Lost { at: Key },
 }
@@ -216,6 +239,11 @@ impl Journal {
             log::warn!("can't write the journal, so this can't be undone: {e}");
             open.broken = true;
         }
+    }
+
+    /// How many things were replaced or deleted for good so far.
+    pub fn lost(&self) -> u64 {
+        self.0.lock().lost as u64
     }
 
     /// Ends the journal. `None` if there is nothing to undo.
@@ -339,14 +367,50 @@ impl Record {
     }
 }
 
+/// What somebody wants to undo or redo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Take {
+    /// The latest job.
+    Undo,
+    /// The one that was undone last.
+    Redo,
+    /// Undo this one.
+    Job(JobId),
+}
+
 /// The jobs that can be undone and redone, the latest at the end.
 #[derive(Default)]
 pub(crate) struct History {
     pub undo: Vec<Record>,
     pub redo: Vec<Record>,
+    /// Something is being undone or redone. The next one needs the files where this one puts them, and only when it is
+    /// over is it known what can be undone or redone next.
+    pub busy: bool,
+    /// What was asked for since.
+    pub next: VecDeque<Take>,
 }
 
 impl History {
+    /// Takes out what was asked for.
+    pub fn take(&mut self, what: Take) -> Option<(Record, Direction)> {
+        match what {
+            Take::Undo => Some((self.undo.pop()?, Direction::Undo)),
+            Take::Redo => Some((self.redo.pop()?, Direction::Redo)),
+            Take::Job(id) => {
+                let at = self.undo.iter().position(|record| record.job == id)?;
+                Some((self.undo.remove(at), Direction::Undo))
+            }
+        }
+    }
+
+    /// An undo or a redo has ended. If it didn't work, what was to follow would work on the wrong files.
+    pub fn is_over(&mut self, it_worked: bool) {
+        self.busy = false;
+        if !it_worked {
+            self.next.clear();
+        }
+    }
+
     /// Reads what an earlier run left in a folder.
     pub fn load(folder: &Path) -> Self {
         let mut files: Vec<_> = fs::read_dir(folder)
@@ -435,19 +499,32 @@ impl History {
     }
 }
 
+/// A new folder that came from nowhere.
+pub(crate) fn tree(at: Key, has: Content, top: bool) -> Step {
+    Step::Tree {
+        at,
+        from: None,
+        top,
+        whole: false,
+        has,
+    }
+}
+
 pub(crate) fn emptied(at: Location, entry: &Entry) -> Step {
     Step::Emptied {
         at: Key(at),
         modified: entry.modified.filetime(),
+        created: entry.created.filetime(),
         attrs: entry.attrs.bits(),
     }
 }
 
 /// The folder a [`Step::Emptied`] was.
-pub(crate) fn emptied_entry(modified: i64, attrs: u32) -> Entry {
+pub(crate) fn emptied_entry(modified: i64, created: i64, attrs: u32) -> Entry {
     Entry {
         kind: Kind::Folder,
         modified: Time::from_filetime(modified),
+        created: Time::from_filetime(created),
         attrs: Attrs::from_bits_truncate(attrs),
         ..Entry::default()
     }

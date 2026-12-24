@@ -213,7 +213,7 @@ impl Flyout {
                     .flex_1()
                     .min_w_0()
                     .line_clamp(3)
-                    .child(line.clone())
+                    .child(bex_ui::name_from_left(line.clone()))
                     .into_any_element()
             } else {
                 div()
@@ -285,7 +285,7 @@ impl Flyout {
         let operations = self.operations.clone();
         let choose = |text: SharedString| {
             Link::new(format!("{item}.choose"), text, move |_, window, cx| {
-                questions::show(&operations, id, window, cx);
+                questions::show(&operations, id, false, window, cx);
             })
             .track_focus(stop)
             .into_any_element()

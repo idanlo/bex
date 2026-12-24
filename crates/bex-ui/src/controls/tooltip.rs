@@ -7,6 +7,7 @@ use gpui::{
     anchored, canvas, div, point, prelude::FluentBuilder as _, px,
 };
 
+use super::lines::lines_from_left;
 use crate::{
     ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, ControlExt as _, Elevation,
     ElevationExt as _, Theme, TypeExt as _, metrics,
@@ -166,6 +167,25 @@ impl TooltipLayer {
         was_visible
     }
 
+    /// Shows a tooltip at once, for something that is no element of its own, such as a cell in a list of thousands. Who
+    /// calls this has waited for the pointer to rest, and calls [`dismiss`](Self::dismiss) when it moves on.
+    pub fn show_text(
+        &mut self,
+        id: impl Into<SharedString>,
+        text: impl Into<SharedString>,
+        bounds: Bounds<Pixels>,
+        placement: TooltipPlacement,
+        cx: &mut Context<Self>,
+    ) {
+        self.target = Some(Target {
+            id: id.into(),
+            text: text.into(),
+            bounds,
+            placement,
+        });
+        self.show(true, cx);
+    }
+
     fn enter(
         &mut self,
         id: SharedString,
@@ -278,7 +298,7 @@ impl Render for TooltipLayer {
         div().children(watch).when_some(target, |layer, target| {
             let tip = tip_surface(&theme)
                 .control("tooltip", Role::Tooltip, target.text.clone())
-                .child(target.text.clone());
+                .child(lines_from_left(target.text.clone()));
             let (corner, anchor, offset, side) = match target.placement {
                 TooltipPlacement::Below => (
                     Anchor::BottomCenter,

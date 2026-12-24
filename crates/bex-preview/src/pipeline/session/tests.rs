@@ -20,7 +20,7 @@ mod trouble;
 use super::*;
 use crate::{
     api::{Content, PagedDoc, Provider, Reach, Request},
-    model::TextDoc,
+    model::{TableDoc, TextDoc},
     registry,
     source::SourceReader,
 };
@@ -346,6 +346,101 @@ fn a_held_key_loads_only_where_it_stops() {
     assert_eq!(counters.shown, 61);
     assert!(counters.most_waiting <= 1, "{counters:?}");
     assert!(counters.started + counters.replaced <= 63, "{counters:?}");
+}
+
+#[test]
+fn a_held_key_never_leaves_a_picture_under_another_name() {
+    let mut stage = Stage::new();
+    // Too much for a held key, each of them. Nothing small is there either.
+    stage.show("pages-0.bak");
+    stage.settle();
+    let mut left = None;
+    for i in 1..=60 {
+        stage.pass(ms(33));
+        stage.show(&format!("pages-{i}.bak"));
+        let since = *left.get_or_insert(stage.now);
+        for _ in 0..3 {
+            stage.settle();
+            let late = stage.now.duration_since(since) >= ms(100);
+            let state = stage.state();
+            assert_eq!(state == State::Previous, !late, "{i}: {state:?}");
+            assert!(!late || stage.session.view_at(stage.now).preview.is_none());
+            assert_ne!(state, State::Slow, "no spinner while a key is held");
+            stage.pass(ms(10));
+        }
+    }
+    stage.pass(ms(80));
+    stage.settle();
+    assert_eq!(stage.state(), State::Ready);
+}
+
+#[test]
+fn a_held_key_shows_what_is_quick() {
+    let mut stage = Stage::new();
+    for i in 0..30 {
+        stage.pass(ms(33));
+        stage.show(&format!("{i}.bak"));
+        stage.settle();
+        assert_eq!(stage.state(), State::Ready, "{i}");
+    }
+}
+
+#[test]
+fn a_held_key_loads_the_one_after_the_next() {
+    let mut stage = Stage::new();
+    let name = |i: u32| format!("slow-{i}.bak");
+    let mut ready = 0;
+    for i in 0..40 {
+        stage.pass(ms(33));
+        let item = stage.file(&name(i));
+        let near = [i + 1, i + 2].map(|i| stage.file(&name(i))).to_vec();
+        stage.session.show_at(stage.now, item, near);
+        ready += u32::from(stage.state() == State::Ready);
+        stage.settle();
+    }
+    assert!(ready >= 36, "{ready}");
+    // Text needs none of that.
+    let near = ["a.txt", "b.log"].map(|name| stage.file(name)).to_vec();
+    let before = stage.session.counters().ahead;
+    stage.pass(ms(33));
+    let item = stage.file("c.txt");
+    stage.session.show_at(stage.now, item, near);
+    stage.settle();
+    stage.pass(ms(500));
+    stage.settle();
+    assert_eq!(stage.session.counters().ahead, before);
+}
+
+#[test]
+fn a_web_page_is_quick_once_the_browser_runs() {
+    let page = b"<p>hello</p>";
+    let mut stage = Stage::new();
+    let item = stage.file_with("a.html", page);
+    stage.session.show_at(stage.now, item, Vec::new());
+    stage.settle();
+    let is = |stage: &Stage, web: bool| match stage.session.view_at(stage.now).preview {
+        Some(Preview::Web(_)) => assert!(web),
+        Some(Preview::Text(_)) => assert!(!web),
+        _ => panic!("neither the page nor its source"),
+    };
+    is(&stage, false);
+    stage.pass(ms(250));
+    stage.settle();
+    is(&stage, true);
+
+    let rules = Rules {
+        warm_browser: true,
+        ..stage.session.rules().clone()
+    };
+    stage.session.set_rules(rules);
+    let item = stage.file_with("b.html", page);
+    stage.pass(ms(33));
+    stage.session.show_at(stage.now, item, Vec::new());
+    // The page before is not replaced by a source that nobody has time to read.
+    assert_eq!(stage.state(), State::Previous);
+    stage.settle();
+    is(&stage, true);
+    assert_eq!(stage.state(), State::Ready);
 }
 
 #[test]
@@ -827,6 +922,82 @@ fn lines_come_when_they_are_needed() {
     assert_eq!(stage.session.counters().started, started + 1);
 }
 
+fn table(stage: &Stage) -> Arc<dyn TableDoc> {
+    match stage.session.view().preview {
+        Some(Preview::Table(doc)) => doc.clone(),
+        _ => panic!("no table"),
+    }
+}
+
+/// Draws these rows of a sheet as the window does: again and again, with no more of them than are known.
+fn look_at(stage: &mut Stage, sheet: usize, rows: Range<u64>) {
+    for _ in 0..5 {
+        let known = table(stage).sheets()[sheet].rows;
+        stage
+            .session
+            .show_rows(sheet, rows.start.min(known)..rows.end.min(known));
+        stage.settle();
+    }
+}
+
+#[test]
+fn every_sheet_has_its_rows() {
+    let rows = |count: u64| -> String {
+        let row = |i| format!(r#"<row r="{i}"><c r="A{i}"><v>{i}</v></c></row>"#);
+        (1..=count).map(row).collect()
+    };
+    let file = crate::docs::sheet::tests::xlsx(&[
+        ("Summary", "", &rows(20)),
+        ("Trips", "", &rows(3000)),
+        ("Broken", "", "<row r=\"1\"><c r=\"A1\"><v>1</w></row>"),
+        ("Empty", "", ""),
+    ]);
+    let mut stage = Stage::new();
+    let item = stage.file_with("costs.xlsx", &file);
+    stage.session.show_at(stage.now, item, Vec::new());
+    stage.settle();
+    let sheet = |stage: &Stage, at: usize| {
+        let sheet = &table(stage).sheets()[at];
+        (sheet.rows, sheet.complete)
+    };
+    assert_eq!(sheet(&stage, 0), (20, true));
+    assert_eq!(sheet(&stage, 1), (0, false), "nobody has looked at it yet");
+
+    // The first rows come before all the others.
+    stage.session.show_rows(1, 0..0);
+    stage.settle();
+    assert_eq!(sheet(&stage, 1), (256, false));
+    assert!(table(&stage).rows(1, 0..40).is_some());
+    look_at(&mut stage, 1, 0..40);
+    assert_eq!(sheet(&stage, 1), (3000, true));
+    let last = table(&stage).rows(1, 2999..3000).unwrap();
+    assert_eq!(&*last[0][0].text, "3000");
+    look_at(&mut stage, 3, 0..40);
+    assert_eq!(sheet(&stage, 3), (0, true));
+
+    // What can't be read is tried once, not for every frame.
+    let started = stage.session.counters().started;
+    look_at(&mut stage, 2, 0..40);
+    assert_eq!(stage.session.counters().started, started + 1);
+    look_at(&mut stage, 1, 0..40);
+    assert_eq!(stage.session.counters().started, started + 1);
+}
+
+#[test]
+fn a_long_csv_file_has_all_its_rows() {
+    let mut stage = Stage::new();
+    let text: String = (0..100_000).map(|i| format!("{i},order\n")).collect();
+    let item = stage.file_with("orders.csv", text.as_bytes());
+    stage.session.show_at(stage.now, item, Vec::new());
+    stage.settle();
+    assert_eq!(stage.state(), State::Ready);
+    let sheet = &table(&stage).sheets()[0];
+    assert_eq!((sheet.rows, sheet.complete), (100_000, true));
+    look_at(&mut stage, 0, 99_960..100_000);
+    let last = table(&stage).rows(0, 99_999..100_000).unwrap();
+    assert_eq!(&*last[0][0].text, "99999");
+}
+
 #[test]
 fn another_encoding() {
     let mut stage = Stage::new();
@@ -949,6 +1120,19 @@ fn remote_files_are_read_in_parts_and_not_ahead() {
     };
     assert!(!doc.line_count().1);
     assert_eq!(view.state, State::Ready);
+
+    // A table grows when its last row is on the screen.
+    stage.pass(ms(1000));
+    let orders = item("orders.csv");
+    stage.session.show_at(stage.now, orders, Vec::new());
+    stage.settle();
+    let known = |stage: &Stage| table(stage).sheets()[0].rows;
+    assert_eq!(known(&stage), 256);
+    look_at(&mut stage, 0, 0..40);
+    assert_eq!(known(&stage), 256);
+    stage.session.show_rows(0, 216..256);
+    stage.settle();
+    assert_eq!(known(&stage), 512);
 
     // Too large for a picture.
     stage.pass(ms(1000));

@@ -314,8 +314,13 @@ fn ask(context: &Context, job: &Job, question: &Question) {
                 Age::SameDate => "as old as",
             };
             let text = format!(
-                "{} is there already: {}, {}, {age} the one that is being copied ({}, {})",
+                "{} is there already{}: {}, {}, {age} the one that is being copied ({}, {})",
                 conflict.to,
+                if conflict.from_this_job {
+                    " from this job"
+                } else {
+                    ""
+                },
                 format.size(conflict.old.size),
                 format.date_time(conflict.old.modified),
                 format.size(conflict.new.size),
@@ -331,6 +336,7 @@ fn ask(context: &Context, job: &Job, question: &Question) {
             let mut answers = vec![("again", Answer::TryAgain)];
             match problem.kind {
                 ProblemKind::ReadOnly => answers.push(("change", Answer::ChangeAnyway)),
+                ProblemKind::LosesData => answers = vec![("go-on", Answer::GoOn)],
                 ProblemKind::FolderAndFile => answers.push(("keep-both", Answer::KeepBoth)),
                 ProblemKind::NoRecycleBin => answers = vec![("delete", Answer::DeletePermanently)],
                 _ => {}
@@ -339,6 +345,12 @@ fn ask(context: &Context, job: &Job, question: &Question) {
                 answers.push(("admin", Answer::AsAdministrator(Owner::NONE)));
             }
             (describe(problem), answers)
+        }
+        // Only work of another engine asks these, which none of these commands starts.
+        Ask::Password { at, .. } => (format!("{at} has a password"), Vec::new()),
+        Ask::Large { at, unpacked, .. } => {
+            let text = format!("{at} unpacks to {}", format.size(*unpacked));
+            (text, vec![("go-on", Answer::GoOn)])
         }
     };
     let names: Vec<_> = answers.iter().map(|(name, _)| *name).collect();

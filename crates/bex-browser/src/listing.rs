@@ -10,9 +10,12 @@ use std::{
 
 use bex_core::{
     Location, Name,
-    dir::{Dir, LoadState, RowCache, ScrollAnchor, Selection, Snapshot, ViewOptions, WeakDir},
+    dir::{
+        Dir, DirEngine, LoadState, RowCache, ScrollAnchor, Selection, Snapshot, ViewOptions,
+        WeakDir,
+    },
 };
-use bex_platform::{Registration, WatchEvent};
+use bex_platform::{Registration, WatchEvent, Watcher};
 use bex_settings::FolderView;
 use futures::{
     StreamExt as _,
@@ -22,7 +25,7 @@ use gpui::{
     App, AppContext as _, Pixels, ScrollStrategy, Task, UniformListScrollHandle, point, px,
 };
 
-use crate::{rows::Row, shared::Shared};
+use crate::{rows::Row, search::Tally, shared::Shared};
 
 /// Rows whose texts and icons are kept ready. A few screens.
 const PREPARED: usize = 600;
@@ -68,6 +71,59 @@ struct Watching {
     wake: UnboundedSender<Wake>,
 }
 
+/// A folder that is being read, with nothing of a window in it yet: it can be started on any thread.
+pub(crate) struct Opened {
+    pub dir: Dir,
+    pub options: ViewOptions,
+    /// As it was at the start: empty.
+    first: Arc<Snapshot>,
+    watching: Arc<Watching>,
+    watch: Option<Registration>,
+    pub wakes: UnboundedReceiver<Wake>,
+}
+
+impl Opened {
+    /// Starts reading a folder, and watches it if that is possible.
+    pub fn start(
+        location: &Location,
+        options: ViewOptions,
+        dirs: &DirEngine,
+        watcher: &dyn Watcher,
+    ) -> Self {
+        let (wake, wakes) = mpsc::unbounded();
+        let watching = Arc::new(Watching {
+            dir: OnceLock::new(),
+            active: AtomicBool::new(true),
+            wake: wake.clone(),
+        });
+        // Before the listing: what changes in between would be missed.
+        let watch = watch(location, &watching, watcher);
+        let dir = dirs.open(location.clone(), options.clone(), move || {
+            wake.unbounded_send(Wake::Snapshot).ok();
+        });
+        watching.dir.set(dir.downgrade()).ok();
+        Self {
+            first: dir.snapshot(),
+            dir,
+            options,
+            watching,
+            watch,
+            wakes,
+        }
+    }
+
+    /// Tells it to whoever listens next.
+    pub fn wake(&self, wake: Wake) {
+        self.watching.wake.unbounded_send(wake).ok();
+    }
+
+    /// Whether there is something to show: rows, or that there are none.
+    pub fn has_answer(&self) -> bool {
+        let now = self.dir.snapshot();
+        !now.is_empty() || !matches!(now.state(), LoadState::Loading)
+    }
+}
+
 pub(crate) struct Listing {
     pub dir: Dir,
     pub snapshot: Arc<Snapshot>,
@@ -88,33 +144,32 @@ pub(crate) struct Listing {
     types_asked: usize,
     watching: Arc<Watching>,
     watch: Option<Registration>,
+    /// Watching was tried again, together with reading the folder.
+    tried_again: bool,
+    /// Its drive was not among the drives. It is read again when that one is back.
+    pub drive_gone: bool,
     pub task: Option<Task<()>>,
+    /// These are the results of a search, and not what is in one folder.
+    pub tally: Option<Arc<Tally>>,
 }
 
 impl Listing {
-    /// Starts reading a folder. What it reports arrives at the receiver.
-    pub fn open(
-        location: &Location,
+    /// The list for a folder that is being read. What it reports arrives at the receiver.
+    pub fn new(
+        opened: Opened,
         view: FolderView,
-        options: ViewOptions,
         restore: Option<Kept>,
-        cx: &App,
     ) -> (Self, UnboundedReceiver<Wake>) {
-        let services = &Shared::of(cx).services;
-        let (wake, wakes) = mpsc::unbounded();
-        let watching = Arc::new(Watching {
-            dir: OnceLock::new(),
-            active: AtomicBool::new(true),
-            wake: wake.clone(),
-        });
-        // Before the listing: what changes in between would be missed.
-        let watch = watch(location, &watching, cx);
-        let dir = services.dirs.open(location.clone(), options, move || {
-            wake.unbounded_send(Wake::Snapshot).ok();
-        });
-        watching.dir.set(dir.downgrade()).ok();
+        let Opened {
+            dir,
+            first,
+            watching,
+            watch,
+            wakes,
+            ..
+        } = opened;
         let listing = Self {
-            snapshot: dir.snapshot(),
+            snapshot: first,
             dir,
             selection: Rc::default(),
             rows: RowCache::new(PREPARED),
@@ -127,9 +182,44 @@ impl Listing {
             types_asked: 0,
             watching,
             watch,
+            tried_again: false,
+            drive_gone: false,
             task: None,
+            tally: None,
         };
         (listing, wakes)
+    }
+
+    /// The list for the results of a search, which somebody else finds. `wake` is what its directory wakes.
+    pub fn found(
+        dir: Dir,
+        view: FolderView,
+        tally: Arc<Tally>,
+        wake: UnboundedSender<Wake>,
+    ) -> Self {
+        Self {
+            snapshot: dir.snapshot(),
+            dir,
+            selection: Rc::default(),
+            rows: RowCache::new(PREPARED),
+            scroll: UniformListScrollHandle::new(),
+            view,
+            fresh: true,
+            restore: None,
+            unwatched: false,
+            stale: false,
+            types_asked: 0,
+            tried_again: false,
+            drive_gone: false,
+            watching: Arc::new(Watching {
+                dir: OnceLock::new(),
+                active: AtomicBool::new(true),
+                wake,
+            }),
+            watch: None,
+            task: None,
+            tally: Some(tally),
+        }
     }
 
     pub fn location(&self) -> &Location {
@@ -145,8 +235,31 @@ impl Listing {
     pub fn set_active(&mut self, active: bool, cx: &App) {
         self.watching.active.store(active, Relaxed);
         if active && std::mem::take(&mut self.stale) {
-            self.watch = watch(self.location(), &self.watching, cx);
-            self.unwatched = self.watch.is_none();
+            self.watch_again(cx);
+            self.dir.refresh();
+        }
+    }
+
+    fn watch_again(&mut self, cx: &App) {
+        let watcher = Shared::of(cx).services.platform.watcher.clone();
+        self.watch = watch(self.location(), &self.watching, &*watcher);
+        self.unwatched = self.watch.is_none();
+    }
+
+    /// Reads it again. What could not be watched is tried once more: a drive or a share can be back.
+    pub fn refresh(&mut self, cx: &App) {
+        if self.watch.is_none() {
+            self.watch_again(cx);
+            self.tried_again = true;
+        }
+        self.dir.refresh();
+    }
+
+    /// It can't be watched any more, or still not. Unless it is being read already, that tells whether it is there.
+    pub fn is_unwatched(&mut self) {
+        self.watch = None;
+        self.unwatched = true;
+        if !std::mem::take(&mut self.tried_again) {
             self.dir.refresh();
         }
     }
@@ -164,6 +277,12 @@ impl Listing {
             return false;
         }
         let before = std::mem::replace(&mut self.snapshot, now);
+        if !matches!(
+            self.snapshot.state(),
+            LoadState::Loading | LoadState::Refreshing
+        ) {
+            self.tried_again = false;
+        }
         let (selected, focus) = (self.selection.len(), self.selection.focus());
         let seen = |snapshot: &Snapshot| {
             let item = snapshot.item(focus?)?;
@@ -173,7 +292,11 @@ impl Listing {
         if !self.selection.is_empty() || self.selection.focus().is_some() {
             Rc::make_mut(&mut self.selection).follow(&before, &self.snapshot);
         }
-        self.keep_place(&before, row_height);
+        if before.view().sort == self.snapshot.view().sort {
+            self.keep_place(&before, row_height);
+        } else {
+            self.show_new_order();
+        }
         self.restore_kept(row_height);
         if self.fresh && !self.snapshot.is_empty() {
             // Rows still go in above it while it loads.
@@ -197,6 +320,16 @@ impl Listing {
             && row != first
         {
             self.scroll_to(row_height * row as f32 + inside);
+        }
+    }
+
+    /// Another order starts at its beginning: the largest, the newest. What is selected stays in sight.
+    fn show_new_order(&mut self) {
+        self.scroll_to(px(0.));
+        let selection = &self.selection;
+        let selected = selection.focus().filter(|&slot| selection.contains(slot));
+        if let Some(row) = selected.and_then(|slot| self.snapshot.row_of(slot)) {
+            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
         }
     }
 
@@ -331,7 +464,11 @@ impl Listing {
     }
 }
 
-fn watch(location: &Location, watching: &Arc<Watching>, cx: &App) -> Option<Registration> {
+fn watch(
+    location: &Location,
+    watching: &Arc<Watching>,
+    watcher: &dyn Watcher,
+) -> Option<Registration> {
     // Only what is on a disk. The files inside an archive don't change behind our back.
     let Location::Local(path) = location else {
         return None;
@@ -353,7 +490,6 @@ fn watch(location: &Location, watching: &Arc<Watching>, cx: &App) -> Option<Regi
         }
         WatchEvent::Gone => _ = watching.wake.unbounded_send(Wake::Unwatched),
     };
-    let watcher = &Shared::of(cx).services.platform.watcher;
     watcher
         .watch(path, Box::new(on_event))
         .inspect_err(|error| log::debug!("{} is not watched: {error}", path.display()))

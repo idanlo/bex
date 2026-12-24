@@ -2,7 +2,7 @@
 
 use bex_ops::{Answer, Ask, Conflict, Job, OnConflict, Problem, ProblemKind, QuestionId};
 use bex_ui::{ActiveTheme as _, ControlExt as _, Icon, IconName, TypeExt as _, metrics};
-use bex_workbench::{Dialog, DialogAnswer, show_dialog};
+use bex_workbench::{Dialog, DialogAnswer, context, show_dialog};
 use gpui::{
     App, AppContext as _, Context, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
@@ -27,6 +27,8 @@ pub(crate) fn ask(
         match question.ask {
             Ask::Conflict(conflict) => conflicts.push(conflict),
             Ask::Problem(problem) => problems.push((question.id, problem)),
+            // They only come from work that asks for them, and none of it does yet.
+            Ask::Password { .. } | Ask::Large { .. } => {}
         }
     }
     if !conflicts.is_empty() {
@@ -74,6 +76,7 @@ fn ask_problem(
             Answer::AsAdministrator(owner_of(window)),
         ),
         ProblemKind::ReadOnly => ("Change it anyway", Answer::ChangeAnyway),
+        ProblemKind::LosesData => ("Move it anyway", Answer::GoOn),
         ProblemKind::FolderAndFile => ("Keep both", Answer::KeepBoth),
         ProblemKind::ConnectionLost => ("Resume", Answer::TryAgain),
         // Trying again can't help with these.
@@ -213,6 +216,8 @@ impl Render for Choices {
                 .control(format!("conflict.all.{id}"), Role::RadioButton, *name)
                 .aria_selected(self.chosen == index)
                 .track_focus(&self.stops[index])
+                // Enter is "Continue", as on the radio buttons of `bex-ui`. Space chooses.
+                .key_context(context::CHOICE)
                 .flex()
                 .items_center()
                 .gap(metrics::SPACE_S)
@@ -250,7 +255,11 @@ impl Render for Choices {
                 div()
                     .pb(metrics::SPACE_S)
                     .text_color(colors.text_fill_color_secondary)
-                    .children(self.names.iter().map(|name| div().child(name.clone())))
+                    .children(
+                        self.names
+                            .iter()
+                            .map(|name| div().child(bex_ui::name_from_left(name.clone()))),
+                    )
                     .when(self.more > 0, |list| {
                         list.child(format!("and {}", words::items(self.more as u64)))
                     }),

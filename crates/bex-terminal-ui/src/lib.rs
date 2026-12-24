@@ -30,6 +30,15 @@
 //! something, and for the blinking cursor, which rests after five seconds. Nothing else draws, so a quiet terminal uses
 //! no CPU.
 //!
+//! While something is searched for and output arrives, the matches are counted again, at most four times a second. The
+//! number is in the search box.
+//!
+//! # What it asks before it closes
+//!
+//! A shell that says when a command starts is believed. For the others, Windows is asked which programs run under the
+//! shell: half a second after Enter, and after output, but at most every two seconds. So the answer is there when a tab
+//! closes, which must not wait. Programs inside Linux are only known when they fill the screen.
+//!
 //! Ownership and boundaries: see `docs/architecture.md`, section 3.
 
 #![warn(missing_docs)]
@@ -86,9 +95,6 @@ actions!(
 
 /// The id of this kind of tab.
 pub const KIND: &str = "terminal";
-
-/// The command that opens the terminal's page of Settings. The button for it shows once somebody registers it.
-const SETTINGS_COMMAND: &str = "settings.terminal";
 
 /// The first window has been drawn by then. A terminal that is opened earlier doesn't wait for it.
 const LOOK_FOR_SHELLS_AFTER: Duration = Duration::from_millis(500);

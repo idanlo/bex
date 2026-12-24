@@ -27,10 +27,20 @@ const AHEAD: usize = 4;
 
 /// Copies a file and counts its bytes. A copy that doesn't finish leaves nothing behind, neither at the target nor in
 /// the counters.
-pub(crate) fn copy(job: &Inner, item: &Item, sides: &Sides, target: &Location) -> Result<()> {
+///
+/// `begun` becomes true once something was written: a connection can break after the last byte, and then the file is
+/// complete at the target although this fails.
+pub(crate) fn copy(
+    job: &Inner,
+    item: &Item,
+    sides: &Sides,
+    target: &Location,
+    begun: &mut bool,
+) -> Result<()> {
     let stats = &job.ctl.stats;
     let mut counted = 0;
     let mut count = |done: u64| {
+        *begun = true;
         if done >= counted {
             stats.add_bytes(done - counted);
         } else {

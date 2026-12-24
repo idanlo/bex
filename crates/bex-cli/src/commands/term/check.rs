@@ -769,6 +769,16 @@ fn everything_else(
             show(&at),
         );
     }
+    terminal.command(match powershell {
+        true => "\"<$env:POWERSHELL_UPDATECHECK> <$env:POWERSHELL_TELEMETRY_OPTOUT>\"",
+        false => "echo ^<%POWERSHELL_UPDATECHECK%^> ^<%POWERSHELL_TELEMETRY_OPTOUT%^>",
+    });
+    let text = terminal.screen.text();
+    report.check(
+        "PowerShell 7 calls nobody",
+        text.contains("\n<Off> <1>\n"),
+        last_lines(&text, 3),
+    );
     drop(terminal);
 
     let own = Shell::custom(

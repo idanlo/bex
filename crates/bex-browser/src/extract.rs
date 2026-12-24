@@ -252,7 +252,7 @@ impl FilesTab {
 
     /// Packs what is selected into a zip beside it, and starts editing its name.
     pub(crate) fn compress(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(folder) = self.writable().and_then(Location::local).cloned() else {
+        let Some(folder) = self.changeable().and_then(Location::local).cloned() else {
             return;
         };
         let items: Vec<Location> = self

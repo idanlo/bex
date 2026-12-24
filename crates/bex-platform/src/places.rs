@@ -76,25 +76,36 @@ pub struct Drive {
     pub root: LocalPath,
     /// Fixed, network and so on.
     pub kind: DriveKind,
-    /// The share a network drive stands for: `\\server\share`. Save this in tabs and pins. A Bex that runs as
-    /// administrator doesn't see the letter.
+    /// The share a network drive stands for, or the folder in it: `\\server\share\team`. Save this in tabs and pins. A Bex
+    /// that runs as administrator doesn't see the letter.
     pub remote: Option<LocalPath>,
+    /// The name a network drive was given in Explorer, or by the administrator who hands out the drives.
+    pub label: Option<String>,
+    /// False for a network drive that Windows remembers but has not connected, as after a sign-in without network or VPN.
+    /// Reading a folder on it connects it, and [`Places::on_drives_changed`] tells when that is done. Says nothing about
+    /// whether the server of a connected drive answers.
+    pub connected: bool,
 }
 
 impl Drive {
     /// The name in Explorer's words. Without `info`, which takes longer to get, it is the generic one.
     ///
-    /// `Windows (C:)`, `Local Disk (C:)`, `USB Drive (E:)`, `DVD Drive (D:) INSTALL`, `projects (\\server) (Z:)`.
+    /// `Windows (C:)`, `Local Disk (C:)`, `USB Drive (E:)`, `DVD Drive (D:) INSTALL`, `projects (\\server) (Z:)`,
+    /// `team (\\server\projects) (T:)`.
     pub fn display_name(&self, info: Option<&VolumeInfo>) -> String {
         let letter = self.root.name_or_root();
         let letter = letter.display();
         let label = info
             .map(|i| i.label.trim())
             .filter(|label| !label.is_empty());
+        if let Some(label) = &self.label {
+            return format!("{label} ({letter})");
+        }
         if let (DriveKind::Network, Some(remote)) = (self.kind, &self.remote)
-            && let (Some(server), Some(share)) = (remote.server(), remote.share())
+            && let Some(above) = remote.parent()
         {
-            return format!(r"{} (\\{}) ({letter})", share.display(), server.display());
+            let name = remote.name_or_root();
+            return format!("{} ({}) ({letter})", name.display(), above.display());
         }
         match (self.kind, label) {
             (DriveKind::Optical, label) => {
@@ -138,7 +149,8 @@ pub trait Places: Send + Sync {
     /// example no OneDrive.
     fn known_folder(&self, which: KnownFolder) -> Option<LocalPath>;
 
-    /// All drive letters in order. No drive and no server is asked, so drives of servers that are off are among them.
+    /// All drive letters in order, with the network drives that aren't [connected](Drive::connected). No drive and no
+    /// server is asked, so drives of servers that are off are among them.
     fn drives(&self) -> Vec<Drive>;
 
     /// Label, file system and space of the volume a folder is on. Blocks, for a minute if a server is gone or a disk
@@ -146,11 +158,11 @@ pub trait Places: Send + Sync {
     fn volume_info(&self, at: &LocalPath) -> Result<VolumeInfo>;
 
     /// Calls back when drives come, go, or get another disc or another name. Ask for everything again then: a disc can
-    /// be swapped without a letter changing.
+    /// be swapped without a letter changing. Registering returns at once, and ending it too.
     fn on_drives_changed(&self, changed: Changed) -> Result<Registration>;
 
     /// Calls back when the computer joins or leaves a network, also a VPN. Shares that didn't answer may do so now, and
-    /// the other way round. Call [`VolumeProbe::try_again`] and ask about network drives.
+    /// the other way round. Call [`VolumeProbe::try_again`] and ask about network drives. Registering returns at once.
     fn on_network_changed(&self, changed: Changed) -> Result<Registration> {
         let _ = changed;
         Err(Error::unsupported())
@@ -281,6 +293,8 @@ mod tests {
                 root: path(r"D:\"),
                 kind,
                 remote: None,
+                label: None,
+                connected: true,
             }
             .display_name(info.as_ref())
         };
@@ -293,12 +307,21 @@ mod tests {
             name(DriveKind::Optical, Some("INSTALL")),
             "DVD Drive (D:) INSTALL"
         );
-        let mapped = Drive {
+        let mut mapped = Drive {
             root: path(r"Z:\"),
             kind: DriveKind::Network,
             remote: Some(path(r"\\nas\projects")),
+            label: None,
+            connected: true,
         };
         assert_eq!(mapped.display_name(None), r"projects (\\nas) (Z:)");
+        mapped.remote = Some(path(r"\\nas\c$\Teams\Sales & Co"));
+        assert_eq!(
+            mapped.display_name(None),
+            r"Sales & Co (\\nas\c$\Teams) (Z:)"
+        );
+        mapped.label = Some("Sales".into());
+        assert_eq!(mapped.display_name(None), "Sales (Z:)");
     }
 
     /// Answers when told to.

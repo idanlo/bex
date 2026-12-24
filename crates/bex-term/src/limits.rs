@@ -78,6 +78,16 @@ impl<T: EventListener> Handler for Limited<'_, T> {
         self.0.set_title(title);
     }
 
+    /// Of what the parser makes of `ESC[21m`, "not bold", only Linux' own console agrees. For Windows and everybody else
+    /// it is two lines under the text, and "not bold" is 22.
+    #[inline]
+    fn terminal_attribute(&mut self, attribute: Attr) {
+        self.0.terminal_attribute(match attribute {
+            Attr::CancelBold => Attr::DoubleUnderline,
+            attribute => attribute,
+        });
+    }
+
     forward! {
         fn set_cursor_style(style: Option<CursorStyle>);
         fn set_cursor_shape(shape: CursorShape);
@@ -117,7 +127,6 @@ impl<T: EventListener> Handler for Limited<'_, T> {
         fn set_tabs(interval: u16);
         fn reset_state();
         fn reverse_index();
-        fn terminal_attribute(attribute: Attr);
         fn set_mode(mode: Mode);
         fn unset_mode(mode: Mode);
         fn report_mode(mode: Mode);
@@ -307,6 +316,17 @@ mod tests {
                 "\x1b[1;1 k"
             ]
         );
+    }
+
+    #[test]
+    fn two_lines_under_the_text() {
+        let ((mut term, _), mut parser) = (new(), Parser::new());
+        let text = b"\x1b[1;21ma\x1b[22mb\x1b[24mc";
+        parser.advance(&mut Limited(&mut term), text);
+        let flags = |column| term.grid()[Point::new(Line(0), Column(column))].flags;
+        assert_eq!(flags(0), Flags::BOLD | Flags::DOUBLE_UNDERLINE);
+        assert_eq!(flags(1), Flags::DOUBLE_UNDERLINE);
+        assert_eq!(flags(2), Flags::empty());
     }
 
     #[test]
