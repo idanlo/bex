@@ -79,6 +79,11 @@ for package in packages:
         name, version, licence = package["name"], package["version"], package["license"]
         problems.append(f"{name} {version} has the licence {licence}")
 
+# A merge that keeps the other side of Cargo.lock silently goes back to the crates our copies replace.
+for patch in read("Cargo.lock").get("patch", {}).get("unused", []):
+    name = patch["name"]
+    problems.append(f"the copy of {name} in third_party is not used: cargo update --offline -p {name}")
+
 print("\n".join(problems), file=sys.stderr)
 sys.exit(bool(problems))
 '

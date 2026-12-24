@@ -319,3 +319,36 @@ fn damaged_and_cancelled() {
     let deep = docx(&deep);
     assert!(load(deep, &Cancel::new()).is_err());
 }
+
+#[test]
+fn tables_and_texts_end_at_a_limit() {
+    let texts = |blocks: &[Block]| {
+        let tables = blocks.iter().filter_map(|block| match block {
+            Block::Table { rows, .. } => Some((rows.len(), rows[0].len())),
+            _ => None,
+        });
+        (tables.collect::<Vec<_>>(), blocks.last().cloned())
+    };
+    let row = |span: usize, text: &str| {
+        format!(
+            r#"<w:tr><w:tc><w:tcPr><w:gridSpan w:val="{span}"/></w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc></w:tr>"#
+        )
+    };
+    let after = "<w:p><w:r><w:t>after</w:t></w:r></w:p>";
+    // 40,000 rows of 63 columns are 2.5 million cells. What fits is shown, and that there is more.
+    let wide = format!("<w:tbl>{}</w:tbl>{after}", row(63, "x").repeat(40_000));
+    let all = blocks(&wide);
+    let most = reader::MOST_CELLS / 63;
+    assert_eq!(texts(&all).0, [(most, 63)]);
+    let line = |all: &[Block], from_end: usize| text(&all[all.len() - 1 - from_end]).text.clone();
+    assert_eq!((line(&all, 1), line(&all, 0)), ("…".into(), "after".into()));
+    // One wide row makes all the others wide.
+    let late = format!(
+        "<w:tbl>{}{}</w:tbl>{after}",
+        row(1, "x").repeat(100_000),
+        row(63, "y")
+    );
+    assert_eq!(texts(&blocks(&late)).0, [(100_000, 1)]);
+    let held: usize = all.iter().map(Block::byte_len).sum();
+    assert!(held < 64 << 20, "{held}");
+}

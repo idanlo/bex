@@ -18,10 +18,11 @@ use crate::{Args, Command, Context, Failure};
 
 pub const COMMAND: Command = Command {
     name: "preview-pptx",
-    usage: "<deck or folder>... [--width 1280] [--slide <n>] [--out <folder>] [--text] [--quick] [--times <n>]",
+    usage: "<deck or folder>... [--width 1280] [--slide <n>] [--out <folder>] [--text] [--quick] [--compare] [--times <n>]",
     about: "Draws the slides of PowerPoint decks and says how long each took.\n\
             --out writes them as PNG files; --text prints what a screen reader gets; --quick shows the stored\n\
-            thumbnail instead; --times draws everything again to see the time without first-use costs.",
+            thumbnail instead; --compare says how much the first slide differs from that thumbnail, which\n\
+            PowerPoint drew; --times draws everything again to see the time without first-use costs.",
     run,
 };
 
@@ -31,6 +32,7 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
     let folder: Option<PathBuf> = args.option("--out")?;
     let times: u32 = args.option("--times")?.unwrap_or(1);
     let (text, quick) = (args.flag("--text"), args.flag("--quick"));
+    let compare = args.flag("--compare");
     let mut decks = Vec::new();
     while let Some(place) = args.next_place()? {
         let Some(path) = place.local() else {
@@ -68,6 +70,23 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
             let file = folder.join(format!("{name}-{label}.png"));
             write_png(&file, picture).map_err(|e| trouble(&file, &e))
         };
+        if compare {
+            match compared(path) {
+                Ok(Some((difference, both))) => {
+                    writeln!(
+                        out,
+                        "  differs by {difference:.1} % from the stored picture"
+                    )?;
+                    save("compare", &both)?;
+                }
+                Ok(None) => writeln!(out, "  no stored picture of the first slide")?,
+                Err(error) => {
+                    failed += 1;
+                    writeln!(out, "  {error}")?;
+                }
+            }
+            continue;
+        }
         let start = Instant::now();
         let content = match load(path, width, if quick { Tier::Quick } else { Tier::Full }) {
             Ok(content) => content,
@@ -158,6 +177,59 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
         return Err(Error::other(format!("{failed} could not be shown")).into());
     }
     Ok(())
+}
+
+/// How far the first slide is from the picture PowerPoint stored of it, in percent, and both side by side. `None` if
+/// the deck has no such picture.
+fn compared(path: &Path) -> Result<Option<(f32, Bitmap)>, Fail> {
+    let stored = match load(path, u16::MAX, Tier::Quick) {
+        Ok(Content::Image(picture)) => picture,
+        Ok(_) | Err(Fail::Unsupported) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let Content::Pages(doc) = load(path, u16::MAX, Tier::Full)? else {
+        return Ok(None);
+    };
+    let side = |length: u32| u16::try_from(length).unwrap_or(u16::MAX);
+    let size = (side(stored.width()), side(stored.height()));
+    let drawn = doc.render(0, size, &Cancel::new())?;
+    // The two can differ by a pixel in size.
+    let width = stored.width().min(drawn.width()) as usize;
+    let height = stored.height().min(drawn.height()) as usize;
+    let pixel = |picture: &Bitmap, x: usize, y: usize| {
+        let at = (y * picture.width() as usize + x) * 4;
+        [0, 1, 2].map(|channel| f32::from(picture.bytes()[at + channel]))
+    };
+    // Squares rather than pixels, so that letters shifted by a fraction of a pixel do not count.
+    const SQUARE: usize = 4;
+    let average = |picture: &Bitmap, x: usize, y: usize| {
+        let mut sum = [0.0; 3];
+        for at in 0..SQUARE * SQUARE {
+            let part = pixel(picture, x + at % SQUARE, y + at / SQUARE);
+            sum.iter_mut()
+                .zip(part)
+                .for_each(|(sum, part)| *sum += part);
+        }
+        sum.map(|sum| sum / (SQUARE * SQUARE) as f32)
+    };
+    let (mut total, mut count) = (0.0, 0.0f32);
+    for y in (0..height.saturating_sub(SQUARE - 1)).step_by(SQUARE) {
+        for x in (0..width.saturating_sub(SQUARE - 1)).step_by(SQUARE) {
+            let (a, b) = (average(&stored, x, y), average(&drawn, x, y));
+            total += a.iter().zip(b).map(|(a, b)| (a - b).abs()).sum::<f32>() / 3.0;
+            count += 1.0;
+        }
+    }
+    let difference = total / count.max(1.0) / 255.0 * 100.0;
+    let row = |picture: &Bitmap, y: usize| {
+        let start = y * picture.width() as usize * 4;
+        picture.bytes()[start..start + width * 4].to_vec()
+    };
+    let both: Vec<u8> = (0..height)
+        .flat_map(|y| [row(&stored, y), row(&drawn, y)].concat())
+        .collect();
+    let both = Bitmap::from_bgra(width as u32 * 2, height as u32, both).ok_or(Fail::Damaged)?;
+    Ok(Some((difference, both)))
 }
 
 fn summary(

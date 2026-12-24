@@ -47,6 +47,10 @@ for shape in ET.parse(sys.argv[1]).getroot():
         continue
     seen.add(name)
     rect = shape.find(NS + "rect")
+    if name == "pie":
+        # The standard's file has the names of these two sides swapped, which leaves no room for text.
+        rect.set("t", "it")
+        rect.set("r", "ir")
     fields = [
         name,
         ";".join(f"{n} {f.removeprefix('val ')}" for n, f in guides(shape.find(NS + "avLst"))),

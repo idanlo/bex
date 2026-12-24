@@ -16,7 +16,8 @@ use crate::{
 
 /// Text to read, not a book in one file. Longer ones are shown as text.
 const LARGEST: u64 = 2 << 20;
-/// Quotes in lists in quotes, before the rest is taken as it comes.
+/// Quotes in lists in quotes. What is deeper is shown at this depth, and read without recursion: a file of 3 KB can
+/// open 1,500 lists on one line.
 const DEEPEST: usize = 32;
 
 /// Shows Markdown files.
@@ -200,6 +201,9 @@ impl<'a> Reader<'a> {
     fn block(&mut self, tag: Tag<'a>, list_depth: u8, blocks: &mut Vec<Block>) {
         let end = tag.to_end();
         match tag {
+            tag if self.depth >= DEEPEST && holds_blocks(&tag) => {
+                self.flat(tag, list_depth, blocks);
+            }
             Tag::Heading { level, .. } => {
                 let (text, before, after) = self.line(None, Some(end)).finish();
                 blocks.extend(before);
@@ -208,7 +212,7 @@ impl<'a> Reader<'a> {
                 }
                 blocks.extend(after);
             }
-            Tag::BlockQuote(kind) if self.depth < DEEPEST => {
+            Tag::BlockQuote(kind) => {
                 let mut quoted = self.blocks(Some(end));
                 if let Some(kind) = kind {
                     let name = match kind {
@@ -268,15 +272,7 @@ impl<'a> Reader<'a> {
         while let Some(event) = self.events.next() {
             match event {
                 Event::Start(Tag::Item) => {
-                    let marker = match &mut number {
-                        Some(number) => {
-                            let marker = Marker::Number(format!("{number}.").into());
-                            *number = number.saturating_add(1);
-                            marker
-                        }
-                        None => Marker::Bullet,
-                    };
-                    self.item(marker, depth, blocks);
+                    self.item(next_marker(&mut number), depth, blocks);
                 }
                 Event::End(tag) if tag == end => return,
                 _ => {}
@@ -293,16 +289,11 @@ impl<'a> Reader<'a> {
             match event {
                 Event::End(TagEnd::Item) => break,
                 Event::TaskListMarker(done) => marker = Marker::Task(done),
-                Event::Start(Tag::List(start)) => {
+                Event::Start(tag @ Tag::List(_)) => {
                     if std::mem::replace(&mut first, false) {
                         blocks.push(list_item(depth, &marker, Rich::default()));
                     }
-                    let deeper = if self.depth < DEEPEST {
-                        depth.saturating_add(1)
-                    } else {
-                        depth
-                    };
-                    self.list(start, deeper, TagEnd::List(start.is_some()), blocks);
+                    self.block(tag, depth.saturating_add(1), blocks);
                 }
                 Event::Start(tag) if is_block(&tag) && !matches!(tag, Tag::Paragraph) => {
                     if std::mem::replace(&mut first, false) {
@@ -334,6 +325,68 @@ impl<'a> Reader<'a> {
             blocks.push(list_item(depth, &marker, Rich::default()));
         }
         self.depth -= 1;
+    }
+
+    /// What stands in a list, quote or note that is nested too deeply, with everything further in at the same depth.
+    fn flat(&mut self, tag: Tag<'a>, depth: u8, blocks: &mut Vec<Block>) {
+        // For each open list the number of its next item. They are all that has to be remembered.
+        let mut numbers: Vec<Option<u64>> = Vec::new();
+        let mut open = 0usize;
+        let mut marker = None;
+        let mut pending = Some(Event::Start(tag));
+        while let Some(event) = pending.take().or_else(|| self.events.next()) {
+            match event {
+                Event::Start(tag) if holds_blocks(&tag) => {
+                    open += 1;
+                    match tag {
+                        Tag::List(start) => numbers.push(start),
+                        Tag::Item => marker = numbers.last_mut().map(next_marker),
+                        _ => {}
+                    }
+                }
+                Event::End(
+                    end @ (TagEnd::List(_)
+                    | TagEnd::Item
+                    | TagEnd::BlockQuote(_)
+                    | TagEnd::FootnoteDefinition),
+                ) => {
+                    if matches!(end, TagEnd::List(_)) {
+                        numbers.pop();
+                    }
+                    marker = None;
+                    open -= 1;
+                    if open == 0 {
+                        return;
+                    }
+                }
+                Event::TaskListMarker(done) => marker = Some(Marker::Task(done)),
+                Event::Rule => blocks.push(Block::Rule),
+                Event::Start(tag) if is_block(&tag) && !matches!(tag, Tag::Paragraph) => {
+                    let mut inner = Vec::new();
+                    self.block(tag, depth, &mut inner);
+                    blocks.extend(inner.into_iter().map(|block| in_item(depth, block)));
+                }
+                event => {
+                    let line = match event {
+                        Event::Start(Tag::Paragraph) => self.line(None, Some(TagEnd::Paragraph)),
+                        event => {
+                            let (line, next) = self.tight_line(event);
+                            pending = next;
+                            line
+                        }
+                    };
+                    let (text, before, after) = line.finish();
+                    if !text.text.is_empty() {
+                        blocks.push(match marker.take() {
+                            Some(marker) => list_item(depth, &marker, text),
+                            None => in_item(depth, Block::Paragraph(text)),
+                        });
+                    }
+                    let pictures = before.into_iter().chain(after);
+                    blocks.extend(pictures.map(|block| in_item(depth, block)));
+                }
+            }
+        }
     }
 
     /// A paragraph in an item, which may start with the box of a task.
@@ -514,6 +567,26 @@ fn is_block(tag: &Tag) -> bool {
             | Tag::Link { .. }
             | Tag::Image { .. }
     )
+}
+
+/// Whether there can be lists and quotes in it, and in those again.
+fn holds_blocks(tag: &Tag) -> bool {
+    matches!(
+        tag,
+        Tag::List(_) | Tag::Item | Tag::BlockQuote(_) | Tag::FootnoteDefinition(_)
+    )
+}
+
+/// What stands before the next item of a list, given its number if the list counts.
+fn next_marker(number: &mut Option<u64>) -> Marker {
+    match number {
+        Some(number) => {
+            let marker = Marker::Number(format!("{number}.").into());
+            *number = number.saturating_add(1);
+            marker
+        }
+        None => Marker::Bullet,
+    }
 }
 
 fn list_item(depth: u8, marker: &Marker, text: Rich) -> Block {
@@ -768,6 +841,45 @@ mod tests {
             assert_eq!(beside(address), None, "{address}");
         }
         assert_eq!(beside("./a/../b.png?raw=true").as_deref(), Some("b.png"));
+    }
+
+    /// The stack of a worker is small, and going over its end takes the whole program down.
+    #[test]
+    fn nesting_without_end() {
+        let read = |text: String| {
+            let thread = std::thread::Builder::new().stack_size(512 << 10);
+            thread.spawn(move || parse(&text)).unwrap().join().unwrap()
+        };
+        const LEVELS: usize = 100_000;
+        for (sign, end) in [
+            ("- ", "x"),
+            ("1. ", "x"),
+            ("> ", "x"),
+            ("- > ", "x"),
+            ("> 1. - ", "x"),
+            ("- ", "```\nx"),
+        ] {
+            let all = read(sign.repeat(LEVELS) + end);
+            assert!(all.len() < 100, "{sign}: {}", all.len());
+            assert!(format!("{all:?}").contains("\"x\""), "{sign}");
+        }
+        // What follows is where it belongs again.
+        let mut steps = String::new();
+        for level in 0..60 {
+            steps += &format!("{}- {level}\n", "  ".repeat(level));
+        }
+        let all = read(steps + "- last\n\nafter\n");
+        let shape: Vec<(u8, &str)> = all
+            .iter()
+            .filter_map(|block| match block {
+                Block::ListItem { depth, text, .. } => Some((*depth, &*text.text)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shape.len(), 61);
+        assert_eq!((shape[20], shape[59]), ((20, "20"), (31, "59")));
+        assert_eq!(shape[60], (0, "last"));
+        assert_eq!(text(&all[61]), "after");
     }
 
     #[test]

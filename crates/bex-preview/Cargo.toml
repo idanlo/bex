@@ -37,6 +37,7 @@ crossbeam-utils = { workspace = true }
 # --- PDF, DOCX, spreadsheets, Markdown ---
 calamine = { workspace = true }
 hayro = { workspace = true }
+icu_normalizer = { workspace = true }
 pulldown-cmark = { workspace = true }
 quick-xml = { workspace = true }
 

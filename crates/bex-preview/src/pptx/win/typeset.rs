@@ -29,11 +29,17 @@ use super::{
     canvas::Canvas,
     fonts::{Face, Fonts},
 };
-use crate::pptx::{
-    color::Color,
-    geometry::Rect,
-    scene::{Align, Anchor, CharStyle, Gradient, Mark, Paragraph, Run, Spacing, TabKind, TextBody},
-    text::{is_complex, is_east_asian},
+use crate::{
+    api::Cancel,
+    pptx::{
+        color::Color,
+        geometry::Rect,
+        scene::{
+            Align, Anchor, CharStyle, Gradient, Mark, Paragraph, Run, Shrink, Spacing, TabKind,
+            TextBody,
+        },
+        text::{is_complex, is_east_asian},
+    },
 };
 
 /// Wide enough that nothing wraps.
@@ -47,6 +53,8 @@ const TAB: char = '\u{1F}';
 const MAX_TABS: usize = 64;
 /// How small text may be drawn to fit its frame.
 const SMALLEST: f32 = 0.4;
+/// The same for text that PowerPoint fitted with another font, which cannot be as far off.
+const SMALLEST_STORED: f32 = 0.7;
 
 pub struct Typesetter {
     factory: IDWriteFactory,
@@ -71,6 +79,8 @@ struct Piece {
     layout: Layout,
     x: f32,
     y: f32,
+    /// How many of its lines count, from the first.
+    lines: usize,
     /// Where columns cut it: the part of it to draw and by how much to move it.
     parts: Vec<Part>,
 }
@@ -149,38 +159,56 @@ impl Typesetter {
         &self.rendering
     }
 
-    /// Lays out text for a frame, smaller if it says so and would not fit.
-    pub fn fit(&self, body: &TextBody, frame: Rect) -> Result<Set> {
-        let mut set = self.set_in(body, frame.width(), frame.height())?;
-        if !body.shrink || body.columns.0 > 1 {
-            return Ok(set);
-        }
+    /// Lays out text for a frame, smaller if it says so and would not fit. `None` if cancelled.
+    pub fn fit(&self, body: &TextBody, frame: Rect, cancel: &Cancel) -> Result<Option<Set>> {
         let room = frame.height();
-        // The file says how far PowerPoint shrank the text, and with the same fonts that is right even if a line
-        // sticks out here. With other fonts it is not, nor in a deck whose author never let PowerPoint fit it.
-        let most = room * if set.replaced { 1.02 } else { 1.3 } + 1.0;
-        if set.height <= most {
-            return Ok(set);
+        let Some(mut set) = self.set_in(body, frame.width(), room, cancel)? else {
+            return Ok(None);
+        };
+        let (slack, smallest) = match (body.shrink, set.replaced) {
+            _ if body.columns.0 > 1 => return Ok(Some(set)),
+            (Shrink::No, _) | (Shrink::Stored, false) => return Ok(Some(set)),
+            // PowerPoint fitted the text, but with a font that is not here.
+            (Shrink::Stored, true) => (1.02, SMALLEST_STORED),
+            (Shrink::Wanted, true) => (1.02, SMALLEST),
+            // PowerPoint stores no scale if the text fits, and measures it a little differently. Text that sticks out
+            // by more than that comes from a program that never fitted it.
+            (Shrink::Wanted, false) => (1.3, SMALLEST),
+        };
+        if set.height <= room * slack + 1.0 {
+            return Ok(Some(set));
         }
         let mut scale = 1.0f32;
         for _ in 0..8 {
-            if set.height <= room || scale <= SMALLEST {
+            if set.height <= room || scale <= smallest {
                 break;
             }
             // Smaller text also breaks into fewer lines, so aim between too much and too little.
             let next = (room / set.height).max(0.25).powf(0.6);
-            scale = (scale * next.min(0.97)).max(SMALLEST);
-            set = self.set_in(&body.scaled(scale), frame.width(), room)?;
+            scale = (scale * next.min(0.97)).max(smallest);
+            let smaller = self.set_in(&body.scaled(scale), frame.width(), room, cancel)?;
+            let Some(smaller) = smaller else {
+                return Ok(None);
+            };
+            set = smaller;
         }
-        Ok(set)
+        Ok(Some(set))
     }
 
-    /// Lays out text in a width.
-    pub fn set(&self, body: &TextBody, width: f32) -> Result<Set> {
-        self.set_in(body, width, ENDLESS)
+    /// How large text is in a width.
+    pub fn measure(&self, body: &TextBody, width: f32) -> Result<(f32, f32)> {
+        let set = self.set_in(body, width, ENDLESS, &Cancel::new())?;
+        Ok(set.map_or((0.0, 0.0), |set| (set.width, set.height)))
     }
 
-    fn set_in(&self, body: &TextBody, width: f32, height: f32) -> Result<Set> {
+    /// Lays out text in columns of a height. `None` if cancelled.
+    fn set_in(
+        &self,
+        body: &TextBody,
+        width: f32,
+        height: f32,
+        cancel: &Cancel,
+    ) -> Result<Option<Set>> {
         let (count, gap) = body.columns;
         let column = ((width - gap * (count - 1) as f32) / count as f32).max(1.0);
         let mut set = Set {
@@ -193,6 +221,9 @@ impl Typesetter {
         };
         let mut y = 0.0;
         for (index, paragraph) in body.paragraphs.iter().enumerate() {
+            if cancel.is_cancelled() {
+                return Ok(None);
+            }
             // PowerPoint leaves out the space above the first paragraph and below the last.
             if index > 0 {
                 y += space(paragraph.before, paragraph);
@@ -214,7 +245,7 @@ impl Typesetter {
         if count > 1 {
             set.flow(count, column + gap, height)?;
         }
-        Ok(set)
+        Ok(Some(set))
     }
 
     /// Adds a paragraph at `y` and returns where it ends.
@@ -257,14 +288,19 @@ impl Typesetter {
         let top = y;
         if offset.abs() > 0.01 && lines.len() > 1 && cut > 0 {
             let newline = lines[0].newlineLength as usize;
-            let line = self.layout(&flat, 0..cut - newline, &place)?;
-            y = set.push(line, place.x(), y)?;
+            y = if paragraph.align == Align::Justify && newline == 0 {
+                // DirectWrite does not stretch a layout's last line, which this one would be on its own.
+                set.push(first, place.x(), y, Some(lines[0].height))?
+            } else {
+                let line = self.layout(&flat, 0..cut - newline, &place)?;
+                set.push(line, place.x(), y, None)?
+            };
             place.lead = margin;
             place.inner = inner;
             let rest = self.layout(&flat, cut..all.end, &place)?;
-            y = set.push(rest, place.x(), y)?;
+            y = set.push(rest, place.x(), y, None)?;
         } else {
-            y = set.push(first, place.x(), y)?;
+            y = set.push(first, place.x(), y, None)?;
         }
 
         if let Some((drawing, (size_x, bullet_baseline))) = bullet {
@@ -842,17 +878,22 @@ impl Layout {
 }
 
 impl Set {
-    /// Adds a layout at `y` and returns where it ends.
-    fn push(&mut self, layout: Layout, x: f32, y: f32) -> Result<f32> {
-        let height = layout.metrics()?.height;
+    /// Adds a layout at `y` and returns where it ends. With `first_line`, its height, only that line shows.
+    fn push(&mut self, layout: Layout, x: f32, y: f32, first_line: Option<f32>) -> Result<f32> {
+        let height = match first_line {
+            Some(height) => height,
+            None => layout.metrics()?.height,
+        };
         self.pieces.push(Piece {
             layout,
             x,
             y,
+            lines: if first_line.is_some() { 1 } else { usize::MAX },
             parts: vec![Part {
                 dx: 0.0,
                 dy: 0.0,
-                lines: None,
+                // Nothing is above the first line that its accents could run into.
+                lines: first_line.map(|height| (y - height, y + height)),
             }],
         });
         Ok(y + height)
@@ -873,7 +914,7 @@ impl Set {
             piece.parts.clear();
             let mut from = piece.y;
             let mut y = piece.y;
-            for line in piece.layout.lines()? {
+            for line in piece.layout.lines()?.into_iter().take(piece.lines) {
                 let bottom = y + line.height;
                 if bottom - start > height + 0.5 && y > start && column + 1 < columns {
                     if y > from {
@@ -1027,5 +1068,73 @@ impl IDWriteInlineObject_Impl for Raised_Impl {
             after.write(DWRITE_BREAK_CONDITION_NEUTRAL);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pptx::{
+        text::{label, plain_style},
+        theme::Theme,
+    };
+
+    fn body(words: &str, font: &str, shrink: Shrink) -> TextBody {
+        let mut style = plain_style(&Theme::new(None), 20.0, Color::BLACK);
+        style.latin = font.into();
+        TextBody {
+            shrink,
+            ..label(words, style, Align::Left, true)
+        }
+    }
+
+    #[test]
+    fn autofit_that_powerpoint_did_is_left_alone() {
+        let type_ = Typesetter::new().unwrap();
+        let cancel = Cancel::new();
+        // Four lines in a frame for three.
+        let words = "One\u{2028}Two\u{2028}Three\u{2028}Four";
+        let height = |font: &str, shrink| {
+            let frame = Rect::new(0.0, 0.0, 300.0, 60.0);
+            let set = type_.fit(&body(words, font, shrink), frame, &cancel);
+            set.unwrap().unwrap().height
+        };
+        let whole = height("Arial", Shrink::No);
+        assert!(whole > 85.0, "{whole}");
+        assert_eq!(height("Arial", Shrink::Stored), whole);
+        assert!(height("Arial", Shrink::Wanted) <= 60.5);
+        // With another font the stored scale is only a start.
+        assert!(height("No Such Font", Shrink::Stored) < whole);
+    }
+
+    #[test]
+    fn long_text_stops_when_cancelled() {
+        let type_ = Typesetter::new().unwrap();
+        let cancel = Cancel::new();
+        cancel.cancel();
+        let frame = Rect::new(0.0, 0.0, 300.0, 60.0);
+        let set = type_.fit(&body("Text", "Arial", Shrink::Wanted), frame, &cancel);
+        assert!(set.unwrap().is_none());
+    }
+
+    #[test]
+    fn an_indented_first_line_is_justified_too() {
+        let type_ = Typesetter::new().unwrap();
+        let mut body = body(&"some words to fill lines ".repeat(8), "Arial", Shrink::No);
+        body.paragraphs[0].align = Align::Justify;
+        let plain = type_.measure(&body, 300.0).unwrap();
+        body.paragraphs[0].indent = 40.0;
+        let set = type_
+            .set_in(&body, 300.0, ENDLESS, &Cancel::new())
+            .unwrap()
+            .unwrap();
+        let [first, rest] = &set.pieces[..] else {
+            panic!()
+        };
+        assert_eq!((first.x, first.lines), (40.0, 1));
+        assert_eq!(rest.x, 0.0);
+        let line = first.layout.lines().unwrap()[0].height;
+        assert!((rest.y - line).abs() < 0.01);
+        assert!((set.height - plain.1).abs() <= line + 0.01);
     }
 }

@@ -146,6 +146,7 @@ calamine = "0.40"
 pulldown-cmark = { version = "0.13", default-features = false }
 windows-future = "0.3"
 windows-numerics = "0.3"
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 
 # --- bex-term ---------------------------------------------------------------
 alacritty_terminal = { version = "0.26", default-features = false }
@@ -164,10 +165,14 @@ native-tls = "0.2.18"
 # --- bex-app, bex-cli -------------------------------------------------------
 png = "0.18" # for bex-cli, to look at icons and thumbnails. The version GPUI has
 
+[patch.crates-io]
 # TLS on Windows, changed so that judging a certificate opens no connections (CLAUDE.md, rule 9).
 # See third_party/schannel/README.md.
-[patch.crates-io]
 schannel = { path = "third_party/schannel" }
+# hayro with limits on memory and time, and fonts by name: third_party/hayro.md says what is changed and how to update.
+hayro = { path = "third_party/hayro" }
+hayro-syntax = { path = "third_party/hayro-syntax" }
+hayro-font = { path = "third_party/hayro-font" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -16,13 +16,14 @@
 //!
 //! # What is not drawn
 //!
-//! 3-D charts, radar, surface, stock and bubble charts, SmartArt without the drawing PowerPoint stores beside it,
+//! Radar, surface, stock and bubble charts, SmartArt without the drawing PowerPoint stores beside it,
 //! embedded objects without a picture, and pictures no codec here can read. Each becomes a thin box with the object's
 //! name, and [`PagedDoc::simplified`] says so.
 //!
 //! Left out silently, because the slide reads the same without them: animations, transitions, 3-D effects, glows,
-//! soft edges, inner shadows and reflections. Drawn plainer than they are: double lines as one line, rectangular
-//! gradients as oval ones, and letters stacked on top of each other as text that is turned.
+//! soft edges, inner shadows and reflections. Drawn plainer than they are: 3-D charts as flat ones, double lines
+//! around shapes as one line, rectangular gradients as oval ones, and letters stacked on top of each other as text that
+//! is turned.
 
 // Where there is no Direct2D, the details of a scene are worked out and tested but not drawn.
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -259,16 +260,36 @@ fn fit((w, h): (f32, f32), px: (u16, u16)) -> (u32, u32) {
     (side(w), side(h))
 }
 
-/// The picture of the first slide that PowerPoint saves with a deck, no larger than it is.
+/// The picture of the first slide that PowerPoint saves with a deck, no larger than it is. `None` also if there is
+/// one that shows something else.
 fn thumbnail(package: &Package, px: (u16, u16), cancel: &Cancel) -> Result<Option<Bitmap>, Fail> {
     let Some(name) = Deck::thumbnail(package, cancel) else {
         return Ok(None);
     };
     match package.read(&name, cancel) {
-        Ok(bytes) => Ok(painter::decode(&bytes, px)),
+        Ok(bytes) => {
+            let slide = Deck::slide_size(package, cancel);
+            Ok(painter::decode(&bytes, px).filter(|picture| shows_slide(picture, slide)))
+        }
         Err(Fail::Cancelled) => Err(Fail::Cancelled),
         Err(_) => Ok(None),
     }
+}
+
+/// Whether a stored picture can be the deck's first slide. Programs that write decks from a template often leave the
+/// template's picture in: an empty sheet, mostly, or one of other proportions.
+fn shows_slide(picture: &Bitmap, slide: Option<(f32, f32)>) -> bool {
+    let (w, h) = (picture.width() as f32, picture.height() as f32);
+    if let Some((slide_w, slide_h)) = slide {
+        // Rounding to whole pixels moves a small picture's proportions a little.
+        let expected = w * slide_h / slide_w;
+        if (h - expected).abs() > expected * 0.03 + 1.0 {
+            return false;
+        }
+    }
+    let pixels = picture.bytes().as_chunks::<4>().0;
+    let differs = |a: &[u8; 4], b: &[u8; 4]| a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > 3);
+    pixels.iter().any(|pixel| differs(pixel, &pixels[0]))
 }
 
 /// Whether a file is known not to have come from the internet: it is on a disk of this computer, and Windows has not

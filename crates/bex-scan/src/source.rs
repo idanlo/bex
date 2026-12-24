@@ -23,7 +23,7 @@ pub(crate) struct Source {
 
 #[derive(Clone)]
 enum Lister {
-    /// Without a vector for each folder, and with the bytes on disk corrected where a listing is wrong about them.
+    /// Without a vector for each folder.
     Disk(Arc<LocalBackend>),
     Other(Arc<dyn Backend>),
 }
@@ -74,9 +74,13 @@ impl Source {
     }
 
     /// Lists a folder. What was found before an error is good.
+    ///
+    /// To have the bytes on the disk right for every file, Windows must be asked about some of them one by one. That is
+    /// for `usage` only.
     pub fn list(
         &self,
         at: &Location,
+        usage: bool,
         buffer: &mut Vec<u64>,
         cancel: &Cancel,
         found: &mut dyn FnMut(Entry),
@@ -84,7 +88,8 @@ impl Source {
         // The shares of a server have nothing to do with each other, and their files can have the same numbers.
         let one_volume = !self.is_server;
         match &self.lister {
-            Lister::Disk(disk) => disk.list_usage(at, buffer, cancel, found),
+            Lister::Disk(disk) if usage => disk.list_usage(at, buffer, cancel, found),
+            Lister::Disk(disk) => disk.list_each(at, buffer, cancel, found),
             Lister::Other(backend) => backend.list(at, cancel, &mut |batch| {
                 for entry in batch {
                     let id = entry.id.filter(|_| one_volume);
