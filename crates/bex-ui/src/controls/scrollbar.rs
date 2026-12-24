@@ -1,11 +1,11 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gpui::{
-    AccessibleAction, App, Bounds, DispatchPhase, EntityId, HitboxBehavior, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Orientation, ParentElement as _,
-    Pixels, Point, RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, UniformListScrollHandle, Window, accesskit::ActionData, canvas, div, fill,
-    point, prelude::FluentBuilder as _, px, size,
+    AccessibleAction, App, Bounds, DispatchPhase, EntityId, HitboxBehavior,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Orientation, ParentElement as _, Pixels, Point, RenderOnce, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, UniformListScrollHandle,
+    Window, accesskit::ActionData, canvas, div, fill, point, prelude::FluentBuilder as _, px, size,
 };
 
 use crate::{
@@ -215,8 +215,9 @@ impl RenderOnce for Scrollbar {
             _ => 0.,
         };
         let lane = lane(axis.clone(), state, view, &theme.colors);
-        div()
-            .control(
+        // With nothing to scroll there is nothing to see, and nothing to tell accessibility tools.
+        let bar = if axis.hidden() > px(0.) {
+            div().control(
                 self.id,
                 Role::ScrollBar,
                 if self.horizontal {
@@ -225,52 +226,55 @@ impl RenderOnce for Scrollbar {
                     "Vertical scroll bar"
                 },
             )
-            .aria_orientation(if self.horizontal {
-                Orientation::Horizontal
+        } else {
+            div().id(self.id)
+        };
+        bar.aria_orientation(if self.horizontal {
+            Orientation::Horizontal
+        } else {
+            Orientation::Vertical
+        })
+        .aria_numeric_value(progress)
+        .aria_min_numeric_value(0.)
+        .aria_max_numeric_value(100.)
+        .on_a11y_action(AccessibleAction::SetValue, {
+            let axis = axis.clone();
+            move |data, _, cx| {
+                if let Some(ActionData::NumericValue(value)) = data {
+                    let part = (value / 100.).clamp(0., 1.) as f32;
+                    axis.scroll_to(axis.hidden() * part);
+                    cx.notify(view);
+                }
+            }
+        })
+        .absolute()
+        .map(|bar| {
+            if self.horizontal {
+                bar.left_0().right_0().bottom_0().h(metrics::SCROLLBAR_LANE)
             } else {
-                Orientation::Vertical
-            })
-            .aria_numeric_value(progress)
-            .aria_min_numeric_value(0.)
-            .aria_max_numeric_value(100.)
-            .on_a11y_action(AccessibleAction::SetValue, {
-                let axis = axis.clone();
-                move |data, _, cx| {
-                    if let Some(ActionData::NumericValue(value)) = data {
-                        let part = (value / 100.).clamp(0., 1.) as f32;
-                        axis.scroll_to(axis.hidden() * part);
-                        cx.notify(view);
-                    }
-                }
-            })
-            .absolute()
-            .map(|bar| {
-                if self.horizontal {
-                    bar.left_0().right_0().bottom_0().h(metrics::SCROLLBAR_LANE)
-                } else {
-                    bar.top_0().bottom_0().right_0().w(metrics::SCROLLBAR_LANE)
-                }
-            })
-            .child(lane)
-            .when_some(label, |bar, (text, thumb)| {
-                bar.child(
-                    div()
-                        .absolute()
-                        .right(metrics::SCROLLBAR_LANE + metrics::SPACE_XS)
-                        .top(thumb.start + (thumb.length - px(28.)) / 2.)
-                        .px(metrics::SPACE_S)
-                        .py(px(5.))
-                        .rounded(metrics::CONTROL_CORNER_RADIUS)
-                        .bg(theme.colors.solid_background_fill_color_quarternary)
-                        .border_1()
-                        .border_color(theme.colors.surface_stroke_color_flyout)
-                        .elevation(Elevation::Tooltip, &theme)
-                        .type_list(&theme.fonts)
-                        .text_color(theme.colors.text_fill_color_primary)
-                        .whitespace_nowrap()
-                        .child(text),
-                )
-            })
+                bar.top_0().bottom_0().right_0().w(metrics::SCROLLBAR_LANE)
+            }
+        })
+        .child(lane)
+        .when_some(label, |bar, (text, thumb)| {
+            bar.child(
+                div()
+                    .absolute()
+                    .right(metrics::SCROLLBAR_LANE + metrics::SPACE_XS)
+                    .top(thumb.start + (thumb.length - px(28.)) / 2.)
+                    .px(metrics::SPACE_S)
+                    .py(px(5.))
+                    .rounded(metrics::CONTROL_CORNER_RADIUS)
+                    .bg(theme.colors.solid_background_fill_color_quarternary)
+                    .border_1()
+                    .border_color(theme.colors.surface_stroke_color_flyout)
+                    .elevation(Elevation::Tooltip, &theme)
+                    .type_list(&theme.fonts)
+                    .text_color(theme.colors.text_fill_color_primary)
+                    .whitespace_nowrap()
+                    .child(text),
+            )
+        })
     }
 }
 
@@ -413,10 +417,7 @@ fn repeat_pages(
 
 #[cfg(test)]
 mod tests {
-    use gpui::{
-        Context, InteractiveElement as _, Modifiers, Render, TestAppContext,
-        TestBackgroundExecutorExt as _,
-    };
+    use gpui::{Context, Modifiers, Render, TestAppContext, TestBackgroundExecutorExt as _};
 
     use super::*;
     use crate::{Theme, ThemeChoice};

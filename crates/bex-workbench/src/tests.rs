@@ -10,8 +10,9 @@ use bex_ui::{ControlExt as _, IconName, IconSource, Theme, ThemeChoice};
 use gpui::{
     AnyWindowHandle, App, AppContext as _, ClipboardKind, Context, DismissEvent, Entity, EntityId,
     EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, Modifiers,
-    MouseButton, ParentElement as _, Pixels, Render, Role, SharedString, Styled as _, Task,
-    TestAppContext, VisualTestContext, WeakEntity, Window, actions, div, point, px, size,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels,
+    PlatformInput, Render, Role, SharedString, Styled as _, Task, TestAppContext,
+    VisualTestContext, WeakEntity, Window, actions, div, point, px, size,
 };
 use serde_json::{Value, json};
 
@@ -1696,12 +1697,10 @@ fn a_tab_is_dragged_to_another_place(cx: &mut TestAppContext) {
             .simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
         fixture.settle();
     };
-    let release = |fixture: &mut Fixture, x: Pixels| {
-        fixture.cx.simulate_mouse_up(
-            start + point(x, px(0.)),
-            MouseButton::Left,
-            Modifiers::none(),
-        );
+    let release = |fixture: &mut Fixture, x: Pixels, y: Pixels| {
+        fixture
+            .cx
+            .simulate_mouse_up(start + point(x, y), MouseButton::Left, Modifiers::none());
         fixture.settle();
     };
 
@@ -1721,7 +1720,7 @@ fn a_tab_is_dragged_to_another_place(cx: &mut TestAppContext) {
     // Away from the strip it is back where it was, and stays there.
     drag(&mut fixture, width * 2., px(200.));
     assert_eq!(fixture.titles(), ["a", "b", "c"]);
-    release(&mut fixture, width * 2.);
+    release(&mut fixture, width * 2., px(200.));
     drag(&mut fixture, width * 2., px(0.));
     assert_eq!(
         fixture.titles(),
@@ -1731,7 +1730,7 @@ fn a_tab_is_dragged_to_another_place(cx: &mut TestAppContext) {
 
     press(&mut fixture);
     drag(&mut fixture, width, px(0.));
-    release(&mut fixture, width);
+    release(&mut fixture, width, px(0.));
     assert_eq!(fixture.titles(), ["b", "a", "c"]);
     assert_eq!(fixture.active(), 1);
     assert_eq!(fixture.pane(), Some(Pane::Content));
@@ -1740,9 +1739,79 @@ fn a_tab_is_dragged_to_another_place(cx: &mut TestAppContext) {
     press(&mut fixture);
     drag(&mut fixture, px(3.), px(2.));
     assert_eq!(fixture.center("tabs.tab:1"), start);
-    release(&mut fixture, px(3.));
+    release(&mut fixture, px(3.), px(2.));
     assert_eq!(fixture.titles(), ["b", "a", "c"]);
     assert_eq!(fixture.active(), 0);
+
+    // The last tab of a strip that scrolls: the strip stays where it is.
+    for _ in 0..12 {
+        fixture.keys("ctrl-t");
+    }
+    let scrolled = |fixture: &mut Fixture| {
+        fixture.workbench.read_with(&fixture.cx, |workbench, cx| {
+            workbench.parts().0.read(cx).scroll_offset()
+        })
+    };
+    let (before, last) = (scrolled(&mut fixture), fixture.center("tabs.tab:15"));
+    fixture
+        .cx
+        .simulate_mouse_down(last, MouseButton::Left, Modifiers::none());
+    fixture.settle();
+    fixture.cx.simulate_mouse_move(
+        last - point(px(70.), px(0.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    fixture.settle();
+    assert_eq!(fixture.active(), 13);
+    assert_eq!(fixture.center("tabs.tab:14").x, last.x - px(70.));
+    assert_eq!(scrolled(&mut fixture), before);
+    fixture
+        .cx
+        .simulate_mouse_up(last, MouseButton::Left, Modifiers::none());
+}
+
+/// A quick hand is faster than the next frame, above all when the press shows a tab for the first time.
+#[gpui::test]
+fn a_tab_is_dragged_within_one_frame(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a", "b", "c"], cx);
+    let (first, last) = (fixture.center("tabs.tab:1"), fixture.center("tabs.tab:3"));
+    let events = |to: gpui::Point<Pixels>| {
+        let button = MouseButton::Left;
+        [
+            PlatformInput::MouseDown(MouseDownEvent {
+                button,
+                position: first,
+                click_count: 1,
+                ..Default::default()
+            }),
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: to,
+                pressed_button: Some(button),
+                ..Default::default()
+            }),
+            PlatformInput::MouseUp(MouseUpEvent {
+                button,
+                position: to,
+                click_count: 1,
+                ..Default::default()
+            }),
+        ]
+    };
+    let send = |fixture: &mut Fixture, events: &[PlatformInput]| {
+        fixture.cx.update(|window, cx| {
+            for event in events {
+                window.dispatch_event(event.clone(), cx);
+            }
+        });
+        fixture.settle();
+    };
+    send(&mut fixture, &events(last));
+    assert_eq!(fixture.titles(), ["b", "c", "a"]);
+    // The release alone says where the tab goes, should the moves before it be lost.
+    let [press, _, release] = events(last);
+    send(&mut fixture, &[press, release]);
+    assert_eq!(fixture.titles(), ["c", "a", "b"]);
 }
 
 #[gpui::test]
