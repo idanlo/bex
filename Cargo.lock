@@ -762,6 +762,9 @@ dependencies = [
  "futures",
  "gpui",
  "log",
+ "parking_lot 0.12.5",
+ "raw-window-handle",
+ "serde",
  "serde_json",
 ]
 

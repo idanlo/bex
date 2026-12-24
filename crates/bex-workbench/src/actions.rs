@@ -58,8 +58,10 @@ actions!(
         EnterResults,
         /// Esc in the search box: shows the folder again.
         ClearSearch,
-        /// Opens the command palette. The crate that builds it registers the handler with [`crate::register_action`].
+        /// Opens the command palette.
         OpenPalette,
+        /// Shows the settings, in a tab.
+        OpenSettings,
         /// Shows or hides the preview pane, in every window. In a window without room for it, runs `files.quick_look`.
         TogglePreview,
         /// Goes back in the current tab's history.

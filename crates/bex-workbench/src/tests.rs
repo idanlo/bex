@@ -18,6 +18,9 @@ use serde_json::{Value, json};
 
 use super::*;
 
+mod pages;
+mod saved;
+
 actions!(test_tab, [Rename, Delete, QuickLook, NextItem]);
 
 const KIND: &str = "test";
@@ -44,6 +47,7 @@ struct TestTab {
     busy: bool,
     selected: Option<String>,
     searched: Option<String>,
+    scope: SearchScope,
     renamed: usize,
     deleted: usize,
     looked: usize,
@@ -70,6 +74,7 @@ impl TestTab {
             busy: name.starts_with("busy"),
             selected: None,
             searched: None,
+            scope: SearchScope::default(),
             renamed: 0,
             deleted: 0,
             looked: 0,
@@ -255,6 +260,20 @@ impl TabItem for TestTab {
     fn search(&mut self, query: Option<&str>, _: &mut Window, cx: &mut Context<Self>) {
         self.searched = query.map(ToOwned::to_owned);
         cx.emit(TabEvent::Location);
+    }
+    fn search_state(&self, _: &App) -> SearchState {
+        let folder = SearchScope::Subfolders;
+        SearchState {
+            scopes: vec![folder, SearchScope::ThisFolder, SearchScope::ThisPc],
+            scope: self.scope,
+            found: self.searched.as_ref().map(String::len),
+            running: self.busy,
+            note: (self.searched.as_deref() == Some("nothing")).then(|| "No matches".into()),
+        }
+    }
+    fn set_search_scope(&mut self, scope: SearchScope, _: &mut Window, cx: &mut Context<Self>) {
+        self.scope = scope;
+        cx.emit(TabEvent::Search);
     }
     fn before_close(&mut self, _: &mut Window, _: &mut Context<Self>) -> CloseDecision {
         if self.busy {
@@ -563,9 +582,29 @@ impl Fixture {
         self.cx.windows().len() == 1
     }
 
-    /// The accessibility tree as (automation id, role, name). `control` gives an element the same text as element id and
-    /// as automation id, and this dump shows only the first.
+    /// The accessibility tree as (automation id, role, name).
     fn accessibility(&mut self) -> Vec<(String, String, String)> {
+        let nodes = self.aria().into_iter();
+        nodes
+            .map(|(id, aria)| {
+                let text = |key: &str| aria[key].as_str().unwrap_or_default().to_owned();
+                (id, text("role"), text("label"))
+            })
+            .collect()
+    }
+
+    /// The id of the selected element among those whose id starts like this.
+    fn selected(&mut self, start: &str) -> String {
+        let mut nodes = self.aria().into_iter();
+        nodes
+            .find(|(id, aria)| id.starts_with(start) && aria["selected"] == Value::Bool(true))
+            .map(|(id, _)| id)
+            .unwrap_or_default()
+    }
+
+    /// What accessibility tools see of each element, by its automation id. `control` gives an element the same text as
+    /// element id and as automation id, and this dump shows only the first.
+    fn aria(&mut self) -> Vec<(String, Value)> {
         self.cx.simulate_accessibility_activation();
         self.cx.update(|window, _| window.refresh());
         self.settle();
@@ -581,8 +620,7 @@ impl Fixture {
             .filter_map(|node| {
                 let id = node["element_id"].as_str()?;
                 let id = id.strip_prefix("Name(\"")?.strip_suffix("\")")?;
-                let text = |key: &str| node["aria"][key].as_str().unwrap_or_default().to_owned();
-                Some((id.to_owned(), text("role"), text("label")))
+                Some((id.to_owned(), node["aria"].clone()))
             })
             .collect()
     }

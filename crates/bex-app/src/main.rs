@@ -5,6 +5,9 @@
 //! | Argument | |
 //! | --- | --- |
 //! | `--gallery` | Opens the control gallery of `bex-ui` instead of a window |
+//! | a path | Opens that folder, or the folder of that file, in front of the tabs from last time |
+//!
+//! When Bex runs already, it opens the window and this process ends.
 //!
 //! | Variable | |
 //! | --- | --- |
@@ -26,12 +29,17 @@ mod services;
 
 use std::sync::{Arc, OnceLock};
 
+use bex_platform::instance::{Done, Instance, Listener};
 use bex_settings::{Connections, DataFolder, Store, logger, perf};
 use bex_ui::{Theme, ThemeChoice, gallery::Gallery};
 use bex_workbench::{
-    OverlayStack, SavedFiles, ShellLayout, WindowRequest, for_this_run, init_saved, open_window,
+    LaunchRequest, OverlayStack, SavedFiles, ShellLayout, for_this_run, init_addresses, init_saved,
+    open_launched, open_session,
 };
-use futures::channel::oneshot;
+use futures::{
+    StreamExt as _,
+    channel::{mpsc, oneshot},
+};
 use gpui::{
     App, AppContext as _, Application, Bounds, QuitMode, TitlebarOptions, WindowBounds,
     WindowOptions, px, size,
@@ -42,13 +50,27 @@ use crate::services::Services;
 fn main() {
     bex_platform::process::init();
     let folder = DataFolder::open();
+    let gallery = std::env::args()
+        .skip(1)
+        .any(|argument| argument == "--gallery");
+    let launch = LaunchRequest::new(
+        std::env::args_os().skip(1),
+        std::env::current_dir().ok().as_deref(),
+    );
+    // Before the log: it belongs to the Bex that runs already.
+    let listener = if gallery {
+        None
+    } else {
+        match Instance::claim(&folder.path().to_string_lossy(), &launch.to_bytes()) {
+            Instance::First(listener) => Some(listener),
+            Instance::Forwarded => return,
+            Instance::Alone => None,
+        }
+    };
     logger::init(&folder);
     perf::init(bex_platform::process::age());
     log::info!("Bex {} starting", env!("CARGO_PKG_VERSION"));
     perf::mark("main");
-    let gallery = std::env::args()
-        .skip(1)
-        .any(|argument| argument == "--gallery");
     // The disk is asked while GPUI starts, and the main thread does not wait for either.
     let journal = folder.journal();
     let (files, kept) = read_files(folder);
@@ -80,7 +102,10 @@ fn main() {
                     if gallery {
                         open_gallery(cx);
                     } else {
-                        open_workbench(services, cx);
+                        open_workbench(services, launch, cx);
+                        if let Some(listener) = listener {
+                            open_for_others(listener, cx);
+                        }
                     }
                 });
             })
@@ -156,10 +181,32 @@ fn apply_variables(cx: &mut App) {
     });
 }
 
-fn open_workbench(services: Services, cx: &mut App) {
+/// Opens a window for every further start of `bex.exe`.
+fn open_for_others(listener: Listener, cx: &mut App) {
+    let (sender, mut starts) = mpsc::unbounded::<(Vec<u8>, Done)>();
+    listener.serve(move |message, done| {
+        // The receiver is gone only when Bex is closing. The other one then opens its own window.
+        sender.unbounded_send((message, done)).ok();
+    });
+    cx.spawn(async move |cx| {
+        while let Some((message, done)) = starts.next().await {
+            let launch = LaunchRequest::from_bytes(&message).unwrap_or_default();
+            cx.update(|cx| open_launched(launch, cx)).await;
+            done.done();
+        }
+    })
+    .detach();
+}
+
+fn open_workbench(services: Services, launch: LaunchRequest, cx: &mut App) {
+    init_addresses(
+        services.backends.clone(),
+        services.platform.places.clone(),
+        cx,
+    );
     let places = navigation::init(&services.platform, cx);
     placeholder::init(services, places, cx);
-    let opening = open_window(WindowRequest::default(), cx);
+    let opening = open_session(launch, cx);
     cx.spawn(async move |cx| {
         let window = match opening.await {
             Ok(window) => window,
