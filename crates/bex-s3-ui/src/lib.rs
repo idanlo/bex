@@ -33,6 +33,7 @@
 //! - [`trouble`]: the sentence for an error of a listing, and the buttons below it. [`follow`] does what a button says.
 //! - [`title`] and [`address`]: what a tab and its address bar call a place. A saved location has a name of its own.
 //! - [`menu_entries`]: "Copy S3 URI", "Copy link" and "Properties", for the context menu.
+//! - [`storage_class_name`]: what the column "Storage class" says.
 //! - [`open_address`]: finds the saved location for an address somebody typed.
 //! - [`PlacesEvent`]: a location has other settings now, so its tabs have to read again. Or somebody got through to it,
 //!   and a tab that shows an error can try again: [`is_back`].
@@ -70,7 +71,7 @@ pub use commands::{
 pub use explain::Remedy;
 pub use properties::show as show_properties;
 pub use state::{PlacesEvent, S3Places, Setup, places};
-pub use watched::Reach;
+pub use watched::{Reach, storage_class_name};
 
 /// Makes `s3://` locations work, and adds what this crate has to the window. After `bex_workbench::init`.
 pub fn init(setup: Setup, cx: &mut App) {

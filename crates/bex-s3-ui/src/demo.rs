@@ -32,7 +32,10 @@ use gpui::{
     WeakEntity, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 
-use crate::{Action, PlacesEvent, Remedy, add_location, follow, is_back, places, title, trouble};
+use crate::{
+    Action, PlacesEvent, Remedy, add_location, follow, is_back, places, storage_class_name, title,
+    trouble,
+};
 
 const KIND: &str = "s3-demo";
 /// Rows from the end at which the next part of a large folder is loaded.
@@ -314,7 +317,9 @@ impl DemoTab {
                     .child(cell(MODIFIED, self.format.date_time(item.modified)))
                     .child(cell(
                         CLASS,
-                        class.map(|c| c.to_string()).unwrap_or_default(),
+                        class
+                            .map(|class| storage_class_name(&class).to_owned())
+                            .unwrap_or_default(),
                     ))
                     .child(cell(
                         SIZE,

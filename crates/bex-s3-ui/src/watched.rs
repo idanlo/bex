@@ -155,28 +155,40 @@ impl Watched {
     }
 }
 
+/// The classes, and the words S3 has for them.
+const CLASSES: [(StorageClass, &str); 9] = [
+    (StorageClass::Standard, "STANDARD"),
+    (StorageClass::ReducedRedundancy, "REDUCED_REDUNDANCY"),
+    (StorageClass::InfrequentAccess, "STANDARD_IA"),
+    (StorageClass::OneZone, "ONEZONE_IA"),
+    (StorageClass::Intelligent, "INTELLIGENT_TIERING"),
+    (StorageClass::GlacierInstant, "GLACIER_IR"),
+    (StorageClass::Glacier, "GLACIER"),
+    (StorageClass::DeepArchive, "DEEP_ARCHIVE"),
+    (StorageClass::Express, "EXPRESS_ONEZONE"),
+];
+
+/// What people call the storage class in [`Extra::storage_class`]: "Glacier Instant" for `GLACIER_IR`. For the column
+/// "Storage class". A word nobody knows here stays as the server wrote it.
+pub fn storage_class_name(word: &str) -> &str {
+    CLASSES
+        .iter()
+        .find(|(_, known)| *known == word)
+        .map_or(word, |(class, _)| class.label())
+}
+
 /// One for each class, because a listing can have a million objects of the same one.
 fn extra(class: StorageClass) -> Option<Arc<Extra>> {
     static ALL: LazyLock<Vec<(StorageClass, Arc<Extra>)>> = LazyLock::new(|| {
-        [
-            (StorageClass::Standard, "STANDARD"),
-            (StorageClass::ReducedRedundancy, "REDUCED_REDUNDANCY"),
-            (StorageClass::InfrequentAccess, "STANDARD_IA"),
-            (StorageClass::OneZone, "ONEZONE_IA"),
-            (StorageClass::Intelligent, "INTELLIGENT_TIERING"),
-            (StorageClass::GlacierInstant, "GLACIER_IR"),
-            (StorageClass::Glacier, "GLACIER"),
-            (StorageClass::DeepArchive, "DEEP_ARCHIVE"),
-            (StorageClass::Express, "EXPRESS_ONEZONE"),
-        ]
-        .map(|(class, word)| {
-            let extra = Extra {
-                version: None,
-                storage_class: Some(word.into()),
-            };
-            (class, Arc::new(extra))
-        })
-        .into()
+        CLASSES
+            .map(|(class, word)| {
+                let extra = Extra {
+                    version: None,
+                    storage_class: Some(word.into()),
+                };
+                (class, Arc::new(extra))
+            })
+            .into()
     });
     ALL.iter()
         .find(|(known, _)| *known == class)
@@ -294,5 +306,19 @@ impl Backend for Watched {
         progress: &mut dyn FnMut(u64) -> ControlFlow<()>,
     ) -> Result<()> {
         self.place.copy_native(from, to, replace, cancel, progress)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn storage_classes_have_names() {
+        assert_eq!(storage_class_name("GLACIER_IR"), "Glacier Instant");
+        assert_eq!(storage_class_name("SNOW"), "SNOW");
+        let standard = extra(StorageClass::Standard).expect("known");
+        assert_eq!(standard.storage_class.as_deref(), Some("STANDARD"));
+        assert!(extra(StorageClass::Other).is_none());
     }
 }
