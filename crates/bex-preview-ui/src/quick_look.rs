@@ -140,7 +140,8 @@ impl QuickLook {
     fn size(&self, window: &Window) -> Size<Pixels> {
         let window = window.viewport_size();
         if self.full_screen {
-            return window;
+            // The buttons of the window stay where they are, and stay usable.
+            return size(window.width, window.height - metrics::TITLEBAR_HEIGHT);
         }
         size(
             (window.width - px(80.)).min(LARGEST.width),
@@ -373,6 +374,7 @@ impl Render for QuickLook {
             .flex_col()
             .overflow_hidden()
             .bg(colors.solid_background_fill_color_quarternary)
+            .when(self.full_screen, |panel| panel.mt(metrics::TITLEBAR_HEIGHT))
             .when(!self.full_screen, |panel| {
                 panel
                     .rounded(metrics::OVERLAY_CORNER_RADIUS)

@@ -144,6 +144,7 @@ pub(super) fn render(
     let format = services.format.clone();
     let reason = info.reason.as_ref();
     let text = reason.map(|reason| words::reason(reason, entry.as_ref(), format.as_ref()));
+    let bare = picture.is_none() && stage.previews.read(cx).view().facts.is_empty();
     let picture = match picture {
         Some(picture) => poster(stage, picture, window, cx),
         None => icon(stage, entry.as_ref(), large(stage.place), window, cx),
@@ -207,6 +208,11 @@ pub(super) fn render(
                 .into_any_element()
         }
         Some(text) => message(Some(picture), text, &buttons, stage, cx),
+        // A sound without a cover, and nothing known about it either.
+        None if bare => match &entry {
+            Some(entry) => message(Some(picture), words::no_preview(entry), &[], stage, cx),
+            None => centred().child(picture).into_any_element(),
+        },
         None => centred().child(picture).into_any_element(),
     }
 }

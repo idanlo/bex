@@ -17,8 +17,15 @@ const THUMBNAIL: u32 = 512;
 #[derive(Default)]
 pub(super) struct PictureView {
     pub scroll: ScrollHandle,
-    /// The size of the picture in the file, once it turned out to be smaller than the space for it.
-    own_size: Option<(u32, u32)>,
+    /// The longer side of the picture in the file. What is decoded is as large as the space for it, or as the space in
+    /// the other view, so that says nothing.
+    own_side: Option<f32>,
+}
+
+/// Of "1800 × 1200", 1800. The two may be the other way round in a photo that lies on its side.
+fn longer_side(size: &str) -> Option<f32> {
+    let sides = size.split('×').map(|side| side.trim().parse::<f32>().ok());
+    sides.flatten().reduce(f32::max)
 }
 
 pub(super) fn render(
@@ -33,20 +40,20 @@ pub(super) fn render(
     let space = stage.previews.read(cx).box_of(place);
     let zoom = stage.zoom_now(cx);
     let (w, h) = (picture.size.0 as f32, picture.size.1 as f32);
-    // In the other view's size, or in the size before a resize: that says nothing about the file.
-    if state == State::Ready && stage.leads(cx) && w < f32::from(space.0) && h < f32::from(space.1)
-    {
-        stage.picture.own_size = Some(picture.size);
+    // The facts of the next item come before its picture.
+    if state != State::Previous {
+        let facts = stage.previews.read(cx).view().facts;
+        let size = facts.iter().find(|(name, _)| name.as_ref() == "Dimensions");
+        stage.picture.own_side = size.and_then(|(_, size)| longer_side(size));
     }
     let fit = (f32::from(space.0) / w).min(f32::from(space.1) / h);
-    let most = match stage.picture.own_size {
-        Some((own, _)) => own as f32 / w,
+    let most = match stage.picture.own_side {
+        Some(own) => (own / w.max(h)).max(1.),
         // Something small that is all there is so far is stretched, or the picture would grow a moment later. An icon
         // is no thumbnail: it stays as it is.
         None if picture.size.0.max(picture.size.1) < 96 => 1.,
-        None if state == State::Ready || picture.size.0.max(picture.size.1) > THUMBNAIL => {
-            fit.max(1.)
-        }
+        None if picture.size.0.max(picture.size.1) > THUMBNAIL => fit.max(1.),
+        None if state == State::Ready => 1.,
         None => f32::INFINITY,
     };
     let shown = fit.min(most) * zoom;
@@ -110,4 +117,16 @@ pub(super) fn render(
         .child(Scrollbar::vertical(stage.id("scroll"), scroll))
         .child(Scrollbar::horizontal(stage.id("scroll_across"), scroll))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_longer_side_is_read_from_the_facts() {
+        assert_eq!(longer_side("1800 × 1200"), Some(1800.));
+        assert_eq!(longer_side("16 × 900"), Some(900.));
+        assert_eq!(longer_side("unknown"), None);
+    }
 }
