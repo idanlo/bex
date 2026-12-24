@@ -233,7 +233,7 @@ mod system {
     use schannel::{
         cert_context::CertContext,
         cert_store::{CertAdd, CertStore, Memory},
-        schannel_cred::{Direction, Protocol, SchannelCred},
+        schannel_cred::{Direction, Protocol, SchannelCred, is_build},
         tls_stream::{Builder, HandshakeError, TlsStream},
     };
 
@@ -250,7 +250,7 @@ mod system {
         below: Below,
     ) -> io::Result<Stream> {
         let credentials = SchannelCred::builder()
-            .enabled_protocols(&[Protocol::Tls12, Protocol::Tls13])
+            .enabled_protocols(versions(is_build(FIRST_WITH_TLS_1_3)))
             .acquire(Direction::Outbound)?;
         let mut builder = Builder::new();
         builder.domain(host);
@@ -281,6 +281,18 @@ mod system {
             Err(HandshakeError::Failure(error)) => Err(error),
             // Nothing below ever says "would block": see `wire.rs`.
             Err(HandshakeError::Interrupted(_)) => Err(io::ErrorKind::TimedOut.into()),
+        }
+    }
+
+    /// Windows 10 has the beginnings of TLS 1.3, which a policy can switch on. Microsoft calls that unsafe, and curl
+    /// knows it as broken, so Bex doesn't ask for it there. Nothing in Windows tells the two apart but its number.
+    const FIRST_WITH_TLS_1_3: u32 = 20348;
+
+    fn versions(has_tls_1_3: bool) -> &'static [Protocol] {
+        if has_tls_1_3 {
+            &[Protocol::Tls12, Protocol::Tls13]
+        } else {
+            &[Protocol::Tls12]
         }
     }
 
