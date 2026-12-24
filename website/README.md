@@ -26,8 +26,12 @@ has been seen working on Windows 10.
 `.github/workflows/pages.yml` puts `public/` on <https://idanlo.github.io/bex/>: on every push to `dev` that changes
 `website/public/` or the workflow, and by hand (Actions, Website, Run workflow).
 
-**The first time, in this order,** because both download buttons lead to the latest release and show a page without a
-download until there is one:
+Both download buttons fetch `bex.exe` of the latest release directly
+(`https://github.com/idanlo/bex/releases/latest/download/bex.exe`). So **every release must carry a file named exactly
+`bex.exe`**, the x86-64 build, or the buttons break. The link "All files and checksums" at the foot leads to the release
+itself, which also has the zip with the README and the SHA-256 sums.
+
+**The first time, in this order,** because the buttons lead nowhere until there is a release:
 
 1. Make the repository public. The links to the source, the known problems and the download need that, and so does Pages
    on a free account.

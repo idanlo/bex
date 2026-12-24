@@ -308,7 +308,7 @@ kbd {
 .last-words .button { margin-top: 28px; }
 .last-words .needs { margin-top: 14px; font-size: .9375rem; }
 
-footer { padding-block: 24px 40px; }
+footer { display: flex; flex-wrap: wrap; gap: 0 28px; padding-block: 24px 40px; }
 footer a { display: inline-block; padding-block: 10px; }
 
 @media (max-width: 56.25em) {
