@@ -9,7 +9,7 @@ use bex_s3::{
     ServerCertificate, Unfetched,
 };
 use bex_settings::{
-    AcceptedCertificate, ByItself, Connection, Connections, Trust, UnknownCertificate,
+    AcceptedCertificate, ByItself, Connection, Connections, Trust, UnknownCertificate, Unread,
 };
 
 use gpui::SharedString;
@@ -183,6 +183,25 @@ pub(crate) fn remembered(one: &AcceptedCertificate) -> String {
         "Windows doesn't know the certificate of {host}: {why}. Bex has remembered this certificate and {stops}."
     )
 }
+
+/// That the file with the saved locations could not be read: the title of a dialog, and what else there is to say.
+pub(crate) const UNREAD: &str = "The saved S3 locations couldn't be read";
+pub(crate) fn unread(what: &Unread) -> String {
+    match what {
+        Unread::MovedTo(path) => format!(
+            "Their file is damaged. Bex has kept it as {}. Add the locations again.",
+            path.display()
+        ),
+        Unread::StillAt(path) => format!(
+            "Bex can't read {}, and doesn't write over it: a location that you add now is gone when Bex ends. Start Bex again to try once more.",
+            path.display()
+        ),
+    }
+}
+
+/// For a tab whose saved location is gone, when nothing else explains that.
+pub(crate) const UNSAVED: &str =
+    "Bex has no saved S3 location for this place. Add it in the navigation pane.";
 
 /// While Bex fetches by itself.
 pub(crate) const CHECKING: &str = "Checking the server's certificate\u{2026}";

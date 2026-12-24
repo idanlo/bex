@@ -17,7 +17,7 @@ use bex_workbench::{
 use gpui::{App, Context, Entity, SharedString, Subscription, Task, Window};
 
 use crate::{
-    add_location, commands, edit_location, explain, remove_location,
+    add_location, commands, edit_location, explain, remove_location, show_unread,
     state::{PATIENCE, PlacesEvent, S3Places, on_thread},
     trouble,
     watched::Reach,
@@ -25,6 +25,7 @@ use crate::{
 
 const HEADER: &str = "nav.s3";
 const ADD: &str = "nav.s3.add";
+const UNREAD: &str = "nav.s3.unread";
 /// A folder with more folders than this is no help in a tree.
 const MOST_FOLDERS: usize = 500;
 /// Folders come mixed with objects, 1,000 to a request. Looking for more of them ends here.
@@ -366,6 +367,13 @@ impl NavSection for S3Section {
             .iter()
             .map(|folder| self.location_node(folder, cx))
             .collect();
+        if let Some(what) = self.places.read(cx).unread() {
+            // Where the locations were.
+            let mut row = NavNode::new(UNREAD, "Locations couldn't be read", IconName::Warning);
+            row.description =
+                Some(format!("{}. {}", explain::UNREAD, explain::unread(what)).into());
+            rows.insert(0, row);
+        }
         rows.push(NavNode::new(ADD, "Add S3 location\u{2026}", IconName::Add));
         let closed = AppState::get(cx)
             .closed_sections
@@ -407,6 +415,10 @@ impl NavSection for S3Section {
         if id == ADD {
             // The dialog reads what this section is part of, once this is done.
             window.defer(cx, add_location);
+            return;
+        }
+        if id == UNREAD {
+            window.defer(cx, show_unread);
             return;
         }
         if let Some(folder) = self.find(id, cx) {

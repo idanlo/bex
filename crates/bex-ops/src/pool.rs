@@ -127,6 +127,11 @@ pub(crate) struct Open {
 }
 
 impl Open {
+    /// Whether it was asked before, about another file at the same place.
+    pub fn is_again(&self) -> bool {
+        matches!(self.work.as_slice(), [Work::Item(item)] if item.again)
+    }
+
     pub fn public(&self) -> Question {
         Question {
             id: QuestionId(self.id),

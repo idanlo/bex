@@ -8,6 +8,7 @@ mod lab;
 use bex_core::{
     backend::Backend as _,
     error::ErrorKind,
+    location::Location,
     testing::{Op, at},
 };
 use bex_ops::*;
@@ -322,44 +323,250 @@ fn two_folders_with_one_name() {
 fn a_late_answer_is_not_about_a_newer_file() {
     type Say = fn(&Job, QuestionId);
     let one: Say = |job, id| assert!(job.answer(id, Answer::Replace));
-    let all: Say = |job, _| job.answer_conflicts(OnConflict::Replace);
     let older: Say = |job, id| assert!(job.answer(id, Answer::ReplaceOlder));
+    let all: Say = |job, _| job.answer_conflicts(OnConflict::Replace);
+    let all_older: Say = |job, _| job.answer_conflicts(OnConflict::ReplaceOlder);
+    let table: Say = |job, id| job.answer_table([(id, Answer::Replace)], OnConflict::Replace);
+    let answers = [
+        ("one", one),
+        ("older", older),
+        ("all", all),
+        ("all older", all_older),
+        ("table", table),
+    ];
     for (real, target) in [(true, r"C:\out"), (true, r"D:\out"), (false, r"D:\out")] {
-        for (say, asks_again) in [(one, true), (all, false), (older, true)] {
+        for (name, say) in answers {
             for moves in [true, false] {
+                let what = format!("{name}, {target}, real {real}, moves {moves}");
                 let lab = Lab::new(real);
                 lab.dated(r"C:\in\a.txt", "new", 20);
                 let old = format!(r"{target}\a.txt");
                 lab.dated(&old, "old", 10);
-                let items = [at(r"C:\in\a.txt")];
-                let job = lab.engine.start(match moves {
-                    true => Request::move_to(items, at(target)),
-                    false => Request::copy(items, at(target)),
-                });
+                let job = start(&lab, moves, vec![at(r"C:\in\a.txt")], target);
                 let first = lab.asks(&job);
                 lab.dated(&old, "saved just now", 30);
                 say(&job, first[0].id);
-                if asks_again {
-                    let again = lab.asks(&job);
-                    let asked = conflict(&again[0]);
-                    assert_eq!((asked.age(), asked.old.size), (Age::Older, 14));
-                    assert_eq!(lab.text(&old).unwrap(), "saved just now");
-                    // Now they have seen it.
-                    say(&job, again[0].id);
-                }
+                let again = lab.asks(&job);
+                assert_eq!(again.len(), 1, "{what}");
+                let asked = conflict(&again[0]);
+                assert_eq!((asked.age(), asked.old.size), (Age::Older, 14), "{what}");
+                assert_eq!(asked.suggested(), Answer::Skip, "{what}");
+                assert_eq!(lab.text(&old).unwrap(), "saved just now", "{what}");
+                assert_eq!(lab.text(r"C:\in\a.txt").unwrap(), "new", "{what}");
+                // Now they have seen it.
+                say(&job, again[0].id);
                 let outcome = lab.ends(&job);
-                let skipped = u64::from(asks_again && outcome.skipped > 0);
-                let expected = if skipped == 1 {
-                    "saved just now"
-                } else {
-                    "new"
-                };
-                assert_eq!(lab.text(&old).unwrap(), expected);
-                let stays = !moves || skipped == 1;
-                assert_eq!(lab.text(r"C:\in\a.txt").is_some(), stays);
+                let skipped = name.contains("older");
+                assert_eq!(outcome.skipped, u64::from(skipped), "{what}");
+                let expected = if skipped { "saved just now" } else { "new" };
+                assert_eq!(lab.text(&old).unwrap(), expected, "{what}");
+                let stays = !moves || skipped;
+                assert_eq!(lab.text(r"C:\in\a.txt").is_some(), stays, "{what}");
             }
         }
     }
+}
+
+fn start(lab: &Lab, moves: bool, items: Vec<Location>, target: &str) -> Job {
+    lab.engine.start(match moves {
+        true => Request::move_to(items, at(target)),
+        false => Request::copy(items, at(target)),
+    })
+}
+
+/// While the table is open, a file in it is changed, one is deleted, one is deleted and made again, and one appears that
+/// wasn't in it. "Apply to all" is about what was in the table, and about what comes up later: the rest is asked again.
+#[test]
+fn apply_to_all_while_others_work_in_the_folder() {
+    const FILES: usize = 40;
+    let rules = [
+        OnConflict::Replace,
+        OnConflict::ReplaceOlder,
+        OnConflict::KeepBoth,
+        OnConflict::Skip,
+    ];
+    for rule in rules {
+        for (target, moves) in [
+            (r"C:\out", true),
+            (r"C:\out", false),
+            (r"D:\out", true),
+            (r"D:\out", false),
+        ] {
+            let what = format!("{rule:?} {target}, moves {moves}");
+            let lab = Lab::new(true);
+            // The last one has a name of its own, but it can't be copied yet.
+            for n in 0..=FILES {
+                lab.dated(&format!(r"C:\in\{n}.txt"), &format!("new {n}"), 20);
+                if n < FILES {
+                    lab.dated(&format!(r"{target}\{n}.txt"), &format!("old {n}"), 10);
+                }
+            }
+            let late = at(&format!(r"{target}\{FILES}.txt"));
+            lab.disk.refuse(&late, Some(ErrorKind::Other));
+            let items = (0..=FILES).map(|n| at(&format!(r"C:\in\{n}.txt")));
+            let job = start(&lab, moves, items.collect(), target);
+            let questions = lab.asks(&job);
+            assert_eq!(questions.len(), FILES + 1, "{what}");
+            let answer = match rule {
+                OnConflict::KeepBoth => Answer::KeepBoth,
+                OnConflict::Skip => Answer::Skip,
+                _ => Answer::Replace, // all of them are older
+            };
+            let is_conflict = |q: &&Question| matches!(q.ask, Ask::Conflict(_));
+            let table: Vec<_> = (questions.iter().filter(is_conflict))
+                .map(|q| (q.id, answer.clone()))
+                .collect();
+            assert_eq!(table.len(), FILES, "{what}");
+
+            let there = |n: usize| format!(r"{target}\{n}.txt");
+            lab.dated(&there(1), "a colleague's work", 30);
+            lab.disk.delete(&at(&there(2))).unwrap();
+            lab.disk.delete(&at(&there(3))).unwrap();
+            lab.dated(&there(3), "a colleague's new file", 30);
+            // Another size, but not later: a file from elsewhere keeps its date.
+            lab.dated(&there(4), "put there with its old date", 5);
+            job.answer_table(table, rule);
+
+            let replaces = matches!(rule, OnConflict::Replace | OnConflict::ReplaceOlder);
+            let again = lab.asks(&job);
+            let mut asked: Vec<_> = (again.iter().filter(is_conflict))
+                .map(|q| (q.id, conflict(q)))
+                .collect();
+            asked.sort_by_key(|(_, conflict)| conflict.to.to_string());
+            let names: Vec<_> = asked.iter().map(|(_, c)| c.to.to_string()).collect();
+            let changed = [there(1), there(3), there(4)];
+            assert_eq!(names, if replaces { &changed[..] } else { &[] }, "{what}");
+            for (n, text) in [
+                (1, "a colleague's work"),
+                (3, "a colleague's new file"),
+                (4, "put there with its old date"),
+            ] {
+                assert_eq!(lab.text(&there(n)).unwrap(), text, "{what}");
+                if replaces {
+                    let shown = asked.iter().find(|(_, c)| c.to.to_string() == there(n));
+                    assert_eq!(shown.unwrap().1.old.size, text.len() as u64, "{what}");
+                }
+            }
+            // The rule is still one for a file that nobody was asked about.
+            lab.disk.refuse(&late, None);
+            lab.dated(&there(FILES), "turned up later", 10);
+            job.retry_problems();
+            if replaces {
+                assert_eq!(lab.asks(&job).len(), 3, "{what}");
+                assert_eq!(lab.text(&there(FILES)).unwrap(), format!("new {FILES}"));
+                job.answer_many(asked.iter().map(|(id, _)| (*id, Answer::Skip)));
+            }
+            let outcome = lab.ends(&job);
+            assert_eq!(outcome.problem_count, 0, "{what}: {outcome:?}");
+            let skipped = match rule {
+                OnConflict::KeepBoth => 0,
+                OnConflict::Skip => FILES as u64 + 1,
+                _ => 3,
+            };
+            assert_eq!(outcome.skipped, skipped, "{what}");
+            for n in (0..=FILES).filter(|n| ![1, 3, 4].contains(n)) {
+                let (new, copy) = (format!("new {n}"), format!(r"{target}\{n} (2).txt"));
+                let source = lab.text(&format!(r"C:\in\{n}.txt"));
+                match rule {
+                    OnConflict::KeepBoth => assert_eq!(lab.text(&copy).unwrap(), new, "{what}"),
+                    OnConflict::Skip => assert_eq!(source.unwrap(), new, "{what}"),
+                    _ => assert_eq!(lab.text(&there(n)).unwrap(), new, "{what} {n}"),
+                }
+            }
+            for n in [1, 3, 4] {
+                let source = lab.text(&format!(r"C:\in\{n}.txt"));
+                let kept = rule == OnConflict::KeepBoth && moves;
+                assert_eq!(source.is_none(), kept, "{what} {n}");
+            }
+        }
+    }
+}
+
+/// Nothing has changed, so nothing is asked twice, however many there are.
+#[test]
+fn replace_all_asks_nothing_again() {
+    for (moves, target) in [(true, r"C:\out"), (true, r"D:\out"), (false, r"D:\out")] {
+        let lab = Lab::new(true);
+        for n in 0..3000 {
+            lab.dated(&format!(r"C:\in\{n}.txt"), "new", 20);
+            lab.dated(&format!(r"{target}\{n}.txt"), "old!", 10);
+        }
+        let items = (0..3000).map(|n| at(&format!(r"C:\in\{n}.txt")));
+        let job = start(&lab, moves, items.collect(), target);
+        let questions = lab.asks(&job);
+        assert_eq!(questions.len(), 3000);
+        let table = questions.iter().map(|q| (q.id, Answer::Replace));
+        job.answer_table(table, OnConflict::Replace);
+        let outcome = lab.ends(&job);
+        assert_eq!((outcome.items, outcome.skipped), (3000, 0));
+    }
+}
+
+/// Another window has answered a part, and a file has changed: that question is open when somebody continues in a table
+/// that was made before it. The table's rule doesn't answer what it didn't show.
+#[test]
+fn a_rule_does_not_answer_a_second_question_that_nobody_saw() {
+    let lab = Lab::new(true);
+    for name in ["a", "b"] {
+        lab.dated(&format!(r"C:\in\{name}.txt"), "new", 20);
+        lab.dated(&format!(r"D:\out\{name}.txt"), "old", 10);
+    }
+    let items = ["a", "b"].map(|name| at(&format!(r"C:\in\{name}.txt")));
+    let job = start(&lab, false, items.to_vec(), r"D:\out");
+    let questions = lab.asks(&job);
+    let (a, b) = match conflict(&questions[0]).to.to_string().contains("a.txt") {
+        true => (questions[0].id, questions[1].id),
+        false => (questions[1].id, questions[0].id),
+    };
+    lab.dated(r"D:\out\a.txt", "saved just now", 30);
+    assert!(job.answer(a, Answer::Replace));
+    assert_eq!(lab.asks(&job).len(), 2);
+    job.answer_table([(b, Answer::Replace)], OnConflict::Replace);
+    let left = lab.asks(&job);
+    assert_eq!(left.len(), 1);
+    assert_eq!(conflict(&left[0]).old.size, 14);
+    assert_eq!(lab.text(r"D:\out\a.txt").unwrap(), "saved just now");
+    assert_eq!(lab.text(r"D:\out\b.txt").unwrap(), "new");
+    // In a table of its own it is answered like any other.
+    job.answer_table([(left[0].id, Answer::Replace)], OnConflict::Replace);
+    lab.ends(&job);
+    assert_eq!(lab.text(r"D:\out\a.txt").unwrap(), "new");
+}
+
+/// Windows renames a file to itself without a word. That is not a move, and there is nothing to undo.
+#[test]
+fn cut_and_pasted_into_the_same_folder_by_another_path() {
+    let lab = Lab::new(true);
+    // `C:\link` is `C:\`. The disk in memory doesn't know the names there, so a rename would go through, as Windows' does.
+    lab.disk.add_dir(&at(r"C:\link\same"));
+    lab.disk.add_dir(&at(r"C:\link\same\folder"));
+    for n in 0..20 {
+        lab.file(&format!(r"C:\same\{n}.txt"), "only one");
+    }
+    lab.file(r"C:\same\folder\inside.txt", "only one");
+    lab.file(r"C:\other\a.txt", "another folder");
+    let before = lab.everything();
+    let mut items: Vec<_> = (0..20).map(|n| at(&format!(r"C:\same\{n}.txt"))).collect();
+    items.push(at(r"C:\same\folder"));
+    let job = start(&lab, true, items, r"C:\link\same");
+    let questions = lab.asks(&job);
+    assert_eq!(questions.len(), 21);
+    for question in &questions {
+        let problem = problem(question);
+        assert_eq!(problem.kind, ProblemKind::IntoItself);
+        // "... is in that folder already."
+        assert_eq!(problem.error.kind(), ErrorKind::AlreadyExists);
+    }
+    job.skip_problems();
+    let outcome = lab.ends(&job);
+    assert_eq!((outcome.items, outcome.undo), (0, Undoable::No));
+    assert_eq!(lab.everything(), before);
+    // Another folder there is another folder.
+    let outcome = lab.run(Request::move_to(
+        [at(r"C:\other\a.txt")],
+        at(r"C:\link\same"),
+    ));
+    assert_eq!((outcome.items, outcome.undo), (1, Undoable::Yes));
 }
 
 /// Then nothing was replaced, and it can be undone.

@@ -47,7 +47,7 @@ The rest was measured for Bex alone, on the same day:
 | Processor time with the window open and nobody touching it | 141 ms in 10 minutes |
 
 These come from ARM64 release builds of that day, made before version 0.1.2, in virtual machines (4 cores, 6 GB) on a
-Mac that was busy with other work. **Bex has not been measured on an Intel PC yet.** Not everything is faster: archives
+Mac that was busy with other work. Where no preview is named, the preview pane was closed. **Bex has not been measured on an Intel PC yet.** Not everything is faster: archives
 with thousands of small files take as long to extract as in File Explorer. How the measuring is done is in
 [docs/testing/baseline.md](docs/testing/baseline.md).
 
@@ -71,8 +71,9 @@ here.*
 
 ### Look inside files without opening them
 
-Select a file and press **Space** for Quick Look, or press **Alt+P** to keep a preview pane open beside the list. The
-arrow keys go on to the next file while either is open.
+Select a file and the preview pane beside the list shows it. **Alt+P** closes the pane and opens it again. **Space** opens
+Quick Look, a larger preview over the window. The arrow keys go on to the next file while either is open. If you had a
+Bex older than 0.1.4, the pane opens once after the update. If you close it, it stays closed.
 
 - **Documents:** PDF, Word (`.docx`), PowerPoint (`.pptx`) and Excel files. Bex draws them itself, so Office does not
   have to be installed.
@@ -279,7 +280,7 @@ The full list is in [the UX spec, section 2](docs/design/ux-spec.md#2-keyboard).
 
 ## Known problems
 
-These are known in version 0.1.3, from our own testing in virtual machines with Windows 11. The `README.txt` in the
+These are known in version 0.1.4, from our own testing in virtual machines with Windows 11. The `README.txt` in the
 release's zip has them too. If you meet another one, [tell us](https://github.com/idanlo/bex/issues). That page is
 public: take server names and addresses out of what you paste there.
 
@@ -290,9 +291,11 @@ These can cost you a file or a change:
 - **After Ctrl+V, look before you click.** If files with the same names are there already, Bex asks what to do. Keys
   that you typed before you could see the question no longer answer it, but a mouse click that lands on it just as it
   appears still does.
-- **"Replace" beside "Apply to all"** also replaces a file that somebody changed while the question was open, and Bex
-  does not ask again. On a shared drive that can be a colleague's change. With the choices Bex suggests, and with
-  "Replace older files", it asks again about exactly those files.
+- **When you extract an archive over existing files,** Replace does not notice that somebody changed one of them while
+  the question was open. We read this in the code and did not try it. When you copy or move, Bex asks again about such a
+  file.
+- **If somebody saves a file while Bex is replacing it with a very large one,** that change can be lost. Bex looks at
+  the file right before the copy starts, and not again when it ends. This too we read in the code and did not try.
 - **If the PC loses power, or Bex is ended by force,** while it copies many small files, some of the copies can be empty
   although their names look right. The originals are not touched. Copy them again.
 - **A file that you open from S3 is a read-only copy,** and Bex says so. What you change does not go back to S3.
@@ -318,6 +321,9 @@ These are only in the way:
 - **Replacing thousands of small files on a network drive** is slow: 15,000 took more than a minute in our test.
 - **Files cut in another program** turn pale in Bex a third of a second later than before. If that program hangs, they
   do not turn pale at all. Pasting works.
+- **The open preview pane takes room and memory.** In a window of the first size, the list leaves out the "Type" column
+  while the pane is open. Going through 380 documents with it took about 145 MB of memory in our test, and 73 MB without.
+  Alt+P closes it.
 - **Tables of many columns** in previews of Word, Markdown and RTF files can be wider than the pane. Numbers and dates
   stay whole, and you scroll sideways for the rest, with Shift and the wheel. A number at the edge that does not fit is
   shown as ####.
@@ -327,19 +333,15 @@ These are only in the way:
   Search again.
 - **Win+E,** if you turned it on, can take one to four seconds while Bex copies thousands of small files.
 - **A tab that you bring back with Ctrl+Shift+T** comes back as the last one, not in its old place.
-- **In the Properties of an S3 location whose certificate you trusted,** the keyboard used to start on "Forget". That
-  was changed in 0.1.3, but we did not see the change ourselves: look before you press Enter there.
 - **An S3 service of several machines behind one address,** each with a certificate it made itself, stops Bex at every
   machine that it has not met, until you have trusted each one.
 - **"Don't trust it" on one S3 location** does not stop another location that already remembers the same certificate.
   Press "Forget" there too: right-click it, "Properties".
 - **A server that made its certificate itself** stops Bex each time it gets a new one. Ask IT, then trust the new one.
-- **An S3 location that you leave while Bex is still checking its certificate** can be marked "Not trusted" although
-  nobody refused it. Click it again.
-- **If the file in which Bex keeps the S3 locations is damaged,** they are all missing at the next start and Bex says
-  nothing. It keeps the damaged file as `connections.corrupt.json` in its data folder.
-- **A second S3 location on the same server** is offered a name that is already taken. Type another name.
-- **After you choose "Refuse" in Settings,** files of an S3 location that are already listed stay on the screen until F5.
+- **If only a part of the file in which Bex keeps the S3 locations is damaged,** Bex leaves that part out without a
+  word. If nothing in the file can be read, Bex says so.
+- **After you change "Refuse" in Settings back to another choice,** S3 tabs that show the page about it stay as they
+  are. Press F5 there. We read this in the code and did not try it.
 - **Terminal tabs on Windows 10** use an older console of Windows. From what we could imitate on Windows 11: a long
   line that you copy can sometimes still come out as two, or with the next line attached. Shift+Enter in PowerShell runs
   the command, and Ctrl+Backspace in Command Prompt deletes one character and not a word.
@@ -361,7 +363,7 @@ Bex is young. These parts do not exist yet:
 - **Dragging files from S3 to other programs.** Use Download. An upload that loses the server for more than about a
   minute and a half starts again from the beginning.
 - **A signature** on `bex.exe`, so that Windows does not ask, and **an installer** for those who want one.
-- **Experience on real hardware.** Earlier versions run on a few PCs, some of them with Windows 10. Version 0.1.3 itself
+- **Experience on real hardware.** Earlier versions run on a few PCs, some of them with Windows 10. Version 0.1.4 itself
   was tried only in virtual machines with Windows 11 that imitate an Intel processor, with network drives only from
   shares on the same machine, and with S3 only on small test servers. Try it on copies before you trust it with the only
   version of something.

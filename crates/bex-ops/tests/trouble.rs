@@ -663,6 +663,35 @@ fn an_undo_that_the_administrator_refuses_can_be_finished_later() {
     assert_eq!(lab.everything(), before);
 }
 
+/// The question for an administrator can be open for an hour as well, and somebody saves the file meanwhile.
+#[test]
+fn an_administrator_replaces_only_the_file_that_was_shown() {
+    let lab = Lab::new(true);
+    let names = ["a.txt", "b.txt"];
+    for name in names {
+        lab.dated(&format!(r"C:\in\{name}"), "new", 20);
+        lab.dated(&format!(r"{LOCKED}\{name}"), "old", 10);
+    }
+    let items = names.map(|name| at(&format!(r"C:\in\{name}")));
+    let job = lab.engine.start(Request::copy(items, at(LOCKED)));
+    let table = lab.asks(&job).into_iter().map(|q| (q.id, Answer::Replace));
+    job.answer_table(table, OnConflict::Replace);
+    let questions = lab.asks(&job);
+    let kinds: Vec<_> = questions.iter().map(|q| problem(q).kind).collect();
+    assert_eq!(kinds, [ProblemKind::NoPermission; 2]);
+
+    lab.dated(r"C:\locked\a.txt", "saved just now", 30);
+    let yes = Answer::AsAdministrator(bex_platform::Owner::NONE);
+    job.answer_many(questions.iter().map(|q| (q.id, yes.clone())));
+    let again = lab.asks(&job);
+    assert_eq!(again.len(), 1);
+    assert_eq!(conflict(&again[0]).old.size, 14);
+    assert_eq!(lab.text(r"C:\locked\a.txt").unwrap(), "saved just now");
+    assert_eq!(lab.text(r"C:\locked\b.txt").unwrap(), "new");
+    job.answer(again[0].id, Answer::Skip);
+    assert_eq!(lab.ends(&job).skipped, 1);
+}
+
 /// The question names what is locked. Windows only says that it was refused.
 #[test]
 fn what_the_administrator_is_needed_for() {

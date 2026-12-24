@@ -433,6 +433,7 @@ impl Shared {
             there: Mutex::default(),
             volumes: Mutex::default(),
             keeps_streams: Mutex::default(),
+            same_folders: Mutex::default(),
             takes_back: undoes.as_ref().map(|record| record.job),
             undoes: Mutex::new(undoes),
         }));
