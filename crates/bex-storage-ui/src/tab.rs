@@ -1179,6 +1179,11 @@ impl TabItem for StorageTab {
         })
     }
 
+    /// The map and the list of the largest items need the width, and Quick Look shows what is in a tile.
+    fn has_preview_pane(&self) -> bool {
+        false
+    }
+
     fn navigation(&self, _: &App) -> Navigation {
         Navigation {
             back: self.current > 0,

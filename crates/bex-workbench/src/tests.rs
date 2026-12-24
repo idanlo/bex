@@ -249,6 +249,9 @@ impl TabItem for TestTab {
             end: vec![BarItem::labelled("preview.toggle")],
         }
     }
+    fn has_preview_pane(&self) -> bool {
+        !self.name.starts_with("terminal")
+    }
     fn refusal(&self, command: &str, _: &App) -> Option<SharedString> {
         let is_in_use = self.selected.as_deref() == Some("pagefile.sys");
         (command == "files.delete" && is_in_use).then(|| "Windows uses this file.".into())
@@ -292,7 +295,7 @@ impl TabItem for TestTab {
         if self.busy {
             CloseDecision::Ask {
                 title: "Close this tab?".into(),
-                message: "It is busy.".into(),
+                message: format!("{} is busy.", self.name).into(),
                 confirm: "Close tab".into(),
             }
         } else {
@@ -1602,6 +1605,30 @@ fn alt_p_in_a_narrow_window_is_quick_look(cx: &mut TestAppContext) {
     assert!(!layout.preview, "the next wide window looks as before");
 }
 
+#[gpui::test]
+fn a_tab_without_files_has_no_preview_pane(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a", "terminal"], cx);
+    let is_on = |fixture: &mut Fixture| fixture.cx.update(|_, cx| ShellLayout::get(cx).preview);
+    fixture.keys("alt-p");
+    assert!(fixture.shown("preview"));
+    fixture.keys("ctrl-2");
+    assert!(!fixture.shown("preview") && !fixture.shown("preview.splitter"));
+    // There is nothing to switch, and nothing changes out of sight.
+    fixture.keys("alt-p");
+    assert!(is_on(&mut fixture));
+    assert_eq!(fixture.current(|tab| tab.looked), 0);
+    // With something selected it is Quick Look, as in a narrow window.
+    fixture
+        .tab(1)
+        .update(&mut fixture.cx, |tab, cx| tab.select("notes.txt", cx));
+    fixture.settle();
+    fixture.keys("alt-p");
+    assert!(is_on(&mut fixture));
+    assert_eq!(fixture.current(|tab| tab.looked), 1);
+    fixture.keys("ctrl-1");
+    assert!(fixture.shown("preview"), "the other tabs keep theirs");
+}
+
 // Dialogs and closing
 
 /// A field that can go away while it has the keyboard, as in a dialog with several pages.
@@ -1742,6 +1769,64 @@ fn several_busy_tabs_ask_one_after_the_other(cx: &mut TestAppContext) {
     assert_eq!(fixture.overlays_drawn(), 1, "the next one asks");
     fixture.keys("enter");
     assert_eq!(fixture.titles(), ["a"]);
+}
+
+/// What the question on the screen says: its title, its message and its main button.
+fn question(fixture: &mut Fixture, id: &str) -> [String; 3] {
+    let nodes = fixture.aria();
+    let text = |wanted: &str, key: &str| {
+        let node = nodes.iter().find(|(id, _)| id == wanted);
+        let text = node.and_then(|(_, aria)| aria[key].as_str());
+        text.unwrap_or_default().to_owned()
+    };
+    [
+        text(id, "label"),
+        text(id, "description"),
+        text("dialog.primary", "label"),
+    ]
+}
+
+#[gpui::test]
+fn closing_the_window_asks_once_about_the_window(cx: &mut TestAppContext) {
+    let tabs = ["a", "busy1", "b", "busy2", "busy3"];
+    let mut fixture = Fixture::new(&tabs, cx);
+    let close = |fixture: &mut Fixture| {
+        assert!(!fixture.cx.simulate_close());
+        fixture.settle();
+    };
+    close(&mut fixture);
+    assert_eq!(
+        fixture.active(),
+        1,
+        "one of the tabs in question is in front"
+    );
+    assert!(!fixture.shown("dialog.closetab"));
+    let asked = question(&mut fixture, "dialog.closewindow");
+    let message = "busy1 is busy. busy2 is busy. busy3 is busy.";
+    assert_eq!(asked, ["Close this window?", message, "Close window"]);
+    fixture.keys("escape");
+    assert_eq!(fixture.titles(), tabs, "Cancel closes nothing");
+    assert_eq!(fixture.overlays_drawn(), 0);
+
+    // The program of the first one ends. The others are still busy.
+    close(&mut fixture);
+    fixture
+        .tab(1)
+        .update(&mut fixture.cx, |_, cx| cx.emit(TabEvent::CloseRequested));
+    fixture.settle();
+    assert_eq!(fixture.titles(), ["a", "b", "busy2", "busy3"]);
+    let asked = question(&mut fixture, "dialog.closewindow");
+    assert_eq!(asked[1], "busy2 is busy. busy3 is busy.", "it still asks");
+    fixture.click("dialog.primary");
+    assert!(!fixture.window_exists(), "one answer is enough");
+}
+
+#[gpui::test]
+fn closing_the_last_tab_asks_about_the_tab(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["busy"], cx);
+    fixture.keys("ctrl-w");
+    let asked = question(&mut fixture, "dialog.closetab");
+    assert_eq!(asked, ["Close this tab?", "busy is busy.", "Close tab"]);
 }
 
 #[gpui::test]
@@ -1976,6 +2061,37 @@ fn the_current_tab_stays_in_sight(cx: &mut TestAppContext) {
     assert!(!in_sight(&mut fixture));
     fixture.keys("ctrl-9");
     assert!(in_sight(&mut fixture));
+
+    // The preview pane and the width of a pane have nothing to do with the tabs.
+    fixture.cx.simulate_resize(size(px(1000.), px(600.)));
+    fixture.settle();
+    for index in 9..20 {
+        let name = format!("tab{index}");
+        fixture.act(|workbench, window, cx| {
+            workbench.open_location(place(&name), None, OpenIn::NewTab, window, cx);
+        });
+    }
+    fixture.keys("ctrl-9");
+    let last = |fixture: &mut Fixture| {
+        let tab = fixture.cx.debug_bounds("tabs.tab:20").expect("tab");
+        let end = fixture.cx.debug_bounds("tabs.scrollright").expect("button");
+        tab.right() <= end.left()
+    };
+    assert!(last(&mut fixture));
+    fixture.keys("alt-p");
+    assert!(fixture.shown("preview"));
+    assert!(last(&mut fixture));
+    fixture.cx.update(|_, cx| {
+        ShellLayout::update(cx, |layout| layout.nav_width += px(20.));
+    });
+    fixture.settle();
+    assert!(last(&mut fixture));
+    // To the side and back.
+    fixture.keys("ctrl-shift-,");
+    let side = fixture.cx.debug_bounds("tabs.tab:20").expect("tab");
+    assert!(side.top() >= px(0.) && side.bottom() <= px(600.));
+    fixture.keys("ctrl-shift-,");
+    assert!(last(&mut fixture));
 }
 
 #[gpui::test]

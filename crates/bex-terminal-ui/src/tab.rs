@@ -791,6 +791,11 @@ impl TabItem for TerminalTab {
         Some(address)
     }
 
+    /// There is never a file in a terminal that could be previewed, and Alt+P goes to the shell.
+    fn has_preview_pane(&self) -> bool {
+        false
+    }
+
     fn navigate(&mut self, to: NavigateTo, window: &mut Window, cx: &mut Context<Self>) {
         let NavigateTo::Crumb(index) = to else {
             return;

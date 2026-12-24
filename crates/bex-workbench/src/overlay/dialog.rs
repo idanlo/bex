@@ -67,6 +67,12 @@ impl Dialog {
         }
     }
 
+    /// Another automation id than the one it was made with.
+    pub(crate) fn id(mut self, id: impl Into<SharedString>) -> Self {
+        self.id = id.into();
+        self
+    }
+
     /// The text under the title.
     pub fn message(mut self, message: impl Into<SharedString>) -> Self {
         self.message = Some(message.into());

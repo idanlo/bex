@@ -170,6 +170,13 @@ pub trait TabItem: Render + Focusable + EventEmitter<TabEvent> + Sized + 'static
         false
     }
 
+    /// The preview pane has a place beside the tab when it is switched on. A tab without files to look at, such as a
+    /// terminal, or that needs the width more, such as Storage, returns `false`. The pane then makes way as it does in a
+    /// narrow window: the setting stays as it is, and Alt+P opens Quick Look.
+    fn has_preview_pane(&self) -> bool {
+        true
+    }
+
     /// The search box's hint: "Search Downloads". `None` greys the box out.
     fn search_hint(&self, _cx: &App) -> Option<SharedString> {
         None
@@ -740,6 +747,7 @@ pub trait TabHandle: 'static {
     fn status(&self, cx: &App) -> Vec<StatusText>;
     fn nav_keys(&self, cx: &App) -> Vec<SharedString>;
     fn fills_window(&self, cx: &App) -> bool;
+    fn has_preview_pane(&self, cx: &App) -> bool;
     fn search_hint(&self, cx: &App) -> Option<SharedString>;
     fn search_text(&self, cx: &App) -> Option<SharedString>;
     fn search(&self, query: Option<&str>, window: &mut Window, cx: &mut App);
@@ -758,6 +766,11 @@ impl dyn TabHandle {
         let mut request = TabRequest::new(self.kind(cx)).state(state);
         request.location = self.location(cx);
         Some(request)
+    }
+
+    /// Whether the preview pane has a place beside the tab.
+    pub(crate) fn leaves_preview(&self, cx: &App) -> bool {
+        self.has_preview_pane(cx) && !self.fills_window(cx)
     }
 }
 
@@ -863,6 +876,10 @@ impl<T: TabItem> TabHandle for Entity<T> {
 
     fn fills_window(&self, cx: &App) -> bool {
         self.read(cx).fills_window()
+    }
+
+    fn has_preview_pane(&self, cx: &App) -> bool {
+        self.read(cx).has_preview_pane()
     }
 
     fn search_hint(&self, cx: &App) -> Option<SharedString> {

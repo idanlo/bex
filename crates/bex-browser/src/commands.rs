@@ -258,7 +258,7 @@ fn file_commands() -> Vec<Command> {
             DeletePermanently,
         )
         .enabled(can_change),
-        Command::new("files.new_folder", "Folder", NewFolder)
+        Command::new("files.new_folder", "New folder", NewFolder)
             .icon(IconName::NewFolder)
             .enabled(can_add),
         Command::new("files.undo", "Undo", Undo)
@@ -364,6 +364,7 @@ pub(crate) fn register(cx: &mut App) {
     hand_on::<Delete>("files.delete", cx);
     hand_on::<DeletePermanently>("files.delete_permanently", cx);
     hand_on::<NewFolder>("files.new_folder", cx);
+    hand_on::<QuickLook>("files.quick_look", cx);
     for command in commands.into_iter().chain(file_commands()) {
         let command = or_the_one_before(command, cx);
         register_command(command, cx);

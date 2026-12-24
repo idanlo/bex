@@ -17,8 +17,8 @@ use bex_platform::Services;
 use bex_settings::DataFolder;
 use bex_ui::{Theme, ThemeChoice};
 use bex_workbench::{
-    AppSettings, AppState, NavigateTo, TabItem as _, TabRequest, WindowRequest, Workbench,
-    open_window,
+    AppSettings, AppState, MenuEntry, NavigateTo, TabItem as _, TabRequest, WindowRequest,
+    Workbench, open_window,
 };
 use gpui::{
     AnyWindowHandle, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext,
@@ -220,6 +220,34 @@ fn ctrl() -> Modifiers {
 
 fn shift() -> Modifiers {
     Modifiers::shift()
+}
+
+#[gpui::test]
+fn the_palette_knows_new_folder_by_its_whole_name(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    f.keys("ctrl-shift-p");
+    f.cx.simulate_input("new folder");
+    f.keys("enter");
+    f.until("the folder is there", |tab| {
+        tab.listing
+            .as_ref()
+            .is_some_and(|listing| listing.snapshot.len() == 13)
+    });
+    assert!(f.names().contains(&"New folder".to_owned()));
+
+    // Under "New" the menu has said the first word already.
+    let workbench = f.workbench.clone();
+    let entries = f.cx.update(|window, cx| {
+        let scope = workbench.read(cx).command_scope(window, cx);
+        crate::context_menu::new_menu(&scope, cx)
+    });
+    let Some(MenuEntry::Item(item)) = entries.first() else {
+        panic!("the menu is empty");
+    };
+    assert_eq!(
+        (item.id().as_ref(), item.name().as_ref()),
+        ("newfolder", "Folder")
+    );
 }
 
 #[gpui::test]
