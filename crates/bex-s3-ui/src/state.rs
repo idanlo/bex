@@ -10,7 +10,8 @@ use bex_core::{
 };
 use bex_platform::{Format, Secret};
 use bex_s3::{Fetched, Offer, S3, ServerCertificate, Unfetched};
-use bex_settings::{Connection, Connections, Store};
+use bex_settings::{Connection, Connections, Store, UnknownCertificate, Unread};
+use bex_workbench::AppSettings;
 use futures::{FutureExt as _, StreamExt as _, channel::oneshot};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 
@@ -39,7 +40,7 @@ pub struct Setup {
 /// What happened to the saved locations. Subscribe to [`crate::places`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlacesEvent {
-    /// One was added, or saved with other settings. What was read from it doesn't count any more: a tab that shows it
+    /// One was added, or saved with other settings, or the settings of Bex don't let its certificate count any more. What was read from it doesn't count any more: a tab that shows it
     /// goes to [`Saved::place_for`] and reads that.
     Saved(Saved),
     /// One is gone, and so is what its tabs show.
@@ -135,6 +136,10 @@ pub struct S3Places {
     pub(crate) format: Arc<dyn Format>,
     reports: Arc<Reports>,
     fetching: HashMap<ConnId, Fetching>,
+    /// What the settings said about certificates that Windows doesn't know, the last time they changed.
+    unknown: UnknownCertificate,
+    /// The person has read that the saved locations could not be read.
+    unread_is_told: bool,
     _listening: Task<()>,
 }
 
@@ -173,6 +178,8 @@ impl S3Places {
                 }
             }
         });
+        cx.observe_global::<AppSettings>(Self::settings_changed)
+            .detach();
         Self {
             s3: setup.s3,
             store: setup.store,
@@ -180,8 +187,57 @@ impl S3Places {
             format: setup.format,
             reports,
             fetching: HashMap::new(),
+            unknown: AppSettings::get(cx).unknown_certificate,
+            unread_is_told: false,
             _listening: listening,
         }
+    }
+
+    /// What became of the file with the saved locations if it could not be read, until somebody has been told.
+    pub(crate) fn unread(&self) -> Option<&Unread> {
+        self.store.unread().filter(|_| !self.unread_is_told)
+    }
+
+    pub(crate) fn unread_was_told(&mut self, cx: &mut Context<Self>) {
+        self.unread_is_told = true;
+        cx.notify();
+    }
+
+    fn settings_changed(&mut self, cx: &mut Context<Self>) {
+        let unknown = AppSettings::get(cx).unknown_certificate;
+        let before = std::mem::replace(&mut self.unknown, unknown);
+        if unknown == UnknownCertificate::Refuse && before != unknown {
+            self.end_accepted(cx);
+        }
+    }
+
+    /// Nothing that was trusted counts any more. The connections that rest on it end, and what was read over them goes from
+    /// the screen: the tabs read again, and hear why not.
+    fn end_accepted(&mut self, cx: &mut Context<Self>) {
+        let s3 = self.s3.clone();
+        // Closing a connection can take a moment.
+        let ending = on_thread(move || Ok(s3.end_accepted()));
+        cx.spawn(async move |this, cx| {
+            let ended = ending
+                .await
+                .inspect_err(|error| log::error!("can't end the S3 connections: {error}"))
+                .unwrap_or_default();
+            this.update(cx, |places, cx| {
+                let saved = places.connections();
+                for connection in ended.iter().filter_map(|conn| saved.get(conn)) {
+                    places.reports.forget(&connection.conn_id());
+                    let start = connection.location();
+                    cx.emit(PlacesEvent::Saved(Saved {
+                        conn: connection.conn_id(),
+                        before: Some(start.clone()),
+                        start,
+                    }));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn reach_changed(&mut self, cx: &mut Context<Self>) {

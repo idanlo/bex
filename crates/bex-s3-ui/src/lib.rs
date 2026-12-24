@@ -137,6 +137,19 @@ fn add_with(form: form::Form, window: &mut Window, cx: &mut App) {
     dialog::show(form, open, window, cx);
 }
 
+/// Says what became of the file with the saved locations. The row that opens it goes when it was read.
+fn show_unread(window: &mut Window, cx: &mut App) {
+    let entity = places(cx);
+    let Some(what) = entity.read(cx).unread().map(explain::unread) else {
+        return;
+    };
+    let dialog = Dialog::new("s3unread", explain::UNREAD, "Close")
+        .message(what)
+        .without_cancel()
+        .on_answer(move |_, _, cx| entity.update(cx, |places, cx| places.unread_was_told(cx)));
+    show_dialog(dialog, window, cx);
+}
+
 /// Opens the settings of a saved location.
 pub fn edit_location(conn: &ConnId, window: &mut Window, cx: &mut App) {
     let saved = places(cx).read(cx).connections();
@@ -174,7 +187,17 @@ impl Trouble {
 /// `at` is what was being opened, and `action` what was tried: it decides which permission the sentence asks for.
 pub fn trouble(error: &Error, at: &Location, action: Action, cx: &App) -> Option<Trouble> {
     let problem = Problem::of(error)?;
-    let connection = places(cx).read(cx).connection_of(at)?;
+    let Some(connection) = places(cx).read(cx).connection_of(at) else {
+        let is_unsaved = problem == Problem::Settings && matches!(at, Location::S3 { .. });
+        return is_unsaved.then(|| Trouble {
+            text: match places(cx).read(cx).store.unread() {
+                Some(what) => format!("{}. {}", explain::UNREAD, explain::unread(what)).into(),
+                None => explain::UNSAVED.into(),
+            },
+            remedies: Vec::new(),
+            fetch: None,
+        });
+    };
     let bucket = match at {
         Location::S3 { bucket, .. } => bucket.as_ref(),
         _ => "",
