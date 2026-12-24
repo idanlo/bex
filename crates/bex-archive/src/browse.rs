@@ -352,7 +352,12 @@ impl Backend for Browsed {
         Err(Error::unsupported().at(at))
     }
 
-    fn delete_many(&self, _: &[Location], _: &Cancel) -> Result<Vec<(Location, Error)>> {
+    fn delete_many(
+        &self,
+        _: &[Location],
+        _: &Cancel,
+        _: &mut dyn FnMut(u64, &Location) -> ControlFlow<()>,
+    ) -> Result<Vec<(Location, Error)>> {
         Err(Error::unsupported().at(&self.file))
     }
 }

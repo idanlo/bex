@@ -28,9 +28,9 @@ use std::{
 use parking_lot::{Condvar, Mutex};
 
 use crate::{
-    backend::{Backend, Caps, Sink, VolumeKey, WriteOpts},
+    backend::{Backend, Caps, ListPlace, Meta, Sink, VolumeKey, WriteOpts},
     entry::{Attrs, Entry, FileId, Kind, Time},
-    error::{Error, ErrorKind, Result},
+    error::{Error, ErrorKind, Reason, Result},
     job::Cancel,
     location::Location,
 };
@@ -46,7 +46,7 @@ pub fn at(text: &str) -> Location {
 /// The calls that can be counted, made to fail, or held up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Op {
-    /// A call to [`Backend::list`].
+    /// A call to [`Backend::list`] or [`Backend::list_from`], and each folder in [`Backend::walk`].
     List,
     /// Each batch within a listing, before it is handed out.
     Batch,
@@ -64,6 +64,8 @@ pub enum Op {
     Commit,
     /// A call to [`Backend::create_dir`].
     CreateDir,
+    /// A call to [`Backend::set_meta`].
+    SetMeta,
     /// A call to [`Backend::delete`], and each item [`Backend::delete_many`] deletes.
     Delete,
     /// A call to [`Backend::rename`].
@@ -75,7 +77,10 @@ pub enum Op {
 /// Files and folders in memory, for any kind of location.
 ///
 /// Behaves as a Windows disk does: a parent must exist, names of paths ignore case, a folder must be empty to be
-/// deleted, a read-only file can't be deleted, and nothing can be renamed to another volume. Clones share the content.
+/// deleted, a read-only item can't be deleted or replaced, and nothing can be renamed to another volume. Clones share
+/// the content.
+///
+/// With [`Caps::list_limit`] set it lists in the order of the names and can go on where it stopped, as S3 does.
 #[derive(Clone)]
 pub struct MemBackend(Arc<Mutex<State>>);
 
@@ -109,6 +114,7 @@ struct Fault {
 
 enum What {
     Fail(ErrorKind),
+    Panic,
     Stall(Arc<GateState>),
 }
 
@@ -246,6 +252,15 @@ impl MemBackend {
         });
     }
 
+    /// Makes one later call panic, like a bug would: the `nth` one from now on, starting at 1.
+    pub fn panic(&self, op: Op, nth: usize) {
+        self.0.lock().faults.push(Fault {
+            op,
+            left: nth,
+            what: What::Panic,
+        });
+    }
+
     /// Holds up one later call, like a server that stopped answering: the `nth` one from now on, starting at 1.
     /// Cancelling doesn't free it, as it wouldn't free a real one.
     pub fn stall(&self, op: Op, nth: usize) -> Gate {
@@ -305,6 +320,10 @@ impl MemBackend {
             let struck = state.faults.iter().position(|f| f.op == op && f.left == 0);
             match struck.map(|at| state.faults.swap_remove(at).what) {
                 Some(What::Fail(kind)) => return Err(Error::new(kind)),
+                Some(What::Panic) => {
+                    drop(state);
+                    panic!("{op:?} panics, as arranged");
+                }
                 Some(What::Stall(gate)) => Some(gate),
                 None => None,
             }
@@ -391,16 +410,23 @@ impl State {
     fn put_file(&mut self, at: &Location, data: Vec<u8>, modified: Option<Time>) {
         let now = Time::now();
         let modified = modified.unwrap_or(now);
+        let id = self.next_id();
         if let Some(node) = self.nodes.get_mut(&at.folder_key()) {
             (node.entry.size, node.entry.modified, node.data) =
                 (data.len() as u64, modified, Arc::new(data));
+            // Another content is another version, where there are versions.
+            if let Some(extra) = &mut node.entry.extra
+                && extra.version.is_some()
+            {
+                Arc::make_mut(extra).version = Some(format!("{id:?}").into());
+            }
             return;
         }
         let name = at.file_name().unwrap_or_else(|| at.title().as_str().into());
         let entry = Entry {
             modified,
             created: now,
-            id: self.next_id(),
+            id,
             ..Entry::file(name, data.len() as u64)
         };
         self.insert(at, entry, data);
@@ -413,13 +439,11 @@ impl State {
         }
         match self.nodes.get(&at.folder_key()) {
             Some(node) if !replace => Err(Error::new(ErrorKind::AlreadyExists).at(&node.location)),
-            Some(node)
-                if node.entry.kind.is_container()
-                    || node.entry.attrs.contains(Attrs::READ_ONLY) =>
-            {
+            Some(node) if node.entry.kind.is_container() => {
                 Err(Error::new(ErrorKind::AccessDenied).at(at))
             }
-            _ => Ok(()),
+            Some(node) => node.check_writable(),
+            None => Ok(()),
         }
     }
 
@@ -434,6 +458,16 @@ impl State {
             .iter()
             .map(|key| self.nodes[key].location.clone())
             .collect())
+    }
+}
+
+impl Node {
+    fn check_writable(&self) -> Result<()> {
+        if self.entry.attrs.contains(Attrs::READ_ONLY) {
+            Err(Error::because(Reason::ReadOnly).at(&self.location))
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -461,6 +495,16 @@ impl Backend for MemBackend {
         cancel: &Cancel,
         sink: &mut dyn FnMut(Vec<Entry>) -> ControlFlow<()>,
     ) -> Result<()> {
+        self.list_from(at, None, cancel, sink).map(drop)
+    }
+
+    fn list_from(
+        &self,
+        at: &Location,
+        from: Option<&ListPlace>,
+        cancel: &Cancel,
+        sink: &mut dyn FnMut(Vec<Entry>) -> ControlFlow<()>,
+    ) -> Result<Option<ListPlace>> {
         self.call(Op::List, &[at])?;
         let (entries, size) = {
             let state = self.0.lock();
@@ -468,21 +512,29 @@ impl Backend for MemBackend {
             if !node.entry.kind.is_container() {
                 return Err(Error::from_windows(267).at(at)); // ERROR_DIRECTORY, as for a file on a disk
             }
-            let entries: Vec<_> = node
-                .children
-                .iter()
-                .map(|key| state.nodes[key].entry.clone())
+            let mut children: Vec<_> = node.children.iter().collect();
+            if state.caps.list_limit.is_some() {
+                children.sort();
+            }
+            // By name and not by number: things can have come and gone since.
+            let entries: Vec<_> = children
+                .into_iter()
+                .filter(|key| from.is_none_or(|from| key.as_str() > from.as_str()))
+                .map(|key| (key.clone(), state.nodes[key].entry.clone()))
                 .collect();
             (entries, state.batch)
         };
-        for batch in entries.chunks(size) {
+        let mut batches = entries.chunks(size).peekable();
+        while let Some(batch) = batches.next() {
             cancel.check()?;
             self.call(Op::Batch, &[])?;
-            if sink(batch.to_vec()).is_break() {
-                return Ok(());
+            if sink(batch.iter().map(|(_, entry)| entry.clone()).collect()).is_break() {
+                let more = batches.peek().is_some() && self.caps().list_limit.is_some();
+                let last = batch.last().filter(|_| more);
+                return Ok(last.map(|(key, _)| ListPlace::new(key.as_str())));
             }
         }
-        cancel.check()
+        cancel.check().map(|()| None)
     }
 
     fn stat(&self, at: &Location) -> Result<Entry> {
@@ -534,6 +586,24 @@ impl Backend for MemBackend {
         Ok(())
     }
 
+    fn set_meta(&self, at: &Location, meta: &Meta) -> Result<()> {
+        self.call(Op::SetMeta, &[at])?;
+        let mut state = self.0.lock();
+        if !state.caps.set_times {
+            return Err(Error::unsupported().at(at));
+        }
+        state.node(at)?;
+        if let Some(node) = state.nodes.get_mut(&at.folder_key()) {
+            let entry = &mut node.entry;
+            entry.modified = meta.modified.unwrap_or(entry.modified);
+            entry.created = meta.created.unwrap_or(entry.created);
+            if let Some(attrs) = meta.attrs {
+                entry.attrs = (entry.attrs - Meta::SETTABLE) | (attrs & Meta::SETTABLE);
+            }
+        }
+        Ok(())
+    }
+
     fn delete(&self, at: &Location) -> Result<()> {
         self.call(Op::Delete, &[at])?;
         let mut state = self.0.lock();
@@ -541,36 +611,43 @@ impl Backend for MemBackend {
         if !node.children.is_empty() {
             return Err(Error::from_windows(145).at(at)); // ERROR_DIR_NOT_EMPTY
         }
-        if node.entry.attrs.contains(Attrs::READ_ONLY) {
-            return Err(Error::new(ErrorKind::AccessDenied).at(at));
-        }
+        node.check_writable()?;
         state.remove(at);
         Ok(())
     }
 
-    fn delete_many(&self, items: &[Location], cancel: &Cancel) -> Result<Vec<(Location, Error)>> {
+    fn delete_many(
+        &self,
+        items: &[Location],
+        cancel: &Cancel,
+        progress: &mut dyn FnMut(u64, &Location) -> ControlFlow<()>,
+    ) -> Result<Vec<(Location, Error)>> {
         fn delete(
             this: &MemBackend,
             at: &Location,
             cancel: &Cancel,
+            progress: &mut dyn FnMut(u64, &Location) -> ControlFlow<()>,
             failed: &mut Vec<(Location, Error)>,
         ) -> Result<()> {
             cancel.check()?;
             let before = failed.len();
             let children = this.0.lock().children(at);
             for child in children.unwrap_or_default() {
-                delete(this, &child, cancel, failed)?;
+                delete(this, &child, cancel, progress, failed)?;
             }
-            if failed.len() == before // or else it is not empty
-                && let Err(e) = this.delete(at)
-            {
-                failed.push((at.clone(), e));
+            if failed.len() > before {
+                return Ok(()); // it is not empty
+            }
+            match this.delete(at) {
+                Ok(()) if progress(1, at).is_break() => return Err(Error::cancelled()),
+                Ok(()) => {}
+                Err(e) => failed.push((at.clone(), e)),
             }
             Ok(())
         }
         let mut failed = Vec::new();
         for item in items {
-            delete(self, item, cancel, &mut failed)?;
+            delete(self, item, cancel, progress, &mut failed)?;
         }
         Ok(failed)
     }
@@ -622,17 +699,18 @@ impl Backend for MemBackend {
         &self,
         from: &Location,
         to: &Location,
+        replace: bool,
         cancel: &Cancel,
         progress: &mut dyn FnMut(u64) -> ControlFlow<()>,
     ) -> Result<()> {
         self.call(Op::CopyNative, &[from, to])?;
         let (data, modified) = {
             let state = self.0.lock();
-            if !state.native_copy {
+            if !state.native_copy || from.scheme() != to.scheme() {
                 return Err(Error::unsupported());
             }
             let node = state.node(from)?;
-            state.check_target(to, false)?;
+            state.check_target(to, replace)?;
             if state.used() + node.data.len() as u64 > state.capacity {
                 return Err(Error::new(ErrorKind::NoSpace).at(to));
             }
@@ -830,13 +908,143 @@ mod tests {
         );
 
         disk.edit(&at(r"C:\A2\d.txt"), |e| e.attrs |= Attrs::READ_ONLY);
-        let failed = disk.delete_many(&[at(r"C:\A2")], &Cancel::new()).unwrap();
+        let mut gone = Vec::new();
+        let mut progress = |count: u64, last: &Location| {
+            gone.push((count, last.to_string()));
+            ControlFlow::Continue(())
+        };
+        let failed = disk
+            .delete_many(&[at(r"C:\A2")], &Cancel::new(), &mut progress)
+            .unwrap();
+        assert_eq!(
+            gone,
+            [(1, r"C:\A2\b\c.txt".to_owned()), (1, r"C:\A2\b".to_owned())]
+        );
         assert_eq!(failed.len(), 1);
         assert_eq!(
             (&failed[0].0, failed[0].1.kind()),
             (&at(r"C:\A2\D.txt"), ErrorKind::AccessDenied)
         );
         assert_eq!(disk.tree(), [r"C:\", r"C:\A2", r"C:\A2\D.txt", r"D:\"]);
+
+        // "Change it anyway": take the attribute away, and it goes like any other.
+        assert_eq!(failed[0].1.reason(), Some(Reason::ReadOnly));
+        let error = write(&disk, r"C:\A2\D.txt", b"x", true).unwrap_err();
+        assert_eq!(error.reason(), Some(Reason::ReadOnly));
+        let meta = Meta {
+            attrs: Some(Attrs::HIDDEN | Attrs::REPARSE_POINT),
+            ..Default::default()
+        };
+        disk.set_meta(&at(r"C:\A2\D.txt"), &meta).unwrap();
+        let entry = disk.stat(&at(r"C:\A2\D.txt")).unwrap();
+        assert_eq!(entry.attrs, Attrs::HIDDEN, "only what can be set");
+        disk.delete(&at(r"C:\A2\D.txt")).unwrap();
+        let stop = &mut |_: u64, _: &Location| ControlFlow::Break(());
+        assert_eq!(
+            kind(disk.delete_many(&[at(r"C:\A2"), at(r"D:\")], &Cancel::new(), stop)),
+            ErrorKind::Cancelled
+        );
+        assert_eq!(disk.tree(), [r"C:\", r"D:\"]);
+    }
+
+    #[test]
+    fn lists_in_parts() {
+        let store = MemBackend::new();
+        let folder = at("s3://b/x/");
+        (0..10).for_each(|i| store.add_file(&at(&format!("s3://b/x/{i}")), []));
+        store.set_batch(4);
+        let part = |from: Option<&ListPlace>| {
+            let mut names = String::new();
+            let next = store.list_from(&folder, from, &Cancel::new(), &mut |batch| {
+                names.extend(batch.iter().map(|e| e.name.display().into_owned()));
+                ControlFlow::Break(())
+            });
+            (names, next.unwrap())
+        };
+        assert_eq!(part(None).1, None, "without a limit there is no going on");
+        store.set_caps(Caps {
+            list_limit: Some(4),
+            ..store.caps()
+        });
+        let (names, next) = part(None);
+        assert_eq!(names, "0123");
+        // What happens in between doesn't move the place.
+        store.delete(&at("s3://b/x/1")).unwrap();
+        store.add_file(&at("s3://b/x/35"), []);
+        let (names, next) = part(next.as_ref());
+        assert_eq!(names, "35456");
+        assert_eq!(part(next.as_ref()), ("789".into(), None));
+    }
+
+    #[test]
+    fn walks_through_everything() {
+        let disk = MemBackend::new();
+        for file in [
+            r"C:\t\1",
+            r"C:\t\a\2",
+            r"C:\t\a\b\3",
+            r"C:\t\c\4",
+            r"C:\t\link\5",
+        ] {
+            disk.add_file(&at(file), []);
+        }
+        disk.edit(&at(r"C:\t\link"), |e| e.attrs |= Attrs::JUNCTION);
+        disk.refuse(&at(r"C:\t\c"), Some(ErrorKind::AccessDenied));
+        let top = at(r"C:\t");
+        let mut seen = Vec::new();
+        let walk = |stop_at: usize, seen: &mut Vec<String>| {
+            disk.walk(&top, &Cancel::new(), &mut |folder, entries| {
+                let below = folder.names_below(&top).unwrap();
+                let below: Vec<_> = below.iter().map(|n| n.display()).collect();
+                seen.push(match entries {
+                    Ok(entries) => {
+                        let names: Vec<_> = entries.iter().map(|e| e.name.display()).collect();
+                        format!("{}: {}", below.join("/"), names.join(" "))
+                    }
+                    Err(e) => format!("{}: {:?}", below.join("/"), e.kind()),
+                });
+                match seen.len() == stop_at {
+                    true => ControlFlow::Break(()),
+                    false => ControlFlow::Continue(()),
+                }
+            })
+        };
+        walk(0, &mut seen).unwrap();
+        assert_eq!(
+            seen,
+            [": 1 a c link", "a: 2 b", "a/b: 3", "c: AccessDenied"]
+        );
+        seen.clear();
+        walk(2, &mut seen).unwrap();
+        assert_eq!(seen.len(), 2);
+        disk.refuse(&top, Some(ErrorKind::Offline));
+        assert_eq!(kind(walk(0, &mut seen)), ErrorKind::Offline);
+        assert_eq!(seen.len(), 2);
+    }
+
+    #[test]
+    fn reads_only_the_version_it_was_told() {
+        let store = MemBackend::new();
+        let key = at("s3://b/x");
+        store.add_file(&key, b"one");
+        store.edit(&key, |e| {
+            e.extra = Some(Arc::new(crate::entry::Extra {
+                version: Some("v1".into()),
+                ..Default::default()
+            }))
+        });
+        assert!(store.open_version(&key, "v1", Some(0..1)).is_ok());
+        store.add_file(&key, b"two");
+        assert_eq!(
+            kind(store.open_version(&key, "v1", Some(1..3))),
+            ErrorKind::Changed
+        );
+        let now = store.stat(&key).unwrap().extra.unwrap();
+        assert!(
+            store
+                .open_version(&key, now.version.as_deref().unwrap(), None)
+                .is_ok()
+        );
     }
 
     #[test]
@@ -876,24 +1084,31 @@ mod tests {
     fn copies_natively_when_asked_to() {
         let disk = MemBackend::new();
         disk.add_file(&at(r"C:\a"), vec![7; 100]);
-        let copy = |stop: bool| {
+        let copy_to = |replace: bool, stop: bool| {
             let mut seen = Vec::new();
-            let result = disk.copy_native(&at(r"C:\a"), &at(r"C:\b"), &Cancel::new(), &mut |n| {
+            let mut progress = |n| {
                 seen.push(n);
                 if stop {
                     ControlFlow::Break(())
                 } else {
                     ControlFlow::Continue(())
                 }
-            });
+            };
+            let (from, to) = (at(r"C:\a"), at(r"C:\b"));
+            let result = disk.copy_native(&from, &to, replace, &Cancel::new(), &mut progress);
             (result, seen)
         };
+        let copy = |stop| copy_to(false, stop);
         assert_eq!(kind(copy(false).0), ErrorKind::Unsupported);
         disk.set_native_copy(true);
         assert_eq!(kind(copy(true).0), ErrorKind::Cancelled);
         assert_eq!(disk.content(&at(r"C:\b")), None);
         assert_eq!(copy(false).1, [50, 100]);
         assert_eq!(disk.content(&at(r"C:\b")).unwrap(), [7; 100]);
+        assert_eq!(kind(copy(false).0), ErrorKind::AlreadyExists);
+        disk.add_file(&at(r"C:\a"), vec![8; 10]);
+        copy_to(true, false).0.unwrap();
+        assert_eq!(disk.content(&at(r"C:\b")).unwrap(), [8; 10]);
     }
 
     #[test]

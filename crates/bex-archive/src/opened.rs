@@ -14,7 +14,7 @@ use bex_platform::Secret;
 
 use crate::{
     contents::Contents,
-    error::{damaged, from_decoder, wrong_password},
+    error::{bad_password, damaged, from_decoder},
     format::{self, Codec, Format},
     names::{Encoding, Separators},
     out::{SMALL, read_small},
@@ -190,7 +190,7 @@ impl Opened {
             Access::SevenZ(_) if item.record == NO_BLOCK => f(&mut io::empty()),
             Access::SevenZ(blocks) => {
                 if item.flags & ENCRYPTED != 0 && password.is_none() {
-                    return Err(wrong_password());
+                    return Err(bad_password(false));
                 }
                 let mut found = Err(damaged("it is not where the list of files says"));
                 blocks.each(
@@ -317,11 +317,14 @@ impl Opened {
             }
         });
         match tested {
-            Err(e) if crate::is_damaged(&e) && matches!(self.index.access, Access::SevenZ(_)) => {
-                Err(wrong_password())
+            Err(e)
+                if crate::error::is_damaged(&e)
+                    && matches!(self.index.access, Access::SevenZ(_)) =>
+            {
+                Err(bad_password(password.is_some()))
             }
             // A damaged file, with a password that got this far.
-            Err(e) if crate::is_damaged(&e) => Ok(()),
+            Err(e) if crate::error::is_damaged(&e) => Ok(()),
             other => other,
         }
     }

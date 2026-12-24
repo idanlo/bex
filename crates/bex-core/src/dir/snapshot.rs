@@ -4,11 +4,11 @@ use std::{fmt, ops::Range, sync::Arc, time::Duration};
 
 use super::{
     entries::{Entries, Slot},
-    view::{ViewOptions, starts_with},
+    view::ViewOptions,
 };
 use crate::{
     backend::Caps,
-    entry::{Attrs, Entry, FileId, Kind, Time},
+    entry::{Attrs, Entry, Extra, FileId, Kind, Time},
     error::Error,
     location::Location,
     name::NameRef,
@@ -23,6 +23,8 @@ use crate::{
 /// A row number is only valid for the snapshot it came from. To remember an item, keep its [`Slot`].
 pub struct Snapshot {
     pub(super) location: Location,
+    /// Where the items are, by [`Entries::folder`]. Empty for an ordinary folder.
+    pub(super) places: Arc<Vec<Arc<Location>>>,
     pub(super) caps: Option<Caps>,
     pub(super) entries: Entries,
     pub(super) types: Arc<Vec<FileType>>,
@@ -46,6 +48,10 @@ pub enum LoadState {
     Refreshing,
     /// Everything is here.
     Done,
+    /// There is more: the first [`Caps::list_limit`] items are here, such as the first 10,000 objects of a prefix.
+    /// [`Dir::load_more`](super::Dir::load_more) gets the next ones, for a person who has scrolled near the end, and
+    /// [`Dir::load_all`](super::Dir::load_all) the rest. Orders and filters know only what is here.
+    Partial,
     /// The person stopped it. The rows that had arrived are shown.
     Stopped,
     /// It failed. Rows that had arrived before are still there.
@@ -94,6 +100,10 @@ pub struct Item<'a> {
     pub created: Time,
     /// Identity on its volume, if known.
     pub id: Option<FileId>,
+    /// Version and storage class, in S3.
+    pub extra: Option<&'a Arc<Extra>>,
+    /// The folder it is in: the one that is open, or for a search result the one it was found in.
+    pub folder: &'a Location,
     /// Extension and the text for the Type column.
     pub file_type: &'a FileType,
     /// A small number that is the same for all items of this type while the folder is open. For icon lookups.
@@ -111,12 +121,15 @@ impl Item<'_> {
             created: self.created,
             attrs: self.attrs,
             id: self.id,
+            allocated: None, // the model doesn't keep it
+            extra: self.extra.cloned(),
         }
     }
 }
 
 impl Snapshot {
-    /// The folder.
+    /// The folder that is open. For the place of an item use [`location_of`](Self::location_of): search results are
+    /// not in here.
     pub fn location(&self) -> &Location {
         &self.location
     }
@@ -146,7 +159,7 @@ impl Snapshot {
         self.order.is_empty()
     }
 
-    /// Number of items in the folder, shown or not.
+    /// Number of items in the folder, shown or not. While it is [`LoadState::Partial`], of those that are here.
     pub fn total(&self) -> usize {
         self.total
     }
@@ -208,13 +221,14 @@ impl Snapshot {
 
     /// An item, shown or not. `None` if it was removed.
     pub fn item(&self, slot: Slot) -> Option<Item<'_>> {
-        (self.entries.contains(slot) && self.entries.is_live(slot)).then(|| self.build(slot))
+        self.entries.is_live(slot).then(|| self.build(slot))
     }
 
-    /// Where an item is. `None` if it was removed, or if its place has no location: see [`Location::child`].
+    /// Where an item is, in the folder it was found in. `None` if it was removed, or if its place has no location: see
+    /// [`Location::child`].
     pub fn location_of(&self, slot: Slot) -> Option<Location> {
         self.item(slot)
-            .and_then(|item| self.location.child(item.name, item.kind))
+            .and_then(|item| item.folder.child(item.name, item.kind))
     }
 
     /// The row with a certain name, for example the folder that "Up" came from. Exact name first, then ignoring case.
@@ -225,9 +239,10 @@ impl Snapshot {
         row(&|n| n == name).or_else(|| row(&|n| n.eq_ignore_case(name)))
     }
 
-    /// Type-ahead: the first row from `start` on, wrapping around, whose name starts with `typed`. Ignores case.
+    /// Type-ahead: the first row from `start` on, wrapping around, whose name starts with `typed`. Ignores case and
+    /// accents. Looks at the start of every name in the worst case, which takes about a millisecond for 100,000.
     pub fn find_prefix(&self, typed: &str, start: usize) -> Option<usize> {
-        let typed = wtf8::folded(typed.as_bytes());
+        let typed = wtf8::plain(typed.as_bytes());
         if typed.is_empty() || self.order.is_empty() {
             return None;
         }
@@ -236,7 +251,7 @@ impl Snapshot {
         let hit = |slots: &[Slot]| {
             slots
                 .iter()
-                .position(|&s| starts_with(self.entries.name(s), &typed))
+                .position(|&s| wtf8::plain_starts_with(self.entries.name(s).as_bytes(), &typed))
         };
         hit(after).map(|row| row + start).or_else(|| hit(before))
     }
@@ -249,26 +264,35 @@ impl Snapshot {
     /// Where to look for an item of an earlier snapshot of the same folder: the item itself if it is still shown,
     /// otherwise the next one that remains, otherwise the one before. `None` when nothing is left.
     ///
-    /// This is how the scroll position, the focus and the row to select after a delete survive every change.
+    /// This is how the scroll position and the focus survive every change. After deleting several items use
+    /// [`after_delete`](Self::after_delete).
     pub fn follow(&self, earlier: &Snapshot, slot: Slot) -> Option<usize> {
-        if let Some(row) = self.row_of(slot) {
-            return Some(row);
-        }
-        let was = earlier.row_of(slot)?;
-        let mut rows = vec![u32::MAX; self.entries.slots() as usize];
-        for (row, slot) in self.order.iter().enumerate() {
-            rows[slot.index()] = row as u32;
-        }
-        let here = |slot: &Slot| {
-            rows.get(slot.index())
-                .filter(|&&row| row != u32::MAX)
-                .map(|&row| row as usize)
-        };
-        let (before, after) = earlier.order.split_at(was);
-        after[1..]
+        self.row_of(slot)
+            .or_else(|| self.nearest(earlier, earlier.row_of(slot)?))
+    }
+
+    /// The row to select after a delete: the item that took the place of the **first** deleted one, or the one before
+    /// when there is nothing below (ux-spec.md, section 3). `None` when none of them is gone, or nothing is left.
+    ///
+    /// `earlier` is the last snapshot that had them all. Items that could not be deleted don't count.
+    pub fn after_delete(&self, earlier: &Snapshot, deleted: &[Slot]) -> Option<usize> {
+        let mut gone = SlotSet::default();
+        let deleted = deleted.iter().filter(|&&slot| !self.entries.is_live(slot));
+        deleted.for_each(|&slot| gone.insert(slot));
+        let first = earlier.order.iter().position(|&s| gone.contains(s))?;
+        self.nearest(earlier, first)
+    }
+
+    /// The row of the first item that was in row `from` of an earlier snapshot or below, or else of the nearest above.
+    fn nearest(&self, earlier: &Snapshot, from: usize) -> Option<usize> {
+        let mut shown = SlotSet::default();
+        self.order.iter().for_each(|&slot| shown.insert(slot));
+        let (above, below) = earlier.order.split_at(from);
+        let slot = below
             .iter()
-            .find_map(here)
-            .or_else(|| before.iter().rev().find_map(here))
+            .chain(above.iter().rev())
+            .find(|&&slot| shown.contains(slot))?;
+        self.row_of(*slot)
     }
 
     fn build(&self, slot: Slot) -> Item<'_> {
@@ -283,9 +307,33 @@ impl Snapshot {
             modified: e.modified(slot),
             created: e.created(slot),
             id: e.id(slot),
+            extra: e.extra(slot),
+            folder: self
+                .places
+                .get(e.folder(slot) as usize)
+                .map_or(&self.location, |place| &**place),
             file_type: &self.types[type_index],
             type_index,
         }
+    }
+}
+
+/// One bit per slot.
+#[derive(Default)]
+struct SlotSet(Vec<u64>);
+
+impl SlotSet {
+    fn insert(&mut self, slot: Slot) {
+        let word = slot.index() / 64;
+        if word >= self.0.len() {
+            self.0.resize(word + 1, 0);
+        }
+        self.0[word] |= 1 << (slot.0 % 64);
+    }
+
+    fn contains(&self, slot: Slot) -> bool {
+        let word = self.0.get(slot.index() / 64);
+        word.is_some_and(|word| word >> (slot.0 % 64) & 1 == 1)
     }
 }
 

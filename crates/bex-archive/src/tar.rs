@@ -182,7 +182,7 @@ fn walk<'a, R: Read>(
             && let Err(e) = f(contents, id, &mut entry)
         {
             // Anything but damaged data has nothing to do with the archive.
-            if !crate::is_damaged(&e) {
+            if !crate::error::is_damaged(&e) {
                 return Err(e);
             }
             let path = contents.tree.path(Node::Item(id));
@@ -194,7 +194,7 @@ fn walk<'a, R: Read>(
 
 /// Without the next header there is nothing to go on with.
 fn stop(contents: &mut Contents, e: Error) -> Result<()> {
-    if !crate::is_damaged(&e) {
+    if !crate::error::is_damaged(&e) {
         return Err(e);
     }
     contents.incomplete = true;

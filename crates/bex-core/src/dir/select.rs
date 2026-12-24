@@ -1,5 +1,7 @@
 //! Selection, focus and anchor.
 
+use std::cell::Cell;
+
 use super::{
     entries::Slot,
     snapshot::{Item, Snapshot},
@@ -20,6 +22,19 @@ pub struct Selection {
     count: usize,
     anchor: Option<Slot>,
     focus: Option<Slot>,
+    /// While the focused item isn't shown: the one that stands where it would be.
+    stand_in: Option<Slot>,
+    /// Goes up with every change.
+    revision: u64,
+    summary: Cell<Option<(SummaryOf, SelectionSummary)>>,
+}
+
+/// What a remembered summary was made from: this revision of the selection, with this snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SummaryOf {
+    revision: u64,
+    snapshot: usize,
+    sequence: u64,
 }
 
 /// Numbers for the status bar: "3 items selected, 1.86 GB".
@@ -48,7 +63,8 @@ impl Selection {
             .is_some_and(|word| word >> (slot.0 % 64) & 1 == 1)
     }
 
-    /// Number of selected items, including ones the filter hides.
+    /// Number of selected items, **including ones the filter hides**. What commands act on, and what the status bar
+    /// counts, is [`selected_rows`](Self::selected_rows) and [`summary`](Self::summary).
     pub fn len(&self) -> usize {
         self.count
     }
@@ -63,6 +79,15 @@ impl Selection {
         self.focus
     }
 
+    /// The row the keyboard is on, for the next arrow key: that of the focused item, or of the one that stands where
+    /// it would be while a filter hides it.
+    pub fn focused_row(&self, snapshot: &Snapshot) -> Option<usize> {
+        [self.focus, self.stand_in]
+            .into_iter()
+            .flatten()
+            .find_map(|slot| snapshot.row_of(slot))
+    }
+
     /// The item where ranges start.
     pub fn anchor(&self) -> Option<Slot> {
         self.anchor
@@ -73,7 +98,7 @@ impl Selection {
         if let Some(slot) = snapshot.slot(row) {
             self.clear();
             self.set(slot, true);
-            self.focus = Some(slot);
+            self.move_to(slot);
             self.anchor = Some(slot);
         }
     }
@@ -82,7 +107,7 @@ impl Selection {
     pub fn toggle(&mut self, snapshot: &Snapshot, row: usize) {
         if let Some(slot) = snapshot.slot(row) {
             self.set(slot, !self.contains(slot));
-            self.focus = Some(slot);
+            self.move_to(slot);
             self.anchor = Some(slot);
         }
     }
@@ -91,7 +116,7 @@ impl Selection {
     pub fn add(&mut self, snapshot: &Snapshot, row: usize) {
         if let Some(slot) = snapshot.slot(row) {
             self.set(slot, true);
-            self.focus = Some(slot);
+            self.move_to(slot);
             self.anchor = Some(slot);
         }
     }
@@ -108,10 +133,10 @@ impl Selection {
             return;
         };
         // Without an anchor in view, the range starts at the focus, and without that at the top.
-        let from = [self.anchor, self.focus]
-            .into_iter()
-            .flatten()
-            .find_map(|s| snapshot.row_of(s))
+        let from = self
+            .anchor
+            .and_then(|anchor| snapshot.row_of(anchor))
+            .or_else(|| self.focused_row(snapshot))
             .unwrap_or(0);
         for &slot in &snapshot.slots()[from.min(row)..=from.max(row)] {
             self.set(slot, true);
@@ -122,13 +147,13 @@ impl Selection {
         {
             self.anchor = snapshot.slot(from);
         }
-        self.focus = Some(slot);
+        self.move_to(slot);
     }
 
     /// Ctrl+arrow, right-click on a selected item: moves only the focus.
     pub fn focus_row(&mut self, snapshot: &Snapshot, row: usize) {
         if let Some(slot) = snapshot.slot(row) {
-            self.focus = Some(slot);
+            self.move_to(slot);
         }
     }
 
@@ -156,6 +181,7 @@ impl Selection {
     pub fn clear(&mut self) {
         self.bits.clear();
         self.count = 0;
+        self.revision += 1;
     }
 
     /// The selected rows that are shown, from the top down.
@@ -171,29 +197,57 @@ impl Selection {
             .filter_map(|&slot| snapshot.item(slot))
     }
 
-    /// Numbers for the status bar, for the selected rows that are shown.
+    /// Numbers for the status bar, for the selected rows that are shown. Counted once per change and then remembered,
+    /// so it can be asked for in every frame.
     pub fn summary(&self, snapshot: &Snapshot) -> SelectionSummary {
+        let of = SummaryOf {
+            revision: self.revision,
+            snapshot: std::ptr::from_ref(snapshot).addr(),
+            sequence: snapshot.sequence(),
+        };
+        if let Some((known, summary)) = self.summary.get()
+            && known == of
+        {
+            return summary;
+        }
+        let summary = self.add_up(snapshot);
+        self.summary.set(Some((of, summary)));
+        summary
+    }
+
+    fn add_up(&self, snapshot: &Snapshot) -> SelectionSummary {
         let mut sum = SelectionSummary {
             complete: true,
             ..Default::default()
         };
-        for item in self.selected_rows(snapshot) {
-            if item.kind.is_container() {
+        if self.is_empty() {
+            return sum;
+        }
+        // Looks at two columns only: building whole rows for half a million items takes longer than a frame.
+        for &slot in snapshot.slots().iter().filter(|&&s| self.contains(s)) {
+            if snapshot.entries.kind(slot).is_container() {
                 sum.folders += 1
             } else {
                 sum.files += 1
             }
-            sum.bytes = sum.bytes.saturating_add(item.size.unwrap_or(0));
-            sum.complete &= item.size.is_some();
+            let size = snapshot.entries.size(slot);
+            sum.bytes = sum.bytes.saturating_add(size.unwrap_or(0));
+            sum.complete &= size.is_some();
         }
         sum
     }
 
     /// Call when `now` replaces `earlier` on screen.
     ///
-    /// Removed items leave the selection. If the focused one was removed, the next one that remains gets the focus. If
-    /// the anchor was removed, the focus takes over. Items that a filter hides keep everything.
+    /// Removed items leave the selection. If the focused one was removed, the one that took its place gets the focus;
+    /// if the whole selection was removed with it, the one that took the place of the first of them. If the anchor was
+    /// removed, the focus takes over. Items that a filter hides keep everything.
+    ///
+    /// Nothing gets selected here: files can disappear on their own, and the next `Del` must not hit a file nobody
+    /// chose. After a delete that the person asked for, select [`Snapshot::after_delete`].
     pub fn follow(&mut self, earlier: &Snapshot, now: &Snapshot) {
+        let with_selection = self.focus.is_some_and(|focus| self.contains(focus));
+        let mut gone = Vec::new();
         for word in 0..self.bits.len() {
             let mut left = self.bits[word];
             while left != 0 {
@@ -201,23 +255,44 @@ impl Selection {
                 left &= left - 1;
                 if now.item(slot).is_none() {
                     self.set(slot, false);
+                    gone.push(slot);
                 }
             }
         }
         if let Some(focus) = self.focus
             && now.item(focus).is_none()
         {
-            self.focus = now.follow(earlier, focus).and_then(|row| now.slot(row));
+            if !with_selection {
+                gone = vec![focus];
+            }
+            let row = now
+                .after_delete(earlier, &gone)
+                .or_else(|| now.follow(earlier, self.stand_in?));
+            (self.focus, self.stand_in) = (row.and_then(|row| now.slot(row)), None);
         }
+        self.stand_in = match self.focus {
+            Some(focus) if now.row_of(focus).is_none() => {
+                let was = self.stand_in.unwrap_or(focus);
+                let row = now.follow(earlier, was);
+                Some(row.and_then(|row| now.slot(row)).unwrap_or(was))
+            }
+            _ => None,
+        };
         if self.anchor.is_some_and(|anchor| now.item(anchor).is_none()) {
             self.anchor = self.focus;
         }
+    }
+
+    fn move_to(&mut self, slot: Slot) {
+        self.focus = Some(slot);
+        self.stand_in = None;
     }
 
     fn set(&mut self, slot: Slot, selected: bool) {
         if self.contains(slot) == selected {
             return;
         }
+        self.revision += 1;
         let word = slot.index() / 64;
         if word >= self.bits.len() {
             self.bits.resize(word + 1, 0);

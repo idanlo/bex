@@ -1,0 +1,254 @@
+//! Draws the line of text with its selection and its caret, and scrolls it sideways to keep the caret in view.
+
+use gpui::{
+    App, Bounds, ContentMask, DispatchPhase, Element, ElementId, ElementInputHandler, Entity,
+    Focusable as _, GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseButton,
+    MouseMoveEvent, MouseUpEvent, Pixels, ShapedLine, Style, TextAlign, TextRun, UnderlineStyle,
+    Window, fill, point, px, relative, size,
+};
+
+use super::{Drawn, FieldLook, TextField};
+use crate::{ActiveTheme as _, ShowAs};
+
+const CARET_WIDTH: Pixels = px(1.);
+
+pub(super) struct TextLine {
+    field: Entity<TextField>,
+}
+
+impl TextLine {
+    pub(super) fn new(field: Entity<TextField>) -> Self {
+        Self { field }
+    }
+
+    /// The text as it is drawn, cut into runs where the selection and a composition begin and end.
+    fn shape(&self, window: &mut Window, cx: &App) -> ShapedLine {
+        let field = self.field.read(cx);
+        let colors = cx.theme().colors;
+        let style = window.text_style();
+        let shown = field.shown();
+        let empty = shown.is_empty();
+        let text = if empty {
+            field.placeholder.clone()
+        } else {
+            shown
+        };
+        let color: Hsla = if empty && !field.disabled {
+            colors.text_fill_color_secondary
+        } else {
+            style.color
+        };
+        let nothing = 0..0;
+        let selection = if field.selection_shows(window) && !empty {
+            let selection = field.buffer.selection();
+            field.to_shown(selection.start)..field.to_shown(selection.end)
+        } else {
+            nothing.clone()
+        };
+        let marked = match field.buffer.marked() {
+            Some(marked) if !empty => field.to_shown(marked.start)..field.to_shown(marked.end),
+            _ => nothing,
+        };
+        let mut cuts = [
+            0,
+            selection.start,
+            selection.end,
+            marked.start,
+            marked.end,
+            text.len(),
+        ];
+        cuts.sort_unstable();
+        let runs: Vec<TextRun> = cuts
+            .windows(2)
+            .filter(|cut| cut[0] < cut[1])
+            .map(|cut| {
+                let color = if selection.contains(&cut[0]) {
+                    colors.text_on_accent_fill_color_selected_text
+                } else {
+                    color
+                };
+                TextRun {
+                    len: cut[1] - cut[0],
+                    font: style.font(),
+                    color,
+                    background_color: None,
+                    underline: marked.contains(&cut[0]).then_some(UnderlineStyle {
+                        color: Some(color),
+                        thickness: px(1.),
+                        wavy: false,
+                    }),
+                    strikethrough: None,
+                }
+            })
+            .collect();
+        let font_size = style.font_size.to_pixels(window.rem_size());
+        window
+            .text_system()
+            .shape_line(text, font_size, &runs, None)
+    }
+}
+
+impl TextField {
+    /// Selected text is marked only where the keyboard is, as everywhere in Windows.
+    fn selection_shows(&self, window: &Window) -> bool {
+        match self.show_as {
+            ShowAs::Live => self.focus_handle.is_focused(window),
+            state => state == ShowAs::Focused,
+        }
+    }
+}
+
+impl Element for TextLine {
+    type RequestLayoutState = ();
+    type PrepaintState = ShapedLine;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = Style::default();
+        style.size.width = if self.field.read(cx).look == FieldLook::Rename {
+            // The box over a name grows with it, until the column ends.
+            (self.shape(window, cx).width().ceil() + CARET_WIDTH).into()
+        } else {
+            relative(1.).into()
+        };
+        style.min_size.width = px(0.).into();
+        style.flex_shrink = 1.;
+        style.size.height = window.line_height().into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> ShapedLine {
+        let line = self.shape(window, cx);
+        self.field.update(cx, |field, _| {
+            let hidden = line.width() + CARET_WIDTH - bounds.size.width;
+            field.scroll = if hidden <= px(0.) || !field.focus_handle.is_focused(window) {
+                px(0.)
+            } else {
+                let caret = line.x_for_index(field.to_shown(field.buffer.caret()));
+                field
+                    .scroll
+                    .min(caret)
+                    .max(caret + CARET_WIDTH - bounds.size.width)
+                    .clamp(px(0.), hidden)
+            };
+            field.drawn = Some(Drawn {
+                line: line.clone(),
+                bounds,
+            });
+        });
+        line
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        line: &mut ShapedLine,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let field = self.field.read(cx);
+        let colors = cx.theme().colors;
+        let left = bounds.left() - field.scroll;
+        let x = |offset: usize| left + line.x_for_index(field.to_shown(offset));
+        let focus_handle = field.focus_handle(cx);
+        let selection = field.buffer.selection();
+        let selected = (field.selection_shows(window) && !selection.is_empty()).then(|| {
+            fill(
+                Bounds::from_corners(
+                    point(x(selection.start), bounds.top()),
+                    point(x(selection.end), bounds.bottom()),
+                ),
+                colors.system_accent_color,
+            )
+        });
+        let caret = (selection.is_empty()
+            && field.caret_on
+            && focus_handle.is_focused(window)
+            && window.is_window_active())
+        .then(|| {
+            // On a whole device pixel, or the line is blurred over two.
+            let scale = window.scale_factor();
+            let x = px((f32::from(x(field.buffer.caret())) * scale).round() / scale);
+            fill(
+                Bounds::new(
+                    point(x, bounds.top()),
+                    size(CARET_WIDTH, bounds.size.height),
+                ),
+                colors.text_fill_color_primary,
+            )
+        });
+        let selecting = field.selecting.is_some();
+
+        window.handle_input(
+            &focus_handle,
+            ElementInputHandler::new(bounds, self.field.clone()),
+            cx,
+        );
+        let line_height = window.line_height();
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            if let Some(selected) = selected {
+                window.paint_quad(selected);
+            }
+            line.paint(
+                point(left, bounds.top()),
+                line_height,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            )
+            .unwrap_or_else(|error| log::warn!("cannot draw the text of a field: {error:#}"));
+            if let Some(caret) = caret {
+                window.paint_quad(caret);
+            }
+        });
+
+        if selecting {
+            // Listeners of the window and not of the element: a selection goes on when the pointer leaves the field.
+            window.on_mouse_event({
+                let field = self.field.clone();
+                move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        field.update(cx, |field, cx| field.on_drag(event, cx));
+                        cx.stop_propagation();
+                    }
+                }
+            });
+            window.on_mouse_event({
+                let field = self.field.clone();
+                move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                        field.update(cx, |field, cx| {
+                            field.selecting = None;
+                            cx.notify();
+                        });
+                    }
+                }
+            });
+        }
+    }
+}

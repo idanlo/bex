@@ -17,8 +17,8 @@ use crate::{Args, Command, Context, Failure};
 
 pub const COMMAND: Command = Command {
     name: "list",
-    usage: "<place> [--sort name|modified|created|size|type] [--desc] [--limit N] [--filter TEXT] [--visible] \
-            [--time] [--repeat N]",
+    usage: "<place> [--sort name|modified|created|size|type|arrival|class] [--desc] [--limit N] [--filter TEXT] \
+            [--visible] [--time] [--repeat N]",
     about: "Lists a folder in order. --visible leaves out hidden items. --time prints how long it took and how much \n\
             memory; --repeat does it again and prints each.",
     run,
@@ -43,6 +43,8 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
         Some("created") => SortBy::Created,
         Some("size") => SortBy::Size,
         Some("type") => SortBy::Type,
+        Some("arrival") => SortBy::Arrival,
+        Some("class") => SortBy::StorageClass,
         Some(other) => return Err(Failure::Usage(format!("can't sort by {other}"))),
     };
     let mut sort = Sort::new(by);
@@ -90,6 +92,10 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
     }
     match snapshot.state() {
         LoadState::Failed(e) => Err(e.clone().into()),
+        LoadState::Partial => Ok(writeln!(
+            context.out,
+            "... and more: this place is loaded in parts"
+        )?),
         _ => Ok(()),
     }
 }
