@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use bex_core::{Location, path::LocalPath, worker::Worker};
-use bex_platform::{Drive, Format, KnownFolder, Registration, VolumeInfo, VolumeProbe};
+use bex_platform::{Drive, Format, KnownFolder, VolumeInfo, VolumeProbe};
 use bex_settings::perf;
 use bex_ui::IconName;
 use bex_workbench::{
@@ -44,7 +44,6 @@ pub struct Places {
     found: UnboundedSender<Found>,
     known: Vec<(KnownFolder, LocalPath)>,
     drives: Vec<(Drive, Option<VolumeInfo>)>,
-    _changes: Option<Registration>,
 }
 
 impl Places {
@@ -72,19 +71,26 @@ impl Places {
                 _ = found.unbounded_send(Found::Places { known, drives });
             }
         };
-        worker.post(load.clone());
-        let changes = platform
-            .places
-            .on_drives_changed(Arc::new(move || _ = worker.post(load.clone())));
+        let changed = {
+            let (worker, load) = (worker.clone(), load.clone());
+            move || _ = worker.post(load.clone())
+        };
+        let places = platform.places.clone();
+        // Registered before the first look, so that no drive arrives in between.
+        worker.post(move || {
+            match places.on_drives_changed(Arc::new(changed)) {
+                // It is wanted for as long as Bex runs.
+                Ok(registration) => std::mem::forget(registration),
+                Err(error) => log::debug!("new drives are not noticed: {error}"),
+            }
+            load();
+        });
         Self {
             volumes: VolumeProbe::new(platform.places.clone()),
             format: platform.format.clone(),
             found,
             known: Vec::new(),
             drives: Vec::new(),
-            _changes: changes
-                .inspect_err(|error| log::debug!("new drives are not noticed: {error}"))
-                .ok(),
         }
     }
 
