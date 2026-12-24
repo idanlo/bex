@@ -14,6 +14,7 @@
 //! | `BEX_PERF` | `1` writes the times of the start and of opening folders to the log |
 //! | `BEX_THEME` | `light` or `dark` instead of what the settings say |
 //! | `BEX_LAYOUT` | Instead of the settings, with commas between: `top` or `side`, `collapsed` for side tabs without names, `preview` for the preview pane |
+//! | `BEX_STORAGE` | A place, for tests until places can be given on the command line: the first tab shows what takes up space there |
 //!
 //! What a variable asks for holds for this run and is not saved.
 #![windows_subsystem = "windows"]
@@ -26,10 +27,12 @@ mod placeholder;
 mod services;
 
 use std::{
+    path::Path,
     sync::{Arc, OnceLock},
     time::Duration,
 };
 
+use bex_core::Location;
 use bex_settings::{Connections, DataFolder, Store, logger, perf};
 use bex_ui::{Theme, ThemeChoice, gallery::Gallery};
 use bex_workbench::{
@@ -53,7 +56,7 @@ fn main() {
     let has = |wanted: &str| std::env::args().skip(1).any(|argument| argument == wanted);
     let (gallery, s3_demo) = (has("--gallery"), has("--s3-demo"));
     // The disk is asked while GPUI starts, and the main thread does not wait for either.
-    let journal = folder.journal();
+    let (journal, cache) = (folder.journal(), folder.cache());
     let (files, kept) = read_files(folder);
 
     let application = match application() {
@@ -83,7 +86,7 @@ fn main() {
                     if gallery {
                         open_gallery(cx);
                     } else {
-                        open_workbench(services, s3_demo, cx);
+                        open_workbench(services, &cache, s3_demo, cx);
                     }
                 });
             })
@@ -160,7 +163,7 @@ fn apply_variables(cx: &mut App) {
     });
 }
 
-fn open_workbench(services: Services, s3_demo: bool, cx: &mut App) {
+fn open_workbench(services: Services, cache: &Path, s3_demo: bool, cx: &mut App) {
     let places = navigation::init(&services.platform, cx);
     let s3 = bex_s3_ui::Setup {
         store: services.connections.clone(),
@@ -172,10 +175,18 @@ fn open_workbench(services: Services, s3_demo: bool, cx: &mut App) {
     if s3_demo {
         bex_s3_ui::demo::init(services.platform.sort_keyer.clone(), cx);
     } else {
-        placeholder::init(services, places, cx);
+        placeholder::init(services.clone(), places, cx);
     }
     bex_terminal_ui::init(cx);
-    let opening = open_window(WindowRequest::default(), cx);
+    // After what registers `files.*`: its commands share their keys, and the last one comes first.
+    bex_storage_ui::init(&services.backends, &services.platform, cx);
+    bex_storage_ui::set_cache_folder(cache.join("storage"), cx);
+    let mut request = WindowRequest::default();
+    let storage = std::env::var("BEX_STORAGE").unwrap_or_default();
+    if let Ok(place) = Location::parse(&storage) {
+        request.tabs = vec![bex_storage_ui::request(place)];
+    }
+    let opening = open_window(request, cx);
     cx.spawn(async move |cx| {
         let window = match opening.await {
             Ok(window) => window,

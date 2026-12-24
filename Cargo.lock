@@ -523,6 +523,7 @@ dependencies = [
  "bex-s3-ui",
  "bex-scan",
  "bex-settings",
+ "bex-storage-ui",
  "bex-term",
  "bex-terminal-ui",
  "bex-ui",
@@ -737,6 +738,18 @@ dependencies = [
 [[package]]
 name = "bex-storage-ui"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bex-core",
+ "bex-platform",
+ "bex-scan",
+ "bex-ui",
+ "bex-workbench",
+ "futures",
+ "gpui",
+ "log",
+ "serde_json",
+]
 
 [[package]]
 name = "bex-term"

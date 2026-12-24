@@ -19,6 +19,7 @@ bex-platform.workspace = true
 bex-s3.workspace = true
 bex-s3-ui.workspace = true
 bex-settings.workspace = true
+bex-storage-ui.workspace = true
 bex-terminal-ui.workspace = true
 bex-ui.workspace = true
 bex-workbench.workspace = true
