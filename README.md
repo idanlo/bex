@@ -79,7 +79,7 @@ arrow keys go on to the next file while either is open.
 - **Web pages,** as a page. Scripts do not run and nothing is loaded from the network.
 - **Archives,** as a tree of what is inside.
 
-![Quick Look over a folder: a slide with a chart from a board deck, with small pictures of the other slides in a strip on the left.](docs/screenshots/quick-look.png)
+![Quick Look over a folder: a slide titled Revenue with a bar chart of three quarters in three years, and a strip with small pictures of the first seven slides on its left.](docs/screenshots/quick-look.png)
 *Quick Look on a slide deck. Space opens it, Space closes it.*
 
 ### Copy and move, and change your mind
@@ -132,8 +132,28 @@ Not everything works on network drives and in S3 yet: see [Known problems](#know
 S3 locations are added with a name, an address and a key, and then look like folders: browse, preview, upload and
 download. The secret key goes to Windows Credential Manager, not into Bex's settings.
 
-![An S3 location opened in a tab: folders and release files with date, type and size. The preview pane shows a PDF from the bucket, and the status bar shows the server's address.](docs/screenshots/s3-location.png)
-*A bucket on a small test server, in the same list as any folder, with a PDF from the bucket in the preview pane.*
+![An S3 location opened in a tab. A line above the files says that Windows doesn't know the server's certificate and that Bex has remembered it, with the buttons "Show certificate…" and "Don't trust it". Below it are folders and release files, and the preview pane shows a PDF from the bucket, an administrator guide.](docs/screenshots/s3-location.png)
+*A bucket on a small test server that made its certificate itself. Bex says so once, above the files.*
+
+**If Windows doesn't know the server's certificate,** as with many company servers, there is still nothing to set up.
+Bex remembers that certificate, connects, and tells you in one line above the files. "Show certificate…" shows what was
+remembered, and "Don't trust it" takes it back and ends the connection. Close the line, and it doesn't come back for
+that certificate.
+
+From then on Bex stops if the server shows a different certificate. It sends no key and no request, and a page asks you
+to look at the new one. It goes on without asking only if the same authority has provably issued both. Bex also
+stops if Windows trusted the server until now and suddenly doesn't, or if the certificate was withdrawn.
+
+This is how SSH does it: **the first connection is believed.** Bex does not notice somebody who already stands between
+your PC and the server at that moment, only somebody who comes later. To be sure about the first time, choose "Show
+certificate…" and compare the SHA-256 fingerprint with the one your IT department gives you.
+
+Two choices are under **Settings, S3 locations**. "A certificate Windows doesn't know" can also be "Ask me first", or
+"Refuse". "Fetch a missing issuer certificate" is for servers that leave out part of their proof. Bex then gets that
+part itself, which is the one request described under [No internet](#no-internet).
+
+Several machines behind one address, each with a certificate it made itself, stop Bex at every machine that it hasn't
+met, until you have trusted each one.
 
 ## Getting it
 
@@ -171,10 +191,22 @@ only the IT department can allow it.
 ## No internet
 
 Bex is made for PCs without an internet connection. The rule is simple: **Bex opens no connection that you did not ask
-for.** No update check, no usage data, no crash upload, nothing downloaded at the first start. The only network traffic
-is to the file shares and S3 servers you name yourself. Previews of web pages load nothing from the network either.
+for,** with one exception, described next. No update check, no usage data, no crash upload, nothing downloaded at the
+first start. All other traffic is to the file shares and S3 servers you name yourself. Previews of web pages load
+nothing from the network either.
 
-This was checked on 24 December 2026, on the ARM64 release build of commit `a5f2068`:
+**The one request Bex makes by itself.** Some S3 servers leave out the certificate of whoever issued theirs, and then
+Windows can't check them. The server's own certificate says at which `http` address the missing one is, and Bex asks
+there. Whoever made the certificate chose that address; in a company it is normally a server of its own. The request
+holds the address, the word `bex`, and nothing about you: no name, no key, nothing from your bucket. Bex asks once for
+each such certificate while it runs, at most three times for one S3 server, and follows no redirects. A certificate that
+helps is kept, so that Bex doesn't need to ask again.
+
+To switch this off, turn off "Fetch a missing issuer certificate" under Settings, S3 locations. Then Bex asks only when
+you press the button for it. Without S3 locations it never happens.
+
+Apart from that request, which is newer, this was checked on 24 December 2026, on the ARM64 release build of commit
+`a5f2068`:
 
 - **With the firewall shut** for Bex and the browser component it uses for web pages, and every blocked attempt logged:
   about seven minutes of folders, previews, an archive, Storage, a terminal and Settings. No attempt came from that use.
@@ -188,6 +220,18 @@ This was checked on 24 December 2026, on the ARM64 release build of commit `a5f2
 The x86-64 build had a shorter check: ten minutes of folders, previews, an archive and a terminal while Windows logged
 all connections. Bex made none. Not checked at all: a network with IPv6, and a terminal tab with PowerShell 7, which looks
 for updates and sends usage data to Microsoft unless it is told not to.
+
+The request for a missing certificate was checked by the engineer who built it, on the same day, on the ARM64 release
+build of commit `4a807aa` (version 0.1.3). All servers were test servers on the same virtual machine, and their logs are
+the evidence:
+
+- The server that had the missing certificate got one request for each certificate, with its address, the word `bex` and
+  `accept: */*`, and nothing else.
+- Servers that Bex refused, because their certificate had changed or was no longer trusted, got no request at all.
+- The connections to other computers were not watched on this build. On an earlier build of the same work they were: with
+  Windows' log of name lookups on, Bex looked up no name. When a certificate gives the address by name, Bex does look up
+  that name.
+- Not checked: Windows 10, the x86-64 build, a real company server, and the limit of three.
 
 Two things that a company's network team may see: the browser component of Windows opens a UDP port for a moment when
 Bex previews a web page, and nothing was sent through it in this check. And Windows itself goes online for its own
