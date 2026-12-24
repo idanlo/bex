@@ -30,8 +30,9 @@ const PIECE: usize = 1 << 20;
 const LONGEST: usize = 1 << 20;
 /// Read to find out what the file is like.
 const SAMPLE: usize = 64 << 10;
-/// Rows whose cells are kept for the screen: 16 chunks are 4,096 rows.
+/// Rows whose cells are kept for the screen: 16 chunks are 4,096 rows. Fewer when they are long.
 const CHUNKS: usize = 16;
+const CHUNK_BYTES: usize = 32 << 20;
 /// UTF-16 is converted whole, so there is a limit.
 const UTF_16_MOST: u64 = 64 << 20;
 
@@ -288,8 +289,9 @@ impl TableDoc for CsvDoc {
             if chunks.iter().all(|(i, _)| *i != number) {
                 chunks.push_back((number, Arc::new(chunk)));
             }
-            while chunks.len() > CHUNKS.max(wanted.len()) {
-                chunks.pop_front();
+            let mut held: usize = chunks.iter().map(|(_, chunk)| chunk.byte_len()).sum();
+            while chunks.len() > wanted.len() && (chunks.len() > CHUNKS || held > CHUNK_BYTES) {
+                held -= chunks.pop_front().map_or(0, |(_, chunk)| chunk.byte_len());
             }
         }
         Ok(())
@@ -403,7 +405,8 @@ impl<'a> Rows<'a> {
         };
         let at = self.start + self.buffer.len() as u64;
         let more = self.source.read_up_to(at, piece, self.cancel)?;
-        self.at_end = at + more.len() as u64 >= self.source.len();
+        // The size is the one from when the file was opened. It may have become shorter since.
+        self.at_end = more.len() < piece || at + more.len() as u64 >= self.source.len();
         self.buffer.extend_from_slice(&more);
         Ok(())
     }
@@ -672,6 +675,56 @@ mod tests {
         assert!(doc.byte_len() < 1 << 20);
         cancel.cancel();
         assert!(matches!(doc.fetch(0, 0..9, &cancel), Err(Fail::Cancelled)));
+    }
+
+    /// Says that it has more bytes than can be read, like a file that was cut after it was opened.
+    struct Cut {
+        bytes: MemSource,
+        len: std::sync::atomic::AtomicU64,
+    }
+
+    impl ByteSource for Cut {
+        fn len(&self) -> u64 {
+            1 << 30
+        }
+
+        fn local_path(&self) -> Option<&std::path::Path> {
+            None
+        }
+
+        fn read_at(&self, at: u64, buf: &mut [u8], cancel: &Cancel) -> std::io::Result<usize> {
+            let len = self.len.load(std::sync::atomic::Ordering::Relaxed);
+            let left = usize::try_from(len.saturating_sub(at)).unwrap();
+            let most = buf.len().min(left);
+            self.bytes.read_at(at, &mut buf[..most], cancel)
+        }
+
+        fn reach(&self) -> Reach {
+            Reach::Local
+        }
+    }
+
+    #[test]
+    fn a_file_that_gets_shorter() {
+        let text: String = (0..100_000).map(|i| format!("{i},x\n")).collect();
+        let source = Arc::new(Cut {
+            len: (text.len() as u64).into(),
+            bytes: MemSource::new(text.into_bytes()),
+        });
+        let open = || CsvDoc::open(source.clone(), "a.csv", false, &Cancel::new()).unwrap();
+        // It ends before its size says.
+        let cancel = Cancel::new();
+        let doc = open();
+        doc.read_to_end(0, &cancel, &mut || {}).unwrap();
+        assert_eq!(doc.sheets()[0].rows, 100_000);
+        assert!(doc.sheets()[0].complete);
+        // It is cut after rows were found: they are empty now, and what was not found yet isn't there.
+        let early = open();
+        source.len.store(10, std::sync::atomic::Ordering::Relaxed);
+        doc.fetch(0, 90_000..90_010, &cancel).unwrap();
+        assert!(doc.rows(0, 90_000..90_010).unwrap()[9].is_empty());
+        early.read_to_end(0, &cancel, &mut || {}).unwrap();
+        assert!(early.sheets()[0].complete && early.sheets()[0].rows < 100_000);
     }
 
     #[test]

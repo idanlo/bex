@@ -1,7 +1,8 @@
 //! Spreadsheets as tables: XLSX and XLSB row by row, XLS and ODS whole.
 //!
 //! The first rows of the first sheet are read and shown. The rest of a sheet follows when somebody asks for it
-//! ([`TableDoc::fetch`], [`TableDoc::read_to_end`]), up to 100,000 rows or 32 MB. What has been read stays in memory,
+//! ([`TableDoc::fetch`], [`TableDoc::read_to_end`]), up to 100,000 rows or half of what is left of 64 MB for the whole
+//! document: so a sheet can have 32 MB, and those after it still get something. What has been read stays in memory,
 //! packed; a sheet can only be read from its start, so reading further passes over the rows that are there.
 
 mod numfmt;
@@ -12,7 +13,7 @@ use std::{
     ops::Range,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
     },
     time::{Duration, Instant},
 };
@@ -28,7 +29,7 @@ use super::{
     chunk::{COLUMNS, Chunk, ROWS},
     cost, csv,
     file::{self, File, Switch, settled},
-    package::{LARGEST_PART, Package, old_container},
+    package::{Package, old_container},
     xml::{Node, io_fail},
 };
 use crate::{
@@ -38,10 +39,14 @@ use crate::{
 
 /// Where reading a sheet stops.
 const MOST_ROWS: u64 = 100_000;
-const MOST_BYTES: usize = 32 << 20;
+/// All sheets of a document together.
+const MOST_BYTES: usize = 64 << 20;
 /// Old files are read whole, by a reader that needs several times their size.
 const LARGEST_XLS: u64 = 64 << 20;
 const XLS_CELLS: usize = 8_000_000;
+/// Unpacked texts and formats of a workbook, which its reader holds in up to three times as much memory. The texts of a
+/// million rows of real data stay below that.
+const LARGEST_TEXTS: u64 = 192 << 20;
 /// Unpacked texts of a workbook that take a noticeable time to read. The names of the sheets are shown before.
 const MANY_TEXTS: u64 = 4 << 20;
 
@@ -89,29 +94,27 @@ fn load(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> {
     if package.has("content.xml") {
         return ods::load(&mut package, region, emit);
     }
+    let texts = ["sharedStrings", "styles"]
+        .iter()
+        .flat_map(|name| [format!("xl/{name}.xml"), format!("xl/{name}.bin")])
+        .map(|name| package.size(&name))
+        .fold(0, u64::saturating_add);
+    if texts > LARGEST_TEXTS {
+        return Err(Fail::Blocked("limit"));
+    }
     if package.has("xl/workbook.bin") {
-        let doc = Arc::new(SheetDoc::new(
-            Vec::new(),
-            region,
-            Some(Book::Binary(source.clone())),
-        ));
+        let book = Book::Binary(source.clone());
+        let doc = Arc::new(SheetDoc::new(Vec::new(), region, Some(book), texts));
         doc.open_book(cancel)?;
         doc.fetch(0, 0..1, cancel)?;
         emit(Content::Table(doc));
         return Ok(());
     }
     let names = sheet_names(&mut package)?;
-    if package.size("xl/sharedStrings.xml") > LARGEST_PART {
-        return Err(Fail::Blocked("limit"));
-    }
-    let slow = package.size("xl/sharedStrings.xml") > MANY_TEXTS;
     drop(package);
-    let doc = Arc::new(SheetDoc::new(
-        names,
-        region,
-        Some(Book::Closed(source.clone())),
-    ));
-    if slow {
+    let book = Book::Closed(source.clone());
+    let doc = Arc::new(SheetDoc::new(names, region, Some(book), texts));
+    if texts > MANY_TEXTS {
         emit(Content::Table(doc.clone()));
     }
     doc.fetch(0, 0..1, cancel)?;
@@ -169,8 +172,10 @@ fn old_workbook(req: &Request, region: Region, emit: &mut dyn FnMut(Content)) ->
     })?;
     let names = visible(book.sheets_metadata());
     let since_1904 = book.has_1904_epoch();
-    let doc = Arc::new(SheetDoc::new(names.clone(), region, None));
+    let doc = Arc::new(SheetDoc::new(names.clone(), region, None, 0));
     let formats = Formats::new(&doc.region);
+    // Whoever asks for a sheet that isn't here yet waits for this.
+    let reading = doc.book.lock();
     for (at, name) in names.iter().enumerate() {
         let mut rows = Filler::new(&doc, at, u64::MAX);
         if let Ok(range) = book.worksheet_range(name) {
@@ -191,6 +196,7 @@ fn old_workbook(req: &Request, region: Region, emit: &mut dyn FnMut(Content)) ->
             emit(Content::Table(doc.clone()));
         }
     }
+    drop(reading);
     emit(Content::Table(doc));
     Ok(())
 }
@@ -237,6 +243,10 @@ pub struct SheetDoc {
     sheets: Mutex<Vec<State>>,
     /// Held by whoever reads. `None` when everything has been read.
     book: Mutex<Option<Book>>,
+    /// What the texts of the workbook take when it is open, as far as we can tell: their size in the file.
+    texts: usize,
+    /// The workbook is open. To know that without waiting for whoever reads it.
+    open: AtomicBool,
     /// How many are waiting to read: whoever reads to the end lets them go first.
     waiting: AtomicUsize,
 }
@@ -254,11 +264,13 @@ struct State {
 }
 
 impl SheetDoc {
-    fn new(names: Vec<String>, region: Region, book: Option<Book>) -> Self {
+    fn new(names: Vec<String>, region: Region, book: Option<Book>, texts: u64) -> Self {
         let doc = Self {
             region,
             sheets: Mutex::default(),
             book: Mutex::new(book),
+            texts: usize::try_from(texts).unwrap_or(usize::MAX),
+            open: AtomicBool::new(false),
             waiting: AtomicUsize::new(0),
         };
         names.iter().for_each(|name| doc.add_sheet(name));
@@ -275,12 +287,29 @@ impl SheetDoc {
     /// Opens the workbook if that hasn't happened, for the names of its sheets.
     fn open_book(&self, cancel: &Cancel) -> Result<(), Fail> {
         let mut book = self.book.lock();
-        let opened = open(book.take().ok_or(Fail::Damaged)?, cancel)?;
-        if let Book::Xlsb(book, _) = &opened {
+        let book = book.as_mut().ok_or(Fail::Damaged)?;
+        self.open(book, cancel)?;
+        if let Book::Xlsb(book, _) = book {
             let names = visible(book.sheets_metadata());
             names.iter().for_each(|name| self.add_sheet(name));
         }
-        *book = Some(opened);
+        Ok(())
+    }
+
+    /// Opens a workbook that isn't yet. It stays as it is if that fails or is cancelled, for the next to try.
+    fn open(&self, book: &mut Book, cancel: &Cancel) -> Result<(), Fail> {
+        match book {
+            Book::Closed(source) => {
+                let (file, switch) = file::open(source.clone(), cancel);
+                *book = Book::Xlsx(Box::new(Xlsx::new(file).map_err(xlsx_fail)?), switch);
+            }
+            Book::Binary(source) => {
+                let (file, switch) = file::open(source.clone(), cancel);
+                *book = Book::Xlsb(Box::new(Xlsb::new(file).map_err(xlsb_fail)?), switch);
+            }
+            Book::Xlsx(..) | Book::Xlsb(..) => {}
+        }
+        self.open.store(true, Relaxed);
         Ok(())
     }
 
@@ -314,11 +343,9 @@ impl SheetDoc {
         if self.has(sheet, rows)? {
             return Ok(true);
         }
-        let Some(book) = lock.take() else {
-            // Everything that could be read has been.
-            return Ok(true);
-        };
-        let book = lock.insert(open(book, cancel)?);
+        // Old and open formats are read in one go. A sheet that isn't here after that never will be.
+        let book = lock.as_mut().ok_or(Fail::Damaged)?;
+        self.open(book, cancel)?;
         let name = self.sheets.lock()[sheet].name.clone();
         let formats = Formats::new(&self.region);
         let mut filler = Filler::new(self, sheet, rows);
@@ -384,6 +411,7 @@ impl SheetDoc {
         if self.sheets.lock().iter().all(|sheet| sheet.complete) {
             // Its texts are in the rows now.
             *lock = None;
+            self.open.store(false, Relaxed);
         }
         self.has(sheet, rows)
     }
@@ -417,8 +445,7 @@ impl TableDoc for SheetDoc {
             let rows = self.sheets.lock().get(sheet).map_or(0, |sheet| sheet.rows);
             let target = range.end.max(rows * 2).next_multiple_of(ROWS as u64);
             let done = self.read(sheet, target, false, cancel, &mut || {});
-            let done = settled(done, cancel)?;
-            if done || self.book.lock().is_none() {
+            if settled(done, cancel)? {
                 break;
             }
         }
@@ -444,22 +471,14 @@ impl TableDoc for SheetDoc {
     }
 
     fn byte_len(&self) -> usize {
-        self.sheets.lock().iter().map(|sheet| sheet.bytes).sum()
+        let sheets: usize = self.sheets.lock().iter().map(|sheet| sheet.bytes).sum();
+        let texts = if self.open.load(Relaxed) {
+            self.texts
+        } else {
+            0
+        };
+        sheets.saturating_add(texts)
     }
-}
-
-fn open(book: Book, cancel: &Cancel) -> Result<Book, Fail> {
-    Ok(match book {
-        Book::Closed(source) => {
-            let (file, switch) = file::open(source, cancel);
-            Book::Xlsx(Box::new(Xlsx::new(file).map_err(xlsx_fail)?), switch)
-        }
-        Book::Binary(source) => {
-            let (file, switch) = file::open(source, cancel);
-            Book::Xlsb(Box::new(Xlsb::new(file).map_err(xlsb_fail)?), switch)
-        }
-        opened => opened,
-    })
 }
 
 fn xlsx_fail(error: XlsxError) -> Fail {
@@ -492,6 +511,8 @@ struct Filler<'a> {
     skip: u64,
     /// Rows at which to stop.
     until: u64,
+    /// Bytes that the sheet may still take.
+    left: usize,
     chunk: Chunk,
     /// The row that is being filled.
     row: u64,
@@ -502,12 +523,16 @@ struct Filler<'a> {
 
 impl<'a> Filler<'a> {
     fn new(doc: &'a SheetDoc, sheet: usize, until: u64) -> Self {
-        let rows = doc.sheets.lock().get(sheet).map_or(0, |sheet| sheet.rows);
+        let sheets = doc.sheets.lock();
+        let (rows, own) = sheets.get(sheet).map_or((0, 0), |s| (s.rows, s.bytes));
+        let all: usize = sheets.iter().map(|sheet| sheet.bytes).sum();
+        let most = MOST_BYTES.saturating_sub(all - own) / 2;
         Self {
             doc,
             sheet,
             skip: rows,
             until,
+            left: most.saturating_sub(own),
             chunk: Chunk::default(),
             row: rows,
             full: false,
@@ -535,6 +560,13 @@ impl<'a> Filler<'a> {
         if self.chunk.open_cells() == column {
             self.chunk.cell(text, numeric);
         }
+        if self.chunk.used() > self.left {
+            // A row that fits only in part would look as if it had no more cells.
+            self.chunk.drop_open_row();
+            self.left = 0;
+            self.keep(true);
+            return false;
+        }
         true
     }
 
@@ -557,6 +589,7 @@ impl<'a> Filler<'a> {
             return;
         };
         sheet.bytes += chunk.byte_len();
+        self.left = self.left.saturating_sub(chunk.byte_len());
         sheet.columns = sheet.columns.max(chunk.columns());
         if sheet.chunks.is_empty() {
             sheet.widths = chunk.widths().into();
@@ -565,7 +598,7 @@ impl<'a> Filler<'a> {
         if chunk.len() > 0 {
             sheet.chunks.push(Arc::new(chunk));
         }
-        if more && (self.row >= MOST_ROWS || sheet.bytes > MOST_BYTES) {
+        if more && (self.row >= MOST_ROWS || self.left == 0) {
             (sheet.capped, sheet.complete) = (true, true);
             self.full = true;
         }

@@ -1,6 +1,6 @@
 //! Reads the text of a document: what is a heading, a list item, a table, and what stands in them.
 
-use std::{io::BufRead, rc::Rc, sync::Arc};
+use std::{io::BufRead, ops::Range, rc::Rc, sync::Arc};
 
 use super::{
     numbering::Numbering,
@@ -17,6 +17,13 @@ use crate::{
 
 /// Blocks after which reading stops. A book has 20,000.
 const MOST_BLOCKS: usize = 200_000;
+/// Cells of all tables together after which their rows are passed over. An empty one takes 56 bytes, and a file of
+/// 100 KB can ask for 20 million.
+pub const MOST_CELLS: usize = 400_000;
+/// Text and its formatting after which the rest is passed over. The Bible has 4 MB.
+const MOST_TEXT: usize = 48 << 20;
+/// What a paragraph or a picture counts as beside its text.
+const BLOCK: usize = 128;
 /// The first blocks to show, enough for any screen.
 const FIRST: usize = 200;
 /// Word allows 63 columns.
@@ -92,6 +99,9 @@ pub struct Reader {
     notes: Vec<(bool, String)>,
     /// Blocks to have before the next update goes out.
     next_update: usize,
+    /// What may still be kept: cells of tables, and bytes of text.
+    cells_left: usize,
+    text_left: usize,
 }
 
 /// A paragraph while it is read.
@@ -127,6 +137,8 @@ impl Reader {
             link: None,
             notes: Vec::new(),
             next_update: FIRST,
+            cells_left: MOST_CELLS,
+            text_left: MOST_TEXT,
         }
     }
 
@@ -151,6 +163,9 @@ impl Reader {
         self.blocks(xml, flow, Some(update))?;
         while let Some(Block::PageBreak) = flow.blocks.last() {
             flow.blocks.pop();
+        }
+        if self.text_left == 0 {
+            goes_on(flow);
         }
         Ok(())
     }
@@ -258,9 +273,7 @@ impl Reader {
                     self.next_update = flow.blocks.len() * 4;
                 }
                 if flow.blocks.len() >= MOST_BLOCKS {
-                    let mut end = Rich::default();
-                    end.push("…", &RunStyle::default());
-                    flow.blocks.extend([Block::Rule, Block::Paragraph(end)]);
+                    goes_on(flow);
                     return Ok(());
                 }
             }
@@ -269,6 +282,10 @@ impl Reader {
     }
 
     fn paragraph(&mut self, xml: &mut Xml<impl BufRead>, flow: &mut Flow) -> Result<(), Fail> {
+        if self.text_left == 0 {
+            return xml.skip();
+        }
+        self.text_left = self.text_left.saturating_sub(BLOCK);
         let style = self.styles.paragraph(None);
         let mut para = Para {
             props: ParaProps::default(),
@@ -441,7 +458,8 @@ impl Reader {
                     }
                     continue;
                 }
-                "drawing" | "pict" | "object" => {
+                "drawing" | "pict" | "object" if self.text_left > 0 => {
+                    self.text_left = self.text_left.saturating_sub(BLOCK);
                     self.drawing(xml, para)?;
                     continue;
                 }
@@ -508,10 +526,12 @@ impl Reader {
         props.hidden != Some(true) && self.fields.iter().all(|field| field.in_result)
     }
 
-    fn text(&self, para: &mut Para, props: &RunProps, text: &str) {
-        if !self.is_shown(props) {
+    fn text(&mut self, para: &mut Para, props: &RunProps, text: &str) {
+        if !self.is_shown(props) || self.text_left == 0 {
             return;
         }
+        let run = size_of::<(Range<u32>, RunStyle)>();
+        self.text_left = self.text_left.saturating_sub(text.len() + run);
         let mut style = props.look();
         style.link = self.link.clone().or_else(|| {
             let mut fields = self.fields.iter().rev();
@@ -651,6 +671,7 @@ impl Reader {
             match xml.next()? {
                 Node::Start => match xml.name() {
                     "tblPr" => open += 1,
+                    "tr" if table.cut => xml.skip()?,
                     "tr" => self.row(xml, &mut table)?,
                     name if is_transparent(name) => open += 1,
                     name => {
@@ -691,6 +712,7 @@ impl Reader {
             match xml.next()? {
                 Node::Start => match xml.name() {
                     "trPr" => open += 1,
+                    "tc" if row.len() >= COLUMNS => xml.skip()?,
                     "tc" => self.cell(xml, table, &mut row)?,
                     name if is_transparent(name) => open += 1,
                     name => {
@@ -711,12 +733,24 @@ impl Reader {
                 Node::Eof => return Err(Fail::Damaged),
             }
         }
-        if !deleted && !row.is_empty() {
-            if header && table.headers == table.rows.len() {
-                table.headers += 1;
-            }
-            table.rows.push(row);
+        if deleted || row.is_empty() {
+            return Ok(());
         }
+        // In the end every row is as wide as the widest.
+        let widest = table.widest.max(row.len());
+        let more = widest * (table.rows.len() + 1) - table.widest * table.rows.len();
+        if more > self.cells_left {
+            // For the tables after this one too: what would fit there is of no use without this.
+            self.cells_left = 0;
+            table.cut = true;
+            return Ok(());
+        }
+        self.cells_left -= more;
+        table.widest = widest;
+        if header && table.headers == table.rows.len() {
+            table.headers += 1;
+        }
+        table.rows.push(row);
         Ok(())
     }
 
@@ -788,6 +822,10 @@ struct Table {
     styled: bool,
     first_row: bool,
     cells: usize,
+    /// Cells of its widest row.
+    widest: usize,
+    /// It has more rows than are kept.
+    cut: bool,
     /// The blocks of the first cell, in case it is the only one.
     first: Vec<Block>,
     /// Pictures in cells. They come after the table, because cells hold text.
@@ -860,11 +898,13 @@ impl Table {
         let is_empty = |row: &[Rich]| row.iter().all(|cell| cell.text.is_empty());
         if self.rows.iter().all(|row| is_empty(row)) {
             flow.append(self.pictures);
+            if self.cut {
+                goes_on(flow);
+            }
             return;
         }
-        let columns = self.rows.iter().map(Vec::len).max().unwrap_or(0);
         for row in &mut self.rows {
-            row.resize(columns, Rich::default());
+            row.resize(self.widest, Rich::default());
         }
         if self.headers == 0 && self.rows.len() > 1 {
             let bold = |row: &[Rich]| !is_empty(row) && row.iter().all(is_bold);
@@ -883,7 +923,17 @@ impl Table {
             rtl: self.rtl,
         });
         flow.append(self.pictures);
+        if self.cut {
+            goes_on(flow);
+        }
     }
+}
+
+/// Says that there is more in the document than is shown.
+fn goes_on(flow: &mut Flow) {
+    let mut end = Rich::default();
+    end.push("…", &RunStyle::default());
+    flow.blocks.extend([Block::Rule, Block::Paragraph(end)]);
 }
 
 fn is_bold(text: &Rich) -> bool {

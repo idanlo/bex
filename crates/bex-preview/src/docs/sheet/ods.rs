@@ -1,7 +1,7 @@
 //! OpenDocument spreadsheets. They keep the text of every cell as it was shown, so there is nothing to format, and all
 //! sheets in one part, so they are read in one go.
 
-use std::{io::BufRead, sync::Arc};
+use std::{io::BufRead, ops::Range, sync::Arc};
 
 use memchr::memmem;
 
@@ -9,7 +9,7 @@ use super::{Filler, SheetDoc, numfmt::Region};
 use crate::{
     api::{Content, Fail},
     docs::{
-        chunk::COLUMNS,
+        chunk::{COLUMNS, LONGEST},
         package::Package,
         xml::{Node, Xml},
     },
@@ -27,8 +27,10 @@ pub fn load(
     if memmem::find(&manifest, b"encryption-data").is_some() {
         return Err(Fail::Encrypted);
     }
-    let mut xml = package.xml("content.xml")?.ok_or(Fail::Damaged)?;
-    let doc = Arc::new(SheetDoc::new(Vec::new(), region, None));
+    let mut xml = package.main_xml("content.xml")?.ok_or(Fail::Damaged)?;
+    let doc = Arc::new(SheetDoc::new(Vec::new(), region, None, 0));
+    // Whoever asks for a sheet that isn't here yet waits for this.
+    let reading = doc.book.lock();
     let mut sheets = 0;
     loop {
         match xml.next() {
@@ -61,6 +63,7 @@ pub fn load(
         // A text document or a drawing under the wrong name.
         return Err(Fail::Unsupported);
     }
+    drop(reading);
     emit(Content::Table(doc));
     Ok(())
 }
@@ -84,10 +87,12 @@ fn read_rows(xml: &mut Xml<impl BufRead>, rows: &mut Filler) -> Result<(), Fail>
                     read_cells(xml, &mut cells)?;
                     if !cells.is_empty() {
                         'copies: for row in at..at.saturating_add(repeated) {
-                            for (column, text, numeric) in &cells {
-                                more = rows.cell(row, *column, text, *numeric);
-                                if !more {
-                                    break 'copies;
+                            for (columns, text, numeric) in &cells {
+                                for column in columns.clone() {
+                                    more = rows.cell(row, column, text, *numeric);
+                                    if !more {
+                                        break 'copies;
+                                    }
                                 }
                             }
                         }
@@ -105,10 +110,10 @@ fn read_rows(xml: &mut Xml<impl BufRead>, rows: &mut Filler) -> Result<(), Fail>
     Ok(())
 }
 
-/// The cells of a row that aren't empty.
+/// The cells of a row that aren't empty: the columns in which each stands, its text, and whether it is a number.
 fn read_cells(
     xml: &mut Xml<impl BufRead>,
-    cells: &mut Vec<(usize, String, bool)>,
+    cells: &mut Vec<(Range<usize>, String, bool)>,
 ) -> Result<(), Fail> {
     cells.clear();
     let mut column = 0usize;
@@ -124,9 +129,9 @@ fn read_cells(
                 if text.is_empty() {
                     text = value;
                 }
-                if !text.is_empty() {
-                    let end = column.saturating_add(repeated).min(COLUMNS);
-                    cells.extend((column..end).map(|at| (at, text.clone(), numeric)));
+                let end = column.saturating_add(repeated).min(COLUMNS);
+                if !text.is_empty() && column < end {
+                    cells.push((column..end, text, numeric));
                 }
                 column = column.saturating_add(repeated);
             }
@@ -174,7 +179,10 @@ fn cell_text(xml: &mut Xml<impl BufRead>) -> Result<String, Fail> {
                 }
                 open -= 1;
             }
-            Node::Text if depth_of_paragraph > 0 => text.push_str(xml.text()),
+            // A character has up to four bytes. The cell is cut to its characters when it is kept.
+            Node::Text if depth_of_paragraph > 0 && text.len() <= LONGEST * 4 => {
+                text.push_str(xml.text());
+            }
             Node::Text => {}
             Node::Eof => return Err(Fail::Damaged),
         }

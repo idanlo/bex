@@ -3,15 +3,22 @@
 //! hayro brings stand-ins for the fourteen fonts every PDF may count on, and they are Latin only. Windows has the real
 //! ones, with Hebrew, Greek and Cyrillic in them, and fonts for Chinese, Japanese and Korean.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering::Relaxed},
-};
+use std::{collections::HashSet, sync::Arc};
 
-use hayro::hayro_interpret::{
-    font::{FallbackFontQuery, FontData, FontQuery, StandardFont},
-    hayro_cmap::CidFamily,
+use hayro::{
+    hayro_interpret::{
+        font::{FallbackFontQuery, FontData, FontQuery, StandardFont},
+        hayro_cmap::CidFamily,
+    },
+    hayro_syntax::{
+        object::{
+            Dict, Name, Stream,
+            dict::keys::{BASE_FONT, RESOURCES},
+        },
+        page::{Page, Resources},
+    },
 };
+use parking_lot::Mutex;
 
 #[cfg(windows)]
 use super::win::fonts as system;
@@ -19,19 +26,96 @@ use super::win::fonts as system;
 type Font = (FontData, u32);
 type Resolver = Arc<dyn Fn(&FontQuery) -> Option<Font> + Send + Sync>;
 
-/// Answers hayro's questions for one document. Sets `no_font` when text will be missing for want of a font.
-pub fn resolver(no_font: Arc<AtomicBool>) -> Resolver {
+/// The fonts of one document whose text will be missing, by the names the document has for them.
+#[derive(Default)]
+pub struct Missing(Mutex<HashSet<String>>);
+
+impl Missing {
+    /// Whether a page uses one of them. hayro asks for a font once and then remembers the answer for the whole document,
+    /// so the question itself doesn't say which pages it is for.
+    pub fn on_page(&self, page: &Page) -> bool {
+        let missing = self.0.lock();
+        !missing.is_empty() && uses(page.resources(), &missing, &mut 256, 8)
+    }
+}
+
+/// Looks through the fonts of a page and of the forms it draws. A page with more forms than `forms` is taken for one
+/// that does: drawing it once more is better than leaving text out.
+fn uses(resources: &Resources, names: &HashSet<String>, forms: &mut u32, depth: u32) -> bool {
+    let font = |key: &Name| {
+        let font = resources.fonts.get::<Dict>(key.as_ref());
+        let name = font.and_then(|font| font.get::<Name>(BASE_FONT));
+        name.is_some_and(|name| names.contains(plain(name.as_str())))
+    };
+    if resources.fonts.keys().any(|key| font(&key)) {
+        return true;
+    }
+    if depth == 0 {
+        return false;
+    }
+    resources.x_objects.keys().any(|key| {
+        if *forms == 0 {
+            return true;
+        }
+        *forms -= 1;
+        let form = resources.x_objects.get::<Stream>(key.as_ref());
+        let inner = form.and_then(|form| form.dict().get::<Dict>(RESOURCES));
+        inner.is_some_and(|inner| uses(&Resources::new(inner), names, forms, depth - 1))
+    })
+}
+
+/// A font's name without the mark of a subset: `ABCDEF+Calibri`.
+fn plain(name: &str) -> &str {
+    match name.split_once('+') {
+        Some((mark, rest)) if mark.len() == 6 => rest,
+        _ => name,
+    }
+}
+
+/// Answers hayro's questions for one document. A font it has no answer for becomes one of the standard fourteen.
+pub fn resolver(missing: Arc<Missing>) -> Resolver {
     Arc::new(move |query| match query {
         FontQuery::Standard(font) => Some(standard(*font)),
-        FontQuery::Fallback(query) => Some(named(query).unwrap_or_else(|| {
-            log::debug!("pdf: no font for {query:?}");
-            // A Latin text in the wrong font can be read. Nothing we carry has these scripts.
-            if asian(query).is_some() {
-                no_font.store(true, Relaxed);
+        FontQuery::Fallback(query) => {
+            let font = usual(query).or_else(|| named(query));
+            if font.is_none() {
+                log::debug!("pdf: no font for {query:?}");
+                // A Latin text in the wrong font can be read. The standard fonts have nothing of these scripts.
+                if asian(query).is_some() {
+                    let mut missing = missing.0.lock();
+                    missing.extend(query.post_script_name.clone());
+                }
             }
-            standard(query.pick_standard_font())
-        })),
+            font
+        }
     })
+}
+
+/// Arial, Times New Roman and Courier New, whose files are known. Most PDFs without fonts name one of these, and asking
+/// DirectWrite takes some milliseconds the first time.
+fn usual(query: &FallbackFontQuery) -> Option<Font> {
+    use StandardFont::*;
+    let name = query.post_script_name.as_deref()?;
+    let (family, style) = name.split_once(['-', ',']).unwrap_or((name, ""));
+    let fonts = match family.trim_end_matches("MT").trim_end_matches("PS") {
+        "Arial" => [
+            Helvetica,
+            HelveticaBold,
+            HelveticaOblique,
+            HelveticaBoldOblique,
+        ],
+        "TimesNewRoman" => [TimesRoman, TimesBold, TimesItalic, TimesBoldItalic],
+        "CourierNew" => [Courier, CourierBold, CourierOblique, CourierBoldOblique],
+        _ => return None,
+    };
+    let at = match style.trim_end_matches("MT") {
+        "" => usize::from(query.is_bold) + 2 * usize::from(query.is_italic),
+        "Bold" => 1,
+        "Italic" => 2,
+        "BoldItalic" => 3,
+        _ => return None,
+    };
+    system::standard(fonts[at])
 }
 
 fn standard(font: StandardFont) -> Font {
@@ -166,11 +250,8 @@ mod tests {
     }
 
     #[test]
-    fn missing_scripts_are_reported() {
-        let no_font = Arc::new(AtomicBool::new(false));
-        let resolve = resolver(no_font.clone());
+    fn standard_fonts_are_always_there() {
+        let resolve = resolver(Arc::default());
         assert!(resolve(&FontQuery::Standard(StandardFont::Helvetica)).is_some());
-        assert!(resolve(&FontQuery::Fallback(FallbackFontQuery::default())).is_some());
-        assert!(!no_font.load(Relaxed));
     }
 }

@@ -292,7 +292,7 @@ pub struct Sheet {
     pub columns: u32,
     /// Whether `rows` is final. False while a large sheet is still being read.
     pub complete: bool,
-    /// Reading stopped at a limit: say "First 100,000 rows".
+    /// Reading stopped at a limit, of rows or of memory: say "First 100,000 rows", with the number in `rows`.
     pub capped: bool,
     /// A width for each column, in characters of the widest of the first rows.
     pub widths: Arc<[u16]>,

@@ -10,7 +10,7 @@ use std::{
 use super::load::Task;
 use crate::{
     api::{Bitmap, Content, Fact, FileKind, Identity, PagedDoc},
-    model::{Block, InfoCard, Rich, TableDoc, TextDoc, TreeDoc, WebDoc},
+    model::{Block, InfoCard, TableDoc, TextDoc, TreeDoc, WebDoc},
 };
 
 /// What is on screen: [`Content`] with its pictures turned into the UI's own.

@@ -3,7 +3,7 @@ use std::fmt::Write;
 use super::*;
 use crate::{
     api::{Identity, Key},
-    docs::package::tests::pack,
+    docs::{chunk::LONGEST, package::tests::pack},
     source::MemSource,
 };
 
@@ -407,4 +407,121 @@ fn binary_workbooks() {
     for len in (0..file.len()).step_by(97) {
         _ = load(file[..len].to_vec(), "a.xlsb", &cancel);
     }
+}
+
+/// A file of a few hundred bytes can ask for a grid of gigabytes.
+#[test]
+fn a_document_has_one_budget() {
+    let cancel = Cancel::new();
+    let long = "x".repeat(LONGEST);
+    let sheet = |name: usize| {
+        format!(
+            r#"<table:table table:name="{name}"><table:table-row table:number-rows-repeated="1048576"><table:table-cell table:number-columns-repeated="16384"><text:p>{long}</text:p></table:table-cell></table:table-row></table:table>"#
+        )
+    };
+    let sheets: String = (0..200).map(sheet).collect();
+    let content = format!(
+        r#"<office:document-content xmlns:office="o" xmlns:table="t" xmlns:text="x"><office:body><office:spreadsheet>{sheets}</office:spreadsheet></office:body></office:document-content>"#
+    );
+    let doc = load(
+        pack(&[("content.xml", content.as_bytes())]),
+        "a.ods",
+        &cancel,
+    )
+    .unwrap();
+    let sheets = doc.sheets();
+    assert_eq!(sheets.len(), 200);
+    assert!(sheets.iter().all(|sheet| sheet.capped && sheet.complete));
+    assert!(sheets[0].rows > 40 && sheets[1].rows > 20 && sheets[199].rows == 0);
+    assert_eq!(texts(&*doc, 0, 40..41)[0].len(), COLUMNS);
+    assert!(doc.byte_len() <= MOST_BYTES, "{}", doc.byte_len());
+
+    // Whole rows fit or are left out.
+    let filler = |left: usize| {
+        let doc = SheetDoc::new(
+            vec!["a".into()],
+            Region::new(&*bex_platform::Services::new().format),
+            None,
+            0,
+        );
+        let mut filler = Filler::new(&doc, 0, u64::MAX);
+        filler.left = left;
+        for row in 0..10 {
+            for column in 0..3 {
+                if !filler.cell(row, column, "12345678", true) {
+                    break;
+                }
+            }
+        }
+        filler.finish();
+        let sheet = doc.sheets()[0].clone();
+        (sheet.rows, sheet.columns, sheet.capped)
+    };
+    assert_eq!(filler(10_000), (10, 3, false));
+    // Three cells of 8 bytes and four numbers: 40 bytes a row.
+    assert_eq!(filler(100), (2, 3, true));
+    assert_eq!(filler(35), (0, 0, true));
+}
+
+#[test]
+fn cancelling_the_first_read() {
+    /// Cancels the request when somebody reads from it, a number of reads later.
+    struct Trap {
+        bytes: MemSource,
+        reads: AtomicUsize,
+        cancel: Mutex<Cancel>,
+    }
+    impl ByteSource for Trap {
+        fn len(&self) -> u64 {
+            self.bytes.len()
+        }
+        fn local_path(&self) -> Option<&std::path::Path> {
+            None
+        }
+        fn read_at(&self, at: u64, buf: &mut [u8], cancel: &Cancel) -> std::io::Result<usize> {
+            if self.reads.fetch_sub(1, Relaxed) == 0 {
+                self.cancel.lock().cancel();
+            }
+            // In small pieces, for more places at which to be interrupted.
+            let most = buf.len().min(500);
+            self.bytes.read_at(at, &mut buf[..most], cancel)
+        }
+        fn reach(&self) -> crate::api::Reach {
+            crate::api::Reach::Local
+        }
+    }
+    let file = xlsx(&[("a", "", &numbered(300)), ("b", "", &numbered(10))]);
+    let mut cancelled = 0;
+    for reads in 0..60 {
+        let source = Arc::new(Trap {
+            bytes: MemSource::new(file.clone()),
+            reads: AtomicUsize::new(reads),
+            cancel: Mutex::default(),
+        });
+        let doc = SheetDoc::new(
+            vec!["a".into(), "b".into()],
+            Region::new(&*bex_platform::Services::new().format),
+            Some(Book::Closed(source.clone())),
+            1000,
+        );
+        assert_eq!(doc.byte_len(), 0);
+        let cancel = source.cancel.lock().clone();
+        match doc.fetch(0, 0..300, &cancel) {
+            Err(Fail::Cancelled) => cancelled += 1,
+            other => other.unwrap(),
+        }
+        // The person comes back to it.
+        doc.fetch(0, 0..300, &Cancel::new()).unwrap();
+        assert_eq!(texts(&doc, 0, 299..300), [["300", "600"]], "after {reads}");
+        assert!(doc.byte_len() > 1000, "the open book counts");
+        let held = doc.byte_len();
+        doc.fetch(1, 0..1, &Cancel::new()).unwrap();
+        assert!(doc.byte_len() < held, "all was read and the book is closed");
+    }
+    assert!(cancelled > 5, "{cancelled}");
+
+    // Without a book there is nothing to wait for.
+    let region = Region::new(&*bex_platform::Services::new().format);
+    let doc = SheetDoc::new(vec!["a".into()], region, None, 0);
+    assert!(doc.fetch(0, 0..1, &Cancel::new()).is_err());
 }

@@ -59,6 +59,13 @@ impl From<io::Error> for Failure {
 }
 
 fn main() -> ExitCode {
+    let code = run();
+    bex_preview::pdf::end_process_after_use(code);
+    ExitCode::from(code)
+}
+
+/// Runs the command that the arguments name and returns the exit code. Everything is closed when it returns.
+fn run() -> u8 {
     bex_platform::process::init();
     let folder = bex_settings::DataFolder::open();
     bex_settings::logger::init(&folder);
@@ -86,32 +93,32 @@ fn main() -> ExitCode {
     time.end();
     bex_settings::logger::flush();
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(Failure::Usage(problem)) => {
             eprintln!("{problem}\n\nbex-cli {} {}", command.name, command.usage);
-            ExitCode::from(2)
+            2
         }
         Err(Failure::Error(e)) => {
             let _ = context.out.flush();
             eprintln!("error: {e}");
             // Lets a script tell "not there" from everything else.
-            ExitCode::from(if e.kind() == ErrorKind::NotFound {
+            if e.kind() == ErrorKind::NotFound {
                 3
             } else {
                 1
-            })
+            }
         }
         Err(Failure::Output(e)) => {
             // Whoever reads had enough. That is no reason to complain.
             if e.kind() != io::ErrorKind::BrokenPipe {
                 eprintln!("error: can't write the output: {e}");
             }
-            ExitCode::from(1)
+            1
         }
     }
 }
 
-fn help(unknown: bool) -> ExitCode {
+fn help(unknown: bool) -> u8 {
     println!(
         "Runs Bex's engines from the command line. BEX_LOG=debug and BEX_PERF=1 write to the log.\n"
     );
@@ -122,5 +129,5 @@ fn help(unknown: bool) -> ExitCode {
             .lines()
             .for_each(|line| println!("    {line}"));
     }
-    ExitCode::from(if unknown { 2 } else { 0 })
+    if unknown { 2 } else { 0 }
 }
