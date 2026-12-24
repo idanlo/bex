@@ -55,7 +55,6 @@ impl Builder {
     fn add(&mut self, parent: Option<u32>, name: &str, about: About) -> Option<u32> {
         if self.nodes.len() >= MOST {
             self.count(about);
-            self.totals.cut = true;
             return None;
         }
         let name: Arc<str> = name.into();
@@ -119,6 +118,8 @@ impl Builder {
             let Some(id) = id else {
                 if !last {
                     self.count(about);
+                    // Such a folder is not remembered, so the next file in it counts it again.
+                    self.totals.cut = true;
                 }
                 return;
             };
@@ -129,7 +130,6 @@ impl Builder {
     /// Adds to the size of a folder, for files in it that are only counted.
     fn add_size(&mut self, folder: Option<u32>, about: About) {
         self.count(about);
-        self.totals.cut = true;
         if let Some(item) = folder.and_then(|id| self.nodes.get_mut(id as usize)) {
             item.size += about.size;
         }
@@ -350,6 +350,9 @@ mod tests {
         let summary = listing.summary();
         assert_eq!(summary.files, MOST as u64 + 500);
         assert_eq!(summary.size, 2 * (MOST as u64 + 500));
-        assert!(summary.cut);
+        // All of them are in the numbers.
+        assert!(!summary.cut);
+        tree.add_path("new/1", file(2));
+        assert!(tree.snapshot(true).summary().cut);
     }
 }
