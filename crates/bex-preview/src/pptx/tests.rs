@@ -785,3 +785,41 @@ fn text_can_have_a_gradient() {
     assert_eq!(style.color, Some(Color::rgb(0xFF0000)));
     assert_eq!(style.gradient.as_ref().unwrap().stops.len(), 2);
 }
+
+#[test]
+fn several_threads_draw_one_deck() {
+    let slide = |n: usize| {
+        let gradient = "<a:prstGeom prst='star5'/><a:gradFill><a:gsLst><a:gs pos='0'><a:srgbClr val='FF0000'/></a:gs>\
+             <a:gs pos='100000'><a:srgbClr val='0000FF'/></a:gs></a:gsLst><a:lin ang='0'/></a:gradFill>";
+        [
+            placeholder(TITLE, &text(&words(&format!("Slide {n}, שקף {n}")))),
+            sp("", 100, 100, 200 + n as i32 * 10, 200, gradient, ""),
+            frame(TABLE),
+        ]
+        .concat()
+    };
+    let deck = (0..8).fold(Builder::new(), |deck, n| deck.slide(&slide(n)));
+    let cancel = Cancel::new();
+    let deck = SlideDeck::open(Arc::new(MemSource::new(deck.zip())), &cancel).unwrap();
+    let draw = |page| {
+        deck.render(page, (640, 480), &cancel)
+            .unwrap()
+            .bytes()
+            .to_vec()
+    };
+    let alone: Vec<_> = (0..8).map(draw).collect();
+    std::thread::scope(|scope| {
+        for thread in 0..6 {
+            let (draw, alone) = (&draw, &alone);
+            scope.spawn(move || {
+                for turn in 0..40 {
+                    let page = (thread * 3 + turn) % 8;
+                    assert!(
+                        draw(page) == alone[page],
+                        "slide {page} came out differently"
+                    );
+                }
+            });
+        }
+    });
+}
