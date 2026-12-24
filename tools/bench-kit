@@ -62,8 +62,8 @@ git diff --quiet "$COMMIT" -- $ENGINES Cargo.lock \
 # Is it the file that people get?
 FOLDER="$(cd "$(dirname "$BEX")" && pwd)"
 if [ -f "$FOLDER.zip" ]; then
-  [ "$(unzip -p "$FOLDER.zip" bex.exe | shasum -a 256 | cut -d' ' -f1)" = "$(shasum -a 256 < "$BEX" | cut -d' ' -f1)" ] \
-    || { echo "bench-kit: the bex.exe in $FOLDER.zip is another one" >&2; exit 1; }
+  [ "$(unzip -p "$FOLDER.zip" bex.exe 2>/dev/null | shasum -a 256 | cut -d' ' -f1)" = "$(shasum -a 256 < "$BEX" | cut -d' ' -f1)" ] \
+    || { echo "bench-kit: the bex.exe in $FOLDER.zip is another one, or the zip is not finished" >&2; exit 1; }
   PACKAGE="$(basename "$FOLDER").zip"
 else
   PACKAGE="the test build of commit $COMMIT"

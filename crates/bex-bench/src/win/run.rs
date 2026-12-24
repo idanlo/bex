@@ -73,7 +73,10 @@ pub fn main(options: Options) -> ExitCode {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
     facts::listen_for_stop();
-    let code = match run(&options) {
+    let result = run(&options);
+    // The time in it stands still from now on.
+    console::title("Bex benchmark");
+    let code = match result {
         Ok(()) => 0,
         Err(fail) if fail.stopped => {
             eprintln!("\nStopped. Nothing was left behind.");
@@ -577,7 +580,7 @@ impl<'a> Bench<'a> {
         let seconds = self.began.elapsed().as_secs();
         let time = format!("{}:{:02}", seconds / 60, seconds % 60);
         self.sheet.say(&format!(
-            "Bex benchmark, {time}. {}. Please do not touch the mouse or the keyboard. Ctrl+C stops it",
+            "Bex benchmark, {time}, {}. Please do not touch the mouse or the keyboard. Ctrl+C stops it",
             said.0
         ));
         console::title(&format!("Bex benchmark, {time}, {}", said.0));

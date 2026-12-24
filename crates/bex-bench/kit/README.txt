@@ -10,9 +10,9 @@ The SHA-256 of both programs is at the end of this page.
 
 When you get a newer Bex, ask for the benchmark that belongs to it. Copying,
 deleting and zips are measured with a copy of Bex's engine that is built into
-BexBench.exe, and the two should be of the same version. If you put another
-bex.exe into this folder the benchmark takes it, and the results say in their
-first lines that they are about two versions.
+BexBench.exe, and the two should be of the same version. The benchmark takes any
+bex.exe that you put into this folder. If that is of another version, the results
+say so in their first lines.
 
 
 WHAT YOU DO
@@ -22,7 +22,8 @@ WHAT YOU DO
    carry no mark either, and Windows does not ask in the middle of a run.
 2. Unpack it to the PC's own drive, for instance to C:\BexBench (right click the
    zip, "Extract All...", type the folder). It should hold BexBench.exe, bex.exe
-   and "Run benchmark.cmd".
+   and "Run benchmark.cmd". (Windows often hides the ends of file names. Then
+   they are shown as "BexBench", "bex" and "Run benchmark".)
 3. The first time on a PC, do a short run to see whether everything works there:
    steps 4 to 7 with "Quick look.cmd" in place of "Run benchmark.cmd". It takes 5
    to 10 minutes, and its numbers are not for publishing. Look at its results
