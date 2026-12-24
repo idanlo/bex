@@ -22,6 +22,7 @@ mod dialog;
 mod menu;
 
 pub use dialog::{Dialog, DialogAnswer, show_dialog};
+pub(crate) use menu::show_choices;
 pub use menu::{LazyEntries, Menu, MenuEntry, MenuItem, MenuItemKind, MenuOptions, show_menu};
 
 use std::{collections::HashMap, time::Duration};

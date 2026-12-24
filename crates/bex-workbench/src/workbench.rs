@@ -16,11 +16,12 @@ use gpui::{
 
 use crate::{
     AppSettings, AppState, CloseDecision, Command, CommandScope, Dialog, DialogAnswer, NavigateTo,
-    OverlayId, OverlayStack, ShellLayout, TabEvent, TabHandle, TabRequest, WindowRequest,
+    OverlayId, OverlayStack, ShellLayout, TabEvent, TabHandle, TabKind, TabRequest, WindowRequest,
     actions::*,
     caption::CaptionButtons,
     command_bar::CommandBar,
     context,
+    layout::Fit,
     navigation_pane::{NavFlyout, NavigationPane},
     navigation_row::NavigationRow,
     registry::{PreviewHandle, Registry},
@@ -292,7 +293,7 @@ impl Workbench {
     pub fn command_scope(&self, window: &Window, cx: &App) -> CommandScope {
         CommandScope {
             tab: self.active_tab().map(TabHandle::boxed_clone),
-            preview_shown: ShellLayout::get(cx).fit(window).preview.is_some(),
+            preview_shown: self.fit(window, cx).preview.is_some(),
         }
     }
 
@@ -457,6 +458,15 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let single = |kind: &TabKind| kind.single && kind.id == request.kind.as_ref();
+        if open_in != OpenIn::NewWindow
+            && Registry::get(cx).tab_kinds.iter().any(single)
+            && let Some(index) =
+                (self.tabs.iter()).position(|tab| tab.handle.kind(cx) == request.kind.as_ref())
+        {
+            self.activate_tab(index, window, cx);
+            return;
+        }
         match open_in {
             OpenIn::Here => {}
             OpenIn::NewTab | OpenIn::Background => {
@@ -1058,7 +1068,7 @@ impl Workbench {
     }
 
     fn is_shown(&self, pane: Pane, window: &Window, cx: &App) -> bool {
-        let fit = ShellLayout::get(cx).fit(window);
+        let fit = self.fit(window, cx);
         match pane {
             Pane::Content | Pane::Tabs | Pane::Address => true,
             Pane::Preview => fit.preview.is_some(),
@@ -1210,6 +1220,16 @@ impl Workbench {
         title_bar + metrics::NAVROW_HEIGHT + commands
     }
 
+    /// What the window shows now: what it has room for, less what the current tab does not want beside it.
+    fn fit(&self, window: &Window, cx: &App) -> Fit {
+        let mut fit = ShellLayout::get(cx).fit(window);
+        if self.active_tab().is_some_and(|tab| tab.fills_window(cx)) {
+            fit.nav_pane = false;
+            fit.preview = None;
+        }
+        fit
+    }
+
     fn has_command_bar(&self, cx: &App) -> bool {
         self.active_tab()
             .is_some_and(|tab| !tab.command_bar(cx).is_empty())
@@ -1282,7 +1302,8 @@ impl Workbench {
         let theme = cx.theme();
         let colors = theme.colors;
         let layout = ShellLayout::get(cx);
-        let fit = layout.fit(window);
+        let fit = self.fit(window, cx);
+        let fills_window = self.active_tab().is_some_and(|tab| tab.fills_window(cx));
         let fill = || StyleRefinement::default().size_full();
         let tab = self.active_tab().map(|tab| tab.view());
         let preview = fit.preview.map(|width| {
@@ -1298,10 +1319,13 @@ impl Workbench {
             .min_w_0()
             .h_full()
             .flex()
-            .bg(colors.surface_content)
-            .border_t_1()
-            .border_b_1()
-            .border_color(colors.card_stroke_color_default)
+            .when(!fills_window, |content| {
+                content
+                    .bg(colors.surface_content)
+                    .border_t_1()
+                    .border_b_1()
+                    .border_color(colors.card_stroke_color_default)
+            })
             .when(fit.nav_pane, |content| {
                 content
                     .border_l_1()

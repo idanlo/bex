@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 
 use super::*;
 
+mod pages;
 mod saved;
 
 actions!(test_tab, [Rename, Delete, QuickLook, NextItem]);

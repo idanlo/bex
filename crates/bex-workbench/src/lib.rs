@@ -158,6 +158,7 @@ pub mod actions;
 mod address;
 mod addresses;
 mod caption;
+mod combo_box;
 mod command;
 mod command_bar;
 pub mod keymap;
@@ -165,9 +166,11 @@ mod layout;
 mod navigation_pane;
 mod navigation_row;
 mod overlay;
+mod palette;
 mod registry;
 mod saved;
 mod session;
+mod settings_page;
 mod status_bar;
 mod tab;
 mod tab_strip;
@@ -178,6 +181,7 @@ mod workbench;
 
 pub use address::{AddressResolver, Destination, Suggestion, not_found};
 pub use addresses::init_addresses;
+pub use combo_box::ComboBox;
 pub use command::{
     Availability, BarItem, BarMenu, Command, CommandBarLayout, CommandScope, MenuBuilder,
 };
@@ -197,6 +201,10 @@ pub use registry::{
 };
 pub use saved::{AppSettings, AppState, SavedFiles, init_saved};
 pub use session::{LaunchRequest, open_launched, open_session};
+pub use settings_page::{
+    SettingRow, SettingsSection, Shell, register_settings_rows, set_shells, setting_is_obeyed,
+    settings_rows_changed,
+};
 pub use tab::{
     Address, CloseDecision, Crumb, History, HistoryEntry, NavigateTo, Navigation, NewTabEntry,
     SelectedItem, StatusText, TabEvent, TabHandle, TabItem, TabKind, TabRequest, TabSelection,
@@ -217,6 +225,8 @@ pub fn init(cx: &mut App) {
     saved::init_defaults(cx);
     register_shell_commands(cx);
     register_text_commands(cx);
+    settings_page::init(cx);
+    palette::init(cx);
     TextField::set_menu(cx, show_text_menu);
 
     // Any key puts the tooltip away. Esc does only that, if there is one.

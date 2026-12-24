@@ -6,11 +6,11 @@ use bex_ui::{
     TypeExt as _, metrics,
 };
 use gpui::{
-    Anchor, AnyElement, App, AppContext as _, Context, DismissEvent, Div, Entity, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
-    Pixels, Render, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Toggled, Window, anchored, div, point,
-    prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, App, AppContext as _, Bounds, Context, DismissEvent, Div, Entity,
+    EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, Pixels, Render, Role, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Toggled, Window, anchored,
+    div, point, prelude::FluentBuilder as _, px,
 };
 
 use super::{OverlayId, OverlayMotion, OverlayOptions, Placement, show_overlay};
@@ -220,6 +220,36 @@ pub fn show_menu(
     ))
 }
 
+/// Opens the list of a combo box: the current choice covers the box, as in Windows, so that a second click changes nothing.
+pub(crate) fn show_choices(
+    name: SharedString,
+    choices: Vec<MenuItem>,
+    current: usize,
+    field: Bounds<Pixels>,
+    by_keyboard: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> OverlayId {
+    let height = cx.theme().sizes.menu_item_height;
+    let line = height + metrics::MENU_ITEM_MARGIN_Y * 2.;
+    let above = metrics::STROKE_WIDTH + metrics::MENU_ITEM_MARGIN_Y * 2. + line * current as f32;
+    let place = point(field.left(), field.center().y - height / 2. - above);
+    let menu = cx.new(|cx| {
+        let choices = choices.into_iter().map(MenuEntry::from).collect();
+        let mut menu = Menu::new(name, choices, false, false, cx);
+        menu.highlighted = Some(Spot::line(current));
+        menu.min_width = field.size.width;
+        menu
+    });
+    let motion = if by_keyboard {
+        OverlayMotion::None
+    } else {
+        OverlayMotion::Menu
+    };
+    let options = OverlayOptions::flyout(Placement::At(place), motion);
+    show_overlay(menu, options, window, cx)
+}
+
 /// A submenu tells its parent what happened in it.
 enum SubmenuEvent {
     /// Left or Esc: back to the parent.
@@ -257,6 +287,7 @@ pub struct Menu {
     highlighted: Option<Spot>,
     submenu: Option<Submenu>,
     is_submenu: bool,
+    min_width: Pixels,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
     hover: Option<Task<()>>,
@@ -288,6 +319,7 @@ impl Menu {
             highlighted: None,
             submenu: None,
             is_submenu,
+            min_width: metrics::MENU_MIN_WIDTH,
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             hover: None,
@@ -774,7 +806,7 @@ impl Render for Menu {
                     .flex()
                     .flex_col()
                     .py(metrics::MENU_ITEM_MARGIN_Y)
-                    .min_w(metrics::MENU_MIN_WIDTH)
+                    .min_w(self.min_width)
                     .max_w(metrics::MENU_MAX_WIDTH)
                     .max_h(height)
                     .overflow_y_scroll()

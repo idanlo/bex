@@ -154,6 +154,12 @@ pub trait TabItem: Render + Focusable + EventEmitter<TabEvent> + Sized + 'static
             .collect()
     }
 
+    /// The tab is a page of its own, such as Settings: the navigation pane and the preview pane make way for it. It draws
+    /// down to the left edge of the window, and on the chrome's colour.
+    fn fills_window(&self) -> bool {
+        false
+    }
+
     /// The search box's hint: "Search Downloads". `None` greys the box out.
     fn search_hint(&self, _cx: &App) -> Option<SharedString> {
         None
@@ -515,6 +521,8 @@ pub struct TabKind {
     pub(crate) serves: Rc<dyn Fn(&Location) -> bool>,
     /// Its entries in the new-tab menu, asked for each time the menu opens.
     pub(crate) entries: Option<ListEntries>,
+    /// A window has one tab of it at most.
+    pub(crate) single: bool,
 }
 
 impl TabKind {
@@ -536,6 +544,7 @@ impl TabKind {
             }),
             serves: Rc::new(|_| false),
             entries: None,
+            single: false,
         }
     }
 
@@ -552,6 +561,12 @@ impl TabKind {
     /// saved S3 locations, there is [`crate::register_new_tab_entries`].
     pub fn entries(mut self, entries: impl Fn(&App) -> Vec<NewTabEntry> + 'static) -> Self {
         self.entries = Some(Rc::new(entries));
+        self
+    }
+
+    /// Keeps a window at one tab of this kind: opening another brings the one that is there to the front.
+    pub fn single(mut self) -> Self {
+        self.single = true;
         self
     }
 }
@@ -598,6 +613,7 @@ pub trait TabHandle: 'static {
     fn command_bar(&self, cx: &App) -> CommandBarLayout;
     fn status(&self, cx: &App) -> Vec<StatusText>;
     fn nav_keys(&self, cx: &App) -> Vec<SharedString>;
+    fn fills_window(&self, cx: &App) -> bool;
     fn search_hint(&self, cx: &App) -> Option<SharedString>;
     fn search_text(&self, cx: &App) -> Option<SharedString>;
     fn search(&self, query: Option<&str>, window: &mut Window, cx: &mut App);
@@ -710,6 +726,10 @@ impl<T: TabItem> TabHandle for Entity<T> {
 
     fn nav_keys(&self, cx: &App) -> Vec<SharedString> {
         self.read(cx).nav_keys(cx)
+    }
+
+    fn fills_window(&self, cx: &App) -> bool {
+        self.read(cx).fills_window()
     }
 
     fn search_hint(&self, cx: &App) -> Option<SharedString> {
