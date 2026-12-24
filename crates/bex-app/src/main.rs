@@ -5,6 +5,7 @@
 //! | Argument | |
 //! | --- | --- |
 //! | `--gallery` | Opens the control gallery of `bex-ui` instead of a window |
+//! | `--s3-demo` | Opens a window that has nothing but S3 in it: the saved locations, and a plain list of what is in them |
 //!
 //! | Variable | |
 //! | --- | --- |
@@ -46,9 +47,8 @@ fn main() {
     perf::init(bex_platform::process::age());
     log::info!("Bex {} starting", env!("CARGO_PKG_VERSION"));
     perf::mark("main");
-    let gallery = std::env::args()
-        .skip(1)
-        .any(|argument| argument == "--gallery");
+    let has = |wanted: &str| std::env::args().skip(1).any(|argument| argument == wanted);
+    let (gallery, s3_demo) = (has("--gallery"), has("--s3-demo"));
     // The disk is asked while GPUI starts, and the main thread does not wait for either.
     let journal = folder.journal();
     let (files, kept) = read_files(folder);
@@ -80,7 +80,7 @@ fn main() {
                     if gallery {
                         open_gallery(cx);
                     } else {
-                        open_workbench(services, cx);
+                        open_workbench(services, s3_demo, cx);
                     }
                 });
             })
@@ -156,9 +156,20 @@ fn apply_variables(cx: &mut App) {
     });
 }
 
-fn open_workbench(services: Services, cx: &mut App) {
+fn open_workbench(services: Services, s3_demo: bool, cx: &mut App) {
     let places = navigation::init(&services.platform, cx);
-    placeholder::init(services, places, cx);
+    let s3 = bex_s3_ui::Setup {
+        store: services.connections.clone(),
+        secrets: services.platform.secrets.clone(),
+        format: services.platform.format.clone(),
+        backends: services.backends.clone(),
+    };
+    bex_s3_ui::init(s3, cx);
+    if s3_demo {
+        bex_s3_ui::demo::init(services.platform.sort_keyer.clone(), cx);
+    } else {
+        placeholder::init(services, places, cx);
+    }
     let opening = open_window(WindowRequest::default(), cx);
     cx.spawn(async move |cx| {
         let window = match opening.await {

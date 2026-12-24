@@ -520,6 +520,7 @@ dependencies = [
  "bex-platform",
  "bex-preview",
  "bex-s3",
+ "bex-s3-ui",
  "bex-scan",
  "bex-settings",
  "bex-term",
@@ -689,6 +690,21 @@ dependencies = [
 [[package]]
 name = "bex-s3-ui"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bex-core",
+ "bex-platform",
+ "bex-s3",
+ "bex-settings",
+ "bex-ui",
+ "bex-workbench",
+ "futures",
+ "gpui",
+ "log",
+ "native-tls",
+ "parking_lot 0.12.5",
+ "tempfile",
+]
 
 [[package]]
 name = "bex-scan"
