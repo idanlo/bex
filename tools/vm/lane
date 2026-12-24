@@ -2,7 +2,8 @@
 # Exclusive use of one Windows test VM ("lane") at a time.
 #
 #   tools/vm/lane acquire [--owner NAME] [--wait SECONDS] [--lane N]   prints: LANE=<n> VM=<id> NAME=<vm name>
-#   tools/vm/lane release <n> [--owner NAME]   with --owner it refuses a lane that NAME does not hold
+#   tools/vm/lane release <n> [--owner NAME]   refuses a lane that NAME does not hold, and without --owner a lane
+#                                              that was acquired from another checkout
 #   tools/vm/lane touch <n>        keep a lock alive past 15 minutes
 #   tools/vm/lane status
 #
@@ -18,6 +19,9 @@ FILE="${BEX_LANES_FILE:-$ROOT/lanes.tsv}"
 STALE_SECONDS=900
 
 die() { echo "lane: $*" >&2; exit 1; }
+# Where the caller works. Engineers each work in their own git worktree, so this tells them apart
+# without their having to say who they are.
+whereami() { git rev-parse --show-toplevel 2>/dev/null || pwd -P; }
 [ -f "$FILE" ] || die "no lanes file at $FILE"
 
 age() { echo $(( $(date +%s) - $(stat -f %m "$1") )); }
@@ -34,6 +38,7 @@ try_acquire() {
     fi
     if mkdir "$lock" 2>/dev/null; then
       printf '%s\n' "$owner" > "$lock/owner"
+      whereami > "$lock/where"
       date '+%Y-%m-%d %H:%M:%S' > "$lock/since"
       echo "LANE=$n VM=$id NAME=$name"
       return 0
@@ -75,8 +80,10 @@ case "$cmd" in
     lock="$ROOT/$n.lock"
     if [ ! -d "$lock" ]; then echo "lane $n was not held"; exit 0; fi
     holder="$(cat "$lock/owner" 2>/dev/null || echo '?')"
-    if [ -n "$owner" ] && [ "$owner" != "$holder" ]; then
-      die "lane $n is held by $holder, not by $owner. Not released: you do not hold it."
+    if [ -n "$owner" ]; then
+      [ "$owner" = "$holder" ] || die "lane $n is held by $holder, not by $owner. Not released: you do not hold it."
+    elif [ -f "$lock/where" ] && [ "$(cat "$lock/where")" != "$(whereami)" ]; then
+      die "lane $n is held by $holder, who took it from $(cat "$lock/where"). Not released. If that is you, run: tools/vm/lane release $n --owner $holder"
     fi
     rm -rf "$lock"
     echo "released $n (was held by $holder)"
