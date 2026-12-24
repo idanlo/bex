@@ -4,7 +4,7 @@ use std::{
     cell::RefCell,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed},
     },
 };
 
@@ -73,6 +73,48 @@ impl Drop for Restore {
     fn drop(&mut self) {
         CURRENT.set(self.0.take());
     }
+}
+
+/// Bytes that are between a transfer and its server: fetched ahead of whoever reads them, or written and not sent yet,
+/// which counts below zero. Clones share the number.
+///
+/// Whoever shows progress adds it to what was read and written. A backend that works in large parts, side by side, takes
+/// everything at once and then nothing for a long time, or gives it out like that. S3 does.
+#[derive(Clone, Debug, Default)]
+pub struct Transit(Arc<AtomicI64>);
+
+impl Transit {
+    /// For backends. Each takes back at the end what it has added.
+    pub fn add(&self, bytes: i64) {
+        self.0.fetch_add(bytes, Relaxed);
+    }
+
+    /// The number now.
+    pub fn get(&self) -> i64 {
+        self.0.load(Relaxed)
+    }
+
+    /// Runs `work`, and lets what is opened in it for reading or writing report here for as long as it is open. It holds
+    /// for this thread only, like [`Cancel::watch`].
+    pub fn watch<T>(&self, work: impl FnOnce() -> T) -> T {
+        struct Restore(Option<Transit>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                TRANSIT.set(self.0.take());
+            }
+        }
+        let _restore = Restore(TRANSIT.replace(Some(self.clone())));
+        work()
+    }
+
+    /// The one of the innermost [`watch`](Self::watch) on this thread. For backends.
+    pub fn current() -> Option<Self> {
+        TRANSIT.with_borrow(Clone::clone)
+    }
+}
+
+thread_local! {
+    static TRANSIT: RefCell<Option<Transit>> = const { RefCell::new(None) };
 }
 
 /// Controls one long operation: a copy, an extraction, a scan. Share it in an `Arc`.

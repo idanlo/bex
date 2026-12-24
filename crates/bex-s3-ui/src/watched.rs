@@ -178,6 +178,10 @@ impl Backend for Watched {
         self.place.volume(at)
     }
 
+    fn is_out_of_reach(&self) -> bool {
+        self.place.is_out_of_reach()
+    }
+
     fn list(
         &self,
         at: &Location,

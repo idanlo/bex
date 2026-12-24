@@ -15,7 +15,7 @@ use bex_core::{
     backend::{Backends, Caps, VolumeKey},
     entry::Entry,
     error::{Error, Result},
-    job::JobCtl,
+    job::{JobCtl, Transit},
     location::Location,
 };
 use bex_platform::{FastOps, RecycleBin, Services};
@@ -404,6 +404,7 @@ impl Shared {
             keeps: Mutex::new(Some(self.clone())),
             tools: self.tools.clone(),
             ctl: JobCtl::new(),
+            transit: Transit::default(),
             state: Mutex::new(state),
             wake: Condvar::new(),
             over: Condvar::new(),
