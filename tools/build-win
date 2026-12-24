@@ -11,7 +11,7 @@
 #
 # Use this script, not a bare `cargo build`, whenever you need the .exe: all checkouts share one target
 # folder, so another agent's build can replace target/.../bex.exe between your build and your copy.
-# The script holds a lock across both. `cargo check` and `cargo test` need no wrapper; for clippy use tools/clippy.
+# The script takes the programs under a lock, and lets only a few compiles run at a time. `cargo check` and `cargo test` need no wrapper; for clippy use tools/clippy.
 set -euo pipefail
 
 ROOT="$(git rev-parse --show-toplevel)"
@@ -45,20 +45,45 @@ VAR="CARGO_TARGET_$(echo "$TRIPLE" | tr 'a-z-' 'A-Z_')_RUSTFLAGS"
 export "$VAR"="-C target-feature=+crt-static ${!VAR:-}"
 
 OUT="$HOME/.cache/bex/out/$STAGE"
-LOCK="$HOME/.cache/bex/locks/build.lock"
-mkdir -p "$OUT" "$(dirname "$LOCK")"
+LOCKS="$HOME/.cache/bex/locks"
+LOCK="$LOCKS/build.lock"
+mkdir -p "$OUT" "$LOCKS"
+older_than() { [ $(( $(date +%s) - $(stat -f %m "$1" 2>/dev/null || date +%s) )) -gt "$2" ]; }
 
-# One build-and-copy at a time. A lock older than 30 minutes is a crashed build.
-until mkdir "$LOCK" 2>/dev/null; do
-  if [ $(( $(date +%s) - $(stat -f %m "$LOCK") )) -gt 1800 ]; then rm -rf "$LOCK"; continue; fi
-  sleep 2
+# A few compiles at a time, not one and not all: one made twenty engineers queue for minutes each, and
+# all at once pushes the Mac, which also runs the four VMs, into swap. A slot older than 40 minutes
+# is a crashed build.
+SLOTS="${BEX_BUILD_SLOTS:-3}"
+SLOT=""
+while [ -z "$SLOT" ]; do
+  for i in $(seq 1 "$SLOTS"); do
+    if older_than "$LOCKS/compile.$i" 2400; then rm -rf "$LOCKS/compile.$i"; fi
+    if mkdir "$LOCKS/compile.$i" 2>/dev/null; then SLOT="$LOCKS/compile.$i"; break; fi
+  done
+  [ -n "$SLOT" ] || sleep 2
 done
-trap 'rm -rf "$LOCK"' EXIT
+BUILT="$(mktemp)"
+HELD=0
+cleanup() {
+  rm -rf "$SLOT" "$BUILT"
+  if [ "$HELD" = 1 ]; then rm -rf "$LOCK"; fi
+}
+trap cleanup EXIT
 
 cd "$ROOT"
-# Cargo says which programs this build made. The target folder also has those of other checkouts.
-BUILT="$(mktemp)"
-trap 'rm -rf "$LOCK" "$BUILT"' EXIT
+# The long part. Checkouts do not disturb each other here: each has its own copies of Bex's crates in
+# the target folder (tools/rustc-here).
+cargo xwin build $PROFILE_FLAG --target "$TRIPLE" "${PACKAGES[@]}"
+
+# The short part, one checkout at a time. Cargo puts the finished programs in one place for all
+# checkouts (target/<triple>/<profile>/bex.exe), so another build can replace them at any moment.
+# Building again, now with nothing left to compile, puts ours there; copy them before the lock goes.
+# Cargo also says which programs this build made: the folder has those of other checkouts too.
+until mkdir "$LOCK" 2>/dev/null; do
+  if older_than "$LOCK" 1800; then rm -rf "$LOCK"; continue; fi
+  sleep 1
+done
+HELD=1
 cargo xwin build $PROFILE_FLAG --target "$TRIPLE" "${PACKAGES[@]}" --message-format=json-render-diagnostics > "$BUILT"
 
 rm -f "$OUT"/*.exe
