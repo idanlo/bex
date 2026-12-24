@@ -63,6 +63,7 @@ mod tar;
 #[cfg(test)]
 mod tests;
 mod tree;
+mod xz;
 mod zip;
 mod zone;
 

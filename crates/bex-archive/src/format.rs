@@ -175,22 +175,7 @@ pub(crate) fn decoder(codec: Codec, file: Section, threads: usize) -> Result<Box
     Ok(match codec {
         Codec::Gzip => Box::new(flate2::bufread::MultiGzDecoder::new(buffered(file))),
         Codec::Bzip2 => Box::new(bzip2::bufread::MultiBzDecoder::new(buffered(file))),
-        Codec::Xz => {
-            // `xz -T0` writes independent blocks. Each worker holds its block and dictionary in memory.
-            if threads > 1
-                && let Ok(parallel) =
-                    lzma_rust2::XzReaderMt::new(buffered(file.clone()), true, threads.min(4) as u32)
-                && parallel.block_count() > 1
-                && file.len() / (parallel.block_count() as u64) < 64 << 20
-            {
-                return Ok(Box::new(parallel));
-            }
-            Box::new(lzma_rust2::XzReader::new_mem_limit(
-                buffered(file),
-                true,
-                (DECODER_MEMORY / 1024) as u32,
-            ))
-        }
+        Codec::Xz => crate::xz::decoder(file, threads),
         Codec::Zstd => Box::new(ZstdFrames::new(buffered(file))),
     })
 }

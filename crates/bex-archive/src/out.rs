@@ -15,6 +15,7 @@ use bex_core::{
     entry::{Attrs, Time},
     error::{Error, ErrorKind, Result},
     job::JobCtl,
+    path::LocalPath,
 };
 use parking_lot::Mutex;
 
@@ -247,7 +248,8 @@ impl<'a> Out<'a> {
     ) -> Result<()> {
         let done = written.and_then(|()| {
             if let Some(zone) = self.zone.as_ref().filter(|zone| zone.applies_to(name))
-                && let Err(e) = zone.mark(path)
+                && let Some(path) = LocalPath::from_path(path)
+                && let Err(e) = zone.mark(&path)
             {
                 // FAT and some shares have no streams. Explorer extracts there without a mark as well.
                 log::debug!("no mark of the web for an extracted file: {e}");

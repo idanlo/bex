@@ -115,7 +115,7 @@ impl FastOps for WindowsFileOps {
                 _ => e,
             },
         )?;
-        if same_file(&file, &copy) {
+        if same_file(&file, &copy)? {
             return Err(ErrorKind::AlreadyExists.into());
         }
         let (now, copied) = (about(&file)?, about(&copy)?);
@@ -132,7 +132,7 @@ impl FastOps for WindowsFileOps {
     fn is_same(&self, a: &LocalPath, b: &LocalPath) -> Result<bool> {
         let (a, b) = (follow(a)?, follow(b)?);
         let (a_path, b_path) = (real_path(&a)?, real_path(&b)?);
-        Ok(a_path.is_same(&b_path) || has_two_names(&a_path, &b_path) && same_file(&a, &b))
+        Ok(a_path.is_same(&b_path) || has_two_names(&a_path, &b_path) && same_file(&a, &b)?)
     }
 
     fn is_inside(&self, place: &LocalPath, folder: &LocalPath) -> Result<bool> {
@@ -147,7 +147,7 @@ impl FastOps for WindowsFileOps {
         }
         let mut above = Some(place);
         while let Some(at) = above {
-            if same_file(&follow(&at)?, &folder) {
+            if same_file(&follow(&at)?, &folder)? {
                 return Ok(true);
             }
             above = at.parent();
@@ -655,23 +655,43 @@ fn has_two_names(a: &LocalPath, b: &LocalPath) -> bool {
     (a.is_unc() || b.is_unc()) && !a.root().is_same(&b.root())
 }
 
+/// `false` only if it is certain.
 fn same_volume(a: &OwnedHandle, b: &OwnedHandle) -> bool {
     match (id(a), id(b)) {
         (Ok(a), Ok(b)) => a.0 == b.0,
-        _ => old_id(a).zip(old_id(b)).is_some_and(|(a, b)| a.0 == b.0),
+        _ => old_id(a).zip(old_id(b)).is_none_or(|(a, b)| a.0 == b.0),
     }
 }
 
 /// Whether two open files are the same one. Servers pass on the numbers of their disk. A cloned disk has the same ones,
 /// but then only a file that nobody has touched since would be mistaken for the other.
-fn same_file(a: &OwnedHandle, b: &OwnedHandle) -> bool {
+fn same_file(a: &OwnedHandle, b: &OwnedHandle) -> Result<bool> {
     let same_id = match (id(a), id(b)) {
-        (Ok(a), Ok(b)) => a == b && a.1.get() != 0,
+        (Ok(a), Ok(b)) if a.1.get() != 0 && b.1.get() != 0 => a == b,
         // Older servers know only the shorter ones.
-        _ => old_id(a).is_some_and(|a| a.1 != 0 && Some(a) == old_id(b)),
+        _ => match (old_id(a), old_id(b)) {
+            (Some(a), Some(b)) if a.1 != 0 && b.1 != 0 => a == b,
+            // Nobody can tell. Two files that lie at the same place on two servers count as one: that costs a question,
+            // and the other mistake would cost the file.
+            _ => same_place(&real_path(a)?, &real_path(b)?),
+        },
     };
     let is = |file| about(file).map(|e| (e.kind, e.size, e.modified, e.created));
-    same_id && matches!((is(a), is(b)), (Ok(a), Ok(b)) if a == b)
+    Ok(same_id && is(a)? == is(b)?)
+}
+
+/// Whether two paths on servers differ in nothing but the name of the server.
+fn same_place(a: &LocalPath, b: &LocalPath) -> bool {
+    let (Some(a_share), Some(b_share)) = (a.share(), b.share()) else {
+        return false;
+    };
+    a.is_unc()
+        && b.is_unc()
+        && a_share.eq_ignore_case(b_share)
+        && a.components().count() == b.components().count()
+        && a.components()
+            .zip(b.components())
+            .all(|(a, b)| a.eq_ignore_case(b))
 }
 
 /// Serial number of the volume, and the file's index on it.
@@ -917,6 +937,15 @@ mod tests {
         let refused = WindowsFileOps.delete_original(&file, &entry(&file), &there);
         assert_eq!(refused.unwrap_err().kind(), ErrorKind::AlreadyExists);
         assert!(text(&file).is_some());
+    }
+
+    #[test]
+    fn places_on_servers() {
+        let same = |a, b| same_place(&LocalPath::parse(a).unwrap(), &LocalPath::parse(b).unwrap());
+        assert!(same(r"\\files\team\a\b.txt", r"\\10.0.0.7\Team\A\b.txt"));
+        assert!(!same(r"\\files\team\a\b.txt", r"\\10.0.0.7\team\b.txt"));
+        assert!(!same(r"\\files\team\b.txt", r"\\10.0.0.7\other\b.txt"));
+        assert!(!same(r"C:\team\b.txt", r"\\10.0.0.7\team\b.txt"));
     }
 
     #[test]
