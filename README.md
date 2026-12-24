@@ -139,12 +139,13 @@ download. The secret key goes to Windows Credential Manager, not into Bex's sett
 
 **If Windows doesn't know the server's certificate,** as with many company servers, there is still nothing to set up.
 Bex remembers that certificate, connects, and tells you in one line above the files. "Show certificate…" shows what was
-remembered, and "Don't trust it" takes it back and ends the connection. Close the line, and it doesn't come back for
-that certificate.
+remembered, and "Don't trust it" takes it back and ends the connection. The line is there again at each start of Bex
+until you close it with its cross. After that it doesn't come back for that certificate.
 
 From then on Bex stops if the server shows a different certificate. It sends no key and no request, and a page asks you
-to look at the new one. It goes on without asking only if the same authority has provably issued both. Bex also
-stops if Windows trusted the server until now and suddenly doesn't, or if the certificate was withdrawn.
+to look at the new one. It goes on without asking only if the same authority has provably issued both, and then one
+line above the files tells you about it. Bex also stops if Windows trusted the server until now and suddenly doesn't, or
+if the certificate was withdrawn.
 
 This is how SSH does it: **the first connection is believed.** Bex does not notice somebody who already stands between
 your PC and the server at that moment, only somebody who comes later. To be sure about the first time, choose "Show
@@ -210,10 +211,12 @@ Windows can't check them. The server's own certificate says at which `http` addr
 there. Whoever made the certificate chose that address; in a company it is normally a server of its own. The request
 holds the address, the word `bex`, and nothing about you: no name, no key, nothing from your bucket. Bex asks once for
 each such certificate while it runs, at most three times for one S3 server, and follows no redirects. A certificate that
-helps is kept, so that Bex doesn't need to ask again.
+helps is kept with the S3 location, so that Bex doesn't need to ask again for it; another location for the same server
+asks once more.
 
-To switch this off, turn off "Fetch a missing issuer certificate" under Settings, S3 locations. Then Bex asks only when
-you press the button for it. Without S3 locations it never happens.
+To switch this off, turn off "Fetch a missing issuer certificate" under Settings, S3 locations. Then Bex never asks by
+itself. With "Ask me first" a page has a button for it; with "Remember it the first time" Bex remembers the server's own
+certificate and connects. Without S3 locations it never happens.
 
 Apart from that request, which is newer, this was checked on 24 December 2026, on the ARM64 release build of commit
 `a5f2068`, which is older than version 0.1.2:
