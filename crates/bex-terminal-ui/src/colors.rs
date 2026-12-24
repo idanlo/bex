@@ -37,20 +37,91 @@ const LIGHT: Palette = Palette {
     ..Palette::LIGHT
 };
 
+/// Below this, text is hard to make out, and [`readable`] changes it.
+const TOO_CLOSE: f32 = 3.;
+/// What it changes it to: the contrast that text needs.
+const ENOUGH: f32 = 4.5;
+
+/// A colour for text on this background that can be read.
+///
+/// A program picks colours for a background that it does not know: dark blue on what it thinks is grey, black on a
+/// "white" that a light theme has as a dark grey. Such text keeps its hue and gets lighter or darker. Text in exactly
+/// the colour behind it stays as it is: the program hides it.
+pub fn readable(text: Rgb, background: Rgb) -> Rgb {
+    let paper = luminance(background);
+    if text == background || contrast(luminance(text), paper) >= TOO_CLOSE {
+        return text;
+    }
+    // Towards the side it is on already, as long as there is room for it there.
+    let (black, white) = (contrast(0., paper), contrast(1., paper));
+    let lighter = if luminance(text) >= paper {
+        white >= ENOUGH || white > black
+    } else {
+        black < ENOUGH && white > black
+    };
+    let end = if lighter { 255. } else { 0. };
+    let blend = |part: u8, step: u8| {
+        let part = f32::from(part);
+        (part + (end - part) * f32::from(step) / 16.).round() as u8
+    };
+    (1..=16)
+        .map(|step| {
+            Rgb(
+                blend(text.0, step),
+                blend(text.1, step),
+                blend(text.2, step),
+            )
+        })
+        .find(|color| contrast(luminance(*color), paper) >= ENOUGH)
+        .unwrap_or(if lighter {
+            Rgb(255, 255, 255)
+        } else {
+            Rgb(0, 0, 0)
+        })
+}
+
+fn contrast(one: f32, other: f32) -> f32 {
+    (one.max(other) + 0.05) / (one.min(other) + 0.05)
+}
+
+fn luminance(color: Rgb) -> f32 {
+    let part = |value: u8| {
+        let value = f32::from(value) / 255.;
+        if value <= 0.040_45 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * part(color.0) + 0.7152 * part(color.1) + 0.0722 * part(color.2)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn luminance(color: Rgb) -> f32 {
-        let part = |value: u8| {
-            let value = f32::from(value) / 255.;
-            if value <= 0.040_45 {
-                value / 12.92
-            } else {
-                ((value + 0.055) / 1.055).powf(2.4)
+    #[test]
+    fn text_can_be_read_on_every_background() {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let palette = palette(mode);
+            for back in palette.basic.into_iter().chain([palette.background]) {
+                for text in palette.basic.into_iter().chain([palette.foreground]) {
+                    let shown = readable(text, back);
+                    if text == back {
+                        assert_eq!(shown, text, "hidden text stays hidden");
+                        continue;
+                    }
+                    let contrast = contrast(luminance(shown), luminance(back));
+                    assert!(contrast >= TOO_CLOSE, "{text:?} on {back:?}: {contrast:.2}");
+                }
             }
-        };
-        0.2126 * part(color.0) + 0.7152 * part(color.1) + 0.0722 * part(color.2)
+        }
+        // What can be read is not touched.
+        let plain = Palette::DARK;
+        assert_eq!(
+            readable(plain.foreground, plain.background),
+            plain.foreground
+        );
     }
 
     #[test]

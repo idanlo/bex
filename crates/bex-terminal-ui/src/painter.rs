@@ -16,6 +16,7 @@ use smallvec::SmallVec;
 use crate::{
     bidi,
     boxes::{self, CellBox, Corner, Piece, Pieces},
+    colors::readable,
 };
 
 /// How letters look: the font and its size.
@@ -238,17 +239,20 @@ impl Painter {
             return;
         };
         // Neighbours mostly share their colour.
-        let mut last = (Rgb::default(), hsla(Rgb::default()));
+        let mut last = (Rgb::default(), Rgb::default());
+        let mut colors = (hsla(last.0), hsla(last.0));
         for (column, cell) in cells.iter().enumerate() {
             let style = cell.style;
             let lined = style.intersects(Style::ANY_UNDERLINE | Style::STRIKEOUT);
             if cell.char == ' ' && !lined && !style.contains(Style::EXTRA) {
                 continue;
             }
-            if last.0 != cell.text {
-                last = (cell.text, hsla(cell.text));
+            if last != (cell.text, cell.background) {
+                last = (cell.text, cell.background);
+                colors = (hsla(cell.text), hsla(readable(cell.text, cell.background)));
             }
-            let color = last.1;
+            // Lines and blocks have exactly the colour that was asked for: they are often next to a background.
+            let (exact, color) = colors;
             let at = place(column);
             let extra = style
                 .contains(Style::EXTRA)
@@ -288,7 +292,7 @@ impl Painter {
                 && let Some(pieces) = boxes::pieces(cell.char, metrics.boxed)
             {
                 if !pieces.is_empty() {
-                    painted.boxes.push((at, pieces, color));
+                    painted.boxes.push((at, pieces, exact));
                 }
                 continue;
             }

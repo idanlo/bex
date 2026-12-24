@@ -24,9 +24,10 @@ use futures::{
 };
 use gpui::{
     App, Bounds, ClipboardItem, ClipboardKind, Context, Entity, EventEmitter, ExternalPaths,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     Point, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, WeakEntity, Window, div, point, prelude::FluentBuilder as _, px, size,
+    Subscription, Task, WeakEntity, Window, canvas, div, fill, point, prelude::FluentBuilder as _,
+    px, size,
 };
 use serde_json::{Value, json};
 
@@ -804,6 +805,22 @@ impl Drop for TerminalTab {
     }
 }
 
+/// The background of the tab. Beside the navigation pane the content of a window has a round corner.
+fn paper(color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let mut paper = fill(bounds, color);
+            if bounds.left() > px(1.) {
+                paper.corner_radii.top_left = metrics::OVERLAY_CORNER_RADIUS - px(1.);
+            }
+            window.paint_quad(paper);
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 impl Render for TerminalTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.catch_up(cx);
@@ -818,7 +835,8 @@ impl Render for TerminalTab {
             .size_full()
             .flex()
             .flex_col()
-            .bg(background)
+            .relative()
+            .child(paper(background))
             .child(
                 div()
                     .control(

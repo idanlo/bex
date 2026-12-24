@@ -505,6 +505,7 @@ dependencies = [
  "bex-core",
  "bex-platform",
  "bex-settings",
+ "bex-term",
 ]
 
 [[package]]

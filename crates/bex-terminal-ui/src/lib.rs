@@ -152,7 +152,7 @@ fn register_commands(cx: &mut App) {
     let in_terminal = move |scope: &CommandScope, _: &App| terminal(scope).is_some();
     let commands = [
         Command::new("terminal.new", "New terminal", NewTerminal)
-            .icon(IconName::Terminal)
+            .icon(IconName::Add)
             .automation_id("commands.newterminal"),
         Command::new("terminal.copy", "Copy", Copy)
             .icon(IconName::Copy)
