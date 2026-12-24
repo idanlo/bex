@@ -97,6 +97,8 @@ pub struct Status {
     /// some attempts it asks: [`ProblemKind::ConnectionLost`](crate::ProblemKind::ConnectionLost). A file that has arrived
     /// in part is worth waiting for, and there it goes on trying.
     pub lost: Option<Location>,
+    /// Whether that is because its certificate isn't trusted. Trusting it in a tab lets the job go on.
+    pub untrusted: bool,
     /// How long it has worked, without pauses and waiting.
     pub active: Duration,
     /// Open questions.
@@ -163,11 +165,12 @@ impl Job {
     pub fn status(&self) -> Status {
         let job = &self.0;
         let progress = job.progress();
-        let (phase, lost, silent, active, skipped, skipped_bytes, questions, problems) = {
+        let (phase, lost, untrusted, silent, active, skipped, skipped_bytes, questions, problems) = {
             let mut state = job.state.lock();
             (
                 state.public_phase(&job.ctl),
                 state.lost(progress),
+                state.is_untrusted(),
                 state.out_of_reach(),
                 state.active(),
                 state.skipped,
@@ -213,6 +216,7 @@ impl Job {
             remaining: is_moving.then(|| eta.remaining()).flatten(),
             speed: if is_moving { eta.bytes_per_second() } else { 0 },
             phase,
+            untrusted: untrusted && lost.is_some(),
             lost,
             progress,
             skipped,

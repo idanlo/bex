@@ -522,7 +522,7 @@ Items that have arrived in the folder on screen show up as they finish and are s
 | Getting ready | "Counting items… 1,914" | Cancel |
 | Running | Amount, speed, time left | Pause, Cancel |
 | Waiting | "Waiting for another operation on Projects (P:)" | "Start now" |
-| Server doesn't answer | "Lost the connection to \\files01. Still trying…", or "Can't reach \\files01. Still trying…" while nothing is done yet. No speed and no time left. For S3 it names the bucket | Pause, Cancel |
+| Server doesn't answer | "Lost the connection to \\files01. Still trying…", or "Can't reach \\files01. Still trying…" while nothing is done yet. For a server whose certificate is refused: "The certificate of backups-prod isn't trusted. Still trying…", and trusting it in a tab lets the operation go on. No speed and no time left. For S3 it names the bucket | Pause, Cancel |
 | Paused | "Paused at 43%" | Resume, Cancel |
 | Needs an answer | "Waiting for your choice on 3 files" | "Choose…" |
 | Finished | "148 MB in 0.4 seconds" | "Undo" |
@@ -568,6 +568,7 @@ The rest of the operation goes on. Problems are collected in one list with "Try 
 | Too large for the drive | "“win-build.vhdx” is too large for USB (E:). Files on FAT32 drives can be up to 4 GB." | Skip, Cancel copy |
 | Source gone | "“notes.txt” was moved or deleted." | Skip |
 | Connection lost | "Lost the connection to \\files01. 812 of 1,914 items were copied." | Resume, Stop |
+| Certificate refused | "The certificate of backups-prod isn't trusted. Open it in a tab to look at the certificate. 1 of 3 items were copied." | Resume, Stop |
 | Name not allowed | "“aux.txt” isn't a name Windows allows." | Rename, Skip |
 | Read-only | "“plan.docx” is read-only." | Change it anyway, Skip |
 | Into itself | "“team” can't go into itself." If it is the same folder under another name: "“a.txt” is in that folder already." | Skip |
