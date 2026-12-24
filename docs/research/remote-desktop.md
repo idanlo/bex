@@ -1,7 +1,7 @@
 # Remote Desktop in Bex: the design
 
 24 December 2026. This document decides how Remote Desktop comes into Bex. It rests on three studies in
-`/Users/idanlo/.cache/bex/reports/remote-desktop/`: `study-control.md` (Windows' own Remote Desktop control),
+`~/.cache/bex/reports/remote-desktop/`: `study-control.md` (Windows' own Remote Desktop control),
 `study-alternatives.md` (every other way) and `study-security.md` (what a company would demand).
 
 **Nothing in this design has been run.** No Remote Desktop session has been opened by this project yet, with any
@@ -683,7 +683,7 @@ These extend ux-spec.md section 21 and follow its rules.
 ## 8. The prototype plan
 
 The purpose is to find out, in this order, whether the design is possible, whether it is safe, and what it costs. The code is thrown away. It
-goes under `/Users/idanlo/.cache/bex/prototypes/remote-desktop/` and uses the one shared cargo target folder.
+goes under `~/.cache/bex/prototypes/remote-desktop/` and uses the one shared cargo target folder.
 
 **Before the first question**, record these, because each can waste the whole run:
 

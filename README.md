@@ -45,9 +45,10 @@ The rest was measured for Bex alone, on the same day:
 | Memory (working set) | 56 MB with Home open, 76 MB with ten tabs, 85 MB with the 100,000 files, up to 223 MB while previewing about 85 files |
 | Processor time with the window open and nobody touching it | 141 ms in 10 minutes |
 
-These come from ARM64 release builds in virtual machines (4 cores, 6 GB) on a Mac that was busy with other work. **Bex has
-not been measured on an Intel PC yet.** Not everything is faster: archives with thousands of small files take as long to
-extract as in File Explorer. How the measuring is done is in [docs/testing/baseline.md](docs/testing/baseline.md).
+These come from ARM64 release builds of that day, made before version 0.1.2, in virtual machines (4 cores, 6 GB) on a
+Mac that was busy with other work. **Bex has not been measured on an Intel PC yet.** Not everything is faster: archives
+with thousands of small files take as long to extract as in File Explorer. How the measuring is done is in
+[docs/testing/baseline.md](docs/testing/baseline.md).
 
 ## What you can do with it
 
@@ -75,7 +76,7 @@ arrow keys go on to the next file while either is open.
   have to be installed.
 - **Pictures:** JPEG, PNG, GIF (the first picture), WebP, BMP, TIFF, ICO and SVG. HEIC and AVIF only if Windows has the
   codec for them, "HEVC Video Extensions" or "AV1 Video Extension" from the Microsoft Store. Not every PC has them.
-- **Text and code** with colours, also a log file of 143 MB.
+- **Text, Markdown and code** with colours, also a log file of 143 MB.
 - **Web pages,** as a page. Scripts do not run and nothing is loaded from the network.
 - **Archives,** as a tree of what is inside.
 
@@ -154,14 +155,16 @@ holds up a program file that it has never seen, most likely to check it for viru
 starts are much quicker.
 
 **If Windows stops it.** Bex is not signed yet. If the file came by download, mail or chat, Windows shows "Windows
-protected your PC", with "Unknown publisher". Choose **More info**, then **Run anyway**. Or avoid the message beforehand:
-right-click the file, choose **Properties**, tick **Unblock**, and press OK. A file copied from a USB stick or a network
-share normally has no such mark and starts without the question. A company can block unsigned programs altogether. Then
-only the IT department can allow it.
+protected your PC", with "Unknown publisher". Choose **More info**, then **Run anyway**. On a PC without internet it
+says "SmartScreen can't be reached right now" instead: choose **Run**. Windows can ask again at every start until you
+unblock the file: right-click it, choose **Properties**, tick **Unblock**, and press OK. A file copied from a USB stick
+or a network share normally has no such mark and starts without the question. A company can block unsigned programs
+altogether. Then only the IT department can allow it.
 
 **Where it keeps things.** Settings, open tabs, pinned folders and the log are in `%LOCALAPPDATA%\Bex`.
 
-**Removing it.** Close Bex, then delete `bex.exe` and these:
+**Removing it.** If you turned on "Open Bex with Win+E" (Settings, Startup), turn it off first, or Win+E stops working.
+Then close Bex, and delete `bex.exe` and these:
 
 - the folder `%LOCALAPPDATA%\Bex`
 - the folder `%TEMP%\Bex`, with copies of files you opened from inside an archive or from S3
@@ -174,7 +177,7 @@ Bex is made for PCs without an internet connection. The rule is simple: **Bex op
 for.** No update check, no usage data, no crash upload, nothing downloaded at the first start. The only network traffic
 is to the file shares and S3 servers you name yourself. Previews of web pages load nothing from the network either.
 
-This was checked on 24 December 2026, on the ARM64 release build of commit `a5f2068`:
+This was checked on 24 December 2026, on the ARM64 release build of commit `a5f2068`, which is older than version 0.1.2:
 
 - **With the firewall shut** for Bex and the browser component it uses for web pages, and every blocked attempt logged:
   about seven minutes of folders, previews, an archive, Storage, a terminal and Settings. No attempt came from that use.
@@ -221,51 +224,72 @@ The full list is in [the UX spec, section 2](docs/design/ux-spec.md#2-keyboard).
 
 ## Known problems
 
-Found by testing on 24 December 2026, in the build of commit `a5f2068`. They are being fixed. Until you have a newer
-build, be careful with these, because they can cost you a file or give you a wrong answer:
+These are known in version 0.1.2, from our own testing in virtual machines with Windows 11. The `README.txt` in the
+release's zip has the same list. If you meet another one, [tell us](https://github.com/idanlo/bex/issues). That page is
+public: take server names and addresses out of what you paste there.
 
-- **Files opened from S3 are copies.** What you change and save in one does not go back to S3, and Bex deletes the copy
-  later. Download the file, change it, and upload it.
-- **Extracting an archive again** over the folder from the first time: Enter replaces files that you have changed since,
-  for good. Choose "Keep both".
-- **Delete in the Storage map** also deletes a selected file that the filter has just hidden. Ctrl+Z brings it back.
-- **Delete does not work on network drives.** It says "Couldn't delete" and offers to delete for good, one file at a
-  time. Shift+Delete works there, also for several files, and deletes for good.
-- **Search looks only in the open folder,** not in the folders below it. "No items match" does not mean that the file is
-  not there.
-- **Tables are cut short in previews.** Of an Excel file only the first sheet shows, the others stay empty. A long CSV
-  file ends after 255 rows. Neither says so: open the file before you conclude that something is not in it.
-- **The x86-64 build closed by itself twice** while going quickly through files, PDF files among them, with the preview
-  pane open. That was on a test machine that imitates an Intel processor. The imitation seems to be the cause, but that
-  is not proven. If it happens on a real PC, turn the preview pane off with Alt+P, and tell us.
+These can cost you a file or a change:
+
+- **What you replace on purpose** while copying, moving or extracting is gone. It is not in the Recycle Bin, and Ctrl+Z
+  does not bring it back.
+- **After Ctrl+V, look before you click.** If files with the same names are there already, Bex asks what to do. Keys
+  that you typed before you could see the question no longer answer it, but a mouse click that lands on it just as it
+  appears still does.
+- **If the PC loses power, or Bex is ended by force,** while it copies many small files, some of the copies can be empty
+  although their names look right. The originals are not touched. Copy them again.
+- **A file that you open from S3 is a read-only copy,** and Bex says so. What you change does not go back to S3.
+  Download the file, change it, and upload it again.
+- **A network drive has no Recycle Bin.** Delete there is for good, after one question that says so.
 
 These are only in the way:
 
-- **Network drives that Windows has not connected are missing.** File Explorer shows them with a red cross. After you
-  open the drive there once, it should appear in Bex too.
-- **Hebrew and Arabic file names** are shown with their ending on the left. The name on the disk is right.
-- **Folders are shown only as a list with details,** without thumbnails. The columns cannot be resized, and in a small
-  window with the preview pane open the size is cut off.
-- **Folders in S3** cannot be renamed, and a new one is always called "New folder".
-- **Web pages in previews** lack the styles and pictures that are in files of their own. After a click on a link in one,
-  the keyboard does nothing until you click in the file list.
-- **With several Bex windows open,** closing one of them forgets its tabs.
-- **Moving files to another drive** gives them today as their creation date. The date of the last change stays right.
+- **Bex sometimes closes by itself while it shows PDF files** on our test PCs, which imitate an Intel processor. A small
+  test program showed that the imitation makes the mistake, so a real Intel PC should not have it. If you see it, turn
+  the preview pane off with Alt+P and tell us.
+- **If Bex opens behind another window,** its pinned folders and the free space of the drives stay as old as the start.
+  Press F5, or go to another window and come back.
+- **If a pinned folder is on a server that hangs,** the other pins of File Explorer may be missing in Bex too. F5 on
+  Home asks again.
+- **Deleting in a folder that only an administrator may change** offers "Continue as administrator". Look whether the
+  files are really gone. On a drive whose Recycle Bin was never used it ends with an error, and the files stay.
+- **Delete on a drive letter made with `subst`** fails with "The parameter is incorrect". Shift+Delete works there.
+- **Copying thousands of files over files with the same names on a network drive** can stand at 0% for close to a minute
+  before Bex asks what to do with them.
+- **While Bex is open, another program that copies files to the clipboard** can get an error now and then. Copy again.
+  Copying text is not affected.
+- **In Storage, with a filter on,** deleting a folder on a network drive asks twice.
+- **A number in a table** of a Word, Markdown or RTF file can break in the middle in the preview pane (98,765.4 and the
+  3 on the next line). Make the pane wider or use Quick Look (Space) before you read a sum from it.
+- **After a search,** "Open file location" for a file in the very folder you searched leaves no way Back to the results.
+  Search again.
+- **Win+E,** if you turned it on, can take one to four seconds while Bex copies thousands of small files.
+- **A tab that you bring back with Ctrl+Shift+T** comes back as the last one, not in its old place.
+- **The buttons on a page that shows an error** ("Try again", "Show certificate...") cannot be reached with the Tab key.
+  Use the mouse.
+- **In the Properties of an S3 location whose certificate you trusted,** the keyboard starts on "Forget". Do not press
+  Enter there unless you mean it.
+- **Hebrew text in the fields of a PDF form** can be drawn backwards.
 
 ## Not there yet
 
 Bex is young. These parts do not exist yet:
 
-- **Sound and video** in previews, and the old Word and PowerPoint formats `.doc` and `.ppt`.
-- **Office files exactly as Office shows them.** Text, tables, pictures and charts are there, but line and page breaks
-  can differ.
-- **RAR, CAB and ISO files** do not open in Bex. Open them in File Explorer.
-- **Archives with a password** cannot be opened as folders. Extract asks for the password and unpacks them.
-- **Dragging or copying files out of an open archive.** Extract unpacks them into a folder instead.
+- **Large icons, thumbnails, grouping and the sizes of folders.** The list has one form, with columns.
+- **Sound and video** in previews; animated pictures stand still. The old formats `.doc` and `.ppt`, and Office files
+  with a password, have no preview.
+- **Office files exactly as Office shows them.** Bex draws Word, Excel and PowerPoint files itself, without Office:
+  close to the original, not exact. Charts in Excel files are not drawn, and Bex says so under the sheet. Old `.xls`
+  files show plain numbers without their format, and right-to-left sheets are right in `.xlsx` files only.
+- **RAR, CAB and ISO files** do not open in Bex; it hands them to Windows. New archives are always ZIP.
+- **Dragging files out of an open archive,** or pasting them into another program. Ctrl+C there and Ctrl+V in another
+  folder in Bex works.
+- **Dragging files from S3 to other programs.** Use Download. An upload that loses the server for more than about a
+  minute and a half starts again from the beginning.
 - **A signature** on `bex.exe`, so that Windows does not ask, and **an installer** for those who want one.
-- **Experience on real hardware.** Until now Bex has run in virtual machines only: not on an Intel PC, with network
-  drives only from shares on the same machine, and with S3 only on a small test server. Try it on copies before you trust
-  it with the only version of something.
+- **Experience on real hardware.** Earlier versions run on a few PCs, some of them with Windows 10. Version 0.1.2 itself
+  was tried only in virtual machines with Windows 11 that imitate an Intel processor, with network drives only from
+  shares on the same machine, and with S3 only on small test servers. Try it on copies before you trust it with the only
+  version of something.
 
 ## For developers
 

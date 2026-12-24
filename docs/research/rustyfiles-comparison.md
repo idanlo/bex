@@ -226,7 +226,7 @@ A fork would mainly save the screens. Those are being written tonight: the six m
 
 **Do these first**
 
-1. **You, on a work PC:** run `/Users/idanlo/.cache/bex/reports/office-exact/office-check.ps1` with the three sample files beside it. It takes about two minutes and sends nothing. Then, if IT allows it, try rustyfiles with ten of your own Word and PowerPoint files in the side pane, and one real network drive.
+1. **You, on a work PC:** run `~/.cache/bex/reports/office-exact/office-check.ps1` with the three sample files beside it. It takes about two minutes and sends nothing. Then, if IT allows it, try rustyfiles with ten of your own Word and PowerPoint files in the side pane, and one real network drive.
 2. **Bex, before it touches real files:** finish the S3 upload fix, and items 1 to 3 above.
 3. **Bex:** items 4 and 6.
 
@@ -292,11 +292,11 @@ A fork would mainly save the screens. Those are being written tonight: the six m
 
 **Pictures**
 
-- `/Users/idanlo/.cache/bex/shots/rustyfiles/many-100k.png`
-- `/Users/idanlo/.cache/bex/shots/rustyfiles/explorer-many-100k.png`
-- `/Users/idanlo/.cache/bex/shots/rustyfiles/quicklook-nine-kinds.png`
-- `/Users/idanlo/.cache/bex/shots/foundation-shell-fixes/light-home.png` (Bex's window at 02:33)
-- `/Users/idanlo/.cache/bex/shots/pptx/compare-Q3-Board-Deck.png` (Bex's slides beside LibreOffice's)
+- `~/.cache/bex/shots/rustyfiles/many-100k.png`
+- `~/.cache/bex/shots/rustyfiles/explorer-many-100k.png`
+- `~/.cache/bex/shots/rustyfiles/quicklook-nine-kinds.png`
+- `~/.cache/bex/shots/foundation-shell-fixes/light-home.png` (Bex's window at 02:33)
+- `~/.cache/bex/shots/pptx/compare-Q3-Board-Deck.png` (Bex's slides beside LibreOffice's)
 
 ## 8. How this version was checked
 
