@@ -742,7 +742,8 @@ A tab, opened with "Settings" in See more or the palette. Every change applies a
 | Terminal | Default shell | PowerShell, then the others found | |
 | | Text size | 13 | |
 | | Warn before pasting several lines | On | |
-| About | Version, "Check for updates", "Open source licenses", "Copy diagnostic info" | | |
+| About | Version, "Check for updates", "Copy diagnostic info" | | |
+| | Open-source software in Bex | "Open-source licences" opens the text in the program for text files | |
 
 "File name extensions" is on, unlike in Windows, because hiding them helps malware look like documents.
 
@@ -927,6 +928,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `settings.theme`, `.rowheight`, `.animation`, `.newtab`, `.shell` | The setting's name | `ComboBox` | ComboBox |
 | `settings.extensions`, `.hidden`, `.foldersizes`, `.confirmdelete`, `.restore` | The setting's name | `Switch`, toggled | Button |
 | `settings.tabs.top`, `settings.tabs.side` | "Along the top", "Down the side" | `RadioButton` | RadioButton |
+| `settings.copydiagnostics`, `.licences` | "Copy diagnostic info", "Open-source licences" | `Button` | Button |
 
 Notes for building it:
 
