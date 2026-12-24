@@ -77,7 +77,7 @@ These are targets for the build, not measurements.
 | F11 | Full screen | MS |
 | F5, Ctrl+R | Refresh | MS for F5 |
 | Alt+F4 | Closes the window | MS |
-| Win+E | Belongs to Windows. Bex doesn't take it over | |
+| Win+E | Belongs to Windows and opens File Explorer, unless the person turns on "Open Bex with Win+E" (section 18). Then every press opens a new Bex window, as File Explorer does | |
 
 ### In the list
 
@@ -395,7 +395,7 @@ Enabled when:
 - **Sort:** Name · Date modified · Type · Size — Ascending · Descending — Group by ▸
 - **View:** Extra large icons · Large icons · Medium icons · List · Details · Tiles — Row height ▸ (Compact, Default, Comfortable) · Group by ▸ — File name extensions · Hidden items · Folder sizes — Preview pane (Alt+P). The first group is one choice, the third is on or off for each.
 - **Group by:** None · Name · Date modified · Type · Size.
-- **See more:** Undo move (Ctrl+Z) · Redo — Select all · Select none · Invert selection — Copy as path · Open in terminal · Show in Storage — Properties · Settings.
+- **See more:** Undo move (Ctrl+Z) · Redo — Select all · Select none · Invert selection — Copy as path · Open in terminal · Show in Storage · Open in File Explorer — Properties · Settings.
 
 "Undo" names what it undoes: "Undo move", "Undo rename", "Undo delete".
 
@@ -747,6 +747,7 @@ A tab, opened with "Settings" in See more or the palette. Every change applies a
 | Startup | Open new tabs to | Home · This PC · A folder… · Same as current tab | |
 | | Reopen tabs from last time | On | |
 | | Open folders from other apps in Bex | Off | "File Explorer stays available with Win+E." |
+| | Open Bex with Win+E | Off | "The File Explorer button on the taskbar opens Bex too. File Explorer stays in Start. Turn this off before you delete bex.exe." |
 | Preview | Preview pane | Off | |
 | | Largest file to preview | 100 MB · 20 MB · 1 GB · No limit | |
 | | Preview Office files | On | |
@@ -757,6 +758,14 @@ A tab, opened with "Settings" in See more or the palette. Every change applies a
 | About | Version, "Check for updates", "Open source licenses", "Copy diagnostic info" | | |
 
 "File name extensions" is on, unlike in Windows, because hiding them helps malware look like documents.
+
+**Open Bex with Win+E.** Windows keeps this setting, for this person only; Bex reads it each time the page comes to the front, so the switch always shows whether Win+E opens this `bex.exe`. It applies at once, in both directions.
+
+- Each press opens a new window with one tab at "Open new tabs to", in front and with the keyboard, on the desktop the person looks at. Windows that are open or minimized stay as they are. Presses that come before the window of the last press can be seen open no further ones. When Bex isn't running, a press starts it as usual, with the tabs from last time.
+- The key also decides what the File Explorer button on the taskbar and `explorer` in the Run box open. File Explorer stays in Start, under Win+X, and in Bex as "Open in File Explorer" (See more and the palette): the folder of the tab, or This PC where there is no folder. Folders that other apps open are not changed.
+- When something else has the key, the explanation says so before anything is changed: "Win+E opens Files.App.Launcher.exe now. Turning this on replaces that, and turning it off puts it back." or "Win+E opens another copy of Bex now: D:\Tools\bex.exe. Turn this on to open this one instead."
+- When `bex.exe` was moved or renamed, the next start puts the new path in. While the old file still exists it is another copy, and keeps the key.
+- When Windows refuses, the switch stays off and the explanation says why: "Windows doesn't let Bex change this. It may be locked by your company." or "Windows can't open bex.exe with Win+E from a path this long. Move it to a folder with a shorter one."
 
 ## 19. Status bar
 
@@ -938,7 +947,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `palette`, `palette.input`, `palette.row:0` | "Command palette", "Type a command or folder", the row's text | `Dialog`, `TextInput`, `ListItem` | Window, Edit, ListItem |
 | `settings.nav:appearance` | "Appearance" | `ListItem`, selected | ListItem |
 | `settings.theme`, `.rowheight`, `.animation`, `.newtab`, `.shell` | The setting's name | `ComboBox` | ComboBox |
-| `settings.extensions`, `.hidden`, `.foldersizes`, `.confirmdelete`, `.restore` | The setting's name | `Switch`, toggled | Button |
+| `settings.extensions`, `.hidden`, `.foldersizes`, `.confirmdelete`, `.restore`, `.wine` | The setting's name | `Switch`, toggled | Button |
 | `settings.tabs.top`, `settings.tabs.side` | "Along the top", "Down the side" | `RadioButton` | RadioButton |
 
 Notes for building it:
