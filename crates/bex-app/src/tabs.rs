@@ -111,7 +111,7 @@ pub mod tests {
     use bex_settings::{Connection, Connections, SignIn, Store};
     use bex_ui::{Theme, ThemeChoice};
     use bex_workbench::{Command, WindowRequest, open_window};
-    use gpui::TestAppContext;
+    use gpui::{TestAppContext, TestBackgroundExecutorExt as _};
 
     use super::*;
 
