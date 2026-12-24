@@ -124,15 +124,11 @@ fn what_an_undo_brings_back_is_a_result_again(cx: &mut TestAppContext) {
     let gone = Change::Removed("old report.txt".into(), None);
     f.listing(|listing| listing.dir.apply_in(&at(r"C:\work\sub"), vec![gone]));
     f.until_results(&FOUND[..2]);
-    // The one in the folder is there already, `deep.txt` was never found, and the last one is not below the folder.
+    // Those in the folder are there already, `deep.txt` was never found, and the last folder was not searched.
     f.disk.add_file(&at(r"C:\other\report.txt"), vec![]);
-    let back = [
-        at(r"C:\work\report.txt"),
-        at(r"C:\work\sub\deep.txt"),
-        at(r"C:\work\sub\old report.txt"),
-        at(r"C:\other\report.txt"),
-    ];
-    f.tab.read_with(&f.cx, |tab, cx| tab.find_again(&back, cx));
+    let changed = [r"C:\work", r"C:\work\sub", r"C:\other"].map(at);
+    f.tab
+        .read_with(&f.cx, |tab, cx| tab.find_again(&changed, cx));
     f.until_results(&FOUND);
 }
 
@@ -158,6 +154,11 @@ fn back_from_a_result_leads_to_the_results(cx: &mut TestAppContext) {
     assert_eq!(f.place(), r"C:\work");
     assert_eq!(box_text(&mut f).as_deref(), Some("report"));
     f.until_results(&FOUND);
+    // Whether the Recycle Bin takes them is for the folder to say: this search began before it had answered.
+    let caps = f.tab.read_with(&f.cx, |tab, _| {
+        tab.folder().and_then(|folder| folder.snapshot.caps())
+    });
+    assert!(caps.is_some_and(|caps| caps.write));
     // Forward and back again, and then the folder with what was selected before the search.
     f.navigate(NavigateTo::Forward);
     assert_eq!((f.place(), box_text(&mut f)), (r"C:\work\sub".into(), None));

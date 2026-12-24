@@ -270,7 +270,7 @@ fn show_everywhere(job: &Job, outcome: &Outcome, then: &Then, cx: &mut App) {
     let tabs = Shared::tabs(cx);
     if job.about().direction == Direction::Undo {
         for tab in &tabs {
-            tab.read(cx).find_again(&outcome.results, cx);
+            tab.read(cx).find_again(&outcome.folders, cx);
         }
     }
     for listing in tabs.iter().flat_map(|tab| tab.read(cx).listings()) {
@@ -632,7 +632,7 @@ impl FilesTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(folder) = self.ready().filter(|_| self.changeable().is_some()) else {
+        let Some(folder) = self.folder().filter(|_| self.changeable().is_some()) else {
             return;
         };
         let no_bin = crate::network::no_bin(folder);

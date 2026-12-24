@@ -147,8 +147,16 @@ impl FilesTab {
         self.show_row(0);
     }
 
-    /// What an undo has put back is a result again, if it was one. Nobody watches all the folders that results are in.
-    pub(crate) fn find_again(&self, back: &[Location], cx: &App) {
+    /// The open folder, also while results are shown. A search that began before the folder had answered knows nothing of
+    /// what can be done there.
+    pub(crate) fn folder(&self) -> Option<&Listing> {
+        let behind = self.results.as_ref().map(|search| &search.folder);
+        behind.or(self.listing.as_ref())
+    }
+
+    /// An undo has changed something in these folders. What it has put back is a result again, if it was one: nobody
+    /// watches all the folders that results are in.
+    pub(crate) fn find_again(&self, folders: &[Location], cx: &App) {
         let (Some(search), Some(listing)) = (&self.results, &self.listing) else {
             return;
         };
@@ -158,40 +166,48 @@ impl FilesTab {
             return;
         };
         let top = search.folder.location();
-        let mut plain = Vec::new();
-        let mut back = back.to_vec();
-        back.retain(|at| {
-            let below = at
-                .parent()
-                .is_some_and(|folder| folder.names_below(top).is_some());
-            let name = at.file_name();
-            below && name.is_some_and(|name| matcher.fit(name.as_ref(), &mut plain).is_some())
-        });
+        let mut folders = folders.to_vec();
+        folders.retain(|folder| folder.names_below(top).is_some());
+        if folders.is_empty() {
+            return;
+        }
         let options = listing.snapshot.view().clone();
-        let dir = listing.dir.downgrade();
+        let (dir, cancel) = (listing.dir.downgrade(), search.walk.0.clone());
         let backends = Shared::of(cx).services.backends.clone();
         cx.background_spawn(async move {
-            let mut found = Vec::new();
-            for at in back {
-                let entry = backends.for_location(&at).and_then(|b| b.stat(&at));
-                if let (Ok(entry), Some(folder)) = (entry, at.parent())
-                    && !options.hides(entry.attrs)
-                {
-                    found.push((at.to_key(), folder, entry));
+            let (mut found, mut plain) = (Vec::new(), Vec::new());
+            for folder in folders {
+                let mut here = Vec::new();
+                let listed = backends.for_location(&folder).and_then(|backend| {
+                    backend.list(&folder, &cancel, &mut |mut entries| {
+                        entries.retain(|entry| {
+                            let fits = matcher.fit(entry.name.as_ref(), &mut plain).is_some();
+                            fits && !options.hides(entry.attrs)
+                        });
+                        here.append(&mut entries);
+                        ControlFlow::Continue(())
+                    })
+                });
+                if let Err(error) = listed {
+                    log::debug!("not looked through again: {error}");
                 }
+                found.push((folder, here));
             }
-            let Some(dir) = dir.upgrade().filter(|_| !found.is_empty()) else {
+            let Some(dir) = dir.upgrade().filter(|_| !cancel.is_cancelled()) else {
                 return;
             };
-            // Another search can have found them since.
             let shown = dir.snapshot();
             let slots = shown.slots().iter();
             let there: HashSet<String> = slots
                 .filter_map(|&slot| Some(shown.location_of(slot)?.to_key()))
                 .collect();
-            for (key, folder, entry) in found {
-                if !there.contains(&key) {
-                    dir.push(Arc::new(folder), vec![entry]);
+            for (folder, mut here) in found {
+                here.retain(|entry| {
+                    let at = folder.child(&entry.name, entry.kind);
+                    at.is_some_and(|at| !there.contains(&at.to_key()))
+                });
+                if !here.is_empty() {
+                    dir.push(Arc::new(folder), here);
                 }
             }
         })
