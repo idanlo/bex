@@ -129,6 +129,18 @@ pub trait ByteSource: Send + Sync {
     /// for documents that are no longer shown. Blocks.
     fn release(&self) {}
 
+    /// Bytes of the file that this keeps in memory, for the cache's accounting. Quick: it doesn't wait for a read that
+    /// is going on.
+    fn held_bytes(&self) -> usize {
+        0
+    }
+
+    /// Whether everything that is read stays in memory, because the file can only be read from its start: one inside an
+    /// archive. Read no more of such a source than is shown, even where [`reach`](Self::reach) is [`Reach::Local`].
+    fn keeps_what_it_reads(&self) -> bool {
+        false
+    }
+
     /// Fills `buf` from `offset`, or fails with `UnexpectedEof`.
     fn read_exact_at(
         &self,
@@ -555,6 +567,9 @@ pub trait PagedDoc: Send + Sync {
     }
 
     /// What this holds in memory now, for the cache's accounting. Quick.
+    ///
+    /// **Everything that goes away with it**, also what the source it reads from keeps
+    /// ([`ByteSource::held_bytes`]). The cache knows no more than this number: what is left out is kept without limit.
     fn byte_len(&self) -> usize;
 }
 
@@ -595,6 +610,12 @@ impl std::error::Error for Fail {}
 
 impl From<io::Error> for Fail {
     fn from(error: io::Error) -> Self {
+        if error
+            .get_ref()
+            .is_some_and(|e| e.is::<crate::source::NotHere>())
+        {
+            return Fail::Blocked("placeholder");
+        }
         let ours = error.get_ref().and_then(|e| e.downcast_ref());
         if error.kind() == io::ErrorKind::Interrupted
             || ours.is_some_and(bex_core::Error::is_cancelled)

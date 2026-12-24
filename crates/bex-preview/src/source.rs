@@ -18,13 +18,15 @@ pub use backend::{BlockCache, BlockSource, FolderSource, SpoolSource, open};
 pub use window::WindowReader;
 
 use std::{
-    fs::File,
+    fs::{File, Metadata},
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::Arc,
     time::SystemTime,
 };
 
+use bex_core::path::LocalPath;
+use bex_platform::ZoneMark;
 use parking_lot::RwLock;
 
 use crate::api::{ByteSource, Cancel, Reach};
@@ -41,6 +43,19 @@ fn for_read(error: io::Error) -> io::Error {
         _ => error,
     }
 }
+
+/// The error of a file whose content is not on this computer, when nobody asked for it to be downloaded. `Fail::from`
+/// makes [`Fail::Blocked`](crate::Fail::Blocked)`("placeholder")` of it.
+#[derive(Debug)]
+pub(crate) struct NotHere;
+
+impl std::fmt::Display for NotHere {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the content is not on this computer")
+    }
+}
+
+impl std::error::Error for NotHere {}
 
 /// Bytes in memory. For tests, and for entries taken out of an archive.
 #[derive(Clone)]
@@ -75,12 +90,16 @@ impl ByteSource for MemSource {
     fn reach(&self) -> Reach {
         Reach::Local
     }
+
+    fn held_bytes(&self) -> usize {
+        self.0.len()
+    }
 }
 
 /// A file on a disk or share, read at offsets from any thread without a shared position.
 ///
-/// It opens the file as it is asked to: whoever creates one has already decided that this file may be read (a cloud
-/// placeholder is not, unasked). The length is the one at opening.
+/// [`open`](Self::open) is for a file that may be read whatever happens. [`open_unasked`](Self::open_unasked) never
+/// makes a cloud provider download anything. The length is the one at opening.
 ///
 /// After [`release`](ByteSource::release) the next read opens the file again. If it is not the same file by then, by
 /// size and time, reading fails with `NotFound` rather than mixing two versions.
@@ -90,29 +109,57 @@ pub struct FileSource {
     len: u64,
     modified: Option<SystemTime>,
     reach: Reach,
+    /// Whether it may be downloaded.
+    asked: bool,
+}
+
+/// Opens a file and looks at it. The standard library shares everything on Windows, so others can still rename, change
+/// and delete it.
+fn open_file(path: &Path, asked: bool) -> io::Result<(File, Metadata)> {
+    let file = File::open(path)?;
+    let about = file.metadata()?;
+    #[cfg(windows)]
+    if !asked {
+        use std::os::windows::fs::MetadataExt;
+        // The listing said that it is here, but that may be a while ago. Opening downloads nothing yet, reading would.
+        if !bex_core::Attrs::from_windows(about.file_attributes(), 0).can_read_unasked() {
+            return Err(io::Error::other(NotHere));
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = asked;
+    Ok((file, about))
 }
 
 impl FileSource {
-    /// Opens `path` for reading. `reach` is what the caller knows about where it is.
+    /// Opens `path` for reading, and downloads it if it is only in the cloud: the person has asked for that. `reach` is
+    /// what the caller knows about where it is.
     pub fn open(path: impl Into<PathBuf>, reach: Reach) -> io::Result<Self> {
-        let path = path.into();
-        // The standard library shares everything on Windows, so others can still rename, change and delete the file.
-        let file = File::open(&path)?;
-        let about = file.metadata()?;
+        Self::with(path.into(), reach, true)
+    }
+
+    /// The same for a file that nobody has asked for. If its content is only in the cloud, or has gone there by the
+    /// time it is opened again, that is an error, and nothing is read.
+    pub fn open_unasked(path: impl Into<PathBuf>, reach: Reach) -> io::Result<Self> {
+        Self::with(path.into(), reach, false)
+    }
+
+    fn with(path: PathBuf, reach: Reach, asked: bool) -> io::Result<Self> {
+        let (file, about) = open_file(&path, asked)?;
         Ok(Self {
             file: RwLock::new(Some(file)),
             path,
             len: about.len(),
             modified: about.modified().ok(),
             reach,
+            asked,
         })
     }
 
     fn reopen(&self) -> io::Result<()> {
         let mut slot = self.file.write();
         if slot.is_none() {
-            let file = File::open(&self.path)?;
-            let about = file.metadata()?;
+            let (file, about) = open_file(&self.path, self.asked)?;
             if (about.len(), about.modified().ok()) != (self.len, self.modified) {
                 return Err(io::Error::new(
                     io::ErrorKind::NotFound,
@@ -176,19 +223,8 @@ fn read_file_at(file: &File, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
 /// Whether a file carries the mark of the web: a browser or mail program saved it from the internet. Reads a tiny
 /// stream beside the file, so call it on a worker. Always false where there are no such streams.
 pub fn from_internet(path: &Path) -> bool {
-    if !cfg!(windows) {
-        return false;
-    }
-    let mut stream = path.as_os_str().to_owned();
-    stream.push(":Zone.Identifier");
-    let mut text = Vec::new();
-    let read = File::open(stream).and_then(|file| file.take(4096).read_to_end(&mut text));
-    // Zones: 0 this computer, 1 intranet, 2 trusted, 3 internet, 4 restricted.
-    read.is_ok()
-        && text
-            .split(|&b| b == b'\n')
-            .filter_map(|line| line.trim_ascii().strip_prefix(b"ZoneId="))
-            .any(|zone| matches!(zone, b"3" | b"4"))
+    let mark = LocalPath::from_path(path).map(|path| ZoneMark::read(&path));
+    matches!(mark, Some(Ok(Some(mark))) if mark.is_blocked())
 }
 
 /// A [`ByteSource`] as `Read + Seek`, for zip, spreadsheet and image decoders.
