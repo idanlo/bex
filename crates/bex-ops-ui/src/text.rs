@@ -269,9 +269,20 @@ fn is_all_gone(about: &About, outcome: &Outcome) -> bool {
 }
 
 /// What an operation did in the end, when that is less than it was asked to: of 15 chosen items 12 were moved.
+///
+/// A single folder that is moved with a part left out is still there under its name. One that is deleted with a part left
+/// out isn't gone: only what was in it is, or some of that.
 pub(crate) fn what_was_done(about: &About, outcome: &Outcome, words: &Words) -> Option<String> {
-    (about.items > 1 && outcome.items > 0 && outcome.skipped > 0)
+    let deletes = matches!(about.kind, JobKind::Delete | JobKind::Recycle)
+        && about.direction == Direction::Forward;
+    (about.items > usize::from(!deletes) && outcome.items > 0 && outcome.skipped > 0)
         .then(|| items(outcome.items, words))
+}
+
+/// What an undo takes back of an operation that was stopped: of 5 chosen items 1 was copied. The title of the operation
+/// itself goes on naming what was chosen.
+pub(crate) fn what_was_stopped(about: &About, outcome: &Outcome, words: &Words) -> Option<String> {
+    (about.items > 1 && outcome.items > 0 && outcome.cancelled).then(|| items(outcome.items, words))
 }
 
 /// How many files an undo of this leaves as they are or can't bring back, when it can undo the rest.
@@ -508,6 +519,13 @@ pub(crate) fn second_line(
             match progress.bytes_done + progress.items_done {
                 0 => format!("Can't reach {server}. Still trying…"),
                 _ => format!("Lost the connection to {server}. Still trying…"),
+            }
+        }
+        Phase::Running if let Some(taken) = status.comparing => {
+            let taken = comparing(taken, words);
+            match progress.total_is_final {
+                true => format!("{taken} of {}", words.number(progress.items_total)),
+                false => taken,
             }
         }
         Phase::Running if !progress.total_is_final => match progress.items_total {
@@ -1067,6 +1085,11 @@ pub(crate) fn delete_question(
     )
 }
 
+/// "Comparing names… 1,914": how many of the names are taken where things go, while that is found out.
+pub(crate) fn comparing(taken: u64, words: &Words) -> String {
+    format!("Comparing names… {}", words.number(taken))
+}
+
 /// "2 operations".
 pub(crate) fn operations(count: usize) -> String {
     match count {
@@ -1462,6 +1485,7 @@ mod tests {
             remaining: None,
             lost: Some(at("s3://backups-prod/nightly/plan.iso")),
             untrusted: false,
+            comparing: None,
             active: Duration::from_secs(5),
             questions: 0,
             problems: 0,
@@ -1480,6 +1504,41 @@ mod tests {
         assert_eq!(say(&status), refused);
         status.lost = None;
         assert_eq!(say(&status), "250 MB of 300 MB");
+        status.progress.items_total = 15_000;
+        status.comparing = Some(914);
+        assert_eq!(say(&status), "Comparing names… 914 of 15,000");
+        // The items are still being counted.
+        status.progress.total_is_final = false;
+        assert_eq!(say(&status), "Comparing names… 914");
+    }
+
+    #[test]
+    fn what_was_done_is_counted_and_not_what_was_chosen() {
+        let words = words();
+        let copy = about(JobKind::Copy, 5, Some(r"P:\releases"));
+        let stopped = Outcome {
+            cancelled: true,
+            ..done(1, 10)
+        };
+        let one = Some("1 item".to_owned());
+        assert_eq!(what_was_stopped(&copy, &stopped, &words), one);
+        assert_eq!(what_was_done(&copy, &stopped, &words), None, "its title");
+        assert_eq!(what_was_stopped(&copy, &done(5, 10), &words), None);
+
+        // Everything in the one chosen folder is gone, and the folder is not.
+        let delete = about(JobKind::Delete, 1, None);
+        let left = Outcome {
+            skipped: 1,
+            undo: Undoable::No,
+            not_undoable: 1,
+            ..done(2, 0)
+        };
+        let what = what_was_done(&delete, &left, &words).expect("less than was chosen");
+        assert_eq!(
+            notice(&delete, &what, 0, &left, &words).as_deref(),
+            Some("Deleted 2 items permanently, skipped 1")
+        );
+        assert_eq!(what_was_done(&delete, &done(3, 0), &words), None);
     }
 
     #[test]

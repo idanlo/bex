@@ -519,8 +519,9 @@ impl Backend for LocalBackend {
         let kind = places::drive_kind(&self.root);
         let remote = kind == DriveKind::Network;
         Caps {
-            // Only disks that Windows calls fixed have a bin. USB sticks and shares delete for good.
-            recycle_bin: kind == DriveKind::Fixed,
+            // Only disks that Windows calls fixed have a bin. USB sticks and shares delete for good, and so does Explorer
+            // on a letter that stands for a folder.
+            recycle_bin: kind == DriveKind::Fixed && !places::is_substituted(&self.root),
             watch: kind != DriveKind::Optical,
             rename: true,
             set_times: true,

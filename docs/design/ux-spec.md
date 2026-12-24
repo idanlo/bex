@@ -540,6 +540,7 @@ Items that have arrived in the folder on screen show up as they finish and are s
 | State | Second line | Action |
 | --- | --- | --- |
 | Getting ready | "Counting items… 1,914" | Cancel |
+| Comparing names | "Comparing names… 1,914 of 15,000" while the only thing that happens is that files with the same names are found. The status bar says "Comparing names… 1,914" in place of the meter and "1 operation" | Pause, Cancel |
 | Running | Amount, speed, time left | Pause, Cancel |
 | Waiting | "Waiting for another operation on Projects (P:)" | "Start now" |
 | Server doesn't answer | "Lost the connection to \\files01. Still trying…", or "Can't reach \\files01. Still trying…" while nothing is done yet. For a server whose certificate is refused: "The certificate of backups-prod isn't trusted. Still trying…", and trusting it in a tab lets the operation go on. No speed and no time left. For S3 it names the bucket | Pause, Cancel |
@@ -575,7 +576,7 @@ Files without a conflict are copied first. Then one dialog asks about the rest.
 - Delete moves to the Recycle Bin without asking, unless the setting says to: "Move 12 items to the Recycle Bin?" with "Move to Recycle Bin" and "Cancel".
 - Shift+Delete always asks. One item: "Delete “report.pdf” permanently? You can't undo this." Several: "Delete 12 items (148 MB) permanently? You can't undo this." Buttons "Delete permanently" and "Cancel". Focus starts on Cancel.
 - For the double-click time after a click opened a dialog, the dialog ignores the pointer: the second half of a double click must not answer a question that nobody has read. Nor does the second half of a double click on an answer reach what was behind the button.
-- Where there is no Recycle Bin, one question for all of them: "Delete 12 items permanently? They're on a network drive, which has no Recycle Bin. You can't undo this." Other reasons: "It's on a drive that has no Recycle Bin." "It's too large for the Recycle Bin." "It's in S3, which has no Recycle Bin." and, for several reasons, "The Recycle Bin can't take them." Same buttons, and focus starts on Cancel. What the Recycle Bin does take goes there without waiting for the answer.
+- Where there is no Recycle Bin, one question for all of them: "Delete 12 items permanently? They're on a network drive, which has no Recycle Bin. You can't undo this." Other reasons: "It's on a drive that has no Recycle Bin." (also on a letter made with `subst`: File Explorer deletes for good there too) "It's too large for the Recycle Bin." "It's in S3, which has no Recycle Bin." and, for several reasons, "The Recycle Bin can't take them." Same buttons, and focus starts on Cancel. What the Recycle Bin does take goes there without waiting for the answer.
 
 ### Problems
 
@@ -611,6 +612,7 @@ Undo and redo cover move, copy, rename, new folder or file, delete to the Recycl
 - The next Ctrl+Z counts only when the person can have read that: one that comes within a second does nothing, and starts that second again. So neither pressing it twice nor holding it down undoes something older. The same goes after "“report.pdf” has changed since."
 - A copy that replaced another file stays, because the other one is gone. That is said at once: "Copied 5 items. Undo won't bring back the 3 files it replaced." and afterwards: "Undid copy of 5 items, except 3 that replaced other files". What was moved goes back in any case: "Undid move of 5 items. The 3 files it replaced can't be brought back." For a delete: "Deleted 5 items. Undo won't bring back the one that was deleted permanently."
 - When every file replaced another one, there is no "Undo", and the count is said all the same: "Copied plan.txt. It replaced 1 file, which can't be brought back." or "Copied 3 items. It replaced 3 files, which can't be brought back." For S3: "Copied plan.txt. It replaced 1 file. Nothing in S3 can be undone." It also stands behind "Stopped copying after 3 items" and behind a problem.
+- Of an operation that was stopped, it names what was done and not what was chosen: "Stopped copying after 1 item" and then "Undid copy of 1 item".
 - When it doesn't work now but may later, it can be tried again: "Can't undo the move. Bex can't reach \\files01."
 - "Can't undo the delete. “report.pdf” isn't in the Recycle Bin any more."
 - Undoing a copy where there is no Recycle Bin asks first: "Delete 3 items permanently? Undoing the copy removes them. They're on a network drive, which has no Recycle Bin. You can't undo this."

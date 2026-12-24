@@ -24,6 +24,7 @@ use crate::{
         Answer, Ask, Direction, JobKind, OnConflict, OnError, Outcome, Question, QuestionId,
         Undoable,
     },
+    there::There,
     work::{Act, Goal, Item, Naming, Placed},
 };
 
@@ -99,6 +100,9 @@ pub struct Status {
     pub lost: Option<Location>,
     /// Whether that is because its certificate isn't trusted. Trusting it in a tab lets the job go on.
     pub untrusted: bool,
+    /// While names are compared with those in the folder that things go into, and nothing else happens: how many files
+    /// have a name that is taken there, so far. The question about them comes at the end.
+    pub comparing: Option<u64>,
     /// How long it has worked, without pauses and waiting.
     pub active: Duration,
     /// Open questions.
@@ -136,6 +140,8 @@ pub(crate) struct Inner {
     /// The folders that may come back from the bin with what is known to be in them.
     pub had: Mutex<Vec<(Location, Content)>>,
     pub placed: Mutex<Placed>,
+    /// What is known of the folders that things go into.
+    pub there: There,
     /// The job this one takes back.
     pub undoes: Mutex<Option<Record>>,
     /// The job that this one undoes or does again.
@@ -165,8 +171,10 @@ impl Job {
     pub fn status(&self) -> Status {
         let job = &self.0;
         let progress = job.progress();
+        let comparing;
         let (phase, lost, untrusted, silent, active, skipped, skipped_bytes, questions, problems) = {
             let mut state = job.state.lock();
+            comparing = state.comparing();
             (
                 state.public_phase(&job.ctl),
                 state.lost(progress),
@@ -212,9 +220,11 @@ impl Job {
             }
             _ => None,
         };
+        let speed = if is_moving { eta.bytes_per_second() } else { 0 };
         Status {
             remaining: is_moving.then(|| eta.remaining()).flatten(),
-            speed: if is_moving { eta.bytes_per_second() } else { 0 },
+            speed,
+            comparing: comparing.filter(|_| is_moving && speed == 0),
             phase,
             untrusted: untrusted && lost.is_some(),
             lost,

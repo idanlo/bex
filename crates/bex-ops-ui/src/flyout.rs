@@ -189,6 +189,10 @@ impl Flyout {
             let bar = match (phase, row.status.fraction) {
                 // How much there is is not known yet.
                 (Phase::Running, None) => ProgressBar::waiting(progress, title.clone()),
+                // It would stand at its beginning until all names are compared.
+                (Phase::Running, _) if row.status.comparing.is_some() => {
+                    ProgressBar::waiting(progress, title.clone())
+                }
                 (_, fraction) => {
                     ProgressBar::new(progress, title.clone(), fraction.unwrap_or_default())
                 }

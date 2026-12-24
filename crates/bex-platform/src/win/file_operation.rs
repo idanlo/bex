@@ -127,6 +127,7 @@ impl Bin {
     fn of(path: &LocalPath) -> Result<Option<Self>> {
         if path.is_root()
             || places::drive_kind(&path.root()) != DriveKind::Fixed
+            || places::is_substituted(&path.root())
             || has_odd_name(path)
         {
             return Ok(None);
@@ -156,7 +157,7 @@ impl Bin {
             GetVolumeNameForVolumeMountPointW(PCWSTR(mount.as_ptr()), &mut volume)
         };
         if named.is_err() {
-            return Ok(None); // a letter that stands for a folder (`subst`)
+            return Ok(None); // a disk that Windows has no name for, such as some that are only in memory
         }
         let bins = LocalPath::parse(&text(&mount)).and_then(|at| at.join(&name("$Recycle.Bin")));
         if bins.is_none_or(|bins| path.is_inside(&bins)) {
@@ -1298,6 +1299,31 @@ mod tests {
             WindowsRecycleBin.can_recycle(&share).unwrap(),
             Recyclable::NoBin
         );
+    }
+
+    /// Asking for the volume of such a folder fails, and the shell would delete for good.
+    #[test]
+    fn no_bin_on_a_letter_that_stands_for_a_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join("a.txt"), "a").unwrap();
+        let free = ('G'..='Y').rev().find(|&letter| {
+            let root = LocalPath::parse(&format!(r"{letter}:\")).unwrap();
+            places::drive_kind(&root) == DriveKind::Unknown
+        });
+        let letter = format!("{}:", free.unwrap());
+        let subst = |what: &std::ffi::OsStr| {
+            let mut command = std::process::Command::new("subst");
+            assert!(command.arg(&letter).arg(what).status().unwrap().success());
+        };
+        subst(folder.path().as_os_str());
+        let file = LocalPath::parse(&format!(r"{letter}\a.txt")).unwrap();
+        let answer = WindowsRecycleBin.can_recycle(&file);
+        let recycled = WindowsRecycleBin.recycle(&[file], &JobCtl::new());
+        subst("/d".as_ref());
+        assert_eq!(answer.unwrap(), Recyclable::NoBin);
+        let refused = recycled.unwrap().remove(0).result.unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::Unsupported);
+        assert!(folder.path().join("a.txt").exists());
     }
 
     #[test]
