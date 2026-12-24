@@ -10,3 +10,21 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+bex-archive.workspace = true
+bex-core.workspace = true
+bex-ops.workspace = true
+bex-platform.workspace = true
+bex-settings.workspace = true
+bex-ui.workspace = true
+bex-workbench.workspace = true
+anyhow.workspace = true
+futures.workspace = true
+gpui.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+raw-window-handle.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true

@@ -36,19 +36,45 @@ pub const EXTENDED_NAME: usize = 88;
 /// All entries in a buffer, without `.` and `..`. Stops at anything that makes no sense.
 pub fn read(buffer: &[u8], class: Class) -> Vec<Entry> {
     let mut entries = Vec::with_capacity(buffer.len() / 160); // about right for names of 30 characters
+    each(buffer, class, &mut |entry| entries.push(entry));
+    entries
+}
+
+/// The same one by one.
+pub fn each(buffer: &[u8], class: Class, found: &mut dyn FnMut(Entry)) {
     let mut units = Vec::with_capacity(260);
     let mut at = 0;
     while let Some(record) = buffer.get(at..) {
         let Some((next, entry)) = read_one(record, class, &mut units) else {
             break;
         };
-        entries.extend(entry);
+        if let Some(entry) = entry {
+            found(entry);
+        }
         if next == 0 {
             break;
         }
         at += next;
     }
-    entries
+}
+
+/// Whether the listing says that a file with something in it takes nothing, and nothing says why.
+///
+/// Files that Windows compressed for its own `CompactOS`, or somebody with `compact /exe`, have their content in a
+/// stream that isn't counted here. Some servers say 0 for everything.
+pub fn is_unexplained(entry: &Entry) -> bool {
+    let reasons = Attrs::SPARSE | Attrs::COMPRESSED | Attrs::DEHYDRATED | Attrs::REPARSE_POINT;
+    entry.allocated == Some(0) && entry.size > 0 && !entry.attrs.intersects(reasons)
+}
+
+/// Whether the bytes on the disk may be from when the file was still empty.
+///
+/// NTFS writes them into the folder when the length of a file changes, but not when data later comes into a hole of a
+/// sparse file.
+pub fn may_be_old(entry: &Entry) -> bool {
+    entry.attrs.contains(Attrs::SPARSE)
+        && !entry.attrs.is_dehydrated()
+        && entry.allocated.is_some_and(|bytes| bytes < entry.size)
 }
 
 /// A number at an offset in what Windows filled. `None` if it isn't all in there.
@@ -207,6 +233,36 @@ mod tests {
                 (class == Class::Extended).then_some(4)
             );
         }
+    }
+
+    #[test]
+    fn numbers_that_need_another_look() {
+        let file = |attributes: u32, size: i64, allocated: i64| {
+            Facts {
+                attributes,
+                tag: 0,
+                size,
+                allocated: Some(allocated),
+                modified: 0,
+                created: 0,
+                id: None,
+            }
+            .entry()
+        };
+        let doubts = |entry: Entry| (is_unexplained(&entry), may_be_old(&entry));
+        // Attributes: archive, folder, sparse, compressed, reparse point, offline, recall on data access.
+        assert_eq!(doubts(file(0x20, 9000, 12288)), (false, false));
+        assert_eq!(doubts(file(0x20, 0, 0)), (false, false));
+        assert_eq!(doubts(file(0x20, 9000, 0)), (true, false));
+        assert_eq!(doubts(file(0x10, 9000, 0)), (false, false));
+        assert_eq!(doubts(file(0x220, 90_000, 0)), (false, true));
+        assert_eq!(doubts(file(0x220, 90_000, 65536)), (false, true));
+        assert_eq!(doubts(file(0x220, 90_000, 131_072)), (false, false));
+        assert_eq!(doubts(file(0x820, 90_000, 4096)), (false, false));
+        assert_eq!(doubts(file(0x820, 90_000, 0)), (false, false));
+        assert_eq!(doubts(file(0x420, 90_000, 0)), (false, false));
+        // Only in the cloud. What takes nothing there is right, and it is best left alone.
+        assert_eq!(doubts(file(0x40_1620, 90_000, 0)), (false, false));
     }
 
     #[test]

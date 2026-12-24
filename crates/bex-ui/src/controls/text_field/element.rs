@@ -7,7 +7,7 @@ use gpui::{
     Window, fill, point, px, relative, size,
 };
 
-use super::{Drawn, FieldLook, TextField};
+use super::{Drawn, FieldLook, TextField, letters::Letters};
 use crate::{ActiveTheme as _, ShowAs};
 
 const CARET_WIDTH: Pixels = px(1.);
@@ -100,7 +100,7 @@ impl TextField {
 
 impl Element for TextLine {
     type RequestLayoutState = ();
-    type PrepaintState = ShapedLine;
+    type PrepaintState = (ShapedLine, Letters);
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -138,14 +138,24 @@ impl Element for TextLine {
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) -> ShapedLine {
+    ) -> (ShapedLine, Letters) {
         let line = self.shape(window, cx);
+        // The placeholder has no places for a caret.
+        let shown = self.field.read(cx).shown();
+        let letters = if shown.is_empty() {
+            Letters::default()
+        } else {
+            Letters::new(&shown, &line)
+        };
         self.field.update(cx, |field, _| {
             let hidden = line.width() + CARET_WIDTH - bounds.size.width;
-            field.scroll = if hidden <= px(0.) || !field.focus_handle.is_focused(window) {
+            field.scroll = if hidden <= px(0.) {
                 px(0.)
+            } else if !field.focus_handle.is_focused(window) {
+                // The beginning of the text, which in Hebrew is on the right.
+                letters.caret(0).min(hidden)
             } else {
-                let caret = line.x_for_index(field.to_shown(field.buffer.caret()));
+                let caret = letters.caret(field.to_shown(field.buffer.caret()));
                 field
                     .scroll
                     .min(caret)
@@ -153,11 +163,11 @@ impl Element for TextLine {
                     .clamp(px(0.), hidden)
             };
             field.drawn = Some(Drawn {
-                line: line.clone(),
+                letters: letters.clone(),
                 bounds,
             });
         });
-        line
+        (line, letters)
     }
 
     fn paint(
@@ -166,25 +176,32 @@ impl Element for TextLine {
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut (),
-        line: &mut ShapedLine,
+        (line, letters): &mut (ShapedLine, Letters),
         window: &mut Window,
         cx: &mut App,
     ) {
         let field = self.field.read(cx);
         let colors = cx.theme().colors;
         let left = bounds.left() - field.scroll;
-        let x = |offset: usize| left + line.x_for_index(field.to_shown(offset));
         let focus_handle = field.focus_handle(cx);
         let selection = field.buffer.selection();
-        let selected = (field.selection_shows(window) && !selection.is_empty()).then(|| {
-            fill(
-                Bounds::from_corners(
-                    point(x(selection.start), bounds.top()),
-                    point(x(selection.end), bounds.bottom()),
-                ),
-                colors.system_accent_color,
-            )
-        });
+        let selected: Vec<_> = if field.selection_shows(window) && !selection.is_empty() {
+            letters
+                .cover(&(field.to_shown(selection.start)..field.to_shown(selection.end)))
+                .into_iter()
+                .map(|part| {
+                    fill(
+                        Bounds::from_corners(
+                            point(left + part.start, bounds.top()),
+                            point(left + part.end, bounds.bottom()),
+                        ),
+                        colors.system_accent_color,
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let caret = (selection.is_empty()
             && field.caret_on
             && focus_handle.is_focused(window)
@@ -192,7 +209,8 @@ impl Element for TextLine {
         .then(|| {
             // On a whole device pixel, or the line is blurred over two.
             let scale = window.scale_factor();
-            let x = px((f32::from(x(field.buffer.caret())) * scale).round() / scale);
+            let x = left + letters.caret(field.to_shown(field.buffer.caret()));
+            let x = px((f32::from(x) * scale).round() / scale);
             fill(
                 Bounds::new(
                     point(x, bounds.top()),
@@ -210,8 +228,8 @@ impl Element for TextLine {
         );
         let line_height = window.line_height();
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            if let Some(selected) = selected {
-                window.paint_quad(selected);
+            for part in selected {
+                window.paint_quad(part);
             }
             line.paint(
                 point(left, bounds.top()),

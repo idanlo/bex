@@ -22,17 +22,21 @@ mod dialog;
 mod menu;
 
 pub use dialog::{Dialog, DialogAnswer, show_dialog};
+pub(crate) use menu::present as present_menu;
 pub use menu::{LazyEntries, Menu, MenuEntry, MenuItem, MenuItemKind, MenuOptions, show_menu};
 
 use std::{collections::HashMap, time::Duration};
 
-use bex_ui::{ActiveTheme as _, Elevation, TooltipLayer, metrics, motion};
+use bex_ui::{
+    ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, Elevation, MenuKey, TooltipLayer, metrics,
+    motion::{self, Entrance, Side},
+};
 use gpui::{
-    Anchor, AnyElement, AnyView, App, AppContext as _, Bounds, Context, DismissEvent, Entity,
-    EntityId, FocusHandle, Global, InteractiveElement as _, IntoElement, KeystrokeEvent,
-    ManagedView, MouseButton, ParentElement as _, Pixels, Point, Render, SharedString, Styled as _,
-    Subscription, Window, WindowControlArea, WindowId, anchored, div, point,
-    prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, AnyView, App, AppContext as _, Bounds, Context, DismissEvent,
+    DispatchPhase, Entity, EntityId, FocusHandle, Global, InteractiveElement as _, IntoElement,
+    KeystrokeEvent, ManagedView, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement as _,
+    Pixels, PlatformInput, Point, Render, SharedString, Size, Styled as _, Subscription, Window,
+    WindowControlArea, WindowId, anchored, canvas, div, point, prelude::FluentBuilder as _, px,
 };
 
 use crate::{
@@ -50,8 +54,11 @@ const MENU_TRAVEL: Pixels = px(4.);
 pub enum Placement {
     /// Under a button, left edges aligned. Above it when there is no room below.
     Below(Bounds<Pixels>),
-    /// With its top left corner at a point: a context menu at the pointer.
+    /// With a corner at a point: a context menu at the pointer. It opens to the lower right, and to the other side where
+    /// there is no room, as in Windows.
     At(Point<Pixels>),
+    /// With its top left corner here, moved inwards as far as the window needs: the choices of a dropdown over its box.
+    Over(Point<Pixels>),
     /// Exactly here.
     Fixed(Bounds<Pixels>),
     /// In the middle of the window.
@@ -184,6 +191,7 @@ struct Layer {
     id: OverlayId,
     view: AnyView,
     options: OverlayOptions,
+    is_menu: bool,
     /// Around the view. Focus is "in the overlay" when it is in here.
     container: FocusHandle,
     /// The view's own handle, which got the keyboard first.
@@ -192,14 +200,43 @@ struct Layer {
     return_to: Option<FocusHandle>,
     /// A key opened it, so it does not fade in.
     at_once: bool,
+    entrance: Entrance,
+    /// Where it was drawn last.
+    drawn_at: BoundsProbe,
     closing: bool,
     _dismissed: Subscription,
+}
+
+impl Layer {
+    /// The side it comes from: that of its button or of the pointer. A menu goes to the other side where there is no
+    /// room, and only the window knows that. It tells with the first frame, in which the menu can't be seen yet.
+    fn comes_from(&self) -> Side {
+        let opener = match self.options.placement {
+            Placement::Below(button) => button.center().y,
+            Placement::At(pointer) => pointer.y,
+            _ => return Side::Above,
+        };
+        let drawn_at = self.drawn_at.bounds();
+        if drawn_at.size.height > px(0.) && drawn_at.center().y < opener {
+            Side::Below
+        } else {
+            Side::Above
+        }
+    }
+}
+
+/// A right press that closed an overlay, on its way to what was behind the overlay.
+struct Repeat {
+    press: MouseDownEvent,
+    /// The button is up again. A tap on a touchpad takes no time at all.
+    release: Option<MouseUpEvent>,
 }
 
 /// The overlays of one window, bottom to top.
 pub struct OverlayStack {
     layers: Vec<Layer>,
     next_id: usize,
+    repeat: Option<Repeat>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -251,6 +288,7 @@ impl OverlayStack {
         Self {
             layers: Vec::new(),
             next_id: 0,
+            repeat: None,
             _subscriptions: [
                 cx.observe_window_activation(window, |stack, window, cx| {
                     if !window.is_window_active() {
@@ -285,19 +323,28 @@ impl OverlayStack {
             },
         );
         let focus = view.read(cx).focus_handle(cx);
+        let view = AnyView::from(view);
         let mut return_to = None;
         if options.takes_focus {
             return_to = window.focused(cx);
             window.focus(&focus, cx);
         }
+        let at_once = options.motion == OverlayMotion::Dialog && window.last_input_was_keyboard();
         self.layers.push(Layer {
             id,
             focus,
-            view: view.into(),
+            is_menu: view.clone().downcast::<Menu>().is_ok(),
+            view,
             options,
             container: cx.focus_handle(),
             return_to,
-            at_once: options.motion == OverlayMotion::Dialog && window.last_input_was_keyboard(),
+            at_once,
+            entrance: if at_once {
+                Entrance::complete()
+            } else {
+                Entrance::new()
+            },
+            drawn_at: BoundsProbe::new(),
             closing: false,
             _dismissed: dismissed,
         });
@@ -326,6 +373,12 @@ impl OverlayStack {
     #[cfg(test)]
     pub(crate) fn drawn(&self) -> usize {
         self.layers.len()
+    }
+
+    /// How much of the topmost one its entrance has shown.
+    #[cfg(test)]
+    pub(crate) fn progress(&self) -> Option<f32> {
+        self.layers.last().map(|layer| layer.entrance.progress())
     }
 
     /// Whether something that is open has the keyboard, and will give it back.
@@ -526,6 +579,7 @@ impl OverlayStack {
             .track_focus(&layer.container)
             .tab_group()
             .rounded(metrics::OVERLAY_CORNER_RADIUS)
+            .probe_bounds(&layer.drawn_at)
             .when(!layer.closing, |content| content.occlude())
             .when(
                 !options.blocks_pointer && options.closes_on_press_outside,
@@ -535,8 +589,14 @@ impl OverlayStack {
                     }))
                 },
             )
+            .when(layer.is_menu, menu::with_keys)
             .on_action(cx.listener(move |stack, _: &Dismiss, window, cx| {
-                stack.remove(id, Reason::of(&options, window), window, cx);
+                // Esc closes the submenu it is in and leaves the menu.
+                if window.is_action_available(&MenuKey::Dismiss, cx) {
+                    window.dispatch_action(Box::new(MenuKey::Dismiss), cx);
+                } else {
+                    stack.remove(id, Reason::of(&options, window), window, cx);
+                }
             }))
             .on_action(cx.listener(move |stack, _: &FocusNext, window, cx| {
                 stack.cycle_focus(id, true, window, cx);
@@ -562,30 +622,34 @@ impl OverlayStack {
             )
         };
 
+        let entrance = &layer.entrance;
+        let travel = Some(layer.comes_from().travel(MENU_TRAVEL));
         let content = match (options.motion, layer.closing) {
-            (OverlayMotion::Menu, false) => motion::fade_in(
+            (OverlayMotion::Menu, false) => entrance.fade_in(
                 ("overlay-in", id.0),
                 motion::DURATION_MENU_IN,
-                motion::Side::Above,
-                MENU_TRAVEL,
+                travel,
                 shadow,
                 content,
             ),
-            (OverlayMotion::Menu, true) => motion::fade_out(
+            (OverlayMotion::Menu, true) => entrance.fade_out(
                 ("overlay-out", id.0),
                 motion::DURATION_MENU_OUT,
+                travel,
                 shadow,
                 content,
             ),
-            (OverlayMotion::Dialog, false) if fades => motion::fade_in_place(
+            (OverlayMotion::Dialog, false) if fades => entrance.fade_in(
                 ("overlay-in", id.0),
                 motion::DURATION_DIALOG_IN,
+                None,
                 shadow,
                 content,
             ),
-            (OverlayMotion::Dialog, true) => motion::fade_out(
+            (OverlayMotion::Dialog, true) => entrance.fade_out(
                 ("overlay-out", id.0),
                 motion::DURATION_DIALOG_OUT,
+                None,
                 shadow,
                 content,
             ),
@@ -601,7 +665,13 @@ impl OverlayStack {
                 .child(content)
                 .into_any_element(),
             Placement::At(position) => anchored()
-                .position(position)
+                .attach(Bounds::new(position, Size::default()), Anchor::BottomRight)
+                .anchor(Anchor::TopLeft)
+                .snap_to_window_with_margin(metrics::OVERLAY_WINDOW_MARGIN)
+                .child(content)
+                .into_any_element(),
+            Placement::Over(corner) => anchored()
+                .position(corner)
                 .snap_to_window_with_margin(metrics::OVERLAY_WINDOW_MARGIN)
                 .child(content)
                 .into_any_element(),
@@ -636,15 +706,17 @@ impl OverlayStack {
                 .size_full()
                 .bg(theme.colors.smoke_fill_color_default);
             match layer.closing {
-                true => motion::fade_out(
+                true => entrance.fade_out(
                     ("smoke-out", id.0),
                     motion::DURATION_DIALOG_OUT,
+                    None,
                     Vec::new(),
                     smoke,
                 ),
-                false if fades => motion::fade_in_place(
+                false if fades => entrance.fade_in(
                     ("smoke-in", id.0),
                     motion::DURATION_DIALOG_IN,
+                    None,
                     Vec::new(),
                     smoke,
                 ),
@@ -658,16 +730,26 @@ impl OverlayStack {
             .left_0()
             .size_full()
             .when(options.blocks_pointer && !layer.closing, |sheet| {
-                sheet
-                    .occlude()
-                    .on_any_mouse_down(cx.listener(move |stack, _, window, cx| {
+                sheet.occlude().on_any_mouse_down(cx.listener(
+                    move |stack, press: &MouseDownEvent, window, cx| {
                         // The keyboard stays in the overlay, whatever is under the pointer.
                         window.prevent_default();
                         cx.stop_propagation();
                         if options.closes_on_press_outside {
-                            stack.remove(id, Reason::Fades, window, cx);
+                            // The right button asks for the menu of what is there now.
+                            let asks_again = press.button == MouseButton::Right;
+                            let reason = if asks_again {
+                                Reason::Immediate
+                            } else {
+                                Reason::Fades
+                            };
+                            stack.remove(id, reason, window, cx);
+                            if asks_again {
+                                stack.press_again(press.clone(), window, cx);
+                            }
                         }
-                    }))
+                    },
+                ))
             })
             .children(smoke)
             // A window can still be moved while it waits for an answer. The strip hides the sheet below it, which would
@@ -686,6 +768,59 @@ impl OverlayStack {
             })
             .child(placed)
             .into_any_element()
+    }
+
+    /// Repeats a press that an overlay took, for what was behind the overlay.
+    fn press_again(&mut self, press: MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.repeat = Some(Repeat {
+            press,
+            release: None,
+        });
+        let stack = cx.weak_entity();
+        // Until the next frame is drawn, the overlay is still what is under the pointer. The first call comes before that
+        // frame and the second one after it.
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| {
+                let repeat = stack.update(cx, |stack, _| stack.repeat.take());
+                let Ok(Some(Repeat { press, release })) = repeat else {
+                    return;
+                };
+                window.dispatch_event(PlatformInput::MouseDown(press), cx);
+                if let Some(release) = release {
+                    window.dispatch_event(PlatformInput::MouseUp(release), cx);
+                }
+            });
+        });
+    }
+
+    /// Keeps a release back that comes before its press is repeated. What opens its menu when the button comes up would
+    /// get the two in the wrong order, and open nothing.
+    ///
+    /// It is always there, because a listener that a press adds hears only what comes after the next frame.
+    fn catch_release(cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let stack = cx.weak_entity();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                window.on_mouse_event(move |release: &MouseUpEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture || release.button != MouseButton::Right {
+                        return;
+                    }
+                    let caught = stack.update(cx, |stack, _| match &mut stack.repeat {
+                        Some(repeat) => {
+                            repeat.release = Some(release.clone());
+                            true
+                        }
+                        None => false,
+                    });
+                    if caught.unwrap_or(false) {
+                        cx.stop_propagation();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
     }
 
     /// Tab inside an overlay. It goes around instead of leaving.
@@ -747,6 +882,7 @@ impl Render for OverlayStack {
             .when(!layers.is_empty(), |stack| {
                 stack.absolute().top_0().left_0().size_full()
             })
+            .child(Self::catch_release(cx))
             .children(layers)
     }
 }

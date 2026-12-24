@@ -1,0 +1,420 @@
+//! What can be asked for, and what can be asked back.
+
+use std::time::Duration;
+
+use bex_core::{
+    entry::{Entry, Time},
+    error::Error,
+    location::Location,
+    name::Name,
+};
+use bex_platform::Owner;
+use serde::{Deserialize, Serialize};
+
+/// An item to work on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Source {
+    /// Where it is.
+    pub at: Location,
+    /// What the listing said about it. Saves a request on S3 and in archives. Items on disks are looked at again
+    /// anyway, because that is quick and a listing may be old.
+    pub entry: Option<Entry>,
+}
+
+impl Source {
+    /// An item with what a listing knows about it.
+    pub fn new(at: Location, entry: Entry) -> Self {
+        let entry = Some(entry);
+        Self { at, entry }
+    }
+}
+
+impl From<Location> for Source {
+    fn from(at: Location) -> Self {
+        Self { at, entry: None }
+    }
+}
+
+/// What to do when something has the name already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnConflict {
+    /// Leave the item for later, go on with the rest, and ask.
+    Ask,
+    /// Replace the file that is there. The old one stays complete until the new one is.
+    Replace,
+    /// Leave the item out.
+    Skip,
+    /// Give the new one a number: `report (2).pdf`.
+    KeepBoth,
+    /// Replace what is older than the new one, and leave out the rest.
+    ReplaceOlder,
+    /// Report it as a [`ProblemKind::NameTaken`] and don't ask. Usual for renaming, where the person types again.
+    Fail,
+}
+
+/// What to do when an item can't be done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnError {
+    /// Leave the item for later, go on with the rest, and ask.
+    Ask,
+    /// Leave the item out and list it in [`Outcome::problems`]. A full disk or a lost connection ends the job.
+    Skip,
+}
+
+/// Something to do. Build it with one of the functions, then hand it to [`Engine::start`](crate::Engine::start).
+///
+/// ```
+/// # use bex_core::location::Location;
+/// # use bex_ops::{OnConflict, Request};
+/// # let at = |text| Location::parse(text).unwrap();
+/// let request = Request::copy([at(r"C:\a.txt"), at(r"C:\photos")], at(r"D:\backup"))
+///     .on_conflict(OnConflict::ReplaceOlder);
+/// ```
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub(crate) what: What,
+    pub(crate) on_conflict: OnConflict,
+    pub(crate) on_error: OnError,
+    pub(crate) now: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum What {
+    Copy(Vec<Source>, Location),
+    Move(Vec<Source>, Location),
+    Recycle(Vec<Source>),
+    Delete(Vec<Source>),
+    Rename(Vec<(Source, Name)>),
+    NewFolder(Location, Name),
+    NewFile(Location, Name),
+}
+
+impl Request {
+    fn new(what: What, on_conflict: OnConflict) -> Self {
+        Self {
+            what,
+            on_conflict,
+            on_error: OnError::Ask,
+            now: false,
+        }
+    }
+
+    /// Copies items into a folder. Into the folder they are in, they become `report - Copy.pdf`.
+    pub fn copy<S: Into<Source>>(items: impl IntoIterator<Item = S>, to: Location) -> Self {
+        let items = items.into_iter().map(Into::into).collect();
+        Self::new(What::Copy(items, to), OnConflict::Ask)
+    }
+
+    /// Moves items into a folder.
+    pub fn move_to<S: Into<Source>>(items: impl IntoIterator<Item = S>, to: Location) -> Self {
+        let items = items.into_iter().map(Into::into).collect();
+        Self::new(What::Move(items, to), OnConflict::Ask)
+    }
+
+    /// Deletes items in a way that can be undone. Never for good: where there is no bin, that is a
+    /// [`ProblemKind::NoRecycleBin`].
+    pub fn recycle<S: Into<Source>>(items: impl IntoIterator<Item = S>) -> Self {
+        Self::new(
+            What::Recycle(items.into_iter().map(Into::into).collect()),
+            OnConflict::Ask,
+        )
+    }
+
+    /// Deletes items for good, read-only ones too. The person has to have said so before.
+    pub fn delete<S: Into<Source>>(items: impl IntoIterator<Item = S>) -> Self {
+        Self::new(
+            What::Delete(items.into_iter().map(Into::into).collect()),
+            OnConflict::Ask,
+        )
+    }
+
+    /// Gives an item another name. If that is taken, the job ends with a [`ProblemKind::NameTaken`].
+    pub fn rename(item: impl Into<Source>, name: Name) -> Self {
+        Self::rename_many([(item.into(), name)])
+    }
+
+    /// Gives several items other names, in this order.
+    pub fn rename_many(items: impl IntoIterator<Item = (Source, Name)>) -> Self {
+        Self::new(What::Rename(items.into_iter().collect()), OnConflict::Fail)
+    }
+
+    /// Makes an empty folder. If the name is taken it gets a number: `New folder (2)`.
+    pub fn new_folder(inside: Location, name: Name) -> Self {
+        Self::new(What::NewFolder(inside, name), OnConflict::KeepBoth)
+    }
+
+    /// Makes an empty file. If the name is taken it gets a number.
+    pub fn new_file(inside: Location, name: Name) -> Self {
+        Self::new(What::NewFile(inside, name), OnConflict::KeepBoth)
+    }
+
+    /// What to do when a name is taken. Usually [`Ask`](OnConflict::Ask).
+    pub fn on_conflict(mut self, rule: OnConflict) -> Self {
+        self.on_conflict = rule;
+        self
+    }
+
+    /// What to do when an item can't be done. Usually [`Ask`](OnError::Ask).
+    pub fn on_error(mut self, rule: OnError) -> Self {
+        self.on_error = rule;
+        self
+    }
+
+    /// Don't wait for other jobs on the same disk.
+    pub fn start_now(mut self) -> Self {
+        self.now = true;
+        self
+    }
+}
+
+/// What a job does. Also what the undo command is named after: "Undo move".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum JobKind {
+    /// Copies, uploads, downloads.
+    Copy,
+    /// Moves.
+    Move,
+    /// Deletes to the Recycle Bin.
+    Recycle,
+    /// Deletes for good.
+    Delete,
+    /// Renames.
+    Rename,
+    /// Makes a folder.
+    NewFolder,
+    /// Makes a file.
+    NewFile,
+    /// Extracts an archive. Done by `bex-archive` through [`Engine::run`](crate::Engine::run).
+    Extract,
+    /// Makes an archive, in the same way.
+    Compress,
+}
+
+/// Whether a job takes back another one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    /// It was asked for.
+    Forward,
+    /// It undoes a job of this [`JobKind`].
+    Undo,
+    /// It does it again after an undo.
+    Redo,
+}
+
+/// Names a question. Numbers are not used twice within a job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct QuestionId(pub(crate) u64);
+
+/// Something only the person can decide. The rest of the job goes on meanwhile.
+#[derive(Clone, Debug)]
+pub struct Question {
+    /// For [`Job::answer`](crate::Job::answer).
+    pub id: QuestionId,
+    /// What it is about.
+    pub ask: Ask,
+}
+
+/// The two sorts of questions, which have a dialog each.
+#[derive(Clone, Debug)]
+pub enum Ask {
+    /// The name is taken. Answers: `Replace`, `ReplaceOlder`, `KeepBoth`, `Rename`, `Skip`.
+    Conflict(Conflict),
+    /// It can't be done. Answers: see [`ProblemKind`]. `TryAgain` and `Skip` always work.
+    Problem(Problem),
+}
+
+/// Two files that want the same name.
+#[derive(Clone, Debug)]
+pub struct Conflict {
+    /// The file that is being copied or moved.
+    pub from: Location,
+    /// The file that is there.
+    pub to: Location,
+    /// Facts about the one that is being copied or moved.
+    pub new: Entry,
+    /// Facts about the one that is there.
+    pub old: Entry,
+}
+
+/// How the new file compares to the one that is there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Age {
+    /// The new one changed later.
+    Newer,
+    /// The new one changed earlier.
+    Older,
+    /// The same size and date.
+    Identical,
+    /// The same date, another size.
+    SameDate,
+}
+
+impl Conflict {
+    /// Compares the dates. Two seconds apart is the same: FAT drives and archives don't count finer.
+    pub fn age(&self) -> Age {
+        if self.new.modified.since(self.old.modified) > SAME_DATE {
+            Age::Newer
+        } else if self.old.modified.since(self.new.modified) > SAME_DATE {
+            Age::Older
+        } else if self.new.size == self.old.size {
+            Age::Identical
+        } else {
+            Age::SameDate
+        }
+    }
+
+    /// What the dialog starts with: replace what is older, otherwise skip.
+    pub fn suggested(&self) -> Answer {
+        match self.age() {
+            Age::Newer => Answer::Replace,
+            _ => Answer::Skip,
+        }
+    }
+}
+
+pub(crate) const SAME_DATE: Duration = Duration::from_secs(2);
+
+pub(crate) fn same_date(a: Time, b: Time) -> bool {
+    a.since(b) <= SAME_DATE && b.since(a) <= SAME_DATE
+}
+
+/// Why an item can't be done, as far as it matters for what to show and to offer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProblemKind {
+    /// A program has it open: see [`Problem::used_by`]. Three attempts within a second have failed.
+    InUse,
+    /// Windows wants an administrator. Answer: `AsAdministrator`, if [`Problem::can_elevate`].
+    NoPermission,
+    /// The file that would be replaced is read-only. Answer: `ChangeAnyway`.
+    ReadOnly,
+    /// The disk is full. **The whole job waits.** [`Problem::needs`] says how much is still to come.
+    DiskFull,
+    /// The connection is lost. **The whole job waits.** `TryAgain` goes on where it was.
+    ConnectionLost,
+    /// S3 doesn't accept the credentials. **The whole job waits.**
+    SignIn,
+    /// The file system can't hold a file of that size, such as FAT32 above 4 GB.
+    TooLarge,
+    /// The item isn't there any more.
+    SourceGone,
+    /// The name isn't allowed there. Answer: `Rename`.
+    BadName,
+    /// The name is taken and the rule was [`OnConflict::Fail`].
+    NameTaken,
+    /// A folder has the name of a file that is there, or the other way round. Bex never replaces one by the other.
+    /// Answers: `KeepBoth`, `Rename`.
+    FolderAndFile,
+    /// A folder would end up inside itself, or a file would replace itself.
+    IntoItself,
+    /// There is no Recycle Bin there, or the item is too large for it: then the reason of [`Problem::error`] is
+    /// `TooLarge`. Answer: `DeletePermanently`.
+    NoRecycleBin,
+    /// A link, and the target can't hold links. Following it could copy far more than was chosen.
+    Link,
+    /// Undo: the item was changed, moved or deleted since, so nothing was undone. A move to another drive: it changed
+    /// again and again while it was copied, so the original stays, beside a copy.
+    Changed,
+    /// Anything else. [`Problem::error`] has Windows' own words.
+    Other,
+}
+
+impl ProblemKind {
+    /// Whether everything else would fail too, so that the whole job waits for the answer.
+    pub(crate) fn stops_the_job(self) -> bool {
+        matches!(self, Self::DiskFull | Self::ConnectionLost | Self::SignIn)
+    }
+}
+
+/// An item that can't be done.
+#[derive(Clone, Debug)]
+pub struct Problem {
+    /// Which sort.
+    pub kind: ProblemKind,
+    /// The item.
+    pub at: Location,
+    /// Where it was to go. For [`ProblemKind::FolderAndFile`], what is in the way.
+    pub to: Option<Location>,
+    /// What the system said.
+    pub error: Error,
+    /// The programs that have the file open. Can be empty.
+    pub used_by: Vec<String>,
+    /// Bytes the job still has to copy.
+    pub needs: u64,
+    /// Whether asking for an administrator can help.
+    pub can_elevate: bool,
+}
+
+impl Problem {
+    pub(crate) fn new(kind: ProblemKind, at: Location, error: Error) -> Self {
+        Self {
+            kind,
+            at,
+            to: None,
+            error,
+            used_by: Vec::new(),
+            needs: 0,
+            can_elevate: false,
+        }
+    }
+}
+
+/// What to do about a question.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// Replace the file that is there.
+    Replace,
+    /// Replace it if it is older than the new one, otherwise skip.
+    ReplaceOlder,
+    /// Give the new one a number.
+    KeepBoth,
+    /// Leave the item out.
+    Skip,
+    /// Do the same again.
+    TryAgain,
+    /// Use this name instead.
+    Rename(Name),
+    /// Take away the read-only attribute.
+    ChangeAnyway,
+    /// Delete it for good. Only after the person was told that there is no bin.
+    DeletePermanently,
+    /// Let Windows ask for an administrator, in front of this window. One question per call: give all answers of this
+    /// sort to one [`Job::answer_many`](crate::Job::answer_many).
+    AsAdministrator(Owner),
+}
+
+/// How a job ended.
+#[derive(Clone, Debug, Default)]
+pub struct Outcome {
+    /// It was stopped, by a person or by [`OnError::Skip`] on a full disk. What was done stays done.
+    pub cancelled: bool,
+    /// Files, links and folders that are done. A folder that moved in one step counts once.
+    pub items: u64,
+    /// Bytes that were copied.
+    pub bytes: u64,
+    /// Items that were found but left out.
+    pub skipped: u64,
+    /// How long it worked, without pauses and waiting.
+    pub took: Duration,
+    /// Items that could not be done, the first thousand of them.
+    pub problems: Vec<Problem>,
+    /// All of them.
+    pub problem_count: usize,
+    /// Where the chosen items are now, in the order they were given: for selecting them. Not the ones left out.
+    pub results: Vec<Location>,
+    /// Folders in which something changed. Views that don't watch, such as S3, refresh when they show one of them.
+    pub folders: Vec<Location>,
+    /// Whether it can be undone.
+    pub undo: Undoable,
+}
+
+/// How much of a job can be undone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Undoable {
+    /// Nothing was done, or nothing of it can be undone.
+    #[default]
+    No,
+    /// Everything but the files that were replaced or deleted for good.
+    Partly,
+    /// Everything.
+    Yes,
+}

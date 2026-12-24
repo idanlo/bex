@@ -32,6 +32,12 @@
 //! A terminal needs nearly every key for its program. The keys Bex keeps there are marked with [`Keys::in_terminal`];
 //! all other keys of the window are switched off inside the `Terminal` context, so they arrive in the terminal as
 //! ordinary key events.
+//!
+//! # Other keyboards
+//!
+//! GPUI calls a key by what it types, and with a Hebrew or French keyboard the keys beside the letters type other things.
+//! So keys with a digit or a sign are bound to the place that they have on an American keyboard, and all of them again
+//! when the person switches to another layout.
 
 use std::rc::Rc;
 
@@ -285,7 +291,11 @@ pub const DEFAULT_KEYS: &[Keys] = &[
     within("AddressBar > TextField", "movement.up", "up"),
     within("AddressBar > TextField", "movement.down", "down"),
     within("SearchBox > TextField", "search.enter_results", "enter"),
-    within("SearchBox > TextField", "search.enter_results", "down"),
+    within("SearchBox > TextField", "movement.down", "down"),
+    within("SearchBox > TextField", "movement.up", "up"),
+    within("SearchBox > TextField", "search.next", "f3"),
+    within("SearchBox > TextField", "search.previous", "shift-f3"),
+    within("SearchBox > TextField", "search.previous", "shift-enter"),
     within("SearchBox > TextField", "search.clear", "escape"),
     // Overlays. They are outside the Workbench context, so nothing above applies in them.
     within(MENU, "movement.up", "up"),
@@ -315,6 +325,13 @@ pub const DEFAULT_KEYS: &[Keys] = &[
     within(QUICK_LOOK, "quicklook.page_down", "pagedown"),
     within(QUICK_LOOK, "quicklook.first", "home"),
     within(QUICK_LOOK, "quicklook.last", "end"),
+    // ux-spec.md section 11 has Ctrl+0; the keys beside it are what every program with a zoom has.
+    within(QUICK_LOOK, "quicklook.zoom_in", "ctrl-+"),
+    within(QUICK_LOOK, "quicklook.zoom_in", "ctrl-="),
+    within(QUICK_LOOK, "quicklook.zoom_out", "ctrl--"),
+    within(QUICK_LOOK, "quicklook.zoom_to_fit", "ctrl-0"),
+    // Only while text is selected in it. Otherwise the list copies the file.
+    within(QUICK_LOOK, "quicklook.copy", "ctrl-c"),
     within(PALETTE, "movement.up", "up"),
     within(PALETTE, "movement.down", "down"),
     within(PALETTE, "movement.activate", "enter"),
@@ -395,31 +412,70 @@ pub(crate) fn bindings(command: &Command, cx: &App) -> Vec<KeyBinding> {
         .chain(command.keys.iter().copied())
         .partition(|keys| keys.context == TERMINAL);
     let action = |keys: &Keys| bind(keys.keys, command.action().boxed_clone(), keys.context, cx);
-    let mut bindings: Vec<KeyBinding> = elsewhere.iter().filter_map(action).collect();
+    let mut bindings: Vec<KeyBinding> = elsewhere.iter().flat_map(action).collect();
     // The terminal's program gets these.
     bindings.extend(
         elsewhere
             .iter()
             .filter(|keys| keys.belongs_to_window() && !keys.in_terminal)
-            .filter_map(|keys| bind(keys.keys, Box::new(NoAction), TERMINAL, cx)),
+            .flat_map(|keys| bind(keys.keys, Box::new(NoAction), TERMINAL, cx)),
     );
     // Of two bindings that fit equally well GPUI takes the later one, so what the command has in a terminal on purpose
     // comes last.
-    bindings.extend(in_terminal.iter().filter_map(action));
+    bindings.extend(in_terminal.iter().flat_map(action));
     bindings
 }
 
-fn bind(keys: &str, action: Box<dyn Action>, context: &str, cx: &App) -> Option<KeyBinding> {
+/// The binding of a key, or the two for one that is known by its sign and by its place. See [`is_by_place`].
+fn bind(keys: &str, action: Box<dyn Action>, context: &str, cx: &App) -> Vec<KeyBinding> {
     let predicate = match KeyBindingContextPredicate::parse(context) {
         Ok(predicate) => Rc::new(predicate),
         Err(error) => {
             log::error!("key context {context:?}: {error:#}");
-            return None;
+            return Vec::new();
         }
     };
-    KeyBinding::load(keys, action, Some(predicate), false, None, cx)
-        .inspect_err(|error| log::error!("key {keys:?}: {error}"))
-        .ok()
+    let mut bindings: Vec<KeyBinding> = is_by_place(keys)
+        .iter()
+        .filter_map(|by_place| {
+            let (action, predicate) = (action.boxed_clone(), Some(predicate.clone()));
+            KeyBinding::load(keys, action, predicate, *by_place, None, cx)
+                .inspect_err(|error| log::error!("key {keys:?}: {error}"))
+                .ok()
+        })
+        .collect();
+    // Mostly the sign is in its usual place.
+    bindings.dedup_by(|a, b| a.keystrokes() == b.keystrokes());
+    bindings
+}
+
+/// Whether a key is the one that types this sign now, `false`, or the one that does so on an American keyboard, `true`.
+fn is_by_place(keys: &str) -> &'static [bool] {
+    match keys.rsplit('-').next().map(str::as_bytes) {
+        // On a French keyboard digits need Shift, and Windows' own shortcuts don't.
+        Some([b'0'..=b'9']) => &[true],
+        // The number pad has these too, under the same names. (An empty name is a minus.)
+        Some([b'+' | b'*' | b'=']) | Some([]) => &[false],
+        // Ctrl+` is the key left of the 1, which types a semicolon in Hebrew. In Britain the sign is there but the key
+        // has another number, so the sign counts as well.
+        Some([sign]) if sign.is_ascii_punctuation() => &[false, true],
+        _ => &[false],
+    }
+}
+
+/// Binds the keys again when the person switches to another keyboard layout.
+pub(crate) fn follow_keyboard(cx: &mut App) {
+    cx.on_keyboard_layout_change(|cx| {
+        let registry = Registry::get(cx);
+        let commands = registry.command_order.iter();
+        let bindings: Vec<KeyBinding> = commands
+            .filter_map(|id| registry.commands.get(id))
+            .flat_map(|command| bindings(command, cx))
+            .collect();
+        cx.clear_key_bindings();
+        cx.bind_keys(bindings);
+    })
+    .detach();
 }
 
 /// What a key means to Quick Look, or to any other panel that leaves the keyboard in the list.
@@ -664,6 +720,24 @@ mod tests {
             if holds_fields {
                 assert!(keys.context.ends_with("!TextField"), "{keys:?}");
             }
+        }
+    }
+
+    #[test]
+    fn signs_are_known_by_their_place_too() {
+        for (keys, by_place) in [
+            ("ctrl-`", &[false, true][..]),
+            ("ctrl-shift-,", &[false, true]),
+            ("ctrl-1", &[true]),
+            ("ctrl-shift-8", &[true]),
+            ("ctrl-+", &[false]),
+            ("-", &[false]),
+            ("ctrl--", &[false]),
+            ("ctrl-t", &[false]),
+            ("f3", &[false]),
+            ("ctrl-shift-pagedown", &[false]),
+        ] {
+            assert_eq!(is_by_place(keys), by_place, "{keys}");
         }
     }
 
