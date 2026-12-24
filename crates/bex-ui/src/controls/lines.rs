@@ -1,6 +1,6 @@
 //! Text of several rows with file names in it: the titles and messages of dialogs, tooltips, info bars.
 
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, cell::Cell, ops::Range, rc::Rc};
 
 use gpui::{
     App, AvailableSpace, Bounds, Element, ElementId, FontWeight, GlobalElementId, HighlightStyle,
@@ -301,7 +301,8 @@ struct Rows {
 }
 
 impl Element for Rows {
-    type RequestLayoutState = ();
+    /// The room that a bold text, or one with paths, was cut into rows for.
+    type RequestLayoutState = Rc<Cell<Option<Pixels>>>;
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
@@ -318,8 +319,10 @@ impl Element for Rows {
         _: Option<&InspectorElementId>,
         window: &mut Window,
         _: &mut App,
-    ) -> (LayoutId, ()) {
+    ) -> (LayoutId, Self::RequestLayoutState) {
         let (text, look) = (self.text.clone(), Look::now(window));
+        let cut_for = Self::RequestLayoutState::default();
+        let measured = cut_for.clone();
         let measure = move |known: gpui::Size<Option<Pixels>>,
                             room: gpui::Size<AvailableSpace>,
                             window: &mut Window,
@@ -332,14 +335,17 @@ impl Element for Rows {
             let widest = rows.iter().map(ShapedLine::width).fold(px(0.), Pixels::max);
             let widest = match width {
                 // Painting works the rows out again. In less room than there was here, some would end sooner.
-                Some(width) if wraps && text.is_measured_wide() => width.max(widest),
+                Some(width) if wraps && text.is_measured_wide() => {
+                    measured.set(Some(width));
+                    width.max(widest)
+                }
                 _ => widest,
             };
             size(widest.ceil(), look.row_height * rows.len() as f32)
         };
         (
             window.request_measured_layout(Style::default(), measure),
-            (),
+            cut_for,
         )
     }
 
@@ -348,7 +354,7 @@ impl Element for Rows {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
-        _: &mut (),
+        _: &mut Self::RequestLayoutState,
         _: &mut Window,
         _: &mut App,
     ) {
@@ -359,7 +365,7 @@ impl Element for Rows {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _: &mut (),
+        cut_for: &mut Self::RequestLayoutState,
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
@@ -367,6 +373,11 @@ impl Element for Rows {
         let look = Look::now(window);
         // The layout rounds to whole pixels of the screen. Half a pixel less must not take a word to another row.
         let width = bounds.size.width + px(1.);
+        // Where a row ends is not where its letters end in these texts, so a pixel more can be room for another word.
+        let width = cut_for
+            .get()
+            .filter(|cut_for| (width - *cut_for).abs() <= px(2.))
+            .unwrap_or(width);
         let mut origin = bounds.origin;
         for row in look.rows(&self.text, Some(width), window, cx).0 {
             let (align, width) = (look.style.text_align, Some(bounds.size.width));
