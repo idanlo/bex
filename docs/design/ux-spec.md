@@ -429,6 +429,7 @@ Shows the focused item when one is selected.
 | One folder | Icon, number of items and size, counted while you wait |
 | Several | "3 items selected", total size, and the count of each type |
 | An archive | Its list of files |
+| A sheet of more than 100,000 rows | The first of them, and "First 100,000 rows" below |
 | A file it can't show | Large icon, and "No preview for .bak files." |
 | A file over the limit | "This file is too large to preview (4.20 GB)." with "Preview anyway" |
 | A damaged file | "This file is damaged or not what its name says." |
@@ -855,6 +856,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `preview.page`, `quicklook.page` | "Page 3 of 12", "Slide 3 of 12" | `Label` | Text |
 | `quicklook.position` | "Item 2 of 3" | `Label` | Text |
 | `preview.fact:pages` | "Pages: 6, A4 portrait" | `Label` | Text |
+| `preview.first_only`, `quicklook.first_only` | "First 100,000 rows" | `Label` | Text |
 | **Menus** | | | |
 | `menu` | "Context menu", or the button's name | `Menu` | Menu |
 | `menu.open`, `menu.quicklook`, `menu.extracthere`, … | The item's text | `MenuItem` | MenuItem |

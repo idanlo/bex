@@ -684,4 +684,4 @@ impl<'a> Formats<'a> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

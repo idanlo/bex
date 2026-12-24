@@ -8,7 +8,7 @@ use crate::{
 };
 
 /// A workbook with these sheets, each given as the XML of its rows.
-fn xlsx(sheets: &[(&str, &str, &str)]) -> Vec<u8> {
+pub(crate) fn xlsx(sheets: &[(&str, &str, &str)]) -> Vec<u8> {
     let (mut list, mut relations, mut parts) = (String::new(), String::new(), Vec::new());
     for (i, (name, attrs, rows)) in sheets.iter().enumerate() {
         _ = write!(

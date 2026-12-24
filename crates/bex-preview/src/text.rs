@@ -97,6 +97,7 @@ impl Provider for Texts {
                 | Csv
                 | Tsv
                 | Markdown
+                | Rtf
                 | Html
                 | Svg
                 | Unknown

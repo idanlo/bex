@@ -20,7 +20,7 @@ mod trouble;
 use super::*;
 use crate::{
     api::{Content, PagedDoc, Provider, Reach, Request},
-    model::TextDoc,
+    model::{TableDoc, TextDoc},
     registry,
     source::SourceReader,
 };
@@ -922,6 +922,82 @@ fn lines_come_when_they_are_needed() {
     assert_eq!(stage.session.counters().started, started + 1);
 }
 
+fn table(stage: &Stage) -> Arc<dyn TableDoc> {
+    match stage.session.view().preview {
+        Some(Preview::Table(doc)) => doc.clone(),
+        _ => panic!("no table"),
+    }
+}
+
+/// Draws these rows of a sheet as the window does: again and again, with no more of them than are known.
+fn look_at(stage: &mut Stage, sheet: usize, rows: Range<u64>) {
+    for _ in 0..5 {
+        let known = table(stage).sheets()[sheet].rows;
+        stage
+            .session
+            .show_rows(sheet, rows.start.min(known)..rows.end.min(known));
+        stage.settle();
+    }
+}
+
+#[test]
+fn every_sheet_has_its_rows() {
+    let rows = |count: u64| -> String {
+        let row = |i| format!(r#"<row r="{i}"><c r="A{i}"><v>{i}</v></c></row>"#);
+        (1..=count).map(row).collect()
+    };
+    let file = crate::docs::sheet::tests::xlsx(&[
+        ("Summary", "", &rows(20)),
+        ("Trips", "", &rows(3000)),
+        ("Broken", "", "<row r=\"1\"><c r=\"A1\"><v>1</w></row>"),
+        ("Empty", "", ""),
+    ]);
+    let mut stage = Stage::new();
+    let item = stage.file_with("costs.xlsx", &file);
+    stage.session.show_at(stage.now, item, Vec::new());
+    stage.settle();
+    let sheet = |stage: &Stage, at: usize| {
+        let sheet = &table(stage).sheets()[at];
+        (sheet.rows, sheet.complete)
+    };
+    assert_eq!(sheet(&stage, 0), (20, true));
+    assert_eq!(sheet(&stage, 1), (0, false), "nobody has looked at it yet");
+
+    // The first rows come before all the others.
+    stage.session.show_rows(1, 0..0);
+    stage.settle();
+    assert_eq!(sheet(&stage, 1), (256, false));
+    assert!(table(&stage).rows(1, 0..40).is_some());
+    look_at(&mut stage, 1, 0..40);
+    assert_eq!(sheet(&stage, 1), (3000, true));
+    let last = table(&stage).rows(1, 2999..3000).unwrap();
+    assert_eq!(&*last[0][0].text, "3000");
+    look_at(&mut stage, 3, 0..40);
+    assert_eq!(sheet(&stage, 3), (0, true));
+
+    // What can't be read is tried once, not for every frame.
+    let started = stage.session.counters().started;
+    look_at(&mut stage, 2, 0..40);
+    assert_eq!(stage.session.counters().started, started + 1);
+    look_at(&mut stage, 1, 0..40);
+    assert_eq!(stage.session.counters().started, started + 1);
+}
+
+#[test]
+fn a_long_csv_file_has_all_its_rows() {
+    let mut stage = Stage::new();
+    let text: String = (0..100_000).map(|i| format!("{i},order\n")).collect();
+    let item = stage.file_with("orders.csv", text.as_bytes());
+    stage.session.show_at(stage.now, item, Vec::new());
+    stage.settle();
+    assert_eq!(stage.state(), State::Ready);
+    let sheet = &table(&stage).sheets()[0];
+    assert_eq!((sheet.rows, sheet.complete), (100_000, true));
+    look_at(&mut stage, 0, 99_960..100_000);
+    let last = table(&stage).rows(0, 99_999..100_000).unwrap();
+    assert_eq!(&*last[0][0].text, "99999");
+}
+
 #[test]
 fn another_encoding() {
     let mut stage = Stage::new();
@@ -1044,6 +1120,19 @@ fn remote_files_are_read_in_parts_and_not_ahead() {
     };
     assert!(!doc.line_count().1);
     assert_eq!(view.state, State::Ready);
+
+    // A table grows when its last row is on the screen.
+    stage.pass(ms(1000));
+    let orders = item("orders.csv");
+    stage.session.show_at(stage.now, orders, Vec::new());
+    stage.settle();
+    let known = |stage: &Stage| table(stage).sheets()[0].rows;
+    assert_eq!(known(&stage), 256);
+    look_at(&mut stage, 0, 0..40);
+    assert_eq!(known(&stage), 256);
+    stage.session.show_rows(0, 216..256);
+    stage.settle();
+    assert_eq!(known(&stage), 512);
 
     // Too large for a picture.
     stage.pass(ms(1000));

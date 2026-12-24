@@ -20,8 +20,8 @@ use super::{
     shown::{Drawn, Kept, Slot, Store, Thumbs},
 };
 use crate::{
-    api::{Bitmap, Cancel, Cost, Fact, Fail, FileKind, Key, Tier},
-    model::{CardAction, CardReason, InfoCard},
+    api::{Bitmap, Cancel, Cost, Fact, Fail, FileKind, Key, Reach, Tier},
+    model::{CardAction, CardReason, InfoCard, Sheet},
     source,
 };
 
@@ -323,17 +323,50 @@ impl<P: Clone> Session<P> {
         }
     }
 
-    /// These rows of a sheet are visible. Loads them if they are missing.
+    /// These rows of a sheet are visible. Loads them if they are missing, and finds out how many there are.
     pub fn show_rows(&mut self, sheet: usize, rows: Range<u64>) {
         let Some(Preview::Table(doc)) = self.shown() else {
             return;
         };
-        let known = doc.sheets().get(sheet).map_or(0, |s| s.rows);
-        let rows = rows.start..rows.end.min(known);
-        if !rows.is_empty() && doc.rows(sheet, rows.clone()).is_none() {
-            let doc = Doc::Table(doc.clone());
-            self.want(Want::Rows(sheet, rows), doc);
-        }
+        let sheets = doc.sheets();
+        let Some(Sheet {
+            rows: known,
+            complete,
+            ..
+        }) = sheets.get(sheet).cloned()
+        else {
+            return;
+        };
+        let there = rows.start..rows.end.min(known);
+        let want = if !there.is_empty() && doc.rows(sheet, there.clone()).is_none() {
+            Want::Rows(sheet, there)
+        } else if complete {
+            return;
+        } else if known > 0 && self.can_read_all() {
+            Want::End(sheet)
+        } else if rows.end >= known {
+            // The first rows of a sheet that nobody has looked at. Where not all is read at once, the next ones when the
+            // last one is on the screen.
+            Want::Rows(sheet, known..known + 1)
+        } else {
+            return;
+        };
+        let doc = Doc::Table(doc.clone());
+        self.want(want, doc);
+    }
+
+    /// Whether all rows of the current table can be read because somebody looks at the first ones. From a server that
+    /// may be the whole file, and out of an archive all of it in memory, unless it is there already.
+    fn can_read_all(&self) -> bool {
+        self.current.as_ref().is_some_and(|current| {
+            let source = current.task.opened.get().map(|opened| &opened.source);
+            // Until then the job that opened the file is at it.
+            current.stage == Stage::Done
+                && source.is_some_and(|source| {
+                    let there = source.held_bytes() as u64 >= source.len();
+                    source.reach() != Reach::Remote && (there || !source.keeps_what_it_reads())
+                })
+        })
     }
 
     /// These pages are visible, and fit into `px` device pixels. Draws the ones that are missing or were drawn for

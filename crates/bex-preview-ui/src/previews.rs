@@ -729,7 +729,8 @@ impl Previews {
                 if let [sheet] = &*sheets
                     && sheet.complete
                 {
-                    add("Rows", format.number(sheet.rows));
+                    let first = if sheet.capped { "First " } else { "" };
+                    add("Rows", format!("{first}{}", format.number(sheet.rows)));
                 }
             }
             Some(Preview::Tree(doc)) => {

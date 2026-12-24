@@ -440,6 +440,8 @@ fn page(task: &Task, doc: &dyn PagedDoc, page: usize, px: (u16, u16), out: &Out)
 pub(super) enum Want {
     Lines(Range<u64>),
     Rows(usize, Range<u64>),
+    /// All rows of a sheet, after its first ones.
+    End(usize),
     /// In this order.
     Pages(Vec<usize>, (u16, u16)),
     /// Pages that are on screen, once more: something may be missing in them that Windows can draw. It can take long, so
@@ -454,6 +456,7 @@ impl Want {
         match (self, other) {
             (Self::Lines(a), Self::Lines(b)) => both(a, b),
             (Self::Rows(s, a), Self::Rows(t, b)) => s == t && both(a, b),
+            (Self::End(s), Self::End(t)) => s == t,
             // The page that is being drawn is one of the first.
             (Self::Pages(a, px), Self::Pages(b, other)) => {
                 px == other && a.iter().any(|page| b.contains(page))
@@ -475,6 +478,10 @@ pub(super) fn view(task: &Task, doc: &Doc, want: &Want, ticket: u64, cancel: &Ca
     let run = || match (doc, want) {
         (Doc::Text(doc), Want::Lines(range)) => doc.fetch(range.clone(), cancel),
         (Doc::Table(doc), Want::Rows(sheet, range)) => doc.fetch(*sheet, range.clone(), cancel),
+        (Doc::Table(doc), Want::End(sheet)) => {
+            let number = task.number;
+            doc.read_to_end(*sheet, cancel, &mut || out.send(Event::Grown { number }))
+        }
         (Doc::Pages(doc), Want::Pages(pages, px)) => {
             for page in pages {
                 cancel.check()?;

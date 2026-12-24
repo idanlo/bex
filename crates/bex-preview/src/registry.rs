@@ -22,6 +22,7 @@ pub fn providers() -> Vec<Arc<dyn Provider>> {
     all.push(Arc::new(crate::docs::sheet::SheetProvider));
     all.push(Arc::new(crate::docs::csv::CsvProvider));
     all.push(Arc::new(crate::docs::markdown::MarkdownProvider));
+    all.push(Arc::new(crate::docs::rtf::RtfProvider));
 
     // --- slides (src/pptx) ---
     all.push(Arc::new(crate::pptx::PptxProvider));
