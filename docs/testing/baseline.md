@@ -11,13 +11,19 @@ an Intel PC.
 | | ARM64 | x86-64, emulated | Target (architecture.md, section 1) |
 | --- | --- | --- | --- |
 | Process start to first frame, median | **181 ms** of 13 starts (111 to 673) | 176 ms of 3 (119 to 554) | 150 ms, with a folder's first rows |
-| Processor time while idle | **0.0 ms in 20 s**, twice | 0.0 ms in 10 s | 0 |
+| Processor time while idle | **not zero**, see below. Windows showed 0.0 ms in 20 s, twice | 0.0 ms in 10 s | 0, except GPUI's check |
 | Working set, window on Home | **46.9 MB** | 51.9 MB | 60 MB with 1,000 items |
 | of it private / committed | 6.0 / 31.5 MB | 12.3 / 39.2 MB | |
 | Threads / handles when idle | 12 / 365 | 12 / 401 | |
 | Working set with 100,000 items open, scrolled to the end | 67.1 MB (49.7 MB committed) | not measured | 120 MB |
 | `bex.exe` | **14,106,624 bytes** (13.5 MB) | 16,174,592 bytes (15.4 MB) | |
 | `bex-cli.exe` | 876,544 bytes | 954,880 bytes | |
+
+**The 0.0 ms were too short a look.** Windows counts processor time in steps of 15.6 ms, and GPUI's `VSyncProvider` thread
+uses about 0.07 ms twice a second, so 20 s of it stay below the first step. Counted per thread by cycles and context
+switches in the whole app (commit `a5f2068`, 125 s): 258 wakes and 17 ms, 0.014% of one core, and no other thread woke
+without a reason. This is the one allowed exception, see architecture.md, section 1. To measure idle, count switches per
+thread, or run for ten minutes: about 82 ms is GPUI's, and everything above that is ours.
 
 ## Where the start goes
 
