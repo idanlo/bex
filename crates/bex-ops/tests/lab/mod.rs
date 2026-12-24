@@ -177,6 +177,9 @@ impl FastOps for MemFast {
             meanwhile(&from);
         }
         let entry = self.0.stat(&from)?;
+        if replace {
+            self.may_delete(to.local().unwrap())?;
+        }
         let breaks = |name: &mut &str| to.to_string().ends_with(*name);
         if self.1.breaks_at.lock().unwrap().take_if(breaks).is_some() {
             self.0.add_file(&to, "");
@@ -230,6 +233,18 @@ impl FastOps for MemFast {
                 name,
                 replace: false,
             } => (self.0).rename(&local(from), &local(&into.join(name).unwrap()), false),
+            AdminTask::Copy {
+                from,
+                into,
+                name,
+                replace,
+            } => {
+                let (from, to) = (local(from), local(&into.join(name).unwrap()));
+                let entry = self.0.stat(&from)?;
+                self.write(&from, &to, &entry, *replace, &JobCtl::new(), &mut |_| {
+                    ControlFlow::Continue(())
+                })
+            }
             _ => Err(Error::unsupported()),
         };
         Ok(tasks.iter().map(run).collect())
@@ -510,6 +525,7 @@ impl Lab {
             journal: None,
             keep_history: false,
             lanes: None,
+            reading: Duration::ZERO,
         };
         change(&mut setup);
         let engine = Engine::new(setup);

@@ -25,7 +25,7 @@ use crate::{
     engine::RunExternal,
     job::{Inner, JobId, Phase},
     journal::Record,
-    request::{Answer, Ask, OnConflict, OnError, Outcome, Problem, Question, QuestionId},
+    request::{Answer, Ask, NoUndo, OnConflict, OnError, Outcome, Problem, Question, QuestionId},
     work::{Folder, Item},
 };
 
@@ -215,6 +215,8 @@ pub(crate) struct State {
     /// By the number of the chosen item.
     pub results: Vec<Option<Location>>,
     pub folders: Vec<Location>,
+    /// See [`Outcome::no_undo`].
+    pub no_undo: Option<NoUndo>,
 
     pub waiting: Option<(JobId, Location)>,
     active: Duration,
@@ -256,6 +258,7 @@ impl State {
             skipped_bytes: 0,
             results: vec![None; results],
             folders: Vec::new(),
+            no_undo: None,
             waiting: None,
             active: Duration::ZERO,
             since: Some(Instant::now()),

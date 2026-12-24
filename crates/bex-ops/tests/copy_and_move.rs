@@ -198,7 +198,9 @@ fn deletes_for_good() {
             ]
         );
         assert_eq!(outcome.undo, Undoable::No);
-        assert!(lab.engine.next_undo().is_none());
+        // It takes its place all the same: see order_of_steps.rs.
+        let next = lab.engine.next_undo().map(|next| next.kind);
+        assert_eq!(next, Some(JobKind::Delete));
     }
 }
 
@@ -364,10 +366,11 @@ fn uploads_and_downloads() {
                 .iter()
                 .any(|key| key.contains("bucket/in/"))
         );
+        assert_eq!(outcome.undo, Undoable::No);
         assert!(
             lab.engine
                 .next_undo()
-                .is_some_and(|u| u.kind == JobKind::Copy)
+                .is_some_and(|u| u.kind == JobKind::Move)
         );
 
         let outcome = lab.run(Request::delete([at("s3://bucket/copy/")]));

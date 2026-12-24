@@ -471,9 +471,28 @@ pub struct Outcome {
     pub folders: Vec<Location>,
     /// Whether it can be undone.
     pub undo: Undoable,
-    /// How many files are gone for good, because they were replaced or deleted. An undo leaves a copy that replaced one
-    /// where it is, and moves back what was moved. A folder that was deleted for good counts once.
+    /// For an undo or a redo that has done nothing, because it never can: why. The next one goes on to the step before.
+    pub no_undo: Option<NoUndo>,
+    /// How many files are gone for good, because they were replaced or deleted, also when nothing can be undone. An undo
+    /// leaves a copy that replaced one where it is, and moves back what was moved. A folder that was deleted for good
+    /// counts once.
     pub not_undoable: u64,
+}
+
+/// Why a job can't be taken back, now or later. It has a step of its own all the same, so that Ctrl+Z says this and
+/// doesn't reach past it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoUndo {
+    /// Everything it did was to replace so many files, and those are gone.
+    Replaced(u64),
+    /// It has deleted for good.
+    Deleted,
+    /// It was done in S3, or has taken something out of it.
+    InS3,
+    /// What it did couldn't be written down, for example because the disk is full.
+    NotWrittenDown,
+    /// It still runs, or waits. It can be cancelled, and undone when it is over.
+    NotFinished,
 }
 
 /// How much of a job can be undone.
