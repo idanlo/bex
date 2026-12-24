@@ -2053,43 +2053,38 @@ impl Inner {
     /// An administrator was asked to put an item into the bin or to take one out.
     fn moved_for_the_bin(self: &Arc<Self>, mut item: Item, result: bex_core::error::Result<()>) {
         let bin = &self.tools.bin;
+        // What counts is where it is, and not only what Windows says of it.
+        let is_gone = |at: &Location| {
+            self.look(at)
+                .is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        };
+        let why_not = result.err();
+        let why_not = why_not.unwrap_or_else(|| ErrorKind::AccessDenied.into());
         if item.act == Act::Restore {
-            return match result {
-                Ok(()) => {
-                    item.from
-                        .local()
-                        .into_iter()
-                        .for_each(|place| bin.forget(place));
-                    self.came_back(vec![item]);
-                }
-                Err(e) => self.trouble(Work::Batch(vec![item]), e.into()),
-            };
+            let is_back = is_gone(&item.from) && item.to.as_ref().is_some_and(|to| !is_gone(to));
+            if !is_back {
+                return self.trouble(Work::Batch(vec![item]), why_not.into());
+            }
+            if let Some(place) = item.from.local() {
+                bin.forget(place);
+            }
+            return self.came_back(vec![item]);
         }
         let Some(place) = item.to.take() else {
-            return self.trouble(
-                Work::Batch(vec![item]),
-                Error::new(ErrorKind::AccessDenied).into(),
-            );
+            return self.trouble(Work::Batch(vec![item]), why_not.into());
         };
-        // What counts is where it is. In the bin without a record, nobody would ever find it again.
-        let is_there = !self
-            .look(&place)
-            .is_err_and(|e| e.kind() == ErrorKind::NotFound);
-        if is_there {
+        // In the bin without a record, nobody would ever find it again.
+        if !is_gone(&place) {
             self.record(Step::Recycled {
                 from: Key(item.from.clone()),
                 bin: Key(place),
             });
             return self.end(&mut item, End::Done);
         }
-        place
-            .local()
-            .into_iter()
-            .for_each(|place| bin.forget(place));
-        let e = result
-            .err()
-            .unwrap_or_else(|| ErrorKind::AccessDenied.into());
-        self.trouble(Work::Batch(vec![item]), e.into());
+        if let Some(place) = place.local() {
+            bin.forget(place);
+        }
+        self.trouble(Work::Batch(vec![item]), why_not.into());
     }
 
     fn elevated(self: &Arc<Self>, works: Vec<Work>, owner: bex_platform::Owner) {
