@@ -12,6 +12,9 @@ use crate::{
     registry::Registry,
 };
 
+/// The tab that gives most keys to the program in it. `bex-terminal-ui` registers it under this id.
+const TERMINAL_KIND: &str = "terminal";
+
 /// Answers a question about a command from what is in memory.
 type Ask<T> = Rc<dyn Fn(&CommandScope, &App) -> T>;
 
@@ -229,6 +232,15 @@ impl Command {
     /// The key to show beside it: "F2".
     pub fn shortcut(&self) -> Option<SharedString> {
         keymap::shortcut_of(self.id, &self.keys)
+    }
+
+    /// The key that does it in the tab that is in front, if any does: "Ctrl+Shift+W" and not "Ctrl+W" in a terminal.
+    pub fn shortcut_now(&self, scope: &CommandScope, cx: &App) -> Option<SharedString> {
+        let in_front = scope.tab.as_ref().map(|tab| tab.kind(cx));
+        match in_front {
+            Some(TERMINAL_KIND) => keymap::shortcut_in_terminal(self.id, &self.keys),
+            _ => self.shortcut(),
+        }
     }
 
     /// The registered command with this id.

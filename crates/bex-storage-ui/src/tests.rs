@@ -17,7 +17,7 @@ use bex_scan::{
 };
 use bex_ui::{Theme, ThemeChoice};
 use bex_workbench::{
-    Availability, Command, CommandScope, NavigateTo, OpenIn, TabItem as _, TabRequest,
+    Availability, Command, CommandScope, MenuEntry, NavigateTo, OpenIn, TabItem as _, TabRequest,
     WindowRequest, Workbench, open_window, register_action, register_command,
 };
 use gpui::{
@@ -25,7 +25,7 @@ use gpui::{
     TestBackgroundExecutorExt as _, VisualTestContext, Window, actions, px, size,
 };
 
-use super::StorageTab;
+use super::{StorageTab, menu_entries};
 use crate::{Shared, cache::Cache, picture::Target};
 
 const MB: u64 = 1 << 20;
@@ -476,6 +476,37 @@ fn the_commands_of_the_files_tab_work_here(cx: &mut TestAppContext) {
     assert!(fixture.availability("storage.open_location").is_enabled());
     fixture.select(r"C:\Windows");
     assert!(fixture.availability("files.delete").is_enabled());
+}
+
+/// Two with one id end a debug build, and in a release build a screen reader gets only the first of them.
+#[gpui::test]
+fn no_two_lines_of_a_menu_have_one_id(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx, Some(r"C:\"));
+    fixture.finish();
+    fixture.select(r"C:\Windows");
+    let tab = fixture.tab.downgrade();
+    let menus = fixture.cx.update(|window, cx| {
+        let workbench = Workbench::of(window, cx).expect("a workbench");
+        let scope = workbench.read(cx).command_scope(window, cx);
+        let bar = scope.tab.as_ref().expect("a tab").command_bar(cx);
+        [
+            bar.more.expect("a menu")(&scope, cx),
+            menu_entries(&tab, window, cx).expect("a folder's menu"),
+        ]
+    });
+    let ids = menus.map(|menu| {
+        let items = menu.iter().filter_map(|entry| match entry {
+            MenuEntry::Item(item) => Some(item.id().trim_start_matches("menu.").to_owned()),
+            _ => None,
+        });
+        items.collect::<Vec<_>>()
+    });
+    assert!(ids[0].ends_with(&["tabsside".into(), "open".into()]));
+    assert!(ids[1].starts_with(&["open".into(), "openinnewtab".into()]));
+    for ids in ids {
+        let different: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(different.len(), ids.len(), "{ids:?}");
+    }
 }
 
 #[gpui::test]
