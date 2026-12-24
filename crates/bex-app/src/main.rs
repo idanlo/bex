@@ -83,7 +83,7 @@ fn main() {
     // The disk is asked while GPUI starts, and the main thread does not wait for either.
     let (journal, cache) = (folder.journal(), folder.cache());
     let platform = bex_platform::Services::new();
-    let (ready, kept) = read_files(folder, journal, platform.clone(), launch.clone());
+    let (ready, kept) = read_files(folder, journal.clone(), platform.clone(), launch.clone());
     // For the end: parts of cancelled uploads are still being removed from their servers then.
     let s3 = Rc::<OnceCell<bex_s3::S3>>::default();
     let used = s3.clone();
