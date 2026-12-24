@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::{
     color::Color,
     package::tests::zip,
-    scene::{Align, Anchor, Estimate, Fill, Item, Mark, Scene, Shape, Spacing, TextBox},
+    scene::{Align, Anchor, Estimate, Fill, Item, Mark, Recolor, Scene, Shape, Spacing, TextBox},
     *,
 };
 use crate::{
@@ -741,4 +741,47 @@ fn files_from_the_internet_are_told_apart() {
     assert!(!is_from_here(&open(Reach::Local)));
     std::fs::write(&mark, b"[ZoneTransfer]\r\nZoneId=0\r\n").unwrap();
     assert!(is_from_here(&open(Reach::Local)));
+}
+
+#[test]
+fn recolouring() {
+    let change = |recolor: Recolor, bgra: [u8; 4]| {
+        let mut pixel = bgra;
+        recolor.apply(&mut pixel);
+        pixel
+    };
+    let (navy, cream) = (Color::rgb(0x000080), Color::rgb(0xFFFFCC));
+    assert_eq!(change(Recolor::Grey, [0, 0, 255, 255]), [53, 53, 53, 255]);
+    // A washed-out picture keeps nothing dark behind the text.
+    let faint = Recolor::Light {
+        bright: 0.7,
+        contrast: -0.7,
+    };
+    assert_eq!(change(faint, [0, 128, 255, 255]), [205, 245, 255, 255]);
+    let duotone = Recolor::Duotone(navy, cream);
+    assert_eq!(change(duotone, [0, 0, 0, 255]), [128, 0, 0, 255]);
+    assert_eq!(change(duotone, [255, 255, 255, 255]), [204, 255, 255, 255]);
+    assert_eq!(
+        change(Recolor::TwoLevels(0.5), [90, 90, 90, 255]),
+        [0, 0, 0, 255]
+    );
+    let swap = Recolor::Swap(Color::WHITE, navy.alpha(0.0));
+    assert_eq!(change(swap, [255, 254, 255, 255]), [0, 0, 0, 0]);
+    assert_eq!(change(swap, [255, 200, 255, 255]), [255, 200, 255, 255]);
+    // Half transparent and premultiplied: changed as the colour it stands for, transparent as before.
+    assert_eq!(change(duotone, [128, 128, 128, 128]), [102, 128, 128, 128]);
+    assert_eq!(change(duotone, [0, 0, 0, 0]), [0, 0, 0, 0]);
+}
+
+#[test]
+fn text_can_have_a_gradient() {
+    let run = "<a:p><a:r><a:rPr><a:gradFill><a:gsLst><a:gs pos='0'><a:srgbClr val='FF0000'/></a:gs>\
+               <a:gs pos='100000'><a:srgbClr val='0000FF'/></a:gs></a:gsLst><a:lin ang='0'/></a:gradFill></a:rPr>\
+               <a:t>Two</a:t></a:r></a:p>";
+    let scene = Builder::new()
+        .slide(&placeholder(TITLE, &text(run)))
+        .scene();
+    let style = &texts(&scene)[0].body.paragraphs[0].runs[0].style;
+    assert_eq!(style.color, Some(Color::rgb(0xFF0000)));
+    assert_eq!(style.gradient.as_ref().unwrap().stops.len(), 2);
 }

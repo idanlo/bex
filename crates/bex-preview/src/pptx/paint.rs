@@ -6,7 +6,7 @@ use super::{
     color::{Color, Palette},
     deck::Part,
     geometry::{Arrow, Rect},
-    scene::{Cap, Fill, Fit, Gradient, GradientKind, Join, Picture, Shadow, Stroke},
+    scene::{Cap, Fill, Fit, Gradient, GradientKind, Join, Picture, Recolor, Shadow, Stroke},
     xml::El,
 };
 
@@ -141,7 +141,34 @@ pub fn picture(el: El<'_>, scope: Scope<'_>) -> Option<Picture> {
             .child("alphaModFix")
             .and_then(|el| el.num("amt"))
             .map_or(1.0, |amount| (amount / 100_000.0).clamp(0.0, 1.0)),
-        grey: blip.child("grayscl").is_some(),
+        recolor: blip
+            .children()
+            .filter_map(|el| recolor(el, scope))
+            .collect(),
+    })
+}
+
+/// One of the changes that a `blip` lists for its picture's colours.
+fn recolor(el: El<'_>, scope: Scope<'_>) -> Option<Recolor> {
+    let share = |name| el.num(name).unwrap_or(0.0) / 100_000.0;
+    Some(match el.name() {
+        "grayscl" => Recolor::Grey,
+        "lum" => Recolor::Light {
+            bright: share("bright").clamp(-1.0, 1.0),
+            contrast: share("contrast").clamp(-1.0, 1.0),
+        },
+        "duotone" => {
+            let [dark, light] = scope.palette.colors(el, scope.placeholder)[..] else {
+                return None;
+            };
+            Recolor::Duotone(dark, light)
+        }
+        "biLevel" => Recolor::TwoLevels(share("thresh")),
+        "clrChange" => {
+            let color = |name| scope.color(el.child(name)?);
+            Recolor::Swap(color("clrFrom")?, color("clrTo")?)
+        }
+        _ => return None,
     })
 }
 

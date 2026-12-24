@@ -84,8 +84,118 @@ pub struct Picture {
     pub crop: Rect,
     pub fit: Fit,
     pub opacity: f32,
-    /// Drawn in shades of grey.
-    pub grey: bool,
+    /// What happens to its colours, in this order.
+    pub recolor: Vec<Recolor>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Recolor {
+    Grey,
+    /// Lighter and with less contrast for text on top, or the other way round. Both from -1 to 1.
+    Light {
+        bright: f32,
+        contrast: f32,
+    },
+    /// Between two colours, by how bright the picture is.
+    Duotone(Color, Color),
+    /// White where it is at least this bright, else black.
+    TwoLevels(f32),
+    /// One colour becomes another. That is how somebody makes the paper around a logo transparent.
+    Swap(Color, Color),
+}
+
+impl Recolor {
+    /// Changes pixels of blue, green, red and alpha, premultiplied.
+    pub fn apply(self, pixels: &mut [u8]) {
+        let bytes = |c: Color| [c.b, c.g, c.r, c.a].map(|v| (v * 255.0).round() as u8);
+        match self {
+            Recolor::Grey => per_pixel(pixels, |pixel| {
+                let light = brightness(pixel);
+                pixel[..3].fill(light);
+            }),
+            Recolor::Light { bright, contrast } => {
+                // Half of the brightness before and half after the contrast is how PowerPoint's own result comes out.
+                let slope = if contrast >= 0.0 {
+                    128.0 / (128.0 - 127.0 * contrast)
+                } else {
+                    (128.0 + 127.0 * contrast) / 128.0
+                };
+                let half = bright * 127.5;
+                let table: [u8; 256] = std::array::from_fn(|v| {
+                    ((v as f32 + half - 128.0) * slope + 128.0 + half).round() as u8
+                });
+                per_pixel(pixels, |pixel| {
+                    for v in &mut pixel[..3] {
+                        *v = table[usize::from(*v)];
+                    }
+                });
+            }
+            Recolor::Duotone(dark, light) => {
+                let table: [[u8; 4]; 256] = std::array::from_fn(|v| {
+                    let share = v as f32 / 255.0;
+                    let mix = |from: f32, to: f32| from + (to - from) * share;
+                    bytes(Color {
+                        r: mix(dark.r, light.r),
+                        g: mix(dark.g, light.g),
+                        b: mix(dark.b, light.b),
+                        a: 1.0,
+                    })
+                });
+                per_pixel(pixels, |pixel| {
+                    let new = table[usize::from(brightness(pixel))];
+                    pixel[..3].copy_from_slice(&new[..3]);
+                });
+            }
+            Recolor::TwoLevels(least) => {
+                let least = (least * 255.0).round();
+                per_pixel(pixels, |pixel| {
+                    let white = f32::from(brightness(pixel)) >= least;
+                    pixel[..3].fill(if white { 255 } else { 0 });
+                });
+            }
+            Recolor::Swap(from, to) => {
+                let (from, to) = (bytes(from), bytes(to));
+                per_pixel(pixels, |pixel| {
+                    // Scaling and JPEG move a plain colour a little.
+                    if (0..3).all(|i| pixel[i].abs_diff(from[i]) <= 3) {
+                        pixel[..3].copy_from_slice(&to[..3]);
+                        pixel[3] = scale(pixel[3], to[3]);
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// Calls `change` with each pixel's colours as they are without the alpha.
+fn per_pixel(pixels: &mut [u8], mut change: impl FnMut(&mut [u8; 4])) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let alpha = pixel[3];
+        if alpha == 0 {
+            continue;
+        }
+        if alpha < 255 {
+            for v in &mut pixel[..3] {
+                *v = (u32::from(*v) * 255 / u32::from(alpha)).min(255) as u8;
+            }
+        }
+        change(pixel);
+        let alpha = pixel[3];
+        if alpha < 255 {
+            for v in &mut pixel[..3] {
+                *v = scale(*v, alpha);
+            }
+        }
+    }
+}
+
+fn scale(v: u8, by: u8) -> u8 {
+    ((u32::from(v) * u32::from(by) + 127) / 255) as u8
+}
+
+fn brightness(pixel: &[u8; 4]) -> u8 {
+    let [b, g, r] = [pixel[0], pixel[1], pixel[2]].map(u32::from);
+    ((r * 54 + g * 183 + b * 19) / 256) as u8
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -280,6 +390,8 @@ pub struct CharStyle {
     pub spacing: f32,
     /// `None`: the text is there but invisible.
     pub color: Option<Color>,
+    /// Takes the place of the colour.
+    pub gradient: Option<Arc<Gradient>>,
     pub highlight: Option<Color>,
 }
 

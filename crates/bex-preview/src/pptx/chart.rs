@@ -775,7 +775,16 @@ impl<'a> Drawing<'_, '_, 'a> {
         if entries.is_empty() {
             return;
         }
-        // Stacked columns read from top to bottom like their legend.
+        let side = legend.val("legendPos").unwrap_or("r");
+        // A legend at the side is in the order in which the eye meets the series, from the top down.
+        let upwards = plots.iter().all(|plot| match (plot.kind, plot.grouping) {
+            (Kind::Bar { sideways, .. }, grouping) => sideways == (grouping == Grouping::Apart),
+            (Kind::Area, grouping) => grouping != Grouping::Apart,
+            _ => false,
+        });
+        if upwards && !matches!(side, "t" | "b") {
+            entries.reverse();
+        }
         let key = style.size * 0.55;
         let key_width = if entries.iter().any(|entry| entry.2.is_some()) {
             style.size * 1.6
@@ -788,7 +797,6 @@ impl<'a> Drawing<'_, '_, 'a> {
             .map(|entry| self.size(&entry.0, &style))
             .collect();
         let line_height = sizes.iter().map(|size| size.1).fold(0.0, f32::max);
-        let side = legend.val("legendPos").unwrap_or("r");
         let overlay = legend.child("overlay").and_then(|el| el.flag("val")) == Some(true);
         let placed = manual(legend, frame);
 
@@ -1172,6 +1180,14 @@ impl<'a> Drawing<'_, '_, 'a> {
             (None, Some(_)) => categories.to_vec(),
         };
 
+        // How far along the value axis the names of the other axis stand. With bars on both sides of zero, "next to
+        // the axis" is in the middle of the plot.
+        let names_at = match base_axis.and_then(|ax| ax.val("tickLblPos")) {
+            Some("low") => 0.0,
+            Some("high") => 1.0,
+            _ => scale.at(scale.base()).clamp(0.0, 1.0),
+        };
+
         // Make room: axis titles, then labels.
         let gap = value_style.size * 0.35;
         let widest = |drawing: &Self, labels: &[String], style: &CharStyle| {
@@ -1216,8 +1232,10 @@ impl<'a> Drawing<'_, '_, 'a> {
         let mut names_height = base_size.1;
         if sideways {
             let names = base_size.0.min(space.width() * 0.35);
-            if !base_labels.is_empty() {
-                plot_area.l += names + gap;
+            if !base_labels.is_empty() && names_at == 1.0 {
+                plot_area.r -= names + gap;
+            } else if !base_labels.is_empty() {
+                plot_area.l += (names + gap - plot_area.width() * names_at).max(0.0);
             }
             if !first_labels.is_empty() {
                 plot_area.b -= first_size.1 + gap;
@@ -1257,7 +1275,12 @@ impl<'a> Drawing<'_, '_, 'a> {
                         names_height = base_size.0.min(space.height() * 0.4);
                     }
                 }
-                plot_area.b -= names_height + gap;
+                if names_at == 1.0 {
+                    plot_area.t += names_height + gap;
+                } else {
+                    let below = plot_area.height() * names_at;
+                    plot_area.b -= (names_height + gap - below).max(0.0);
+                }
             }
         }
         let mut plot_area = placed.unwrap_or(plot_area);
@@ -1438,33 +1461,29 @@ impl<'a> Drawing<'_, '_, 'a> {
                     Some((scale, ticks)) => scale.at(ticks.get(index).copied().unwrap_or(0.0)),
                     None => center(index),
                 };
-                let (x, y) = spot(c, 0.0);
+                let (x, y) = spot(c, names_at);
+                let top = if names_at == 1.0 {
+                    y - gap - names_height
+                } else {
+                    y + gap
+                };
                 if sideways {
-                    let slot = Rect::new(
-                        rect.l - gap - base_size.0.min(space.width() * 0.35) - 2.0,
-                        y - base_size.1 / 2.0,
-                        rect.l - gap,
-                        y + base_size.1 / 2.0,
-                    );
-                    self.text(label, &base_style, Align::Right, slot, false);
+                    let width = base_size.0.min(space.width() * 0.35) + 2.0;
+                    let (left, align) = if names_at == 1.0 {
+                        (x + gap, Align::Left)
+                    } else {
+                        (x - gap - width, Align::Right)
+                    };
+                    let slot = Rect::sized(left, y - base_size.1 / 2.0, width, base_size.1);
+                    self.text(label, &base_style, align, slot, false);
                 } else if turned {
                     let half = base_size.1 / 2.0;
-                    let slot = Rect::new(
-                        x - half,
-                        rect.b + gap,
-                        x + half,
-                        rect.b + gap + names_height,
-                    );
+                    let slot = Rect::new(x - half, top, x + half, top + names_height);
                     let body = text::label(label, base_style.clone(), Align::Right, false);
                     self.upward(body, slot);
                 } else {
                     let half = if x_scale.is_some() { 100.0 } else { slot / 2.0 };
-                    let slot = Rect::new(
-                        x - half,
-                        rect.b + gap,
-                        x + half,
-                        rect.b + gap + names_height,
-                    );
+                    let slot = Rect::new(x - half, top, x + half, top + names_height);
                     let mut body =
                         text::label(label, base_style.clone(), Align::Center, x_scale.is_none());
                     body.anchor = super::scene::Anchor::Top;

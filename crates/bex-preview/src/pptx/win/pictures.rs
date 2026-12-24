@@ -13,7 +13,10 @@ use windows::Win32::Graphics::Imaging::{
 };
 use windows_core::{Interface, Result};
 
-use crate::api::{Cancel, Fail};
+use crate::{
+    api::{Cancel, Fail},
+    pptx::scene::Recolor,
+};
 
 /// Pictures larger than this are not decoded (docs/research/preview.md, 7.5).
 const MAX_PIXELS: u64 = 256 << 20;
@@ -36,7 +39,7 @@ pub struct Wanted {
     pub region: Option<[f32; 4]>,
     /// Pixels to make of it, or a scale from its own size in points for a picture that is repeated.
     pub size: Size,
-    pub grey: bool,
+    pub recolor: Vec<Recolor>,
     /// With an empty pixel all around, so that nothing is smeared beyond the picture's edges.
     pub framed: bool,
 }
@@ -229,15 +232,6 @@ impl<'a> Frame<'a> {
 }
 
 impl Pixels {
-    /// Shades of grey, as bright as the colours were.
-    pub fn grey(&mut self) {
-        for pixel in self.bytes.as_chunks_mut::<4>().0 {
-            let [b, g, r] = [pixel[0], pixel[1], pixel[2]].map(u32::from);
-            let light = ((r * 54 + g * 183 + b * 19) / 256) as u8;
-            pixel[..3].fill(light);
-        }
-    }
-
     /// Puts one empty pixel around the picture.
     pub fn frame(&mut self) {
         let (w, h) = (self.size.0 as usize, self.size.1 as usize);

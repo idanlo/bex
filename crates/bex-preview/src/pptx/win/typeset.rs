@@ -32,7 +32,7 @@ use super::{
 use crate::pptx::{
     color::Color,
     geometry::Rect,
-    scene::{Align, Anchor, CharStyle, Mark, Paragraph, Run, Spacing, TabKind, TextBody},
+    scene::{Align, Anchor, CharStyle, Gradient, Mark, Paragraph, Run, Spacing, TabKind, TextBody},
     text::{is_complex, is_east_asian},
 };
 
@@ -99,6 +99,7 @@ enum BulletDrawing {
 struct Layout {
     inner: IDWriteTextLayout,
     colors: Vec<(DWRITE_TEXT_RANGE, Option<Color>)>,
+    gradients: Vec<(DWRITE_TEXT_RANGE, Arc<Gradient>)>,
     highlights: Vec<(DWRITE_TEXT_RANGE, Color)>,
     /// Layouts inside this one: raised text.
     nested: Vec<(IDWriteTextLayout, Option<Color>)>,
@@ -300,9 +301,7 @@ impl Typesetter {
             let mut span: Option<Script> = None;
             for c in run.text.chars() {
                 script = match c {
-                    c if symbol.is_some() && ('\u{F000}'..='\u{F0FF}').contains(&c) => {
-                        Script::Symbol
-                    }
+                    c if symbol.is_some() && is_private(c) => Script::Symbol,
                     c if is_complex(c) => Script::Complex,
                     c if is_east_asian(c) => Script::EastAsian,
                     c if c.is_alphanumeric() || script == Script::Symbol => Script::Latin,
@@ -429,6 +428,7 @@ impl Typesetter {
         let mut layout = Layout {
             inner,
             colors: Vec::new(),
+            gradients: Vec::new(),
             highlights: Vec::new(),
             nested: Vec::new(),
         };
@@ -446,6 +446,9 @@ impl Typesetter {
             }
             if style.raise == 0.0 {
                 layout.colors.push((place, style.color));
+                if let Some(gradient) = &style.gradient {
+                    layout.gradients.push((place, gradient.clone()));
+                }
                 continue;
             }
             // Raised text is a small layout inside the large one, because DirectWrite has no baseline to shift.
@@ -458,6 +461,7 @@ impl Typesetter {
             let mut small = Layout {
                 inner: raised,
                 colors: Vec::new(),
+                gradients: Vec::new(),
                 highlights: Vec::new(),
                 nested: Vec::new(),
             };
@@ -549,6 +553,13 @@ impl Typesetter {
         paragraph: &Paragraph,
     ) -> Result<(BulletDrawing, (f32, f32))> {
         let (text, font) = match &bullet.mark {
+            // A symbol font has nothing to show for a character that is not one of its own.
+            Mark::Text(text, font)
+                if self.fonts.face(font).symbol
+                    && !text.chars().all(|c| c < '\u{100}' || is_private(c)) =>
+            {
+                (text, &Arc::from("Segoe UI Symbol"))
+            }
             Mark::Text(text, font) => (text, font),
             Mark::Picture(part) => {
                 let side = bullet.size * 0.8;
@@ -572,6 +583,7 @@ impl Typesetter {
                 raise: 0.0,
                 spacing: 0.0,
                 color: bullet.color,
+                gradient: None,
                 highlight: None,
                 ..first.clone()
             },
@@ -640,6 +652,11 @@ fn space(spacing: Spacing, paragraph: &Paragraph) -> f32 {
             share * 1.2 * if size > 0.0 { size } else { paragraph.end.size }
         }
     }
+}
+
+/// Whether a character is at a symbol font's own codes.
+fn is_private(c: char) -> bool {
+    ('\u{F000}'..='\u{F0FF}').contains(&c)
 }
 
 /// Symbol fonts keep their pictures in a private block. Files name them there or by the letter on the same key.
@@ -795,6 +812,16 @@ impl Layout {
         unsafe {
             for (place, color) in &self.colors {
                 self.inner.SetDrawingEffect(&brush(*color)?, *place)?;
+            }
+            for (place, gradient) in &self.gradients {
+                let all = |a: Rect, b: Rect| {
+                    Rect::new(a.l.min(b.l), a.t.min(b.t), a.r.max(b.r), a.b.max(b.b))
+                };
+                if let Some(b) = self.boxes(*place)?.into_iter().reduce(all) {
+                    let over = Rect::new(b.l + x, b.t + y, b.r + x, b.b + y);
+                    let brush = canvas.gradient_over(gradient, over)?;
+                    self.inner.SetDrawingEffect(&brush, *place)?;
+                }
             }
             for (nested, color) in &self.nested {
                 let all = DWRITE_TEXT_RANGE {

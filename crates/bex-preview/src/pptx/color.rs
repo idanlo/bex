@@ -209,44 +209,56 @@ impl Palette {
     pub fn color(&self, parent: El<'_>, placeholder: Option<Color>) -> Option<Color> {
         any(parent, Some(self), placeholder)
     }
+
+    /// Every colour written inside `parent`, where one element holds several.
+    pub fn colors(&self, parent: El<'_>, placeholder: Option<Color>) -> Vec<Color> {
+        parent
+            .children()
+            .filter_map(|el| one(el, Some(self), placeholder))
+            .collect()
+    }
 }
 
 fn any(parent: El<'_>, palette: Option<&Palette>, placeholder: Option<Color>) -> Option<Color> {
-    parent.children().find_map(|el| {
-        let base = match el.name() {
-            "srgbClr" => Color::rgb(u32::from_str_radix(el.attr("val")?.get(..6)?, 16).ok()?),
-            "schemeClr" => match el.attr("val")? {
-                "phClr" => placeholder?,
-                name => palette?.scheme(name)?,
-            },
-            "sysClr" => el
-                .attr("lastClr")
-                .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-                .map(Color::rgb)
-                .or(match el.attr("val")? {
-                    "window" | "menu" | "btnHighlight" | "highlightText" => Some(Color::WHITE),
-                    _ => Some(Color::BLACK),
-                })?,
-            "prstClr" => Color::rgb(preset(el.attr("val")?)?),
-            "scrgbClr" => {
-                let channel = |name| Some(encode((el.num(name)? / 100_000.0).clamp(0.0, 1.0)));
-                Color {
-                    r: channel("r")?,
-                    g: channel("g")?,
-                    b: channel("b")?,
-                    a: 1.0,
-                }
+    parent
+        .children()
+        .find_map(|el| one(el, palette, placeholder))
+}
+
+fn one(el: El<'_>, palette: Option<&Palette>, placeholder: Option<Color>) -> Option<Color> {
+    let base = match el.name() {
+        "srgbClr" => Color::rgb(u32::from_str_radix(el.attr("val")?.get(..6)?, 16).ok()?),
+        "schemeClr" => match el.attr("val")? {
+            "phClr" => placeholder?,
+            name => palette?.scheme(name)?,
+        },
+        "sysClr" => el
+            .attr("lastClr")
+            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+            .map(Color::rgb)
+            .or(match el.attr("val")? {
+                "window" | "menu" | "btnHighlight" | "highlightText" => Some(Color::WHITE),
+                _ => Some(Color::BLACK),
+            })?,
+        "prstClr" => Color::rgb(preset(el.attr("val")?)?),
+        "scrgbClr" => {
+            let channel = |name| Some(encode((el.num(name)? / 100_000.0).clamp(0.0, 1.0)));
+            Color {
+                r: channel("r")?,
+                g: channel("g")?,
+                b: channel("b")?,
+                a: 1.0,
             }
-            "hslClr" => from_hsl(
-                (el.num("hue")? / 60_000.0).rem_euclid(360.0),
-                (el.num("sat")? / 100_000.0).clamp(0.0, 1.0),
-                (el.num("lum")? / 100_000.0).clamp(0.0, 1.0),
-                1.0,
-            ),
-            _ => return None,
-        };
-        Some(el.children().fold(base, adjust))
-    })
+        }
+        "hslClr" => from_hsl(
+            (el.num("hue")? / 60_000.0).rem_euclid(360.0),
+            (el.num("sat")? / 100_000.0).clamp(0.0, 1.0),
+            (el.num("lum")? / 100_000.0).clamp(0.0, 1.0),
+            1.0,
+        ),
+        _ => return None,
+    };
+    Some(el.children().fold(base, adjust))
 }
 
 fn adjust(c: Color, op: El<'_>) -> Color {

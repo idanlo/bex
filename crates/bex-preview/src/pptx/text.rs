@@ -4,12 +4,15 @@
 //! placeholders of layout and master, the master's text styles, the shape's style and the presentation's defaults.
 //! They are kept as a list, strongest first, and each setting is looked up along it.
 
+use std::sync::Arc;
+
 use super::{
     color::Color,
     numbers,
     paint::{self, EMU, Scope},
     scene::{
-        Align, Anchor, Bullet, CharStyle, Fill, Mark, Paragraph, Run, Spacing, TabKind, TextBody,
+        Align, Anchor, Bullet, CharStyle, Fill, Gradient, Mark, Paragraph, Run, Spacing, TabKind,
+        TextBody,
     },
     theme::{Script, Theme, Which},
     xml::El,
@@ -258,7 +261,7 @@ impl<'a> Inherited<'a> {
                 .children()
                 .find(|el| matches!(el.name(), "r" | "fld" | "br"))
                 .and_then(|el| el.child("rPr"));
-            let color = self.text_color(own, &sources);
+            let (color, _) = self.text_fill(own, &sources);
             self.bullet(&sources, level, &first.style, color, scale, numbering)
         });
         let tabs = sources
@@ -325,10 +328,10 @@ impl<'a> Inherited<'a> {
             el.child("hlinkClick")
                 .is_some_and(|link| link.attr("r:id").is_some_and(|id| !id.is_empty()))
         });
-        let color = if link {
-            Some(self.scope.palette.named("hlink"))
+        let (color, gradient) = if link {
+            (Some(self.scope.palette.named("hlink")), None)
         } else {
-            self.text_color(own, sources)
+            self.text_fill(own, sources)
         };
         let set = |name: &str, off: &str| {
             sources
@@ -356,40 +359,47 @@ impl<'a> Inherited<'a> {
             raise: num("baseline").unwrap_or(0.0) / 100_000.0,
             spacing: num("spc").unwrap_or(0.0) / 100.0 * scale,
             color,
+            gradient,
             highlight: own
                 .and_then(|el| el.child("highlight"))
                 .and_then(|el| self.scope.color(el)),
         }
     }
 
-    /// The colour of text that is not a link. `None` for invisible text.
-    fn text_color(&self, own: Option<El<'a>>, sources: &Sources<'a>) -> Option<Color> {
+    /// The colour of text that is not a link, `None` for invisible text, and the gradient that takes its place.
+    fn text_fill(
+        &self,
+        own: Option<El<'a>>,
+        sources: &Sources<'a>,
+    ) -> (Option<Color>, Option<Arc<Gradient>>) {
         let color = |el: El<'_>| {
             let el_fill = el.children().find(|el| paint::is_fill(*el))?;
             Some(match paint::fill(el_fill, self.scope, &Fill::None) {
-                Fill::Solid(color) => Some(color),
-                // Text is drawn in one colour. The middle of a gradient is the closest single one.
-                Fill::Gradient(gradient) => gradient
-                    .stops
-                    .get(gradient.stops.len() / 2)
-                    .map(|stop| stop.1),
-                Fill::Pattern { front, .. } => Some(front),
-                Fill::Picture(_) => Some(Color::BLACK),
+                Fill::Solid(color) => (Some(color), None),
+                Fill::Gradient(gradient) => {
+                    // For what is drawn in one colour next to the text: its bullet.
+                    let first = gradient.stops.first().map(|stop| stop.1);
+                    (first, Some(Arc::new(gradient)))
+                }
+                Fill::Pattern { front, .. } => (Some(front), None),
+                Fill::Picture(_) => (Some(Color::BLACK), None),
                 // A colour that makes no sense is not a wish for invisible text.
                 Fill::None if el_fill.name() != "noFill" => return None,
                 // Outlined text without a fill: the outline's colour is what there is to see.
-                Fill::None => el
-                    .child("ln")
-                    .and_then(|ln| paint::fill_in(ln, self.scope, &Fill::None))
-                    .and_then(|fill| match fill {
-                        Fill::Solid(color) => Some(color),
-                        _ => None,
-                    }),
+                Fill::None => {
+                    let outline = el
+                        .child("ln")
+                        .and_then(|ln| paint::fill_in(ln, self.scope, &Fill::None));
+                    match outline {
+                        Some(Fill::Solid(color)) => (Some(color), None),
+                        _ => (None, None),
+                    }
+                }
             })
         };
         sources
-            .run_or(own, color, |fixed| fixed.color.map(Some))
-            .unwrap_or(Some(self.scope.palette.named("tx1")))
+            .run_or(own, color, |fixed| fixed.color.map(|c| (Some(c), None)))
+            .unwrap_or((Some(self.scope.palette.named("tx1")), None))
     }
 
     /// A paragraph's bullet. `first` and `color` are how its first letters look.
@@ -635,6 +645,7 @@ pub fn plain_style(theme: &Theme, size: f32, color: Color) -> CharStyle {
         raise: 0.0,
         spacing: 0.0,
         color: Some(color),
+        gradient: None,
         highlight: None,
     }
 }

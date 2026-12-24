@@ -354,6 +354,20 @@ impl Canvas<'_> {
         }))
     }
 
+    /// A gradient that runs from one side of a rectangle of the current space to the other: for text.
+    pub fn gradient_over(&self, gradient: &Gradient, at: Rect) -> WinResult<ID2D1Brush> {
+        let brush = self.gradient(gradient, (at.width(), at.height()))?;
+        let mut place = Matrix3x2::default();
+        // SAFETY: a live brush, and a structure that outlives the calls.
+        unsafe {
+            brush.GetTransform(&mut place);
+            place.M31 += at.l;
+            place.M32 += at.t;
+            brush.SetTransform(&place);
+        }
+        Ok(brush)
+    }
+
     fn gradient(&self, gradient: &Gradient, (w, h): (f32, f32)) -> WinResult<ID2D1Brush> {
         let stops: Vec<_> = gradient
             .stops
@@ -475,7 +489,7 @@ impl Canvas<'_> {
             part: picture.part.clone(),
             region: None,
             size: Size::Pixels(1, 1),
-            grey: picture.grey,
+            recolor: picture.recolor.clone(),
             framed: false,
         };
         let (found, map, extend) = match picture.fit {
@@ -591,8 +605,8 @@ impl Canvas<'_> {
                 .ok_or(Fail::Unsupported)?,
             Err(_) => return Err(Fail::Unsupported),
         };
-        if wanted.grey {
-            pixels.grey();
+        for recolor in &wanted.recolor {
+            recolor.apply(&mut pixels.bytes);
         }
         if wanted.framed {
             pixels.frame();
@@ -609,7 +623,7 @@ impl Canvas<'_> {
             part: part.clone(),
             region: None,
             size: Size::Pixels(side(at.width()), side(at.height())),
-            grey: false,
+            recolor: Vec::new(),
             framed: false,
         });
         let Ok(found) = found else {
