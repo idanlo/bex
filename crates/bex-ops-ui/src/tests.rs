@@ -644,7 +644,7 @@ fn closing_can_wait_for_what_runs(cx: &mut TestAppContext) {
         let operations = model::get(cx).expect("init");
         operations.update(cx, |operations, cx| operations.follow(cx));
     });
-    let mut app: TestAppContext = (*fixture.cx).clone();
+    let app: TestAppContext = (*fixture.cx).clone();
     app.run_until_parked();
     assert!(app.update(|cx| cx.windows().is_empty()));
 }
@@ -656,7 +656,7 @@ fn closing_can_cancel_what_runs(cx: &mut TestAppContext) {
     assert!(!fixture.cx.simulate_close());
     fixture.settle();
     fixture.keys("tab");
-    let mut app: TestAppContext = (*fixture.cx).clone();
+    let app: TestAppContext = (*fixture.cx).clone();
     fixture.cx.simulate_keystrokes("enter");
     app.run_until_parked();
     assert!(app.update(|cx| cx.windows().is_empty()));
