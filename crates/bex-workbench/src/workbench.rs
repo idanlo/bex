@@ -30,9 +30,6 @@ use crate::{
     tab_strip::TabStrip,
 };
 
-/// How many closed tabs can be opened again.
-const CLOSED_TABS_KEPT: usize = 20;
-
 /// Something changed that more than one part of the window shows.
 ///
 /// Status bar items, the preview and the session saver subscribe to these on the [`Workbench`].
@@ -133,7 +130,6 @@ pub struct Workbench {
     active: usize,
     /// How many tabs were opened next to the current one since it came to the front.
     opened_after_active: usize,
-    closed: VecDeque<TabRequest>,
     closing: Option<Closing>,
     title: SharedString,
 
@@ -202,11 +198,6 @@ impl Workbench {
             tabs: Vec::new(),
             active: 0,
             opened_after_active: 0,
-            closed: AppState::get(cx)
-                .closed_tabs
-                .iter()
-                .map(session::tab_request)
-                .collect(),
             closing: None,
             title: SharedString::default(),
             tab_strip: cx.new(|cx| TabStrip::new(&this, window, cx)),
@@ -318,9 +309,9 @@ impl Workbench {
             .collect()
     }
 
-    /// Whether [`Workbench::reopen_closed_tab`] has something to open.
-    pub fn has_closed_tabs(&self) -> bool {
-        !self.closed.is_empty()
+    /// Whether [`Workbench::reopen_closed_tab`] has something to open. All windows share the closed tabs.
+    pub fn has_closed_tabs(&self, cx: &App) -> bool {
+        !AppState::get(cx).closed_tabs.is_empty()
     }
 
     /// What it takes to open this window again.
@@ -666,10 +657,6 @@ impl Workbench {
             workbench.tabs.remove(index);
             if let Some(request) = request {
                 AppState::update(cx, |state| state.tab_closed(session::tab_state(&request)));
-                workbench.closed.push_back(request);
-                if workbench.closed.len() > CLOSED_TABS_KEPT {
-                    workbench.closed.pop_front();
-                }
             }
             let was_active = index == workbench.active;
             if index < workbench.active {
@@ -952,15 +939,12 @@ impl Workbench {
         cx.emit(WorkbenchEvent::TabsChanged);
     }
 
-    /// Opens the tab that was closed last.
+    /// Opens the tab that was closed last, in whichever window that was.
     pub fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(request) = self.closed.pop_back() {
-            AppState::update(cx, |state| {
-                let tab = session::tab_state(&request);
-                if let Some(at) = state.closed_tabs.iter().rposition(|other| *other == tab) {
-                    state.closed_tabs.remove(at);
-                }
-            });
+        let mut last = None;
+        AppState::update(cx, |state| last = state.closed_tabs.pop());
+        if let Some(tab) = last {
+            let request = session::tab_request(&tab);
             self.open_tab(request, TabPosition::End, true, window, cx);
         }
     }
