@@ -36,6 +36,17 @@ pub fn age() -> Option<Duration> {
     Some(Time::now().since(Time::from_filetime(created)))
 }
 
+pub fn cpu_time() -> Option<Duration> {
+    let mut times = [FILETIME::default(); 4];
+    let [created, exited, kernel, user] = &mut times;
+    // SAFETY: the handle of this process needs no closing, and the rest are structures of ours.
+    unsafe { GetProcessTimes(GetCurrentProcess(), created, exited, kernel, user) }.ok()?;
+    let ticks = |time: &FILETIME| (time.dwHighDateTime as u64) << 32 | time.dwLowDateTime as u64;
+    Some(Duration::from_nanos(
+        (ticks(&times[2]) + ticks(&times[3])) * 100,
+    ))
+}
+
 pub fn memory() -> Option<Memory> {
     let mut counters = PROCESS_MEMORY_COUNTERS::default();
     let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
