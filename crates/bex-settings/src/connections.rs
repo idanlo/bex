@@ -100,7 +100,8 @@ pub enum Proxy {
     Automatic,
     /// Directly.
     None,
-    /// Through this one: `http://proxy:8080`.
+    /// Through this one: `http://proxy:8080`, or `http://user@proxy:8080`. Never with a password: bex-s3 keeps that where
+    /// Windows keeps passwords.
     Url(String),
 }
 

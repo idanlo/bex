@@ -244,11 +244,8 @@ const ENTRY: usize = 2 << 10;
 impl<P> Kept<P> {
     /// Everything that goes away with it.
     fn bytes(&self) -> usize {
-        // These read on, so they count their source themselves.
-        let counted = matches!(
-            self.preview,
-            Preview::Text(_) | Preview::Table(_) | Preview::Pages(_)
-        );
+        // A text counts its source itself: it may read from another one, such as what a .gz unpacks to.
+        let counted = matches!(self.preview, Preview::Text(_));
         let source = self.task.opened.get().filter(|_| !counted);
         ENTRY + self.preview.bytes() + source.map_or(0, |opened| opened.source.held_bytes())
     }

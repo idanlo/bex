@@ -1,32 +1,56 @@
 //! Controls. Each file is one control, built the way the crate documentation describes.
 
+mod badge;
+mod breadcrumb;
 mod button;
+mod column_header;
+mod dialog_frame;
 mod divider;
+mod dropdown;
 mod icon_button;
+mod info_bar;
 mod label;
+mod menu;
 mod meter;
 mod progress_bar;
+mod progress_ring;
+mod radio;
 mod scrollbar;
 mod splitter;
 mod text_field;
 mod toggles;
 mod tooltip;
+mod waiting;
 
+pub use badge::{Badge, BadgeTone};
+pub use breadcrumb::{Breadcrumb, BreadcrumbBar, BreadcrumbEvent, BreadcrumbMenu};
 pub use button::Button;
+pub use column_header::{Column, ColumnHeader, ColumnHeaderEvent, ColumnWidth};
+pub use dialog_frame::DialogFrame;
 pub use divider::Divider;
+pub use dropdown::{Choice, Dropdown};
 pub use icon_button::IconButton;
+pub use info_bar::{InfoBar, Severity};
 pub use label::{Label, Shorten, name_from_left};
+pub use menu::{
+    LazyEntries, Menu, MenuCommands, MenuEntry, MenuItem, MenuItemKind, MenuKey, MenuPlace,
+};
 pub use meter::Meter;
 pub use progress_bar::ProgressBar;
+pub use progress_ring::ProgressRing;
+pub use radio::RadioGroup;
 pub use scrollbar::Scrollbar;
 pub use splitter::Splitter;
-pub use text_field::{CaretStep, EditText, FieldLook, TextField, TextFieldEvent, TextMenuPlace};
+pub use text_field::{
+    CaretStep, EditText, FieldLook, TextField, TextFieldEvent, TextMenuPlace,
+    name_without_extension,
+};
 pub use toggles::{Checkbox, Switch};
 pub use tooltip::{TooltipExt, TooltipLayer, TooltipPlacement};
 
 use std::rc::Rc;
 
-use gpui::{App, Bounds, ClickEvent, FocusHandle, Pixels, Window};
+use gpui::{App, Bounds, ClickEvent, FocusHandle, Pixels, Styled, Window, px};
 
 /// A control was used: clicked, pressed with Enter or Space, or invoked by an accessibility tool.
 #[derive(Clone, Debug)]
@@ -74,4 +98,10 @@ pub(crate) fn reachable(
     window: &Window,
 ) -> Option<FocusHandle> {
     handle.filter(|handle| !disabled || handle.is_focused(window))
+}
+
+/// Keeps the focus ring off a small box and its text, as in WinUI. The control takes no more room in its parent.
+pub(crate) fn room_for_ring<E: Styled>(control: E) -> E {
+    let (x, y) = (px(7.), px(3.));
+    control.px(x).mx(-x).py(y).my(-y)
 }

@@ -54,12 +54,18 @@ actions!(
         LeaveAddress,
         /// Puts the keyboard in the search box.
         FocusSearch,
-        /// Down or Enter in the search box: to the first result.
+        /// Enter in the search box: to the first result, or to the next match in a tab that marks them in place.
         EnterResults,
+        /// F3 in the search box: the next match.
+        NextMatch,
+        /// Shift+Enter or Shift+F3 in the search box: the match before.
+        PreviousMatch,
         /// Esc in the search box: shows the folder again.
         ClearSearch,
-        /// Opens the command palette. The crate that builds it registers the handler with [`crate::register_action`].
+        /// Opens the command palette.
         OpenPalette,
+        /// Shows the settings, in a tab.
+        OpenSettings,
         /// Shows or hides the preview pane, in every window. In a window without room for it, runs `files.quick_look`.
         TogglePreview,
         /// Goes back in the current tab's history.

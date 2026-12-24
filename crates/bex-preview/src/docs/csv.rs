@@ -68,6 +68,8 @@ impl Provider for CsvProvider {
 /// An open CSV or TSV file.
 pub struct CsvDoc {
     source: Arc<dyn ByteSource>,
+    /// What the source holds if it is one of our own: a UTF-16 file as UTF-8.
+    converted: usize,
     encoding: &'static Encoding,
     delimiter: u8,
     name: Arc<str>,
@@ -104,6 +106,7 @@ impl CsvDoc {
         let (mut encoding, mark) = encoding::detect(&head);
         let mut start = mark as u64;
         let mut source = source;
+        let mut converted = 0;
         let mut head = head;
         if encoding == UTF_16LE || encoding == UTF_16BE {
             if source.len() > UTF_16_MOST {
@@ -111,6 +114,7 @@ impl CsvDoc {
             }
             let bytes = read_whole(&*source, cancel)?;
             let text = encoding.decode_without_bom_handling(&bytes[mark..]).0;
+            converted = text.len();
             source = Arc::new(MemSource::new(text.into_owned().into_bytes()));
             head = source.read_up_to(0, SAMPLE, cancel)?;
             (encoding, start) = (UTF_8, 0);
@@ -136,6 +140,7 @@ impl CsvDoc {
 
         let mut doc = Self {
             source,
+            converted,
             encoding,
             delimiter,
             name: name.into(),
@@ -316,7 +321,7 @@ impl TableDoc for CsvDoc {
             .iter()
             .map(|(_, chunk)| chunk.byte_len())
             .sum();
-        chunks + self.index.lock().starts.capacity() * size_of::<u64>()
+        chunks + self.index.lock().starts.capacity() * size_of::<u64>() + self.converted
     }
 }
 
@@ -631,7 +636,13 @@ mod tests {
         assert_eq!(all(&open(WINDOWS_1255.encode(hebrew).0)), rows);
         let mut wide = vec![0xFF, 0xFE];
         wide.extend(hebrew.encode_utf16().flat_map(u16::to_le_bytes));
-        assert_eq!(all(&open(wide)), rows);
+        let wide = open(wide);
+        assert_eq!(all(&wide), rows);
+        assert_eq!(
+            wide.converted,
+            hebrew.len(),
+            "held twice, as it is and as UTF-8"
+        );
         assert_eq!(all(&open(format!("\u{FEFF}{hebrew}"))), rows);
     }
 

@@ -1,0 +1,284 @@
+//! Home, Pinned and This PC in the navigation pane.
+
+use std::collections::HashMap;
+
+use bex_core::Location;
+use bex_platform::IconOf;
+use bex_ui::IconName;
+use bex_workbench::{
+    AppState, MenuEntry, MenuItem, NavNode, NavSection, OpenIn, Workbench, nav_key,
+    register_nav_section,
+};
+use gpui::{App, AppContext as _, Context, Entity, SharedString, Task, Window};
+
+use crate::{
+    commands::{Subfolder, subfolders},
+    icons::IconHandle,
+    places::Places,
+    shared::Shared,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Home,
+    Pinned,
+    ThisPc,
+}
+
+/// The folders inside a row that is open.
+#[derive(Default)]
+struct Branch {
+    folders: Vec<Subfolder>,
+    _reading: Option<Task<()>>,
+}
+
+struct Section {
+    kind: Kind,
+    places: Entity<Places>,
+    expanded: bool,
+    /// By [`nav_key`]: the same for every row that shows a folder.
+    open: HashMap<SharedString, Branch>,
+    folder_icon: IconHandle,
+}
+
+pub(crate) fn register(cx: &mut App) {
+    let closed = Shared::of(cx).services.state.get().closed_sections.clone();
+    for (order, kind) in [(0, Kind::Home), (100, Kind::Pinned), (200, Kind::ThisPc)] {
+        let shared = Shared::of(cx);
+        let (places, icons) = (shared.places.clone(), shared.icons.clone());
+        let expanded = !closed.iter().any(|id| id == kind.id());
+        let section = cx.new(|cx| {
+            cx.observe(&places, |_, _, cx| cx.notify()).detach();
+            Section {
+                kind,
+                places,
+                expanded,
+                open: HashMap::new(),
+                folder_icon: icons.update(cx, |icons, _| icons.get(IconOf::Folder, 16)),
+            }
+        });
+        register_nav_section(order, section, cx);
+    }
+}
+
+impl Kind {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Home => "nav.home",
+            Self::Pinned => "nav.pinned",
+            Self::ThisPc => "nav.thispc",
+        }
+    }
+}
+
+impl Section {
+    /// Adds the rows inside a folder, as deep as they are open.
+    fn with_children(&self, mut node: NavNode, location: &Location) -> NavNode {
+        let branch = self.open.get(&nav_key(location));
+        node.expanded = Some(branch.is_some());
+        if let Some(branch) = branch {
+            node.children = branch
+                .folders
+                .iter()
+                .map(|folder| {
+                    let id = format!("nav.folder:{}", folder.location);
+                    let node = NavNode::new(id, folder.name.clone(), self.folder_icon.source())
+                        .location(folder.location.clone());
+                    self.with_children(node, &folder.location)
+                })
+                .collect();
+        }
+        node
+    }
+
+    /// The place a row stands for.
+    fn find(&self, id: &SharedString, cx: &App) -> Option<Location> {
+        fn within(nodes: Vec<NavNode>, id: &SharedString) -> Option<Location> {
+            nodes.into_iter().find_map(|node| {
+                if node.id == *id {
+                    return node.location;
+                }
+                within(node.children, id)
+            })
+        }
+        within(self.nodes(cx), id)
+    }
+
+    fn open_branch(&mut self, location: Location, cx: &mut Context<Self>) {
+        let key = nav_key(&location);
+        let reading = subfolders(location, cx);
+        let task = cx.spawn({
+            let key = key.clone();
+            async move |this, cx| {
+                let folders = reading.await;
+                this.update(cx, |section, cx| {
+                    if let Some(branch) = section.open.get_mut(&key) {
+                        branch.folders = folders;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+        });
+        // The rows from before stay until the new ones are here.
+        self.open.entry(key).or_default()._reading = Some(task);
+        cx.notify();
+    }
+}
+
+impl NavSection for Section {
+    fn nodes(&self, cx: &App) -> Vec<NavNode> {
+        let places = self.places.read(cx);
+        match self.kind {
+            Kind::Home => {
+                vec![NavNode::new("nav.home", "Home", IconName::Home).location(Location::Home)]
+            }
+            Kind::Pinned => {
+                let rows = places.pinned().iter().map(|pinned| {
+                    let id = format!("nav.pinned:{}", pinned.name);
+                    let node = NavNode::new(id, pinned.name.clone(), pinned.icon.source())
+                        .location(pinned.location.clone());
+                    self.with_children(node, &pinned.location)
+                });
+                vec![NavNode::header(
+                    "nav.pinned",
+                    "Pinned",
+                    self.expanded,
+                    rows.collect(),
+                )]
+            }
+            Kind::ThisPc => {
+                let rows = places.drives().iter().map(|drive| {
+                    let id = format!("nav.drive:{}", drive.letter);
+                    let mut node = NavNode::new(id, drive.name.clone(), drive.icon.source())
+                        .location(drive.location.clone());
+                    if let Some(space) = &drive.space {
+                        node.meter = Some(space.used);
+                        node.detail = Some(space.free.clone());
+                        node.description = Some(space.description.clone());
+                    }
+                    self.with_children(node, &drive.location)
+                });
+                vec![
+                    NavNode::header("nav.thispc", "This PC", self.expanded, rows.collect())
+                        .location(Location::ThisPc),
+                ]
+            }
+        }
+    }
+
+    fn set_expanded(
+        &mut self,
+        id: &SharedString,
+        expanded: bool,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if id == self.kind.id() {
+            self.expanded = expanded;
+            AppState::update(cx, |state| {
+                state.closed_sections.retain(|closed| closed != id.as_ref());
+                if !expanded {
+                    state.closed_sections.push(id.to_string());
+                }
+            });
+        } else if let Some(location) = self.find(id, cx) {
+            if expanded {
+                self.open_branch(location, cx);
+            } else {
+                self.open.remove(&nav_key(&location));
+            }
+        }
+        cx.notify();
+    }
+
+    fn activate(
+        &mut self,
+        id: &SharedString,
+        open_in: OpenIn,
+        workbench: &Entity<Workbench>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(location) = self.find(id, cx) {
+            workbench.update(cx, |workbench, cx| {
+                workbench.open_location(location, None, open_in, window, cx);
+            });
+        }
+    }
+
+    fn reveal(&mut self, keys: &[SharedString], window: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != Kind::ThisPc {
+            return;
+        }
+        let Some(place) = Workbench::of(window, cx)
+            .and_then(|workbench| workbench.read(cx).active_tab()?.location(cx))
+        else {
+            return;
+        };
+        // Everything above the current folder opens. The keys say the same without saying where it is.
+        let above = std::iter::successors(place.parent(), Location::parent)
+            .filter(|location| keys.contains(&nav_key(location)))
+            .filter(|location| location.local().is_some());
+        for location in above.collect::<Vec<_>>() {
+            if !self.open.contains_key(&nav_key(&location)) {
+                self.open_branch(location, cx);
+            }
+        }
+        self.expanded = true;
+        cx.notify();
+    }
+
+    fn menu(
+        &mut self,
+        id: &SharedString,
+        workbench: &Entity<Workbench>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<MenuEntry> {
+        let Some(location) = self.find(id, cx).filter(|_| id != self.kind.id()) else {
+            return Vec::new();
+        };
+        let open = |id: &'static str, name: &'static str, open_in: OpenIn| {
+            let (workbench, location) = (workbench.downgrade(), location.clone());
+            MenuItem::new(id, name)
+                .on_choose(move |window, cx| {
+                    let location = location.clone();
+                    workbench
+                        .update(cx, |workbench, cx| {
+                            workbench.open_location(location, None, open_in, window, cx);
+                        })
+                        .ok();
+                })
+                .into()
+        };
+        let mut entries: Vec<MenuEntry> = vec![
+            open("openinnewtab", "Open in new tab", OpenIn::Background),
+            open("openinnewwindow", "Open in new window", OpenIn::NewWindow),
+        ];
+        let pinned = self.places.read(cx).is_pinned(&location);
+        let (places, at) = (self.places.clone(), location.clone());
+        entries.push(MenuEntry::Separator);
+        let (id, name, icon) = if pinned {
+            ("unpin", "Unpin", IconName::Unpin)
+        } else {
+            ("pin", "Pin to navigation pane", IconName::Pin)
+        };
+        entries.push(
+            MenuItem::new(id, name)
+                .icon(icon)
+                .on_choose(move |_, cx| {
+                    places.update(cx, |places, cx| places.set_pinned(&at, !pinned, cx));
+                })
+                .into(),
+        );
+        if let Some(more) = &Shared::of(cx).place_menu {
+            let more = more(&location);
+            if !more.is_empty() {
+                entries.push(MenuEntry::Separator);
+                entries.extend(more);
+            }
+        }
+        entries
+    }
+}

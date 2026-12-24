@@ -58,8 +58,10 @@ pub trait TextDoc: Send + Sync {
     /// The encoding in use, as the footer shows it: `"UTF-8"`, `"Windows-1255"`. `"Hex"` for the hex view.
     fn encoding(&self) -> Arc<str>;
 
-    /// What this holds in memory now, with what its source keeps: see
-    /// [`PagedDoc::byte_len`](crate::api::PagedDoc::byte_len). Quick.
+    /// What this holds in memory now, for the cache's accounting. Quick.
+    ///
+    /// **With** what its source keeps, unlike every other document: it may read from another one than it was opened
+    /// from, an unpacked file for example.
     fn byte_len(&self) -> usize;
 }
 
@@ -283,7 +285,7 @@ pub trait TableDoc: Send + Sync {
         grown: &mut dyn FnMut(),
     ) -> Result<(), Fail>;
 
-    /// What this holds in memory now, with what its source keeps: see
+    /// What this holds in memory now, without what its source keeps: see
     /// [`PagedDoc::byte_len`](crate::api::PagedDoc::byte_len). Quick.
     fn byte_len(&self) -> usize;
 }
@@ -327,7 +329,8 @@ pub trait TreeDoc: Send + Sync {
     /// What is directly inside a folder, folders first; `None` asks for the top. Quick.
     fn children(&self, parent: Option<u32>) -> Arc<[TreeNode]>;
 
-    /// What this holds in memory now. Quick.
+    /// What this holds in memory now, without what its source keeps: see
+    /// [`PagedDoc::byte_len`](crate::api::PagedDoc::byte_len). Quick.
     fn byte_len(&self) -> usize;
 }
 

@@ -8,20 +8,32 @@ use crate::Registration;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WatchEvent {
     /// Items changed. Hand them to `bex_core::dir::Dir::notice` as they are.
+    ///
+    /// Only the difference is reported: a file that came and went isn't in it, and one that a program saved by putting
+    /// a new file in its place is `Modified`. Each name is in it once.
     Changed(Vec<Notice>),
-    /// The folder can't be watched any more, or never could: it was deleted, the share went away, the stick was pulled
-    /// out. Nothing comes after this.
+    /// The folder can't be watched any more, or never could: it was deleted, the share went away or doesn't tell, the
+    /// stick was pulled out. Nothing comes after this.
+    ///
+    /// Read the folder once more to find out whether it is still there. If it is, it has to be refreshed by other
+    /// means: when the window is activated and after our own operations.
     Gone,
 }
 
-/// Watches folders that are on screen (windows-shell.md, section 12), on a thread of its own, `bex-watch`.
+/// Watches folders that are on screen (windows-shell.md, section 12). Every folder has a thread of its own,
+/// `bex-watch`, which sleeps until something happens.
 pub trait Watcher: Send + Sync {
     /// Watches one folder, without the ones below it, until the registration is dropped. Returns at once: a folder
     /// that can't be watched reports [`WatchEvent::Gone`].
     ///
-    /// `on_event` runs on the watching thread. The first change waits 50 ms for others and is then reported with them,
-    /// because a program that saves makes several at once. While changes keep coming it is called at most every 500 ms.
-    /// `bex_core::dir::WeakDir` is the right thing to hold in it.
+    /// **Call it before the folder is listed**, or in the same moment. What changes from this call on is reported, also
+    /// while the watching thread is still starting.
+    ///
+    /// `on_event` runs on the watching thread, at most every 50 ms. While changes keep coming, the time between
+    /// two calls grows to 500 ms. `bex_core::dir::WeakDir` is the right thing to hold in it. One last call may be under
+    /// way while the registration is dropped.
+    ///
+    /// A watched folder can be renamed and deleted by others, and doesn't stop Windows from ejecting its drive.
     fn watch(
         &self,
         folder: &LocalPath,

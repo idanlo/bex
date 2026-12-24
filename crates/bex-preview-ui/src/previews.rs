@@ -15,8 +15,8 @@ use bex_preview::{
 };
 use bex_ui::{ActiveTheme as _, ThemeMode};
 use bex_workbench::{
-    OverlayId, OverlayStack, SelectedItem, TabEvent, TabHandle, TabSelection, Workbench,
-    WorkbenchEvent,
+    AppSettings, OverlayId, OverlayStack, SelectedItem, TabEvent, TabHandle, TabSelection,
+    Workbench, WorkbenchEvent,
 };
 use futures::{StreamExt as _, channel::mpsc};
 use gpui::{
@@ -72,6 +72,48 @@ pub(crate) fn set_neighbours(
     cx: &mut App,
 ) {
     cx.global_mut::<Setup>().item_at = Some(Rc::new(item_at));
+}
+
+/// What the person has set about previews.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Wishes {
+    /// The largest file to preview without asking.
+    largest: u64,
+    office: bool,
+}
+
+impl Wishes {
+    fn get(cx: &App) -> Self {
+        let settings = AppSettings::get(cx);
+        Self {
+            largest: settings.preview_limit.bytes().unwrap_or(u64::MAX),
+            office: settings.preview_office,
+        }
+    }
+
+    fn apply(self, pipeline: &mut Env) {
+        let usual = Rules::default();
+        pipeline.rules.largest_local = self.largest;
+        // A share is slower, so its own limit is lower. Who asks for more than the usual asks for it there too.
+        if self.largest > usual.largest_local {
+            pipeline.rules.largest_share = self.largest;
+        }
+        if !self.office {
+            let of_office = [
+                FileKind::Docx,
+                FileKind::Xlsx,
+                FileKind::Pptx,
+                FileKind::OtherSheet,
+            ];
+            let mut providers = pipeline.providers.to_vec();
+            // The one that takes any file stays. It says that there is no preview.
+            providers.retain(|provider| {
+                provider.handles(FileKind::Unknown)
+                    || !of_office.iter().any(|kind| provider.handles(*kind))
+            });
+            pipeline.providers = providers.into();
+        }
+    }
 }
 
 /// The UI's form of a picture.
@@ -189,9 +231,11 @@ pub struct Previews {
     pub(crate) web: WebHost,
     clock: Clock,
     release: Option<Task<()>>,
+    /// What the session was made for.
+    wishes: Wishes,
     _icons: Task<()>,
     _wake: Option<Task<()>>,
-    _follow: [Subscription; 2],
+    _follow: [Subscription; 3],
 }
 
 struct Icon {
@@ -254,6 +298,11 @@ impl Previews {
             let covered = OverlayStack::has_keyboard(window, cx);
             this.web.set_covered(covered, cx);
         });
+        let settings = cx.observe_global::<AppSettings>(|this, cx| {
+            if this.wishes != Wishes::get(cx) {
+                this.begin_again(cx);
+            }
+        });
         Self {
             workbench: workbench.downgrade(),
             session: None,
@@ -276,9 +325,10 @@ impl Previews {
                 owed: false,
             },
             release: None,
+            wishes: Wishes::get(cx),
             _icons: take_icons,
             _wake: None,
-            _follow: [follow, cover],
+            _follow: [follow, cover, settings],
         }
     }
 
@@ -324,6 +374,15 @@ impl Previews {
         }
         self.release = None;
         log::debug!("previews: everything given back");
+    }
+
+    /// The settings are others now, and a session keeps those it was made with.
+    fn begin_again(&mut self, cx: &mut Context<Self>) {
+        self.close_files(cx);
+        self._wake = None;
+        self.session = None;
+        self.wishes = Wishes::get(cx);
+        self.follow(cx);
     }
 
     pub(crate) fn add_stage(&mut self, place: Place, stage: &Entity<Stage>) {
@@ -487,7 +546,8 @@ impl Previews {
         if self.session.is_none() {
             let (sender, mut wakes) = mpsc::unbounded::<()>();
             let notify = move || _ = sender.unbounded_send(());
-            let pipeline = cx.global::<Setup>().pipeline.clone();
+            let mut pipeline = cx.global::<Setup>().pipeline.clone();
+            self.wishes.apply(&mut pipeline);
             let mut session = Session::new(pipeline, notify, Pic::new);
             session.set_dark(cx.theme().mode == ThemeMode::Dark);
             session.set_size(self.box_of(self.leader()), true);
