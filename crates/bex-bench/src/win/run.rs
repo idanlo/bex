@@ -110,6 +110,7 @@ fn run(options: &Options) -> Result<(), Fail> {
         let measured = bench.measure();
         stop::cleaning();
         bench.put_explorer_back();
+        bench.close_what_is_left();
         // Also half a run is worth keeping, and says that it is one.
         let written = bench.write(&results, measured.as_ref().err());
         measured.and(written)
@@ -179,6 +180,8 @@ struct Bench<'a> {
     place: Area,
     /// The rectangle in the middle of the list that is watched.
     list: Area,
+    /// Explorer's windows that are the person's: they were there before the kit did anything.
+    theirs: Vec<Window>,
     /// Where Explorer's windows were before this.
     explorer_was: Option<WINDOWPLACEMENT>,
     report: Report,
@@ -273,6 +276,7 @@ impl<'a> Bench<'a> {
             sheet,
             place,
             list,
+            theirs: desktop::of_explorer(),
             explorer_was: None,
             report,
             pictures: Vec::new(),
@@ -499,7 +503,8 @@ impl<'a> Bench<'a> {
         )?;
         let old = desktop::all();
         let data = self.home.join("bex-data");
-        if who.kind == Kind::Bex {
+        let is_bex = who.kind == Kind::Bex;
+        if is_bex {
             self.write_bex_settings(&data)
                 .map_err(|e| Fail::new(format!("Bex's data folder: {e}")))?;
         }
@@ -534,7 +539,10 @@ impl<'a> Bench<'a> {
             most: PATIENCE,
             filled: true,
         };
-        let mut seen = if who.kind == Kind::Other {
+        // Nobody knows where these open their window: programs the kit does not know, and Explorer before the kit has
+        // put its window in place, which would warm it up.
+        let anywhere = who.kind == Kind::Other || self.options.first_start && !is_bex;
+        let mut seen = if anywhere {
             act()?;
             None
         } else {
@@ -559,18 +567,29 @@ impl<'a> Bench<'a> {
             program: program.filter(|_| who.kind != Kind::Explorer),
         };
         if seen.is_none() {
-            // Nobody knows where such a program opens its window. The middle of it is watched wherever it is.
             let at = window.area();
-            let middle = Area {
-                x: at.x + at.w * 2 / 5,
-                y: at.y + at.h * 2 / 5,
-                w: at.w * 2 / 5,
-                h: at.h * 2 / 5,
-            };
+            let part = |from: i32, size: i32, of: i32| (from + size * of / 5, size * 2 / 5);
+            let ((x, w), (y, h)) = (part(at.x, at.w, 2), part(at.y, at.h, 2));
+            let mut middle = Area { x, y, w, h };
+            if who.kind == Kind::Explorer {
+                // Its list is a window inside the window. The first columns of the first rows are in this part.
+                while List::area(window).is_none() && begin.elapsed() < PATIENCE {
+                    stop::check()?;
+                    input::pause(1);
+                }
+                let list = List::area(window).unwrap_or(at);
+                let edge = (40.0 * desktop::scale()) as i32;
+                middle = Area {
+                    x: list.x + edge,
+                    y: list.y + edge,
+                    w: (list.w - 2 * edge).clamp(1, self.list.w),
+                    h: (list.h - 2 * edge).clamp(1, self.list.h),
+                };
+            }
             seen = Some(screen::watch_since(middle, until, begin)?);
         }
         let seen = seen.unwrap_or_else(|| unreachable!("set above"));
-        if window.area() != self.place {
+        if window.area() != self.place && !self.options.first_start {
             window.place(self.place);
         }
         if !seen.changes.iter().any(|change| change.filled) {
@@ -694,6 +713,27 @@ impl<'a> Bench<'a> {
             window.set_placement(&placement);
             input::pause(200);
             window.close_and_wait(Duration::from_secs(5));
+        }
+    }
+
+    /// Closes a window of Explorer that was asked for and came after somebody had stopped the run. Only windows that
+    /// were not there at the start and that show a folder of the kit.
+    fn close_what_is_left(&self) {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(1500) {
+            for window in desktop::of_explorer() {
+                let title = window.title();
+                let is_ours = FOLDERS
+                    .iter()
+                    .chain(&["BexBench"])
+                    .any(|name| title.contains(name))
+                    || title == "open"
+                    || title.starts_with("open - ");
+                if is_ours && !self.theirs.contains(&window) {
+                    window.close_and_wait(Duration::from_secs(3));
+                }
+            }
+            input::pause(50);
         }
     }
 

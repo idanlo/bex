@@ -93,6 +93,8 @@ crates/
   bex-s3-ui        "Add S3 location", the S3 section of the navigation pane, S3 commands.
   bex-app          The `bex` binary: wiring, manifest, icon, command line.
   bex-cli          The `bex-cli` binary: every engine from the command line, for VM tests and benchmarks.
+  bex-bench        The `BexBench` binary: compares Bex with File Explorer on a real PC, from outside, for numbers that
+                   can be published (testing/benchmark.md). No GPUI, and nothing of it is in `bex.exe`.
 ```
 
 Rules:
@@ -106,7 +108,8 @@ Rules:
   in the report as a request, with the smallest patch that would do, unless the task says otherwise.
 - **Win32 lives in `bex-platform`**, except APIs that belong to one engine: WIC, Direct2D, DirectWrite, Windows' PDF
   renderer and media properties in `bex-preview`, WebView2 in `bex-preview-ui`, ConPTY in `bex-term`, the proxy setting
-  (WinHTTP) in `bex-s3`. Those sit in a `win` module of that crate, in `bex-preview` also of a provider.
+  (WinHTTP) in `bex-s3`. Those sit in a `win` module of that crate, in `bex-preview` also of a provider. The benchmark
+  kit, which has to stand outside of Bex, has its own in `bex-bench/src/win`.
   `unsafe` appears nowhere else, and every `unsafe` block says in a comment why it is sound.
 - **Everything compiles on macOS.** Windows-only code is behind `cfg(windows)` with a fallback that works well enough
   for tests (plain `std::fs` listing, generic icons). The Mac build exists for fast tests, not for users.
