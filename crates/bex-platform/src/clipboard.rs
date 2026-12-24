@@ -30,9 +30,9 @@ pub struct FilesOnClipboard {
 /// # What the UI does with it
 ///
 /// - Register [`on_change`](Self::on_change) once. When it calls, ask [`has_files`](Self::has_files) to enable Paste,
-///   and [`files`](Self::files) to know which rows to dim: those that are among the paths while the intent is
-///   [`FileIntent::Cut`]. This also covers files cut in another window or in Explorer, and rows stop being dimmed when
-///   something else is copied. Nothing has to be remembered.
+///   and [`cut_files`](Self::cut_files) to know which rows to dim. This also covers files cut in another window or in
+///   Explorer, and rows stop being dimmed when something else is copied. Nothing has to be remembered. Never ask
+///   [`files`](Self::files) because of a change: it reads at once, which makes the copy of the other program fail.
 /// - Paste: ask for `files`, and copy or move. After a move that worked, call
 ///   [`files_were_moved`](Self::files_were_moved) with the same value.
 /// - Esc after a cut: [`take_back`](Self::take_back).
@@ -53,8 +53,15 @@ pub trait Clipboard: Send + Sync {
     /// program has moved the files, the clipboard is emptied, unless Bex has ended by then.
     fn set_files(&self, owner: Owner, files: &FilesOnClipboard) -> Result<()>;
 
-    /// Asks for the files on the clipboard, `None` if there are none. The program that owns them may be slow.
+    /// Asks for the files on the clipboard, `None` if there are none. The program that owns them may be slow. For
+    /// pasting: see [`cut_files`](Self::cut_files) for what to do after a change.
     fn files(&self, reply: Reply<Option<FilesOnClipboard>>);
+
+    /// Asks for the files that were cut, `None` if what is on the clipboard was not cut. Files that were cut here are
+    /// known at once. For another program's it takes a third of a second or more: they are read only when nobody uses the
+    /// clipboard, so that the other program's copy neither fails nor waits. If it changes meanwhile, the answer is about
+    /// the new content.
+    fn cut_files(&self, reply: Reply<Option<FilesOnClipboard>>);
 
     /// Empties the clipboard after files that were cut have been moved, so that a second paste doesn't look for them
     /// again, and rows that are dimmed anywhere no longer are. Asks. Does nothing for copies.

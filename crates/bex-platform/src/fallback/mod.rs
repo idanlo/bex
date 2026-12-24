@@ -248,6 +248,11 @@ impl Clipboard for MemoryClipboard {
         reply(Ok(files));
     }
 
+    fn cut_files(&self, reply: Reply<Option<FilesOnClipboard>>) {
+        let files = self.0.lock().files.clone();
+        reply(Ok(files.filter(|files| files.intent == FileIntent::Cut)));
+    }
+
     fn files_were_moved(&self, files: FilesOnClipboard, reply: Reply<()>) {
         let same = self.0.lock().files.as_ref() == Some(&files);
         if same && files.intent == FileIntent::Cut {

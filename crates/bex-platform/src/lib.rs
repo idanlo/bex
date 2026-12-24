@@ -58,6 +58,8 @@ mod recycle_bin;
 #[cfg(any(windows, test))]
 mod refusal;
 mod secrets;
+#[cfg(any(windows, test))]
+mod settled;
 mod shell;
 mod system;
 mod unsupported;
