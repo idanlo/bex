@@ -33,7 +33,7 @@ impl LivePath {
                 bar.set_crumbs(PATH.map(Breadcrumb::new).to_vec(), cx);
                 bar
             });
-            cx.subscribe_in(&bar, window, |this, bar, event, window, cx| {
+            cx.subscribe_in(&bar, window, |this, bar, event, _, cx| {
                 this.said = match event {
                     BreadcrumbEvent::Open { index, event } => {
                         let crumbs = PATH[..=*index].iter().copied().map(Breadcrumb::new);

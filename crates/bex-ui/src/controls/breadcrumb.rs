@@ -538,7 +538,7 @@ mod tests {
             .read_with(&cx, |host, _| host.bar.clone())
             .expect("the window is open");
         let said = Rc::new(RefCell::new(Vec::new()));
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             let said = said.clone();
             cx.subscribe(&bar, move |_, event: &BreadcrumbEvent, _| {
                 said.borrow_mut().push(match event {
