@@ -332,6 +332,7 @@ If two folder tabs have the same title, each adds its parent: "logs (site-a)", "
 - **Restore:** on by default. At start only the active tab loads. Others load when first shown, so ten tabs cost no more than one.
 - **Down the side:** the same tabs, menu and keys. The strip resizes from 140 to 320 px, or collapses to icons with its button. Up and Down replace Left and Right.
 - Closing a terminal that is running something asks: "Close this tab? “robocopy” is still running." with "Close tab" and "Cancel".
+- Closing the window asks once for all its tabs: "Close this window? “robocopy” is still running. “ping” is still running." with "Close window" and "Cancel".
 
 **Tab menu:** New tab · Duplicate tab · Open in new window — Close tab (Ctrl+W) · Close other tabs · Close tabs to the right — Reopen closed tab (Ctrl+Shift+T) — Put tabs on the side (Ctrl+Shift+,). With tabs on the side, the third group says "Close tabs below" and the last item "Put tabs on top".
 
@@ -424,7 +425,7 @@ Tooltips on icon-only buttons give name and shortcut: "Rename (F2)". Buttons wit
 
 ### Preview pane
 
-Shows the focused item when one is selected.
+Shows the focused item when one is selected. Terminal, Storage and Settings tabs have no preview pane beside them, also when it is switched on. In Storage, Alt+P opens Quick Look for the selected tile, as in a narrow window.
 
 | Selection | Shows |
 | --- | --- |
