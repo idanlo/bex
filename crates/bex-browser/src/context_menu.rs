@@ -4,8 +4,8 @@ use bex_core::{Location, entry::Kind, path::LocalPath};
 use bex_platform::{MenuChoice, MenuTarget, NewContent, NewItem, OpenAs};
 use bex_ui::IconName;
 use bex_workbench::{
-    CommandScope, MenuEntry, MenuItem, MenuItemKind, MenuOptions, Placement, SelectedItem,
-    TabItem as _, actions::ShowContextMenu, show_menu,
+    Command, CommandScope, MenuEntry, MenuItem, MenuItemKind, MenuOptions, Placement, SelectedItem,
+    TabItem as _, Workbench, actions::ShowContextMenu, show_menu,
 };
 use futures::channel::oneshot;
 use gpui::{App, Context, MouseDownEvent, MouseUpEvent, Pixels, Point, Window, point, px};
@@ -387,7 +387,10 @@ fn item_menu(
     let in_archive = matches!(tab.read(cx).place(), Location::Archive { .. });
     let in_s3 = crate::commands::in_s3(scope, cx);
     let mut entries = Vec::new();
-    if !in_archive {
+    if in_archive {
+        entries.push(MenuEntry::IconRow(verbs(&["files.copy"], scope, cx)));
+        separator(&mut entries);
+    } else {
         let mut row = verbs(
             &[
                 "files.cut",
@@ -614,9 +617,24 @@ fn empty_space_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
     entries
 }
 
+/// "Folder": under "New" the rest of the command's name is said already.
+fn new_folder(scope: &CommandScope, cx: &App) -> Option<MenuItem> {
+    let command = Command::find("files.new_folder", cx)?;
+    let availability = command.availability(scope, cx);
+    let item = MenuItem::new("newfolder", "Folder")
+        .icon(IconName::NewFolder)
+        .shortcut(command.shortcut())
+        .disabled(!availability.is_enabled());
+    let item = match availability.reason() {
+        Some(reason) => item.disabled_because(reason),
+        None => item,
+    };
+    Some(item.on_choose(move |window, cx| Workbench::run(command.action(), window, cx)))
+}
+
 /// "New": a folder, and every type of file that Windows offers.
 pub(crate) fn new_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
-    let mut entries = command_entries(&["files.new_folder"], scope, cx);
+    let mut entries: Vec<MenuEntry> = new_folder(scope, cx).map(Into::into).into_iter().collect();
     let Some(tab) = scope.tab_as::<FilesTab>() else {
         return entries;
     };

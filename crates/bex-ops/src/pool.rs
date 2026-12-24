@@ -14,9 +14,10 @@ use std::{
 };
 
 use bex_core::{
-    error::Result,
-    job::{Cancel, JobCtl},
-    location::Location,
+    backend::Backend,
+    error::{Error, ErrorKind, Result},
+    job::{Cancel, JobCtl, Progress},
+    location::{Location, Scheme},
 };
 use bex_platform::Owner;
 
@@ -34,6 +35,10 @@ pub(crate) const LARGE: u64 = 1 << 20;
 const ENOUGH: usize = 50_000;
 /// Problems that are kept for the list. All of them are counted.
 const PROBLEMS: usize = 1000;
+/// Seconds between attempts to reach a server that was lost in the middle of a file.
+const PAUSES: &[u64] = &[1, 2, 4, 8];
+/// The same once these are used up.
+const LAST_PAUSE: u64 = 10;
 
 /// How many files of a job are copied at once.
 ///
@@ -196,6 +201,10 @@ pub(crate) struct State {
     next: u64,
     /// The disk is full or the connection is lost. Nobody starts anything until that question is answered.
     pub halted: bool,
+    /// A place that couldn't be reached and is tried again without a question, and how far the job was by then.
+    lost: Option<(Location, Progress)>,
+    /// The S3 places this job works with. They try again by themselves for a while, and say so when they are asked.
+    servers: Vec<(Location, Arc<dyn Backend>)>,
     pub on_conflict: OnConflict,
     pub on_error: OnError,
 
@@ -237,6 +246,8 @@ impl State {
             answers: HashMap::new(),
             next: 0,
             halted: false,
+            lost: None,
+            servers: Vec::new(),
             on_conflict,
             on_error,
             problems: Vec::new(),
@@ -327,6 +338,43 @@ impl State {
             order: self.next,
             work,
         }));
+    }
+
+    /// Remembers that a place can't be reached, for whoever looks at the job until it can.
+    pub fn lose(&mut self, at: Location, progress: Progress) {
+        self.lost = Some((at, progress));
+    }
+
+    /// The place that can't be reached. When more was done since, it can.
+    pub fn lost(&mut self, now: Progress) -> Option<Location> {
+        self.lost.take_if(|(_, then)| {
+            // Another file that failed takes its bytes back.
+            then.bytes_done = then.bytes_done.min(now.bytes_done);
+            now.bytes_done > then.bytes_done
+                || now.items_done > then.items_done
+                || now.items_total > then.items_total
+        });
+        self.lost.as_ref().map(|(at, _)| at.clone())
+    }
+
+    /// Remembers a server that this job works with.
+    pub fn use_server(&mut self, at: &Location, backend: &Arc<dyn Backend>) {
+        if at.scheme() != Scheme::S3 {
+            return;
+        }
+        let is_known = |(known, by): &(Location, Arc<dyn Backend>)| {
+            known.scheme() == at.scheme() && by.volume(known) == backend.volume(at)
+        };
+        if !self.servers.iter().any(is_known) {
+            self.servers.push((at.clone(), backend.clone()));
+        }
+    }
+
+    /// The first server that doesn't answer right now.
+    pub fn out_of_reach(&self) -> Option<Location> {
+        let mut servers = self.servers.iter();
+        let silent = servers.find(|(_, backend)| backend.is_out_of_reach())?;
+        Some(silent.0.clone())
     }
 
     pub fn ask(&mut self, ask: Ask, work: Work, stops: bool) {
@@ -629,6 +677,43 @@ impl Inner {
             }
         }
         self.changed();
+    }
+
+    /// Waits for a server that was lost in the middle of a file, and opens what is left of the file with `open`.
+    ///
+    /// Nobody is asked: what has arrived would have to be fetched again after any answer but "wait". So it goes on until
+    /// the server is back or the person cancels. Until then others may have the disks.
+    pub fn reach_again<T>(
+        self: &Arc<Self>,
+        at: &Location,
+        why: Error,
+        open: impl Fn() -> Result<T>,
+    ) -> Result<T> {
+        log::info!("lost the connection to {at}, waiting for it: {why}");
+        self.state.lock().lose(at.clone(), self.progress());
+        self.while_waiting(|| {
+            let mut pauses = PAUSES.iter();
+            loop {
+                let next = pauses.next();
+                let mut state = self.state.lock();
+                // Nobody is there who could cancel.
+                if next.is_none() && state.on_error == OnError::Skip {
+                    return Err(why);
+                }
+                let until = Instant::now() + Duration::from_secs(*next.unwrap_or(&LAST_PAUSE));
+                while Instant::now() < until && !self.ctl.is_cancelled() {
+                    self.wake.wait_until(&mut state, until);
+                }
+                drop(state);
+                self.ctl.checkpoint()?;
+                match open() {
+                    Err(e) if e.kind() == ErrorKind::Offline => {
+                        log::debug!("still no connection to {at}: {e}");
+                    }
+                    other => return other,
+                }
+            }
+        })
     }
 
     /// Asks from a thread that can't go on without the answers, and waits for them.

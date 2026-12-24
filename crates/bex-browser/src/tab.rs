@@ -110,6 +110,8 @@ pub struct FilesTab {
     pub(crate) results: Option<Search>,
     /// The current place, while it isn't there.
     pub(crate) sought: Option<Sought>,
+    /// The archive whose password was asked for when it was opened.
+    pub(crate) asked_password: Option<Location>,
     /// Of a row, when it was drawn last.
     pub(crate) row_height: Pixels,
     /// Physical pixels in one of ours, when it was drawn last.
@@ -119,6 +121,8 @@ pub struct FilesTab {
     pub(crate) choices: usize,
     pub(crate) expected: Option<Expected>,
     pub(crate) leaving: Option<Leaving>,
+    /// What the status bar says about the copy that was opened last, until something else is selected.
+    pub(crate) opened_copy: Option<SharedString>,
     pub(crate) renaming: Option<Renaming>,
     /// Waits to see whether a second click becomes a double click.
     pub(crate) second_click: Option<Task<()>>,
@@ -197,12 +201,14 @@ impl FilesTab {
             scope: SearchScope::default(),
             results: None,
             sought: None,
+            asked_password: None,
             row_height: cx.theme().sizes.row_height,
             scale: window.scale_factor(),
             window: window.window_handle(),
             choices: 0,
             expected: None,
             leaving: None,
+            opened_copy: None,
             renaming: None,
             second_click: None,
             double_click,
@@ -268,6 +274,12 @@ impl FilesTab {
         let extra = self.history.len().saturating_sub(HISTORY);
         self.history.drain(..extra);
         self.current = self.history.len() - 1;
+        self.arrive(cx);
+    }
+
+    /// Goes to a place instead of the current one, which is not what the person was looking for.
+    pub(crate) fn go_instead(&mut self, location: Location, select: Name, cx: &mut Context<Self>) {
+        self.history[self.current] = Step::new(location, Kept::select(select));
         self.arrive(cx);
     }
 
@@ -346,6 +358,7 @@ impl FilesTab {
         self.hide_tip(cx);
         self.pointer = mouse::Pointer::default();
         (self.expected, self.leaving) = (None, None);
+        self.opened_copy = None;
         (self.renaming, self.second_click) = (None, None);
         self.sought = None;
         self.page.focus_first();
@@ -565,6 +578,10 @@ impl FilesTab {
         self.items_arrived(cx);
         if finished {
             self.seek(cx);
+            self.ask_if_locked(cx);
+            if empty && !was_finished {
+                self.look_at_address(cx);
+            }
         }
         cx.emit(TabEvent::Status);
         cx.notify();
@@ -605,6 +622,7 @@ impl FilesTab {
     /// The selection, the focus or both were changed by the person.
     pub(crate) fn selection_changed(&mut self, cx: &mut Context<Self>) {
         self.choices += 1;
+        self.opened_copy = None;
         self.hide_tip(cx);
         if let Some(listing) = &mut self.listing {
             listing.fresh = false;
@@ -987,7 +1005,9 @@ impl TabItem for FilesTab {
         };
         let ids = ["count", "selection"];
         let texts = ids.into_iter().zip(texts);
+        let copy = self.opened_copy.clone().map(|text| ("copy", text));
         texts
+            .chain(copy)
             .map(|(id, text)| StatusText {
                 id: id.into(),
                 text,

@@ -130,14 +130,19 @@ impl DragDrop for WindowsDragDrop {
             VK_LBUTTON
         };
         // SAFETY: only asks. Released already: OLE would take that for a drop, right where the drag started.
-        if drag.items.is_empty() || unsafe { GetKeyState(button.0 as i32) } >= 0 {
+        if unsafe { GetKeyState(button.0 as i32) } >= 0 {
             return Ok(DropEffects::empty());
         }
         // SAFETY: OLE is there on the main thread. The object lives until everybody has let go of it.
         unsafe {
             let paths: Vec<_> = drag.items.iter().map(|item| item.path.clone()).collect();
-            let data = drag_data::new(&[(FILES, &hdrop::encode(&paths))], None)?;
-            if let Some(names) = item_list::encode(&drag.items) {
+            // What comes from S3 has no path. Then no format is in it, and no other program finds anything to take.
+            let files = (!paths.is_empty()).then(|| hdrop::encode(&paths));
+            let formats: Vec<_> = files.iter().map(|files| (FILES, &files[..])).collect();
+            let data = drag_data::new(&formats, None)?;
+            if !paths.is_empty()
+                && let Some(names) = item_list::encode(&drag.items)
+            {
                 let _ = ole::set(&data, ole::format(CFSTR_SHELLIDLIST), &names);
             }
             if let Some(image) = &drag.image

@@ -32,6 +32,7 @@ use gpui::{
 use crate::{
     commands::{Redo, Undo},
     elsewhere,
+    objects::Counting,
     search::by_folder,
     shared::Shared,
     tab::FilesTab,
@@ -63,8 +64,8 @@ pub(crate) enum Then {
     Renamed(Vec<(Name, Name)>),
     /// Files that were cut are where they were pasted.
     Pasted(FilesOnClipboard),
-    /// Opens the file that was made.
-    Open(OpenAs),
+    /// Opens the copy that was made of something in S3.
+    OpenCopy(OpenAs),
 }
 
 struct Followed {
@@ -479,12 +480,9 @@ impl FilesTab {
                     self.search_again(true, cx);
                 }
             }
-            Then::Open(how) => {
+            Then::OpenCopy(how) => {
                 if let [file] = &outcome.results[..] {
-                    let file = file.clone();
-                    self.in_window(cx, move |tab, window, cx| {
-                        tab.open_file(file, how, window, cx);
-                    });
+                    self.open_copy(file.clone(), how, cx);
                 }
             }
             Then::Renamed(names) => self.rename_over(names, outcome, window, cx),
@@ -654,7 +652,18 @@ impl FilesTab {
             .sum::<Option<u64>>()
             .map(|size| format.size(size));
         let items_count = items.len();
-        let (title, button) = words::delete_question(&first, items_count, size, permanently);
+        let counts = size.is_none();
+        let (mut title, button) =
+            words::delete_question(&first, items_count, size.clone(), permanently);
+        let mut counting = None;
+        if let Location::S3 { bucket, .. } = folder.location() {
+            title = words::delete_objects_question(&first, items_count, size, bucket, &*format);
+            let backends = Shared::of(cx).services.backends.clone();
+            let items = items.clone();
+            counting = counts.then(|| {
+                cx.new(|cx| Counting::new(backends, items, format, words::deletes_objects, cx))
+            });
+        }
         let tab = cx.weak_entity();
         let mut dialog = Dialog::new("delete", title, button)
             .for_tab(cx.entity_id())
@@ -667,6 +676,9 @@ impl FilesTab {
         if permanently {
             let message = words::cannot_undo_delete(why, items_count);
             dialog = dialog.message(message).start_on_cancel();
+        }
+        if let Some(counting) = counting {
+            dialog = dialog.content(counting);
         }
         show_dialog(dialog, window, cx);
     }

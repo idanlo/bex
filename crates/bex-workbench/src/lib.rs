@@ -327,6 +327,12 @@ fn register_shell_commands(cx: &mut App) {
             .short_name("Preview")
             .icon(IconName::PaneRight)
             .automation_id("commands.preview")
+            .enabled(|scope, cx| {
+                let tab = scope.tab.as_deref();
+                let has_pane = tab.is_none_or(|tab| tab.leaves_preview(cx));
+                // Without the pane it opens Quick Look.
+                has_pane || !scope.selection(cx).is_empty()
+            })
             .toggled(|scope, _| scope.preview_shown),
         Command::new("menu.context", "Context menu", ShowContextMenu).internal(),
         Command::new("nav.reveal", "Show in navigation pane", RevealInNavPane),

@@ -2,13 +2,24 @@
 
 use bex_core::{Entry, Error, Location, entry::Kind};
 use bex_ops::{About, Direction, JobKind, Outcome, Phase, Problem, ProblemKind, Status};
+use bex_platform::Format;
 use gpui::SharedString;
+
+use crate::objects::{Counted, Objects};
 
 /// "1 item", "12 items".
 pub(crate) fn items(count: u64) -> String {
     match count {
         1 => "1 item".into(),
         count => format!("{} items", bex_core_grouped(count)),
+    }
+}
+
+/// "1 object", "1,204 objects".
+pub(crate) fn objects(count: u64, format: &dyn Format) -> String {
+    match count {
+        1 => "1 object".into(),
+        count => format!("{} objects", format.number(count)),
     }
 }
 
@@ -142,6 +153,53 @@ pub(crate) fn cannot_undo_delete(why: Option<NoBin>, count: usize) -> String {
         }
         Some(NoBin::S3) => "S3 has no Recycle Bin. You can't undo this.".into(),
     }
+}
+
+/// The question before deleting something in S3. `size` is known when no folder is among it.
+pub(crate) fn delete_objects_question(
+    first: &Entry,
+    count: usize,
+    size: Option<String>,
+    bucket: &str,
+    format: &dyn Format,
+) -> String {
+    let what = match (count, size) {
+        (1, _) => format!("“{}”", first.name.display()),
+        (count, Some(size)) => format!("{} ({size})", objects(count as u64, format)),
+        (count, None) => items(count as u64),
+    };
+    format!("Delete {what} from {bucket}?")
+}
+
+/// How much that is, below the question.
+pub(crate) fn deletes_objects(counted: Counted, format: &dyn Format) -> String {
+    match counted {
+        Counted::All(Objects { count: 0, .. }) => "There are no objects in it.".into(),
+        Counted::All(all) => {
+            let size = format.size(all.bytes);
+            format!("Deletes {} ({size}).", objects(all.count, format))
+        }
+        _ => "Bex couldn't count what is in it.".into(),
+    }
+}
+
+/// What it takes to give a folder in S3 another name.
+pub(crate) fn renames_objects(counted: Counted, format: &dyn Format) -> String {
+    match counted {
+        Counted::All(all) => format!(
+            "S3 will copy {} ({}) and delete the originals.",
+            objects(all.count, format),
+            format.size(all.bytes)
+        ),
+        _ => "S3 will copy everything in it and delete the originals. Bex couldn't count how much \
+             that is."
+            .into(),
+    }
+}
+
+/// What the status bar says after something in S3 was opened.
+pub(crate) fn opened_copy(name: &str) -> SharedString {
+    format!("Opened a read-only copy of “{name}”. Changes to it don't go to S3.").into()
 }
 
 /// The question before deleting, and its button.

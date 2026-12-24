@@ -15,6 +15,7 @@
 
 pub mod apartment;
 mod bitmap;
+mod choose;
 mod connect;
 pub mod events;
 mod icons;
@@ -43,9 +44,9 @@ pub use thumbs::WindowsThumbnails;
 
 use super::places::WindowsPlaces;
 use crate::{
-    App, Changed, IconOf, Icons, Image, KnownFolder, MenuChoice, MenuItem, MenuTarget, NewItem,
-    OpenAs, OutsidePin, OutsidePins, Owner, PinSource, PinsVersion, Places, Registration, Reply,
-    Shell,
+    App, Changed, ChosenFolder, FolderQuestion, IconOf, Icons, Image, KnownFolder, MenuChoice,
+    MenuItem, MenuTarget, NewItem, OpenAs, OutsidePin, OutsidePins, Owner, PinSource, PinsVersion,
+    Places, Registration, Reply, Shell,
     hangs::WaitsFor,
     pins,
     pool::{Answer, Lost, Pool, Turn},
@@ -322,6 +323,10 @@ impl Shell for WindowsShell {
 
     fn reveal_in_explorer(&self, path: LocalPath, reply: Reply<()>) {
         act(reply, move || launch::reveal(&path));
+    }
+
+    fn choose_folder(&self, owner: Owner, question: FolderQuestion, reply: Reply<ChosenFolder>) {
+        act(reply, move || choose::choose_folder(owner, &question));
     }
 
     fn sign_in(&self, owner: Owner, place: LocalPath, reply: Reply<()>) {

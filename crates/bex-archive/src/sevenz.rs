@@ -219,12 +219,22 @@ pub(crate) mod tests {
 
     /// Packs files, all in one block if `solid`.
     pub fn pack(files: &[(&str, &[u8])], solid: bool, password: Option<&str>) -> Vec<u8> {
+        pack_with(files, solid, password, false)
+    }
+
+    /// The same, with the names behind the password as well if `hide_names`.
+    pub fn pack_with(
+        files: &[(&str, &[u8])],
+        solid: bool,
+        password: Option<&str>,
+        hide_names: bool,
+    ) -> Vec<u8> {
         let mut writer = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
         // The default level takes seconds for a few megabytes.
         let mut methods = vec![Lzma2Options::from_level(1).into()];
         if let Some(password) = password {
             methods.insert(0, AesEncoderOptions::new(Password::from(password)).into());
-            writer.set_encrypt_header(false);
+            writer.set_encrypt_header(hide_names);
         }
         writer.set_content_methods(methods);
         let entry = |name: &str| {

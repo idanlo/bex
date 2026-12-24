@@ -79,7 +79,10 @@ pub use places::{Drive, DriveKind, KnownFolder, Places, VolumeInfo, VolumeProbe}
 pub use programs::{find_program, start_program};
 pub use recycle_bin::{Recyclable, RecycleBin, Recycled};
 pub use secrets::{Secret, Secrets};
-pub use shell::{App, MenuChoice, MenuItem, MenuTarget, NewContent, NewItem, OpenAs, Shell};
+pub use shell::{
+    App, ChosenFolder, FolderQuestion, MenuChoice, MenuItem, MenuTarget, NewContent, NewItem,
+    OpenAs, Shell,
+};
 pub use system::{Accent, ContrastColors, Look, Rgb, System};
 pub use unsupported::Unsupported;
 pub use watcher::{WatchEvent, Watcher};

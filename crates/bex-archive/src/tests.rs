@@ -26,7 +26,7 @@ use proptest::prelude::*;
 
 use crate::{
     format::tests::{CODECS, pack},
-    sevenz::tests::pack as pack_7z,
+    sevenz::tests::{pack as pack_7z, pack_with as pack_7z_with},
     zip::tests::{Raw, RawEntry},
     *,
 };
@@ -486,8 +486,14 @@ fn damage_costs_only_the_damaged_file() {
     let third = zip.windows(6).position(|w| w == b"02.txt").unwrap() + 300;
     zip[third] ^= 0xFF;
     let bench = Bench::new();
-    let summary = bench.extract(&bench.archive("logs.zip", &zip), Layout::Folder);
+    let ctl = JobCtl::new();
+    let logs = bench.archive("logs.zip", &zip);
+    let summary = bench
+        .extract_with(&logs, &Default::default(), &Answers::default(), &ctl)
+        .unwrap();
     assert_eq!((summary.files, summary.wanted), (39, 40));
+    let progress = ctl.stats.read();
+    assert_eq!((progress.items_done, progress.items_total), (39, 40));
     let [problem] = &summary.problems[..] else {
         panic!("{:?}", summary.problems)
     };
@@ -975,11 +981,30 @@ fn passwords() {
                 "{name} {error:?}"
             );
         }
-        let right = Some(Secret::new("bex"));
-        bench
-            .archives
-            .set_password(&bench.backends, &file, right)
-            .unwrap();
+        let archives = &bench.archives;
+        archives.set_password(&bench.backends, &file, None).unwrap();
+        assert!(archives.is_locked(&file), "{name}");
+        let unlock = |password: &str| {
+            archives.unlock(
+                &bench.backends,
+                &file,
+                Secret::new(password),
+                &Cancel::new(),
+            )
+        };
+        assert_eq!(
+            unlock("nope").unwrap_err().kind(),
+            ErrorKind::Auth,
+            "{name}"
+        );
+        assert!(archives.is_locked(&file), "a wrong one is not kept");
+        unlock("bex").unwrap();
+        assert!(!archives.is_locked(&file));
+        assert_eq!(
+            unlock("nope").unwrap_err().kind(),
+            ErrorKind::Auth,
+            "{name}"
+        );
         assert_eq!(bench.read(&readme, None).unwrap(), text(900, 1));
         // And it is tried when extracting.
         let summary = bench
@@ -987,6 +1012,30 @@ fn passwords() {
             .unwrap();
         assert_eq!(summary.files, 7);
     }
+}
+
+/// Then not even the list can be read without the password.
+#[test]
+fn an_archive_with_hidden_names_opens_with_its_password() {
+    let files: [(&str, &[u8]); 2] = [("pay/may.txt", b"may"), ("pay/june.txt", b"june")];
+    let bench = Bench::new();
+    let bytes = pack_7z_with(&files, true, Some("bex"), true);
+    let file = bench.archive("pay.7z", &bytes);
+    let error = bench.list(&inside(&file, "")).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Auth);
+    let unlock = |password: &str| {
+        bench.archives.unlock(
+            &bench.backends,
+            &file,
+            Secret::new(password),
+            &Cancel::new(),
+        )
+    };
+    assert_eq!(unlock("nope").unwrap_err().kind(), ErrorKind::Auth);
+    unlock("bex").unwrap();
+    assert_eq!(bench.list(&inside(&file, "pay")).unwrap().len(), 2);
+    let may = inside(&file, "pay/may.txt");
+    assert_eq!(bench.read(&may, None).unwrap(), b"may");
 }
 
 #[test]

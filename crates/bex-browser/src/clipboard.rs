@@ -26,8 +26,8 @@ pub(crate) fn copy_as_path(paths: &[LocalPath], window: &Window, cx: &App) {
 pub(crate) struct OnClipboard {
     clipboard: Arc<dyn Clipboard>,
     has_files: bool,
-    /// What was copied in S3. Windows' clipboard only takes files with a path, so this is for Bex alone, until anything
-    /// else is copied anywhere.
+    /// What was copied in S3 or in an archive. Windows' clipboard only takes files with a path, so this is for Bex
+    /// alone, until anything else is copied anywhere.
     ours: Vec<Location>,
     /// Folders with the names of files in them that were cut, here or anywhere.
     cut: Vec<(LocalPath, HashSet<Vec<u8>>)>,
@@ -133,7 +133,11 @@ impl FilesTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let ours = self.chosen_elsewhere(cx);
+        let mut ours = self.chosen_elsewhere(cx);
+        if let Location::Archive { .. } = self.place() {
+            let items = self.selection(cx).items();
+            ours.extend(items.into_iter().map(|item| item.location));
+        }
         if !ours.is_empty() {
             if intent == FileIntent::Copy {
                 let clipboard = Shared::of(cx).clipboard.clone();
@@ -168,6 +172,10 @@ impl FilesTab {
     /// Puts the files on the clipboard into a folder.
     pub(crate) fn paste(&mut self, into: Location, window: &mut Window, cx: &mut Context<Self>) {
         let ours = Shared::of(cx).clipboard.read(cx).ours.clone();
+        if let (Some(Location::Archive { .. }), Location::Local(folder)) = (ours.first(), &into) {
+            // Not a copy like the others: taking them out one by one unpacks what is packed together again and again.
+            return self.extract_items(ours, folder.clone(), window, cx);
+        }
         if !ours.is_empty() {
             let request = Request::copy(ours, into).on_conflict(OnConflict::Ask);
             return self.start(request, Then::Select, window, cx);
