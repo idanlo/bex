@@ -35,16 +35,23 @@ pub enum Problem {
     NotFound,
     /// The endpoint's name can't be looked up.
     HostUnknown,
-    /// The server refuses connections, or there is no way to it.
+    /// Somebody is there, and refuses connections at this port.
+    ConnectionRefused,
+    /// There is no way to the server.
     CantConnect,
     /// The server, or something before it, doesn't answer.
     NoAnswer,
+    /// The server answers, but not within the time a test may take.
+    TooSlow,
     /// The connection broke, also when tried again.
     Disconnected,
     /// The proxy can't be used or doesn't let us through.
     Proxy,
     /// The server's certificate is not signed by anyone we trust.
     CertificateUntrusted,
+    /// The server sent its certificate without that of whoever issued it, and this PC doesn't have that either. Browsers
+    /// would fetch it from the internet, which Bex doesn't.
+    CertificateIssuerMissing,
     /// The server's certificate is for another name.
     CertificateName,
     /// The server's certificate is no longer valid, or not yet.
@@ -71,7 +78,11 @@ pub enum Problem {
     WrongRegion,
     /// Whatever answers there isn't S3.
     NotS3,
-    /// The settings of the connection can't work: a bad address, a certificate file that can't be read.
+    /// The file with the certificate to trust can't be opened.
+    NoCertificateFile,
+    /// The file with the certificate to trust has none in it.
+    NotACertificate,
+    /// The settings of the connection can't work: a bad address, for example.
     Settings,
     /// The server, or S3, can't do that.
     Unsupported,
@@ -92,11 +103,17 @@ const WORDS: &[(Problem, &str)] = &[
     (Problem::NoSuchBucket, "NoSuchBucket"),
     (Problem::NotFound, "NotFound"),
     (Problem::HostUnknown, "HostUnknown"),
+    (Problem::ConnectionRefused, "ConnectionRefused"),
     (Problem::CantConnect, "CantConnect"),
     (Problem::NoAnswer, "NoAnswer"),
+    (Problem::TooSlow, "TooSlow"),
     (Problem::Disconnected, "Disconnected"),
     (Problem::Proxy, "Proxy"),
     (Problem::CertificateUntrusted, "CertificateUntrusted"),
+    (
+        Problem::CertificateIssuerMissing,
+        "CertificateIssuerMissing",
+    ),
     (Problem::CertificateName, "CertificateName"),
     (Problem::CertificateExpired, "CertificateExpired"),
     (Problem::Tls, "Tls"),
@@ -110,6 +127,8 @@ const WORDS: &[(Problem, &str)] = &[
     (Problem::TooLong, "TooLong"),
     (Problem::WrongRegion, "WrongRegion"),
     (Problem::NotS3, "NotS3"),
+    (Problem::NoCertificateFile, "NoCertificateFile"),
+    (Problem::NotACertificate, "NotACertificate"),
     (Problem::Settings, "Settings"),
     (Problem::Unsupported, "Unsupported"),
     (Problem::Cancelled, "Cancelled"),
@@ -163,11 +182,14 @@ impl Problem {
             Self::NoAccess | Self::Archived => ErrorKind::AccessDenied,
             Self::NoSuchBucket | Self::NotFound => ErrorKind::NotFound,
             Self::HostUnknown
+            | Self::ConnectionRefused
             | Self::CantConnect
             | Self::NoAnswer
+            | Self::TooSlow
             | Self::Disconnected
             | Self::Proxy
             | Self::CertificateUntrusted
+            | Self::CertificateIssuerMissing
             | Self::CertificateName
             | Self::CertificateExpired
             | Self::Tls
@@ -180,7 +202,12 @@ impl Problem {
             Self::Unsupported => ErrorKind::Unsupported,
             Self::Cancelled => ErrorKind::Cancelled,
             Self::Changed => ErrorKind::Changed,
-            Self::WrongRegion | Self::NotS3 | Self::Settings | Self::Other => ErrorKind::Other,
+            Self::WrongRegion
+            | Self::NotS3
+            | Self::NoCertificateFile
+            | Self::NotACertificate
+            | Self::Settings
+            | Self::Other => ErrorKind::Other,
         }
     }
 
@@ -192,9 +219,10 @@ impl Problem {
             Self::SignInExpired => Reason::SessionExpired,
             Self::ClockWrong { .. } => Reason::ClockSkew,
             Self::NoSuchBucket => Reason::NoSuchBucket,
-            Self::CertificateUntrusted | Self::CertificateName | Self::CertificateExpired => {
-                Reason::BadCertificate
-            }
+            Self::CertificateUntrusted
+            | Self::CertificateIssuerMissing
+            | Self::CertificateName
+            | Self::CertificateExpired => Reason::BadCertificate,
             Self::Busy => Reason::Busy,
             Self::Archived => Reason::Archived,
             _ => return None,
@@ -213,12 +241,15 @@ impl Problem {
                 | Self::NoSuchBucket
                 | Self::HostUnknown
                 | Self::CertificateUntrusted
+                | Self::CertificateIssuerMissing
                 | Self::CertificateName
                 | Self::Tls
                 | Self::PlainHttp
                 | Self::Proxy
                 | Self::WrongRegion
                 | Self::NotS3
+                | Self::NoCertificateFile
+                | Self::NotACertificate
                 | Self::Settings
         )
     }
@@ -292,9 +323,17 @@ impl Problem {
             }
             Self::NoSuchBucket => write!(out, "There's no bucket named {bucket} at {host}."),
             Self::NotFound => write!(out, "It isn't there any more."),
+            Self::ConnectionRefused => write!(
+                out,
+                "{host} refuses connections. Check the port in the endpoint, and whether the S3 server is running."
+            ),
             Self::HostUnknown | Self::CantConnect | Self::NoAnswer | Self::Disconnected => {
                 write!(out, "Can't reach {host}. Check the network or VPN.")
             }
+            Self::TooSlow => write!(
+                out,
+                "{host} takes too long to answer. Try again in a moment."
+            ),
             Self::Proxy => write!(
                 out,
                 "Can't reach {host} through the proxy. Check the proxy."
@@ -307,6 +346,10 @@ impl Problem {
                 ),
                 _ => write!(out, "The certificate for {host} isn't trusted by Windows."),
             },
+            Self::CertificateIssuerMissing => write!(
+                out,
+                "The certificate for {host} can't be checked: neither the server nor Windows has the certificate of whoever issued it."
+            ),
             Self::CertificateName => {
                 write!(out, "The certificate of this server isn't for {host}.")
             }
@@ -331,6 +374,28 @@ impl Problem {
             ),
             Self::WrongRegion => write!(out, "The bucket is in another region. Set the region."),
             Self::NotS3 => write!(out, "{host} doesn't answer like S3. Check the endpoint."),
+            Self::NoCertificateFile | Self::NotACertificate => {
+                let file = match &connection.trust {
+                    Trust::File(path) => path.display().to_string(),
+                    _ => match &connection.sign_in {
+                        SignIn::Profile(name) => {
+                            format!("the ca_bundle of the profile {name}")
+                        }
+                        _ => "the file in AWS_CA_BUNDLE".into(),
+                    },
+                };
+                if self == Self::NoCertificateFile {
+                    write!(
+                        out,
+                        "Can't open {file}, which has the certificate to trust."
+                    )
+                } else {
+                    write!(
+                        out,
+                        "There's no certificate in {file}. Choose a .pem, .crt or .cer file."
+                    )
+                }
+            }
             Self::Settings => write!(out, "The settings of this location can't be used."),
             Self::Unsupported => write!(out, "{host} can't do that."),
             Self::Cancelled => write!(out, "Stopped."),
@@ -601,6 +666,10 @@ mod tests {
         assert_eq!(
             say(Problem::CertificateUntrusted),
             "The certificate for s3.dc1.example.internal isn't trusted by Windows."
+        );
+        assert_eq!(
+            say(Problem::NotACertificate),
+            "There's no certificate in the ca_bundle of the profile dc1-readonly. Choose a .pem, .crt or .cer file."
         );
     }
 

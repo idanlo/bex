@@ -40,30 +40,56 @@ const STEP: Duration = Duration::from_millis(100);
 /// server often doesn't listen, and Windows takes two seconds to say so. The next address gets its chance after this.
 const NEXT_ADDRESS_AFTER: Duration = Duration::from_millis(250);
 
+// Without this, Windows would open connections of its own to judge a certificate: see third_party/schannel/README.md.
+#[cfg(windows)]
+const _: () = assert!(schannel::VALIDATES_OFFLINE);
+
 /// The flags that stop a request. Any of them does.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Stop(Vec<Cancel>);
+pub(crate) struct Stop {
+    flags: Vec<Cancel>,
+    /// When everything has to be over, however well it goes.
+    end: Option<Instant>,
+}
 
 impl Stop {
     /// The flag being watched on this thread: see [`Cancel::watch`].
     pub fn here() -> Self {
-        Self(Cancel::current().into_iter().collect())
+        Self {
+            flags: Cancel::current().into_iter().collect(),
+            end: None,
+        }
     }
 
     /// One more flag.
     pub fn and(&self, cancel: &Cancel) -> Self {
-        let mut flags = self.0.clone();
+        let mut flags = self.flags.clone();
         flags.push(cancel.clone());
-        Self(flags)
+        Self {
+            flags,
+            end: self.end,
+        }
     }
 
+    /// Everything together may take so long from now on. No other limit is about that: a server that sends a byte every
+    /// second is never silent.
+    pub fn within(self, time: Duration) -> Self {
+        Self {
+            end: Some(Instant::now() + time),
+            ..self
+        }
+    }
+
+    /// Whether somebody wants it to end.
     pub fn is_set(&self) -> bool {
-        self.0.iter().any(Cancel::is_cancelled)
+        self.flags.iter().any(Cancel::is_cancelled)
     }
 
     pub fn check(&self) -> Result<(), Fault> {
         if self.is_set() {
             Err(Problem::Cancelled.into())
+        } else if self.end.is_some_and(|end| Instant::now() >= end) {
+            Err(Problem::TooSlow.into())
         } else {
             Ok(())
         }
@@ -101,7 +127,7 @@ pub(crate) fn see_through<T: Send + 'static>(
     late: impl FnOnce(Result<T, Fault>) + Send + 'static,
 ) -> Result<T, Fault> {
     stop.check()?;
-    if stop.0.is_empty() {
+    if stop.flags.is_empty() && stop.end.is_none() {
         return work();
     }
     // Without room for even one result: it is either taken or comes back, and never lost in between.
@@ -263,6 +289,7 @@ fn dial(host: &str, port: u16, limits: &Limits) -> Result<TcpStream, Fault> {
                 trying -= 1;
                 let problem = match e.kind() {
                     ErrorKind::TimedOut | ErrorKind::WouldBlock => Problem::NoAnswer,
+                    ErrorKind::ConnectionRefused => Problem::ConnectionRefused,
                     _ => Problem::CantConnect,
                 };
                 last = Some(Fault::new(problem, format!("{address}: {}", plain(&e))));
@@ -445,7 +472,7 @@ pub(crate) fn fault(error: ureq::Error) -> Fault {
             }
             let problem = tls_problem(&e).unwrap_or(match e.kind() {
                 ErrorKind::TimedOut => Problem::NoAnswer,
-                ErrorKind::ConnectionRefused => Problem::CantConnect,
+                ErrorKind::ConnectionRefused => Problem::ConnectionRefused,
                 _ => Problem::Disconnected,
             });
             Fault::new(problem, plain(&e))
@@ -488,10 +515,12 @@ fn system_code(text: &str) -> Option<i32> {
 
 fn certificate_problem(code: i32) -> Option<Problem> {
     Some(match code as u32 {
-        // SEC_E_UNTRUSTED_ROOT, CERT_E_UNTRUSTEDROOT, CERT_E_CHAINING, CERT_E_UNTRUSTEDCA, SEC_E_CERT_UNKNOWN,
-        // CERT_E_WRONG_USAGE, TRUST_E_CERT_SIGNATURE, CRYPT_E_REVOKED, CERT_E_REVOKED
-        0x8009_0325 | 0x800B_0109 | 0x800B_010A | 0x800B_0112 | 0x8009_0327 | 0x800B_0110
-        | 0x8009_6004 | 0x8009_2010 | 0x800B_010C => Problem::CertificateUntrusted,
+        // CERT_E_CHAINING
+        0x800B_010A => Problem::CertificateIssuerMissing,
+        // SEC_E_UNTRUSTED_ROOT, CERT_E_UNTRUSTEDROOT, CERT_E_UNTRUSTEDCA, SEC_E_CERT_UNKNOWN, CERT_E_WRONG_USAGE,
+        // TRUST_E_CERT_SIGNATURE, CRYPT_E_REVOKED, CERT_E_REVOKED
+        0x8009_0325 | 0x800B_0109 | 0x800B_0112 | 0x8009_0327 | 0x800B_0110 | 0x8009_6004
+        | 0x8009_2010 | 0x800B_010C => Problem::CertificateUntrusted,
         // SEC_E_WRONG_PRINCIPAL, CERT_E_CN_NO_MATCH
         0x8009_0322 | 0x800B_010F => Problem::CertificateName,
         // SEC_E_CERT_EXPIRED, CERT_E_EXPIRED
@@ -535,6 +564,10 @@ mod tests {
             (
                 "x (os error -2146762495)",
                 Some(Problem::CertificateExpired),
+            ),
+            (
+                "A certificate chain could not be built. (os error -2146762486)",
+                Some(Problem::CertificateIssuerMissing),
             ),
             (
                 "The token is wrong. (os error -2146893048)",

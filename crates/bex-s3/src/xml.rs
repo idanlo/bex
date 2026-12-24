@@ -112,16 +112,23 @@ fn decode(text: &mut String) {
     }
 }
 
-/// Names and creation times.
+/// Names and creation times. Anything but a list of buckets is an error: an address with a bucket in it answers with
+/// the objects of that, which would look like a server without buckets.
 pub(crate) fn parse_buckets(xml: &str) -> Result<Vec<(String, String)>, String> {
     let (mut buckets, mut name, mut created) = (Vec::new(), String::new(), String::new());
+    let mut top = String::new();
     elements(xml, |path, text| match path {
+        [root] => top = (*root).to_owned(),
         [.., "Bucket", "Name"] => name = text,
         [.., "Bucket", "CreationDate"] => created = text,
         [.., "Bucket"] => buckets.push((std::mem::take(&mut name), std::mem::take(&mut created))),
         _ => {}
     })?;
-    Ok(buckets)
+    if top == "ListAllMyBucketsResult" {
+        Ok(buckets)
+    } else {
+        Err(format!("{top} instead of a list of buckets"))
+    }
 }
 
 /// An upload in parts that was neither finished nor aborted.
@@ -246,12 +253,16 @@ mod tests {
 
     #[test]
     fn buckets_uploads_and_failures() {
-        let xml = "<R><Owner><ID>o</ID></Owner><Buckets><Bucket><Name>a</Name><CreationDate>d</CreationDate></Bucket>\
-                   <Bucket><Name>b</Name></Bucket></Buckets></R>";
+        let xml = "<ListAllMyBucketsResult><Owner><ID>o</ID></Owner><Buckets><Bucket><Name>a</Name><CreationDate>d</CreationDate></Bucket>\
+                   <Bucket><Name>b</Name></Bucket></Buckets></ListAllMyBucketsResult>";
         assert_eq!(
             parse_buckets(xml).unwrap(),
             [("a".into(), "d".into()), ("b".into(), String::new())]
         );
+        let none = "<ListAllMyBucketsResult xmlns=\"x\"><Buckets/></ListAllMyBucketsResult>";
+        assert_eq!(parse_buckets(none).unwrap(), []);
+        assert!(parse_buckets("<ListBucketResult><Name>b</Name></ListBucketResult>").is_err());
+        assert!(parse_buckets("").is_err());
         let xml = "<R><Upload><Key>k</Key><UploadId>1</UploadId><Initiated>t</Initiated></Upload>\
                    <IsTruncated>false</IsTruncated></R>";
         let (uploads, next) = parse_uploads(xml).unwrap();

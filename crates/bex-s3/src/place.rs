@@ -680,19 +680,19 @@ impl Place {
         if bucket.is_empty() {
             return Err(Error::unsupported().at(at));
         }
-        self.access(&Stop::here().and(cancel), bucket, &folder_key(key))
+        let call = Call::browse(&Stop::here().and(cancel));
+        self.access(&call, bucket, &folder_key(key))
             .map_err(|e| Error::from(e).at(at))
     }
 
     pub(crate) fn access(
         &self,
-        stop: &Stop,
+        call: &Call,
         bucket: &Arc<str>,
         folder: &str,
     ) -> Result<Access, Fault> {
-        let call = Call::browse(stop);
         let client = self.client();
-        client.list(&call, bucket, folder, true, 1, None)?;
+        client.list(call, bucket, folder, true, 1, None)?;
         let chance = RandomState::new().hash_one("bex");
         let key = format!("{folder}.bex-test-{chance:016x}");
         let answer = |result: Result<(), Fault>, fine: Problem| match result {
@@ -705,21 +705,19 @@ impl Place {
                 Ok(None)
             }
         };
-        let read = answer(
-            client.head(&call, bucket, &key).map(drop),
-            Problem::NotFound,
-        )?;
+        let read = answer(client.head(call, bucket, &key).map(drop), Problem::NotFound)?;
+        let stop = &call.stop;
         stop.check()?;
         let upload = Multipart::begin(client, bucket, &key, &Making::default(), stop);
         let write = answer(upload.map(drop), Problem::NotFound)?;
-        let can_leave_mark = match client.is_versioned(&call, bucket)? {
+        let can_leave_mark = match client.is_versioned(call, bucket)? {
             Some(versioned) => versioned,
             None => !client.checks_conditions(),
         };
         let delete = if can_leave_mark {
             None
         } else {
-            let result = client.try_delete(&call, bucket, &key);
+            let result = client.try_delete(call, bucket, &key);
             match result {
                 Err(fault) if fault.problem == Problem::Changed => Some(true),
                 result => answer(result, Problem::NotFound)?,
