@@ -662,7 +662,7 @@ Files extracted from an archive that came from the internet keep that mark.
 - Ctrl+click opens a link or a path. A path opens a folder tab with the file selected. Files dropped on the terminal become quoted paths.
 - Pasting several lines asks once: "Paste 14 lines? They may run as soon as they are pasted." with "Paste", "Cancel" and a "Don't ask again" box.
 - 10,000 lines of history. "Clear" empties it and keeps the prompt.
-- When the shell ends: "The shell exited with code 0. Press Enter to start it again." The tab stays.
+- When the shell ends: "The shell exited with code 0. Press Enter to close this tab." with "Start again". The tab stays, and what the shell wrote can still be copied.
 - Can't start: "Bex couldn't start pwsh.exe. The file wasn't found." with "Terminal settings".
 
 ## 17. Storage tab
@@ -862,6 +862,8 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `conflict.row:0`, `conflict.row:0.choice` | File name, "Choice for report.pdf" | `ListItem`, `ComboBox` | ListItem, ComboBox |
 | `conflict.all.replace`, `.skip`, `.keepboth`, `.older` | The button's text | `Button` | Button |
 | `s3.name`, `.endpoint`, `.region`, `.bucket`, `.prefix`, `.profile`, `.keyid`, `.secret` | The field's label | `TextInput`, `PasswordInput` for the secret | Edit |
+| `s3.secret.show` | "Show secret access key" or "Hide secret access key" | `Button` | Button |
+| `s3.certificate`, `s3.certificate.clear` | The certificate this location trusts, "Trust what Windows trusts" | `Label`, `Button` | Text, Button |
 | `s3.signin`, `s3.pathstyle`, `s3.test`, `s3.result` | "Sign in with", "Use path-style addresses", "Test connection", the result | `ComboBox`, `CheckBox`, `Button`, `Alert` | ComboBox, CheckBox, Button, Text |
 | **Operations** | | | |
 | `status.operations` | "2 operations, 57%" | `Button`, expanded | Button |
@@ -880,8 +882,15 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `storage.map` | "Map of Local Disk (C:)" | `List` | List |
 | `storage.tile:C:\VMs\win-build.vhdx` | "win-build.vhdx, 48.2 GB, 11.9%" | `ListItem`, selected | ListItem |
 | `storage.largest`, `storage.largest.row:0` | "Largest items", name and size | `List`, `ListItem` | List, ListItem |
+| `storage.largest.items`, `.folders`, `.files` | "Largest items", "Folders", "Files": which list | `Tab`, selected | TabItem |
+| `storage.largest.sort` | "Sort" | `Button`, expanded | Button |
+| `storage.drives`, `storage.drive:C` | "Drives", the drive with its used and free space: the page without a place | `List`, `ListItem` | List, ListItem |
+| `storage.facts`, `storage.progress` | What is known so far, "Scanning" | `Label`, `ProgressIndicator` | Text, ProgressBar |
+| `storage.legend`, `storage.notshown` | "Categories", "Not on the map, 15.3 GB" and why | `Toolbar`, `Label` | ToolBar, Text |
+| `storage.missing`, `storage.unreadable` | "82 folders couldn't be read", the dialog's list of them | `Button`, `List` | Button, List |
 | **Terminal, Home, palette, settings** | | | |
 | `terminal` | "Terminal, PowerShell". Text: the visible lines | `Terminal` | Document |
+| `terminal.message`, `terminal.restart`, `terminal.settings` | What happened to the shell, "Start again", "Terminal settings" | `Label`, `Button` | Text, Button |
 | `home.drive:C`, `home.pinned:Downloads` | As in the navigation pane | `ListItem` | ListItem |
 | `palette`, `palette.input`, `palette.row:0` | "Command palette", "Type a command or folder", the row's text | `Dialog`, `TextInput`, `ListItem` | Window, Edit, ListItem |
 | `settings.nav:appearance` | "Appearance" | `ListItem`, selected | ListItem |
