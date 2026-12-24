@@ -52,10 +52,11 @@ pub fn readable(text: Rgb, background: Rgb) -> Rgb {
     if text == background || contrast(luminance(text), paper) >= TOO_CLOSE {
         return text;
     }
-    // Towards the side it is on already, as long as there is room for it there.
+    // Towards the side it is on already, as long as there is room for it there. White on green or red reads better than
+    // the numbers say, so light text stays light a little longer.
     let (black, white) = (contrast(0., paper), contrast(1., paper));
     let lighter = if luminance(text) >= paper {
-        white >= ENOUGH || white > black
+        white >= TOO_CLOSE || white > black
     } else {
         black < ENOUGH && white > black
     };
