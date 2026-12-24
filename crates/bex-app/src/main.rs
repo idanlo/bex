@@ -212,7 +212,10 @@ fn open_workbench(
         services.platform.places.clone(),
         cx,
     );
+    // Before the Files tab: where both have a command, that tab's own is the better one, and the last one counts.
+    bex_ops_ui::init(&services.platform, &services.operations, cx);
     bex_browser::init(services.browser(views, cx), cx);
+    bex_browser::set_operations_ui(|job, window, cx| bex_ops_ui::follow(job, window, cx), cx);
     let opening = open_session(launch, cx);
     cx.spawn(async move |cx| {
         let window = match opening.await {

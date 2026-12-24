@@ -18,7 +18,8 @@ use bex_ops::{Direction, Job, JobKind, OnConflict, Outcome, Phase, ProblemKind, 
 use bex_platform::FilesOnClipboard;
 use bex_ui::{ActiveTheme as _, ControlExt as _, Meter, TypeExt as _, metrics};
 use bex_workbench::{
-    Dialog, StatusItem, StatusSide, TabItem as _, register_status_item, show_dialog,
+    Dialog, StatusItem, StatusSide, TabItem as _, register_action, register_status_item,
+    show_dialog,
 };
 use futures::{StreamExt as _, channel::mpsc};
 use gpui::{
@@ -27,7 +28,12 @@ use gpui::{
     Task, WeakEntity, Window, div, px,
 };
 
-use crate::{shared::Shared, tab::FilesTab, words};
+use crate::{
+    commands::{Redo, Undo},
+    shared::Shared,
+    tab::FilesTab,
+    words,
+};
 
 /// "Moved 12 items" stays this long.
 const SAID: Duration = Duration::from_secs(8);
@@ -597,6 +603,15 @@ pub fn set_operations_ui(started: impl Fn(&Job, &mut Window, &mut App) + 'static
 }
 
 pub(crate) fn register(cx: &mut App) {
+    // Undo is for the whole program. In a list the tab does it, and selects what came back.
+    register_action(
+        |_: &Undo, _, _, cx| _ = Shared::of(cx).services.ops.undo(),
+        cx,
+    );
+    register_action(
+        |_: &Redo, _, _, cx| _ = Shared::of(cx).services.ops.redo(),
+        cx,
+    );
     register_status_item(
         StatusItem {
             side: StatusSide::Left,

@@ -16,6 +16,7 @@ bex-archive.workspace = true
 bex-browser.workspace = true
 bex-core.workspace = true
 bex-ops.workspace = true
+bex-ops-ui.workspace = true
 bex-platform.workspace = true
 bex-s3.workspace = true
 bex-settings.workspace = true
