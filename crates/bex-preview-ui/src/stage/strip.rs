@@ -183,6 +183,12 @@ fn slide(stage: &Stage, page: usize, doc: &dyn PagedDoc, cx: &mut Context<Stage>
         Some(label) => format!("{what} {}, {label}", page + 1),
         None => format!("{what} {}", page + 1),
     };
+    // The same for all rows, so that the pages stand below each other.
+    let digits = px(match doc.page_count() {
+        0..100 => 18.,
+        100..1000 => 24.,
+        _ => 30.,
+    });
     let drawn = canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
@@ -220,8 +226,9 @@ fn slide(stage: &Stage, page: usize, doc: &dyn PagedDoc, cx: &mut Context<Stage>
         .child(
             div()
                 .flex_none()
-                .w(px(18.))
+                .w(digits)
                 .text_right()
+                .whitespace_nowrap()
                 .child((page + 1).to_string()),
         )
         .child(

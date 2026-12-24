@@ -116,7 +116,7 @@ impl Fixture {
 
     /// The person has seen the dialog that came by itself.
     fn notice_it(&mut self) {
-        self.later(Duration::from_millis(600));
+        self.later(Duration::from_secs(1));
     }
 
     fn act(&mut self, act: impl FnOnce(&mut Window, &mut App)) {
@@ -334,19 +334,34 @@ fn keys_that_were_meant_for_the_list_answer_nothing(cx: &mut TestAppContext) {
     assert!(fixture.shown("dialog.conflict"));
     fixture.later(Duration::from_millis(300));
     fixture.keys("escape");
-    fixture.later(Duration::from_millis(300));
-    fixture.keys("enter");
-    assert!(
-        fixture.shown("dialog.conflict"),
-        "the pause starts again with every key"
-    );
+    assert!(fixture.shown("dialog.conflict"), "nobody can have read it");
+    // Slowly, looking at the keys. The first of them is a command.
+    for key in ["ctrl-l", "c", ":", "a", "space", "b", "space", "enter"] {
+        fixture.later(Duration::from_millis(1500));
+        fixture.keys(key);
+        assert!(fixture.shown("dialog.conflict"), "{key}");
+    }
     assert_eq!(fixture.read("out/newer.txt"), "old");
 
-    fixture.notice_it();
+    fixture.later(Duration::from_secs(3));
     fixture.keys("enter");
     fixture.work();
     assert!(!fixture.shown("dialog.conflict"));
     assert_eq!(fixture.read("out/newer.txt"), "new");
+}
+
+#[gpui::test]
+fn whoever_uses_the_question_has_seen_it(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    three_conflicts(&fixture);
+    fixture.copy(&ALL, "out");
+    fixture.keys("a");
+    fixture.click("conflict.all.keepboth");
+    // Past "Replace older files" and the two choices, to "Continue".
+    fixture.keys("tab tab tab tab enter");
+    fixture.work();
+    assert!(!fixture.shown("dialog.conflict"));
+    assert_eq!(fixture.read("out/newer (2).txt"), "new");
 }
 
 #[gpui::test]

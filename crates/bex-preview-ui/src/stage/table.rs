@@ -120,8 +120,8 @@ pub(super) fn render(
     // The engine reads no more than so many rows, and the grid ends as if that were all.
     let first_only = sheet.capped.then(|| {
         let format = &Previews::environment(cx).services.format;
-        let text = format!("First {} rows", format.number(sheet.rows));
-        line_below(stage, "first_only", text.into(), cx)
+        let text = words::first_rows(sheet.rows, format.as_ref());
+        line_below(stage, "first_only", text, cx)
     });
     let left_out =
         words::left_out(sheet.left_out).map(|text| line_below(stage, "left_out", text.into(), cx));

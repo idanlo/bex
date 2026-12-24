@@ -157,6 +157,20 @@ pub enum Block {
         /// The first column is the rightmost one.
         rtl: bool,
     },
+    /// A piece of a block that is too long to be drawn in one go. The pieces stand in order, right after each other.
+    Part {
+        /// What is in this piece: a block of the same kind. Where a text goes on in the next piece, its last sign may be
+        /// the line break or the space at which it was taken apart.
+        block: Box<Block>,
+        /// The block begins here.
+        first: bool,
+        /// The block ends here.
+        last: bool,
+        /// How the columns of a table share the width, the same in all of its pieces: see [`column_weights`].
+        columns: Option<Arc<[f32]>>,
+    },
+    /// The table before this one has more rows than are kept: say "First 100,000 rows".
+    FirstRows(u64),
     /// A picture in the flow.
     Picture {
         /// Its pixels.
@@ -201,13 +215,31 @@ impl Block {
                 .flatten()
                 .map(|cell| size_of::<Rich>() + text(cell))
                 .sum(),
+            Self::Part { block, columns, .. } => {
+                block.byte_len()
+                    + columns
+                        .as_ref()
+                        .map_or(0, |columns| size_of_val(&**columns))
+            }
             Self::Picture { bitmap, alt, .. } => bitmap.byte_len() + alt.len(),
             Self::PictureFile { path, alt } => path.len() + alt.len(),
             Self::PictureMissing(reason) => reason.len(),
-            Self::PictureSpace(_) | Self::Rule | Self::PageBreak => 0,
+            Self::PictureSpace(_) | Self::FirstRows(_) | Self::Rule | Self::PageBreak => 0,
         };
         size_of::<Self>() + inside
     }
+}
+
+/// How the columns of a table share the width: by how much is in them, so that a column of numbers does not get as much as
+/// one of sentences.
+pub fn column_weights(rows: &[Vec<Rich>]) -> Vec<f32> {
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let weight = |column| {
+        let cells = rows.iter().take(60).filter_map(|row| row.get(column));
+        let longest = cells.map(|cell: &Rich| cell.text.chars().take(40).count());
+        (longest.max().unwrap_or(1) as f32).max(4.)
+    };
+    (0..columns).map(weight).collect()
 }
 
 /// What stands before a list item.

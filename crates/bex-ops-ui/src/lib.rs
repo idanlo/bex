@@ -55,6 +55,7 @@
 #![warn(missing_docs)]
 
 mod actions;
+mod attention;
 mod clipboard;
 mod close;
 /// The commands' actions, for a tab that wants to handle one itself.

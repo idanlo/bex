@@ -573,6 +573,7 @@ impl ProblemsDialog {
         let (title, message) = text::no_bin_question(&self.about, problems, words);
         div()
             .key_context(context::DIALOG)
+            .capture_any_mouse_down(|_, window, cx| status::question_used(window, cx))
             .on_action(cx.listener(|dialog, _: &actions::Dismiss, _, cx| dialog.keep_them(cx)))
             .child(
                 DialogFrame::new("dialog.delete", title)
@@ -721,6 +722,7 @@ impl Render for ProblemsDialog {
         div()
             .control("dialog.problems", Role::Dialog, title.clone())
             .key_context(context::DIALOG)
+            .capture_any_mouse_down(|_, window, cx| status::question_used(window, cx))
             .on_action(
                 cx.listener(|dialog, _: &actions::ConfirmDialog, window, cx| {
                     dialog.main(window, cx);

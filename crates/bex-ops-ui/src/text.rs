@@ -219,7 +219,8 @@ pub(crate) fn title(about: &About, what: &str, phase: &Phase, outcome: Option<&O
         direction => {
             let (doing, done, plain) = taking_back(direction);
             let noun = noun(about.kind);
-            return match (failed, finished) {
+            let nothing = finished && outcome.is_some_and(nothing_done);
+            return match (failed || nothing, finished) {
                 (true, _) => format!("Couldn't {plain} the {noun}"),
                 (_, true) => format!("{done} {noun} of {what}"),
                 (_, false) => format!("{doing} {noun} of {what}"),
@@ -359,8 +360,13 @@ pub(crate) fn notice(
             )
         });
     }
-    if forward && nothing_done(outcome) {
-        return Some(format!("Skipped {}", items(outcome.skipped, words)));
+    if nothing_done(outcome) {
+        let skipped = items(outcome.skipped, words);
+        return Some(match about.direction {
+            Direction::Forward => format!("Skipped {skipped}"),
+            Direction::Undo => format!("Nothing was undone, skipped {skipped}"),
+            Direction::Redo => format!("Nothing was redone, skipped {skipped}"),
+        });
     }
     let to_nowhere = About {
         to: None,
@@ -509,6 +515,12 @@ fn finished(
         skipped => format!(", {} skipped", words.number(skipped)),
     };
     let limits = match (about.direction, self::stays(outcome)) {
+        // What was moved goes back, and only what it replaced is gone.
+        (Direction::Forward, stays @ 1..)
+            if matches!(about.kind, JobKind::Move | JobKind::Rename) =>
+        {
+            format!(", {} replaced can't be brought back", words.number(stays))
+        }
         (Direction::Forward, 1..) => {
             format!(", {} can't be undone", words.number(self::stays(outcome)))
         }
@@ -839,12 +851,24 @@ pub(crate) fn conflicts(count: usize, to: &Location, kind: JobKind, words: &Word
     [format!("{files} in "), to.to_string(), end]
 }
 
-/// "newer", "older" or "identical" for the file that is being copied and for the one that is there.
+/// What is said of a file that is there already and looks the same. Nobody has compared what is in them.
+const LOOKS_THE_SAME: &str = "same size and date";
+
+/// "2 KB, older": the second line about one of two files. The size of two equal ones is there once.
+pub(crate) fn size_and_age(size: String, age: Option<&str>) -> String {
+    match age {
+        None => size,
+        Some(LOOKS_THE_SAME) => LOOKS_THE_SAME.into(),
+        Some(age) => format!("{size}, {age}"),
+    }
+}
+
+/// "newer", "older" or "same size and date" for the file that is being copied and for the one that is there.
 pub(crate) fn ages(conflict: &Conflict) -> (Option<&'static str>, Option<&'static str>) {
     match conflict.age() {
         Age::Newer => (Some("newer"), Some("older")),
         Age::Older => (Some("older"), Some("newer")),
-        Age::Identical => (None, Some("identical")),
+        Age::Identical => (None, Some(LOOKS_THE_SAME)),
         Age::SameDate => (None, Some("same date")),
     }
 }
@@ -946,6 +970,12 @@ pub(crate) fn operations(count: usize) -> String {
         1 => "1 operation".into(),
         count => format!("{count} operations"),
     }
+}
+
+/// "1 operation needs an answer".
+pub(crate) fn asking(count: usize) -> String {
+    let needs = if count == 1 { "needs" } else { "need" };
+    format!("{} {needs} an answer", operations(count))
 }
 
 #[cfg(test)]
@@ -1099,6 +1129,14 @@ mod tests {
             ..Outcome::default()
         };
         assert_eq!(notice(&moved, &skipped).as_deref(), Some("Skipped 3 items"));
+        assert_eq!(
+            notice(&undo, &skipped).as_deref(),
+            Some("Nothing was undone, skipped 3 items")
+        );
+        assert_eq!(
+            title(&undo, "3 items", &Phase::Finished, Some(&skipped)),
+            "Couldn't undo the move"
+        );
     }
 
     #[test]
@@ -1557,7 +1595,7 @@ mod tests {
         );
         assert_eq!(
             ages(&conflict(entry(1, 1), entry(1, 1))),
-            (None, Some("identical"))
+            (None, Some(LOOKS_THE_SAME))
         );
         let [before, place, after] = conflicts(3, &at(r"P:\releases"), JobKind::Copy, &words());
         assert_eq!(

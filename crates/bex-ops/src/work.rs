@@ -363,6 +363,11 @@ pub(crate) enum End {
 
 type Stepped = Result<Next, Fault>;
 
+/// Whether this is what the bin says of an item that it can't take.
+fn no_bin_for(error: &Error) -> bool {
+    error.kind() == ErrorKind::Unsupported || error.reason() == Some(Reason::TooLarge)
+}
+
 /// The mark for files that are made of something from elsewhere. What is copied by Windows keeps its own.
 fn mark_of(from: &Location) -> Option<ZoneMark> {
     match from {
@@ -1717,7 +1722,7 @@ impl Inner {
             && !hopeless
             && item.from.local().is_some()
             && item.to.as_ref().is_none_or(|to| to.local().is_some())
-            && self.admin_task(item).is_some();
+            && (matches!(item.act, Act::Recycle | Act::Restore) || self.admin_task(item).is_some());
         let at = match (item.goal, &to) {
             (Goal::NewFolder | Goal::NewFile, Some(to)) => to,
             _ => &item.from,
@@ -1827,10 +1832,7 @@ impl Inner {
                     });
                     self.end(&mut item, End::Counted);
                 }
-                Some(Err(e))
-                    if e.kind() == ErrorKind::Unsupported
-                        || e.reason() == Some(Reason::TooLarge) =>
-                {
+                Some(Err(e)) if no_bin_for(&e) => {
                     self.trouble(Work::Batch(vec![item]), no_bin(e));
                 }
                 Some(Err(e)) => self.trouble(Work::Batch(vec![item]), e.into()),
@@ -1861,35 +1863,43 @@ impl Inner {
                 Ok(results) => results,
                 Err(e) => vec![Err(e); chunk.len()],
             };
-            let mut back = HashSet::new();
-            for (mut item, result) in chunk.into_iter().zip(restored) {
-                if let Err(e) = result {
-                    self.trouble(Work::Batch(vec![item]), e.into());
-                    continue;
+            let mut back = Vec::new();
+            for (item, result) in chunk.into_iter().zip(restored) {
+                match result {
+                    Ok(()) => back.push(item),
+                    Err(e) => self.trouble(Work::Batch(vec![item]), e.into()),
                 }
-                if let Some(at) = item.to.clone()
-                    && let Ok(entry) = self.look(&at)
-                {
-                    let is = Facts::of(&entry);
-                    back.insert(at.folder_key());
-                    self.record(Step::Restored { at: Key(at), is });
-                }
-                self.keep_result(&item, true);
-                self.end(&mut item, End::Done);
             }
-            let came_back = |(at, _): &mut (Location, Content)| {
-                let mut place = Some(at.clone());
-                while let Some(at) = place {
-                    if back.contains(&at.folder_key()) {
-                        return true;
-                    }
-                    place = at.parent();
-                }
-                false
-            };
-            for (at, has) in self.had.lock().extract_if(.., came_back) {
-                self.record(journal::tree(Key(at), has, false));
+            self.came_back(back);
+        }
+    }
+
+    /// These are out of the bin and where they were before.
+    fn came_back(self: &Arc<Self>, items: Vec<Item>) {
+        let mut back = HashSet::new();
+        for mut item in items {
+            if let Some(at) = item.to.clone()
+                && let Ok(entry) = self.look(&at)
+            {
+                let is = Facts::of(&entry);
+                back.insert(at.folder_key());
+                self.record(Step::Restored { at: Key(at), is });
             }
+            self.keep_result(&item, true);
+            self.end(&mut item, End::Done);
+        }
+        let came_back = |(at, _): &mut (Location, Content)| {
+            let mut place = Some(at.clone());
+            while let Some(at) = place {
+                if back.contains(&at.folder_key()) {
+                    return true;
+                }
+                place = at.parent();
+            }
+            false
+        };
+        for (at, has) in self.had.lock().extract_if(.., came_back) {
+            self.record(journal::tree(Key(at), has, false));
         }
     }
 
@@ -1946,7 +1956,7 @@ impl Inner {
 
     // As an administrator
 
-    /// The rest of an item as one task for Windows.
+    /// The rest of an item as one task for Windows. For one that goes to the bin, `item.to` is its place there.
     fn admin_task(&self, item: &Item) -> Option<AdminTask> {
         let from = item.from.local().cloned();
         let place = || {
@@ -1963,6 +1973,15 @@ impl Inner {
             Act::New => {
                 let (into, name) = place()?;
                 AdminTask::NewFile { into, name }
+            }
+            Act::Recycle | Act::Restore => {
+                let ((into, name), from) = (place()?, from?);
+                AdminTask::Move {
+                    from,
+                    into,
+                    name,
+                    replace: false,
+                }
             }
             // Into a folder that exists, one item at a time: Windows would need the answers to all conflicts.
             Act::Walk if item.merge => return None,
@@ -1988,9 +2007,94 @@ impl Inner {
         })
     }
 
+    /// Finds a place in the bin for each item that goes there. An administrator only moves it: Windows' own delete would
+    /// put it into the bin of that administrator, or delete it for good.
+    fn find_room(self: &Arc<Self>, works: Vec<Work>) -> Vec<Work> {
+        let goes_to_bin = |work: &Work| match work {
+            Work::Batch(items) => items.iter().all(|item| item.act == Act::Recycle),
+            _ => false,
+        };
+        let (to_bin, mut works): (Vec<_>, Vec<_>) = works.into_iter().partition(goes_to_bin);
+        let items: Vec<Item> = to_bin
+            .into_iter()
+            .flat_map(|work| match work {
+                Work::Batch(items) => items,
+                _ => Vec::new(),
+            })
+            .collect();
+        if items.is_empty() {
+            return works;
+        }
+        let paths: Vec<_> = items
+            .iter()
+            .filter_map(|item| item.from.local().cloned())
+            .collect();
+        let places = match self.tools.bin.make_room(&paths, &self.ctl) {
+            Ok(places) if paths.len() == items.len() => places,
+            Ok(_) => vec![Err(Error::unsupported()); items.len()],
+            Err(e) => vec![Err(e); items.len()],
+        };
+        for (mut item, place) in items.into_iter().zip(places) {
+            match place {
+                Ok(place) => {
+                    item.to = Some(Location::Local(place));
+                    works.push(Work::Batch(vec![item]));
+                }
+                Err(e) if no_bin_for(&e) => self.trouble(
+                    Work::Batch(vec![item]),
+                    Fault::of(ProblemKind::NoRecycleBin, e),
+                ),
+                Err(e) => self.trouble(Work::Batch(vec![item]), e.into()),
+            }
+        }
+        works
+    }
+
+    /// An administrator was asked to put an item into the bin or to take one out.
+    fn moved_for_the_bin(self: &Arc<Self>, mut item: Item, result: bex_core::error::Result<()>) {
+        let bin = &self.tools.bin;
+        // What counts is where it is, and not only what Windows says of it.
+        let is_gone = |at: &Location| {
+            self.look(at)
+                .is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        };
+        let why_not = result.err();
+        let why_not = why_not.unwrap_or_else(|| ErrorKind::AccessDenied.into());
+        if item.act == Act::Restore {
+            let is_back = is_gone(&item.from) && item.to.as_ref().is_some_and(|to| !is_gone(to));
+            if !is_back {
+                return self.trouble(Work::Batch(vec![item]), why_not.into());
+            }
+            if let Some(place) = item.from.local() {
+                bin.forget(place);
+            }
+            return self.came_back(vec![item]);
+        }
+        let Some(place) = item.to.take() else {
+            return self.trouble(Work::Batch(vec![item]), why_not.into());
+        };
+        // In the bin without a record, nobody would ever find it again.
+        if !is_gone(&place) {
+            self.record(Step::Recycled {
+                from: Key(item.from.clone()),
+                bin: Key(place),
+            });
+            return self.end(&mut item, End::Done);
+        }
+        if let Some(place) = place.local() {
+            bin.forget(place);
+        }
+        self.trouble(Work::Batch(vec![item]), why_not.into());
+    }
+
     fn elevated(self: &Arc<Self>, works: Vec<Work>, owner: bex_platform::Owner) {
+        let works = self.find_room(works);
         let task = |work: &Work| match work {
             Work::Item(item) => self.admin_task(item),
+            Work::Batch(items) => match items.as_slice() {
+                [item] if matches!(item.act, Act::Recycle | Act::Restore) => self.admin_task(item),
+                _ => None,
+            },
             Work::Close(folder) => folder.item.from.local().cloned().map(AdminTask::Delete),
             _ => None,
         };
@@ -2004,6 +2108,9 @@ impl Inner {
                 None => self.trouble(work, Error::new(ErrorKind::AccessDenied).into()),
             }
         }
+        if tasks.is_empty() {
+            return;
+        }
         let asked = self.while_waiting(|| self.fast().as_administrator(owner, &tasks));
         let results = match asked {
             Ok(results) => results,
@@ -2012,6 +2119,11 @@ impl Inner {
         };
         for (work, result) in with_task.into_iter().zip(results) {
             match (result, work) {
+                (result, Work::Batch(items)) => {
+                    for item in items {
+                        self.moved_for_the_bin(item, result.clone());
+                    }
+                }
                 (Ok(()), Work::Item(mut item)) => {
                     item.copied = true;
                     if item.act == Act::New {

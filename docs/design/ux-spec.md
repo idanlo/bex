@@ -451,6 +451,7 @@ Shows the focused item when one is selected. Terminal, Storage and Settings tabs
 | Several | "3 items selected", total size, and the count of each type |
 | An archive | Its list of files |
 | A sheet of more than 100,000 rows | The first of them, and "First 100,000 rows" below |
+| A Word document with a table of more than 400,000 cells | The first rows of it, and "First 6,349 rows" below them, in the text. A row that holds more than a few pages of text has its cells cut, with "…" at the end |
 | An XLSX sheet saved right to left | Mirrored as in Excel: column A and the row numbers at the right, the sideways scroll bar starts at the right |
 | An Excel sheet with charts or pictures on it | Its cells, and "Charts are not shown.", "Pictures are not shown." or "Charts and pictures are not shown." below. A chart that has a sheet of its own is said below every sheet |
 | A file it can't show | Large icon, and "No preview for .bak files." |
@@ -527,6 +528,7 @@ pointer crosses toward it. Clicking outside closes the menu, and that click does
 | --- | --- |
 | Under half a second | Only the result, in the status bar: "Moved 12 items" and "Undo", for 8 seconds |
 | Longer | A small meter and "1 operation" in the status bar |
+| Until the person answers | "1 operation needs an answer" with the caution sign in the status bar, and no meter unless another operation is at work. A click opens the flyout, where "Choose…" is |
 | Over 2 seconds | The flyout opens once by itself. If closed, it stays closed for that operation |
 
 Items that have arrived in the folder on screen show up as they finish and are selected at the end, if the selection hasn't changed since.
@@ -551,15 +553,15 @@ The taskbar button shows the combined progress, red when something failed, yello
 
 Closing the last window while something runs asks: "2 operations are still running. If you cancel them, what is done so far stays as it is." with "Finish, then close", "Cancel them and close" and "Keep Bex open". After the first one the status bar says "Bex closes when this is done." with "Keep Bex open", and the flyout opens. If one of them fails, Bex stays open.
 
-**When a question comes by itself.** Within 5 seconds of starting or answering the operation, its dialog opens. Later, and whenever the keyboard is in a text field or a terminal, only the flyout opens, without taking the keyboard. A dialog that came by itself ignores keys until none was pressed for half a second. After "Decide later" the operation asks nothing by itself any more until the person answers one of its questions.
+**When a question comes by itself.** Within 5 seconds of starting or answering the operation, its dialog opens. Later, and whenever the keyboard is in a text field or a terminal, only the flyout opens, without taking the keyboard. A key only answers a dialog that came by itself when the person can have seen it, because Enter and Space press "Continue", and what that replaces is gone. The dialog ignores keys in its first second, for half a second after every key that came too early, and for 3 seconds after a key it has no use for: a letter, an arrow, Ctrl+L. A Space after such a key is part of a text and starts those 3 seconds again. Esc, which decides nothing, only waits for the first two. The first key that counts, or a click in the dialog, ends all of this. The times are measured when a key arrives. After "Decide later" the operation asks nothing by itself any more until the person answers one of its questions.
 
 ### Conflicts
 
 Files without a conflict are copied first. Then one dialog asks about the rest.
 
 - Title "Replace or skip files". Text: "3 files in **P:\releases** have the same names as files you're copying."
-- One row per file: name, what is being copied, what is already there, with the newer date in semibold and "newer", "older" or "identical" in words. The choice is "Replace", "Skip" or "Keep both".
-- Starting choices: Replace if the new one is newer, Skip if it is older or identical. Identical means the same size and date.
+- One row per file: name, what is being copied, what is already there, with the newer date in semibold and "newer" or "older" in words. Where both are equal, "same size and date" stands instead of the size of the one that is there. The choice is "Replace", "Skip" or "Keep both".
+- Starting choices: Replace if the new one is newer, Skip if it is older or has the same size and date. The content isn't compared, and nothing says that it is the same.
 - "Apply to all": Replace · Skip · Keep both · Replace older files.
 - "Continue" is the main button. "Decide later" and Esc leave the copy waiting in the flyout. "Cancel copy" stops and keeps what was copied.
 - Keep both gives the new file a number: `report (2).pdf`.
@@ -802,7 +804,7 @@ Left: counts. Right: operations, place, view buttons.
 | Storage | "403 GB in 1,284,906 files" |
 | Just finished | "Moved 12 items" and "Undo" for 8 seconds |
 
-Right: "2 operations" with a meter (opens the flyout), then "71.4 GB free of 476 GB" (opens Storage), or the endpoint for S3, then buttons for Details and Large icons. "1 item" is singular.
+Right: "2 operations" with a meter, or "1 operation needs an answer" (opens the flyout), then "71.4 GB free of 476 GB" (opens Storage), or the endpoint for S3, then buttons for Details and Large icons. "1 item" is singular.
 
 ## 20. Loading, empty and error states
 

@@ -442,6 +442,9 @@ fn blocks(out: &mut dyn Write, blocks: &[Block], depth: usize) -> Result<(), Fai
                     writeln!(out, "{:indent$}| {}", "", cells.join(" | "))?;
                 }
             }
+            Block::Part { block, .. } => {
+                self::blocks(out, std::slice::from_ref(&**block), depth)?;
+            }
             other => writeln!(out, "{:indent$}{other:?}", "")?,
         }
     }

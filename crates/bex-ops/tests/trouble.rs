@@ -556,6 +556,75 @@ fn a_folder_that_only_administrators_may_delete() {
     );
 }
 
+/// To the bin and out of it again, with one prompt each time, and nothing gets lost when the answer is no.
+#[test]
+fn recycling_where_only_administrators_may_delete() {
+    let lab = Lab::new(true);
+    let items = ["a.txt", "b.txt", "team"].map(|name| at(&format!(r"{LOCKED}\{name}")));
+    lab.file(r"C:\locked\a.txt", "a");
+    lab.file(r"C:\locked\b.txt", "b");
+    lab.file(r"C:\locked\team\c.txt", "c");
+    lab.file(r"C:\in\mine.txt", "x");
+    let before = lab.everything();
+    let prompts = || lab.crowd.prompts.load(std::sync::atomic::Ordering::Relaxed);
+    let elevate = |job: &bex_ops::Job| {
+        let questions = lab.asks(job);
+        assert_eq!(questions.len(), 3);
+        assert!(questions.iter().all(|question| {
+            let problem = problem(question);
+            (problem.kind, problem.can_elevate) == (ProblemKind::NoPermission, true)
+        }));
+        let yes = Answer::AsAdministrator(bex_platform::Owner::NONE);
+        let all = questions
+            .iter()
+            .map(|question| (question.id, yes.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(job.answer_many(all), 3);
+        lab.ends(job)
+    };
+    let mut all = items.to_vec();
+    all.push(at(r"C:\in\mine.txt"));
+    let job = lab.engine.start(Request::recycle(all));
+    let outcome = elevate(&job);
+    assert_eq!(
+        (outcome.items, outcome.skipped, outcome.problem_count),
+        (4, 0, 0)
+    );
+    assert_eq!(prompts(), 1);
+    assert!(lab.below(LOCKED).is_empty());
+
+    let undone = elevate(&lab.engine.undo().expect("it can be undone"));
+    assert_eq!(
+        (undone.items, undone.skipped, undone.problem_count),
+        (4, 0, 0)
+    );
+    assert_eq!(prompts(), 2);
+    assert_eq!(lab.everything(), before);
+    let bin = lab.below(r"C:\$Recycle.Bin");
+    assert!(bin.is_empty(), "no records are left: {bin:?}");
+}
+
+/// Windows' prompt can be answered with no.
+#[test]
+fn an_administrator_who_says_no_changes_nothing() {
+    let lab = Lab::new(true);
+    lab.file(r"C:\locked\a.txt", "a");
+    let before = lab.everything();
+    lab.crowd
+        .refuses
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let job = lab.engine.start(Request::recycle([at(r"C:\locked\a.txt")]));
+    let first = lab.asks(&job)[0].id;
+    let yes = Answer::AsAdministrator(bex_platform::Owner::NONE);
+    assert!(job.answer(first, yes));
+    let questions = lab.asks(&job);
+    assert_ne!(questions[0].id, first, "it is asked again");
+    assert_eq!(lab.everything(), before);
+    job.skip_problems();
+    let outcome = lab.ends(&job);
+    assert_eq!((outcome.items, outcome.skipped), (0, 1));
+}
+
 /// The question names what is locked. Windows only says that it was refused.
 #[test]
 fn what_the_administrator_is_needed_for() {

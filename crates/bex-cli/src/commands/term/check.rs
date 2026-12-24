@@ -81,9 +81,10 @@ pub fn run(context: &mut Context, shell: Shell, only: Option<&str>) -> Result<()
     };
     let folder = TestFolder::new()?;
     let launch = Launch::new(shell, folder.local());
-    let parts: [(&str, Part); 5] = [
+    let parts: [(&str, Part); 6] = [
         ("keys", typing::keys),
         ("paste", typing::paste),
+        ("long", typing::long_paste),
         ("prompts", prompts::prompts),
         ("limits", prompts::limits),
         ("shares", prompts::shares),

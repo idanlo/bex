@@ -55,6 +55,10 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
 - `bex-workbench`, `bex-browser`: a Bex window that opens behind another one (`run.ps1 -NoFocus`) hears nothing of the first
   time it comes to the front (`observe_window_activation`, seen twice on 24 Dec). Free space and the pins of Explorer and
   Clover are then as old as the start until F5, or until the window comes to the front once more. The cause is not known.
+- **bex-preview-ui, `stage/blocks.rs`: a Hebrew paragraph that takes several lines is drawn with its lines in the wrong
+  order** in Word documents, Markdown and RTF: the end of the paragraph stands in the first line and its beginning in the
+  last. Seen on Windows 11 on 24 Dec 2026, in the builds before and after b06e860. GPUI breaks a line in the order of the
+  picture; `bex-ui/src/controls/lines.rs` gets around it for our own sentences, the blocks of a document do not yet.
 
 Whoever finds one writes it here.
 
