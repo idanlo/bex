@@ -147,7 +147,19 @@ unsafe fn ask<T: Default>(file: &OwnedHandle, class: FILE_INFO_BY_HANDLE_CLASS) 
 
 pub fn attributes(file: &OwnedHandle) -> Result<FILE_ATTRIBUTE_TAG_INFO> {
     // SAFETY: the structure of this class, made of integers.
-    unsafe { ask(file, FileAttributeTagInfo) }
+    let asked = unsafe { ask(file, FileAttributeTagInfo) };
+    match asked {
+        // FAT has no links, and calls a question about them invalid.
+        Err(e) if e.code() == Some(ERROR_INVALID_PARAMETER.0) => {
+            // SAFETY: as above.
+            let basic: FILE_BASIC_INFO = unsafe { ask(file, FileBasicInfo) }?;
+            Ok(FILE_ATTRIBUTE_TAG_INFO {
+                FileAttributes: basic.FileAttributes,
+                ReparseTag: 0,
+            })
+        }
+        other => other,
+    }
 }
 
 fn id(file: &OwnedHandle) -> Result<FILE_ID_INFO> {

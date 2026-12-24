@@ -31,7 +31,7 @@ use windows::{
             RestartManager::*,
         },
     },
-    core::PWSTR,
+    core::{PCWSTR, PWSTR},
 };
 
 use super::{
@@ -270,15 +270,36 @@ fn copy(
         flags |= COPY_FILE_ENABLE_SPARSE_COPY;
     }
     if !replace {
-        return copy_file_2(from, to, flags | COPY_FILE_FAIL_IF_EXISTS, step);
+        return copy_file_2(from, to, flags | COPY_FILE_FAIL_IF_EXISTS, step)
+            .map_err(|e| too_large(e, size, to));
     }
     // Find out now what would stop the last step, and not after 20 GB.
     can_replace(to)?;
     let partial = partial_of(to)?;
-    copy_file_2(from, &partial, flags, step)?;
+    copy_file_2(from, &partial, flags, step).map_err(|e| too_large(e, size, to))?;
     rename(&partial, to, true).inspect_err(|_| {
         let _ = delete(&partial, true);
     })
+}
+
+/// FAT32 ends at 4 GB for a file, and says that the disk is full. Then no amount of tidying up would help.
+fn too_large(refused: Error, size: u64, to: &LocalPath) -> Error {
+    if refused.kind() != ErrorKind::NoSpace || size <= u32::MAX as u64 {
+        return refused;
+    }
+    let path = to.to_win32();
+    let (mut mount, mut system) = ([0u16; 512], [0u16; 32]);
+    // SAFETY: the texts end with a zero, and Windows is told the size of the buffers.
+    let asked = unsafe {
+        GetVolumePathNameW(pcwstr(&path), &mut mount).and_then(|()| {
+            let mount = PCWSTR(mount.as_ptr());
+            GetVolumeInformationW(mount, None, None, None, None, Some(&mut system))
+        })
+    };
+    if asked.is_ok() && text(&system).starts_with("FAT") {
+        return Error::from_windows(ERROR_FILE_TOO_LARGE.0);
+    }
+    refused
 }
 
 fn is_compressed(path: &LocalPath) -> bool {
@@ -381,14 +402,6 @@ pub fn rename(from: &LocalPath, to: &LocalPath, replace: bool) -> Result<()> {
         return Ok(());
     };
     let refused = error(e);
-    // What FAT32 answers, instead of "not the same device", when a folder it is mounted in hides that the target is
-    // on another volume.
-    if refused.code() == Some(ERROR_INVALID_PARAMETER.0)
-        && let (Some(from), Some(to)) = (volume_of(from), volume_of(to))
-        && from != to
-    {
-        return Err(Error::unsupported());
-    }
     if refused.kind() != ErrorKind::AccessDenied {
         return Err(refused);
     }
@@ -409,15 +422,6 @@ pub fn rename(from: &LocalPath, to: &LocalPath, replace: bool) -> Result<()> {
         can_replace(to)?;
     }
     Err(refused)
-}
-
-/// The folder or drive that the volume of the parent folder is mounted at. The item itself may be one, so it is not asked.
-fn volume_of(path: &LocalPath) -> Option<String> {
-    let folder = path.parent()?.to_win32();
-    let mut mount = [0u16; 512];
-    // SAFETY: the text ends with a zero, and Windows is told the size of the buffer.
-    unsafe { GetVolumePathNameW(pcwstr(&folder), &mut mount) }.ok()?;
-    Some(text(&mount).to_lowercase())
 }
 
 /// Whether the person may put something into the folder that `path` is in.
@@ -575,7 +579,8 @@ fn copy_link(from: &LocalPath, to: &LocalPath) -> Result<()> {
                             None,
                         )
                     }
-                    .map_err(error)
+                    // The folder was made, so it isn't the person who may not. Servers don't take links from others.
+                    .map_err(|_| Error::unsupported())
                 },
             );
             made.inspect_err(|_| {
@@ -696,7 +701,8 @@ impl FileSink {
         if let (Some(size), Some(file)) = (options.size_hint, &sink.file)
             && size > 1 << 20
         {
-            file.set_len(size)?;
+            file.set_len(size)
+                .map_err(|e| too_large(e.into(), size, to))?;
             // What is written later stays, and `commit` cuts it to what really came.
         }
         Ok(sink)

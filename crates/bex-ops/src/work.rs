@@ -328,6 +328,7 @@ impl Inner {
             if matches!(item.act, Act::RemoveTree | Act::Recycle | Act::Restore) {
                 return self.batch(vec![*item]);
             }
+            let chosen = item.act == Act::Start;
             let next = match self.step(&mut item) {
                 Err(fault)
                     if fault.kind.is_none() && fault.error.kind() == ErrorKind::AlreadyExists =>
@@ -337,6 +338,10 @@ impl Inner {
                 other => other,
             };
             match next {
+                // Now it is known how large it is. It takes its place in the lanes like what is found in folders.
+                Ok(Next::Again) if chosen && item.act == Act::Copy => {
+                    return self.state.lock().push(Work::Item(item));
+                }
                 Ok(Next::Again) => {}
                 Ok(Next::Enter) => return self.enter(*item, is_lead),
                 Ok(Next::Done) => return self.end(&item, End::Done),
@@ -625,15 +630,21 @@ impl Inner {
         if !sides.real {
             return Err(Fault::of(ProblemKind::Link, Error::unsupported()));
         }
+        let copy = |to| {
+            self.fast().copy_link(from, to).map_err(|e| match e.kind() {
+                ErrorKind::Unsupported => Fault::of(ProblemKind::Link, e),
+                _ => e.into(),
+            })
+        };
         if !item.replace {
-            return Ok(self.fast().copy_link(from, to)?);
+            return copy(to);
         }
         let name = target.file_name().unwrap_or_default();
         let name = [name.as_bytes(), PARTIAL_SUFFIX.as_bytes()].concat();
         let partial = Name::from_wtf8(&name)
             .and_then(|name| to.parent()?.join(&name))
             .ok_or_else(|| Error::new(ErrorKind::TooLong))?;
-        self.fast().copy_link(from, &partial)?;
+        copy(&partial)?;
         self.fast()
             .rename(&partial, to, true)
             .inspect_err(|_| {
