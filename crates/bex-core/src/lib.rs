@@ -30,9 +30,9 @@ pub mod testing;
 pub mod worker;
 mod wtf8;
 
-pub use backend::{Backend, Backends, Caps, Sink, VolumeKey, WriteOpts};
-pub use entry::{Attrs, Entry, FileId, Kind, Time};
-pub use error::{Error, ErrorKind, Result};
+pub use backend::{Backend, Backends, Caps, ListPlace, Meta, Sink, VolumeKey, WriteOpts};
+pub use entry::{Attrs, Entry, Extra, FileId, Kind, Time};
+pub use error::{Error, ErrorKind, Reason, Result};
 pub use job::{Cancel, JobCtl, Progress, Stats};
 pub use location::{ConnId, Location, Scheme};
 pub use name::{Name, NameRef};

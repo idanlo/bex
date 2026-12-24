@@ -1,0 +1,250 @@
+//! Durations, easing curves and the two entrance animations of `docs/design/design-language.md` section 10.
+//!
+//! Three rules decide everything here. Nothing moves in answer to a key press. Hover and press change on the
+//! next frame. Leaving is faster than arriving.
+//!
+//! Animations made with this module stop by themselves, so an idle window draws nothing, and they finish at
+//! once when Windows has "Animation effects" turned off ([`crate::Theme::set_system`]).
+
+use std::time::Duration;
+
+use gpui::{
+    Animation, AnimationExt as _, AnyElement, BoxShadow, Div, ElementId, IntoElement,
+    ParentElement as _, Pixels, Styled, div,
+};
+
+/// A menu or flyout opened with the mouse.
+pub const DURATION_MENU_IN: Duration = Duration::from_millis(140);
+/// The same, dismissed with the mouse.
+pub const DURATION_MENU_OUT: Duration = Duration::from_millis(80);
+/// The first tooltip. The next one within [`TOOLTIP_SKIP_WINDOW`] has no animation.
+pub const DURATION_TOOLTIP_IN: Duration = Duration::from_millis(120);
+/// A dialog and its smoke.
+pub const DURATION_DIALOG_IN: Duration = Duration::from_millis(160);
+/// The same, closing.
+pub const DURATION_DIALOG_OUT: Duration = Duration::from_millis(100);
+/// Going into a folder of the storage map with the mouse.
+pub const DURATION_DRILL: Duration = Duration::from_millis(180);
+/// Going back out of it.
+pub const DURATION_DRILL_OUT: Duration = Duration::from_millis(140);
+/// A tab that makes room, a toggle's knob.
+pub const DURATION_MOVE: Duration = Duration::from_millis(120);
+
+/// How long the pointer rests on a control before its tooltip appears.
+pub const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
+/// After a tooltip closes, the next one appears without delay or animation for this long.
+pub const TOOLTIP_SKIP_WINDOW: Duration = Duration::from_secs(1);
+
+/// CSS `cubic-bezier(x1, y1, x2, y2)`: an easing curve through (0, 0) and (1, 1).
+///
+/// GPUI has no equivalent. The curve gives y for a parameter, so the parameter for a given x is found by
+/// bisection; 16 steps are exact to 1/65,536, far below a pixel for anything on a screen.
+pub fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32) -> impl Fn(f32) -> f32 + Copy {
+    let axis = |a: f32, b: f32, t: f32| {
+        ((1. - 3. * b + 3. * a) * t + (3. * b - 6. * a)) * t * t + 3. * a * t
+    };
+    move |x| {
+        if x <= 0. || x >= 1. {
+            return x.clamp(0., 1.);
+        }
+        let (mut low, mut high) = (0f32, 1f32);
+        for _ in 0..16 {
+            let middle = (low + high) / 2.;
+            if axis(x1, x2, middle) < x {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        axis(y1, y2, (low + high) / 2.)
+    }
+}
+
+/// `bex-ease-out`: for everything that arrives or leaves. Starts at once and settles.
+pub fn ease_out(t: f32) -> f32 {
+    cubic_bezier(0.23, 1., 0.32, 1.)(t)
+}
+
+/// `bex-ease-in-out`: for things that move from one place on the screen to another.
+pub fn ease_in_out(t: f32) -> f32 {
+    cubic_bezier(0.77, 0., 0.175, 1.)(t)
+}
+
+/// Where an overlay comes from. It starts a few pixels towards that side and moves into place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// The overlay is below what opened it.
+    Above,
+    /// The overlay is above what opened it.
+    Below,
+}
+
+/// Fades `element` in while it moves `distance` away from `from`.
+///
+/// `id` must change when the overlay should animate again; an element that keeps its id animates once.
+///
+/// `shadow` is what [`crate::Elevation::shadows`] gives. Pass it here and not to the element: GPUI paints a shadow
+/// behind the whole element, so through a half transparent menu it shows as a dark flash. This function keeps it away
+/// until the element covers it.
+pub fn fade_in<E: Styled + IntoElement + 'static>(
+    id: impl Into<ElementId>,
+    duration: Duration,
+    from: Side,
+    distance: Pixels,
+    shadow: Vec<BoxShadow>,
+    element: E,
+) -> AnyElement {
+    let distance = match from {
+        Side::Above => -distance,
+        Side::Below => distance,
+    };
+    Moving {
+        element,
+        top: distance,
+    }
+    .with_animation(
+        id,
+        Animation::new(duration).with_easing(ease_out),
+        move |moving, t| Moving {
+            element: faded(moving.element, t, &shadow),
+            top: distance * (1. - t),
+        },
+    )
+    .into_any_element()
+}
+
+/// Fades `element` in where it is. For dialogs, which pass their shadow as in [`fade_in`], and for their smoke, which
+/// has none.
+pub fn fade_in_place<E: Styled + IntoElement + 'static>(
+    id: impl Into<ElementId>,
+    duration: Duration,
+    shadow: Vec<BoxShadow>,
+    element: E,
+) -> AnyElement {
+    element
+        .with_animation(
+            id,
+            Animation::new(duration).with_easing(ease_out),
+            move |element, t| faded(element, t, &shadow),
+        )
+        .into_any_element()
+}
+
+/// Fades `element` out where it is. The caller removes it after `duration`: GPUI has no exit animations. The shadow
+/// goes first, for the reason given at [`fade_in`].
+pub fn fade_out<E: Styled + IntoElement + 'static>(
+    id: impl Into<ElementId>,
+    duration: Duration,
+    shadow: Vec<BoxShadow>,
+    element: E,
+) -> AnyElement {
+    element
+        .with_animation(
+            id,
+            Animation::new(duration).with_easing(ease_out),
+            move |element, t| faded(element, 1. - t, &shadow),
+        )
+        .into_any_element()
+}
+
+/// The element at `opacity`, with as much of its shadow as it can hide.
+fn faded<E: Styled>(element: E, opacity: f32, shadow: &[BoxShadow]) -> E {
+    let element = element.opacity(opacity);
+    let strength = shadow_strength(opacity);
+    if shadow.is_empty() || strength == 0. {
+        return element;
+    }
+    element.shadow(
+        shadow
+            .iter()
+            .map(|shadow| BoxShadow {
+                color: shadow.color.opacity(strength),
+                ..shadow.clone()
+            })
+            .collect(),
+    )
+}
+
+/// How much of the shadow is drawn under an element of this opacity.
+///
+/// Where the two overlap, the element darkens by shadow x opacity x (1 - opacity). Starting at 60% keeps that under
+/// three of 255 levels for a menu; starting at once would make it nine.
+fn shadow_strength(opacity: f32) -> f32 {
+    const COVERS: f32 = 0.6;
+    ((opacity - COVERS) / (1. - COVERS)).clamp(0., 1.)
+}
+
+/// An element with an offset that takes part in no layout.
+struct Moving<E> {
+    element: E,
+    top: Pixels,
+}
+
+impl<E: IntoElement> IntoElement for Moving<E> {
+    type Element = Div;
+
+    fn into_element(self) -> Div {
+        div().relative().top(self.top).child(self.element)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_straight_bezier_is_linear() {
+        let linear = cubic_bezier(0.25, 0.25, 0.75, 0.75);
+        for step in 0..=20 {
+            let x = step as f32 / 20.;
+            assert!((linear(x) - x).abs() < 1e-3, "{x}: {}", linear(x));
+        }
+    }
+
+    #[test]
+    fn curves_match_css() {
+        // Reference values from a 64-bit solver of the CSS definition, written separately in Python.
+        for (curve, x, expected) in [
+            (ease_out as fn(f32) -> f32, 0.1, 0.39812),
+            (ease_out, 0.5, 0.96598),
+            (ease_in_out, 0.25, 0.05289),
+            (ease_in_out, 0.5, 0.59597),
+        ] {
+            let actual = curve(x);
+            assert!(
+                (actual - expected).abs() < 1e-3,
+                "{x}: {actual} != {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fading_menu_never_flashes_dark() {
+        // White on white with the menu's shadow, the case where the flash was visible.
+        let shadow = 0.14;
+        let mut last = 0f32;
+        for step in 0..=100 {
+            let opacity = step as f32 / 100.;
+            let strength = shadow_strength(opacity);
+            assert!(strength >= last, "the shadow flickers");
+            last = strength;
+            let darkening = shadow * strength * opacity * (1. - opacity);
+            assert!(darkening * 255. < 3., "{opacity}: {darkening}");
+        }
+        assert_eq!(shadow_strength(1.), 1.);
+    }
+
+    #[test]
+    fn curves_never_go_back() {
+        for curve in [ease_out as fn(f32) -> f32, ease_in_out] {
+            let mut last = 0.;
+            for step in 0..=200 {
+                let value = curve(step as f32 / 200.);
+                assert!(value + 1e-4 >= last);
+                last = value;
+            }
+            assert_eq!(curve(0.), 0.);
+            assert_eq!(curve(1.), 1.);
+        }
+    }
+}

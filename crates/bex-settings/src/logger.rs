@@ -36,9 +36,16 @@ static LOGGER: OnceLock<Logger> = OnceLock::new();
 
 struct Logger {
     levels: Levels,
-    waiting: Mutex<Vec<String>>,
+    waiting: Mutex<Waiting>,
     file: Mutex<LogFile>,
     writer: Worker,
+}
+
+#[derive(Default)]
+struct Waiting {
+    lines: Vec<String>,
+    /// The writer has been told, and will take them.
+    planned: bool,
 }
 
 /// Starts logging, and logs panics too. Only the first call counts. Touches no disk.
@@ -87,13 +94,9 @@ impl Log for Logger {
             return;
         }
         let line = line(record, Time::now(), thread::current().name());
-        let mut waiting = self.waiting.lock();
-        if waiting.len() >= MOST_WAITING {
-            return;
-        }
-        waiting.push(line);
-        if waiting.len() == 1 {
-            self.writer.post(flush);
+        if self.keep(line) && !self.writer.post(flush) {
+            // No thread to write it now. The next line tries again.
+            self.waiting.lock().planned = false;
         }
     }
 
@@ -103,9 +106,21 @@ impl Log for Logger {
 }
 
 impl Logger {
+    /// Adds a line to the waiting ones. Whether the writer has to be told.
+    ///
+    /// Nothing may be locked when it is: a worker that can't start its thread logs that, and comes back here.
+    fn keep(&self, line: String) -> bool {
+        let mut waiting = self.waiting.lock();
+        if waiting.lines.len() >= MOST_WAITING {
+            return false;
+        }
+        waiting.lines.push(line);
+        !std::mem::replace(&mut waiting.planned, true)
+    }
+
     fn write(&self) {
         let mut file = self.file.lock(); // first, so that lines stay in order
-        let lines = std::mem::take(&mut *self.waiting.lock());
+        let lines = std::mem::take(&mut *self.waiting.lock()).lines;
         if !lines.is_empty() {
             file.write(&lines.concat());
         }
@@ -271,6 +286,33 @@ mod tests {
             line(&record, now, Some("main")),
             "2026-10-01 15:04:05.123Z WARN  main bex_x: hi\n"
         );
+    }
+
+    #[test]
+    fn the_writer_is_told_once_and_again_after_it_wrote() {
+        let temp = tempfile::tempdir().unwrap();
+        let logger = Logger {
+            levels: Levels::parse(""),
+            waiting: Mutex::default(),
+            file: Mutex::new(LogFile {
+                folder: temp.path().into(),
+                open: None,
+            }),
+            writer: Worker::new("bex-test-log"),
+        };
+        assert!(logger.keep("a".into()));
+        assert!(!logger.keep("b".into()), "it is on its way");
+        assert!(
+            logger.waiting.try_lock().is_some(),
+            "free again before anyone is told"
+        );
+        logger.write();
+        assert!(logger.keep("c".into()));
+        (1..MOST_WAITING).for_each(|_| assert!(!logger.keep("x".into())));
+        assert!(!logger.keep("too much".into()));
+        logger.write();
+        let text = fs::read_to_string(temp.path().join("bex.log")).unwrap();
+        assert!(text.starts_with("abcx") && text.ends_with("xx"));
     }
 
     #[test]

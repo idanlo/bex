@@ -63,15 +63,18 @@ impl Worker {
 
     /// Runs a job after the ones already waiting. Returns at once.
     ///
-    /// A job that panics is logged and does not take the worker down.
-    pub fn post(&self, job: impl FnOnce() + Send + 'static) {
+    /// A job that panics is logged and does not take the worker down. The answer says whether there is a thread to run
+    /// it, which is only `false` when the system is out of memory or threads. The job is not lost then: it waits for
+    /// the next post, which tries again.
+    pub fn post(&self, job: impl FnOnce() + Send + 'static) -> bool {
         let mut queue = self.0.queue.lock();
         queue.now.push_back(Box::new(job));
-        self.wake(queue);
+        self.wake(queue)
     }
 
-    /// Runs a job when `delay` has passed, or a little later if the worker is busy then.
-    pub fn post_after(&self, delay: Duration, job: impl FnOnce() + Send + 'static) {
+    /// Runs a job when `delay` has passed, or a little later if the worker is busy then. Answers like
+    /// [`post`](Self::post).
+    pub fn post_after(&self, delay: Duration, job: impl FnOnce() + Send + 'static) -> bool {
         let mut queue = self.0.queue.lock();
         queue.posted += 1;
         let timed = Timed {
@@ -80,7 +83,7 @@ impl Worker {
             job: Box::new(job),
         };
         queue.later.push(Reverse(timed));
-        self.wake(queue);
+        self.wake(queue)
     }
 
     /// Whether the thread exists at the moment.
@@ -88,20 +91,21 @@ impl Worker {
         self.0.queue.lock().running
     }
 
-    fn wake(&self, mut queue: parking_lot::MutexGuard<'_, Queue>) {
+    fn wake(&self, mut queue: parking_lot::MutexGuard<'_, Queue>) -> bool {
         if queue.running {
             self.0.wake.notify_one();
-            return;
+            return true;
         }
         let shared = self.0.clone();
-        match thread::Builder::new()
+        let started = thread::Builder::new()
             .name(self.0.name.clone())
-            .spawn(move || shared.run())
-        {
-            Ok(_) => queue.running = true,
-            // The next post tries again. This only happens when the system is out of memory or threads.
-            Err(e) => log::error!("can't start thread {}: {e}", self.0.name),
+            .spawn(move || shared.run());
+        queue.running = started.is_ok();
+        drop(queue); // the logger has a worker too, and may be the one that is calling
+        if let Err(e) = &started {
+            log::error!("can't start thread {}: {e}", self.0.name);
         }
+        started.is_ok()
     }
 }
 

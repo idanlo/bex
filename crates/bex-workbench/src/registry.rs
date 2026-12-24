@@ -1,0 +1,311 @@
+//! Where feature crates add themselves to the window.
+//!
+//! Each crate has an `init(cx)` that calls the functions here, and `bex-app` calls every `init` before it opens the first
+//! window. Nothing in this crate knows the features by name.
+//!
+//! Every function that is registered here is called while no entity is borrowed. It can read and update the workbench it
+//! is given.
+
+use std::{collections::HashMap, rc::Rc};
+
+use bex_core::Location;
+use gpui::{
+    AnyView, App, AppContext as _, Div, Entity, EntityId, FocusHandle, Focusable, Global, Render,
+    SharedString, Stateful, WeakEntity, Window,
+};
+
+use crate::{
+    AddressResolver, CloseDecision, Command, NavSection, NewTabEntry, TabKind, TabRequest,
+    Workbench, address::PlainAddresses, command::Guard, keymap, navigation_pane::NavSectionHandle,
+    tab::ListEntries,
+};
+
+/// Everything that was registered.
+pub(crate) struct Registry {
+    pub(crate) commands: HashMap<&'static str, Command>,
+    /// The guards of the commands that can be disabled, by command.
+    pub(crate) guards: Vec<(&'static str, Guard)>,
+    pub(crate) tab_kinds: Vec<TabKind>,
+    pub(crate) default_tab: Option<TabRequest>,
+    pub(crate) new_tab_entries: Vec<NewTabEntries>,
+    pub(crate) nav_sections: Vec<(i32, Rc<dyn NavSectionHandle>)>,
+    pub(crate) status_items: Vec<StatusItem>,
+    pub(crate) preview: Option<PreviewFactory>,
+    pub(crate) addresses: Rc<dyn AddressResolver>,
+    pub(crate) close_guards: Vec<(i32, CloseGuard)>,
+    pub(crate) drop_targets: Option<DropTargets>,
+    pub(crate) actions: Vec<AddActions>,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self {
+            commands: HashMap::new(),
+            guards: Vec::new(),
+            tab_kinds: Vec::new(),
+            default_tab: None,
+            new_tab_entries: Vec::new(),
+            nav_sections: Vec::new(),
+            status_items: Vec::new(),
+            preview: None,
+            addresses: Rc::new(PlainAddresses),
+            close_guards: Vec::new(),
+            drop_targets: None,
+            actions: Vec::new(),
+        }
+    }
+}
+
+impl Global for Registry {}
+
+impl Registry {
+    pub(crate) fn get(cx: &App) -> &Self {
+        cx.global::<Self>()
+    }
+}
+
+/// Entries of the new-tab menu, and whose they are when they came with a [`TabKind`].
+#[derive(Clone)]
+pub(crate) struct NewTabEntries {
+    order: i32,
+    kind: Option<&'static str>,
+    pub(crate) list: ListEntries,
+}
+
+/// Adds the listeners of another crate to the root element of a window.
+pub(crate) type AddActions = Rc<dyn Fn(Div, WeakEntity<Workbench>) -> Div>;
+
+/// Makes a view for one window. Keep a weak handle of the workbench: the window owns the view.
+pub type ViewFactory = Rc<dyn Fn(&Entity<Workbench>, &mut Window, &mut App) -> AnyView>;
+
+/// Makes the preview of one window.
+pub(crate) type PreviewFactory =
+    Rc<dyn Fn(&Entity<Workbench>, &mut Window, &mut App) -> PreviewHandle>;
+
+/// A [`PreviewView`] without its type.
+#[derive(Clone)]
+pub(crate) struct PreviewHandle {
+    pub(crate) view: AnyView,
+    pub(crate) focus: FocusHandle,
+    pub(crate) name: Rc<dyn Fn(&App) -> SharedString>,
+}
+
+/// What the preview pane shows. Register it with [`register_preview`].
+///
+/// It follows the current tab itself: it subscribes to the workbench it is given and asks for
+/// [`crate::TabItem::selection`] after [`crate::WorkbenchEvent::ActiveTabChanged`] and
+/// [`crate::TabEvent::Selection`].
+pub trait PreviewView: Render + Focusable {
+    /// What a screen reader calls the pane: "Preview of report.pdf".
+    fn name(&self, _cx: &App) -> SharedString {
+        "Preview".into()
+    }
+}
+
+/// Which end of the status bar an item is at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusSide {
+    /// After the current tab's texts: "Moved 12 items" and "Undo".
+    Left,
+    /// At the right end: the operations button, free space, the view buttons.
+    Right,
+}
+
+/// Something in the status bar besides the texts of the current tab.
+#[derive(Clone)]
+pub struct StatusItem {
+    /// Which end it is at.
+    pub side: StatusSide,
+    /// Lower is further left. Operations 0, free space 100, view buttons 200.
+    pub order: i32,
+    /// Makes the item's view for a window. The view follows the current tab itself: it subscribes to the workbench it
+    /// is given. An item with nothing to show renders an empty `div`.
+    pub create: ViewFactory,
+}
+
+/// Something that files can be dropped on.
+#[derive(Clone, Debug)]
+pub struct DropTarget {
+    /// Where the files would go.
+    pub location: Location,
+    /// Which part of the window it is.
+    pub part: DropPart,
+}
+
+/// A part of the window that files can be dropped on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropPart {
+    /// A tab. Resting on it brings it to the front.
+    Tab(EntityId),
+    /// A folder of the address.
+    Crumb,
+    /// A row of the navigation pane.
+    NavPane,
+}
+
+/// Puts the drop handlers of the crate that moves files on an element.
+pub(crate) type DropTargets =
+    Rc<dyn Fn(Stateful<Div>, DropTarget, &WeakEntity<Workbench>) -> Stateful<Div>>;
+
+/// Asked before a window closes.
+pub(crate) type CloseGuard = Rc<dyn Fn(&Entity<Workbench>, &mut Window, &mut App) -> CloseDecision>;
+
+/// Adds a command and binds its default keys from [`crate::keymap`] and from [`Command::key`].
+///
+/// A second command with the same id replaces the first one; the keys then belong to the new action.
+pub fn register_command(command: Command, cx: &mut App) {
+    let bindings = keymap::bindings(&command, cx);
+    cx.bind_keys(bindings);
+    let registry = cx.global_mut::<Registry>();
+    registry.guards.retain(|(id, _)| *id != command.id);
+    if command.has_condition() {
+        registry.guards.push((command.id, command.guard.clone()));
+    }
+    registry.commands.insert(command.id, command);
+}
+
+/// Adds a kind of tab.
+pub fn register_tab_kind(kind: TabKind, cx: &mut App) {
+    let registry = cx.global_mut::<Registry>();
+    registry.tab_kinds.retain(|existing| existing.id != kind.id);
+    registry
+        .new_tab_entries
+        .retain(|entries| entries.kind != Some(kind.id));
+    if let Some(list) = kind.entries.clone() {
+        insert_new_tab_entries(kind.order, Some(kind.id), list, cx);
+    }
+    let kinds = &mut cx.global_mut::<Registry>().tab_kinds;
+    let position = kinds.partition_point(|existing| existing.order <= kind.order);
+    kinds.insert(position, kind);
+}
+
+/// Adds entries to the menu beside "New tab" that belong to no tab kind of their own: every saved S3 location, a pinned
+/// folder. The list is asked for each time the menu opens.
+///
+/// Lower `order` is higher up, on the same scale as [`TabKind::order`]: S3 locations are at 300.
+pub fn register_new_tab_entries(
+    order: i32,
+    entries: impl Fn(&App) -> Vec<NewTabEntry> + 'static,
+    cx: &mut App,
+) {
+    insert_new_tab_entries(order, None, Rc::new(entries), cx);
+}
+
+fn insert_new_tab_entries(order: i32, kind: Option<&'static str>, list: ListEntries, cx: &mut App) {
+    let all = &mut cx.global_mut::<Registry>().new_tab_entries;
+    let position = all.partition_point(|existing| existing.order <= order);
+    all.insert(position, NewTabEntries { order, kind, list });
+}
+
+/// Sets what a new tab and the first window show: Home, unless Settings say otherwise.
+pub fn set_default_tab(request: TabRequest, cx: &mut App) {
+    cx.global_mut::<Registry>().default_tab = Some(request);
+}
+
+/// Adds a section to the navigation pane of every window. Lower `order` is higher up: Home 0, Pinned 100, This PC 200,
+/// S3 300, Network 400.
+///
+/// The section is one entity shared by all windows, so a folder that is pinned in one appears in the others.
+pub fn register_nav_section<S: NavSection>(order: i32, section: Entity<S>, cx: &mut App) {
+    let sections = &mut cx.global_mut::<Registry>().nav_sections;
+    let position = sections.partition_point(|(existing, _)| *existing <= order);
+    sections.insert(position, (order, Rc::new(section)));
+}
+
+/// Adds an item to the status bar of every window that is opened from now on.
+pub fn register_status_item(item: StatusItem, cx: &mut App) {
+    let items = &mut cx.global_mut::<Registry>().status_items;
+    let position = items.partition_point(|existing| existing.order <= item.order);
+    items.insert(position, item);
+}
+
+/// Sets what the preview pane shows. The view is made when the pane is first opened in a window. F6 focuses it.
+///
+/// `create` can read the workbench, for example to show at once what is selected. Keep only a weak handle of it.
+pub fn register_preview<V: PreviewView>(
+    create: impl Fn(&Entity<Workbench>, &mut Window, &mut gpui::Context<V>) -> V + 'static,
+    cx: &mut App,
+) {
+    cx.global_mut::<Registry>().preview = Some(Rc::new(move |workbench, window, cx| {
+        let view = cx.new(|cx| create(workbench, window, cx));
+        let named = view.downgrade();
+        PreviewHandle {
+            focus: view.focus_handle(cx),
+            view: view.into(),
+            name: Rc::new(move |cx| {
+                named
+                    .upgrade()
+                    .map(|view| view.read(cx).name(cx))
+                    .unwrap_or_default()
+            }),
+        }
+    }));
+}
+
+/// Sets what turns text in the address bar into places. Without one only full paths work, and nothing is suggested.
+pub fn register_address_resolver(resolver: impl AddressResolver, cx: &mut App) {
+    cx.global_mut::<Registry>().addresses = Rc::new(resolver);
+}
+
+/// Adds a question to ask before a window closes: "2 file operations are still running."
+///
+/// It is asked after the tabs, for the close button, Alt+F4 and Ctrl+W on the last tab alike, and lower `order` is
+/// first. Answer [`CloseDecision::Close`] when there is nothing to ask. It can be asked more than once, and the window can
+/// stay in the end, so do no more in it than answer. Whether other windows are open is `Workbench::all(cx).len()`.
+///
+/// This is the only way. `Window::on_window_should_close` belongs to the workbench: a second one replaces it.
+pub fn register_close_guard(
+    order: i32,
+    guard: impl Fn(&Entity<Workbench>, &mut Window, &mut App) -> CloseDecision + 'static,
+    cx: &mut App,
+) {
+    let guards = &mut cx.global_mut::<Registry>().close_guards;
+    let position = guards.partition_point(|(existing, _)| *existing <= order);
+    guards.insert(position, (order, Rc::new(guard)));
+}
+
+/// Makes tabs, breadcrumbs and rows of the navigation pane take files. For the crate that moves them.
+///
+/// `add` puts GPUI's `.on_drop` and `.drag_over` on the element, for whatever it drags: files from other programs
+/// arrive as [`gpui::ExternalPaths`]. It is called while drawing, for every one of them that has a location.
+pub fn register_drop_targets(
+    add: impl Fn(Stateful<Div>, DropTarget, &WeakEntity<Workbench>) -> Stateful<Div> + 'static,
+    cx: &mut App,
+) {
+    cx.global_mut::<Registry>().drop_targets = Some(Rc::new(add));
+}
+
+/// Lets files be dropped on an element that stands for a place.
+pub(crate) fn accept_drops(
+    element: Stateful<Div>,
+    location: Option<Location>,
+    part: DropPart,
+    workbench: &WeakEntity<Workbench>,
+    cx: &App,
+) -> Stateful<Div> {
+    match (location, &Registry::get(cx).drop_targets) {
+        (Some(location), Some(add)) => add(element, DropTarget { location, part }, workbench),
+        _ => element,
+    }
+}
+
+/// Handles an action that belongs to the window rather than to a tab: opening the palette, a new terminal tab.
+///
+/// The handler runs when nothing closer to the keyboard handled the action. It gets the window's workbench.
+pub fn register_action<A: gpui::Action>(
+    handler: impl Fn(&A, &Entity<Workbench>, &mut Window, &mut App) + 'static,
+    cx: &mut App,
+) {
+    use gpui::InteractiveElement as _;
+    let handler = Rc::new(handler);
+    cx.global_mut::<Registry>()
+        .actions
+        .push(Rc::new(move |element, workbench| {
+            let handler = handler.clone();
+            element.on_action(move |action: &A, window, cx| {
+                if let Some(workbench) = workbench.upgrade() {
+                    handler(action, &workbench, window, cx);
+                }
+            })
+        }));
+}
