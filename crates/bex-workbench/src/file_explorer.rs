@@ -12,7 +12,8 @@ use crate::{Command, actions::OpenInFileExplorer, register_action, register_comm
 pub(crate) fn init(cx: &mut App) {
     register_command(
         Command::new("explorer.open", "Open in File Explorer", OpenInFileExplorer)
-            .icon(IconName::Folder),
+            .icon(IconName::Folder)
+            .automation_id("commands.fileexplorer"),
         cx,
     );
     register_action(

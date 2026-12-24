@@ -582,6 +582,36 @@ fn home_has_menus_and_sections_that_close(cx: &mut TestAppContext) {
     assert!(f.shows("home.drive:D"));
 }
 
+/// Two items with one id share a press, and a click on either is lost: that was so for "Settings" beside "Open in File
+/// Explorer".
+#[gpui::test]
+fn every_item_of_see_more_can_be_clicked(cx: &mut TestAppContext) {
+    let (mut f, _) = home(cx);
+    let window = f.workbench.clone();
+    let entries = f.cx.update(|window, cx| {
+        let scope = Workbench::of(window, cx).map(|w| w.read(cx).command_scope(window, cx));
+        crate::commands::more_menu(&scope.expect("a workbench"), cx)
+    });
+    let ids: Vec<_> = entries
+        .iter()
+        .filter_map(|entry| match entry {
+            MenuEntry::Item(item) => Some(item.id().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(ids.iter().any(|id| id == "menu.fileexplorer"), "{ids:?}");
+    let different: std::collections::HashSet<_> = ids.iter().collect();
+    assert_eq!(different.len(), ids.len(), "{ids:?}");
+
+    f.press("commands.more", MouseButton::Left);
+    f.press("menu.settings", MouseButton::Left);
+    assert!(!f.shows("menu"));
+    let title = window.read_with(&f.cx, |workbench, cx| {
+        workbench.active_tab().map(|tab| tab.title(cx).to_string())
+    });
+    assert_eq!(title.as_deref(), Some("Settings"));
+}
+
 /// The same as in the navigation pane.
 #[gpui::test]
 fn a_network_drive_on_home_can_be_disconnected(cx: &mut TestAppContext) {

@@ -948,7 +948,7 @@ pub(crate) fn view_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
     )
 }
 
-fn more_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
+pub(crate) fn more_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
     command_entries(
         &[
             "files.undo",
