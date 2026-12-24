@@ -360,7 +360,7 @@ impl Painter {
                 underline: None,
                 strikethrough: None,
             };
-            system.layout_line(text.to_owned(), size, &[run], None)
+            system.layout_line(text, size, &[run], None)
         };
         let room = metrics.cell.width * if wide { 2. } else { 1. };
         let mut line = lay_out(size);

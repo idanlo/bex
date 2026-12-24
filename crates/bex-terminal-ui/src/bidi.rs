@@ -33,8 +33,8 @@ pub fn places(cells: &[Cell]) -> Option<Box<[u16]>> {
                 continue;
             }
             let mut after = number + 1;
-            for next in number + 1..end {
-                match cells[next].char {
+            for (next, cell) in cells.iter().enumerate().take(end).skip(number + 1) {
+                match cell.char {
                     char if char.is_ascii_digit() => after = next + 1,
                     '.' | ',' | ':' | '/' | '-' => {}
                     _ => break,

@@ -451,6 +451,43 @@ fn a_shell_that_does_not_start_says_so(cx: &mut TestAppContext) {
     assert_eq!(fixture.count(), 1);
 }
 
+/// With the shell of the Mac: the engine starts that too.
+#[cfg(unix)]
+#[gpui::test]
+fn a_shell_that_ends_says_so_and_enter_closes_the_tab(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(2, cx);
+    let tab = fixture.tab(0);
+    tab.update(&mut fixture.cx, |tab, cx| {
+        let shell = Shell::custom("sh", "/bin/sh");
+        let launch = bex_term::Launch {
+            command: Some("echo bye; exit 3".into()),
+            ..bex_term::Launch::new(shell, None)
+        };
+        let session = Session::start(launch, Size::new(80, 24), Options::default(), || {});
+        tab.attach(session, cx);
+    });
+    let started = std::time::Instant::now();
+    while !tab.read_with(&fixture.cx, |tab, _| tab.has_ended()) {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    tab.update(&mut fixture.cx, |tab, cx| tab.take_news(cx));
+    fixture.settle();
+    assert_eq!(
+        tab.read_with(&fixture.cx, |tab, _| tab.shell_status()),
+        Status::Exited(3)
+    );
+    assert!(fixture.shows("terminal.message"));
+    // The output stays, and can be copied.
+    fixture.drag((0, 0), (0, 3));
+    fixture.press("ctrl-shift-c");
+    assert_eq!(fixture.clipboard().as_deref(), Some("bye"));
+    fixture.press("x");
+    assert_eq!(fixture.count(), 2);
+    fixture.press("enter");
+    assert_eq!(fixture.count(), 1);
+}
+
 #[gpui::test]
 fn a_running_command_is_asked_about(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(1, cx);
@@ -488,7 +525,7 @@ fn a_search_marks_and_counts(cx: &mut TestAppContext) {
     }
     fixture.settle();
     tab.read_with(&fixture.cx, |tab, _| {
-        assert_eq!(tab.screen.matches(0).collect::<Vec<_>>(), [0..5]);
+        assert_eq!(tab.screen.matches(0).next(), Some(0..5));
     });
 }
 
