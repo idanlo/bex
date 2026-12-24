@@ -5,7 +5,10 @@ use std::sync::Arc;
 use super::{
     color::Color,
     package::tests::zip,
-    scene::{Align, Anchor, Estimate, Fill, Item, Mark, Recolor, Scene, Shape, Spacing, TextBox},
+    scene::{
+        Align, Anchor, Estimate, Fill, Item, Mark, Recolor, Scene, Shape, Shrink, Spacing, Stroke,
+        TextBox,
+    },
     *,
 };
 use crate::{
@@ -224,7 +227,7 @@ fn words(words: &str) -> String {
 fn shapes<'a>(scene: &'a Scene) -> Vec<&'a Shape> {
     let shape = |item: &'a Item| match item {
         Item::Shape(shape) => Some(shape),
-        Item::Text(_) => None,
+        _ => None,
     };
     scene.items.iter().filter_map(shape).collect()
 }
@@ -232,7 +235,7 @@ fn shapes<'a>(scene: &'a Scene) -> Vec<&'a Shape> {
 fn texts<'a>(scene: &'a Scene) -> Vec<&'a TextBox> {
     let text = |item: &'a Item| match item {
         Item::Text(text) => Some(text),
-        Item::Shape(_) => None,
+        _ => None,
     };
     scene.items.iter().filter_map(text).collect()
 }
@@ -396,6 +399,35 @@ fn flipping_a_shape_leaves_its_text_readable() {
     assert!(turned.a * turned.d - turned.b * turned.c > 0.0);
 }
 
+#[test]
+fn stored_autofit_is_told_from_autofit_that_never_ran() {
+    let title = |fit: &str| {
+        let body = format!(
+            "<p:txBody><a:bodyPr>{fit}</a:bodyPr>{}</p:txBody>",
+            words("T")
+        );
+        let scene = Builder::new().slide(&placeholder(TITLE, &body)).scene();
+        let text = &texts(&scene)[0].body;
+        (text.shrink, text.paragraphs[0].runs[0].style.size)
+    };
+    assert_eq!(title(""), (Shrink::No, 44.0));
+    assert_eq!(title("<a:spAutoFit/>"), (Shrink::No, 44.0));
+    assert_eq!(title("<a:normAutofit/>"), (Shrink::Wanted, 44.0));
+    assert_eq!(
+        title("<a:normAutofit fontScale='50000' lnSpcReduction='10000'/>"),
+        (Shrink::Stored, 22.0)
+    );
+}
+
+#[test]
+fn endless_text_is_read_but_not_all_drawn() {
+    let slide = placeholder(TITLE, &text(&words(&"word ".repeat(200_000))));
+    let scene = Builder::new().slide(&slide).scene();
+    assert_eq!(scene.text.chars().count(), 1_000_000);
+    let drawn = &texts(&scene)[0].body.paragraphs[0].runs[0].text;
+    assert_eq!(drawn.chars().count(), 50_000);
+}
+
 const TABLE: &str = "<a:graphicData uri='t'><a:tbl><a:tblPr firstRow='1' bandRow='1'>\
      <a:tableStyleId>{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}</a:tableStyleId></a:tblPr>\
      <a:tblGrid><a:gridCol w='1270000'/><a:gridCol w='1270000'/></a:tblGrid>\
@@ -436,6 +468,93 @@ fn tables() {
         .map(|s| s.matrix.apply((0.0, s.size.1)).1)
         .fold(0.0, f32::max);
     assert!(bottom > 150.0, "{bottom}");
+}
+
+#[test]
+fn table_lines() {
+    let table = |style: &str, cell: &str| {
+        let id = "{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}";
+        let table =
+            TABLE
+                .replace(id, style)
+                .replacen("<a:tcPr/>", &format!("<a:tcPr>{cell}</a:tcPr>"), 1);
+        Builder::new().slide(&frame(&table)).scene()
+    };
+    let lines = |scene: &Scene| -> Vec<Stroke> {
+        let strokes = shapes(scene).into_iter().filter_map(|s| s.stroke.clone());
+        strokes.collect()
+    };
+    // "No Style, No Grid" is known, and has none.
+    let scene = table("{2D5ABB26-0587-4C30-8999-92F81FD0307C}", "");
+    assert!(lines(&scene).is_empty() && !scene.simplified);
+    // An id nobody knows is a loss.
+    let scene = table("{11111111-2222-3333-4444-555555555555}", "");
+    assert!(lines(&scene).is_empty() && scene.simplified);
+    // Light Style 1: above, below, and under the header; bands but no other fills.
+    let scene = table("{3B4B98B0-60AC-42C2-AFA5-B58CD77FA1E5}", "");
+    let blue = Fill::Solid(Color::rgb(0x0000FF));
+    let of_style = lines(&scene);
+    assert_eq!(of_style.len(), 4, "{of_style:?}");
+    assert!(of_style.iter().all(|line| line.fill == blue));
+    // The thickest comes last, whatever cell it belongs to.
+    let thick = "<a:lnT w='76200'><a:solidFill><a:srgbClr val='FF0000'/></a:solidFill></a:lnT>";
+    let widths: Vec<f32> = lines(&table("{5940675A-B579-460E-94D1-54222C63F5DA}", thick))
+        .iter()
+        .map(|line| line.width)
+        .collect();
+    assert_eq!(widths.last(), Some(&6.0));
+    assert!(widths.is_sorted(), "{widths:?}");
+    // A double line is two.
+    let double = thick.replace("w=", "cmpd='dbl' w=");
+    let scene = table("{2D5ABB26-0587-4C30-8999-92F81FD0307C}", &double);
+    let both: Vec<_> = lines(&scene).iter().map(|line| line.width).collect();
+    assert_eq!(both, [2.0, 2.0]);
+}
+
+#[test]
+fn text_in_a_table_corner_can_be_read() {
+    // Medium Style 3: white text on blue down the first column, but the last row is white.
+    let table = TABLE
+        .replace(
+            "5C22544A-7EE6-4342-B048-85BDC9FD1C3A",
+            "6E25E649-3F16-4E02-A733-19D2CDBF48F0",
+        )
+        .replace("firstRow='1' bandRow='1'", "firstCol='1' lastRow='1'");
+    let scene = Builder::new().slide(&frame(&table)).scene();
+    let colors: Vec<_> = texts(&scene)
+        .iter()
+        .map(|text| text.body.paragraphs[0].runs[0].style.color)
+        .collect();
+    assert_eq!(
+        colors,
+        [Some(Color::WHITE), Some(Color::BLACK), Some(Color::BLACK)]
+    );
+}
+
+#[test]
+fn table_cells_leave_no_seams() {
+    let cell = |more: &str| format!("<a:tc {more}><a:txBody><a:bodyPr/><a:p/></a:txBody></a:tc>");
+    let widths = |cells: [String; 4]| -> Vec<f32> {
+        let [a, b, c, d] = cells;
+        let table = format!(
+            "<a:graphicData uri='t'><a:tbl><a:tblPr>\
+             <a:tableStyleId>{{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}}</a:tableStyleId></a:tblPr>\
+             <a:tblGrid><a:gridCol w='1270000'/><a:gridCol w='1270000'/></a:tblGrid>\
+             <a:tr h='254000'>{a}{b}</a:tr><a:tr h='254000'>{c}{d}</a:tr></a:tbl></a:graphicData>"
+        );
+        let scene = Builder::new().slide(&frame(&table)).scene();
+        let filled = shapes(&scene).into_iter().filter(|s| s.fill != Fill::None);
+        // Without the small shape that the layout adds.
+        let widths = filled.map(|shape| shape.size.0);
+        widths.filter(|width| *width > 50.0).collect()
+    };
+    // The left cells reach under the right ones, which are drawn after them.
+    let plain = || cell("");
+    let all = widths([plain(), plain(), plain(), plain()]);
+    assert_eq!(all, [150.0, 100.0, 150.0, 100.0]);
+    // A cell from the row above is there already, and must not be covered.
+    let merged = widths([plain(), cell("rowSpan='2'"), plain(), cell("vMerge='1'")]);
+    assert_eq!(merged, [150.0, 100.0, 100.0]);
 }
 
 const CHART: &str = "<c:chartSpace><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>Sales</a:t></a:r></a:p>\
@@ -481,6 +600,262 @@ fn charts() {
     assert!(scene.simplified);
     let label = &texts(&scene)[0].body.paragraphs[0].runs[0].text;
     assert_eq!(label, "Thing 7");
+}
+
+/// What becomes of a chart in a frame from 100, 100 to 300, 200.
+fn chart(xml: &str) -> Scene {
+    let slide = frame("<a:graphicData uri='c'><c:chart r:id='rId5'/></a:graphicData>");
+    Builder::new()
+        .slide_with(&slide, &[("rId5", "chart", "../charts/chart1.xml")])
+        .with("ppt/charts/chart1.xml", xml)
+        .scene()
+}
+
+/// The boxes of a scene's text on the slide, with the text.
+fn placed(scene: &Scene) -> Vec<(geometry::Rect, String)> {
+    let place = |text: &&TextBox| {
+        let all = geometry::Path::rect(text.frame).mapped(text.matrix);
+        let runs = text.body.paragraphs.iter().flat_map(|p| &p.runs);
+        let words = runs.map(|run| run.text.as_str()).collect();
+        (all.bounds().unwrap(), words)
+    };
+    texts(scene).iter().map(place).collect()
+}
+
+/// Where the one label with these words is.
+fn label(scene: &Scene, words: &str) -> geometry::Rect {
+    let all = placed(scene);
+    let mut found = all.iter().filter(|(_, text)| text == words);
+    let place = found
+        .next()
+        .unwrap_or_else(|| panic!("no {words}: {all:?}"));
+    assert!(found.next().is_none(), "{words} twice");
+    place.0
+}
+
+const LEGEND: &str = "</c:plotArea><c:legend><c:legendPos val='r'/></c:legend>";
+
+#[test]
+fn chart_text_stays_in_the_chart() {
+    let long = "An unreasonably long name for a thing that goes on and on ".repeat(8);
+    let endless = "x".repeat(3000);
+    let labels = "<c:dLbls><c:showVal val='1'/><c:showCatName val='1'/></c:dLbls><c:axId val='1'/>";
+    let placed_plot = "<c:plotArea><c:layout><c:manualLayout><c:layoutTarget val='inner'/>\
+         <c:xMode val='edge'/><c:yMode val='edge'/><c:x val='0.02'/><c:y val='0.05'/><c:w val='0.95'/>\
+         <c:h val='0.9'/></c:manualLayout></c:layout>";
+    for name in [long.as_str(), endless.as_str()] {
+        for kind in [
+            "barChart",
+            "lineChart",
+            "areaChart",
+            "pieChart",
+            "doughnutChart",
+        ] {
+            for sideways in [false, true] {
+                for layout in ["<c:plotArea>", placed_plot] {
+                    for legend in ["r", "l", "t", "b"] {
+                        let xml = CHART
+                            .replace("barChart", kind)
+                            .replace("Q1", name)
+                            .replace("North", name)
+                            .replacen("Sales", name, 1)
+                            .replace("<c:axId val='1'/><c:axId", &format!("{labels}<c:axId"))
+                            .replace("<c:plotArea>", layout)
+                            .replace(
+                                "</c:plotArea>",
+                                &LEGEND.replace("'r'", &format!("'{legend}'")),
+                            )
+                            .replace("'col'", if sideways { "'bar'" } else { "'col'" });
+                        let scene = chart(&xml);
+                        let all = placed(&scene);
+                        assert!(all.len() > 3, "{all:?}");
+                        for (rect, words) in all {
+                            assert!(
+                                rect.l >= 99.5
+                                    && rect.t >= 99.5
+                                    && rect.r <= 300.5
+                                    && rect.b <= 200.5,
+                                "{kind} {legend}: {rect:?} {words:.20}"
+                            );
+                        }
+                        // What is cut off comes back on.
+                        let clips = scene.items.iter().filter_map(|item| match item {
+                            Item::Clip(part) => Some(part.is_some()),
+                            _ => None,
+                        });
+                        assert_eq!(clips.collect::<Vec<_>>(), [true, false]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn chart_axes_stand_where_the_file_says() {
+    let bottom = |scene: &Scene, words: &str| label(scene, words).center().1;
+    let scene = chart(CHART);
+    // Numbers on the left, going up, and names below in their order.
+    let (zero, six) = (label(&scene, "0"), label(&scene, "6"));
+    assert!(zero.r < 130.0 && zero.r == six.r && zero.t > six.b);
+    assert!(label(&scene, "Q1").r <= label(&scene, "Q2").l);
+    assert!(bottom(&scene, "Q1") > bottom(&scene, "0"));
+
+    // Counting down moves the names to the top, and the first category to the right moves the numbers there.
+    let down = |axis: &str| {
+        let id = format!("<c:{axis}>");
+        chart(&CHART.replace(
+            &id,
+            &format!("{id}<c:scaling><c:orientation val='maxMin'/></c:scaling>"),
+        ))
+    };
+    let scene = down("valAx");
+    assert!(bottom(&scene, "Q1") < bottom(&scene, "0"));
+    assert!(bottom(&scene, "0") < bottom(&scene, "6"));
+    let scene = down("catAx");
+    assert!(label(&scene, "0").l > 270.0);
+    assert!(label(&scene, "Q1").l >= label(&scene, "Q2").r);
+
+    // At the end of the categories, or against it with the numbers at the other side.
+    let crossing = |rest: &str| {
+        let ax = "<c:valAx><c:axId val='2'/>";
+        chart(&CHART.replace(ax, &format!("{ax}{rest}")))
+    };
+    assert!(label(&crossing("<c:crosses val='max'/>"), "0").l > 270.0);
+    assert!(label(&crossing("<c:tickLblPos val='high'/>"), "0").l > 270.0);
+
+    // Its own format for the names, which a table of dates needs.
+    let scene = chart(
+        &CHART
+            .replace(
+                "<c:strRef><c:strCache><c:ptCount val='2'/>",
+                "<c:numRef><c:numCache><c:ptCount val='2'/>",
+            )
+            .replace("Q1", "46023")
+            .replace("Q2", "46054")
+            .replace(
+                "<c:catAx>",
+                "<c:catAx><c:numFmt formatCode='mmm' sourceLinked='0'/>",
+            ),
+    );
+    assert!(label(&scene, "Jan").r <= label(&scene, "Feb").l);
+}
+
+#[test]
+fn a_second_value_axis_has_its_numbers_and_its_title_on_the_right() {
+    let title = |words: &str| {
+        format!(
+            "<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>{words}</a:t></a:r></a:p></c:rich></c:tx></c:title>"
+        )
+    };
+    let (from, to) = (
+        CHART.find("<c:barChart>").unwrap(),
+        CHART.find("<c:catAx>").unwrap(),
+    );
+    let line = CHART[from..to]
+        .replace("barChart", "lineChart")
+        .replace(
+            "<c:axId val='1'/><c:axId val='2'/>",
+            "<c:axId val='3'/><c:axId val='4'/>",
+        )
+        .replace("<c:v>6</c:v>", "<c:v>600</c:v>");
+    let xml = CHART
+        .replace("<c:catAx>", &format!("{line}<c:catAx>"))
+        .replace("<c:valAx>", &format!("<c:valAx>{}", title("Tonnes")))
+        .replace(
+            "</c:plotArea>",
+            &format!(
+                "<c:catAx><c:axId val='3'/><c:delete val='1'/></c:catAx>\
+                 <c:valAx>{}<c:axId val='4'/><c:axPos val='r'/><c:crosses val='max'/></c:valAx></c:plotArea>",
+                title("Percent")
+            ),
+        );
+    let scene = chart(&xml);
+    let (left, right) = (label(&scene, "Tonnes"), label(&scene, "Percent"));
+    let (six, all) = (label(&scene, "6"), label(&scene, "600"));
+    assert!(left.r <= six.l && six.r < all.l && all.r <= right.l);
+    assert!(right.r <= 300.0);
+}
+
+#[test]
+fn tick_marks() {
+    // The marks of an axis are one shape: a move and a line for each.
+    let marks = |xml: &str| -> Vec<usize> {
+        let of = |shape: &&Shape| shape.outlines[0].path.0.len() / 2;
+        shapes(&chart(xml))
+            .iter()
+            .map(of)
+            .filter(|n| *n > 2)
+            .collect()
+    };
+    let with = |kind: &str| {
+        let mark = format!("<c:majorTickMark val='{kind}'/>");
+        CHART
+            .replace("<c:axPos val='b'/>", &mark)
+            .replace("<c:axPos val='l'/>", &mark)
+    };
+    let bars = marks(&with("none")).len();
+    // Between and beside two categories, and one at each number.
+    let out = marks(&with("out"));
+    assert_eq!(out.len(), bars + 2, "{out:?}");
+    assert!(out.contains(&3));
+    assert_eq!(marks(&with("in")).len(), bars + 2);
+    let none = "<c:spPr><a:ln><a:noFill/></a:ln></c:spPr>";
+    let hidden = with("out").replace("<c:majorTickMark", &format!("{none}<c:majorTickMark"));
+    assert_eq!(marks(&hidden).len(), bars, "no line, no marks");
+}
+
+#[test]
+fn legends_show_points_as_points() {
+    let line = CHART
+        .replace("barChart", "lineChart")
+        .replace("</c:plotArea>", LEGEND)
+        .replace(
+            "<c:cat>",
+            "<c:spPr><a:ln><a:noFill/></a:ln></c:spPr><c:marker><c:symbol val='circle'/></c:marker><c:cat>",
+        );
+    let blue = Fill::Solid(Color::rgb(0x0000FF));
+    let scene = chart(&line);
+    let all = shapes(&scene);
+    let dots: Vec<_> = all.iter().filter(|shape| shape.fill == blue).collect();
+    // Two on the chart and one in the legend, all of them round.
+    assert_eq!(dots.len(), 3, "{dots:?}");
+    assert!(dots.iter().all(|dot| dot.outlines[0].path.0.len() > 5));
+}
+
+#[test]
+fn slices_that_are_pulled_out_stay_in_the_chart() {
+    let pie = CHART.replace("barChart", "pieChart");
+    let size = |xml: &str| {
+        let slices = chart(xml);
+        let widths = shapes(&slices).into_iter().map(|shape| shape.size.0);
+        widths.fold(0.0, f32::max)
+    };
+    let pulled = pie.replace("<c:cat>", "<c:explosion val='100'/><c:cat>");
+    let (whole, half) = (size(&pie), size(&pulled));
+    assert!((whole / half - 2.0).abs() < 0.05, "{whole} {half}");
+}
+
+#[test]
+fn an_axis_that_ends_before_it_starts() {
+    for scaling in [
+        "<c:max val='5'/><c:min val='10'/>",
+        "<c:max val='-3'/>",
+        "<c:min val='1e300'/><c:max val='1e308'/>",
+        "<c:logBase val='1e300'/>",
+        "<c:logBase val='10'/><c:min val='-5'/>",
+    ] {
+        for value in ["6", "1e308", "-1.7e308", "1e-320"] {
+            let xml = CHART
+                .replace(
+                    "<c:valAx>",
+                    &format!("<c:valAx><c:scaling>{scaling}</c:scaling>"),
+                )
+                .replace("<c:v>6</c:v>", &format!("<c:v>{value}</c:v>"))
+                .replace("General", &"0".repeat(70_000));
+            assert!(!shapes(&chart(&xml)).is_empty());
+        }
+    }
 }
 
 #[test]
@@ -538,6 +913,22 @@ fn pictures() {
     };
     assert_eq!(&*picture.part, "ppt/media/image1.png");
     assert_eq!(picture.crop, geometry::Rect::new(0.1, 0.0, 0.0, 0.25));
+
+    // Its own fill is behind it, for where it is transparent, and casts the shadow.
+    let filled = pic("embed", "").replace(
+        "</p:spPr>",
+        "<a:solidFill><a:srgbClr val='00AA00'/></a:solidFill><a:effectLst><a:outerShdw dist='12700'>\
+         <a:srgbClr val='000000'/></a:outerShdw></a:effectLst></p:spPr>",
+    );
+    let scene = Builder::new()
+        .slide_with(&filled, &[("rId3", "image", "../media/image1.png")])
+        .scene();
+    let [_, behind, picture] = shapes(&scene)[..] else {
+        panic!()
+    };
+    assert_eq!(behind.fill, Fill::Solid(Color::rgb(0x00AA00)));
+    assert!(behind.shadow.is_some() && picture.shadow.is_none());
+    assert!(matches!(picture.fill, Fill::Picture(_)));
 
     // A picture that is only linked to is never fetched.
     for embed in ["embed", "link"] {
@@ -728,6 +1119,23 @@ fn slides_fit_the_box() {
 }
 
 #[test]
+fn a_stored_picture_has_to_be_of_the_slide() {
+    let picture = |width: u32, height: u32, last: u8| {
+        let mut bytes = vec![255u8; (width * height * 4) as usize];
+        let end = bytes.len() - 4;
+        bytes[end] = last;
+        Bitmap::from_bgra(width, height, bytes).unwrap()
+    };
+    let wide = Some((960.0, 540.0));
+    assert!(shows_slide(&picture(256, 144, 0), wide));
+    assert!(shows_slide(&picture(256, 143, 0), wide));
+    assert!(shows_slide(&picture(256, 192, 0), None));
+    // Somebody's template: nothing on it, or of another shape.
+    assert!(!shows_slide(&picture(256, 144, 254), wide));
+    assert!(!shows_slide(&picture(256, 192, 0), wide));
+}
+
+#[test]
 fn files_from_the_internet_are_told_apart() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("deck.pptx");
@@ -784,6 +1192,26 @@ fn text_can_have_a_gradient() {
     let style = &texts(&scene)[0].body.paragraphs[0].runs[0].style;
     assert_eq!(style.color, Some(Color::rgb(0xFF0000)));
     assert_eq!(style.gradient.as_ref().unwrap().stops.len(), 2);
+}
+
+#[test]
+fn some_gradients_do_not_turn_with_their_shape() {
+    let level = |attribute: &str| {
+        let fill = format!(
+            "<a:prstGeom prst='rect'/><a:gradFill {attribute}><a:gsLst><a:gs pos='0'><a:srgbClr val='FF0000'/></a:gs>\
+             <a:gs pos='100000'><a:srgbClr val='0000FF'/></a:gs></a:gsLst><a:lin ang='0'/></a:gradFill>"
+        );
+        let scene = Builder::new()
+            .slide(&sp("", 0, 0, 90, 90, &fill, ""))
+            .scene();
+        match &shapes(&scene)[1].fill {
+            Fill::Gradient(gradient) => gradient.level,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(!level(""));
+    assert!(!level("rotWithShape='1'"));
+    assert!(level("rotWithShape='0'"));
 }
 
 #[test]

@@ -65,6 +65,8 @@ pub struct Canvas<'a> {
     pub target: ID2D1RenderTarget,
     /// From the slide, in points, to pixels.
     pub base: Matrix,
+    /// From the shape being drawn to the slide.
+    pub placed: Matrix,
     /// Pixels per point.
     pub scale: f32,
     /// A picture could not be read.
@@ -126,28 +128,44 @@ impl Canvas<'_> {
             scene.size,
             Shade::Normal,
         )?;
+        let mut clipped = false;
         for item in &scene.items {
             if self.cancel.is_cancelled() {
                 return Err(Fail::Cancelled);
             }
             match item {
                 Item::Shape(shape) => self.shape(shape, page)?,
-                Item::Text(text) => self.text(text).map_err(fail)?,
+                Item::Text(text) => self.text(text)?,
+                Item::Clip(part) => {
+                    if clipped {
+                        self.unclip();
+                    }
+                    if let Some(part) = part {
+                        self.place(Matrix::IDENTITY);
+                        self.clip(*part);
+                    }
+                    clipped = part.is_some();
+                }
             }
+        }
+        if clipped {
+            self.unclip();
         }
         // SAFETY: ends the drawing begun above.
         unsafe { self.target.EndDraw(None, None) }.map_err(fail)
     }
 
-    fn place(&self, m: Matrix) {
+    fn place(&mut self, m: Matrix) {
+        self.placed = m;
         // SAFETY: the matrix outlives the call.
         unsafe { self.target.SetTransform(&matrix(m.then(self.base))) };
     }
 
-    fn text(&mut self, text: &TextBox) -> WinResult<()> {
-        let set = self.tools.type_.fit(&text.body, text.frame)?;
+    fn text(&mut self, text: &TextBox) -> Result<(), Fail> {
+        let set = self.tools.type_.fit(&text.body, text.frame, self.cancel);
+        let set = set.map_err(fail)?.ok_or(Fail::Cancelled)?;
         self.place(text.matrix);
-        set.draw(self, text.frame, &text.body)
+        set.draw(self, text.frame, &text.body).map_err(fail)
     }
 
     fn shape(&mut self, shape: &Shape, page: Rect) -> Result<(), Fail> {
@@ -337,6 +355,9 @@ impl Canvas<'_> {
         Ok(Some(match fill {
             Fill::None => return Ok(None),
             Fill::Solid(color) => self.solid(*color).map_err(fail_)?,
+            Fill::Gradient(gradient) if gradient.level => {
+                self.level_gradient(gradient, size).map_err(fail_)?
+            }
             Fill::Gradient(gradient) => self.gradient(gradient, size).map_err(fail_)?,
             Fill::Pattern { front, back, name } => {
                 self.pattern(*front, *back, name).map_err(fail_)?
@@ -352,6 +373,32 @@ impl Canvas<'_> {
                 }
             },
         }))
+    }
+
+    /// A gradient that stays as it is when its shape is turned: it runs over the box around the turned shape.
+    fn level_gradient(&self, gradient: &Gradient, (w, h): (f32, f32)) -> WinResult<ID2D1Brush> {
+        let Some(back) = self.placed.inverse() else {
+            return self.gradient(gradient, (w, h));
+        };
+        let corners = Path::rect(Rect::new(0.0, 0.0, w, h)).mapped(self.placed);
+        let around = corners.bounds().unwrap_or_default();
+        let brush = self.gradient_over(gradient, around)?;
+        let mut place = Matrix3x2::default();
+        // SAFETY: a live brush, and a structure that outlives the calls.
+        unsafe {
+            brush.GetTransform(&mut place);
+            let on_slide = Matrix {
+                a: place.M11,
+                b: place.M12,
+                c: place.M21,
+                d: place.M22,
+                e: place.M31,
+                f: place.M32,
+            };
+            // Brushes live in the shape's space, which the target turns.
+            brush.SetTransform(&matrix(on_slide.then(back)));
+        }
+        Ok(brush)
     }
 
     /// A gradient that runs from one side of a rectangle of the current space to the other: for text.
@@ -715,6 +762,7 @@ impl Canvas<'_> {
                 .base
                 .then(Matrix::translate(-area.l, -area.t))
                 .then(Matrix::scale(1.0 / coarse, 1.0 / coarse)),
+            placed: Matrix::IDENTITY,
             scale: self.scale / coarse,
             simplified: false,
             shadow_budget: 0,

@@ -588,13 +588,27 @@ impl<'a> Builder<'a> {
             self.stand_in(el, place);
             return;
         };
+        let mut shadow = self.shadow(&chain);
+        let outlines = geometry_in(&chain, place.size, false).outlines;
+        // A picture's own fill shows through where the picture is transparent.
+        let behind = self.fill(&chain, &group.fill);
+        if behind != Fill::None {
+            self.scene.items.push(Item::Shape(Shape {
+                matrix: place.matrix(),
+                size: place.size,
+                outlines: outlines.clone(),
+                fill: behind,
+                stroke: None,
+                shadow: shadow.take(),
+            }));
+        }
         self.scene.items.push(Item::Shape(Shape {
             matrix: place.matrix(),
             size: place.size,
-            outlines: geometry_in(&chain, place.size, false).outlines,
+            outlines,
             fill: Fill::Picture(picture),
             stroke: self.stroke(&chain),
-            shadow: self.shadow(&chain),
+            shadow,
         }));
         if video {
             self.play_mark(place);
@@ -686,8 +700,7 @@ impl<'a> Builder<'a> {
         };
         if let Some(tbl) = data.child("tbl") {
             let styles = self.deck.table_styles(self.cancel)?;
-            table::add(self, tbl, part, styles.as_deref(), place, self.collect);
-            return Ok(());
+            return table::add(self, tbl, part, styles.as_deref(), place, self.collect);
         }
         self.describe(el);
         if let Some(rel) = data
@@ -697,7 +710,12 @@ impl<'a> Builder<'a> {
             && let Some(chart) = self.deck.part(&rel.target, self.cancel)?
             && chart::add(self, &chart, place, self.collect)
         {
-            return Ok(());
+            // A chart stops halfway when nobody is waiting for it any more.
+            return if self.cancel.is_cancelled() {
+                Err(Fail::Cancelled)
+            } else {
+                Ok(())
+            };
         }
         if data.child("relIds").is_some()
             && let Some(drawing) = self.smart_art(data, part)?
@@ -706,18 +724,23 @@ impl<'a> Builder<'a> {
         }
         // An embedded object keeps a picture of itself.
         if let Some(pic) = data.find("pic")
-            && let Some(fill) = pic
+            && let Some(picture) = pic
                 .child("blipFill")
                 .and_then(|fill| paint::picture(fill, self.scope(part)))
         {
-            self.scene.items.push(Item::Shape(Shape {
-                matrix: place.matrix(),
-                size: place.size,
-                outlines: Geometry::rect(place.size.0, place.size.1).outlines,
-                fill: Fill::Picture(fill),
-                stroke: None,
-                shadow: None,
-            }));
+            let behind = pic
+                .child("spPr")
+                .and_then(|props| paint::fill_in(props, self.scope(part), &group.fill));
+            for fill in behind.into_iter().chain([Fill::Picture(picture)]) {
+                self.scene.items.push(Item::Shape(Shape {
+                    matrix: place.matrix(),
+                    size: place.size,
+                    outlines: Geometry::rect(place.size.0, place.size.1).outlines,
+                    fill,
+                    stroke: None,
+                    shadow: None,
+                }));
+            }
             return Ok(());
         }
         self.stand_in(el, place);
