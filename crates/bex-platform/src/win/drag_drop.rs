@@ -37,16 +37,18 @@ use windows::{
             WindowsAndMessaging::*,
         },
     },
-    core::{Ref, implement, w},
+    core::{PCWSTR, Ref, implement, w},
 };
 
-use super::{drag_data::in_background, error, item_list, ole};
+use super::{drag_data, error, item_list, ole};
 use crate::{
     Drag, DragDone, DragDrop, DragImage, DragState, DropAnswer, DropEffects, DropEvent,
     DropHandler, DropTag, Owner, Registration, hdrop,
 };
 
 const FILES: u32 = CF_HDROP.0 as u32;
+/// Whether words are drawn beside the picture. The Windows headers don't have a name for it.
+const SHOWING_TEXT: PCWSTR = w!("IsShowingText");
 
 /// OLE's drag and drop, on the main thread.
 pub struct WindowsDragDrop;
@@ -133,12 +135,8 @@ impl DragDrop for WindowsDragDrop {
         }
         // SAFETY: OLE is there on the main thread. The object lives until everybody has let go of it.
         unsafe {
-            // The shell's own object, because it accepts whatever targets and the drag image put into it. Without items:
-            // looking those up would touch the disk. So it gets them ready-made.
-            let data: IDataObject =
-                in_background(SHCreateDataObject(None, None, None::<&IDataObject>).map_err(error)?);
             let paths: Vec<_> = drag.items.iter().map(|item| item.path.clone()).collect();
-            ole::set(&data, FILES, &hdrop::encode(&paths)).map_err(error)?;
+            let data = drag_data::new(&[(FILES, &hdrop::encode(&paths))], None)?;
             if let Some(names) = item_list::encode(&drag.items) {
                 let _ = ole::set(&data, ole::format(CFSTR_SHELLIDLIST), &names);
             }
@@ -149,10 +147,32 @@ impl DragDrop for WindowsDragDrop {
             }
             let allowed = DROPEFFECT(drag.allowed.bits());
             // Without a source of our own, the shell's is used. It shows the picture and the tag, and knows both buttons.
-            let effect = SHDoDragDrop(Some(window(owner)), &data, None::<&IDropSource>, allowed)
-                .map_err(error)?;
-            Ok(outcome(&data, effects(effect)))
+            let effect = SHDoDragDrop(Some(window(owner)), &data, None::<&IDropSource>, allowed);
+            clean_up(window(owner), drag.right_button);
+            Ok(outcome(&data, effects(effect.map_err(error)?)))
         }
+    }
+}
+
+/// Puts right what a drag leaves behind here, however it ended.
+fn clean_up(window: HWND, right_button: bool) {
+    let up = if right_button {
+        WM_RBUTTONUP
+    } else {
+        WM_LBUTTONUP
+    };
+    // SAFETY: OLE is there on this thread. The window is ours, and if it is gone, the message goes nowhere.
+    unsafe {
+        // The helper keeps the picture for the whole thread. When another program gets the files, no window here hears
+        // that the drag is over, and whatever is dragged over us next shows our last picture instead of its own.
+        let helper: windows::core::Result<IDropTargetHelper> =
+            CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER);
+        if let Err(e) = helper.and_then(|helper| helper.DragLeave()) {
+            log::debug!("the picture of the last drag may show again: {}", error(e));
+        }
+        // OLE has kept the end of the press to itself, and GPUI would show the row as pressed until the next click.
+        // Outside of the window, so that it isn't taken for a click on whatever is there.
+        SendMessageW(window, up, None, Some(LPARAM(-1)));
     }
 }
 
@@ -166,10 +186,12 @@ fn outcome(data: &IDataObject, answer: DropEffects) -> DropEffects {
     let logical = get(CFSTR_LOGICALPERFORMEDDROPEFFECT);
     log::debug!("dragged: answer {answer:?}, performed {performed:?}, logical {logical:?}");
     if answer.contains(DropEffects::MOVE) {
-        // "I have made copies, delete yours." Only ever by programs that aren't Explorer. Deleting files because
-        // another program says so is not worth the risk: they stay, and there are two of each.
-        log::info!("the target of a move left the originals to us, and they stay");
-        return DropEffects::COPY;
+        // By the book: "I have made copies, delete yours." Deleting files because another program says so is not worth
+        // the risk. And some have done it themselves: Windows' own zip folders answer this, with `COPY` as well.
+        log::info!(
+            "the target of a move leaves the originals to us, or has taken them; we delete nothing"
+        );
+        return answer;
     }
     match logical {
         Some(logical) if !logical.is_empty() => logical,
@@ -323,14 +345,11 @@ impl Target {
         }))
     }
 
-    /// Asks what a drop would do here, and shows it.
+    /// Asks what a drop would do here.
     fn hover(&self, hovering: &mut Hovering, event: DropEvent) -> DROPEFFECT {
         if let Some(mut answer) = self.ask(event) {
             answer.effect &= hovering.allowed;
             hovering.answer = answer;
-        }
-        if hovering.answer.tag.is_some() || hovering.tag.is_some() {
-            hovering.show_tag();
         }
         DROPEFFECT(hovering.answer.effect.bits())
     }
@@ -339,17 +358,21 @@ impl Target {
 impl Hovering {
     /// Hands the tag to the source, which draws it. That is a call into another program, so only when it is another tag.
     fn show_tag(&mut self) {
+        if self.answer.tag.is_none() && self.tag.is_none() {
+            return;
+        }
         if self.tag.as_ref() == Some(&self.answer) {
             return;
         }
-        let picture = match self.answer.effect {
-            _ if self.answer.tag.is_none() => DROPIMAGE_INVALID, // back to what Windows shows by itself
+        let answer = &self.answer;
+        let picture = match answer.effect {
+            _ if answer.tag.is_none() => DROPIMAGE_INVALID, // back to what Windows shows by itself
             DropEffects::COPY => DROPIMAGE_COPY,
             DropEffects::MOVE => DROPIMAGE_MOVE,
             DropEffects::LINK => DROPIMAGE_LINK,
             _ => DROPIMAGE_NONE,
         };
-        let DropTag { text, name } = self.answer.tag.clone().unwrap_or_default();
+        let DropTag { text, name } = answer.tag.clone().unwrap_or_default();
         let mut bytes = picture.0.to_le_bytes().to_vec();
         for text in [text, name] {
             let mut units = [0u16; 260];
@@ -359,6 +382,11 @@ impl Hovering {
             bytes.extend(units.iter().flat_map(|unit| unit.to_le_bytes()));
         }
         debug_assert_eq!(bytes.len(), size_of::<DROPDESCRIPTION>());
+        if answer.tag.is_some() {
+            // The helper draws the words when this is set. It does that itself, but sometimes not before the mouse moves
+            // again, and until then there is an arrow without words: for example after a rest on Explorer's own list.
+            let _ = ole::set(&self.data, ole::format(SHOWING_TEXT), &1i32.to_le_bytes());
+        }
         // Sources that can't show it say no, and show their own.
         let _ = ole::set(&self.data, ole::format(CFSTR_DROPDESCRIPTION), &bytes);
         self.tag = Some(self.answer.clone());
@@ -366,10 +394,8 @@ impl Hovering {
 
     /// Leaves the drag as it came, for the next target.
     fn clear_tag(&mut self) {
-        if self.tag.is_some() {
-            self.answer = DropAnswer::NO;
-            self.show_tag();
-        }
+        self.answer = DropAnswer::NO;
+        self.show_tag();
     }
 }
 
@@ -401,6 +427,7 @@ impl IDropTarget_Impl for Target_Impl {
             state,
         };
         let answer = self.hover(&mut hovering, event);
+        hovering.show_tag();
         // SAFETY: as above, and the helper is used on the thread that made it.
         unsafe {
             *effect = answer;
@@ -427,6 +454,7 @@ impl IDropTarget_Impl for Target_Impl {
             return Ok(());
         };
         let answer = self.hover(&mut hovering, DropEvent::Over(state));
+        hovering.show_tag();
         self.hovering.replace(Some(hovering));
         // SAFETY: as in `DragEnter`.
         unsafe {
@@ -472,7 +500,10 @@ impl IDropTarget_Impl for Target_Impl {
             right_button,
             ..self.state(at, keys)
         };
-        let answer = self.ask(DropEvent::Drop(state)).unwrap_or_default();
+        let answer = self.ask(DropEvent::Drop(state)).unwrap_or_else(|| {
+            log::warn!("files were dropped while the last drop is still being handled, and stay where they are");
+            DropAnswer::NO
+        });
         let mut done = answer.effect & allowed;
         if done == DropEffects::MOVE {
             // We move the files, so the source must not. See the top of this file.

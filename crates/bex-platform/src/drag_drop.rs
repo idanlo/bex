@@ -54,8 +54,8 @@ pub enum DropEvent {
     Over(DragState),
     /// It went away, or was given up.
     Leave,
-    /// The files were let go here. The keys are those of this very moment, as Explorer has it: who lets go of Ctrl
-    /// together with the button gets a move, though the tag said copy.
+    /// The files were let go here: those that came with `Enter`. The keys are those of this very moment, as Explorer has
+    /// it: who lets go of Ctrl together with the button gets a move, though the tag said copy.
     Drop(DragState),
 }
 
@@ -106,10 +106,11 @@ impl From<DropEffects> for DropAnswer {
 /// Answers each [`DropEvent`] with what a drop would do there. The answer to `Leave` is not looked at.
 ///
 /// For `Drop` it says what Bex does with the files from now on. Queue the work and return at once, because the other
-/// program stands still until then. After a drop with the right button answer [`DropAnswer::NO`] and show the menu.
+/// program stands still until then. Answer [`DropAnswer::NO`] if nothing was queued, whatever the reason: the other
+/// program believes the answer. After a drop with the right button answer `NO` as well, and show the menu.
 pub type DropHandler = Box<dyn FnMut(DropEvent) -> DropAnswer>;
 
-/// Called on the main thread when dragging has ended, with what the target did. See [`DragDrop::drag`].
+/// Called on the main thread when dragging has ended, with what the target says. See [`DragDrop::drag`].
 pub type DragDone = Box<dyn FnOnce(Result<DropEffects>)>;
 
 /// The picture under the pointer while dragging.
@@ -177,33 +178,89 @@ pub struct Drag {
 ///
 /// # Attaching it to a GPUI window
 ///
+/// The handler passes the drag on to GPUI. Then `drag_over` draws highlights, `on_drop` finds the element, and the
+/// window comes to the front after a drop, as with GPUI's own target. Elements say what a drop on them would do through a
+/// value that all of them know. This code was run as it is, against Explorer:
+///
 /// ```ignore
+/// /// Where a drag is, and what the element under it would do with the files.
+/// struct Dragged { state: DragState, allowed: DropEffects, answer: DropAnswer }
+/// impl Global for Dragged {}
+///
 /// // In the callback of `cx.open_window`, or any time later, on the main thread. Both calls are fully qualified:
 /// // `Window` and the trait `HasWindowHandle` have a method of the same name.
 /// let RawWindowHandle::Win32(h) = HasWindowHandle::window_handle(window)?.as_raw() else { .. };
 /// let owner = Owner(h.hwnd.get());
 /// let (app, handle) = (cx.to_async(), Window::window_handle(window));
-/// let last = Cell::new(DropAnswer::NO);
+/// let last = RefCell::new(DropAnswer::NO);
 /// let drops = services.drag_drop.accept_drops(owner, Box::new(move |event| {
-///     // `update_window` fails, instead of panicking, when GPUI is in the middle of an update. Keep the last answer.
+///     let is_drop = matches!(event, DropEvent::Drop(_));
 ///     let answer = app.clone().update_window(handle, |_, window, cx| {
+///         // Physical pixels from the corner of the client area, which is GPUI's (0, 0).
 ///         let scale = window.scale_factor();
-///         // x and y are physical pixels from the corner of the client area, which is GPUI's (0, 0). Don't ask
-///         // `window.mouse_position()`: GPUI hears nothing of the pointer during a drag.
-///         let at = |state: DragState| point(px(state.x as f32 / scale), px(state.y as f32 / scale));
-///         ..                                    // hit test, highlight, cx.notify(), and the answer
+///         let at = |s: DragState| point(px(s.x as f32 / scale), px(s.y as f32 / scale));
+///         let dragged = cx.global_mut::<Dragged>();
+///         let input = match event {
+///             DropEvent::Enter { paths, allowed, state } => {
+///                 (dragged.allowed, dragged.state) = (allowed, state);
+///                 let paths = ExternalPaths(paths.iter().map(LocalPath::to_path_buf).collect());
+///                 FileDropEvent::Entered { position: at(state), paths }
+///             }
+///             DropEvent::Over(state) => {
+///                 dragged.state = state;
+///                 FileDropEvent::Pending { position: at(state) }
+///             }
+///             DropEvent::Drop(state) => {
+///                 dragged.state = state;
+///                 FileDropEvent::Submit { position: at(state) } // also activates the window
+///             }
+///             DropEvent::Leave => FileDropEvent::Exited,
+///         };
+///         dragged.answer = DropAnswer::NO;
+///         window.dispatch_event(PlatformInput::FileDrop(input), cx); // an element under it sets the answer
+///         cx.global::<Dragged>().answer.clone()
 ///     });
-///     ..
+///     match answer {
+///         Ok(answer) => { last.replace(answer.clone()); answer }
+///         // GPUI is in the middle of an update, which is rare. Nobody has heard of this event.
+///         Err(_) if is_drop => DropAnswer::NO,
+///         Err(_) => last.borrow().clone(),
+///     }
 /// }))?;                                         // keep `drops` as long as the window
+///
+/// // Every element that takes files: rows of folders, the empty space of the list, breadcrumbs, tabs, ...
+/// element
+///     .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(..))
+///     .on_drag_move::<ExternalPaths>(|event, _, cx| {
+///         // Called for all of them, outer ones first, so the innermost one under the pointer has the last word.
+///         if event.bounds.contains(&event.event.position) {
+///             cx.global_mut::<Dragged>().answer = ..;  // from `default_drop_effect(state, same_volume, allowed)`
+///         }
+///     })
+///     .on_drop::<ExternalPaths>(|paths, _, cx| {
+///         // Work it out again, with the keys of this moment. If `state.right_button`, show the menu and leave the
+///         // answer as it is. Otherwise queue the work, and then set the answer.
+///     })
 /// ```
 ///
-/// This replaces GPUI's target. GPUI removes whatever target there is when the window is destroyed, so it doesn't
-/// matter which goes first; if the registration does, GPUI logs an error that can be ignored.
+/// - Something that covers others, such as a panel over the list, needs an `on_drag_move` as well, which sets
+///   [`DropAnswer::NO`]. It is asked after what it covers if it comes later among its parent's children.
+/// - Use [`DragState`] for the keys and the button. GPUI is told of a left button without keys.
+/// - This replaces GPUI's target. GPUI removes whatever target there is when the window is destroyed, so it doesn't matter
+///   which goes first; if the registration does, GPUI logs an error that can be ignored.
 ///
 /// # Starting a drag
 ///
 /// Call [`start_drag`](Self::start_drag) from `on_mouse_move`, once the pointer has moved 4 px with the button down on
-/// a row. Don't use GPUI's `on_drag`: it draws a picture of its own.
+/// a row. Don't use GPUI's `on_drag`: it draws a picture of its own. Forget the press before the call: over the window, the
+/// drag itself looks like the same movement to GPUI.
+///
+/// When it is over, the window gets the release of the button that it missed, at a place outside of it. So rows don't
+/// stay pressed, and nothing is clicked.
+///
+/// The files have to be there when the drag starts. For S3 and archives that means: fetch them into a temporary folder
+/// first, drag with `COPY` alone, and until they are there say so in the status bar instead of starting. Fetching at the
+/// drop would need files that exist only as a stream (`FileContents`), which this doesn't offer yet.
 pub trait DragDrop: Send + Sync {
     /// Receives drops for a window, instead of GPUI's target.
     ///
@@ -220,7 +277,7 @@ pub trait DragDrop: Send + Sync {
     /// If the button has been released in the meantime, nothing happens and the result is empty.
     fn start_drag(&self, window: Owner, drag: Drag, done: DragDone) -> Result<()>;
 
-    /// Drags files out and returns when that is over, with what the target did: an empty set if it was given up.
+    /// Drags files out and returns when that is over, with what the target says it does: an empty set if it was given up.
     ///
     /// Runs a modal loop until the button is released. **Never call it inside an entity update, nor from a task**
     /// (`cx.spawn`). GPUI runs no other task until the one it is running returns, so every load, timer and animation
@@ -229,8 +286,10 @@ pub trait DragDrop: Send + Sync {
     /// Explorer answers a drop at once and copies in the background, as if the files were its own. So the result says
     /// what the target is doing, and not that it is done. Programs that copy first keep this waiting, and Bex with it.
     ///
-    /// After a move, don't delete anything: the target has moved the files itself. If a target wants the source to
-    /// delete them, which hardly any does, the files stay and the result is `COPY`.
+    /// **Don't build on the result.** Never delete anything after a move: the target has moved the files itself, and if
+    /// it wants the source to do that, which hardly any does, they stay. Whatever it is, unless it is empty, the files may
+    /// be gone: Windows' own zip folders take them away and say `COPY | MOVE`. So have the folder read again where the
+    /// watcher may not notice.
     fn drag(&self, window: Owner, drag: &Drag) -> Result<DropEffects>;
 }
 
