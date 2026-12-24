@@ -7,7 +7,7 @@
 //! dates. That is enough to notice a change, and it keeps the journal small.
 
 use std::{
-    collections::{HashSet, hash_map::DefaultHasher},
+    collections::{HashSet, VecDeque, hash_map::DefaultHasher},
     fs::{self, File},
     hash::{Hash, Hasher},
     io::{BufRead, BufReader, BufWriter, Write},
@@ -25,7 +25,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::{
     job::JobId,
-    request::{JobKind, Undoable, same_date},
+    request::{Direction, JobKind, Undoable, same_date},
 };
 
 /// How many jobs can be undone (ux-spec.md, section 13).
@@ -218,6 +218,11 @@ impl Journal {
         }
     }
 
+    /// How many things were replaced or deleted for good so far.
+    pub fn lost(&self) -> u64 {
+        self.0.lock().lost as u64
+    }
+
     /// Ends the journal. `None` if there is nothing to undo.
     pub fn finish(self, job: JobId) -> (Undoable, Option<Record>) {
         let open = self.0.into_inner();
@@ -339,14 +344,50 @@ impl Record {
     }
 }
 
+/// What somebody wants to undo or redo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Take {
+    /// The latest job.
+    Undo,
+    /// The one that was undone last.
+    Redo,
+    /// Undo this one.
+    Job(JobId),
+}
+
 /// The jobs that can be undone and redone, the latest at the end.
 #[derive(Default)]
 pub(crate) struct History {
     pub undo: Vec<Record>,
     pub redo: Vec<Record>,
+    /// Something is being undone or redone. The next one needs the files where this one puts them, and only when it is
+    /// over is it known what can be undone or redone next.
+    pub busy: bool,
+    /// What was asked for since.
+    pub next: VecDeque<Take>,
 }
 
 impl History {
+    /// Takes out what was asked for.
+    pub fn take(&mut self, what: Take) -> Option<(Record, Direction)> {
+        match what {
+            Take::Undo => Some((self.undo.pop()?, Direction::Undo)),
+            Take::Redo => Some((self.redo.pop()?, Direction::Redo)),
+            Take::Job(id) => {
+                let at = self.undo.iter().position(|record| record.job == id)?;
+                Some((self.undo.remove(at), Direction::Undo))
+            }
+        }
+    }
+
+    /// An undo or a redo has ended. If it didn't work, what was to follow would work on the wrong files.
+    pub fn is_over(&mut self, it_worked: bool) {
+        self.busy = false;
+        if !it_worked {
+            self.next.clear();
+        }
+    }
+
     /// Reads what an earlier run left in a folder.
     pub fn load(folder: &Path) -> Self {
         let mut files: Vec<_> = fs::read_dir(folder)

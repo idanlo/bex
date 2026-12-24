@@ -6,6 +6,7 @@ mod lab;
 
 use bex_core::{
     backend::Backend,
+    error::ErrorKind,
     location::Location,
     testing::{Op, at},
 };
@@ -213,6 +214,113 @@ fn nothing_happens_if_something_has_changed() {
     }
 }
 
+/// A file with another name in another folder, by two jobs, and the first of the two ways back held up.
+fn two_ways_back() -> (Lab, Vec<(String, Option<Vec<u8>>)>, bex_core::testing::Gate) {
+    let lab = Lab::new(true);
+    lab.file(r"C:\in\a.txt", "a");
+    let before = lab.everything();
+    lab.run(Request::rename(at(r"C:\in\a.txt"), "b.txt".into()));
+    lab.run(Request::move_to([at(r"C:\in\b.txt")], at(r"C:\out")));
+    let gate = lab.disk.stall(Op::Rename, 1);
+    (lab, before, gate)
+}
+
+#[test]
+fn an_undo_waits_for_the_one_before() {
+    // Ctrl+Z twice, on a drive that takes its time.
+    let (lab, before, gate) = two_ways_back();
+    let after = lab.everything();
+    let first = lab.engine.undo().unwrap();
+    gate.wait();
+    assert!(lab.engine.undo().is_none(), "it has to wait");
+    assert!(lab.engine.next_undo().is_some(), "and isn't lost");
+    gate.release();
+    lab.ends(&first);
+    assert!(lab.engine.wait_idle(LONG));
+    assert_eq!(lab.everything(), before);
+    let jobs = lab.engine.jobs();
+    let outcomes: Vec<_> = jobs.iter().filter_map(Job::outcome).collect();
+    assert_eq!(outcomes.len(), 4);
+    assert!(outcomes.iter().all(|outcome| outcome.problem_count == 0));
+
+    // The same way forward, and back again right after it.
+    let gate = lab.disk.stall(Op::Rename, 1);
+    let first = lab.engine.redo().unwrap();
+    gate.wait();
+    assert!(lab.engine.redo().is_none());
+    assert!(lab.engine.undo().is_none());
+    assert!(lab.engine.redo().is_none());
+    gate.release();
+    lab.ends(&first);
+    assert!(lab.engine.wait_idle(LONG));
+    assert_eq!(lab.everything(), after);
+}
+
+#[test]
+fn what_follows_a_failed_undo_is_forgotten() {
+    let (lab, _, _gate) = two_ways_back();
+    // Somebody works on it before the first undo gets there.
+    let look = lab.disk.stall(Op::Stat, 1);
+    let first = lab.engine.undo().unwrap();
+    look.wait();
+    assert!(lab.engine.undo().is_none());
+    lab.dated(r"C:\out\b.txt", "changed", 1);
+    look.release();
+    let outcome = lab.ends(&first);
+    assert_eq!(outcome.problems[0].kind, ProblemKind::Changed);
+    assert!(lab.engine.wait_idle(LONG));
+    assert_eq!(lab.text(r"C:\out\b.txt").unwrap(), "changed");
+    // The rename is still there to be undone, and nobody has tried.
+    let next = lab.engine.next_undo().map(|next| next.kind);
+    assert_eq!(next, Some(JobKind::Rename));
+    assert_eq!(lab.engine.jobs().len(), 3);
+}
+
+#[test]
+fn an_undo_that_does_not_work_now_can_work_later() {
+    let folder = tempfile::tempdir().unwrap();
+    for journal in [None, Some(folder.path().to_owned())] {
+        for (kind, problem) in [
+            (ErrorKind::Offline, ProblemKind::ConnectionLost),
+            (ErrorKind::AccessDenied, ProblemKind::NoPermission),
+            (ErrorKind::InUse, ProblemKind::InUse),
+        ] {
+            let lab = Lab::with(true, |setup| setup.journal = journal.clone());
+            lab.tree();
+            let before = lab.everything();
+            let job = lab
+                .engine
+                .start(Request::move_to([at(r"C:\in\a.txt")], at(r"D:\out")));
+            lab.ends(&job);
+            lab.disk.refuse(&at(r"D:\out\a.txt"), Some(kind));
+            let outcome = lab.undo();
+            assert_eq!(outcome.problems[0].kind, problem);
+            assert!(job.can_undo(), "{kind:?} says nothing about the file");
+            lab.disk.refuse(&at(r"D:\out\a.txt"), None);
+            assert_eq!(lab.undo().problem_count, 0);
+            assert_eq!(lab.everything(), before);
+        }
+    }
+}
+
+#[test]
+fn a_drive_that_is_gone_has_not_changed() {
+    let lab = Lab::new(true);
+    lab.tree();
+    lab.run(Request::move_to([at(r"C:\in\a.txt")], at(r"D:\out")));
+    for place in [r"D:\out\a.txt", r"D:\"] {
+        lab.disk.refuse(&at(place), Some(ErrorKind::NotFound));
+    }
+    let outcome = lab.undo();
+    assert_eq!(outcome.problems[0].kind, ProblemKind::ConnectionLost);
+    assert!(lab.engine.next_undo().is_some());
+    // With the drive, but without the file, there is nothing to hope for.
+    lab.disk.refuse(&at(r"D:\"), None);
+    let outcome = lab.undo();
+    assert_eq!(outcome.problems[0].kind, ProblemKind::Changed);
+    assert!(lab.engine.next_undo().is_none());
+}
+
 #[test]
 fn replaced_files_stay() {
     let lab = Lab::new(true);
@@ -220,7 +328,8 @@ fn replaced_files_stay() {
     lab.dated(r"C:\in\b.txt", "b", 5);
     lab.dated(r"C:\out\in\a.txt", "old", 5);
     let request = Request::copy([at(r"C:\in")], at(r"C:\out")).on_conflict(OnConflict::Replace);
-    assert_eq!(lab.run(request).undo, Undoable::Partly);
+    let outcome = lab.run(request);
+    assert_eq!((outcome.undo, outcome.not_undoable), (Undoable::Partly, 1));
     lab.undo();
     assert_eq!(lab.below(r"C:\out\in"), ["a.txt"]);
     assert_eq!(lab.text(r"C:\out\in\a.txt").unwrap(), "new");

@@ -23,7 +23,7 @@ use parking_lot::{Condvar, Mutex};
 
 use crate::{
     job::{About, Inner, Job, JobId, Phase},
-    journal::{Facts, History, Journal, Key, Record, Step},
+    journal::{Facts, History, Journal, Key, Record, Step, Take},
     pool::{Lanes, Role, Stage, State, Work},
     request::{Direction, JobKind, OnConflict, OnError, Outcome, Problem, Request, Source, What},
     work::{Act, Goal, How, Item},
@@ -319,26 +319,25 @@ impl Engine {
     }
 
     /// Undoes the latest job. If something has changed since, nothing is undone and the job ends with a
-    /// [`ProblemKind::Changed`](crate::ProblemKind::Changed). `None` if there is nothing to undo.
+    /// [`ProblemKind::Changed`](crate::ProblemKind::Changed). If it can't be undone right now, for example because a
+    /// server is away, the job ends with that problem and can be undone later. `None` if there is nothing to undo.
+    ///
+    /// **One after the other.** While another undo or redo runs, this gives `None` too: it is remembered and starts by
+    /// itself when that one has worked, and [`on_change`](Self::on_change) tells. The second Ctrl+Z needs the files where
+    /// the first one puts them. When the first one fails or is cancelled, the ones after it are forgotten.
     pub fn undo(&self) -> Option<Job> {
-        let record = self.0.history.lock().undo.pop()?;
-        Some(self.0.take_back(record, Direction::Undo))
+        self.0.take(Take::Undo)
     }
 
-    /// Does the job again that was undone last.
+    /// Does the job again that was undone last. Waits its turn like [`undo`](Self::undo).
     pub fn redo(&self) -> Option<Job> {
-        let record = self.0.history.lock().redo.pop()?;
-        Some(self.0.take_back(record, Direction::Redo))
+        self.0.take(Take::Redo)
     }
 
-    /// Undoes a certain job, also if others came after it. `None` if it can't be undone any more.
+    /// Undoes a certain job, also if others came after it. `None` if it can't be undone any more. Waits its turn like
+    /// [`undo`](Self::undo).
     pub fn undo_job(&self, id: JobId) -> Option<Job> {
-        let record = {
-            let mut history = self.0.history.lock();
-            let at = history.undo.iter().position(|record| record.job == id)?;
-            history.undo.remove(at)
-        };
-        Some(self.0.take_back(record, Direction::Undo))
+        self.0.take(Take::Job(id))
     }
 
     /// Reads the journals of an earlier run. **Blocks.** For command lines, where every command is a run of its own.
@@ -352,10 +351,19 @@ impl Engine {
     /// nothing runs. For closing Bex, on a thread that may wait.
     pub fn wait_idle(&self, time: Duration) -> bool {
         let until = std::time::Instant::now() + time;
-        self.jobs().iter().all(|job| {
-            let phase = job.wait_for(until.saturating_duration_since(std::time::Instant::now()));
-            phase.is_over() || phase == Phase::NeedsAnswer
-        })
+        loop {
+            let jobs = self.jobs();
+            let idle = jobs.iter().all(|job| {
+                let left = until.saturating_duration_since(std::time::Instant::now());
+                let phase = job.wait_for(left);
+                phase.is_over() || phase == Phase::NeedsAnswer
+            });
+            // An undo that waited for another one has started meanwhile.
+            let last = |jobs: &[Job]| jobs.first().map(Job::id);
+            if !idle || last(&self.jobs()) == last(&jobs) {
+                return idle;
+            }
+        }
     }
 }
 
@@ -432,6 +440,16 @@ impl Shared {
         let name = format!("bex-fileop-{}", job.0.id.0);
         if let Err(e) = thread::Builder::new().name(name).spawn(begin) {
             log::error!("can't start a file operation: {e}");
+            if let Some(record) = job.0.undoes.lock().take() {
+                let is_undo = job.0.about.lock().direction == Direction::Undo;
+                let mut history = self.history.lock();
+                history.is_over(false);
+                let old = history.add(record, is_undo);
+                drop(history);
+                if let Some(old) = old {
+                    old.remove();
+                }
+            }
             let problem = Problem::new(crate::ProblemKind::Other, Location::Home, e.into());
             job.0.keeps.lock().take();
             let mut state = job.0.state.lock();
@@ -454,6 +472,36 @@ impl Shared {
                 History::forget(folder);
             }
         });
+    }
+
+    /// Undoes or redoes something, or remembers to do it after what is being undone now.
+    fn take(self: &Arc<Self>, what: Take) -> Option<Job> {
+        let (record, direction) = {
+            let mut history = self.history.lock();
+            if history.busy {
+                history.next.push_back(what);
+                return None;
+            }
+            let found = history.take(what)?;
+            history.busy = true;
+            found
+        };
+        Some(self.take_back(record, direction))
+    }
+
+    /// Goes on with what was asked for while something else was being undone.
+    fn take_next(self: &Arc<Self>) {
+        loop {
+            let what = {
+                let mut history = self.history.lock();
+                if history.busy {
+                    return;
+                }
+                history.next.pop_front()
+            };
+            let Some(what) = what else { return };
+            self.take(what);
+        }
     }
 
     fn take_back(self: &Arc<Self>, record: Record, direction: Direction) -> Job {
@@ -623,14 +671,16 @@ impl Shared {
                     old = self.history.lock().did(record);
                 }
             }
-            (_, None) => {}
+            // It can't even be read any more.
+            (_, None) => self.history.lock().is_over(false),
             (direction, Some(undone)) => {
                 let is_undo = direction == Direction::Undo;
                 let changed = outcome
                     .problems
                     .iter()
                     .any(|problem| problem.kind == crate::ProblemKind::Changed);
-                let complete = !outcome.cancelled && outcome.skipped == 0;
+                let complete =
+                    !outcome.cancelled && outcome.skipped == 0 && outcome.problem_count == 0;
                 let rest = match &record {
                     _ if changed || complete => {
                         undone.remove();
@@ -647,6 +697,7 @@ impl Shared {
                     record.mark(!is_undo);
                     old.extend(self.history.lock().add(record, !is_undo));
                 }
+                self.history.lock().is_over(complete);
             }
         }
         old.into_iter().for_each(Record::remove);
@@ -835,6 +886,7 @@ impl Inner {
     pub fn finish(self: &Arc<Self>) {
         self.ctl.stats.finish_total();
         let journal = self.journal.lock().take();
+        let not_undoable = journal.as_ref().map_or(0, Journal::lost);
         let (undo, record) =
             journal.map_or_else(Default::default, |journal| journal.finish(self.id));
         let progress = self.ctl.stats.read();
@@ -855,12 +907,14 @@ impl Inner {
                     .collect(),
                 folders: std::mem::take(&mut state.folders),
                 undo,
+                not_undoable,
             }
         };
         // First the undo, then the news: whoever hears of the end may ask for it.
         let engine = self.keeps.lock().take();
         if let Some(engine) = &engine {
             engine.over(self, record, &outcome);
+            engine.take_next();
         }
         {
             let mut state = self.state.lock();

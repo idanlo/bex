@@ -28,7 +28,15 @@ impl Inner {
     pub fn plan_undo(self: &Arc<Self>, record: Record) {
         let steps = match record.read() {
             Ok(steps) => steps,
-            Err(e) => return self.give_up(Location::Home, e.into()),
+            Err(e) => {
+                // It will never work, so it isn't kept for another try.
+                if let Some(record) = self.undoes.lock().take() {
+                    record.remove();
+                }
+                let problem = Problem::new(ProblemKind::Other, Location::Home, e.into());
+                self.state.lock().note(problem);
+                return self.changed();
+            }
         };
         self.about.lock().items = steps.len();
         // Only renaming can use a name twice: `a` becomes `b`, then `c` becomes `a`.
@@ -73,15 +81,29 @@ impl Inner {
         state.folders = folders;
     }
 
-    /// Nothing was undone, and it won't be: the record goes.
+    /// Nothing was undone. When something has changed it never will be, and the record goes. Everything else can be over
+    /// in a minute: a server that is away, a file that is open.
     fn give_up(self: &Arc<Self>, at: Location, error: Error) {
-        let problem = Problem::new(ProblemKind::Changed, at, error);
-        self.state.lock().note(problem);
+        let kind = match error.kind() {
+            ErrorKind::Changed => ProblemKind::Changed,
+            ErrorKind::NotFound if self.has_its_disk(&at) => ProblemKind::Changed,
+            ErrorKind::NotFound | ErrorKind::Offline => ProblemKind::ConnectionLost,
+            ErrorKind::AccessDenied => ProblemKind::NoPermission,
+            ErrorKind::InUse => ProblemKind::InUse,
+            _ => ProblemKind::Other,
+        };
+        self.state.lock().note(Problem::new(kind, at, error));
         self.changed();
     }
 
+    /// Whether the disk of a place can be reached. Without it nothing on it is found, and nothing has changed.
+    fn has_its_disk(&self, at: &Location) -> bool {
+        at.local()
+            .is_none_or(|path| self.look(&Location::Local(path.root())).is_ok())
+    }
+
     fn check(&self, steps: &[Step], in_order: bool) -> Result<(), (Location, Error)> {
-        let changed = |at: &Location| (at.clone(), Error::other("changed since"));
+        let changed = |at: &Location| (at.clone(), Error::new(ErrorKind::Changed));
         // Where things will be after the steps that are taken back first.
         let mut then: HashMap<String, Option<Entry>> = HashMap::new();
         for step in steps.iter().rev() {
