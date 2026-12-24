@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Builds the benchmark kit and puts it together: BexBench.exe, the files to double click, README.txt and Method.txt.
+#
+#   tools/bench-kit           both kits: ~/.cache/bex/bench/BexBench-x64/ with a zip beside it, for real PCs,
+#                             and ~/.cache/bex/bench/BexBench-arm64/ for the test VMs
+#   tools/bench-kit x64       one of them (or arm64)
+#   tools/bench-kit --pack    only the texts and the zips again, around the programs that are there
+#
+# bex.exe is not in it: the person puts the one they have into the folder.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+SOURCE="crates/bex-bench/kit"
+# The results name the commit, because the kit has Bex's engine for copying and zips inside.
+BEX_BENCH_COMMIT="$(git rev-parse --short=12 HEAD)"
+[ -z "$(git status --porcelain -uno)" ] || BEX_BENCH_COMMIT="$BEX_BENCH_COMMIT with changes"
+export BEX_BENCH_COMMIT
+# The licences of the libraries inside. Bex's own list has them all as long as the kit uses nothing that Bex does not.
+NOTICES="crates/bex-app/resources/third-party-notices.txt"
+crates_of() {
+  cargo tree --locked "$@" --target x86_64-pc-windows-msvc -e normal,build --prefix none -f '{p}' | awk '{print $1, $2}' | sort -u
+}
+OTHERS="$(comm -23 <(crates_of -p bex-bench) <(crates_of -p bex-app -p bex-cli) | grep -v '^bex-bench ' || true)"
+[ -z "$OTHERS" ] || { printf 'bench-kit: not in %s:\n%s\n' "$NOTICES" "$OTHERS" >&2; exit 1; }
+PACK=""
+if [ "${1:-}" = --pack ]; then PACK=1; shift; fi
+for KIND in ${1:-x64 arm64}; do
+  TO="$HOME/.cache/bex/bench/BexBench-$KIND"
+  if [ -n "$PACK" ]; then
+    [ -f "$TO/BexBench.exe" ] || { echo "bench-kit: no program in $TO yet" >&2; exit 1; }
+  elif [ "$KIND" = x64 ]; then
+    # Without this the exe names the folders of whoever built it.
+    CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="--remap-path-prefix=$HOME=/b" \
+      tools/build-win --release --x64 --stage bench-x64 -p bex-bench
+  else
+    # The same flags would compile everything below it once more, and this one never leaves this Mac.
+    tools/build-win --release --stage bench-arm64 -p bex-bench
+  fi
+  mkdir -p "$TO"
+  [ -n "$PACK" ] || cp "$HOME/.cache/bex/out/bench-$KIND/BexBench.exe" "$TO/"
+  # Windows' own line ends, for the Command Prompt and for old editors.
+  for FILE in "Run benchmark.cmd" "Quick look.cmd" README.txt; do
+    sed 's/$/\r/' "$SOURCE/$FILE" > "$TO/$FILE"
+  done
+  sed 's/$/\r/' docs/testing/benchmark.md > "$TO/Method.txt"
+  sed 's/$/\r/' "$NOTICES" > "$TO/Third-party notices.txt"
+  if [ "$KIND" = x64 ]; then
+    python3 -I - "$TO/BexBench.exe" "$HOME" <<'CHECK'
+import os, re, struct, sys
+data = open(sys.argv[1], 'rb').read()
+low = data.lower()
+for word in (sys.argv[2], os.path.basename(sys.argv[2])):
+    if low.count(word.lower().encode()) + low.count(word.lower().encode('utf-16le')):
+        sys.exit(f'bench-kit: "{word}" is inside BexBench.exe')
+# The DLLs it needs: all of them parts of Windows, and none of them a C runtime.
+pe = struct.unpack_from('<I', data, 0x3c)[0]
+count, size = struct.unpack_from('<H', data, pe + 6)[0], struct.unpack_from('<H', data, pe + 20)[0]
+parts = [struct.unpack_from('<8sIIII', data, pe + 24 + size + 40 * i) for i in range(count)]
+def at(rva):
+    return next(rva - va + raw for _, vs, va, rs, raw in parts if va <= rva < va + max(vs, rs))
+def name(rva):
+    return data[at(rva):data.index(b'\0', at(rva))].decode().lower()
+dlls, entry = [], at(struct.unpack_from('<I', data, pe + 24 + 120)[0])
+while struct.unpack_from('<I', data, entry + 12)[0]:
+    dlls.append(name(struct.unpack_from('<I', data, entry + 12)[0]))
+    entry += 20
+print('imports', ' '.join(sorted(dlls)))
+if any(re.match('vcruntime|msvcp|ucrtbase|api-ms-win-crt', dll) for dll in dlls):
+    sys.exit('bench-kit: it needs a C runtime that a PC may not have')
+CHECK
+  fi
+  (cd "$(dirname "$TO")" && rm -f "BexBench-$KIND.zip" && zip -qrX "BexBench-$KIND.zip" "BexBench-$KIND" -x '*/bex.exe' '*/results/*')
+  (cd "$(dirname "$TO")" && shasum -a 256 "BexBench-$KIND.zip" "BexBench-$KIND/BexBench.exe" | tee "BexBench-$KIND.sha256")
+  echo "$TO"
+done
