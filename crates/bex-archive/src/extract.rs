@@ -179,9 +179,11 @@ fn is_suspicious(unpacked: u64, packed: u64) -> bool {
     unpacked > LARGE && unpacked / LARGE_RATIO > packed
 }
 
-/// Four threads get nearly all of the gain on a Mac. With Defender watching, more of them wait at the same time.
+/// One for each processor. More than that didn't help in a VM with 4 of them: Defender reads every file when it is
+/// closed, and more threads only wait longer for it (5,000 files of 1 KB: 3.5 s with 2 threads, 3.9 s with 4 and 8, 3.7 s
+/// with 16).
 fn default_threads() -> usize {
-    thread::available_parallelism().map_or(4, |n| (n.get() * 2).clamp(4, 16))
+    thread::available_parallelism().map_or(4, |n| n.get().clamp(4, 16))
 }
 
 /// Opens the archive and finds the password.

@@ -59,9 +59,9 @@ impl LocalTime {
         let year = i64::from(self.year) - i64::from(self.month <= 2);
         let month = (i64::from(self.month) + 9) % 12;
         let day = (153 * month + 2) / 5 + i64::from(self.day) - 1;
-        let days = 365 * year + year.div_euclid(4) - year.div_euclid(100) + year.div_euclid(400)
-            + day
-            - 719_468;
+        let days =
+            365 * year + year.div_euclid(4) - year.div_euclid(100) + year.div_euclid(400) + day
+                - 719_468;
         let seconds = i64::from(self.hour) * 3600
             + i64::from(self.minute) * 60
             + i64::from(self.second.min(59));
