@@ -38,6 +38,11 @@ pub struct Fonts {
 }
 
 impl Fonts {
+    /// Whether icons are drawn with the font of Windows 10, because this PC has no Segoe Fluent Icons.
+    pub(crate) fn has_old_icons(&self) -> bool {
+        self.icons.family.as_ref() == OLD_ICONS
+    }
+
     /// Finds the fonts. It asks for each family by name, which is much cheaper than listing every font.
     pub fn resolve(cx: &App) -> Self {
         let text_system = cx.text_system();
