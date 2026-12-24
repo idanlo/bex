@@ -350,7 +350,7 @@ Segoe UI Variable has three optical cuts. Name the cut, because that is the pred
 | | half the height | Meters, progress, scroll bar thumb, toggle |
 
 Strokes are 1 px, drawn inside the shape, and never thinner than one device pixel at any scale. Dividers use `divider-stroke-color-default`. The only 2 px strokes are the
-bottom edge of a focused text box and the focus ring on controls.
+bottom edge of a focused text box, the bottom edge of a drawn key, and the focus ring on controls.
 
 | Token | CSS value, light | Dark | GPUI, per shadow |
 | --- | --- | --- | --- |
@@ -597,6 +597,19 @@ rows, 12 px padding. Pages are white in both themes with a 1 px black 8% edge an
 
 Facts never repeat what the list already shows. No toolbar: zoom is Ctrl+wheel, paging is scrolling.
 
+### Card at the first start
+
+A part of the window, not a floating thing: `surface-chrome`, so that it reads as one with the status bar below it and the content layer ends higher up. 1 px `divider-stroke-color-default` on top, no shadow, no radius. As wide as list
+and preview pane together. This is the only form for something Bex offers by itself: one card, at the bottom, answered once. What a list has to say about its place stays above that list.
+
+- Padding 16 left and right, 12 above and below. Columns: picture, text, the button of the row, "Not now". 16 px after the picture, 24 before the buttons, 8 between them. The buttons of all rows are as wide as the widest. Rows are 12 apart.
+- First line in body strong, 2 px, then the second text in list text, `text-fill-color-secondary`, at most 640 wide. With two lines of it the card is 79 high. It grows with Windows' text size.
+- The yes is the accent button, other buttons are plain. One accent button on the card, also with two rows.
+- **Picture for Win+E:** two keys, "Win" and "E", 28 high and at least 28 wide, 4 px apart, 7 px side padding, radius 4, list text at weight 600. Fill `control-fill-color-default`, border `control-stroke-color-default`, bottom edge 2 px `control-strong-stroke-color-default`. The
+  word, not the Windows logo: no icon font has to have it. Any other row has its 28 px icon in the same column.
+- Narrower than 760, the buttons go below the text, 12 px under it and in line with it: the yes, then "Not now". With two rows, "Not now" is below the last one. The picture then has 8 px after it, and the card is 123 high with two lines of text.
+- The operations flyout keeps its 8 px above the card instead of the status bar, so it never covers a button.
+
 ### Quick Look
 
 - Width is the smaller of 1,000 and the window minus 80. Height is the smaller of 640 and the window minus 160. For one picture or video it shrinks to fit the media, down to 480 x 320. Centered over the window.
@@ -699,6 +712,7 @@ The question for each row is "how often, and what would be lost without it?" Any
 | Operations flyout opens by itself | Opacity 0 to 1, 8 px up | `bex-duration-dialog-in` 160 ms | `bex-ease-out` | The person didn't ask for it, so it must be seen arriving |
 | Folder opened in the treemap with the mouse | The folder's rectangle grows to fill the map, labels appear at the end | `bex-duration-drill` 180 ms | `bex-ease-in-out` | Shows that the new map is the inside of that rectangle. The one orchestrated moment |
 | Treemap, back up | The reverse | `bex-duration-drill-out` 140 ms | `bex-ease-in-out` | Same, faster |
+| Card of the first start, only when it comes after the first frame | Opacity 0 to 1, in place. The list has its new height at once | `bex-duration-dialog-in` 160 ms | `bex-ease-out` | The person didn't ask for it, so it must be seen arriving. Usually it is in the first frame, and nothing moves |
 | Tab dragged past another | The other tab slides to its new place | `bex-duration-move` 120 ms | `bex-ease-in-out` | Shows which tab made room |
 | Toggle clicked | Knob slides | `bex-duration-move` 120 ms | `bex-ease-out` | Shows state |
 | Progress changes | Meter width follows the real value, blended over 100 ms | continuous | linear | Constant motion has no reason to accelerate |
@@ -714,6 +728,7 @@ The question for each row is "how often, and what would be lost without it?" Any
 | Switching, opening or closing a tab | Next frame |
 | Quick Look, palette, address edit, search, rename | Next frame, both ways |
 | Any menu or dialog opened or answered by keyboard | Next frame |
+| Card of the first start: answered, undone or closed | Next frame, with the mouse too. The new text is the feedback |
 | Choosing a menu item | The menu disappears at once: the command is the feedback |
 | A second tooltip within 1 second of the last | No delay, no fade |
 | Tooltip leaves | At once |
@@ -779,6 +794,7 @@ real glyphs and shell icons, and the Mac shows its own font instead of Segoe UI 
 | `states` | Every row state, labelled |
 | `operations` | The flyout and the conflict dialog, shown together. In the app the smoke covers the flyout too |
 | `settings`, `command-palette` | |
+| `first-start` | The card at the first start in its states: five windows of 1180 x 760 and one of 640 x 560, on a page of 2456 x 2472 |
 
 To change them, edit `mockups/build/*.mjs` and run `node build.mjs --render`. `tokens.css` is written by `mockups/build/tokens.py`.
 
@@ -801,6 +817,8 @@ To change them, edit `mockups/build/*.mjs` and run `node build.mjs --render`. `t
 | Tab title "nightly - backups-prod" | "nightly" | The icon says it is a bucket, and the tooltip has the full path |
 | Rows under the selection rectangle looked unselected | Selected as it touches them | It is what happens |
 | Settings combo boxes in three widths | One width | They lined up on one side only |
+| Three lines of small text on the card of the first start | Two | The third was two words, and the card changed its height after the yes |
+| Two accent buttons when that card has two rows | One | They shouted louder than the list |
 | An 83 ms fade on every hover | None | GPUI redraws the whole toolbar for each step, and nobody would notice it is gone |
 
 **Considered and left out:** size bars behind each row, cards on Home, a speed graph in the operations flyout, a dimmed background behind Quick Look, and colored folder icons.
