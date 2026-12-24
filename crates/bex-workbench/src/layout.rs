@@ -30,7 +30,7 @@ impl Default for ShellLayout {
             tabs_collapsed: false,
             tabs_width: metrics::TABSTRIP_WIDTH,
             nav_width: metrics::NAVPANE_WIDTH,
-            // As in File Explorer. Settings turn it on.
+            // Until the settings are read. They open it (`Settings::preview_pane`).
             preview: false,
             preview_width: metrics::PREVIEW_WIDTH,
         }

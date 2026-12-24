@@ -439,7 +439,10 @@ fn keep_copy(path: &Path, aside: &Path) {
 /// Takes over every value that fits its place. Returns the names of the others.
 fn salvage<T: Document>(values: serde_json::Map<String, Value>) -> (T, Vec<String>) {
     let mut bad = Vec::new();
-    let Ok(mut all) = serde_json::to_value(T::default()) else {
+    // What is missing means the same as in a file without damage, which is not always the default.
+    let nothing = Value::Object(serde_json::Map::new());
+    let empty = serde_json::from_value::<T>(nothing).unwrap_or_default();
+    let Ok(mut all) = serde_json::to_value(empty) else {
         return (T::default(), bad);
     };
     let fits = |all: &Value| T::deserialize(all).is_ok();
