@@ -555,3 +555,40 @@ fn a_later_visit_begins_with_the_last_map(cx: &mut TestAppContext) {
     gate.release();
     _ = std::fs::remove_dir_all(&folder);
 }
+
+#[gpui::test]
+fn one_folder_can_be_read_again(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx, Some(r"C:\"));
+    fixture.finish();
+    let add = |fixture: &Fixture, path: &str| {
+        fixture.disk.add_file(&at(path), "");
+        fixture
+            .disk
+            .edit(&at(path), |entry: &mut Entry| entry.size = 6000 * MB);
+    };
+    let knows = |tab: &StorageTab, path: &str| {
+        let run = tab.run.as_ref();
+        run.is_some_and(|run| run.scan.tree().find(&at(path)).is_some())
+    };
+
+    // By the person, in the folder that is shown.
+    fixture.go(r"C:\VMs");
+    add(&fixture, r"C:\VMs\new.vhdx");
+    add(&fixture, r"C:\Users\sam\new.iso");
+    fixture.run("storage.rescan_folder");
+    fixture.wait("the new file", |tab, _| knows(tab, r"C:\VMs\new.vhdx"));
+    fixture.finish();
+    assert!(fixture.rows().iter().any(|name| name == "new.vhdx"));
+    let tab = fixture.tab.clone();
+    fixture
+        .cx
+        .read(|cx| assert!(!knows(tab.read(cx), r"C:\Users\sam\new.iso")));
+
+    // By another part of Bex that changed something.
+    fixture
+        .cx
+        .update(|_, cx| crate::folders_changed(&[at(r"C:\Users\sam")], cx));
+    fixture.wait("the other one", |tab, _| {
+        knows(tab, r"C:\Users\sam\new.iso")
+    });
+}
