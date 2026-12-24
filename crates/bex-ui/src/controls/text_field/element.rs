@@ -3,8 +3,8 @@
 use gpui::{
     App, Bounds, ContentMask, DispatchPhase, Element, ElementId, ElementInputHandler, Entity,
     Focusable as _, GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseButton,
-    MouseMoveEvent, MouseUpEvent, Pixels, ShapedLine, Style, TextAlign, TextRun, UnderlineStyle,
-    Window, fill, point, px, relative, size,
+    MouseMoveEvent, MouseUpEvent, Pixels, ShapedLine, Style, TextAlign, TextRun, TruncateFrom,
+    UnderlineStyle, Window, fill, point, px, relative, size,
 };
 
 use super::{Drawn, FieldLook, TextField, letters::Letters};
@@ -25,7 +25,13 @@ impl TextLine {
     /// line has in front of it.
     ///
     /// The line runs from left to right, as in every field of Windows: a name that is typed looks as it does in the list.
-    fn shape(&self, window: &mut Window, cx: &App) -> (ShapedLine, usize) {
+    /// Text moves sideways where it is wider than `width`; the placeholder doesn't, so it is shortened at the end.
+    pub(super) fn shape(
+        &self,
+        width: Pixels,
+        window: &mut Window,
+        cx: &App,
+    ) -> (ShapedLine, usize) {
         let field = self.field.read(cx);
         let colors = cx.theme().colors;
         let style = window.text_style();
@@ -91,6 +97,14 @@ impl TextLine {
             first.len += in_front;
         }
         let font_size = style.font_size.to_pixels(window.rem_size());
+        let (text, runs) = if empty {
+            let mut wrapper = cx.text_system().line_wrapper(style.font(), font_size);
+            let end = TruncateFrom::End;
+            let (text, runs) = wrapper.truncate_line(text, width, "\u{2026}", &runs, end);
+            (text, runs.into_owned())
+        } else {
+            (text, runs)
+        };
         let line = window
             .text_system()
             .shape_line(text, font_size, &runs, None);
@@ -130,7 +144,7 @@ impl Element for TextLine {
         let mut style = Style::default();
         style.size.width = if self.field.read(cx).look == FieldLook::Rename {
             // The box over a name grows with it, until the column ends.
-            (self.shape(window, cx).0.width().ceil() + CARET_WIDTH).into()
+            (self.shape(Pixels::MAX, window, cx).0.width().ceil() + CARET_WIDTH).into()
         } else {
             relative(1.).into()
         };
@@ -149,7 +163,7 @@ impl Element for TextLine {
         window: &mut Window,
         cx: &mut App,
     ) -> (ShapedLine, Letters) {
-        let (line, in_front) = self.shape(window, cx);
+        let (line, in_front) = self.shape(bounds.size.width - CARET_WIDTH, window, cx);
         // The placeholder has no places for a caret.
         let shown = self.field.read(cx).shown();
         let letters = if shown.is_empty() {

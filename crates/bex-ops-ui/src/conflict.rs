@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use bex_ops::{Age, Answer, Ask, Conflict, JobId, JobKind, OnConflict, QuestionId};
 use bex_ui::{
     ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, Button, ControlExt as _, FocusExt as _,
-    Icon, IconName, Label, Scrollbar, Shorten, TypeExt as _, metrics,
+    Icon, IconName, Label, Scrollbar, Sentence, Shorten, TypeExt as _, metrics,
 };
 use bex_workbench::{
     MenuEntry, MenuItem, MenuItemKind, MenuOptions, OverlayId, OverlayOptions, Placement, actions,
@@ -16,10 +16,9 @@ use bex_workbench::{
 };
 use gpui::{
     App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Pixels, Render, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledText, Subscription, UniformListScrollHandle, Window, div,
-    prelude::FluentBuilder as _, px, uniform_list,
+    FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels,
+    Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 
 use crate::{flyout::OpenedBy, model::Operations, status, text};
@@ -461,13 +460,9 @@ impl Render for ConflictDialog {
             let [before, place, after] =
                 text::conflicts(self.rows.len(), &to, self.kind, &operations.words);
             let bold = before.len()..before.len() + place.len();
-            StyledText::new(format!("{before}{place}{after}")).with_highlights([(
-                bold,
-                HighlightStyle {
-                    font_weight: Some(FontWeight::SEMIBOLD),
-                    ..HighlightStyle::default()
-                },
-            )])
+            Sentence::new(format!("{before}{place}{after}"))
+                .strong(bold)
+                .paths()
         });
         let apply = |id: &'static str, name: &'static str, stop: usize, rule: OnConflict| {
             Button::new(id, name)
