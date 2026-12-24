@@ -93,6 +93,8 @@ impl Shared {
     }
 
     fn run(&self) {
+        #[cfg(windows)]
+        crate::win::no_boost();
         let mut last = Instant::now();
         while !self.closed.load(SeqCst) {
             let at = self.at.load(SeqCst);

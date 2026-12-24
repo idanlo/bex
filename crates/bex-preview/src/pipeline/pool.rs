@@ -356,8 +356,11 @@ impl Shared {
 
     fn run(&self, seat: &Seat) {
         #[cfg(windows)]
-        if self.low {
-            crate::win::lower_priority();
+        {
+            crate::win::no_boost();
+            if self.low {
+                crate::win::lower_priority();
+            }
         }
         #[cfg(not(windows))]
         let _ = self.low;
