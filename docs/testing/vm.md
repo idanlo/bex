@@ -96,8 +96,10 @@ The exe cannot be relinked while it runs, so kill it before building.
 
 ## Clipboard and locks
 
-- **The VMs share their clipboard with the Mac**, where somebody works. Before a test that copies, cuts or reads the
-  clipboard, turn VMPal's clipboard sharing off for your VM, and on again when you are done.
+- **Lanes 2, 3 and 4 do not share their clipboard with the Mac, and that stays so**: leave the setting off, it is not
+  something to clean up. With it on, a copy in one VM reaches the Mac, where somebody works, and from there the other
+  VMs. Lane 1 is the person's own VM and does share its clipboard: run tests that copy, cut or read the clipboard on
+  lane 2, 3 or 4 (`tools/vm/lane acquire --lane <n>`), and do not change lane 1's settings.
 - A lane's lock counts as abandoned after 15 minutes, and somebody else takes it. During a longer run call
   `tools/vm/lane touch <n>` every few minutes, and look at `tools/vm/lane status` before you clean up: by then the VM can
   be somebody else's. Stop only the processes you started, by id, not every `bex-cli.exe`.
