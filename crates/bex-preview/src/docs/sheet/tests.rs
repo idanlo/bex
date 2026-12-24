@@ -9,6 +9,11 @@ use crate::{
 
 /// A workbook with these sheets, each given as the XML of its rows.
 pub(crate) fn xlsx(sheets: &[(&str, &str, &str)]) -> Vec<u8> {
+    xlsx_with(sheets, &[])
+}
+
+/// The same with more parts. A sheet with `chartsheet` in its attributes has a chart and no cells.
+fn xlsx_with(sheets: &[(&str, &str, &str)], more: &[(&str, &[u8])]) -> Vec<u8> {
     let (mut list, mut relations, mut parts) = (String::new(), String::new(), Vec::new());
     for (i, (name, attrs, rows)) in sheets.iter().enumerate() {
         _ = write!(
@@ -16,13 +21,24 @@ pub(crate) fn xlsx(sheets: &[(&str, &str, &str)]) -> Vec<u8> {
             r#"<sheet name="{name}" sheetId="{}" {attrs} r:id="rId{i}"/>"#,
             i + 1
         );
+        let kind = if attrs.contains("chartsheet") {
+            "chartsheet"
+        } else {
+            "worksheet"
+        };
         _ = write!(
             relations,
-            r#"<Relationship Id="rId{i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/s{i}.xml"/>"#
+            r#"<Relationship Id="rId{i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}" Target="worksheets/s{i}.xml"/>"#
         );
+        let view = match attrs.contains("rightToLeft") {
+            true => format!(
+                r#"<sheetPr/><sheetViews><sheetView {attrs} workbookViewId="0"><pane xSplit="1"/></sheetView></sheetViews>"#
+            ),
+            false => String::new(),
+        };
         parts.push((
             format!("xl/worksheets/s{i}.xml"),
-            format!(r#"<worksheet xmlns="x"><sheetData>{rows}</sheetData></worksheet>"#),
+            format!(r#"<worksheet xmlns="x">{view}<sheetData>{rows}</sheetData></worksheet>"#),
         ));
     }
     let workbook = format!(r#"<workbook xmlns="x" xmlns:r="r"><sheets>{list}</sheets></workbook>"#);
@@ -48,6 +64,7 @@ pub(crate) fn xlsx(sheets: &[(&str, &str, &str)]) -> Vec<u8> {
             .iter()
             .map(|(name, xml)| (name.as_str(), xml.as_bytes())),
     );
+    all.extend(more);
     pack(&all)
 }
 
@@ -130,6 +147,79 @@ fn values_formats_and_sheets() {
     assert!(doc.sheets()[1].complete && doc.sheets()[1].rows == 0);
     assert!(doc.fetch(2, 0..1, &cancel).is_err());
     assert!(doc.rows(0, 0..4).is_none() && doc.rows(9, 0..1).is_none());
+}
+
+#[test]
+fn a_sheet_says_whether_it_runs_from_right_to_left() {
+    let row = r#"<row r="1"><c r="A1"><v>1</v></c></row>"#;
+    let file = xlsx(&[
+        ("One", r#"rightToLeft="1""#, row),
+        ("Two", "", row),
+        ("Three", r#"rightToLeft="0""#, row),
+        ("Four", r#"rightToLeft="true""#, row),
+    ]);
+    let doc = load(file, "a.xlsx", &Cancel::new()).unwrap();
+    let sheets = doc.sheets();
+    let of: Vec<_> = sheets.iter().map(|sheet| sheet.right_to_left).collect();
+    assert_eq!(of, [true, false, false, true]);
+    assert_eq!(texts(&*doc, 0, 0..1), [["1"]]);
+}
+
+#[test]
+fn what_is_left_out_is_known_for_each_sheet() {
+    fn relations(of: &[(&str, &str)]) -> Vec<u8> {
+        let mut all = String::from(r#"<Relationships xmlns="x">"#);
+        for (i, (kind, target)) in of.iter().enumerate() {
+            _ = write!(
+                all,
+                r#"<Relationship Id="r{i}" Type="http://x/relationships/{kind}" Target="{target}"/>"#
+            );
+        }
+        (all + "</Relationships>").into_bytes()
+    }
+    let of = |sheets: &[(&str, &str, &str)], more: &[(&str, &[u8])]| -> Vec<(bool, bool)> {
+        let doc = load(xlsx_with(sheets, more), "a.xlsx", &Cancel::new()).unwrap();
+        let sheets = doc.sheets();
+        let what = sheets.iter().map(|sheet| sheet.left_out);
+        what.map(|what| (what.charts, what.pictures)).collect()
+    };
+    let sheets = [
+        ("One", "", ""),
+        ("Two", "", ""),
+        ("Three", "", ""),
+        ("Four", "", ""),
+    ];
+    let to_drawing = |number: u32| {
+        let drawing = format!("../drawings/drawing{number}.xml");
+        relations(&[
+            ("printerSettings", "../a.bin"),
+            ("drawing", drawing.as_str()),
+        ])
+    };
+    let (one, two, four) = (to_drawing(1), to_drawing(2), to_drawing(3));
+    let chart = relations(&[("chart", "../charts/chart1.xml")]);
+    let both = relations(&[
+        ("chartEx", "../charts/chartEx1.xml"),
+        ("image", "../media/a.png"),
+    ]);
+    let more: [(&str, &[u8]); 6] = [
+        ("xl/worksheets/_rels/s0.xml.rels", &one),
+        ("xl/worksheets/_rels/s1.xml.rels", &two),
+        ("xl/worksheets/_rels/s3.xml.rels", &four),
+        ("xl/drawings/_rels/drawing1.xml.rels", &chart),
+        ("xl/drawings/_rels/drawing2.xml.rels", &both),
+        // Damaged: the cells are shown all the same.
+        ("xl/drawings/_rels/drawing3.xml.rels", b"<Relationships><"),
+    ];
+    let nothing = (false, false);
+    assert_eq!(
+        of(&sheets, &more),
+        [(true, false), (true, true), nothing, nothing]
+    );
+    assert_eq!(of(&sheets, &[]), [nothing; 4]);
+    // A chart on a sheet of its own has no tab at all.
+    let apart = [("One", "", ""), ("Chart", r#"kind="chartsheet""#, "")];
+    assert_eq!(of(&apart, &[]), [(true, false)]);
 }
 
 fn numbered(rows: u64) -> String {

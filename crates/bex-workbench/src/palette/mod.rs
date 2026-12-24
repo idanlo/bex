@@ -234,7 +234,7 @@ impl Palette {
                     found: matching::find(text, &name)?,
                     name,
                     detail: None,
-                    shortcut: command.shortcut(),
+                    shortcut: command.shortcut_now(&scope, cx),
                     act: Act::Run(command),
                 })
             })

@@ -1,0 +1,36 @@
+# What is in bex.exe and doesn't come as a crate. `tools/notices` puts it into the notices beside the crates and beside
+# Rust's own library, which it finds by itself. Add a part here when you copy code, data, a font or a picture into Bex.
+#
+#   licence     SPDX id. The text is taken from `standard/`, unless one of `files` has it
+#   files       in this folder: the licence and the notices of the part, as it was published
+#   copyright   lines, for a part without a licence file here
+#   crate       the part comes with this crate, and leaves with it
+
+[[part]]
+name = "WebView2 loader, SDK 1.0.3800.47"
+where = "https://www.nuget.org/packages/Microsoft.Web.WebView2"
+what = "Finds the browser that draws HTML files in the preview pane. The crate webview2-com-sys brings it."
+licence = "BSD-3-Clause"
+files = ["webview2-licence.txt", "webview2-notice.txt"]
+crate = "webview2-com-sys"
+
+[[part]]
+name = "Shapes of Office drawings, from Apache POI"
+where = "https://github.com/apache/poi"
+what = "presetShapeDefinitions.xml of ECMA-376 as Apache POI carries it, made into crates/bex-preview/src/pptx/presets.txt."
+licence = "Apache-2.0"
+files = ["apache-poi-notice.txt"]
+
+[[part]]
+name = "rustyfiles"
+where = "docs/research/rustyfiles-comparison.md in the source of Bex"
+what = "Some of Bex's care with Windows follows its source: what the Recycle Bin refuses, moves, and ending the PDF helper."
+licence = "MIT"
+files = ["rustyfiles-licence.txt"]
+
+[[part]]
+name = "gpui-component"
+where = "https://github.com/longbridge/gpui-kit"
+what = "A source of ideas for the controls."
+licence = "Apache-2.0"
+copyright = ["Copyright 2024 - 2026 Longbridge <https://longbridge.com>"]

@@ -352,7 +352,7 @@ If two folder tabs have the same title, each adds its parent: "logs (site-a)", "
 - A pinned folder that is gone stays, greyed. Clicking it says "“Vendor drops” isn't available." with "Unpin" and "Try again".
 - Drives show "71 GB free". From 90% used, the meter is red. A drive that hasn't answered within a second shows its name only, and never blocks the rest.
 - Network drives that Windows remembers but has not connected show "Not connected" there. Opening one connects it.
-- Free space updates every 30 seconds while the window is active, and after each operation.
+- Free space updates after each operation, and when the window comes to the front. There is no timer. A drive that stops answering loses its number.
 - Section headers open and close with a click, and remember it.
 
 | Item | Menu |
@@ -395,7 +395,7 @@ Enabled when:
 - **Sort:** Name · Date modified · Type · Size — Ascending · Descending — Group by ▸
 - **View:** Extra large icons · Large icons · Medium icons · List · Details · Tiles — Row height ▸ (Compact, Default, Comfortable) · Group by ▸ — File name extensions · Hidden items · Folder sizes — Preview pane (Alt+P). The first group is one choice, the third is on or off for each.
 - **Group by:** None · Name · Date modified · Type · Size.
-- **See more:** Undo move (Ctrl+Z) · Redo — Select all · Select none · Invert selection — Copy as path · Open in terminal · Show in Storage — Properties · Settings.
+- **See more:** Undo move (Ctrl+Z) · Redo — Select all · Select none · Invert selection — Copy as path · Open in terminal · Show in Storage — Properties — Put tabs on the side · Settings. The last two belong to the window and end the menu of every kind of tab: in a terminal after Find… · Select all.
 
 "Undo" names what it undoes: "Undo move", "Undo rename", "Undo delete".
 
@@ -435,6 +435,8 @@ Shows the focused item when one is selected. Terminal, Storage and Settings tabs
 | Several | "3 items selected", total size, and the count of each type |
 | An archive | Its list of files |
 | A sheet of more than 100,000 rows | The first of them, and "First 100,000 rows" below |
+| An XLSX sheet saved right to left | Mirrored as in Excel: column A and the row numbers at the right, the sideways scroll bar starts at the right |
+| An Excel sheet with charts or pictures on it | Its cells, and "Charts are not shown.", "Pictures are not shown." or "Charts and pictures are not shown." below. A chart that has a sheet of its own is said below every sheet |
 | A file it can't show | Large icon, and "No preview for .bak files." |
 | A Word, Excel or PowerPoint file, with "Preview Office files" off | "Office previews are turned off in Settings." |
 | A file over the limit | "This file is too large to preview (4.20 GB)." with "Preview anyway" |
@@ -754,7 +756,8 @@ A tab, opened with "Settings" in See more or the palette. Every change applies a
 | Terminal | Default shell | PowerShell, then the others found | |
 | | Text size | 13 | |
 | | Warn before pasting several lines | On | |
-| About | Version, "Check for updates", "Open source licenses", "Copy diagnostic info" | | |
+| About | Version, "Check for updates", "Copy diagnostic info" | | |
+| | Open-source software in Bex | "Open-source licences" opens the text in the program for text files | |
 
 "File name extensions" is on, unlike in Windows, because hiding them helps malware look like documents.
 
@@ -795,6 +798,7 @@ Messages sit in the middle of the list, 14 / 20: one sentence in primary text, a
 | Drive removed | "USB (E:) was removed." | Go home |
 | BitLocker | "Data (D:) is locked." | Unlock |
 | Network | "Can't reach \\files01. Check the network or VPN." | Try again |
+| Network drive, or its share is gone | "Can't reach projects (\\files01) (S:). Check the network or VPN." | Try again, Go home |
 | Share needs a sign-in | "\\files01 needs a user name and password." | Sign in |
 | Damaged | "Windows can't read this folder. The drive may be damaged." | Try again |
 | Unexpected | "Something went wrong opening this folder." then the system's text and code | Try again, Copy details |
@@ -803,7 +807,7 @@ Messages sit in the middle of the list, 14 / 20: one sentence in primary text, a
 | Empty bucket or prefix | "Nothing in nightly/ yet. Drop files here to upload them." | Upload files |
 | Terminal find, none | "No matches" inside the search box. Otherwise "12 matches", and "3 of 12" at one of them | |
 
-If a folder disappears while it is open, the tab stays and shows the message: it doesn't jump to the parent. When it comes back, for example a USB stick, the list returns by itself.
+If a folder disappears while it is open, the tab stays and shows the message: it doesn't jump to the parent. Its rows are gone for the mouse, the keys, the commands and the preview too. When it comes back, for example a USB stick, the list returns by itself.
 
 After a crash, the next start restores the tabs and shows a line under the command bar: "Bex closed unexpectedly. Your tabs are back." with "Copy details" and a close button.
 
@@ -888,6 +892,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `quicklook.position` | "Item 2 of 3" | `Label` | Text |
 | `preview.fact:pages` | "Pages: 6, A4 portrait" | `Label` | Text |
 | `preview.first_only`, `quicklook.first_only` | "First 100,000 rows" | `Label` | Text |
+| `preview.left_out`, `quicklook.left_out` | "Charts are not shown." | `Label` | Text |
 | **Menus** | | | |
 | `menu` | "Context menu", or the button's name | `Menu` | Menu |
 | `menu.open`, `menu.quicklook`, `menu.extracthere`, … | The item's text | `MenuItem` | MenuItem |
@@ -940,6 +945,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `settings.theme`, `.rowheight`, `.animation`, `.newtab`, `.shell` | The setting's name | `ComboBox` | ComboBox |
 | `settings.extensions`, `.hidden`, `.foldersizes`, `.confirmdelete`, `.restore` | The setting's name | `Switch`, toggled | Button |
 | `settings.tabs.top`, `settings.tabs.side` | "Along the top", "Down the side" | `RadioButton` | RadioButton |
+| `settings.copydiagnostics`, `.licences` | "Copy diagnostic info", "Open-source licences" | `Button` | Button |
 
 Notes for building it:
 

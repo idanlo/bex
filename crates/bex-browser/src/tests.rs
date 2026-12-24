@@ -24,6 +24,7 @@ use gpui::{
     AnyWindowHandle, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
     TestAppContext, TestBackgroundExecutorExt as _, VisualTestContext, point, px, size,
 };
+use serde_json::json;
 
 use crate::{Ahead, BrowserServices, FilesTab, listing::Listing};
 
@@ -673,6 +674,65 @@ fn going_places_and_back(cx: &mut TestAppContext) {
     });
     f.loaded();
     assert_eq!(f.place(), r"C:\work", "a double click opens");
+}
+
+#[gpui::test]
+fn a_reopened_tab_has_its_history(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", |disk| {
+        small(disk);
+        disk.add_dir(&at(r"C:\work\Zoo\cats"));
+    });
+    for place in [r"C:\work\Zoo", r"C:\work\Zoo\cats"] {
+        f.tab
+            .update(&mut f.cx, |tab, cx| tab.go(at(place), None, cx));
+        f.loaded();
+    }
+    f.navigate(NavigateTo::Back);
+    f.keys("ctrl-t ctrl-1");
+    let closed = f.tab.entity_id();
+    f.keys("ctrl-w ctrl-shift-t");
+    f.tab = f.workbench.read_with(&f.cx, |workbench, _| {
+        let view = workbench.active_tab().expect("a tab").view();
+        view.downcast::<FilesTab>().expect("a files tab")
+    });
+    assert_ne!(f.tab.entity_id(), closed);
+    f.loaded();
+    assert_eq!(f.place(), r"C:\work\Zoo");
+    f.keys("alt-right");
+    f.loaded();
+    assert_eq!(f.place(), r"C:\work\Zoo\cats");
+    f.keys("alt-left alt-left");
+    f.loaded();
+    assert_eq!(f.place(), r"C:\work");
+    let navigation = f.tab.read_with(&f.cx, |tab, cx| tab.navigation(cx));
+    assert!(!navigation.back && navigation.forward);
+}
+
+#[gpui::test]
+fn a_damaged_history_is_left_out(cx: &mut TestAppContext) {
+    use gpui::AppContext as _;
+
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    let zoo = at(r"C:\work\Zoo");
+    let (work, there) = (at(r"C:\work").to_key(), zoo.to_key());
+    for state in [
+        json!({ "history": [work, there], "current": 7 }),
+        json!({ "history": [work, there], "current": 0 }), // another place than the one of the tab
+        json!({ "history": [work, 5], "current": 1 }),
+        json!({ "history": "nothing", "current": -1 }),
+        json!("nonsense"),
+    ] {
+        let request = TabRequest::new(crate::KIND)
+            .location(zoo.clone())
+            .state(state.clone());
+        let workbench = f.workbench.downgrade();
+        let tab =
+            f.cx.update(|window, cx| cx.new(|cx| FilesTab::new(&request, workbench, window, cx)));
+        let (place, navigation) =
+            tab.read_with(&f.cx, |tab, cx| (tab.place().clone(), tab.navigation(cx)));
+        assert_eq!(place, zoo, "{state}");
+        assert!(!navigation.back && !navigation.forward, "{state}");
+    }
 }
 
 #[gpui::test]

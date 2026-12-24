@@ -13,8 +13,8 @@ use bex_core::{
 use bex_platform::{DriveKind, Registration, Reply, WatchEvent};
 use bex_ui::IconName;
 use bex_workbench::{
-    Command, Dialog, DialogAnswer, MenuEntry, MenuItem, register_action, register_command,
-    show_dialog,
+    Command, Dialog, DialogAnswer, MenuEntry, MenuItem, TabEvent, register_action,
+    register_command, show_dialog,
 };
 use futures::{
     StreamExt as _,
@@ -31,7 +31,7 @@ use crate::{
     listing::Listing,
     messages::{Answer, Message, waits_for},
     places::DriveInfo,
-    shared::Shared,
+    shared::{Shared, measure_drives},
     tab::FilesTab,
     words::NoBin,
 };
@@ -66,12 +66,7 @@ fn is_remote(place: &Location, cx: &App) -> bool {
     match place {
         Location::Archive { file, .. } => is_remote(file, cx),
         Location::Local(path) if path.is_unc() => true,
-        Location::Local(path) => {
-            let root = Location::Local(path.root());
-            let places = Shared::of(cx).places.read(cx);
-            let drive = places.drives().iter().find(|d| d.location.is_same(&root));
-            drive.is_some_and(|drive| drive.drive.kind == DriveKind::Network)
-        }
+        Location::Local(path) => Shared::of(cx).places.read(cx).is_network(&path.root()),
         _ => false,
     }
 }
@@ -188,6 +183,7 @@ impl FilesTab {
             return;
         }
         let place = place.clone();
+        measure_drives(cx); // the space of a drive that is gone is not free any more
         let (look, mut looks) = mpsc::unbounded();
         let remote = is_remote(&place, cx);
         let network = remote.then(|| {
@@ -394,6 +390,12 @@ fn disconnect(
 ) {
     /// `ERROR_OPEN_FILES` and `ERROR_DEVICE_IN_USE`.
     const IN_USE: [Option<u32>; 2] = [Some(2401), Some(2404)];
+    /// The preview closes its file on another thread. Only what is open after this is somebody else's.
+    const LETTING_GO: [Duration; 3] = [
+        Duration::from_millis(200),
+        Duration::from_millis(400),
+        Duration::from_millis(800),
+    ];
     let Some(root) = drive.local().cloned() else {
         return;
     };
@@ -406,19 +408,38 @@ fn disconnect(
         }
     };
     for tab in Shared::tabs(cx) {
-        tab.update(cx, |tab, _| {
+        tab.update(cx, |tab, cx| {
+            let row_height = tab.row_height;
             if on_it(tab)
                 && let Some(listing) = &mut tab.listing
             {
                 listing.stop_watching();
                 listing.stale = true;
+                // So is a file in the preview. It is selected again if the drive stays.
+                listing.put_selection_away(row_height);
+                cx.emit(TabEvent::Selection);
             }
         });
     }
-    let asked = ask(cx, |shell, reply| shell.disconnect(root, anyway, reply));
     window
         .spawn(cx, async move |cx| {
-            let answer = answer_of(asked).await;
+            let mut waits = LETTING_GO.iter();
+            let answer = loop {
+                let asked = cx.update(|_, cx| {
+                    let root = root.clone();
+                    ask(cx, |shell, reply| shell.disconnect(root, anyway, reply))
+                });
+                let answer = match asked {
+                    Ok(asked) => answer_of(asked).await,
+                    Err(_) => return, // the window is gone
+                };
+                match (&answer, waits.next()) {
+                    (Err(error), Some(&wait)) if !anyway && IN_USE.contains(&error.code()) => {
+                        cx.background_executor().timer(wait).await;
+                    }
+                    _ => break answer,
+                }
+            };
             cx.update(|window, cx| {
                 // They say that the drive is gone, or go on as before.
                 for tab in Shared::tabs(cx) {

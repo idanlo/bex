@@ -15,13 +15,13 @@ use bex_preview::{
 };
 use bex_ui::{ActiveTheme as _, ThemeMode};
 use bex_workbench::{
-    AppSettings, OverlayId, OverlayStack, SelectedItem, TabEvent, TabHandle, TabSelection,
+    AppSettings, OverlayId, OverlayStack, Pane, SelectedItem, TabEvent, TabHandle, TabSelection,
     Workbench, WorkbenchEvent,
 };
 use futures::{StreamExt as _, channel::mpsc};
 use gpui::{
-    App, AppContext as _, Context, Entity, EntityId, Global, ImageFrame, RenderImage, SharedString,
-    Subscription, Task, WeakEntity, Window,
+    AnyWindowHandle, App, AppContext as _, Context, Entity, EntityId, Global, ImageFrame,
+    RenderImage, SharedString, Subscription, Task, WeakEntity, Window,
 };
 
 use crate::{
@@ -215,6 +215,7 @@ struct Clock {
 /// The previews of one window. The pane and Quick Look draw what is in here.
 pub struct Previews {
     workbench: WeakEntity<Workbench>,
+    window: AnyWindowHandle,
     session: Option<Session<Pic>>,
     subject: Subject,
     /// Counts the items shown, so that a view knows when to start from the top again.
@@ -307,6 +308,7 @@ impl Previews {
         });
         Self {
             workbench: workbench.downgrade(),
+            window: window.window_handle(),
             session: None,
             subject: Subject::Nothing,
             generation: 0,
@@ -576,12 +578,30 @@ impl Previews {
                 self.clock.since.elapsed().as_secs_f64() * 1000.
             ),
             Said::Zoomed(zoom) => self.zoom = *zoom,
+            // For Windows the page is a window with a keyboard of its own, and nobody else notices that it changes hands.
+            // Without this the list would go on as if it had the keyboard, and a click there that only comes back to
+            // the selected file would rename it.
+            Said::Entered => self.focus(Pane::Preview, cx),
+            Said::Left => self.focus(Pane::Content, cx),
             _ => {}
         }
         if self.web.hear(what, cx) {
             self.browser_changed();
             cx.notify();
         }
+    }
+
+    /// Moves the keyboard to a part of the window.
+    fn focus(&self, pane: Pane, cx: &mut Context<Self>) {
+        let (window, workbench) = (self.window, self.workbench.clone());
+        cx.defer(move |cx| {
+            let moved = window.update(cx, |_, window, cx| {
+                workbench.update(cx, |workbench, cx| workbench.focus_pane(pane, window, cx))
+            });
+            if let Err(error) = moved.flatten() {
+                log::debug!("the window is gone: {error}");
+            }
+        });
     }
 
     /// A web page is quick once the browser runs, and then a held key need not wait for it.
