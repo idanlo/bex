@@ -17,7 +17,7 @@ This list is for version 0.1.1 or newer: Settings, About says which one you have
 themselves 0.1.0, steps 2, 4, 6 and 12 are known to go wrong, step 8 does where the server has a certificate of a public
 authority, and steps 23 to 38 are about things that they don't have.
 
-Take 0.1.2 or newer. In every package before it, Delete on a share in a server's list of shares (what `\\server` in the
+Take 0.1.3 or newer: steps 30 to 38 are about what it does. In every package before 0.1.2, Delete on a share in a server's list of shares (what `\\server` in the
 address bar shows) deletes every file in that share. Don't try that out on a share that somebody needs.
 
 Two things that are not where you may look for them: **Settings** is behind the three dots in the row of buttons
@@ -48,7 +48,7 @@ First press Windows+R, type `winver`, press Enter, and note the version and the 
 **If S3 refuses the certificate.** Open the same address in Edge, click the lock, and look at who issued the certificate at
 the top of its path. A public name, such as DigiCert, Sectigo or GlobalSign: tell us, Bex should accept it. The company's
 own name: press Windows+R, `certlm.msc`, and look for it under Trusted Root Certification Authorities. If it isn't there,
-that is the reason, and IT can add it. From 0.1.1 on, do steps 30 to 38 as well.
+that is the reason, and IT can add it. From 0.1.3 on, do steps 30 to 38 as well.
 
 **With more time**
 
@@ -60,8 +60,8 @@ that is the reason, and IT can add it. From 0.1.1 on, do steps 30 to 38 as well.
 | 21 | Drag Bex to a second screen with another scale while an `.html` file is shown | The page stays inside its pane | It is shifted, or blank |
 | 22 | Command Prompt and PowerShell: go to another folder with `cd` | The address above the terminal follows. The tab keeps its name, "Command Prompt" or "Windows PowerShell" | The address stays |
 
-**New in 0.1.1.** If you came for one of the four things you asked for, do its steps first: the bar at the top is 2 and 23,
-the pins are 24 to 27, Windows+E is 28 and 29, and the certificate is 30 to 38.
+**New in 0.1.1, and with S3 in 0.1.3.** If you came for one of the four things you asked for, do its steps first: the bar at the top is 2 and 23,
+the pins are 24 to 27, Windows+E is 28 and 29, and the certificate is 30 to 38, which need 0.1.3.
 
 | | Do this | Right | Wrong |
 | --- | --- | --- | --- |
@@ -72,14 +72,14 @@ the pins are 24 to 27, Windows+E is 28 and 29, and the certificate is 30 to 38.
 | 27 | If pins or bookmarks are missing: Settings, About, "Copy diagnostic info", and send it. It names no folder of yours | A line "Quick access has 19 items: 6 pinned", and one that says which part of Clover's folder isn't there | No such line, or all items "don't say" whether they are pinned |
 | 28 | Ask IT first. Then Settings, Startup, turn on "Open Bex with Win+E". Press Windows+E, and click File Explorer on the taskbar. Turn it off and do both again | With it on, Windows+E opens a new window of Bex. With it off, both open File Explorer | An error box, or File Explorer doesn't come back. We don't know yet what the taskbar button does on Windows 10 while it is on: write it down |
 | 29 | With it on: open File Explorer from Start, and with "Open in File Explorer" in the menu of the three dots in Bex. Turn it off again before `bex.exe` is deleted or moved away | File Explorer opens, both times | Bex opens, or nothing |
-| 30 | S3 locations, "Add S3 location": type the endpoint and the two keys, nothing else. "Test connection", then save and open it | Files are listed. Nobody has to decide anything, find a button or have a file. If Windows doesn't know the certificate, a line above the list says why, and that Bex has remembered it | A page instead of files. Press "Copy details" there and send that text, with a picture of the page. It has no keys, no passwords and nothing from a bucket |
+| 30 | S3 locations, "Add S3 location": type the endpoint and the two keys, nothing else. "Test connection", then "Add", and open it | Files are listed. Nobody has to decide anything, find a button or have a file. If Windows doesn't know the certificate, a line above the list says why, and that Bex has remembered it | A page instead of files. Press "Show certificate…" there, then "Copy details" (on a page about encryption "Copy details" is on the page itself), and send that text, with a picture of the page. It has no keys, no passwords and nothing from a bucket |
 | 31 | If there is such a line: "Show certificate…", and compare the SHA-256 with IT. Then "Copy details" there, and paste into Notepad | A window with the server's name and Windows' reason. The text's first line names Windows 10.0.19045, "This PC offered" has TLS 1.2 without TLS 1.3, and at the end it says what Bex remembered or fetched, when and why | No window, empty rows, or TLS 1.3 in the list. Send the text |
 | 32 | Close the line with its cross. Close Bex, open it and the location again | Files, and no line | The line is back, or it asks something |
 | 33 | Copy a file from that location to the PC, and one back | Both arrive | "The certificate of … isn't trusted", although the list worked a moment ago |
-| 34 | Right-click an empty part of its list, Properties | "Trusted certificate", with "Remembered by Bex on", the day and why, below it, or "Fetched certificate" with the server it came from; or neither, if Windows accepts the server by itself. Write down which | A line in the list spoke of it, and there is nothing here |
+| 34 | Right-click the location in the pane at the left, Properties | "Trusted certificate", with "Remembered by Bex on", the day and why, below it, or "Fetched certificate" with the server it came from; or neither, if Windows accepts the server by itself. Write down which | A line in the list spoke of it, and there is nothing here |
 | 35 | "Forget" there | The location stops: a page about the certificate, with "Show certificate…". After "Trust this certificate" the files are back | Files are still listed after F5. (If only a "Fetched certificate" was forgotten, Windows may have it from another program by now) |
-| 36 | "Copy details" of any refusal, and look for "Windows was asked with" | "SCH_CREDENTIALS" | "SCHANNEL_CRED, after it refused …": S3 works all the same. Send that line, please: nobody has seen it yet |
-| 36a | Settings, S3 locations, "A certificate Windows doesn't know": "Ask me first". Remove the location, and add it again | The page with "Show certificate…" from 0.1.1 and nothing listed before you trust it. Put the setting back | Files are listed at once, although Windows doesn't know the certificate |
+| 36 | "Show certificate…" of any refusal, then "Copy details", and look for "Windows was asked with" | "SCH_CREDENTIALS" | "SCHANNEL_CRED, after it refused …": S3 works all the same. Send that line, please: nobody has seen it yet |
+| 36a | Settings, S3 locations, "A certificate Windows doesn't know": "Ask me first". Remove the location, and add it again | A page with "Show certificate…", and nothing listed before you trust it. Put the setting back | Files are listed at once, although Windows doesn't know the certificate |
 | 37 | "Choose certificate…" with a file from IT: one `.pem` that holds the company's root certificate and the one in between | Files are listed | "one in between is missing, or it is the wrong file": the file has only the root, or belongs to another server |
 | 37a | Some weeks later, when IT has renewed the server's certificate | Files, and at most a line "has a new certificate from the same authority". If the server made its certificate itself, a red page: ask IT, then trust the new one | A red page although the same authority issued it. Send "Copy details": the server may not send its issuer's certificate, and then Bex can't know |
 | 38 | If the tab says "Can't make a secure connection": press "Copy details" on that page | "The server ended it" or "Windows says" has a reason, and there is no button to trust anything | The pane at the left says "Not trusted" for it |

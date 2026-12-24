@@ -43,8 +43,8 @@ or Win32" questions with code that ran.
 9. **No internet.** Bex runs on company PCs that have none. It opens no connection the user did not ask for: no update
    check, telemetry or crash upload, nothing downloaded at run time or at first start, no cloud lookups (metadata
    services, region discovery, other certificate or font fetches of our own). The only network traffic is to the file shares
-   and S3 endpoints the user named, and, when an S3 server leaves out its issuer's certificate, one plain http request to
-   the address that the server's own certificate names for it (decided by the owner on 24 Dec 2026, so that S3 works with
+   and S3 endpoints the user named, and, when an S3 server leaves out its issuer's certificate, one plain http request for
+   each such certificate, to the address that the certificate names for it (decided by the owner on 24 Dec 2026, so that S3 works with
    nothing to set up; Settings switches it off). Everything Bex needs is inside the exe or already part of Windows (10 22H2 and 11).
 
 ## Open hazards
