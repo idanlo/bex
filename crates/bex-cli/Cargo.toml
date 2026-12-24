@@ -18,5 +18,6 @@ bex-preview = { workspace = true }
 bex-s3 = { workspace = true }
 bex-scan = { workspace = true }
 bex-settings = { workspace = true }
+flate2 = { workspace = true }
 image = { workspace = true }
 png = { workspace = true }

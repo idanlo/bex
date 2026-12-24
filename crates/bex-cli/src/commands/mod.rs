@@ -16,6 +16,7 @@ mod places;
 mod preview;
 mod preview_doc;
 mod preview_hold;
+mod preview_pptx;
 mod read;
 mod s3;
 mod scan;
@@ -69,6 +70,7 @@ pub const COMMANDS: &[Command] = &[
     preview::COMMAND,
     preview_hold::COMMAND,
     preview_doc::COMMAND,
+    preview_pptx::COMMAND,
 ];
 
 /// Milliseconds with one decimal more than anyone needs.

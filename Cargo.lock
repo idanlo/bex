@@ -535,6 +535,7 @@ dependencies = [
  "bex-s3",
  "bex-scan",
  "bex-settings",
+ "flate2",
  "image",
  "png",
 ]
