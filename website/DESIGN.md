@@ -1,0 +1,107 @@
+---
+name: Bex landing page
+description: The real window inside the app icon, drawn at the size of the page.
+colors:
+  ground: "#f9f2f6"
+  white: "#ffffff"
+  ink: "#35082a"
+  ink-soft: "#6d4463"
+  on-ink-soft: "#dcbdd2"
+  edge: "#c79dba"
+  plum: "#9e3180"
+  rose: "#d03772"
+  coral: "#ff7b63"
+  coral-faint: "#b04a4c"
+  orchid: "#cf79b6"
+  orchid-faint: "#a44588"
+  loading: "#f3f3f3"
+typography:
+  display: { fontFamily: "Bex Page Sans", fontSize: "clamp(5rem, 3.4rem + 5.6vw, 8.5rem)", fontWeight: 650, lineHeight: 0.95, letterSpacing: "-0.045em" }
+  headline: { fontFamily: "Bex Page Sans", fontSize: "clamp(2rem, 1.35rem + 2.3vw, 3.25rem)", fontWeight: 600, lineHeight: 1.08, letterSpacing: "-0.025em" }
+  body: { fontFamily: "Bex Page Sans", fontSize: "1.0625rem", fontWeight: 400, lineHeight: 1.6 }
+  small: { fontFamily: "Bex Page Sans", fontSize: "0.9375rem", fontWeight: 400, lineHeight: 1.5 }
+rounded: { key: "6px", window: "8px", button: "12px", folder: "18px" }
+components:
+  button: { backgroundColor: "{colors.ink}", textColor: "{colors.white}", rounded: "{rounded.button}", padding: "15px 26px 16px" }
+  button-hover: { backgroundColor: "{colors.plum}" }
+---
+
+# Design System: Bex landing page
+
+## Overview
+
+**Creative North Star: "The icon holds the window."** The icon is three stacked folder tabs. The page draws that stack once,
+1,300 pixels wide, and the real Bex window lies in the front folder. In the middle there is one dark room for speed. The
+stack comes back once at the end and holds the download. Everything else is type on a quiet ground.
+
+One light form: the pictures are of a light window, and the people who come sit at an office PC. The first screen is the
+part the owner chose. Keep it as it is. Its one line in bold ink beside the button is about speed; the numbers stay in
+the speed section.
+
+## Colors
+
+All from `assets/icon.svg`.
+
+- **Coral** (#ff7b63) means "in front": the open tab, the front folder at the end, and Bex's bars. Also text selection and
+  the outline of the button that belongs to the bars.
+- **Rose** (#d03772) is one step behind, and the focus ring on the light ground. **Plum** (#9e3180) is two steps behind, and
+  the hovered button.
+- **Ink** (#35082a) is the icon's shadow (`#4A0A38`) made darker: text, button, and the ground of the speed section.
+- **Orchid** (#cf79b6) is the icon's plum made light enough for the dark ground. It is File Explorer's bars, nothing else.
+- The faint tones end a bar. They keep 3 to 1 against ink; a gap of 2 pixels parts the two.
+- **Edge** (#c79dba) outlines keys and the Quick Look picture.
+
+## Typography
+
+One family, two widths. 125 percent for the name, 112 to 118 for headings, because the window is wide; normal width for
+text. It is Mona Sans, subsetted and renamed (see README.md).
+
+## Layout
+
+Everything is aligned to the left and right edges of the window, 1,300 pixels at most, so that the picture inside the folder
+is shown at its own 1,280. The room between sections is `--room`, 72 to 124 pixels.
+
+Widths where the layout changes are in em, so that somebody with larger text gets the narrower page: 77.5em (1,240 pixels)
+the caption stands beside the tabs; 56.25em (900) one column, and Quick Look under its words; 40em (640) phone. On phones
+the pictures are cropped, not shrunk until nobody can read them, and the words stand over the bars.
+
+## Elevation & Depth
+
+Depth is colour and overlap. The only shadow is the icon's own (`2px 0 2px rgb(74 10 56 / .3)`) at the slope of a tab; it
+parts two tabs of one colour.
+
+## Shapes
+
+The slope is the icon's own curve, a mask that grows with the text. Bars have square ends, because their end is a
+measurement.
+
+## Components
+
+- **Folder.** Radio buttons drawn as tabs. A tab's depth is its distance from the open one; each step back is a step up
+  (12 pixels, 8 on phones). Neighbours overlap by 10 pixels, so no gap shows between them. Hover: the tab rises 6 pixels and
+  its slope grows with it. Choosing: ground and label change at once, the tab moves in 0.22 seconds. The S3 picture is
+  lower than the others, so that folder is shorter.
+- **Bars.** Drawn from the numbers in `index.html`, 36 pixels thick, Bex and File Explorer touching. Bright up to the low end
+  of what was measured, faint up to the high end. They run once when they are first seen, in the time they stand for: the
+  name rides on the tip (on phones it stands over the bar) and the number comes when the bar has ended. The button runs
+  them again. This is the only motion that starts by itself. Without JavaScript, with reduced motion and in
+  print they are simply there.
+- **End folder.** The icon's three tabs in their order, plum shortest and highest. Once on the page, not more.
+- **Button.** Ink with white text. One wording everywhere: "Download for Windows".
+
+On paper the grounds go, the text is ink, the bars keep their colours and a button is an outline.
+
+In Windows' contrast themes the folder steps go away, the open tab takes the system's highlight colour and the bars keep
+their colours with an outline.
+
+## Do's and Don'ts
+
+### Do:
+
+- **Do** keep a number and its condition together, in the speed section.
+- **Do** say "low end" and "high end" of a range. README.md does not say what the ends are.
+
+### Don't:
+
+- **Don't** use coral for decoration, add a second dark section or a third folder, or make cards.
+- **Don't** load anything from another address, and do not start an address with `/`.
