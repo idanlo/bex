@@ -27,7 +27,9 @@ pub(crate) fn wraps<T>(term: &Term<T>, line: Line) -> bool {
 
 /// The row where the line starts that `line` is a part of, looking back over at most `most` rows.
 pub(crate) fn start_of<T>(term: &Term<T>, line: Line, most: usize) -> Line {
-    let (mut start, top) = (line, term.topmost_line().max(line - most));
+    let top = term.topmost_line();
+    let most = most.min((line.0 - top.0).max(0) as usize);
+    let (mut start, top) = (line, line - most);
     while start > top && wraps(term, start - 1i32) {
         start -= 1i32;
     }

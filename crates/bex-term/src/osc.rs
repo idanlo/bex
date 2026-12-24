@@ -9,7 +9,8 @@ use memchr::memchr;
 pub enum Mark {
     /// The current folder, as written: OSC 7 (a `file:` URL, decoded) or OSC 9;9. Any program can print one.
     Folder(String),
-    /// OSC 133;A or B: a prompt is being shown.
+    /// OSC 133;A: a prompt is being shown. (B says where it ends, which makes no difference here: whoever waits for the
+    /// prompt may have typed something by then.)
     Prompt,
     /// OSC 133;C: a command starts.
     Running,
@@ -129,7 +130,7 @@ impl Tap {
         } else if let Some(mark) = text.strip_prefix("133;") {
             let mut parts = mark.split(';');
             match parts.next() {
-                Some("A" | "B") => found(Mark::Prompt),
+                Some("A") => found(Mark::Prompt),
                 Some("C") => found(Mark::Running),
                 Some("D") => {
                     let code = parts.next().and_then(|code| code.parse::<i64>().ok());

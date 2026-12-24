@@ -1,6 +1,6 @@
 //! The terminal itself: bytes in, a grid out. Knows nothing of processes and threads.
 
-use std::{sync::Arc, time::Instant};
+use std::{ops::Range, sync::Arc, time::Instant};
 
 use alacritty_terminal::{
     Term,
@@ -19,7 +19,7 @@ use crate::{
     osc::{Mark, Tap},
     palette::{Palette, Rgb},
     screen::{Cursor, CursorShape, Modes, Row, Screen, ScrollPosition, Selected},
-    text,
+    text::{self, start_of, wraps},
 };
 
 /// Size of a terminal.
@@ -310,10 +310,89 @@ impl Emulator {
         let size = size.clamped();
         let same = (self.size.columns, self.size.rows) == (size.columns, size.rows);
         self.size = size;
-        if !same {
-            self.term.resize(size);
+        if same {
+            return false;
         }
-        !same
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            // The lines below a full-screen program need the same care, and only the screen in front can be reached.
+            let mut front = self.term.grid().clone();
+            self.term.swap_alt();
+            self.resize_like_the_console(size);
+            self.term.swap_alt();
+            front.resize(false, size.screen_lines(), size.columns());
+            *self.term.grid_mut() = front;
+        } else {
+            self.resize_like_the_console(size);
+        }
+        self.repaint = true;
+        true
+    }
+
+    /// Changes the size so that the same line stays at the top of the screen, if the cursor has room below it.
+    ///
+    /// The console does it like this, and draws its whole screen again after it. `alacritty_terminal` keeps the bottom
+    /// where it is and takes lines out of the history to fill a taller screen. The console doesn't know those, and
+    /// would draw over them: each time a window is maximized, a part of its history would be gone.
+    fn resize_like_the_console(&mut self, size: Size) {
+        let wrapped_again = self.term.columns() != size.columns();
+        let grid = self.term.grid_mut();
+        let cursor = grid.cursor.point.line;
+        if wrapped_again && grid.history_size() > 0 {
+            // For the console the first line begins here, also if we know that it goes back into the history.
+            let last = grid.last_column();
+            grid[Line(-1)][last].flags.remove(Flags::WRAPLINE);
+        }
+        let ends = |lines: Range<i32>| lines.filter(|line| !wraps(&self.term, Line(*line))).count();
+        let lines_above_cursor = ends(0..cursor.0);
+
+        self.term.resize(size);
+
+        let (top, new_cursor) = (self.term.topmost_line(), self.term.grid().cursor.point.line);
+        // Where the line is now that was the first.
+        let first = if wrapped_again {
+            let start = |line| start_of(&self.term, line, usize::MAX);
+            let mut first = start(new_cursor);
+            for _ in 0..lines_above_cursor {
+                if first == top {
+                    break;
+                }
+                first = start(first - 1i32);
+            }
+            first
+        } else {
+            new_cursor - cursor
+        };
+        let grid = self.term.grid_mut();
+        let rows = grid.screen_lines();
+        let template = std::mem::take(&mut grid.cursor.template); // new lines have no colour
+        let moved = if first > 0 {
+            grid.scroll_up(&(Line(0)..Line(rows as i32)), first.0 as usize);
+            for cursor in [&mut grid.cursor, &mut grid.saved_cursor] {
+                cursor.point.line = (cursor.point.line - first.0).max(Line(0));
+            }
+            first.0
+        } else {
+            let mut last = grid.bottommost_line();
+            while last > grid.cursor.point.line && grid[last].is_clear() {
+                last -= 1i32;
+            }
+            let empty = grid.bottommost_line() - last;
+            let back = (-first.0).min(empty.0).min(grid.history_size() as i32);
+            if back > 0 {
+                // Growing takes lines from the history, and shrinking drops the empty ones below the cursor.
+                let columns = grid.columns();
+                grid.resize(false, rows + back as usize, columns);
+                grid.resize(false, rows, columns);
+            }
+            -back
+        };
+        self.term.grid_mut().cursor.template = template;
+        if moved != 0 {
+            let selection = self.term.selection.take();
+            let all = Line(0)..Line(rows as i32);
+            self.term.selection =
+                selection.and_then(|selection| selection.rotate(&self.term, &all, moved));
+        }
     }
 
     pub fn set_palette(&mut self, palette: Palette) {
