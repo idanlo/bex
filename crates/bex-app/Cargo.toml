@@ -20,11 +20,9 @@ bex-workbench.workspace = true
 futures.workspace = true
 gpui.workspace = true
 log.workspace = true
-serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 gpui_platform_windows.workspace = true
-windows = { workspace = true, features = ["UI_ViewManagement", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(not(windows))'.dependencies]
 gpui_platform.workspace = true

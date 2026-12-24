@@ -1126,6 +1126,36 @@ fn a_change_in_the_tab_does_not_draw_the_other_panes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_greyed_menu_item_says_why_and_is_highlighted(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    fixture.act(|_, window, cx| {
+        let entries = vec![
+            MenuItem::new("open", "Open").into(),
+            MenuItem::new("delete", "Delete")
+                .disabled_because("Windows uses this file.")
+                .into(),
+        ];
+        let options = MenuOptions {
+            name: "Context menu".into(),
+            placement: Placement::At(point(px(300.), px(300.))),
+            by_keyboard: false,
+        };
+        show_menu(entries, options, window, cx);
+    });
+    let item = fixture.center("menu.delete");
+    fixture
+        .cx
+        .simulate_mouse_move(item, None, Modifiers::none());
+    fixture.wait(std::time::Duration::from_secs(1));
+    assert!(fixture.shown("tooltip"));
+    // The pointer is on it for the menu as well: the arrows go on from there.
+    fixture.keys("up");
+    assert!(!fixture.shown("tooltip"), "a key puts it away");
+    fixture.keys("enter");
+    assert!(!fixture.shown("menu.open"));
+}
+
+#[gpui::test]
 fn tooltips_wait_and_escape_only_hides_them(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["a/b"], cx);
     let up = fixture.center("toolbar.up");

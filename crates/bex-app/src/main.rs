@@ -13,43 +13,48 @@
 //! | --- | --- |
 //! | `BEX_DATA_DIR` | Where settings and logs go. `%LOCALAPPDATA%\Bex` when it is not set |
 //! | `BEX_LOG` | `error`, `warn`, `info`, `debug` or `trace`. `info` when it is not set |
-//! | `BEX_THEME` | `light` or `dark` instead of what Windows says |
-//! | `BEX_LAYOUT` | For tests until there are settings, with commas between: `side` or `collapsed` puts the tabs down the side, `preview` shows the preview pane |
+//! | `BEX_PERF` | `1` writes the times of the start and of opening folders to the log |
+//! | `BEX_THEME` | `light` or `dark` instead of what the settings say |
+//! | `BEX_LAYOUT` | Instead of the settings, with commas between: `top` or `side`, `collapsed` for side tabs without names, `preview` for the preview pane |
+//!
+//! What a variable asks for holds for this run and is not saved.
 #![windows_subsystem = "windows"]
 
-mod logging;
+mod look;
+mod navigation;
 mod placeholder;
-#[cfg(windows)]
-mod system_look;
+mod services;
 
-use std::time::Instant;
+use std::sync::{Arc, OnceLock};
 
-use bex_core::Backends;
-use bex_platform::{
-    Services,
-    instance::{Done, Instance, Listener},
-};
-use bex_settings::DataFolder;
+use bex_platform::instance::{Done, Instance, Listener};
+use bex_settings::{DataFolder, logger, perf};
 use bex_ui::{Theme, ThemeChoice, gallery::Gallery};
 use bex_workbench::{
-    LaunchRequest, SavedFiles, ShellLayout, init_addresses, init_saved, open_launched, open_session,
+    LaunchRequest, SavedFiles, ShellLayout, for_this_run, init_addresses, init_saved,
+    open_launched, open_session,
 };
-use futures::{StreamExt as _, channel::mpsc};
+use futures::{
+    StreamExt as _,
+    channel::{mpsc, oneshot},
+};
 use gpui::{
-    App, AppContext as _, Application, Bounds, QuitMode, TitlebarOptions, Window, WindowBounds,
+    App, AppContext as _, Application, Bounds, QuitMode, TitlebarOptions, WindowBounds,
     WindowOptions, px, size,
 };
 
+use crate::services::Services;
+
 fn main() {
-    let started = Instant::now();
+    bex_platform::process::init();
     let folder = DataFolder::open();
+    let gallery = std::env::args()
+        .skip(1)
+        .any(|argument| argument == "--gallery");
     let launch = LaunchRequest::new(
         std::env::args_os().skip(1),
         std::env::current_dir().ok().as_deref(),
     );
-    let gallery = std::env::args()
-        .skip(1)
-        .any(|argument| argument == "--gallery");
     // Before the log: it belongs to the Bex that runs already.
     let listener = if gallery {
         None
@@ -60,44 +65,95 @@ fn main() {
             Instance::Alone => None,
         }
     };
-    logging::init();
-    // Read while Windows and GPUI get ready, so that nobody waits for it.
-    let saved = std::thread::Builder::new()
-        .name("bex-saved".into())
-        .spawn(move || SavedFiles::read(&folder));
+    logger::init(&folder);
+    perf::init(bex_platform::process::age());
     log::info!("Bex {} starting", env!("CARGO_PKG_VERSION"));
+    perf::mark("main");
+    // The disk is asked while GPUI starts, and the main thread does not wait for either.
+    let (saved, kept) = read_saved(folder);
+
     let application = match application() {
         Ok(application) => application,
         Err(error) => {
             // There is no window to say it in.
             log::error!("cannot start: {error:#}");
+            logger::flush();
             std::process::exit(1);
         }
     };
     application
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
-            log::debug!("platform ready after {:?}", started.elapsed());
-            Theme::init(theme_choice(), cx);
-            #[cfg(windows)]
-            system_look::follow(cx);
-            if gallery {
-                open_gallery(cx);
-            } else {
-                let saved = saved.ok().and_then(|reading| reading.join().ok());
-                open_workbench(started, saved, launch, cx);
-                if let Some(listener) = listener {
-                    open_for_others(listener, cx);
+            perf::mark("GPUI ready");
+            Theme::init(ThemeChoice::System, cx);
+            bex_workbench::init(cx);
+            let services = Services::new();
+            look::follow(services.platform.system.clone(), cx);
+            cx.spawn(async move |cx| {
+                // It is only cancelled when the thread could not start. The defaults work too.
+                let saved = saved.await.unwrap_or_default();
+                cx.update(|cx| {
+                    init_saved(saved, cx);
+                    apply_variables(cx);
+                    if gallery {
+                        open_gallery(cx);
+                    } else {
+                        open_workbench(services, launch, cx);
+                        if let Some(listener) = listener {
+                            open_for_others(listener, cx);
+                        }
+                    }
+                });
+            })
+            .detach();
+        });
+    // No window is left that could freeze.
+    if let Some(saved) = kept.get() {
+        saved.flush();
+    }
+    log::info!("Bex is done");
+    logger::flush();
+}
+
+/// Reads the settings and the state on a thread of its own. They are for the window; the other handle is for the end.
+fn read_saved(folder: DataFolder) -> (oneshot::Receiver<SavedFiles>, Arc<OnceLock<SavedFiles>>) {
+    let (sender, saved) = oneshot::channel();
+    let kept = Arc::new(OnceLock::new());
+    let keep = kept.clone();
+    let spawned = std::thread::Builder::new()
+        .name("bex-start".into())
+        .spawn(move || {
+            let files = keep.get_or_init(|| SavedFiles::read(&folder)).clone();
+            perf::mark("settings read");
+            // Nobody waits any more when Bex could not start.
+            sender.send(files).ok();
+        });
+    if let Err(error) = spawned {
+        log::error!("cannot read the settings: {error}");
+    }
+    (saved, kept)
+}
+
+/// `BEX_THEME` and `BEX_LAYOUT`.
+fn apply_variables(cx: &mut App) {
+    for_this_run(cx, |cx| {
+        if let Ok(choice) = std::env::var("BEX_THEME") {
+            Theme::set_choice(ThemeChoice::parse(&choice), cx);
+        }
+        let layout = std::env::var("BEX_LAYOUT").unwrap_or_default();
+        ShellLayout::update(cx, |shell| {
+            for word in layout.split(',').map(str::trim) {
+                match word {
+                    "" => {}
+                    "top" => shell.side_tabs = false,
+                    "side" => (shell.side_tabs, shell.tabs_collapsed) = (true, false),
+                    "collapsed" => (shell.side_tabs, shell.tabs_collapsed) = (true, true),
+                    "preview" => shell.preview = true,
+                    other => log::warn!("BEX_LAYOUT: {other:?} is not known"),
                 }
             }
         });
-}
-
-/// `BEX_THEME`, or what Windows says.
-fn theme_choice() -> ThemeChoice {
-    std::env::var("BEX_THEME")
-        .map(|choice| ThemeChoice::parse(&choice))
-        .unwrap_or_default()
+    });
 }
 
 /// Opens a window for every further start of `bex.exe`.
@@ -117,33 +173,14 @@ fn open_for_others(listener: Listener, cx: &mut App) {
     .detach();
 }
 
-fn open_workbench(
-    started: Instant,
-    saved: Option<SavedFiles>,
-    launch: LaunchRequest,
-    cx: &mut App,
-) {
-    bex_workbench::init(cx);
-    if let Some(saved) = saved {
-        init_saved(saved, cx);
-    }
-    let backends = Backends::new();
-    bex_platform::register_disks(&backends);
-    init_addresses(backends, Services::new().places, cx);
-    placeholder::init(cx);
-    let layout = std::env::var("BEX_LAYOUT").unwrap_or_default();
-    if !layout.is_empty() {
-        ShellLayout::update(cx, |shell| {
-            for word in layout.split(',') {
-                match word.trim() {
-                    "side" => shell.side_tabs = true,
-                    "collapsed" => (shell.side_tabs, shell.tabs_collapsed) = (true, true),
-                    "preview" => shell.preview = true,
-                    other => log::warn!("BEX_LAYOUT: {other:?} is not known"),
-                }
-            }
-        });
-    }
+fn open_workbench(services: Services, launch: LaunchRequest, cx: &mut App) {
+    init_addresses(
+        services.backends.clone(),
+        services.platform.places.clone(),
+        cx,
+    );
+    let places = navigation::init(&services.platform, cx);
+    placeholder::init(services, places, cx);
     let opening = open_session(launch, cx);
     cx.spawn(async move |cx| {
         let window = match opening.await {
@@ -154,21 +191,15 @@ fn open_workbench(
                 return;
             }
         };
+        perf::mark("window created");
+        // GPUI shows a window only after its first frame, so this is when the person sees it.
         window
-            .update(cx, |_, window, _| log_first_frame(started, window))
+            .update(cx, |_, window, _| {
+                window.on_next_frame(|_, _| perf::mark("first frame"));
+            })
             .ok();
     })
     .detach();
-}
-
-/// Writes how long the start took. GPUI shows a window only after its first frame, so this is when the person sees it.
-fn log_first_frame(started: Instant, window: &Window) {
-    window.on_next_frame(move |_, _| {
-        log::info!(
-            "first frame {} ms after main",
-            started.elapsed().as_millis()
-        );
-    });
 }
 
 fn open_gallery(cx: &mut App) {

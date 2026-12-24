@@ -403,6 +403,20 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn animation_is_off_when_windows_or_bex_says_so(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            Theme::init(ThemeChoice::Dark, cx);
+            Theme::set_still(true, cx);
+            assert!(cx.reduce_motion());
+            // Windows tells its look again after any change of it.
+            Theme::set_system(SystemLook::default(), cx);
+            assert!(cx.reduce_motion());
+            Theme::set_still(false, cx);
+            assert!(!cx.reduce_motion());
+        });
+    }
+
     #[test]
     fn heights_are_the_designs_at_the_normal_text_size() {
         let sizes = Sizes::new(Density::Default, 1.);

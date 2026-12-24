@@ -31,8 +31,8 @@
 //! [`Workbench::active_tab`] or from the [`CommandScope`] of a command. In the other direction,
 //! [`Workbench::open_location`] opens any place, in the kind of tab that [`TabKind::serves`] it.
 //!
-//! A whole feature crate, small. `crates/bex-app/src/placeholder.rs` is a longer one, with a history, breadcrumbs, menus,
-//! a dialog and sections of the navigation pane.
+//! A whole feature crate, small. `docs/building-on-the-foundation.md` has a piece of code for each line of the table above,
+//! and `crates/bex-app/src/placeholder.rs` is a longer tab, with a list, a history, breadcrumbs and a context menu.
 //!
 //! ```no_run
 //! use bex_ui::{ControlExt as _, IconName, IconSource};
@@ -132,6 +132,11 @@
 //! changes it emits a [`TabEvent`], and the window redraws the bars that show it. In the other direction a tab calls
 //! methods of [`Workbench`]: open a tab, close it, move the keyboard. Those can be called at any time.
 //!
+//! # Settings
+//!
+//! [`AppSettings`] and [`AppState`] are what the person chose and what Bex remembers by itself. Read them anywhere,
+//! change them with `update`, and observe them as globals. This crate applies those that are about the whole window.
+//!
 //! # Drawing
 //!
 //! Every pane is an entity of its own and is drawn from cache until it is notified. Nothing here redraws by itself, so
@@ -199,7 +204,7 @@ pub use registry::{
     register_drop_targets, register_nav_section, register_new_tab_entries, register_preview,
     register_status_item, register_tab_kind, set_default_tab,
 };
-pub use saved::{AppSettings, AppState, SavedFiles, init_saved};
+pub use saved::{AppSettings, AppState, SavedFiles, for_this_run, init_saved};
 pub use session::{LaunchRequest, open_launched, open_session};
 pub use settings_page::{
     SettingRow, SettingsSection, Shell, register_settings_rows, set_shells, setting_is_obeyed,
@@ -212,6 +217,11 @@ pub use tab::{
 };
 pub use window::{WindowRequest, open_window};
 pub use workbench::{OpenIn, Pane, TabPosition, Workbench, WorkbenchEvent};
+
+/// The guide for feature crates. Its code is tested like the examples in here.
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/building-on-the-foundation.md")]
+mod guide {}
 
 use bex_ui::{CaretStep, EditText, IconName, TextField, TextMenuPlace, TooltipLayer};
 use gpui::{App, Entity, Focusable as _, Window};
