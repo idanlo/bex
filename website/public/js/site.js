@@ -1,4 +1,4 @@
-// The page is whole without this file. It adds two things.
+// The page is whole without this file. It adds four things.
 
 // 1. The pictures of the other tabs are fetched when the page has loaded and is idle, so that a click does not wait.
 const folder = document.querySelector('.folder');
@@ -22,7 +22,7 @@ const runs = [...table.querySelectorAll('td')].flatMap((cell) => {
   const number = cell.querySelector('.ms').animate({ opacity: [0, 0] }, timing);
   return [bar, words, number];
 });
-const run = () => runs.forEach((one) => { one.currentTime = 0; one.play(); });
+const run = (some) => some.forEach((one) => { one.currentTime = 0; one.play(); });
 const finish = () => runs.forEach((one) => one.finish());
 
 const settle = () => {
@@ -33,14 +33,52 @@ runs.forEach((one) => one.pause());
 settle();
 calm.addEventListener('change', settle);
 window.addEventListener('beforeprint', finish);
-play.addEventListener('click', run);
+play.addEventListener('click', () => run(runs));
 
-// The middle row, not the table: on a phone held sideways the table is taller than the screen.
+// On a phone each row runs when it is seen. Elsewhere all run with the middle one: on a phone held sideways the table is
+// taller than the screen.
 if (!calm.matches) {
-  const seen = new IntersectionObserver((entries) => {
-    if (!entries.some((entry) => entry.isIntersecting)) return;
-    seen.disconnect();
-    run();
-  }, { threshold: 0.9 });
-  seen.observe(table.querySelector('tbody tr:nth-child(2)'));
+  const phone = matchMedia('(max-width: 40em)').matches;
+  const seen = new IntersectionObserver((entries) => entries.forEach(({ isIntersecting, target }) => {
+    if (!isIntersecting) return;
+    seen.unobserve(target);
+    run(phone ? runs.filter((one) => target.contains(one.effect.target)) : runs);
+  }), { threshold: 0.9 });
+  table.querySelectorAll(phone ? 'tbody tr' : 'tbody tr:nth-child(2)').forEach((row) => seen.observe(row));
 }
+
+// 3. bex.exe is of no use on a phone. A button there shares the address of this page, or copies it.
+const status = document.querySelector('[role=status]');
+const address = document.querySelector('meta[property="og:url"]').content;
+const touch = matchMedia('(hover: none) and (pointer: coarse)').matches && !/Windows/.test(navigator.userAgent);
+if (touch && (navigator.share || navigator.clipboard)) {
+  document.querySelectorAll('.send').forEach((send) => {
+    const label = send.textContent;
+    const say = (text) => {
+      send.textContent = status.textContent = text;
+      setTimeout(() => { send.textContent = label; status.textContent = ''; }, 4000);
+    };
+    const copy = () => navigator.clipboard.writeText(address)
+      .then(() => say('Link copied'))
+      .catch(() => say(address.replace(/^https:\/\/|\/$/g, '')));
+    send.hidden = false;
+    send.addEventListener('click', () => {
+      if (!navigator.share) return copy();
+      navigator.share({ title: document.title, url: address }).catch((error) => { if (error.name !== 'AbortError') copy(); });
+    });
+  });
+}
+
+// 4. The steps for Edge are for the PC: site.css folds them on a phone.
+const keep = document.querySelector('#keep');
+const more = keep.querySelector('.more');
+const unfold = (open) => { more.setAttribute('aria-expanded', open); keep.toggleAttribute('data-folded', !open); };
+const follow = () => { if (location.hash === '#keep') { unfold(true); keep.scrollIntoView(); } };
+more.hidden = false;
+unfold(false);
+follow();
+window.addEventListener('hashchange', follow);
+more.addEventListener('click', () => unfold(keep.hasAttribute('data-folded')));
+
+// Safari shows :active only on pages that listen for touches.
+document.addEventListener('touchstart', () => {}, { passive: true });

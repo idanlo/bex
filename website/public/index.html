@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Bex: File Explorer, but better</title>
 <meta name="description" content="A file explorer for Windows 10 and 11 with File Explorer's layout and keys. Tabs can be folders, S3 locations, a storage map or a terminal.">
 <meta name="theme-color" content="#f9f2f6">
@@ -37,6 +37,7 @@
     </div>
     <p class="fast">Written in Rust to be fast.</p>
     <p>For Windows 10&nbsp;and&nbsp;11. <span class="whole">This is an early version.</span> <a class="whole" href="#keep">If Edge holds the file back</a></p>
+    <button class="send" type="button" hidden>Send the link to my PC</button>
   </div>
 </header>
 
@@ -55,28 +56,28 @@
     <div class="sheets">
       <figure class="sheet sheet-folder">
         <picture>
-          <source media="(max-width: 40em)" srcset="img/folder-small.webp" width="520" height="624">
-          <img src="img/folder.webp" width="1280" height="760" fetchpriority="high" alt="The Bex window: tabs along the top, pinned folders on the left, and a folder of project files with a Word document selected.">
+          <source media="(max-width: 40em)" srcset="img/folder-small.webp" width="640" height="652">
+          <img src="img/folder.webp" width="1280" height="760" fetchpriority="high" alt="The Bex window: tabs along the top, a row of tools, and a folder of project files with a Word document selected.">
         </picture>
         <figcaption>File Explorer's layout and keys. A tab can also be S3, a storage map or a terminal.</figcaption>
       </figure>
       <figure class="sheet sheet-s3">
         <picture>
-          <source media="(max-width: 40em)" srcset="img/s3-small.webp" width="520" height="624">
+          <source media="(max-width: 40em)" srcset="img/s3-small.webp" width="640" height="652">
           <img src="img/s3.webp" width="1280" height="496" loading="lazy" alt="An S3 location opened in a tab: folders and release files, in the same list as on a drive.">
         </picture>
         <figcaption>A bucket is a list like any other. Network drives open the same way.</figcaption>
       </figure>
       <figure class="sheet sheet-storage">
         <picture>
-          <source media="(max-width: 40em)" srcset="img/storage-small.webp" width="494" height="592">
+          <source media="(max-width: 40em)" srcset="img/storage-small.webp" width="640" height="652">
           <img src="img/storage.webp" width="1280" height="760" loading="lazy" alt="A storage map: coloured tiles sized by the disk space they take, a legend of the kinds of files above them.">
         </picture>
         <figcaption>A map of what fills a drive. The larger the tile, the more space it takes.</figcaption>
       </figure>
       <figure class="sheet sheet-terminal">
         <picture>
-          <source media="(max-width: 40em)" srcset="img/terminal-small.webp" width="520" height="624">
+          <source media="(max-width: 40em)" srcset="img/terminal-small.webp" width="640" height="652">
           <img src="img/terminal.webp" width="1280" height="760" loading="lazy" alt="A PowerShell tab, listing the largest files of the folder.">
         </picture>
         <figcaption>PowerShell, in the folder you were in.</figcaption>
@@ -145,7 +146,7 @@
     </dl>
   </div>
   <picture>
-    <source media="(max-width: 40em)" srcset="img/quick-look-small.webp" width="704" height="422">
+    <source media="(max-width: 40em)" srcset="img/quick-look-small.webp" width="640" height="600">
     <img src="img/quick-look.webp" width="826" height="567" loading="lazy" alt="Quick Look on the slide deck Q3-Board-Deck.pptx: small pictures of the slides on the left, and a slide with a bar chart of revenue in three quarters of three years.">
   </picture>
 </section>
@@ -159,9 +160,10 @@
     <div class="last-words">
       <p><b>bex.exe</b> is about 50 MB and needs no administrator rights. It connects only to the file shares and S3 servers you open in it, and, if an S3 server leaves out part of its certificate, once to the address that the certificate names for it. No update check, no statistics, no crash reports.</p>
       <p>Bex is new and has <a href="https://github.com/idanlo/bex#known-problems">known problems</a>, so try it on copies of your files first. Our own testing so far is on Windows 11.</p>
-      <p id="keep">Bex is not signed yet, so Edge says that bex.exe &ldquo;isn&rsquo;t commonly downloaded&rdquo;. Point at that message, click the three dots and <b>Keep</b>, then the small arrow beside Delete and <b>Keep anyway</b>. Windows may ask once more at the first start: More info, then Run anyway. That start can take 5 to 12 seconds. The zip among <a href="https://github.com/idanlo/bex/releases/latest">all files</a> came through Edge without the warning when we tried it.</p>
+      <p id="keep">Bex is not signed yet, so Edge says that bex.exe &ldquo;isn&rsquo;t commonly downloaded&rdquo;. <button class="more" type="button" hidden aria-expanded="false" aria-controls="keep-how">If Edge holds the file back</button><span id="keep-how">Point at that message, click the three dots and <b>Keep</b>, then the small arrow beside Delete and <b>Keep anyway</b>. Windows may ask once more at the first start: More info, then Run anyway. That start can take 5 to 12 seconds. The zip among <a href="https://github.com/idanlo/bex/releases/latest">all files</a> came through Edge without the warning when we tried it.</span></p>
       <a class="button" href="https://github.com/idanlo/bex/releases/latest/download/bex.exe">Download for Windows</a>
       <p class="needs">For Windows 10 (1809 or later) and Windows 11, 64-bit Intel or AMD</p>
+      <button class="send" type="button" hidden>Send the link to my PC</button>
     </div>
   </div>
 </section>
@@ -171,6 +173,7 @@
 <footer class="wrap">
   <a href="https://github.com/idanlo/bex">Source on GitHub</a>
   <a href="https://github.com/idanlo/bex/releases/latest">All files and checksums</a>
+  <span class="unseen" role="status"></span>
 </footer>
 
 </body>

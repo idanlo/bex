@@ -35,8 +35,8 @@ components:
 stack comes back once at the end and holds the download. Everything else is type on a quiet ground.
 
 One light form: the pictures are of a light window, and the people who come sit at an office PC. The first screen is the
-part the owner chose. Keep it as it is. Its one line in bold ink beside the button is about speed; the numbers stay in
-the speed section.
+part the owner chose. On a wide screen, keep it as it is. Its one line in bold ink beside the button is about speed; the
+numbers stay in the speed section.
 
 ## Colors
 
@@ -44,8 +44,8 @@ All from `assets/icon.svg`.
 
 - **Coral** (#ff7b63) means "in front": the open tab, the front folder at the end, and Bex's bars. Also text selection and
   the outline of the button that belongs to the bars.
-- **Rose** (#d03772) is one step behind, and the focus ring on the light ground. **Plum** (#9e3180) is two steps behind, and
-  the hovered button.
+- **Rose** (#d03772) is one step behind, and the focus ring on the light ground. **Plum** (#9e3180) is two steps behind,
+  and the hovered button.
 - **Ink** (#35082a) is the icon's shadow (`#4A0A38`) made darker: text, button, and the ground of the speed section.
 - **Orchid** (#cf79b6) is the icon's plum made light enough for the dark ground. It is File Explorer's bars, nothing else.
 - The faint tones end a bar. They keep 3 to 1 against ink; a gap of 2 pixels parts the two.
@@ -58,12 +58,25 @@ text. It is Mona Sans, subsetted and renamed (see README.md).
 
 ## Layout
 
-Everything is aligned to the left and right edges of the window, 1,300 pixels at most, so that the picture inside the folder
-is shown at its own 1,280. The room between sections is `--room`, 72 to 124 pixels.
+Everything is aligned to the left and right edges of the window, 1,300 pixels at most, so that the picture inside the
+folder is shown at its own 1,280. The room between sections is `--room`, 72 to 124 pixels.
 
 Widths where the layout changes are in em, so that somebody with larger text gets the narrower page: 77.5em (1,240 pixels)
-the caption stands beside the tabs; 56.25em (900) one column, and Quick Look under its words; 40em (640) phone. On phones
-the pictures are cropped, not shrunk until nobody can read them, and the words stand over the bars.
+the caption stands beside the tabs; 56.25em (900) one column, and Quick Look under its words; 45em (720) narrower tabs, so
+that the four never pass the end of the folder; 40em (640) phone.
+
+**Phone, upright.** A phone gets pictures of its own: the real Bex window made as narrow as it goes, 640 pixels, so that
+it is seen with its tabs, its buttons and all its columns. Never a piece cut out of the wide window: that reads as a
+page that is broken. For the same reason both folders are as wide as the screen, 5 pixels of coral beside the window,
+and the first tab, the captions and the text of the end folder begin on the line where all other text begins. All four
+pictures have one height and every caption has the room of two lines, so nothing below moves when the tab changes.
+`--room` is 56 pixels. The words stand over the bars. In the end folder a thin line parts the three paragraphs, and the
+steps for Edge, which are for the PC, are folded under "If Edge holds the file back". Without JavaScript they are simply
+there.
+
+**Phone, on its side** (up to 63.9em wide and 31em high). Name and download stand side by side as on a wide screen, the
+name smaller, so that the tabs and the head of the window are on the first screen. The window is the wide one. The page
+fills the screen beside the notch (`viewport-fit=cover`), and `--side` keeps the text out of it.
 
 ## Elevation & Depth
 
@@ -78,16 +91,23 @@ measurement.
 ## Components
 
 - **Folder.** Radio buttons drawn as tabs. A tab's depth is its distance from the open one; each step back is a step up
-  (12 pixels, 8 on phones). Neighbours overlap by 10 pixels, so no gap shows between them. Hover: the tab rises 6 pixels and
-  its slope grows with it. Choosing: ground and label change at once, the tab moves in 0.22 seconds. The S3 picture is
-  lower than the others, so that folder is shorter.
-- **Bars.** Drawn from the numbers in `index.html`, 36 pixels thick, Bex and File Explorer touching. Bright up to the low end
-  of what was measured, faint up to the high end. They run once when they are first seen, in the time they stand for: the
-  name rides on the tip (on phones it stands over the bar) and the number comes when the bar has ended. The button runs
-  them again. This is the only motion that starts by itself. Without JavaScript, with reduced motion and in
-  print they are simply there.
+  (12 pixels, 8 on phones). Neighbours overlap by 10 pixels, so no gap shows between them. Hover: the tab rises 6 pixels
+  and its slope grows with it; under a finger, 3. Choosing: ground and label change at once, the tab moves in 0.22
+  seconds. On a wide screen the S3 picture is lower than the others, so that folder is shorter.
+- **Bars.** Drawn from the numbers in `index.html`, 36 pixels thick, Bex and File Explorer touching. Bright up to the
+  low end of what was measured, faint up to the high end. They run once when they are first seen (on phones, each row by
+  itself), in the time they stand for: the name rides on the tip (on phones it stands over the bar)
+  and the number comes when the bar has ended. The button runs them again. This is the only motion that starts by
+  itself. Without JavaScript, with reduced motion and in print they are simply there.
 - **End folder.** The icon's three tabs in their order, plum shortest and highest. Once on the page, not more.
 - **Button.** Ink with white text. One wording everywhere: "Download for Windows".
+- **Send the link to my PC.** Only on touch screens under 1,024 pixels, because bex.exe is of no use there: a bold
+  underlined line, not a second button, under the download at the top (where it takes the place of the Edge link) and at
+  the end. It opens the phone's share sheet with the address of the page, or copies it and says "Link copied". It needs
+  no other host.
+- **Under a finger.** Buttons shrink to 97 percent in 0.16 seconds and change colour, text controls fade to 60 percent.
+  The browser's own tap flash is off for them, and hover colours exist only where a pointer hovers, so that none sticks
+  after a tap. What stands alone is at least 44 pixels high.
 
 On paper the grounds go, the text is ink, the bars keep their colours and a button is an outline.
 
@@ -104,4 +124,5 @@ their colours with an outline.
 ### Don't:
 
 - **Don't** use coral for decoration, add a second dark section or a third folder, or make cards.
+- **Don't** cut the window for a phone, or show the wide one there shrunk.
 - **Don't** load anything from another address, and do not start an address with `/`.
