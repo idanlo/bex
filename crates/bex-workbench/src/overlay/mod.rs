@@ -412,6 +412,12 @@ impl OverlayStack {
         self.layers.last().map(|layer| layer.entrance.progress())
     }
 
+    /// Something in the window itself was answered with the pointer and is gone or says something else now: the second
+    /// press of a double click does nothing.
+    pub(crate) fn was_answered(&mut self, cx: &mut Context<Self>) {
+        self.answered_until = Some(Self::double_click_over(cx));
+    }
+
     /// Whether something that is open has the keyboard, and will give it back.
     ///
     /// A field that is there only while it is edited, such as a name in a list, ends when it loses the keyboard. It asks

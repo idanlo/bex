@@ -6,12 +6,13 @@
 use std::sync::Arc;
 
 use bex_settings::{
-    Animation, DataFolder, RowHeight, Settings, State, Store, TabPosition, WindowBackground,
+    Animation, DataFolder, RowHeight, Settings, State, Store, TabPosition, WinEOffer,
+    WindowBackground,
 };
 use bex_ui::{ActiveTheme as _, Density, Theme, ThemeChoice};
 use gpui::{App, Global, px};
 
-use crate::{ShellLayout, session};
+use crate::{ShellLayout, offer, session};
 
 /// The person's settings (ux-spec.md, section 18).
 ///
@@ -112,6 +113,14 @@ impl SavedFiles {
     /// What Bex remembered, for the same.
     pub fn state(&self) -> Arc<State> {
         self.state.get()
+    }
+
+    /// Writes down what became of the offer to open Bex with Win+E, before there is an [`App`] or beside it.
+    pub(crate) fn remember_offer(&self, mark: WinEOffer) {
+        self.settings
+            .update(|settings| offer::set_mark(mark, settings));
+        self.state
+            .update(|state| offer::set_mark_in_state(mark, state));
     }
 
     /// Writes what is not on disk yet, and waits for it. For the end of Bex: a setting can be changed right before the

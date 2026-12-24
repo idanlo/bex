@@ -149,6 +149,22 @@ impl FilesTab {
         }
     }
 
+    /// Scrolls to the focused item with the next frame, in which the list is less high. One that is out of sight now stays
+    /// there.
+    pub(crate) fn keep_focused_in_view(&mut self, cx: &mut Context<Self>) {
+        let Some(listing) = &self.listing else {
+            return self.keep_focused_thing_in_view(cx);
+        };
+        let Some(row) = listing.selection.focused_row(&listing.snapshot) else {
+            return;
+        };
+        let handle = listing.scroll.0.borrow().base_handle.clone();
+        let top = self.row_height * row as f32 + handle.offset().y;
+        if top + self.row_height > px(0.) && top < handle.bounds().size.height {
+            self.show_row(row);
+        }
+    }
+
     /// Ctrl+Space.
     pub(crate) fn toggle_focused(&mut self, cx: &mut Context<Self>) {
         self.typed.forget();

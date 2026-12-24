@@ -15,7 +15,7 @@
 //! | `BEX_LOG` | `error`, `warn`, `info`, `debug` or `trace`. `info` when it is not set |
 //! | `BEX_PERF` | `1` writes the times of the start and of opening folders to the log |
 //! | `BEX_THEME` | `light` or `dark` instead of what the settings say |
-//! | `BEX_LAYOUT` | Instead of the settings, with commas between: `top` or `side`, `collapsed` for side tabs without names, `preview` for the preview pane |
+//! | `BEX_LAYOUT` | Instead of the settings, with commas between: `top` or `side`, `collapsed` for side tabs without names, `preview` or `no-preview` for the preview pane, `no-offer` to start without the card of the first start |
 //! | `BEX_STORAGE` | A place, for tests: a tab in front shows what takes up space there |
 //!
 //! What a variable asks for holds for this run and is not saved.
@@ -44,8 +44,9 @@ use bex_platform::instance::{Done, Instance, Listener};
 use bex_settings::{Connections, DataFolder, FolderViews, Store, logger, perf};
 use bex_ui::{Theme, ThemeChoice, gallery::Gallery};
 use bex_workbench::{
-    LaunchRequest, OpenIn, OverlayStack, SavedFiles, ShellLayout, for_this_run, init_addresses,
-    init_saved, open_launched, open_session, show_last_window,
+    LaunchRequest, Offer, OpenIn, OverlayStack, SavedFiles, ShellLayout, for_this_run,
+    init_addresses, init_offer, init_saved, look_for_offer, look_for_offer_again, offer_late,
+    open_launched, open_session, show_last_window,
 };
 use futures::{
     StreamExt as _,
@@ -116,11 +117,20 @@ fn main() {
             cx.spawn(async move |cx| {
                 // It is only cancelled when the thread could not start. The defaults work too.
                 let ready = ready.await;
-                let (files, services, mut ahead, no_mica) = ready.unwrap_or_else(|_| {
-                    let files = Files::default();
-                    let services = Services::new(platform, files.connections.clone(), journal);
-                    (files, services, Ahead::default(), Some("nobody could ask"))
-                });
+                let (files, services, mut ahead, no_mica, offer, later) =
+                    ready.unwrap_or_else(|_| {
+                        let files = Files::default();
+                        let services = Services::new(platform, files.connections.clone(), journal);
+                        let no_mica = Some("nobody could ask");
+                        (
+                            files,
+                            services,
+                            Ahead::default(),
+                            no_mica,
+                            Offer::Nothing,
+                            None,
+                        )
+                    });
                 // Most folders have been read by now. The window then opens with its rows, and not empty.
                 let at_most = cx.background_executor().timer(FIRST_ROWS);
                 ahead.first_rows(at_most).await;
@@ -133,6 +143,7 @@ fn main() {
                         open_gallery(cx);
                     } else {
                         ahead.hand_over(cx);
+                        init_offer(offer, cx);
                         let first = open_workbench(&services, files.views, &cache, launch, cx);
                         if let Some(listener) = listener {
                             open_for_others(listener, first, cx);
@@ -141,6 +152,11 @@ fn main() {
                         }
                     }
                 });
+                if let Some(later) = later
+                    && let Ok(offer) = later.await
+                {
+                    cx.update(|cx| offer_late(offer, cx));
+                }
             })
             .detach();
         });
@@ -188,8 +204,16 @@ const FIRST_ROWS: Duration = Duration::from_millis(20);
 const HOLD_BACK: Duration = Duration::from_secs(2);
 
 /// What a thread of its own makes while GPUI starts: the files, the engines, the folder of the first tab, which is being
-/// read already, and why Windows draws no Mica, if it doesn't.
-type Ready = (Files, Services, Ahead, Option<&'static str>);
+/// read already, why Windows draws no Mica, if it doesn't, and what the card of the first start says. That can come once
+/// more, after the window is there.
+type Ready = (
+    Files,
+    Services,
+    Ahead,
+    Option<&'static str>,
+    Offer,
+    Option<oneshot::Receiver<Offer>>,
+);
 
 /// Starts that thread. The other handle is for the end of Bex.
 fn read_files(
@@ -221,7 +245,24 @@ fn read_files(
             );
             // Nobody waits any more when Bex could not start.
             let no_mica = services.platform.system.no_mica();
-            sender.send((files, services, ahead, no_mica)).ok();
+            let offer = if layout_words().contains(&"no-offer".to_owned()) {
+                Offer::Off
+            } else {
+                look_for_offer(&files.saved, &launch)
+            };
+            perf::mark("offer known");
+            let (say_later, later) = oneshot::channel();
+            let is_open = offer == Offer::Later;
+            let saved = files.saved.clone();
+            let ready = (
+                files,
+                services,
+                ahead,
+                no_mica,
+                offer,
+                is_open.then_some(later),
+            );
+            sender.send(ready).ok();
             log::info!("{}", bex_platform::which_windows());
             bex_platform::process::wait_for_first_frame();
             find_places();
@@ -231,6 +272,9 @@ fn read_files(
                 Ok(true) => log::info!("Win+E opens this bex.exe now: the one before is gone"),
                 Ok(false) => {}
                 Err(error) => log::warn!("Win+E: {error}"),
+            }
+            if is_open {
+                say_later.send(look_for_offer_again(&saved)).ok();
             }
         });
     if let Err(error) = spawned {
@@ -255,17 +299,23 @@ fn first_folder(saved: &SavedFiles, launch: &LaunchRequest) -> Option<Location> 
     (tab.kind == bex_browser::KIND).then(|| place.0.clone())
 }
 
+/// The words of `BEX_LAYOUT`.
+fn layout_words() -> Vec<String> {
+    let layout = std::env::var("BEX_LAYOUT").unwrap_or_default();
+    layout.split(',').map(|word| word.trim().into()).collect()
+}
+
 /// `BEX_THEME` and `BEX_LAYOUT`.
 fn apply_variables(cx: &mut App) {
     for_this_run(cx, |cx| {
         if let Ok(choice) = std::env::var("BEX_THEME") {
             Theme::set_choice(ThemeChoice::parse(&choice), cx);
         }
-        let layout = std::env::var("BEX_LAYOUT").unwrap_or_default();
         ShellLayout::update(cx, |shell| {
-            for word in layout.split(',').map(str::trim) {
-                match word {
-                    "" => {}
+            for word in layout_words() {
+                match word.as_str() {
+                    // It was heard when the settings were read.
+                    "" | "no-offer" => {}
                     "top" => shell.side_tabs = false,
                     "side" => (shell.side_tabs, shell.tabs_collapsed) = (true, false),
                     "collapsed" => (shell.side_tabs, shell.tabs_collapsed) = (true, true),

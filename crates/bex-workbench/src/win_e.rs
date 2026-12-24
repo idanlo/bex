@@ -1,10 +1,13 @@
-//! "Open Bex with Win+E". Windows keeps this setting, not Bex, so it is asked whenever the page comes to the front.
+//! "Open Bex with Win+E": the row in Settings, and what it shares with the card of the first start ([`crate::offer`]).
+//!
+//! Windows keeps this setting, not Bex, so it is asked whenever the page comes to the front. Whoever changes it, the
+//! answer lands here, so that the row and the card never say two different things.
 
 use bex_core::error::{Error, ErrorKind, Result};
 use bex_platform::win_e::{self, Opens};
-use gpui::{App, AppContext as _, Global, SharedString};
+use gpui::{App, AppContext as _, Global, SharedString, Task};
 
-use super::{SettingRow, settings_rows_changed};
+use crate::{SettingRow, offer, settings_rows_changed};
 
 const ID: &str = "wine";
 const NAME: &str = "Open Bex with Win+E";
@@ -15,16 +18,33 @@ struct WinE {
     opens: Option<Opens>,
     /// Why the last change was not made.
     problem: Option<SharedString>,
+    /// How often it was asked. An answer that was overtaken by a later one is old.
+    asked: usize,
+}
+
+/// What became of a change.
+pub(crate) struct Answer {
+    /// Who has the key now, if Windows said so.
+    pub(crate) opens: Option<Opens>,
+    /// Why the change was not made.
+    pub(crate) problem: Option<Error>,
 }
 
 impl Global for WinE {}
 
 /// Asks Windows, away from the main thread, and draws the page again when the answer is another one than before.
-pub(super) fn look(cx: &mut App) {
-    ask(|| Ok(()), cx);
+pub(crate) fn look(cx: &mut App) {
+    change(|| Ok(()), cx).detach();
 }
 
-fn ask(change: impl FnOnce() -> Result<()> + Send + 'static, cx: &mut App) {
+/// Changes who has the key, away from the main thread, and says how that ended.
+pub(crate) fn change(
+    change: impl FnOnce() -> Result<()> + Send + 'static,
+    cx: &mut App,
+) -> Task<Answer> {
+    let known = cx.default_global::<WinE>();
+    known.asked += 1;
+    let number = known.asked;
     let asked = cx.background_spawn(async move {
         let problem = change().err();
         (win_e::opens(), problem)
@@ -35,25 +55,31 @@ fn ask(change: impl FnOnce() -> Result<()> + Send + 'static, cx: &mut App) {
         if let Some(error) = &problem {
             log::warn!("Win+E: {error}");
         }
+        let answer = Answer {
+            opens: opens.ok(),
+            problem,
+        };
         cx.update(|cx| {
-            cx.set_global(WinE {
-                opens: opens.ok(),
-                problem: problem.map(|error| explain(&error)),
-            });
-            settings_rows_changed(cx);
+            let known = cx.global_mut::<WinE>();
+            if known.asked == number {
+                known.opens = answer.opens.clone();
+                known.problem = answer.problem.as_ref().map(explain);
+                settings_rows_changed(cx);
+            }
         });
+        answer
     })
-    .detach();
 }
 
-pub(super) fn row(cx: &App) -> SettingRow {
+pub(crate) fn row(cx: &App) -> SettingRow {
     let known = cx.try_global::<WinE>();
     let opens = known.and_then(|known| known.opens.as_ref());
     let problem = known.and_then(|known| known.problem.clone());
     SettingRow::new(ID, NAME)
         .explanation(problem.unwrap_or_else(|| explanation(opens)))
         .switch(opens == Some(&Opens::ThisBex), |on, _, cx| {
-            ask(if on { win_e::turn_on } else { win_e::turn_off }, cx);
+            offer::answered_in_settings(cx);
+            change(if on { win_e::turn_on } else { win_e::turn_off }, cx).detach();
         })
 }
 
@@ -87,7 +113,7 @@ fn explanation(opens: Option<&Opens>) -> SharedString {
 }
 
 /// Why it did not work.
-fn explain(error: &Error) -> SharedString {
+pub(crate) fn explain(error: &Error) -> SharedString {
     match (error.kind(), error.text()) {
         (ErrorKind::AccessDenied, _) => "Windows doesn't let Bex change this. It may be locked by your company.".into(),
         (ErrorKind::TooLong, _) => {

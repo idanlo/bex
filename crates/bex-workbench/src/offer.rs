@@ -1,0 +1,1040 @@
+//! The card at the first start, which offers to open Bex with Win+E (ux-spec.md, section 18).
+//!
+//! What it shows is found out while Bex starts, on the thread that reads the settings: [`look`], and once more
+//! [`look_again`] when the start may have changed who has the key. The main thread only ever gets the answer.
+
+use bex_core::error::{Error, ErrorKind, Result};
+use bex_platform::win_e::{self, ExePlace, Opens};
+use bex_settings::{Settings, State, WinEOffer};
+use bex_ui::{
+    ActiveTheme as _, BODY_STRONG, Button, ControlExt as _, Fonts, LIST, Theme, TooltipExt as _,
+    TooltipPlacement, TypeExt as _, label_text_width, metrics,
+    motion::{self, Entrance},
+    wrapped_lines,
+};
+use gpui::{
+    App, BoxShadow, Context, Div, EventEmitter, FocusHandle, Global, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Pixels, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
+    prelude::FluentBuilder as _, px,
+};
+
+use crate::{
+    AppSettings, AppState, LaunchRequest, OverlayStack, SavedFiles, Workbench,
+    actions::Dismiss,
+    context, keymap,
+    win_e::{Answer, change, explain},
+};
+
+/// The command of Alt+E.
+pub(crate) const COMMAND: &str = "offer.wine.on";
+const NAME: &str = "Open Bex with Win+E";
+/// Also among the closed sections of `state.json`, see [`mark_in`].
+const CLOSED: &str = "offer.wine";
+
+// Numbers of design-language.md section 7, "Card at the first start".
+
+const PADDING: (Pixels, Pixels) = (metrics::SPACE_L, metrics::SPACE_M);
+/// Narrower than this, the buttons go below the text.
+const NARROW: Pixels = px(760.);
+const TEXT_WIDTH: Pixels = px(640.);
+const TEXT_GAP: Pixels = px(2.);
+const KEY_SIZE: Pixels = px(28.);
+const KEY_PADDING: Pixels = px(7.);
+/// A path in the second text is shortened when that would need more lines than these.
+const LINES: usize = 3;
+
+/// What a start of Bex found out about the offer.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Offer {
+    /// Neither shown nor remembered, for tests: `no-offer`.
+    Off,
+    /// There is none.
+    Nothing,
+    /// Another copy of Bex has the key, and it may be gone. [`look_again`] after [`win_e::follow_move`].
+    Later,
+    /// The card says this.
+    Card(Case),
+}
+
+/// What the card is about when it comes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Case {
+    /// The key is the program's that it names, and this Bex could have it.
+    Key(Opens),
+    /// This `bex.exe` is somewhere from where it can't always be started.
+    Place(ExePlace),
+}
+
+/// Finds out whether the card is to be shown at this start. For the thread that reads the settings: it blocks for
+/// microseconds, touches no file and asks no server.
+pub fn look(files: &SavedFiles, launch: &LaunchRequest) -> Offer {
+    find(files, !launch.open.is_empty(), false)
+}
+
+/// The same once more, after a `bex.exe` that was moved has got its key back. Only after [`Offer::Later`].
+pub fn look_again(files: &SavedFiles) -> Offer {
+    find(files, false, true)
+}
+
+fn find(files: &SavedFiles, has_places: bool, settled: bool) -> Offer {
+    let mark = mark_in(&files.settings(), &files.state());
+    let start = Start {
+        mark,
+        has_places,
+        crashed: files.state().running,
+        settled,
+    };
+    match decide(start, win_e::opens, win_e::keys_are_off, win_e::place) {
+        Decision::Offer(offer) => offer,
+        Decision::Answered => {
+            files.remember_offer(WinEOffer::Answered);
+            Offer::Nothing
+        }
+    }
+}
+
+/// What is known without asking Windows.
+#[derive(Clone, Copy)]
+struct Start {
+    mark: WinEOffer,
+    /// Somebody wants a certain place, and not to be asked something.
+    has_places: bool,
+    crashed: bool,
+    /// A Bex that was moved has its key back.
+    settled: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Decision {
+    Offer(Offer),
+    /// Win+E opens this Bex, so there is nothing left to ask.
+    Answered,
+}
+
+fn decide(
+    start: Start,
+    opens: impl FnOnce() -> Result<Opens>,
+    keys_are_off: impl FnOnce() -> bool,
+    place: impl FnOnce() -> Result<ExePlace>,
+) -> Decision {
+    let nothing = Decision::Offer(Offer::Nothing);
+    if start.mark == WinEOffer::Answered {
+        return nothing;
+    }
+    let opens = match opens() {
+        Ok(Opens::ThisBex) => return Decision::Answered,
+        Ok(opens) => opens,
+        Err(error) => {
+            log::warn!("Win+E: {error}");
+            return nothing;
+        }
+    };
+    if start.has_places || start.crashed || keys_are_off() {
+        return nothing;
+    }
+    if matches!(opens, Opens::OtherBex(_)) && !start.settled {
+        return Decision::Offer(Offer::Later);
+    }
+    let case = match place() {
+        Ok(ExePlace::Good) => Case::Key(opens),
+        // It was told so, and nothing has changed.
+        Ok(_) if start.mark == WinEOffer::BadPlace => return nothing,
+        Ok(place) => Case::Place(place),
+        Err(error) => {
+            log::warn!("where bex.exe is: {error}");
+            return nothing;
+        }
+    };
+    Decision::Offer(Offer::Card(case))
+}
+
+/// The mark. A Bex from before the card leaves out what it doesn't know when it writes `settings.json`, so "never again"
+/// is in `state.json` too, in a list of names that every Bex keeps as it is.
+fn mark_in(settings: &Settings, state: &State) -> WinEOffer {
+    if state.closed_sections.iter().any(|id| id == CLOSED) {
+        return WinEOffer::Answered;
+    }
+    settings.win_e_offer
+}
+
+/// Writes the mark down. It takes [`set_mark_in_state`] too.
+pub(crate) fn set_mark(mark: WinEOffer, settings: &mut Settings) {
+    settings.win_e_offer = mark;
+}
+
+/// The other half of [`set_mark`].
+pub(crate) fn set_mark_in_state(mark: WinEOffer, state: &mut State) {
+    if mark == WinEOffer::Answered && !state.closed_sections.iter().any(|id| id == CLOSED) {
+        state.closed_sections.push(CLOSED.into());
+    }
+}
+
+/// The offer of this run.
+struct Offers {
+    /// For the first window, which takes it.
+    first: Option<Case>,
+    /// The first window.
+    window: Option<WeakEntity<Workbench>>,
+    off: bool,
+}
+
+impl Global for Offers {}
+
+/// Gives the first window the card. Call it before that window is opened.
+pub fn init_offer(offer: Offer, cx: &mut App) {
+    cx.set_global(Offers {
+        off: offer == Offer::Off,
+        first: match offer {
+            Offer::Card(case) => Some(case),
+            _ => None,
+        },
+        window: None,
+    });
+}
+
+/// Brings the card into the first window, if there is something to offer, when that window is there already.
+pub fn offer_late(offer: Offer, cx: &mut App) {
+    let window = cx.try_global::<Offers>().and_then(|all| all.window.clone());
+    if let (Offer::Card(case), Some(window)) = (offer, window) {
+        window
+            .update(cx, |workbench, cx| workbench.offer_late(case, cx))
+            .ok();
+    }
+}
+
+/// What the first window has to show. A window that is made later gets nothing.
+pub(crate) fn claim(window: WeakEntity<Workbench>, cx: &mut App) -> Option<Case> {
+    if !cx.has_global::<Offers>() {
+        return None;
+    }
+    let offers = cx.global_mut::<Offers>();
+    if offers.window.is_none() {
+        offers.window = Some(window);
+    }
+    offers.first.take()
+}
+
+/// Remembers the answer.
+fn remember(mark: WinEOffer, cx: &mut App) {
+    if cx.try_global::<Offers>().is_some_and(|offers| offers.off) {
+        return;
+    }
+    AppSettings::update(cx, |settings| set_mark(mark, settings));
+    AppState::update(cx, |state| set_mark_in_state(mark, state));
+}
+
+/// The switch in Settings was used. That is an answer too, and the card would now say something that is not so.
+pub(crate) fn answered_in_settings(cx: &mut App) {
+    remember(WinEOffer::Answered, cx);
+    for workbench in Workbench::all(cx) {
+        workbench.update(cx, |workbench, cx| workbench.drop_offer(cx));
+    }
+}
+
+/// What the card says now.
+#[derive(Clone, Debug, PartialEq)]
+enum Now {
+    Asks(Case),
+    Done {
+        before: Opens,
+        in_downloads: bool,
+    },
+    Failed {
+        /// "Undo" did, not the yes.
+        undo: bool,
+        holder: Opens,
+        error: Error,
+    },
+}
+
+/// The button before "Not now".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Main {
+    On,
+    Undo,
+    Retry,
+    Show,
+}
+
+impl Main {
+    fn id_and_text(self) -> (&'static str, &'static str) {
+        match self {
+            Self::On => (COMMAND, NAME),
+            Self::Undo => ("offer.wine.undo", "Undo"),
+            Self::Retry => ("offer.wine.retry", "Try again"),
+            Self::Show => ("offer.wine.show", "Show bex.exe"),
+        }
+    }
+}
+
+impl Now {
+    fn main(&self) -> Option<Main> {
+        match self {
+            Self::Asks(Case::Key(_)) => Some(Main::On),
+            Self::Asks(Case::Place(_)) => Some(Main::Show),
+            Self::Done { .. } => Some(Main::Undo),
+            // What a company has locked stays locked.
+            Self::Failed {
+                undo: false, error, ..
+            } if error.kind() == ErrorKind::AccessDenied => None,
+            Self::Failed { .. } => Some(Main::Retry),
+        }
+    }
+
+    fn close(&self) -> &'static str {
+        match self {
+            Self::Asks(_) => "Not now",
+            _ => "Close",
+        }
+    }
+
+    fn first_line(&self) -> String {
+        match self {
+            Self::Asks(Case::Place(place)) => match place {
+                ExePlace::Temporary => "Win+E can open Bex once bex.exe has a place to stay.",
+                ExePlace::TooLong => "Win+E can open Bex once bex.exe has a shorter path.",
+                _ => "Win+E can open Bex once bex.exe is on this PC.",
+            }
+            .into(),
+            Self::Asks(Case::Key(holder)) => match holder {
+                Opens::Other(_) => {
+                    format!("Win+E opens {} now. It can open Bex instead.", name(holder))
+                }
+                Opens::OtherBex(_) => {
+                    "Win+E opens another copy of Bex now. It can open this one instead.".into()
+                }
+                _ => "Win+E can open Bex instead of File Explorer.".into(),
+            },
+            Self::Done { .. } => "Win+E opens Bex now.".into(),
+            Self::Failed { undo: true, .. } => "Win+E still opens Bex.".into(),
+            Self::Failed { holder, .. } => format!("Win+E still opens {}.", name(holder)),
+        }
+    }
+
+    /// The place in the second text, which can be long.
+    fn path(&self) -> Option<String> {
+        match self {
+            Self::Asks(Case::Place(ExePlace::Network(place) | ExePlace::Removable(place))) => {
+                Some(place.clone())
+            }
+            Self::Asks(Case::Key(Opens::OtherBex(exe))) => Some(exe.display().to_string()),
+            _ => None,
+        }
+    }
+
+    fn second_text(&self, path: &str) -> String {
+        const COPY: &str =
+            "Copy bex.exe to a folder on this PC and start it there: Bex then asks again.";
+        match self {
+            Self::Asks(Case::Place(place)) => match place {
+                ExePlace::Temporary => format!(
+                    "It runs from a temporary folder now, as it does when it is started inside a zip, and Windows may \
+                     empty that. {COPY}"
+                ),
+                ExePlace::Network(_) => format!(
+                    "It runs from {path} now. From there Win+E would be slow, and do nothing while the network is away. \
+                     {COPY}"
+                ),
+                ExePlace::Removable(_) => format!(
+                    "It runs from {path} now. Win+E would do nothing while that drive is away. {COPY}"
+                ),
+                ExePlace::TooLong | ExePlace::Good => {
+                    "Windows can't start it with Win+E from a path this long. Move bex.exe to a folder with a shorter \
+                     one and start it there: Bex then asks again."
+                        .into()
+                }
+            },
+            Self::Asks(Case::Key(Opens::OtherBex(_))) => {
+                format!("The other one is {path}. This changes Windows for you only.")
+            }
+            Self::Asks(Case::Key(_)) => {
+                "It changes Windows for you only. The taskbar's File Explorer button opens Bex too, the one in Start \
+                 doesn't. On a company PC, ask IT first: security software may report it."
+                    .into()
+            }
+            Self::Done {
+                before,
+                in_downloads,
+            } => {
+                let undo = match before {
+                    Opens::Other(program) if program.is_empty() => {
+                        "Undo puts the other program back, here or later in Settings, Startup.".into()
+                    }
+                    Opens::Other(program) => {
+                        format!("Undo puts {program} back, here or later in Settings, Startup.")
+                    }
+                    _ => "Undo this here, or later in Settings, Startup.".to_owned(),
+                };
+                let place = if *in_downloads {
+                    ", which is in Downloads now"
+                } else {
+                    ""
+                };
+                format!(
+                    "So does the File Explorer button on the taskbar. {undo} Turn it off there before you delete \
+                     bex.exe{place}."
+                )
+            }
+            Self::Failed { error, .. } => explain(error).into(),
+        }
+    }
+}
+
+/// The program that has the key, in the middle of a sentence.
+fn name(holder: &Opens) -> &str {
+    match holder {
+        Opens::FileExplorer => "File Explorer",
+        Opens::ThisBex => "Bex",
+        Opens::OtherBex(_) => "another copy of Bex",
+        Opens::Other(program) if program.is_empty() => "another program",
+        Opens::Other(program) => program,
+    }
+}
+
+/// What the window has to do for the card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OfferEvent {
+    /// Its words changed, and with them perhaps its height.
+    Changed,
+    /// "Show bex.exe".
+    ShowExe,
+    /// It was answered or closed. The status bar says the rest.
+    Closed(Option<&'static str>),
+}
+
+/// The card.
+pub(crate) struct OfferCard {
+    now: Now,
+    /// Windows is being asked. For a frame or two.
+    working: bool,
+    focus: FocusHandle,
+    main: FocusHandle,
+    close: FocusHandle,
+    /// Of a card that came after the first frame.
+    entrance: Option<Entrance>,
+    laid_out: Option<(Pixels, f32, Laid)>,
+}
+
+/// How the card fills its place.
+#[derive(Clone)]
+struct Laid {
+    narrow: bool,
+    text_width: Pixels,
+    height: Pixels,
+    second: SharedString,
+    /// All of the second text, when it had to be shortened.
+    whole: Option<SharedString>,
+    main_width: Pixels,
+    close_width: Pixels,
+}
+
+impl EventEmitter<OfferEvent> for OfferCard {}
+
+impl OfferCard {
+    pub(crate) fn new(case: Case, is_late: bool, cx: &mut Context<Self>) -> Self {
+        Self {
+            now: Now::Asks(case),
+            working: false,
+            focus: cx.focus_handle(),
+            main: cx.focus_handle().tab_index(0).tab_stop(true),
+            close: cx.focus_handle().tab_index(0).tab_stop(true),
+            entrance: is_late.then(Entrance::new),
+            laid_out: None,
+        }
+    }
+
+    pub(crate) fn focus_handle(&self) -> &FocusHandle {
+        &self.focus
+    }
+
+    /// Where F6 leads.
+    pub(crate) fn first_button(&self) -> &FocusHandle {
+        match self.now.main() {
+            Some(_) => &self.main,
+            None => &self.close,
+        }
+    }
+
+    /// Whether Alt+E means something.
+    pub(crate) fn offers_switch(&self) -> bool {
+        self.now.main() == Some(Main::On) && !self.working
+    }
+
+    /// The yes was heard, so the card has nothing more to ask.
+    pub(crate) fn is_done(&self) -> bool {
+        matches!(self.now, Now::Done { .. })
+    }
+
+    /// The window drew its first frame with the card in it, or something else came in between: it doesn't arrive again.
+    pub(crate) fn has_arrived(&mut self) {
+        self.entrance = None;
+    }
+
+    fn say(&mut self, now: Now, cx: &mut Context<Self>) {
+        self.now = now;
+        self.laid_out = None;
+        // The new text is the feedback, on the next frame.
+        self.entrance = None;
+        cx.emit(OfferEvent::Changed);
+        cx.notify();
+    }
+
+    /// Alt+E, and the button.
+    pub(crate) fn turn_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.change(true, false, window, cx);
+    }
+
+    fn change(&mut self, on: bool, by_keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.working, true) {
+            return;
+        }
+        cx.notify();
+        let changing = change(if on { win_e::turn_on } else { win_e::turn_off }, cx);
+        let in_downloads = cx
+            .background_executor()
+            .spawn(async move { on && win_e::is_in_downloads() });
+        cx.spawn_in(window, async move |card, cx| {
+            let (answer, in_downloads) = (changing.await, in_downloads.await);
+            card.update_in(cx, |card, window, cx| {
+                card.changed(on, answer, in_downloads, cx);
+                // On "Close" or "Not now", where a second Enter does no harm.
+                if by_keyboard && card.focus.contains_focused(window, cx) {
+                    window.focus(&card.close, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn changed(&mut self, on: bool, answer: Answer, in_downloads: bool, cx: &mut Context<Self>) {
+        self.working = false;
+        let before = match &self.now {
+            Now::Asks(Case::Key(holder)) | Now::Failed { holder, .. } => holder.clone(),
+            Now::Done { before, .. } => before.clone(),
+            Now::Asks(Case::Place(_)) => Opens::FileExplorer,
+        };
+        let is_on = answer.opens.as_ref() == Some(&Opens::ThisBex);
+        let now = match answer.opens {
+            Some(_) if on && is_on => {
+                remember(WinEOffer::Answered, cx);
+                Now::Done {
+                    before,
+                    in_downloads,
+                }
+            }
+            Some(opens) if !on && !is_on => Now::Asks(Case::Key(opens)),
+            opens => Now::Failed {
+                undo: !on,
+                holder: if on { opens.unwrap_or(before) } else { before },
+                error: answer
+                    .problem
+                    .unwrap_or_else(|| Error::new(ErrorKind::Other)),
+            },
+        };
+        self.say(now, cx);
+    }
+
+    fn press_main(&mut self, by_keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match (self.now.main(), &self.now) {
+            (Some(Main::On), _) => self.change(true, by_keyboard, window, cx),
+            (Some(Main::Undo), _) => self.change(false, by_keyboard, window, cx),
+            (Some(Main::Retry), Now::Failed { undo, .. }) => {
+                self.change(!undo, by_keyboard, window, cx);
+            }
+            (Some(Main::Show), _) => cx.emit(OfferEvent::ShowExe),
+            _ => {}
+        }
+        if !by_keyboard {
+            OverlayStack::of(window, cx).update(cx, |stack, cx| stack.was_answered(cx));
+        }
+    }
+
+    fn press_close(&mut self, by_keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (mark, then) = match &self.now {
+            Now::Asks(Case::Place(_)) => (
+                WinEOffer::BadPlace,
+                Some("Bex asks again when bex.exe is in a better place."),
+            ),
+            Now::Asks(Case::Key(_)) => (
+                WinEOffer::Answered,
+                Some("You can turn this on in Settings, Startup."),
+            ),
+            Now::Done { .. } | Now::Failed { .. } => (WinEOffer::Answered, None),
+        };
+        remember(mark, cx);
+        cx.emit(OfferEvent::Closed(then));
+        if !by_keyboard {
+            OverlayStack::of(window, cx).update(cx, |stack, cx| stack.was_answered(cx));
+        }
+    }
+
+    /// Lays the card out for this width and says how high it is.
+    pub(crate) fn fit(&mut self, width: Pixels, window: &Window, cx: &App) -> Pixels {
+        let theme = cx.theme();
+        let scale = theme.fonts.scale;
+        if let Some((for_width, for_scale, laid)) = &self.laid_out
+            && (*for_width, *for_scale) == (width, scale)
+        {
+            return laid.height;
+        }
+        let laid = lay_out(&self.now, width, &theme, window);
+        let height = laid.height;
+        self.laid_out = Some((width, scale, laid));
+        height
+    }
+
+    fn button(&self, main: Main, laid: &Laid, cx: &mut Context<Self>) -> Div {
+        let (id, text) = main.id_and_text();
+        let second = laid.whole.as_ref().unwrap_or(&laid.second);
+        let keys = keymap::shortcut(COMMAND, cx).filter(|_| main == Main::On);
+        let description = match &keys {
+            Some(keys) => format!("{second} {keys}").into(),
+            None => second.clone(),
+        };
+        div().flex().w(laid.main_width).child(
+            Button::new(id, text)
+                .accent(main == Main::On)
+                .disabled(self.working)
+                .fill_width()
+                .description(description)
+                .shortcut(keys)
+                .track_focus(&self.main)
+                .keep_focus_on_click()
+                .on_press(cx.listener(|card, press: &bex_ui::Press, window, cx| {
+                    card.press_main(press.by_keyboard(), window, cx);
+                })),
+        )
+    }
+
+    fn close_button(&self, first: &str, laid: &Laid, cx: &mut Context<Self>) -> Div {
+        let text = self.now.close();
+        let button = Button::new("offer.close", text)
+            .disabled(self.working)
+            .fill_width()
+            .track_focus(&self.close)
+            .keep_focus_on_click()
+            .on_press(cx.listener(|card, press: &bex_ui::Press, window, cx| {
+                card.press_close(press.by_keyboard(), window, cx);
+            }));
+        // The keyboard is here after a yes, and nothing else says how that ended.
+        let button = match &self.now {
+            Now::Asks(_) => button,
+            _ => button.description(format!("{first} {}", laid.second)),
+        };
+        div().flex().w(laid.close_width).child(button)
+    }
+}
+
+/// "Win" and "E", as wide as they are drawn.
+fn keys(fonts: &Fonts, window: &Window) -> [(SharedString, Pixels); 2] {
+    ["Win", "E"].map(|key| {
+        let key = SharedString::from(key);
+        let width = label_text_width(&key, fonts, window);
+        let width = width + (KEY_PADDING + metrics::STROKE_WIDTH) * 2.;
+        (key, width.max(KEY_SIZE))
+    })
+}
+
+fn lay_out(now: &Now, width: Pixels, theme: &Theme, window: &Window) -> Laid {
+    let fonts = &theme.fonts;
+    let natural = |text: &str| Button::new("", text.to_owned()).natural_width(fonts, window);
+    let main_width = (now.main()).map_or(px(0.), |main| natural(main.id_and_text().1));
+    let close_width = natural(now.close());
+    let narrow = width < NARROW;
+    let keys: Pixels = keys(fonts, window)
+        .iter()
+        .fold(metrics::SPACE_XS, |sum, (_, width)| sum + *width);
+    let mut room = width - PADDING.0 * 2. - keys;
+    if narrow {
+        room -= metrics::SPACE_S;
+    } else {
+        room -= metrics::SPACE_L + metrics::SPACE_XL + close_width;
+        if main_width > px(0.) {
+            room -= main_width + metrics::SPACE_S;
+        }
+    }
+    let text_width = room.clamp(px(1.), TEXT_WIDTH);
+
+    let (strong, list) = (BODY_STRONG.scaled(fonts.scale), LIST.scaled(fonts.scale));
+    let lines = |text: &str| {
+        let text = SharedString::from(text.to_owned());
+        wrapped_lines(&text, &fonts.small, list, text_width, window)
+    };
+    let path = now.path().unwrap_or_default();
+    let whole = now.second_text(&path);
+    let second = shorten(
+        &path,
+        |path| now.second_text(path),
+        |text| lines(text) <= LINES,
+    );
+    let first = SharedString::from(now.first_line());
+    let text_height = strong.line_height
+        * wrapped_lines(&first, &fonts.text, strong, text_width, window) as f32
+        + TEXT_GAP
+        + list.line_height * lines(&second) as f32;
+    let button = theme.sizes.control_height;
+    let inside = if narrow {
+        text_height + metrics::SPACE_M + button
+    } else {
+        text_height.max(button).max(KEY_SIZE)
+    };
+    Laid {
+        narrow,
+        text_width,
+        height: metrics::STROKE_WIDTH + PADDING.1 * 2. + inside,
+        whole: (whole != second).then(|| whole.into()),
+        second: second.into(),
+        main_width,
+        close_width,
+    }
+}
+
+/// The text with as much of the path as fits. What is left out is in the middle: the disk and the end say most.
+fn shorten(path: &str, text: impl Fn(&str) -> String, fits: impl Fn(&str) -> bool) -> String {
+    let whole = text(path);
+    if fits(&whole) {
+        return whole;
+    }
+    let letters: Vec<char> = path.chars().collect();
+    let mut keep = letters.len();
+    loop {
+        keep = keep * 9 / 10;
+        let head = keep / 2;
+        let tail = &letters[letters.len() - (keep - head)..];
+        let short: String = letters[..head]
+            .iter()
+            .chain(['\u{2026}'].iter())
+            .chain(tail)
+            .collect();
+        let text = text(&short);
+        if keep == 0 || fits(&text) {
+            return text;
+        }
+    }
+}
+
+impl Render for OfferCard {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let colors = theme.colors;
+        let laid = match &self.laid_out {
+            Some((.., laid)) => laid.clone(),
+            None => lay_out(&self.now, window.viewport_size().width, &theme, window),
+        };
+        let first = SharedString::from(self.now.first_line());
+        let whole = laid.whole.clone().unwrap_or_else(|| laid.second.clone());
+
+        let keys = div().flex().flex_none().gap(metrics::SPACE_XS).children(
+            keys(&theme.fonts, window).map(|(key, width)| {
+                // The lower edge is the thickness of the key. A border has one colour, so that edge is painted inside it.
+                let edge = BoxShadow::new(
+                    px(0.),
+                    -metrics::STROKE_WIDTH_THICK,
+                    colors.control_strong_stroke_color_default,
+                );
+                div()
+                    .w(width)
+                    .h(KEY_SIZE)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(metrics::CONTROL_CORNER_RADIUS)
+                    .bg(colors.control_fill_color_default)
+                    .border_1()
+                    .border_color(colors.control_stroke_color_default)
+                    .shadow(vec![edge.inset()])
+                    .type_group_label(&theme.fonts)
+                    .child(key)
+            }),
+        );
+        let text = div()
+            .relative()
+            .flex_none()
+            .w(laid.text_width)
+            .flex()
+            .flex_col()
+            .gap(TEXT_GAP)
+            .child(
+                div()
+                    .control("offer.wine", Role::Label, first.clone())
+                    .type_body_strong(&theme.fonts)
+                    .child(first.clone()),
+            )
+            .child(
+                div()
+                    .control("offer.wine.text", Role::Label, whole.clone())
+                    .relative()
+                    .text_color(colors.text_fill_color_secondary)
+                    .child(laid.second.clone())
+                    .when_some(laid.whole.clone(), |line, whole| {
+                        line.tooltip_text("offer.wine.text", whole, TooltipPlacement::Above)
+                    }),
+            );
+        let main = self.now.main().map(|main| self.button(main, &laid, cx));
+        let close = self.close_button(&first, &laid, cx);
+        let buttons = div()
+            .flex()
+            .flex_none()
+            .gap(metrics::SPACE_S)
+            .children(main)
+            .child(close);
+
+        let card = div()
+            .control("offer", Role::Region, first)
+            .aria_description(whole)
+            .key_context(context::OFFER)
+            .track_focus(&self.focus)
+            // Whatever is clicked here, the keyboard stays in the list.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_action(cx.listener(|_, _: &Dismiss, window, cx| {
+                if let Some(workbench) = Workbench::of(window, cx) {
+                    workbench.update(cx, |workbench, cx| {
+                        workbench.focus_pane(crate::Pane::Content, window, cx);
+                    });
+                }
+            }))
+            .size_full()
+            .px(PADDING.0)
+            .py(PADDING.1)
+            .border_t_1()
+            .border_color(colors.divider_stroke_color_default)
+            .type_list(&theme.fonts)
+            .flex()
+            .items_start()
+            .child(keys);
+        let card = if laid.narrow {
+            card.gap(metrics::SPACE_S).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(metrics::SPACE_M)
+                    .child(text)
+                    .child(buttons),
+            )
+        } else {
+            card.child(text.ml(metrics::SPACE_L))
+                .child(div().flex_1())
+                .child(buttons)
+        };
+        match &self.entrance {
+            Some(entrance) if entrance.progress() < 1. && !cx.reduce_motion() => entrance.fade_in(
+                "offer.arrives",
+                motion::DURATION_DIALOG_IN,
+                None,
+                Vec::new(),
+                card,
+            ),
+            _ => card.into_any_element(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIRST: Start = Start {
+        mark: WinEOffer::NotYet,
+        has_places: false,
+        crashed: false,
+        settled: false,
+    };
+
+    fn found(start: Start, opens: Opens, place: ExePlace) -> Decision {
+        decide(start, || Ok(opens), || false, || Ok(place))
+    }
+
+    fn other_bex() -> Opens {
+        Opens::OtherBex(r"D:\Tools\bex.exe".into())
+    }
+
+    fn card(case: Case) -> Decision {
+        Decision::Offer(Offer::Card(case))
+    }
+
+    #[test]
+    fn it_is_offered_until_there_is_an_answer() {
+        let nothing = Decision::Offer(Offer::Nothing);
+        for holder in [Opens::FileExplorer, Opens::Other("Files.exe".into())] {
+            let ask = |start| found(start, holder.clone(), ExePlace::Good);
+            assert_eq!(ask(FIRST), card(Case::Key(holder.clone())));
+            for start in [
+                Start {
+                    mark: WinEOffer::Answered,
+                    ..FIRST
+                },
+                Start {
+                    has_places: true,
+                    ..FIRST
+                },
+                Start {
+                    crashed: true,
+                    ..FIRST
+                },
+            ] {
+                assert_eq!(ask(start), nothing);
+            }
+        }
+        let off = decide(
+            FIRST,
+            || Ok(Opens::FileExplorer),
+            || true,
+            || Ok(ExePlace::Good),
+        );
+        assert_eq!(off, nothing, "Win+E does nothing on that PC");
+        let failed = || Err(Error::new(ErrorKind::AccessDenied));
+        let unread = decide(FIRST, failed, || false, || Ok(ExePlace::Good));
+        assert_eq!(unread, nothing, "the next start asks again");
+    }
+
+    #[test]
+    fn an_answer_costs_no_question_to_windows() {
+        let start = Start {
+            mark: WinEOffer::Answered,
+            ..FIRST
+        };
+        decide(
+            start,
+            || unreachable!(),
+            || unreachable!(),
+            || unreachable!(),
+        );
+    }
+
+    #[test]
+    fn who_has_the_key_already_is_not_asked() {
+        for has_places in [false, true] {
+            for mark in [WinEOffer::NotYet, WinEOffer::BadPlace] {
+                let start = Start {
+                    has_places,
+                    mark,
+                    ..FIRST
+                };
+                let found = found(start, Opens::ThisBex, ExePlace::Temporary);
+                assert_eq!(found, Decision::Answered);
+            }
+        }
+    }
+
+    #[test]
+    fn a_bad_place_is_said_once_and_a_good_one_asks() {
+        let stick = ExePlace::Removable("USB Drive (E:)".into());
+        let told = Start {
+            mark: WinEOffer::BadPlace,
+            ..FIRST
+        };
+        for place in [stick, ExePlace::Temporary, ExePlace::TooLong] {
+            let ask = |start| found(start, Opens::FileExplorer, place.clone());
+            assert_eq!(ask(FIRST), card(Case::Place(place.clone())));
+            assert_eq!(ask(told), Decision::Offer(Offer::Nothing));
+        }
+        let moved = found(told, Opens::FileExplorer, ExePlace::Good);
+        assert_eq!(moved, card(Case::Key(Opens::FileExplorer)));
+    }
+
+    #[test]
+    fn another_copy_is_looked_at_twice() {
+        let ask = |start| found(start, other_bex(), ExePlace::Good);
+        assert_eq!(ask(FIRST), Decision::Offer(Offer::Later));
+        let settled = Start {
+            settled: true,
+            ..FIRST
+        };
+        assert_eq!(ask(settled), card(Case::Key(other_bex())));
+    }
+
+    #[test]
+    fn what_it_says() {
+        let words = |now: Now| {
+            let path = now.path().unwrap_or_default();
+            format!("{} | {}", now.first_line(), now.second_text(&path))
+        };
+        let asks = |holder| words(Now::Asks(Case::Key(holder)));
+        assert!(asks(Opens::FileExplorer).starts_with(
+            "Win+E can open Bex instead of File Explorer. | It changes Windows for you only. The taskbar's File \
+             Explorer button opens Bex too, the one in Start doesn't. On a company PC, ask IT first"
+        ));
+        let files = Opens::Other("Files.App.Launcher.exe".into());
+        assert!(asks(files.clone()).starts_with(
+            "Win+E opens Files.App.Launcher.exe now. It can open Bex instead. | It changes Windows"
+        ));
+        assert!(asks(Opens::Other(String::new())).starts_with(
+            "Win+E opens another program now. It can open Bex instead. | It changes Windows"
+        ));
+        assert_eq!(
+            asks(other_bex()),
+            r"Win+E opens another copy of Bex now. It can open this one instead. | The other one is D:\Tools\bex.exe. This changes Windows for you only."
+        );
+        let share = ExePlace::Network(r"\\files01\tools".into());
+        assert_eq!(
+            words(Now::Asks(Case::Place(share))),
+            r"Win+E can open Bex once bex.exe is on this PC. | It runs from \\files01\tools now. From there Win+E would be slow, and do nothing while the network is away. Copy bex.exe to a folder on this PC and start it there: Bex then asks again."
+        );
+        let done = |before, in_downloads| {
+            words(Now::Done {
+                before,
+                in_downloads,
+            })
+        };
+        assert_eq!(
+            done(Opens::FileExplorer, false),
+            "Win+E opens Bex now. | So does the File Explorer button on the taskbar. Undo this here, or later in \
+             Settings, Startup. Turn it off there before you delete bex.exe."
+        );
+        let after = done(files.clone(), true);
+        assert!(after.contains(
+            "Undo puts Files.App.Launcher.exe back, here or later in Settings, Startup. Turn"
+        ));
+        assert!(after.ends_with("before you delete bex.exe, which is in Downloads now."));
+    }
+
+    #[test]
+    fn what_can_go_wrong() {
+        let failed = |undo, holder: Opens, kind| Now::Failed {
+            undo,
+            holder,
+            error: Error::new(kind),
+        };
+        let refused = failed(false, Opens::FileExplorer, ErrorKind::AccessDenied);
+        assert_eq!(refused.first_line(), "Win+E still opens File Explorer.");
+        assert_eq!(
+            refused.second_text(""),
+            "Windows doesn't let Bex change this. It may be locked by your company."
+        );
+        assert_eq!((refused.main(), refused.close()), (None, "Close"));
+        let broken = failed(false, other_bex(), ErrorKind::Other);
+        assert_eq!(
+            broken.first_line(),
+            "Win+E still opens another copy of Bex."
+        );
+        assert_eq!(broken.main(), Some(Main::Retry));
+        let undo = failed(true, Opens::FileExplorer, ErrorKind::AccessDenied);
+        assert_eq!(undo.first_line(), "Win+E still opens Bex.");
+        assert_eq!(undo.main(), Some(Main::Retry));
+    }
+
+    #[test]
+    fn a_long_path_gives_up_its_middle() {
+        let path = format!(r"D:\{}\bex.exe", "folder".repeat(20));
+        let short = shorten(&path, |path| format!("<{path}>"), |text| text.len() < 60);
+        assert!(short.starts_with(r"<D:\folder"), "{short}");
+        assert!(short.contains('\u{2026}') && short.ends_with(r"\bex.exe>"));
+        assert_eq!(shorten("a", ToOwned::to_owned, |_| true), "a");
+        assert_eq!(shorten("abc", ToOwned::to_owned, |_| false), "\u{2026}");
+    }
+
+    #[test]
+    fn an_older_bex_does_not_lose_the_answer() {
+        let (mut settings, mut state) = (Settings::default(), State::default());
+        for mark in [WinEOffer::BadPlace, WinEOffer::Answered] {
+            set_mark(mark, &mut settings);
+            set_mark_in_state(mark, &mut state);
+            assert_eq!(mark_in(&settings, &state), mark);
+        }
+        set_mark_in_state(WinEOffer::Answered, &mut state);
+        assert_eq!(state.closed_sections, ["offer.wine"]);
+        assert_eq!(mark_in(&Settings::default(), &state), WinEOffer::Answered);
+    }
+}

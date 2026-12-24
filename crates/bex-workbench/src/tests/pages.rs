@@ -7,7 +7,7 @@ use gpui::ClipboardItem;
 use super::*;
 
 impl Fixture {
-    fn run(&mut self, id: &'static str) {
+    pub(super) fn run(&mut self, id: &'static str) {
         self.cx.update(|window, cx| {
             let command = Command::find(id, cx).expect("a command");
             Workbench::run(command.action(), window, cx);
@@ -15,7 +15,7 @@ impl Fixture {
         self.settle();
     }
 
-    fn settings(&mut self) -> std::sync::Arc<bex_settings::Settings> {
+    pub(super) fn settings(&mut self) -> std::sync::Arc<bex_settings::Settings> {
         self.cx.update(|_, cx| AppSettings::get(cx))
     }
 
@@ -174,11 +174,12 @@ fn a_setting_applies_at_once(cx: &mut TestAppContext) {
     assert_eq!(fixture.settings().row_height, RowHeight::Default);
 }
 
-/// There is no registry on a Mac. What stands in for it is only used by this test.
+/// There is no registry on a Mac, and something else stands in for it.
 #[cfg(not(windows))]
 #[gpui::test]
 fn win_e_is_kept_by_windows(cx: &mut TestAppContext) {
     use bex_platform::win_e::{Opens, opens, turn_off};
+    let _key = super::offer::only_one_has_the_key();
     let mut fixture = Fixture::new(&["a"], cx);
     let before = fixture.settings();
     fixture.run("settings.open");
@@ -196,7 +197,11 @@ fn win_e_is_kept_by_windows(cx: &mut TestAppContext) {
     fixture.click("settings.wine");
     fixture.settle();
     assert_eq!(opens().unwrap(), Opens::FileExplorer);
-    assert_eq!(fixture.settings(), before, "it is not in Bex's own file");
+    let after = bex_settings::Settings {
+        win_e_offer: bex_settings::WinEOffer::Answered,
+        ..(*before).clone()
+    };
+    assert_eq!(*fixture.settings(), after, "only that nobody has to ask");
 }
 
 #[gpui::test]

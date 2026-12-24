@@ -941,6 +941,49 @@ fn a_full_list_leaves_room_for_its_folder(cx: &mut TestAppContext) {
     assert_eq!(f.tab.read_with(&f.cx, |tab, _| tab.row_at(last)), Some(5));
 }
 
+/// The workbench puts a card below the list, and says so before the list is less high.
+#[gpui::test]
+fn the_focused_row_stays_above_what_comes_from_below(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", |disk| {
+        for index in 100..300 {
+            disk.add_file(&at(&format!(r"C:\work\{index}.txt")), vec![]);
+        }
+    });
+    let height = f.listing(|list| list.scroll.0.borrow().base_handle.bounds().size.height);
+    let row_height = f.tab.read_with(&f.cx, |tab, _| tab.row_height);
+    let last_row = (height / row_height) as usize - 1;
+    let mut shrinks_at = |row: usize, scrolled: bool| {
+        f.cx.simulate_resize(size(px(1200.), px(800.)));
+        f.settle();
+        f.keys("home");
+        for _ in 0..row {
+            f.keys("down");
+        }
+        if scrolled {
+            f.listing(|list| {
+                list.scroll
+                    .scroll_to_item_strict(150, gpui::ScrollStrategy::Top)
+            });
+            f.tab.update(&mut f.cx, |_, cx| cx.notify());
+            f.settle();
+        }
+        let tab = f.tab.clone();
+        tab.update(&mut f.cx, |tab, cx| tab.keep_focused_in_view(cx));
+        f.cx.simulate_resize(size(px(1200.), px(720.)));
+        f.settle();
+        let (list, top) = f.listing(|list| {
+            let handle = list.scroll.0.borrow().base_handle.clone();
+            (handle.bounds(), -handle.offset().y)
+        });
+        (top, row_height * (row + 1) as f32 - top <= list.size.height)
+    };
+    assert_eq!(shrinks_at(1, false), (px(0.), true), "nothing moves");
+    let last = shrinks_at(last_row, false);
+    assert!(last.0 > px(0.) && last.1, "{last:?}");
+    let away = shrinks_at(1, true);
+    assert!(away.0 > px(1000.), "what is out of sight stays there");
+}
+
 #[gpui::test]
 fn columns_that_do_not_fit_are_scrolled_to(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx, r"C:\work", small);

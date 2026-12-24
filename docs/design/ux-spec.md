@@ -919,7 +919,7 @@ Nobody looks for a switch they have never heard of. So Bex offers "Open Bex with
 | `bad-place` | "Not now" on a card that says that `bex.exe` is in the wrong place | No card while `bex.exe` runs from such a place. One as soon as it runs from a good one, since that is what the card asked for |
 | `answered` | "Open Bex with Win+E" was pressed and worked; "Not now" or "Close" on any other card; the switch in Settings was used, either way; Win+E opens this `bex.exe` at a start | Never again, in no version. "Undo" doesn't change it |
 
-It is written when it happens, not when Bex closes. A change of the switch in Settings takes the card away at once.
+It is written when it happens, not when Bex closes. An older Bex that writes `settings.json` again leaves out what it doesn't know, so `answered` is also in `state.json`, as `offer.wine` in the list `closed_sections`, which every version keeps. Either one counts. A change of the switch in Settings takes the card away at once.
 
 **What it says.** A first line, a second text, and one or two buttons. The first case that applies counts.
 

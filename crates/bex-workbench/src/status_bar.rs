@@ -1,9 +1,11 @@
 //! The line at the bottom: what the current tab says about itself, and what other crates add.
 
+use std::time::Duration;
+
 use bex_ui::{ActiveTheme as _, ControlExt as _, Label, TypeExt as _, metrics};
 use gpui::{
     AnyView, App, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Render, Role, Styled as _, Subscription, WeakEntity, Window, div,
+    ParentElement as _, Render, Role, Styled as _, Subscription, Task, WeakEntity, Window, div,
 };
 
 use crate::{
@@ -12,10 +14,15 @@ use crate::{
     workbench::{Workbench, WorkbenchEvent},
 };
 
+/// How long the bar says what became of the card of the first start.
+const OFFER_STAYS: Duration = Duration::from_secs(8);
+
 /// The view.
 pub(crate) struct StatusBar {
     workbench: WeakEntity<Workbench>,
     items: Vec<(StatusSide, AnyView)>,
+    /// What became of the card of the first start, and the time until it goes.
+    offer: Option<(&'static str, Task<()>)>,
     _tab: Subscription,
 }
 
@@ -24,6 +31,7 @@ impl StatusBar {
         Self {
             workbench: workbench.downgrade(),
             items: Vec::new(),
+            offer: None,
             _tab: cx.subscribe(workbench, |_, _, event, cx| match event {
                 WorkbenchEvent::ActiveTabChanged
                 | WorkbenchEvent::ActiveTabUpdated(TabEvent::Status) => cx.notify(),
@@ -48,6 +56,20 @@ impl StatusBar {
             bar.items = items;
             cx.notify();
         });
+    }
+
+    /// Says something about the card of the first start for a while.
+    pub(crate) fn say_about_offer(&mut self, text: &'static str, cx: &mut Context<Self>) {
+        let over = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(OFFER_STAYS).await;
+            this.update(cx, |bar, cx| {
+                bar.offer = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        self.offer = Some((text, over));
+        cx.notify();
     }
 
     fn side(&self, side: StatusSide) -> Vec<AnyView> {
@@ -88,6 +110,12 @@ impl Render for StatusBar {
                     )
                     .min_w_0()
                     .child(Label::new(status.text))
+            }))
+            .children(self.offer.as_ref().map(|(text, _)| {
+                div()
+                    .control("status.offer", Role::Label, *text)
+                    .min_w_0()
+                    .child(Label::new(*text))
             }))
             .children(self.side(StatusSide::Left))
             .child(div().flex_1())
