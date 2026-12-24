@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits};
 
-use super::{Decoded, Header, MOST_PIXELS, check_size, fit};
+use super::{Decoded, Header, check_size, fit};
 use crate::{
     api::{Bitmap, ByteSource, Cancel, Fail, FileKind},
     source::WindowReader,
@@ -22,6 +22,10 @@ fn format(kind: FileKind) -> Option<ImageFormat> {
         _ => return None,
     })
 }
+
+/// Most of these decoders unpack all of a picture before it is made smaller, some with sixteen bits for each colour.
+/// Larger ones than this would push everything else out of memory.
+const MOST_UNPACKED: u64 = 512 << 20;
 
 /// Whether there is a decoder here. Elsewhere there is no other to choose.
 #[cfg(windows)]
@@ -51,7 +55,7 @@ fn open(
     let mut reader =
         ImageReader::with_format(WindowReader::new(source.clone(), cancel.clone()), format);
     let mut limits = Limits::no_limits();
-    limits.max_alloc = Some(MOST_PIXELS * 4);
+    limits.max_alloc = Some(MOST_UNPACKED);
     reader.limits(limits);
     reader.into_decoder().map_err(|e| fail(e, cancel))
 }
@@ -79,6 +83,9 @@ pub fn decode(
     let mut decoder = open(source, kind, cancel)?;
     let size = decoder.dimensions();
     check_size(size)?;
+    if decoder.total_bytes() > MOST_UNPACKED {
+        return Err(Fail::Blocked("limit"));
+    }
     let orientation = decoder.orientation().map_or(1, |o| o.to_exif());
     let mut picture = DynamicImage::from_decoder(decoder).map_err(|e| fail(e, cancel))?;
     let px = if orientation >= 5 { (px.1, px.0) } else { px };
@@ -156,6 +163,53 @@ mod tests {
             let facts = Pictures.facts(&req).unwrap();
             assert_eq!(facts[0].1.as_ref(), "400 × 300");
         }
+    }
+
+    /// A GIF of which every frame only has the part that changes. The first one too.
+    #[test]
+    fn a_frame_is_placed_on_its_canvas() {
+        let red = image::RgbImage::from_pixel(40, 30, image::Rgb([255, 0, 0]));
+        let mut gif = encode(&red.into(), ImageFormat::Gif);
+        let frame = [0x2C, 0, 0, 0, 0, 40, 0, 30, 0];
+        let at_frame = gif.windows(9).position(|w| w == frame).unwrap();
+        gif[at_frame + 1..at_frame + 5].copy_from_slice(&[50, 0, 10, 0]);
+        gif[6..10].copy_from_slice(&[100, 0, 50, 0]);
+        let req = request(gif.clone(), "a.gif", (200, 200));
+        let bitmap = load(Tier::Full, &req).unwrap();
+        assert_eq!((bitmap.width(), bitmap.height()), (100, 50));
+        for (x, y, there) in [
+            (0, 0, false),
+            (49, 20, false),
+            (50, 10, true),
+            (89, 39, true),
+            (90, 39, false),
+            (60, 40, false),
+        ] {
+            let seen = at(&bitmap, x, y);
+            let wanted = if there { [0, 0, 255, 255] } else { [0; 4] };
+            assert_eq!(seen[3], wanted[3], "{x},{y}");
+            assert!(!there || seen == wanted, "{x},{y}: {seen:?}");
+        }
+        assert_eq!(Pictures.facts(&req).unwrap()[0].1.as_ref(), "100 × 50");
+        // Made smaller, it is still where it was.
+        let req = request(gif.clone(), "a.gif", (50, 50));
+        let bitmap = load(Tier::Full, &req).unwrap();
+        assert_eq!((bitmap.width(), bitmap.height()), (50, 25));
+        assert_eq!(at(&bitmap, 35, 12), [0, 0, 255, 255]);
+        assert_eq!(at(&bitmap, 10, 12)[3], 0);
+    }
+
+    #[test]
+    fn a_huge_picture_is_not_unpacked() {
+        // 16,000 by 16,000 pixels, which is within what Windows' decoders may do.
+        let mut bmp = encode(&sample(4, 4), ImageFormat::Bmp);
+        for side in [18, 22] {
+            bmp[side..side + 4].copy_from_slice(&16_000u32.to_le_bytes());
+        }
+        assert!(check_size((16_000, 16_000)).is_ok());
+        let source: Arc<dyn ByteSource> = Arc::new(crate::source::MemSource::new(bmp));
+        let result = decode(&source, FileKind::Bmp, (100, 100), &Cancel::new());
+        assert!(matches!(result, Err(Fail::Blocked("limit"))));
     }
 
     #[test]
