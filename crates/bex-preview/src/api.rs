@@ -545,6 +545,21 @@ pub trait PagedDoc: Send + Sync {
     /// The page's own background is drawn, so the result is opaque unless the format says otherwise.
     fn render(&self, page: usize, px: (u16, u16), cancel: &Cancel) -> Result<Bitmap, Fail>;
 
+    /// Draws a part of a page, for zooming in: see [`Part`]. Blocks. `Unsupported` where a format can't.
+    fn render_part(&self, page: usize, part: Part, cancel: &Cancel) -> Result<Bitmap, Fail> {
+        let _ = (page, part, cancel);
+        Err(Fail::Unsupported)
+    }
+
+    /// Draws a page again, more completely, after [`render`](Self::render) could not draw all of it: a font nobody has,
+    /// a picture that did not decode. `None` when `render` left nothing out, which is the usual answer and quick.
+    ///
+    /// Call it once `render`'s bitmap is on screen, at a low priority. Blocks, and can take seconds the first time.
+    fn refine(&self, page: usize, px: (u16, u16), cancel: &Cancel) -> Result<Option<Bitmap>, Fail> {
+        let _ = (page, px, cancel);
+        Ok(None)
+    }
+
     /// A page's text in reading order, for screen readers, search and copying. Blocks.
     fn text(&self, page: usize, cancel: &Cancel) -> Result<String, Fail>;
 
@@ -556,6 +571,26 @@ pub trait PagedDoc: Send + Sync {
 
     /// What this holds in memory now, for the cache's accounting. Quick.
     fn byte_len(&self) -> usize;
+}
+
+/// A rectangle of a page drawn large: what is on screen when zoomed in, or one tile of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Part {
+    /// How large the whole page would be, in device pixels.
+    pub full: (u32, u32),
+    /// The rectangle's left top corner in that page.
+    pub at: (u32, u32),
+    /// The rectangle's size, which is the size of the bitmap.
+    pub size: (u16, u16),
+}
+
+/// The largest size with the proportions of `page` that fits into `px`, at least 1 by 1. What
+/// [`PagedDoc::render`] draws, for whoever has to leave room for it.
+pub fn fit(page: (f32, f32), px: (u16, u16)) -> (u16, u16) {
+    let (w, h) = (f64::from(page.0.max(0.01)), f64::from(page.1.max(0.01)));
+    let scale = (f64::from(px.0.max(1)) / w).min(f64::from(px.1.max(1)) / h);
+    let side = |length: f64, most: u16| ((length * scale).round() as u16).clamp(1, most.max(1));
+    (side(w, px.0), side(h, px.1))
 }
 
 /// Why there is no preview. The UI turns each into a card with the right words and action.
@@ -634,6 +669,14 @@ mod tests {
             (straight.width(), straight.height(), straight.byte_len()),
             (2, 1, 8)
         );
+    }
+
+    #[test]
+    fn fits_pages() {
+        assert_eq!(fit((595.0, 842.0), (1000, 10_000)), (1000, 1415));
+        assert_eq!(fit((595.0, 842.0), (1000, 1000)), (707, 1000));
+        assert_eq!(fit((0.0, f32::NAN), (0, 5)), (1, 1));
+        assert_eq!(fit((100_000.0, 1.0), (800, 800)), (800, 1));
     }
 
     #[test]

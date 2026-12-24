@@ -5,6 +5,7 @@ mod list;
 mod places;
 mod preview;
 mod preview_hold;
+mod preview_doc;
 mod sortcheck;
 mod stat;
 mod sys;
@@ -21,6 +22,7 @@ pub const COMMANDS: &[Command] = &[
     sys::COMMAND,
     preview::COMMAND,
     preview_hold::COMMAND,
+    preview_doc::COMMAND,
 ];
 
 /// Milliseconds with one decimal more than anyone needs.

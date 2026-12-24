@@ -17,6 +17,11 @@ pub fn providers() -> Vec<Arc<dyn Provider>> {
     let mut all: Vec<Arc<dyn Provider>> = Vec::new();
 
     // --- PDF, DOCX, spreadsheets, CSV, Markdown (src/pdf, src/docs) ---
+    all.push(Arc::new(crate::pdf::PdfProvider));
+    all.push(Arc::new(crate::docs::docx::DocxProvider));
+    all.push(Arc::new(crate::docs::sheet::SheetProvider));
+    all.push(Arc::new(crate::docs::csv::CsvProvider));
+    all.push(Arc::new(crate::docs::markdown::MarkdownProvider));
 
     // --- slides (src/pptx) ---
 

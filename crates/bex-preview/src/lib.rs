@@ -10,6 +10,8 @@
 //! | [`registry`] | The list of providers |
 //! | [`pipeline`] | From a selected item to something to draw: threads, timing, cache |
 //! | [`image`], [`html`], [`text`], [`tree`], [`card`] | Providers: pictures, web pages, text and hex, archives and folders, everything else |
+//! | [`pdf`] | PDF, page by page |
+//! | [`docs`] | Word, spreadsheets, CSV and Markdown |
 //!
 //! Several people work in this crate at once. Each adds modules under their own comment below and in
 //! [`registry`], and keeps out of the others' folders.
@@ -22,6 +24,8 @@ pub mod registry;
 pub mod source;
 
 // --- PDF, DOCX, spreadsheets, CSV, Markdown ---
+pub mod docs;
+pub mod pdf;
 
 // --- slides ---
 
