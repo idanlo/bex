@@ -2,7 +2,9 @@
 //! they have seen, and never as a reason to trust.
 //!
 //! The certificates of `data/chain` name http://127.0.0.1:47816 as the place of the missing ones. [`Pki`] listens there and
-//! writes down everything that is asked. Runs on the Mac with its own TLS, and on Windows with SChannel.
+//! writes down everything that is asked. Runs on the Mac with its own TLS. On Windows, with SChannel, the S3 servers have to
+//! be other programs, because SChannel fetches a missing certificate for a *server* by itself and sends it along: start
+//! `data/chain/servers.py` first, and run the tests with `--include-ignored --test-threads=1`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -161,6 +163,24 @@ const LISTING: &str = "<ListBucketResult><IsTruncated>false</IsTruncated>\
     <Contents><Key>a.txt</Key><Size>1</Size></Contents></ListBucketResult>";
 
 impl Server {
+    /// One with a certificate of `data/chain`. On Windows it is running already: see the top.
+    fn of(name: &str) -> Self {
+        let (at, pem, key) = match name {
+            "near" => (0, &chain!("near.pem")[..], &chain!("near.key")[..]),
+            "far" => (1, &chain!("far.pem")[..], &chain!("far.key")[..]),
+            "kinds" => (2, &chain!("kinds.pem")[..], &chain!("kinds.key")[..]),
+            "nowhere" => (3, &chain!("nowhere.pem")[..], &chain!("nowhere.key")[..]),
+            other => panic!("{other}"),
+        };
+        if cfg!(windows) {
+            return Self {
+                port: 47821 + at,
+                requests: Arc::default(),
+            };
+        }
+        Self::new(pem, key)
+    }
+
     fn new(pem: &'static [u8], key: &'static [u8]) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -189,7 +209,7 @@ impl Server {
     }
 
     fn near() -> Self {
-        Self::new(chain!("near.pem"), chain!("near.key"))
+        Self::of("near")
     }
 
     fn connection(&self, trust: Trust) -> Connection {
@@ -298,6 +318,7 @@ fn fetched(der: &[u8]) -> FetchedCertificate {
 
 /// The whole promise: a press, and the location works, also after a restart and without the authority's server.
 #[test]
+#[cfg_attr(windows, ignore = "needs data/chain/servers.py")]
 fn a_press_fetches_what_is_missing_and_it_stays() {
     let pki = Pki::new(honest);
     let server = Server::near();
@@ -368,6 +389,7 @@ fn a_press_fetches_what_is_missing_and_it_stays() {
 
 /// Every way to a server, and nobody at the address in its certificate hears of it.
 #[test]
+#[cfg_attr(windows, ignore = "needs data/chain/servers.py")]
 fn nothing_is_fetched_without_a_press() {
     let pki = Pki::new(honest);
     let server = Server::near();
@@ -419,6 +441,7 @@ fn nothing_is_fetched_without_a_press() {
 
 /// Whoever makes a server's certificate can lead Bex to an authority of their own. That authority is worth nothing.
 #[test]
+#[cfg_attr(windows, ignore = "needs data/chain/servers.py")]
 fn what_was_fetched_is_never_trusted() {
     let pki = Pki::new(honest);
     let server = Server::near();
@@ -487,9 +510,10 @@ fn a_certificate_among_the_fetched_vouches_for_nobody() {
 
 /// The certificate that was just fetched names another server for the next one: that is another question to the person.
 #[test]
+#[cfg_attr(windows, ignore = "needs data/chain/servers.py")]
 fn another_server_is_another_press() {
     let pki = Pki::new(honest);
-    let server = Server::new(chain!("far.pem"), chain!("far.key"));
+    let server = Server::of("far");
     let bex = Bex::new(&server, true);
     let first = bex.offer();
     let result = bex.s3.fetch(&bex.saved(), &first, &Cancel::new());
@@ -510,21 +534,11 @@ fn another_server_is_another_press() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "needs data/chain/servers.py")]
 fn certificates_that_say_nothing_useful() {
     let pki = Pki::new(honest);
-    for (pem, key, expected) in [
-        (
-            &chain!("kinds.pem")[..],
-            &chain!("kinds.key")[..],
-            Missing::OtherKind,
-        ),
-        (
-            chain!("nowhere.pem"),
-            chain!("nowhere.key"),
-            Missing::Nowhere,
-        ),
-    ] {
-        let bex = Bex::new(&Server::new(pem, key), false);
+    for (name, expected) in [("kinds", Missing::OtherKind), ("nowhere", Missing::Nowhere)] {
+        let bex = Bex::new(&Server::of(name), false);
         assert_eq!(bex.refused().missing(), Some(expected));
     }
     assert_eq!(pki.connections.load(SeqCst), 0);
@@ -532,6 +546,7 @@ fn certificates_that_say_nothing_useful() {
 
 /// What a server may answer instead. Each gets one request, whatever it says, and nothing is kept.
 #[test]
+#[cfg_attr(windows, ignore = "needs data/chain/servers.py")]
 fn answers_that_are_not_the_certificate() {
     let answer = |text: &'static str| move |_: &str| Some(text.as_bytes().to_vec());
     let two = [ISSUING, POLICY].concat();
@@ -605,6 +620,7 @@ fn answers_that_are_not_the_certificate() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "needs data/chain/servers.py")]
 fn other_forms_of_the_certificate() {
     let server = Server::near();
     for body in [&chain!("both.p7b")[..], chain!("issuing.pem")] {
@@ -625,6 +641,7 @@ fn other_forms_of_the_certificate() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "needs data/chain/servers.py")]
 fn a_silent_server_can_be_left_alone() {
     let pki = Pki::new(|_| None);
     let bex = Bex::new(&Server::near(), true);

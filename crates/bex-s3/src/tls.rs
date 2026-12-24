@@ -634,8 +634,8 @@ mod system {
                     .iter()
                     .filter_map(|one| SecCertificate::from_der(&one.0).ok());
                 let all: Vec<_> = sent.iter().cloned().chain(links).collect();
-                trust =
-                    SecTrust::create_with_certificates(&all, &[policy.clone()]).map_err(wrong)?;
+                trust = SecTrust::create_with_certificates(&all, std::slice::from_ref(&policy))
+                    .map_err(wrong)?;
                 trust.set_network_fetch_allowed(false).map_err(wrong)?;
             }
             if let Some(roots) = &judge.roots {

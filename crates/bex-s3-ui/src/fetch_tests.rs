@@ -2,7 +2,7 @@
 //! server of that issuer. The certificates are those of `bex-s3`, and name http://127.0.0.1:47816.
 
 use std::{
-    io::{Read as _, Write as _},
+    io::Write as _,
     net::TcpListener,
     ops::ControlFlow,
     sync::{Arc, Mutex},
