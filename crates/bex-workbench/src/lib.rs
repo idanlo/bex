@@ -196,11 +196,12 @@ pub use overlay::{
     OverlayId, OverlayMotion, OverlayOptions, OverlayStack, Placement, show_dialog, show_menu,
     show_overlay,
 };
+pub use registry::has_tab_kind;
 pub use registry::{
-    DropPart, DropTarget, PreviewView, StatusItem, StatusSide, ViewFactory, has_tab_kind,
-    register_action, register_address_resolver, register_address_words, register_close_guard,
-    register_command, register_drop_targets, register_nav_section, register_new_tab_entries,
-    register_preview, register_status_item, register_tab_kind, set_default_tab,
+    DropPart, DropTarget, PreviewView, StatusItem, StatusSide, ViewFactory, register_action,
+    register_address_resolver, register_address_words, register_close_guard, register_command,
+    register_drop_targets, register_nav_section, register_new_tab_entries, register_preview,
+    register_status_item, register_tab_kind, set_default_tab,
 };
 pub use saved::{AppSettings, AppState, SavedFiles, for_this_run, init_saved};
 pub use session::{LaunchRequest, open_launched, open_session};
