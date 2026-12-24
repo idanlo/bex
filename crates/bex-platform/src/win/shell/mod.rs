@@ -15,6 +15,7 @@
 
 pub mod apartment;
 mod bitmap;
+mod choose;
 mod connect;
 pub mod events;
 mod icons;
@@ -37,8 +38,8 @@ use parking_lot::Mutex;
 pub use thumbs::WindowsThumbnails;
 
 use crate::{
-    App, Changed, IconOf, Icons, Image, MenuChoice, MenuItem, MenuTarget, NewItem, OpenAs, Owner,
-    Registration, Reply, Shell,
+    App, Changed, ChosenFolder, FolderQuestion, IconOf, Icons, Image, MenuChoice, MenuItem,
+    MenuTarget, NewItem, OpenAs, Owner, Registration, Reply, Shell,
     hangs::WaitsFor,
     pool::{Answer, Lost, Pool, Turn},
 };
@@ -265,6 +266,10 @@ impl Shell for WindowsShell {
 
     fn reveal_in_explorer(&self, path: LocalPath, reply: Reply<()>) {
         act(reply, move || launch::reveal(&path));
+    }
+
+    fn choose_folder(&self, owner: Owner, question: FolderQuestion, reply: Reply<ChosenFolder>) {
+        act(reply, move || choose::choose_folder(owner, &question));
     }
 
     fn sign_in(&self, owner: Owner, place: LocalPath, reply: Reply<()>) {

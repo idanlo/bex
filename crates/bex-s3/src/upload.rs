@@ -20,6 +20,7 @@ use crate::{
     names,
     parts::{Multipart, Started},
     problem::{Fault, Problem},
+    transit::{OnWay, Sending},
     wire::Stop,
 };
 
@@ -45,6 +46,7 @@ pub(crate) struct Upload {
     making: Making,
     size_hint: Option<u64>,
     stop: Stop,
+    way: Arc<OnWay>,
     /// What was written and isn't on its way yet.
     buffer: Vec<u8>,
     written: u64,
@@ -101,6 +103,7 @@ impl Upload {
             },
             size_hint: options.size_hint,
             stop: Stop::here(),
+            way: OnWay::here(),
             buffer: Vec::new(),
             written: 0,
             parts: None,
@@ -164,6 +167,7 @@ impl Upload {
                 waiting: parts.waiting.clone(),
                 spare: parts.spare.0.clone(),
                 shared: parts.shared.clone(),
+                way: self.way.clone(),
             };
             let thread = thread::Builder::new()
                 .name("bex-s3-part".into())
@@ -224,6 +228,7 @@ impl Upload {
             let (now, later) = data.split_at(room.min(data.len()));
             self.buffer.extend_from_slice(now);
             self.written += now.len() as u64;
+            self.way.take(now.len());
             data = later;
         }
         Ok(())
@@ -236,11 +241,13 @@ impl Upload {
             if !self.client.checks_conditions() {
                 self.check_free(&stop)?;
             }
-            let call = Call::transfer(&stop);
+            let sending = Sending::new(&self.way);
+            let call = Call::start(&stop).sending(&sending);
             let to = (&*self.bucket, self.key.as_str());
-            return self
-                .client
-                .put(&call, to, &self.buffer, &self.making, !self.replace);
+            self.client
+                .put(&call, to, &self.buffer, &self.making, !self.replace)?;
+            sending.arrived(self.buffer.len());
+            return Ok(());
         }
         if !self.buffer.is_empty() {
             self.send_part(&stop)?;
@@ -287,18 +294,21 @@ struct Work {
     waiting: Receiver<(u32, Vec<u8>)>,
     spare: Sender<Vec<u8>>,
     shared: Arc<Shared>,
+    way: Arc<OnWay>,
 }
 
 impl Work {
     fn run(self) {
-        let call = Call::transfer(&self.stop);
         for (number, mut part) in &self.waiting {
             if self.shared.fault.lock().is_some() {
                 return;
             }
             let (client, names) = (&self.upload.client, self.upload.names());
+            let sending = Sending::new(&self.way);
+            let call = Call::transfer(&self.stop).sending(&sending);
             match client.upload_part(&call, names, number, &part) {
                 Ok(etag) => {
+                    sending.arrived(part.len());
                     let mut etags = self.shared.etags.lock();
                     let at = number as usize - 1;
                     if etags.len() <= at {

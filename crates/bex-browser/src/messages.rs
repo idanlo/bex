@@ -33,6 +33,7 @@ pub(crate) enum Answer {
     CopyDetails,
     SearchSubfolders,
     SignIn,
+    EnterPassword,
     /// A button of [`crate::elsewhere::Trouble`], with its number.
     Elsewhere(&'static str, usize),
 }
@@ -48,6 +49,7 @@ impl Answer {
             Self::CopyDetails => "Copy details",
             Self::SearchSubfolders => "Search subfolders",
             Self::SignIn => "Sign in",
+            Self::EnterPassword => "Enter password\u{2026}",
             Self::Elsewhere(name, _) => name,
         }
     }
@@ -120,6 +122,13 @@ pub(crate) fn message(
         return Some(crate::search::nothing_found(listing, search));
     }
     Some(match snapshot.hidden() {
+        0 if listing.nothing_there => Message {
+            more: Some("Check the address. What you upload here makes the folder.".into()),
+            ..Message::new(
+                format!("There's nothing in S3 at “{}”.", listing.location().title()),
+                &[],
+            )
+        },
         0 => Message::new("This folder is empty.", &[]),
         1 => Message::new("This folder has 1 hidden item.", &[Answer::ShowHidden]),
         hidden => Message::new(
@@ -148,7 +157,7 @@ pub(crate) fn waits_for(location: &Location) -> String {
     }
 }
 
-fn failed(location: &Location, error: &Error, places: &Places) -> Message {
+pub(crate) fn failed(location: &Location, error: &Error, places: &Places) -> Message {
     // A drive that is not there explains it, whatever Windows says about the folder.
     let drive = drive_of(location);
     if let Some(name) = drive.as_ref().and_then(|root| places.name_of_removed(root)) {
@@ -157,6 +166,26 @@ fn failed(location: &Location, error: &Error, places: &Places) -> Message {
     let name = places.title(location);
     let drive = drive.map_or(name.clone(), |root| places.title(&Location::Local(root)));
     let on_server = location.local().is_some_and(|path| path.is_unc());
+    if let Location::Archive { file, .. } = location {
+        let archive = places.title(file);
+        if crate::locked::is_locked(location, error) {
+            return Message::new(
+                format!("\u{201C}{archive}\u{201D} is protected."),
+                &[Answer::EnterPassword],
+            );
+        }
+        // One of those with another extension: it would have gone to Windows otherwise.
+        if let (ErrorKind::Unsupported, Some(kind @ ("RAR" | "CAB"))) = (error.kind(), error.text())
+        {
+            return Message::new(format!("Bex can't open {kind} archives."), &[]);
+        }
+        if bex_archive::is_damaged(error) {
+            return Message::new(
+                format!("\u{201C}{archive}\u{201D} is damaged or is not an archive."),
+                &[Answer::TryAgain],
+            );
+        }
+    }
     match (error.kind(), error.reason()) {
         (_, Some(Reason::NoDisk)) => {
             Message::new(format!("There's no disk in {drive}."), &[Answer::TryAgain])
@@ -243,7 +272,7 @@ impl FilesTab {
                     .child(
                         div()
                             .text_center()
-                            .child(bex_ui::name_from_left(message.text.into())),
+                            .child(bex_ui::Sentence::new(message.text)),
                     )
                     .children(message.more.map(|more| {
                         div()
@@ -302,6 +331,7 @@ impl FilesTab {
                 self.search_again(false, cx);
             }
             Answer::SignIn => self.sign_in(window, cx),
+            Answer::EnterPassword => self.ask_password(None, false, window, cx),
             Answer::Stop => _ = self.stop_loading(cx),
             Answer::ShowHidden => {
                 AppSettings::update(cx, |settings| settings.show_hidden = true);

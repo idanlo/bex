@@ -234,7 +234,7 @@ A drag starts after 4 px (the system drag distance) from an icon, a name, or any
 - Targets: folders in the list, empty space (this folder), breadcrumbs, navigation pane items, tabs, and the Pinned section, where the tag says "Pin releases".
 - Resting on a tab for 500 ms switches to it. Resting on a closed navigation pane item for 800 ms opens it. Folders in the list don't open by themselves.
 - Dropping a folder on itself or inside itself is not allowed. Dropping items where they already are does nothing, except with Ctrl, which makes copies.
-- Esc cancels. Dropping outside Bex gives the files to the other program, with real paths. Files from S3 are downloaded first.
+- Esc cancels. Dropping outside Bex gives the files to the other program, with real paths. What comes from S3 can be dropped on every folder, tab and place in Bex, and on nothing outside it yet: other programs refuse it.
 
 ### Columns
 
@@ -332,6 +332,7 @@ If two folder tabs have the same title, each adds its parent: "logs (site-a)", "
 - **Restore:** on by default. At start only the active tab loads. Others load when first shown, so ten tabs cost no more than one.
 - **Down the side:** the same tabs, menu and keys. The strip resizes from 140 to 320 px, or collapses to icons with its button. Up and Down replace Left and Right.
 - Closing a terminal that is running something asks: "Close this tab? “robocopy” is still running." with "Close tab" and "Cancel".
+- Closing the window asks once for all its tabs: "Close this window? “robocopy” is still running. “ping” is still running." with "Close window" and "Cancel".
 
 **Tab menu:** New tab · Duplicate tab · Open in new window — Close tab (Ctrl+W) · Close other tabs · Close tabs to the right — Reopen closed tab (Ctrl+Shift+T) — Put tabs on the side (Ctrl+Shift+,). With tabs on the side, the third group says "Close tabs below" and the last item "Put tabs on top".
 
@@ -424,17 +425,18 @@ Tooltips on icon-only buttons give name and shortcut: "Rename (F2)". Buttons wit
 
 ### Preview pane
 
-Shows the focused item when one is selected.
+Shows the focused item when one is selected. Terminal, Storage and Settings tabs have no preview pane beside them, also when it is switched on. In Storage, Alt+P opens Quick Look for the selected tile, as in a narrow window.
 
 | Selection | Shows |
 | --- | --- |
 | Nothing | "Select a file to preview it." |
 | One file | The content, then facts that the list doesn't have |
-| One folder | Icon, number of items and size, counted while you wait |
+| One folder | Icon, number of items and size, counted while you wait. On a network drive and in S3 only what is directly inside is counted, and the size is left out if there are folders in it |
 | Several | "3 items selected", total size, and the count of each type |
 | An archive | Its list of files |
 | A sheet of more than 100,000 rows | The first of them, and "First 100,000 rows" below |
 | A file it can't show | Large icon, and "No preview for .bak files." |
+| A Word, Excel or PowerPoint file, with "Preview Office files" off | "Office previews are turned off in Settings." |
 | A file over the limit | "This file is too large to preview (4.20 GB)." with "Preview anyway" |
 | A damaged file | "This file is damaged or not what its name says." |
 | One that takes too much | "This file took too long to open." or "This file is too large or complex to preview." |
@@ -511,13 +513,14 @@ pointer crosses toward it. Clicking outside closes the menu, and that click does
 
 Items that have arrived in the folder on screen show up as they finish and are selected at the end, if the selection hasn't changed since.
 
-**Flyout.** Title "File operations". Newest first. Each has a title, a meter, "812 MB of 1.84 GB, 610 MB/s" and "About 2 seconds left". Time appears after 2 seconds, rounds to 5 seconds under a minute and to minutes above, and never jumps up and down.
+**Flyout.** Title "File operations". Newest first. Each has a title, a meter, "812 MB of 1.84 GB, 610 MB/s" and "About 2 seconds left". Time appears after 2 seconds, rounds to 5 seconds under a minute and to minutes above, and never jumps up and down. It goes up only when it was much too short, or too short for 3 seconds. None shows while nothing arrives.
 
 | State | Second line | Action |
 | --- | --- | --- |
 | Getting ready | "Counting items… 1,914" | Cancel |
 | Running | Amount, speed, time left | Pause, Cancel |
 | Waiting | "Waiting for another operation on Projects (P:)" | "Start now" |
+| Server doesn't answer | "Lost the connection to \\files01. Still trying…", or "Can't reach \\files01. Still trying…" while nothing is done yet. No speed and no time left. For S3 it names the bucket | Pause, Cancel |
 | Paused | "Paused at 43%" | Resume, Cancel |
 | Needs an answer | "Waiting for your choice on 3 files" | "Choose…" |
 | Finished | "148 MB in 0.4 seconds" | "Undo" |
@@ -584,25 +587,29 @@ Undo and redo cover move, copy, rename, new folder or file, delete to the Recycl
 
 ## 14. Archives
 
-- Reads ZIP, 7z, TAR with gzip, bzip2, xz or zstd, RAR, CAB and ISO. Creates ZIP, 7z and TAR.
+- Reads ZIP, 7z, TAR with gzip, bzip2, xz or zstd. Creates ZIP, 7z and TAR.
+- Until Bex reads RAR, CAB and ISO, they are files like any other: Enter hands them to Windows, which opens or mounts them, and there is no Extract.
 - **Enter** opens an archive like a folder, read-only. Files can be previewed, copied and dragged out. Opening a file inside extracts a read-only copy to a temporary folder.
 - **Extract here** puts the contents next to the archive, exactly as they are inside.
 - **Extract to “name\”** makes a folder with the archive's name. If the archive holds a single folder with that same name, there is no second level.
-- **Extract to…** asks for a folder, starting with the last one used. It has "Show files when finished", on by default.
+- **Extract to…** asks for a folder, starting with the one the archive is in. It has "Show files when finished", on by default.
 - The command bar's Extract button does Extract to “name\”. Its chevron has all three.
 - Afterwards the new folder is selected. With "Extract here", the new top-level items are.
 - Several archives: one operation each, all in one row of the flyout, "Extracting 4 archives".
 - **Compress to** starts at once, next to the items, named after the single item or the folder, and opens the name for editing. No dialog.
-- Progress, conflicts, problems and undo are the same as for copying. Extraction goes to a hidden temporary name first, so a cancelled one leaves nothing half-written.
+- Files that are copied in an archive with Ctrl+C can be pasted in Bex, not in other programs. Pasting extracts them.
+- A protected archive asks for its password when it is opened like a folder, and again when a file in it is opened if that was cancelled. The answer holds for the list, the preview and everything opened from it. While the names are protected too, the list says "“payroll.7z” is protected." with the button "Enter password…".
+- Progress, conflicts, problems and undo are the same as for copying, but for one starting choice: a newer file from an archive starts with "Keep both", because what it would replace is gone for good. Extraction goes to a hidden temporary name first, so a cancelled one leaves nothing half-written.
 
 | Case | Text |
 | --- | --- |
-| Encrypted | "“payroll.7z” is protected." Field "Password", buttons "Extract", "Cancel" |
+| Encrypted | "“payroll.7z” is protected." Field "Password", buttons "Extract", or "Open" when it was opened, and "Cancel" |
 | Wrong password | "That password doesn't open this archive." |
-| Damaged | "“logs.zip” is damaged. 212 of 230 files could be extracted." Button "Show problems" |
+| Damaged | "“logs.zip” is damaged. 212 of 230 files could be extracted." or "Nothing could be extracted." Button "Show problems" |
+| Damaged, when it is opened | "“logs.zip” is damaged or is not an archive." Button "Try again" |
 | Unsafe names | "3 files in “x.zip” tried to extract outside this folder and were skipped." |
 | Missing part | "Part 3 of “backup.7z” is missing. Put backup.7z.003 in the same folder and try again." |
-| Unsupported | "Bex can't open .ace archives." |
+| Unsupported | "Bex can't open RAR archives.", for one that is called .zip |
 
 Files extracted from an archive that came from the internet keep that mark.
 
@@ -639,10 +646,13 @@ Files extracted from an archive that came from the internet keep that mark.
 ### Changing
 
 - Download goes to Downloads, and "Download to…" asks. Upload, download and copy use the flyout, run several parts at once, and resume after a lost connection.
-- Paste and drop upload. A file dragged out is downloaded.
-- Rename copies and then deletes. For a folder: "Rename this folder? S3 will copy 1,204 objects (86.0 GB) and delete the originals."
-- Delete always asks: "Delete 2 objects (81.9 GB) from backups-prod? S3 has no Recycle Bin." with "Delete permanently" and "Cancel". If the bucket keeps versions, the second sentence is "Earlier versions stay in the bucket."
-- "New folder" makes an empty object that ends in `/`.
+- Paste and drop upload. What is dragged to a folder on this PC is downloaded, and to another place in S3 copied.
+- Opening an object opens a copy in the temporary folder. The copy is read-only, so that a program asks where to save instead of saving where nobody looks. The status bar says "Opened a read-only copy of “report.docx”. Changes to it don't go to S3." until something else is selected. Copies are deleted after a day, but never one that somebody changed, nor what was saved beside it.
+- Rename copies and then deletes. For a folder with objects in it: "Rename this folder? S3 will copy 1,204 objects (86.0 GB) and delete the originals." with "Rename" and "Cancel". An empty folder is renamed at once.
+- Delete always asks: "Delete 2 objects (81.9 GB) from backups-prod? S3 has no Recycle Bin." with "Delete permanently" and "Cancel". If the bucket keeps versions, the second sentence is "Earlier versions stay in the bucket." With a folder among them, the title has its name and the last line says what is in it: "Delete “nightly” from backups-prod? S3 has no Recycle Bin. You can't undo this." and "Deletes 1,204 objects (86.0 GB).", or "There are no objects in it."
+- Both questions show at once and count while they are open: "Counting…", then "Counting… 3,000 objects so far". "Rename" waits for the count. "Delete permanently" doesn't. If counting fails, the question says so: "Bex couldn't count what is in it."
+- "New folder" makes an empty object that ends in `/`, and opens its name for typing.
+- The address of an object opens its folder with the object selected. An address where nothing is: "There's nothing in S3 at “nightly”." and "Check the address. What you upload here makes the folder."
 - When a location is read-only, Upload, Rename, Delete and New folder are disabled, with the tooltip "This profile can't change objects here."
 
 | Problem | Text | Button |
@@ -713,6 +723,8 @@ Files extracted from an archive that came from the internet keep that mark.
 
 - "Largest items" lists files and whole folders that matter by themselves, such as a repository or a recordings folder, and never both a folder and most of what it contains. It is the same selection as the map, and it is how the map works for keyboard and screen reader users.
 - Deleting a system file such as `pagefile.sys` is disabled: "Windows uses this file. Change its size in Windows Settings."
+- Only what is on the screen can be selected. An item that a filter hides, or that leaves the list without having a tile, isn't selected any more, and it isn't again when the filter goes.
+- Deleting a folder of which the filter hides a part asks first, for the Recycle Bin too: "Delete all of “Projects”?", "The filter hides 1,204 of the 1,206 files in this folder, 3.00 GB. All 1,206 will be deleted." with "Delete" and "Cancel", starting on Cancel. The same when there is no room for the list and the selected item has no tile: "Delete “notes.txt”?", "It has no tile of its own on the map. It's in C:\Work."
 - Folders it couldn't read are named: "2.2 GB in 3 folders couldn't be read." opens the list, with "Scan as administrator".
 - Hard links count once. Online-only files count for what they take on this drive.
 
@@ -886,9 +898,10 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `menu`, `menu.choice:0` and on, in the list of a dropdown | The dropdown's name, the choice | `ListBox`, `ListBoxOption` | List, ListItem |
 | `tooltip` | The text | `Tooltip` | ToolTip |
 | **Dialogs** | | | |
-| `dialog.conflict`, `dialog.delete`, `dialog.s3`, … | The title | `Dialog` | Window |
+| `dialog.conflict`, `dialog.delete`, `dialog.rename`, `dialog.s3`, … | The title | `Dialog` | Window |
 | `dialog.closetab`, `dialog.closewindow` | The question about a tab or a window that is busy | `Dialog` | Window |
 | `dialog.primary`, `dialog.secondary`, `dialog.cancel` | The button's text | `Button` | Button |
+| `dialog.objects` | How many objects of S3 the question is about | `Status` | Text |
 | `conflict.row:0`, `conflict.row:0.choice` | File name, "Choice for report.pdf" | `ListItem`, `ComboBox` | ListItem, ComboBox |
 | `conflict.all.replace`, `.skip`, `.keepboth`, `.older` | The button's text | `Button` | Button |
 | `s3.name`, `.endpoint`, `.region`, `.bucket`, `.prefix`, `.profile`, `.keyid`, `.secret` | The field's label | `TextInput`, `PasswordInput` for the secret | Edit |

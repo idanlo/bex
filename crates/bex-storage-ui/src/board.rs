@@ -107,6 +107,16 @@ pub struct Details {
     pub modified: Option<SharedString>,
 }
 
+/// Files in a folder that a filter hides.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Hidden {
+    pub files: u32,
+    /// How many files the folder has, hidden or not.
+    pub of: u32,
+    /// Bytes in those that are hidden.
+    pub size: u64,
+}
+
 /// See the [module](self).
 pub struct Board {
     pub tree: Arc<Tree>,
@@ -153,7 +163,7 @@ impl Board {
             words.insert(group.node, Words { name, size });
         }
         let total = show.by.of(tree.usage(at));
-        let everything = show.at_least == 0 && show.unchanged_since.is_none();
+        let everything = !is_filter(&show);
         let unreadable = match tree.state(at) {
             FolderState::Unreadable(why) => Some(why),
             _ => None,
@@ -227,16 +237,20 @@ impl Board {
 
     /// The bytes that a file counts for with this filter: the same rule as in `bex-scan`.
     fn weight(&self, file: NodeId) -> u64 {
-        let size = self.show.by.of(self.tree.usage(file));
+        if self.passes(file) {
+            self.show.by.of(self.tree.usage(file))
+        } else {
+            0
+        }
+    }
+
+    /// Whether the filter lets a file through.
+    fn passes(&self, file: NodeId) -> bool {
         let old_enough = self.show.unchanged_since.is_none_or(|since| {
             let modified = self.tree.modified(file);
             modified != Time::UNKNOWN && modified < since
         });
-        if old_enough && size >= self.show.at_least {
-            size
-        } else {
-            0
-        }
+        old_enough && self.show.by.of(self.tree.usage(file)) >= self.show.at_least
     }
 
     fn largest_files(&self) -> Vec<(u64, NodeId, Category)> {
@@ -306,6 +320,45 @@ impl Board {
     /// Name and size on a tile, for items and folders with a label.
     pub fn words(&self, node: NodeId) -> Option<&Words> {
         self.words.get(&node)
+    }
+
+    /// Whether an item can be seen: it has a tile, a label or a row of its own. Nothing else stays selected, so that
+    /// "Delete" never takes what a filter hides.
+    pub fn shows(&self, node: NodeId) -> bool {
+        // What is below the label `Users\sam` is all of `Users`.
+        let is_in_a_label = || {
+            let groups = self.overview.groups().iter();
+            groups
+                .flat_map(|group| self.tree.ancestors(group.node))
+                .any(|up| up == node)
+        };
+        self.words.contains_key(&node) || self.has_row(node) || is_in_a_label()
+    }
+
+    /// Whether an item is in the list beside the map.
+    pub fn has_row(&self, node: NodeId) -> bool {
+        self.rows.iter().any(|row| row.node == node)
+    }
+
+    /// Whether some files don't count.
+    pub fn is_filtered(&self) -> bool {
+        is_filter(&self.show)
+    }
+
+    /// What the filter hides in a folder. Looks at every file in it, so not on the main thread.
+    pub fn hidden_in(&self, folder: NodeId) -> Hidden {
+        let mut hidden = Hidden::default();
+        self.tree.for_each_below(folder, |node| {
+            if self.tree.is_folder(node) {
+                return;
+            }
+            hidden.of += 1;
+            if !self.passes(node) {
+                hidden.files += 1;
+                hidden.size += self.tree.usage(node).size;
+            }
+        });
+        hidden
     }
 
     /// `C:\VMs`, or what comes nearest for something without an address.
@@ -411,6 +464,10 @@ impl Board {
                 .into_iter()
                 .any(|file| name.eq_ignore_case(NameRef::new(file)))
     }
+}
+
+fn is_filter(show: &Show) -> bool {
+    show.at_least > 0 || show.unchanged_since.is_some()
 }
 
 /// The folders in a folder that couldn't be read, itself included.

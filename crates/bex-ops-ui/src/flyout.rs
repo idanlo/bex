@@ -197,8 +197,8 @@ impl Flyout {
         });
 
         let end = self.end_of_line(&item, row, &stops[2], cx);
-        // The one sentence that says why something failed is worth a second line. Numbers are not.
-        let wraps = over && row.has_problems();
+        // The one sentence that says why something failed or doesn't go on is worth a second line. Numbers are not.
+        let wraps = over && row.has_problems() || row.status.lost.is_some();
         let second = div()
             .flex()
             .items_start()
@@ -213,7 +213,7 @@ impl Flyout {
                     .flex_1()
                     .min_w_0()
                     .line_clamp(3)
-                    .child(bex_ui::name_from_left(line.clone()))
+                    .child(bex_ui::Sentence::new(line.clone()))
                     .into_any_element()
             } else {
                 div()

@@ -69,10 +69,13 @@ impl Choice {
         }
     }
 
-    /// What is safest: only a newer file replaces.
-    fn suggested(conflict: &Conflict) -> Self {
+    /// What is safest: only a newer file replaces. One from an archive never does by itself: what it replaces is gone
+    /// for good, and the dates in archives are often local times of nobody knows where.
+    fn suggested(conflict: &Conflict, kind: JobKind) -> Self {
+        let is_empty = conflict.old.size == 0 && !conflict.old.kind.is_container();
         match conflict.is_worth_replacing() {
             _ if conflict.from_this_job => Self::KeepBoth,
+            true if kind == JobKind::Extract && !is_empty => Self::KeepBoth,
             true => Self::Replace,
             false => Self::Skip,
         }
@@ -195,7 +198,7 @@ impl ConflictDialog {
             Some(OnConflict::Replace) => Choice::Replace,
             Some(OnConflict::Skip) => Choice::Skip,
             Some(OnConflict::KeepBoth) => Choice::KeepBoth,
-            _ => Choice::suggested(conflict),
+            _ => Choice::suggested(conflict, self.kind),
         }
     }
 
@@ -630,5 +633,47 @@ impl Render for ConflictDialog {
                             .on_press(cx.listener(|dialog, _, _, cx| dialog.cancel(cx))),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bex_core::{Entry, entry::Time, testing::at};
+
+    use super::*;
+
+    #[test]
+    fn an_archive_replaces_nothing_by_itself() {
+        let file = |day: i64, size| Entry {
+            modified: Time::from_unix(day * 86_400, 0),
+            ..Entry::file("a.csv", size)
+        };
+        let meets = |new, old| Conflict {
+            from: at(r"C:\a.zip"),
+            to: at(r"C:\out\a.csv"),
+            new,
+            old,
+            from_this_job: false,
+        };
+        let first = |new, old, kind| Choice::suggested(&meets(new, old), kind);
+        assert_eq!(
+            first(file(20, 5), file(10, 5), JobKind::Copy),
+            Choice::Replace
+        );
+        assert_eq!(
+            first(file(20, 5), file(10, 5), JobKind::Extract),
+            Choice::KeepBoth
+        );
+        for day in [10, 20] {
+            assert_eq!(
+                first(file(day, 5), file(20, 5), JobKind::Extract),
+                Choice::Skip
+            );
+        }
+        // Nothing is lost with an empty file.
+        assert_eq!(
+            first(file(20, 5), file(10, 0), JobKind::Extract),
+            Choice::Replace
+        );
     }
 }

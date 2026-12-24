@@ -110,8 +110,13 @@ struct Closing {
     /// Everything goes. Then nothing is closed before the last question is answered, because Cancel means that the person
     /// wants to keep working in this window. When only some of its tabs go, each goes with its own answer.
     window: bool,
+    /// The person closes the window and none of its tabs in particular. One question then speaks of the window and of
+    /// all its busy tabs.
+    by_window: bool,
     /// The question on the screen, and the tab it is about.
     question: Option<(OverlayId, Option<EntityId>)>,
+    /// The other tabs that this question speaks of.
+    answered_with_it: Vec<EntityId>,
 }
 
 /// Something that may have a question before it closes.
@@ -634,7 +639,7 @@ impl Workbench {
     pub fn close_tabs(&mut self, ids: Vec<EntityId>, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         window.defer(cx, move |window, cx| {
-            Self::begin_close(&this, &ids, window, cx);
+            Self::begin_close(&this, &ids, false, window, cx);
         });
     }
 
@@ -697,7 +702,13 @@ impl Workbench {
 
     // Closing, with questions
 
-    fn begin_close(this: &WeakEntity<Self>, ids: &[EntityId], window: &mut Window, cx: &mut App) {
+    fn begin_close(
+        this: &WeakEntity<Self>,
+        ids: &[EntityId],
+        by_window: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let Some(workbench) = this.upgrade() else {
             return;
         };
@@ -727,13 +738,14 @@ impl Workbench {
         if whole_window {
             steps.extend(guard_steps(cx));
         }
-        Self::close_in_steps(this, steps, whole_window, window, cx);
+        Self::close_in_steps(this, steps, whole_window, by_window, window, cx);
     }
 
     fn close_in_steps(
         this: &WeakEntity<Self>,
         steps: VecDeque<CloseStep>,
         whole_window: bool,
+        by_window: bool,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -741,7 +753,9 @@ impl Workbench {
             workbench.closing = Some(Closing {
                 steps,
                 window: whole_window,
+                by_window,
                 question: None,
+                answered_with_it: Vec::new(),
             });
         })
         .ok();
@@ -759,9 +773,9 @@ impl Workbench {
                 closing
                     .question
                     .is_none()
-                    .then(|| (closing.steps.pop_front(), closing.window))
+                    .then(|| (closing.steps.pop_front(), closing.window, closing.by_window))
             });
-            let Some((step, whole_window)) = next else {
+            let Some((step, whole_window, by_window)) = next else {
                 return;
             };
             let Some(step) = step else {
@@ -782,7 +796,11 @@ impl Workbench {
                     let Some(tab) = tab else {
                         continue;
                     };
-                    (Some(id), tab.before_close(window, cx))
+                    let mut decision = tab.before_close(window, cx);
+                    if by_window {
+                        decision = Self::ask_for_window(&workbench, decision, window, cx);
+                    }
+                    (Some(id), decision)
                 }
                 CloseStep::Guard(index) => {
                     let guard = Registry::get(cx).close_guards.get(index).cloned();
@@ -841,6 +859,9 @@ impl Workbench {
                     if let Some(tab) = tab {
                         dialog = dialog.for_tab(tab);
                     }
+                    if by_window {
+                        dialog = dialog.id("closewindow");
+                    }
                     let question = show_dialog(dialog, window, cx);
                     workbench.update(cx, |workbench, _| {
                         if let Some(closing) = &mut workbench.closing {
@@ -853,6 +874,58 @@ impl Workbench {
                 }
                 (None, _) => {}
             }
+        }
+    }
+
+    /// Makes the question of a busy tab the one of its window. It names what the other busy tabs do too, because its button
+    /// closes them all.
+    fn ask_for_window(
+        this: &Entity<Self>,
+        decision: CloseDecision,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> CloseDecision {
+        /// Of more tabs only the number is told.
+        const NAMED: usize = 3;
+        let CloseDecision::Ask { message, .. } = decision else {
+            return decision;
+        };
+        let workbench = this.read(cx);
+        let left = workbench
+            .closing
+            .iter()
+            .flat_map(|closing| &closing.steps)
+            .filter_map(|step| match step {
+                CloseStep::Tab(id) => workbench.index_of(*id),
+                CloseStep::Guard(_) => None,
+            });
+        let left: Vec<_> = left
+            .map(|index| workbench.tabs[index].handle.boxed_clone())
+            .collect();
+        let (mut messages, mut others) = (vec![message], Vec::new());
+        for tab in left {
+            if let CloseDecision::Ask { message, .. } = tab.before_close(window, cx) {
+                others.push(tab.entity_id());
+                if !messages.contains(&message) {
+                    messages.push(message);
+                }
+            }
+        }
+        this.update(cx, |workbench, _| {
+            if let Some(closing) = &mut workbench.closing {
+                closing.answered_with_it = others;
+            }
+        });
+        let mut message = messages[..messages.len().min(NAMED)].join(" ");
+        match messages.len().saturating_sub(NAMED) {
+            0 => {}
+            1 => message.push_str(" 1 more tab is busy."),
+            more => message.push_str(&format!(" {more} more tabs are busy.")),
+        }
+        CloseDecision::Ask {
+            title: "Close this window?".into(),
+            message: message.into(),
+            confirm: "Close window".into(),
         }
     }
 
@@ -869,6 +942,10 @@ impl Workbench {
             }
             let closing = workbench.closing.as_mut()?;
             closing.question = None;
+            let asked = std::mem::take(&mut closing.answered_with_it);
+            closing
+                .steps
+                .retain(|step| !matches!(step, CloseStep::Tab(id) if asked.contains(id)));
             Some(closing.window)
         });
         let Ok(Some(whole_window)) = whole_window else {
@@ -896,7 +973,7 @@ impl Workbench {
         }
         let overlays = workbench.read(cx).overlays.clone();
         overlays.update(cx, |overlays, cx| overlays.tab_closed(id, window, cx));
-        Self::close_in_steps(this, guard_steps(cx).collect(), true, window, cx);
+        Self::close_in_steps(this, guard_steps(cx).collect(), true, false, window, cx);
     }
 
     /// Whether a question about closing is on the screen.
@@ -921,7 +998,7 @@ impl Workbench {
         if ids.is_empty() {
             window.remove_window();
         } else {
-            Self::begin_close(&this.downgrade(), &ids, window, cx);
+            Self::begin_close(&this.downgrade(), &ids, true, window, cx);
         }
     }
 
@@ -1227,9 +1304,16 @@ impl Workbench {
         let mut fit = ShellLayout::get(cx).fit(window);
         if self.active_tab().is_some_and(|tab| tab.fills_window(cx)) {
             fit.nav_pane = false;
+        }
+        if !self.leaves_preview(cx) {
             fit.preview = None;
         }
         fit
+    }
+
+    /// Whether the current tab has a place for the preview pane.
+    fn leaves_preview(&self, cx: &App) -> bool {
+        self.active_tab().is_none_or(|tab| tab.leaves_preview(cx))
     }
 
     fn has_command_bar(&self, cx: &App) -> bool {
@@ -1531,8 +1615,9 @@ impl Workbench {
                     row.update(cx, |row, cx| row.focus_search(window, cx));
                 });
             }))
-            .on_action(cx.listener(|_, _: &TogglePreview, window, cx| {
-                if ShellLayout::get(cx).has_room_for_preview(window) {
+            .on_action(cx.listener(|this, _: &TogglePreview, window, cx| {
+                let has_room = ShellLayout::get(cx).has_room_for_preview(window);
+                if has_room && this.leaves_preview(cx) {
                     ShellLayout::update(cx, |layout| layout.preview = !layout.preview);
                 } else if let Some(quick_look) = Command::find("files.quick_look", cx) {
                     // Switching the pane on would change nothing here and surprise in the next wide window.

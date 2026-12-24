@@ -5,7 +5,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 
-use super::{IconButton, PressHandler, lines::lines_from_left, name_from_left};
+use super::{IconButton, PressHandler, Sentence};
 use crate::{ActiveTheme as _, ControlExt as _, Icon, IconName, TypeExt as _, metrics};
 
 /// How serious a message is.
@@ -148,10 +148,10 @@ impl RenderOnce for InfoBar {
                         text.child(
                             div()
                                 .type_body_strong(&theme.fonts)
-                                .child(name_from_left(title)),
+                                .child(Sentence::new(title)),
                         )
                     })
-                    .child(div().min_w_0().child(lines_from_left(self.message))),
+                    .child(div().min_w_0().child(Sentence::new(self.message))),
             )
             .when_some(self.action, |bar, action| {
                 bar.child(

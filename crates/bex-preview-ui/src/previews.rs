@@ -74,6 +74,14 @@ pub(crate) fn set_neighbours(
     cx.global_mut::<Setup>().item_at = Some(Rc::new(item_at));
 }
 
+/// What "Preview Office files" is about.
+const OFFICE: [FileKind; 4] = [
+    FileKind::Docx,
+    FileKind::Xlsx,
+    FileKind::Pptx,
+    FileKind::OtherSheet,
+];
+
 /// What the person has set about previews.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Wishes {
@@ -99,17 +107,11 @@ impl Wishes {
             pipeline.rules.largest_share = self.largest;
         }
         if !self.office {
-            let of_office = [
-                FileKind::Docx,
-                FileKind::Xlsx,
-                FileKind::Pptx,
-                FileKind::OtherSheet,
-            ];
             let mut providers = pipeline.providers.to_vec();
-            // The one that takes any file stays. It says that there is no preview.
+            // The one that takes any file stays, for its card.
             providers.retain(|provider| {
                 provider.handles(FileKind::Unknown)
-                    || !of_office.iter().any(|kind| provider.handles(*kind))
+                    || !OFFICE.iter().any(|kind| provider.handles(*kind))
             });
             pipeline.providers = providers.into();
         }
@@ -754,6 +756,11 @@ impl Previews {
     #[cfg(windows)]
     pub(crate) fn shown_file(&self) -> Option<&bex_core::LocalPath> {
         self.view().preview_of?.location.local()
+    }
+
+    /// Whether the file whose preview is shown has none because of the setting "Preview Office files".
+    pub(crate) fn is_turned_off(&self) -> bool {
+        !self.wishes.office && self.view().kind.is_some_and(|kind| OFFICE.contains(&kind))
     }
 
     /// What kind of content there is now.
