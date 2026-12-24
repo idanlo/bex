@@ -14,7 +14,11 @@ Bex is one program file, `bex.exe`. It needs no installer, no administrator righ
 network is under [No internet](#no-internet), and how to remove it completely is under [Getting it](#getting-it). It is
 new and has faults: read [Known problems](#known-problems) before you use it for real work.
 
-1. Copy `bex.exe` to any folder on the PC.
+**[Download bex.exe](https://github.com/idanlo/bex/releases/latest/download/bex.exe)** for Windows 10 and 11 on Intel
+and AMD PCs. The [latest release](https://github.com/idanlo/bex/releases/latest) also has a zip with a README and
+checksums, and there is a short [website](https://idanlo.github.io/bex/).
+
+1. Download `bex.exe` and copy it to any folder on the PC.
 2. Double-click it. It opens on Home, with your drives and pinned folders.
 3. Use it like File Explorer. Then try **Space** on a file for a quick look, and **Ctrl+\`** for a terminal in the
    folder you are in.
@@ -134,9 +138,13 @@ download. The secret key goes to Windows Credential Manager, not into Bex's sett
 ## Getting it
 
 Bex runs on Windows 10 (version 1809 or later) and Windows 11. All of our own testing is on Windows 11; what to look
-at on a Windows 10 PC is in [`docs/testing/windows-10.md`](docs/testing/windows-10.md). There are two builds of the
-same program: **x86-64** for PCs with an Intel or AMD processor, which is the one for the company PCs, and **ARM64**.
-On a PC with an ARM processor use the ARM64 build.
+at on a Windows 10 PC is in [`docs/testing/windows-10.md`](docs/testing/windows-10.md).
+
+The [latest release](https://github.com/idanlo/bex/releases/latest) has `bex.exe` for PCs with an Intel or AMD
+processor (**x86-64**), the same file in a zip with a README, and `SHA256SUMS.txt` to check the download against. That
+file also runs on a PC with an ARM processor, where Windows translates it and it is slower; an **ARM64** build can be
+made from the source ([For developers](#for-developers)). If a PC has a Bex older than 0.1.2, replace it: the older ones
+could delete every file of a shared folder (the release notes say how).
 
 Everything Bex needs is inside `bex.exe` or already part of Windows, and it writes nothing next to itself. It also
 starts from a network share or from a folder where you have no write permission.
