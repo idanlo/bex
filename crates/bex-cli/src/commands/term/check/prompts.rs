@@ -144,6 +144,14 @@ pub fn limits(report: &mut Report<'_>, launch: &Launch, folder: &Path) -> Result
     const MB: usize = 1 << 20;
     let used = || bex_platform::process::memory().map_or(0, |memory| memory.committed);
     let mut terminal = open(launch);
+    terminal.command("cmd /c \"chcp 65001 >nul\""); // else the accents are letters
+    // The history is full first, so that only what is more than lines counts.
+    let line = "x".repeat(90) + "\r\n";
+    std::fs::write(folder.join("lines.txt"), line.repeat(12_000))?;
+    terminal.command("cmd /c type lines.txt");
+    terminal.command("echo full");
+    let lines = terminal.screen.scroll().above;
+    report.check("a full history", lines == 10_000, lines);
     let many = "x".repeat(5 * MB);
     for (what, name, text) in [
         (
@@ -160,7 +168,6 @@ pub fn limits(report: &mut Report<'_>, launch: &Launch, folder: &Path) -> Result
         ),
     ] {
         std::fs::write(folder.join(name), text)?;
-        terminal.command("cls");
         let (before, mut most) = (used(), 0);
         terminal.session.input(match launch.shell.kind {
             ShellKind::PowerShell => format!("cmd /c type {name}\r"),
