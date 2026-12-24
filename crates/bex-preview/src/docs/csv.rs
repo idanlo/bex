@@ -308,9 +308,11 @@ impl TableDoc for CsvDoc {
         cancel: &Cancel,
         grown: &mut dyn FnMut(),
     ) -> Result<(), Fail> {
+        let there = self.source.held_bytes() as u64 >= self.source.len();
         match sheet {
-            // Out of an archive it would all stay in memory, so it is read as far as somebody scrolls.
-            0 if self.source.keeps_what_it_reads() => Ok(()),
+            // Out of an archive it would all stay in memory, so it is read as far as somebody scrolls, unless it is
+            // there already.
+            0 if self.source.keeps_what_it_reads() && !there => Ok(()),
             0 => self.index_to(u64::MAX, cancel, grown),
             _ => Err(Fail::Damaged),
         }
