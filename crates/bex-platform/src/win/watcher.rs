@@ -6,9 +6,10 @@
 //! the folder has to be read again, which is cheaper than going through that many changes anyway.
 
 use std::{
+    mem::take,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     slice,
-    sync::Arc,
+    sync::{Arc, Weak},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -50,12 +51,19 @@ const QUICK_REPORTS: u32 = 4;
 /// The most a share accepts. Holds about 1,000 changes, and the model reads the folder again from 500 on.
 const BUFFER: usize = 64 * 1024;
 
+/// By how much the clocks of a server and this PC may differ. More than this, and Windows can't sign in to it.
+const CLOCKS_DIFFER: Duration = Duration::from_secs(5 * 60);
+
+/// The clock for file dates ticks this often.
+const TICK: Duration = Duration::from_millis(16);
+
 /// How long Windows' answer about an ejection waits for us to let go of the folder. It takes microseconds, unless a
 /// callback is slow.
 const LET_GO: Duration = Duration::from_secs(3);
 
 /// One thread per folder. A share that hangs then holds up nobody else.
-pub struct WindowsWatcher;
+#[derive(Default)]
+pub struct WindowsWatcher(Mutex<Vec<Weak<Control>>>);
 
 impl Watcher for WindowsWatcher {
     fn watch(
@@ -66,17 +74,29 @@ impl Watcher for WindowsWatcher {
         let control = Arc::new(Control {
             wake: event(false).map_err(error)?,
             orders: Mutex::default(),
-            closed: Condvar::new(),
+            changed: Condvar::new(),
         });
         let watch = Watch {
             folder: folder.clone(),
+            is_remote: false,
             since: Time::now(),
             control: control.clone(),
             on_event,
         };
         let builder = thread::Builder::new().name("bex-watch".into());
         let thread = builder.stack_size(256 * 1024).spawn(move || watch.run())?;
-        Ok(Registration::new(move || control.stop(&thread)))
+        let mut all = self.0.lock();
+        all.retain(|control| control.strong_count() > 0);
+        all.push(Arc::downgrade(&control));
+        drop(all);
+        Ok(Registration::new(move || control.stop(thread)))
+    }
+
+    fn check(&self) {
+        for control in self.0.lock().iter().filter_map(Weak::upgrade) {
+            control.orders.lock().check = true;
+            control.wake();
+        }
     }
 }
 
@@ -97,32 +117,70 @@ struct Control {
     /// Set when there is a new order.
     wake: OwnedHandle,
     orders: Mutex<Orders>,
-    /// Tells that the folder has been closed.
-    closed: Condvar,
+    /// Tells that `asking` or `is_open` has changed, or that it is over.
+    changed: Condvar,
 }
 
 #[derive(Default)]
 struct Orders {
     stop: bool,
+    /// See whether the folder has changed without a word.
+    check: bool,
     ejection: Option<Ejection>,
-    /// The thread is in a call that may take a minute, if a server is gone.
-    opening: bool,
+    /// The thread is in a call that may take a minute, if a server is gone, or about to begin one.
+    asking: bool,
     is_open: bool,
 }
 
 impl Control {
     /// The thread ends soon. Doesn't wait for it, since this runs on the main thread.
-    fn stop(&self, thread: &JoinHandle<()>) {
+    fn stop(self: Arc<Self>, thread: JoinHandle<()>) {
         let mut orders = self.orders.lock();
         orders.stop = true;
-        if orders.opening {
-            // SAFETY: the thread's handle is valid as long as the `JoinHandle`. While `opening` is set the thread is in
-            // nothing but the call to open the folder.
-            let _ = unsafe { CancelSynchronousIo(HANDLE(thread.as_raw_handle())) };
-        }
+        let asking = orders.asking;
         drop(orders);
         self.wake();
-        self.closed.notify_all();
+        self.changed.notify_all();
+        if asking {
+            let builder = thread::Builder::new().name("bex-watch-stop".into());
+            let cancel = move || self.cancel(&thread);
+            if let Err(e) = builder.stack_size(64 * 1024).spawn(cancel) {
+                log::warn!("a folder that doesn't answer keeps its thread until it does: {e}");
+            }
+        }
+    }
+
+    /// Gets the thread out of a call to a server that doesn't answer. Once isn't enough: the call may be about to begin,
+    /// and opening a folder on a share asks more than one part of Windows, one after the other.
+    fn cancel(&self, thread: &JoinHandle<()>) {
+        let mut pause = Duration::from_millis(2);
+        let mut orders = self.orders.lock();
+        while orders.asking {
+            // SAFETY: the thread's handle is valid as long as the `JoinHandle`. While `asking` is set the thread is in
+            // nothing but a call that may be given up.
+            let _ = unsafe { CancelSynchronousIo(HANDLE(thread.as_raw_handle())) };
+            self.changed.wait_for(&mut orders, pause);
+            pause = (pause * 2).min(LONGEST_PAUSE);
+        }
+    }
+
+    /// Makes a call that a server may leave without an answer, so that `stop` can end it. `None` if it shouldn't begin.
+    fn ask<T>(&self, call: impl FnOnce() -> T) -> Option<T> {
+        let mut orders = self.orders.lock();
+        if orders.stop {
+            return None;
+        }
+        orders.asking = true;
+        drop(orders);
+        let answer = call();
+        self.orders.lock().asking = false;
+        self.changed.notify_all();
+        Some(answer)
+    }
+
+    fn set_open(&self, is_open: bool) {
+        self.orders.lock().is_open = is_open;
+        self.changed.notify_all();
     }
 
     fn wake(&self) {
@@ -138,7 +196,7 @@ impl Control {
         if what == Ejection::Asked {
             let until = Instant::now() + LET_GO;
             while orders.is_open && !orders.stop {
-                if self.closed.wait_until(&mut orders, until).timed_out() {
+                if self.changed.wait_until(&mut orders, until).timed_out() {
                     log::warn!(
                         "a watched folder isn't closed in time, so its drive can't be ejected"
                     );
@@ -184,6 +242,8 @@ enum End {
 
 struct Watch {
     folder: LocalPath,
+    /// On a server, which may accept to be asked for changes and then never tell any.
+    is_remote: bool,
     /// When watching was asked for.
     since: Time,
     control: Arc<Control>,
@@ -191,15 +251,15 @@ struct Watch {
 }
 
 impl Watch {
-    fn run(self) {
+    fn run(mut self) {
+        self.is_remote = drive_kind(&self.folder.root()) == DriveKind::Network;
         let mut again = false;
         loop {
             let end = match self.open() {
                 Ok(folder) => {
                     let ejection = self.on_ejection(&folder);
                     let end = self.watch(folder, again); // and closes it
-                    self.control.orders.lock().is_open = false;
-                    self.control.closed.notify_all();
+                    self.control.set_open(false);
                     if matches!(end, End::LetGo) && self.stays() {
                         drop(ejection);
                         again = true;
@@ -220,15 +280,9 @@ impl Watch {
     }
 
     fn open(&self) -> Result<Folder> {
-        let mut orders = self.control.orders.lock();
-        if orders.stop {
-            return Err(Error::cancelled());
-        }
-        orders.opening = true;
-        drop(orders);
         let path = self.folder.to_win32();
         // SAFETY: the path ends with a zero, and the handle is new.
-        let opened = unsafe {
+        let open = || unsafe {
             CreateFileW(
                 pcwstr(&path),
                 FILE_LIST_DIRECTORY.0,
@@ -240,11 +294,11 @@ impl Watch {
             )
             .map(|handle| OwnedHandle::from_raw_handle(handle.0))
         };
-        let mut orders = self.control.orders.lock();
-        (orders.opening, orders.is_open) = (false, opened.is_ok());
-        drop(orders);
+        let handle = self.control.ask(open).ok_or_else(Error::cancelled)?;
+        let handle = handle.map_err(error)?;
+        self.control.set_open(true);
         Ok(Folder {
-            handle: opened.map_err(error)?,
+            handle,
             done: event(true).map_err(error)?,
             buffer: vec![0; BUFFER / size_of::<u64>()],
             overlapped: Box::default(),
@@ -253,7 +307,7 @@ impl Watch {
     }
 
     fn on_ejection(&self, folder: &Folder) -> Option<Registration> {
-        if drive_kind(&self.folder.root()) == DriveKind::Network {
+        if self.is_remote {
             return None;
         }
         let control = Arc::downgrade(&self.control);
@@ -294,20 +348,24 @@ impl Watch {
             return End::Gone;
         }
         // From here on nothing is missed. What happened while this thread was starting may be, and shows in the
-        // folder's own date. Asking for that costs nothing.
-        if again || folder.changed_since(self.since) {
+        // folder's own date, by the clock of the server if there is one. Asking for that costs next to nothing.
+        let mut known = self.date(&folder);
+        let clocks_differ = if self.is_remote { CLOCKS_DIFFER } else { TICK };
+        if again || known.is_none_or(|date| self.since.since(date) < clocks_differ) {
             collector.lost();
         }
         // How many reports there were without a break, and when the next event would be one more in the row.
         let (mut in_a_row, mut row_ends) = (0u32, Instant::now());
         loop {
+            if collector.is_empty() && self.has_changed(&folder, &mut known) {
+                collector.lost();
+            }
             if collector.is_empty() {
-                match self.control.wait(Some(&folder.done), None) {
-                    Woken::Order => match self.order() {
-                        Some(end) => return end,
-                        None => continue,
-                    },
-                    Woken::Other | Woken::Time => {}
+                if self.control.wait(Some(&folder.done), None) == Woken::Order {
+                    if let Some(end) = self.order() {
+                        return end;
+                    }
+                    continue;
                 }
                 in_a_row = if Instant::now() < row_ends {
                     in_a_row + 1
@@ -335,6 +393,11 @@ impl Watch {
             let notices = collector.take();
             if !notices.is_empty() {
                 (self.on_event)(WatchEvent::Changed(notices));
+                // This is no news for the next check. From a server it may be: it can tell of some changes and not of
+                // others.
+                if !self.is_remote {
+                    known = self.date(&folder);
+                }
             }
             row_ends = Instant::now() + pause + PAUSE;
         }
@@ -350,6 +413,27 @@ impl Watch {
         } else {
             None
         }
+    }
+
+    /// If a check was asked for: whether the folder's date is another one than at the last look.
+    ///
+    /// Not only for network drives: virtual ones can say that they are fixed disks and still tell nothing.
+    fn has_changed(&self, folder: &Folder, known: &mut Option<Time>) -> bool {
+        if !take(&mut self.control.orders.lock().check) {
+            return false;
+        }
+        let date = self.date(folder);
+        if date.is_none() || date == *known {
+            return false;
+        }
+        log::debug!("{} has changed since the last look", self.folder);
+        *known = date;
+        true
+    }
+
+    /// When something was last added, removed or renamed. `None` if there is no telling.
+    fn date(&self, folder: &Folder) -> Option<Time> {
+        self.control.ask(|| folder.date()).flatten()
     }
 
     /// Takes over everything that Windows has collected, and leaves it collecting.
@@ -399,7 +483,8 @@ impl Watch {
         };
         let mut long = [0; 1024];
         // SAFETY: the path ends with a zero, and the buffer comes with its length.
-        let length = unsafe { GetLongPathNameW(pcwstr(&path.to_win32()), Some(&mut long)) };
+        let ask = || unsafe { GetLongPathNameW(pcwstr(&path.to_win32()), Some(&mut long)) };
+        let length = self.control.ask(ask).unwrap_or(0);
         let long = LocalPath::from_utf16(long.get(..length as usize).unwrap_or_default());
         long.is_some_and(|long| long.file_name() == Some(name))
     }
@@ -468,20 +553,14 @@ impl Folder {
         }))
     }
 
-    /// Whether something was added, removed or renamed since then. Known only where folders have such a date (NTFS and
-    /// most servers, not FAT).
-    fn changed_since(&self, since: Time) -> bool {
-        /// The clock for file dates ticks this often.
-        const TICK: Duration = Duration::from_millis(16);
+    /// The folder's own date, which changes when something is added, removed or renamed in it. Not on FAT.
+    fn date(&self) -> Option<Time> {
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
         // SAFETY: an open handle and a structure of ours.
-        if unsafe { GetFileInformationByHandle(handle(&self.handle), &mut info) }.is_err() {
-            return true;
-        }
+        unsafe { GetFileInformationByHandle(handle(&self.handle), &mut info) }.ok()?;
         let written = info.ftLastWriteTime;
         let written = (written.dwHighDateTime as i64) << 32 | written.dwLowDateTime as i64;
-        // How long ago the folder changed, as seen from the moment watching was asked for. 0 if it was later.
-        since.since(Time::from_filetime(written)) < TICK
+        Some(Time::from_filetime(written))
     }
 }
 
@@ -514,6 +593,7 @@ mod tests {
     use bex_core::dir::Notice;
     use std::{
         fs,
+        io::Read,
         sync::mpsc::{Receiver, channel},
     };
 
@@ -572,7 +652,8 @@ mod tests {
         let (tx, events) = channel();
         let folder = LocalPath::from_path(folder).unwrap();
         let on_event = Box::new(move |event| _ = tx.send(event));
-        (WindowsWatcher.watch(&folder, on_event).unwrap(), events)
+        let watcher = WindowsWatcher::default();
+        (watcher.watch(&folder, on_event).unwrap(), events)
     }
 
     #[test]
@@ -652,6 +733,62 @@ mod tests {
             test.events.recv_timeout(WAIT),
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
         );
+    }
+
+    fn control() -> Arc<Control> {
+        Arc::new(Control {
+            wake: event(false).unwrap(),
+            orders: Mutex::default(),
+            changed: Condvar::new(),
+        })
+    }
+
+    /// A pipe that nobody writes to stands in for a server that is gone.
+    #[test]
+    fn stops_while_a_server_does_not_answer() {
+        for pause in [0, 1, 50] {
+            let (mut nothing, _writer) = std::io::pipe().unwrap();
+            let control = control();
+            let (tx, rx) = channel();
+            let asking = control.clone();
+            let thread = thread::spawn(move || {
+                let answer = asking.ask(|| nothing.read(&mut [0]).map_err(|e| e.kind()));
+                let _ = tx.send((answer, asking.ask(|| ())));
+            });
+            thread::sleep(Duration::from_millis(pause));
+            let start = Instant::now();
+            control.stop(thread);
+            assert!(start.elapsed() < Duration::from_millis(20));
+            let (answer, next) = rx.recv_timeout(WAIT).expect("the call goes on");
+            // It didn't begin, or it was given up.
+            assert!(answer.is_none_or(|read| read.is_err()));
+            assert_eq!(next, None, "nothing begins after that");
+        }
+    }
+
+    #[test]
+    fn a_silent_server_is_asked_for_the_date() {
+        let temp = tempfile::tempdir().unwrap();
+        let control = control();
+        let watch = Watch {
+            folder: LocalPath::from_path(temp.path()).unwrap(),
+            is_remote: true,
+            since: Time::now(),
+            control: control.clone(),
+            on_event: Box::new(|_| {}),
+        };
+        let folder = watch.open().unwrap();
+        let mut known = watch.date(&folder);
+        assert!(known.is_some());
+        thread::sleep(Duration::from_millis(50));
+        fs::write(temp.path().join("new"), "").unwrap();
+        let mut has_changed = |check| {
+            control.orders.lock().check = check;
+            watch.has_changed(&folder, &mut known)
+        };
+        assert!(!has_changed(false), "nobody asked");
+        assert!(has_changed(true));
+        assert!(!has_changed(true), "nothing since the last look");
     }
 
     #[test]

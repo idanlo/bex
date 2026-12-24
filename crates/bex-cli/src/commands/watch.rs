@@ -19,9 +19,10 @@ use crate::{Args, Command, Context, Failure};
 
 pub const COMMAND: Command = Command {
     name: "watch",
-    usage: "<folder> [--seconds N] [--quiet]",
+    usage: "<folder> [--seconds N] [--check N] [--quiet]",
     about: "Prints what happens in a folder. At the end it reads the folder and compares it with what the watching \n\
-            and the directory model made of it. --quiet prints only the summary.",
+            and the directory model made of it. --check asks the folder for its date every N seconds, as the \n\
+            window does when it is activated: some drives tell nothing by themselves. --quiet prints only the summary.",
     run,
 };
 
@@ -40,6 +41,7 @@ struct Seen {
 
 fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
     let seconds = args.option("--seconds")?.unwrap_or(30.0);
+    let check = args.option("--check")?.map(Duration::from_secs_f64);
     let quiet = args.flag("--quiet");
     let place = args.place()?;
     args.done()?;
@@ -76,7 +78,18 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
 
     let end = start + Duration::from_secs_f64(seconds);
     let (mut seen, mut last, mut gone) = (Seen::default(), None, false);
-    while let Ok((when, event)) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+    let mut next_check = check.map(|every| start + every);
+    loop {
+        let until = next_check.map_or(end, |next| next.min(end));
+        let Ok((when, event)) = rx.recv_timeout(until.saturating_duration_since(Instant::now()))
+        else {
+            if Instant::now() >= end {
+                break;
+            }
+            context.services.watcher.check();
+            next_check = check.map(|every| Instant::now() + every);
+            continue;
+        };
         let at = when.duration_since(start).as_secs_f64();
         match event {
             WatchEvent::Changed(notices) => {

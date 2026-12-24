@@ -1426,8 +1426,8 @@ fn medium(cf: u16, g: HGLOBAL) -> (FORMATETC, STGMEDIUM) {
 }
 ```
 
-Writing takes 0.02 ms, reading 0.005 ms, and the cut flag survives the round trip. **[ran]**, in a private clipboard so that nobody's real one was touched. A second process could not read
-that private clipboard, so **pasting between Bex and Explorer is still untested**. `paste_succeeded` is **[checked]**.
+Writing takes 0.02 ms, reading 0.005 ms, and the cut flag survives the round trip. **[ran]**, in a private clipboard so that nobody's real one was touched.
+Copying, cutting and pasting between Bex and Explorer have been run since, in both directions, with the code in `crates/bex-platform/src/win/clipboard.rs`.
 
 - After a cut, dim the rows. Restore them when the clipboard changes (`AddClipboardFormatListener`, `WM_CLIPBOARDUPDATE`).
 - `OpenClipboard` fails while another program holds it. Retry for about 100 ms.

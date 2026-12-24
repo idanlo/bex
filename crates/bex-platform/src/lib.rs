@@ -168,7 +168,7 @@ impl Services {
             drag_drop: Arc::new(win::drag_drop::WindowsDragDrop),
             recycle_bin: Arc::new(win::file_operation::WindowsRecycleBin),
             fast_ops: Arc::new(win::file_ops::WindowsFileOps),
-            watcher: Arc::new(win::watcher::WindowsWatcher),
+            watcher: Arc::new(win::watcher::WindowsWatcher::default()),
             format: Arc::new(win::format::WindowsFormat),
             system: Arc::new(win::system::WindowsSystem),
             secrets: Arc::new(win::secrets::WindowsSecrets),

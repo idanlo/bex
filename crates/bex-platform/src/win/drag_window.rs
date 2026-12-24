@@ -1,4 +1,4 @@
-//! A window for trying drag and drop without the rest of Bex: `bex-cli drag`.
+//! A window for trying drag and drop, and cutting and copying, without the rest of Bex: `bex-cli drag`.
 
 use std::{
     cell::{Cell, RefCell},
@@ -6,8 +6,12 @@ use std::{
     fs,
     io::ErrorKind,
     rc::Rc,
-    sync::mpsc::{Receiver, Sender, channel},
+    sync::{
+        Arc,
+        mpsc::{Receiver, Sender, channel},
+    },
     thread,
+    time::Instant,
 };
 
 use bex_core::{error::Result, location::Location, path::LocalPath};
@@ -17,17 +21,19 @@ use windows::{
         Graphics::Gdi::*,
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Input::KeyboardAndMouse::{ReleaseCapture, SetCapture},
+            Input::KeyboardAndMouse::{
+                GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_ESCAPE,
+            },
             WindowsAndMessaging::*,
         },
     },
     core::{HSTRING, w},
 };
 
-use super::{drag_drop::WindowsDragDrop, error, ole::Ole};
+use super::{clipboard::WindowsClipboard, drag_drop::WindowsDragDrop, error, ole::Ole};
 use crate::{
-    Drag, DragDrop, DragImage, DragItem, DragState, DropAnswer, DropEffects, DropEvent, Image,
-    Owner, Registration, default_drop_effect,
+    Clipboard, Drag, DragDrop, DragImage, DragItem, DragState, DropAnswer, DropEffects, DropEvent,
+    FileIntent, FilesOnClipboard, Image, Owner, Registration, default_drop_effect,
 };
 
 /// What the window does.
@@ -49,13 +55,14 @@ const LOG_TOP: i32 = 200;
 
 struct State {
     options: DragWindow,
+    clipboard: Rc<WindowsClipboard>,
     log: Box<dyn Fn(&str)>,
     lines: Vec<String>,
     /// Where a button went down on the left half, and whether it was the right one.
     pressed: Option<(i32, i32, bool)>,
     /// Files that were dropped with the right button and wait for an answer.
     asking: Option<Vec<LocalPath>>,
-    /// What the worker did, announced with `WM_DONE`.
+    /// What other threads have to say, announced with `WM_DONE`.
     done: (Sender<String>, Receiver<String>),
 }
 
@@ -71,6 +78,7 @@ impl DragWindow {
         let _ole = Ole::start().map_err(error)?;
         let state = Rc::new(RefCell::new(State {
             options: self,
+            clipboard: Rc::default(),
             log: Box::new(log),
             lines: Vec::new(),
             pressed: None,
@@ -105,13 +113,13 @@ impl DragWindow {
                 None,
             )
             .map_err(error)?;
-            let drops = accept(window, &state)?;
+            let registrations = (accept(window, &state)?, follow_clipboard(window, &state)?);
             let mut message = MSG::default();
             while GetMessageW(&mut message, None, 0, 0).0 > 0 {
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
             }
-            drop(drops);
+            drop(registrations);
         }
         STATE.set(None);
         Ok(())
@@ -205,6 +213,68 @@ fn accept(window: HWND, state: &Shared) -> Result<Registration> {
     )
 }
 
+/// Says what is on the clipboard whenever that changes.
+fn follow_clipboard(window: HWND, state: &Shared) -> Result<Registration> {
+    let (done, window) = (state.borrow().done.0.clone(), window.0 as isize);
+    let say = move |line: String| {
+        let _ = done.send(line);
+        // SAFETY: only posts, and a window that is gone by now is an error.
+        let _ = unsafe {
+            let window = HWND(window as *mut c_void);
+            PostMessageW(Some(window), WM_DONE, WPARAM(0), LPARAM(0))
+        };
+    };
+    // Another one than the window's, so that it asks as another part of Bex would.
+    let clipboard = Arc::new(WindowsClipboard::default());
+    let asks = clipboard.clone();
+    clipboard.on_change(Arc::new(move || {
+        let say = say.clone();
+        asks.files(Box::new(move |files| {
+            say(match files {
+                Ok(Some(files)) => {
+                    let first = files.paths[0].name_or_root().display().into_owned();
+                    format!(
+                        "clipboard: {:?} {} files, {first}",
+                        files.intent,
+                        files.paths.len()
+                    )
+                }
+                Ok(None) => "clipboard: no files".into(),
+                Err(e) => format!("clipboard: {e}"),
+            });
+        }));
+    }))
+}
+
+/// Ctrl+C and Ctrl+X put the files on the clipboard, Esc takes them back.
+fn key(window: HWND, state: &Shared, key: u16) {
+    // SAFETY: only asks.
+    let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+    let (clipboard, files) = {
+        let state = state.borrow();
+        (state.clipboard.clone(), state.options.files.clone())
+    };
+    let put = |intent| {
+        let paths = files.into_iter().map(|file| file.path).collect();
+        clipboard.set_files(
+            Owner(window.0 as isize),
+            &FilesOnClipboard { paths, intent },
+        )
+    };
+    let start = Instant::now();
+    let (what, result) = match key {
+        0x43 if ctrl => ("copy", put(FileIntent::Copy)),
+        0x58 if ctrl => ("cut", put(FileIntent::Cut)),
+        _ if key == VK_ESCAPE.0 => ("take back", clipboard.take_back(Owner(window.0 as isize))),
+        _ => return,
+    };
+    let line = match result {
+        Ok(()) => format!("{what}: {:.2} ms", start.elapsed().as_secs_f64() * 1000.0),
+        Err(e) => format!("{what}: {e}"),
+    };
+    state.borrow_mut().say(window, line);
+}
+
 /// Copies files or moves files and folders for real, on a worker as Bex would. Never replaces anything. Shortcuts are only
 /// reported.
 fn carry_out(window: HWND, state: &Shared, paths: Vec<LocalPath>, effect: DropEffects) {
@@ -246,7 +316,7 @@ fn carry_out(window: HWND, state: &Shared, paths: Vec<LocalPath>, effect: DropEf
 
 /// Shows the small menu after a drop with the right button.
 const WM_ASK: u32 = WM_APP;
-/// The worker has something to say.
+/// Another thread has something to say.
 const WM_DONE: u32 = WM_APP + 1;
 
 unsafe extern "system" fn procedure(
@@ -281,6 +351,7 @@ unsafe extern "system" fn procedure(
                     start(window, &state, right_button);
                 }
             }
+            WM_KEYDOWN => key(window, &state, wparam.0 as u16),
             WM_ASK => ask(window, &state),
             WM_DONE => {
                 let mut state = state.borrow_mut();

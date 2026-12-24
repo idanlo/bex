@@ -6,7 +6,8 @@ pub const COMMAND: Command = Command {
     name: "drag",
     usage: "<folder to drop into> <file>… [--allow copy,move,link] [--plain] [--log FILE]",
     about: "Opens a window: drag the files out of its left half, drop others on its right half. They are really \n\
-            copied and moved; shortcuts are only reported. --plain drags with Windows' own picture. Windows only.",
+            copied and moved; shortcuts are only reported. --plain drags with Windows' own picture. Ctrl+C and \n\
+            Ctrl+X put the files on the clipboard, and Esc takes them back. Windows only.",
     run,
 };
 
