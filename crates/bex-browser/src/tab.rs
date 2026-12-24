@@ -66,6 +66,8 @@ struct Step {
     kept: Kept,
     /// What was selected on Home or This PC.
     thing: Option<SharedString>,
+    /// What was searched for when the person went on, probably to a result.
+    searched: Option<SharedString>,
 }
 
 impl Step {
@@ -74,6 +76,7 @@ impl Step {
             location,
             kept,
             thing: None,
+            searched: None,
         }
     }
 }
@@ -373,8 +376,9 @@ impl FilesTab {
 
     /// Remembers how the current place looks.
     fn leave(&mut self, cx: &mut Context<Self>) {
+        self.history[self.current].searched = self.search.clone();
         if let Some(search) = self.results.take() {
-            // Back leads to the folder, as it was before the search.
+            // Back leads to the results, and Esc there to the folder as it was before the search.
             self.history[self.current].kept = search.folder.keep(self.row_height);
             search.folder.discard(cx);
             return;
@@ -406,6 +410,10 @@ impl FilesTab {
             AppState::update(cx, |state| state.visited(&location));
         }
         self.load(cx);
+        if let Some(searched) = self.history[self.current].searched.take() {
+            self.search = Some(searched);
+            self.search_again(false, cx);
+        }
         for event in [
             TabEvent::Title,
             TabEvent::Location,

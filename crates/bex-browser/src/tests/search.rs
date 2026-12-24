@@ -135,3 +135,41 @@ fn what_an_undo_brings_back_is_a_result_again(cx: &mut TestAppContext) {
     f.tab.read_with(&f.cx, |tab, cx| tab.find_again(&back, cx));
     f.until_results(&FOUND);
 }
+
+#[gpui::test]
+fn back_from_a_result_leads_to_the_results(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", reports);
+    f.click(2, Modifiers::none());
+    let chosen = f.selected();
+    f.type_into_box("report");
+    f.until_results(&FOUND);
+    f.press_keys("enter");
+    let tab = f.tab.clone();
+    f.cx.update(|_, cx| {
+        tab.update(cx, |tab, cx| {
+            tab.go(at(r"C:\work\sub"), Some("old report.txt".into()), cx);
+        });
+    });
+    f.loaded();
+    assert_eq!(f.selected(), ["old report.txt"]);
+    let box_text = |f: &mut Fixture| f.tab.read_with(&f.cx, |tab, cx| tab.search_text(cx));
+    assert_eq!(box_text(&mut f), None);
+    f.navigate(NavigateTo::Back);
+    assert_eq!(f.place(), r"C:\work");
+    assert_eq!(box_text(&mut f).as_deref(), Some("report"));
+    f.until_results(&FOUND);
+    // Forward and back again, and then the folder with what was selected before the search.
+    f.navigate(NavigateTo::Forward);
+    assert_eq!((f.place(), box_text(&mut f)), (r"C:\work\sub".into(), None));
+    f.navigate(NavigateTo::Back);
+    f.until_results(&FOUND);
+    f.press_keys("escape");
+    f.loaded();
+    assert_eq!(f.names().len(), 4);
+    assert_eq!(f.selected(), chosen);
+    // It is not looked for any more.
+    f.navigate(NavigateTo::Forward);
+    f.navigate(NavigateTo::Back);
+    assert_eq!(box_text(&mut f), None);
+    assert_eq!(f.names().len(), 4);
+}

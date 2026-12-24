@@ -1709,6 +1709,11 @@ mod searching {
         assert_eq!(f.names(), ["My chapter.md"]);
         f.navigate(NavigateTo::Back);
         assert_eq!(f.place(), r"C:\work");
+        f.until("the results are there again", |tab| {
+            let results = tab.ready().filter(|listing| listing.tally.is_some());
+            results.is_some_and(|results| results.snapshot.len() == 1)
+        });
+        f.keys("escape");
         assert_eq!(f.names().len(), 13);
     }
 }
