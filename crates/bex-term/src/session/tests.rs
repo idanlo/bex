@@ -609,6 +609,46 @@ fn joins_the_rows_of_the_old_console() {
     assert_eq!(copied(&mut wide).trim(), "abcd漢\n字");
 }
 
+/// As recorded from the console of Windows 10 22H2: it writes the space at the end of a row, also after lines that are
+/// a little shorter than the window.
+#[test]
+fn joins_rows_that_end_in_a_space() {
+    let copied = |hello: &[u8], rows: &str| {
+        let mut emulator = Emulator::new(Size::new(12, 12), 100, Palette::DARK);
+        emulator.begin_console();
+        emulator.feed(hello);
+        emulator.feed(rows.as_bytes());
+        emulator.select_all();
+        emulator.selected_text().unwrap_or_default()
+    };
+    let words = "small files \r\nsmall files \x08\r\nend\r\n";
+    for (rows, wanted) in [
+        (words, "small files small files end"),
+        ("of 漢字漢字 \r\nend", "of 漢字漢字 end"),
+        // Not written, or erased after that.
+        ("small files\r\nend", "small files\nend"),
+        ("small files \r\x1b[K0123456789a\r\nend", "0123456789a\nend"),
+        // Filled up, and nothing or an indented line below.
+        ("0123456789  \r\nend", "0123456789\nend"),
+        ("0123456789a \r\n\r\nend", "0123456789a\n\nend"),
+        ("0123456789a \r\n end", "0123456789a\n end"),
+        // A table that PowerShell has cut.
+        (
+            "1 C:\\Prog... \r\n2 C:\\Prog…  \r\nend",
+            "1 C:\\Prog...\n2 C:\\Prog…\nend",
+        ),
+        ("1 C:\\Progr… \r\nend", "1 C:\\Progr…\nend"),
+        ("Is it here. \r\nend", "Is it here. end"),
+    ] {
+        assert_eq!(copied(b"", rows).trim_end(), wanted, "{rows:?}");
+    }
+    // The console of Windows 11 says where lines end.
+    assert_eq!(
+        copied(b"\x1b[?9001h", words).trim_end(),
+        "small files\nsmall files\nend"
+    );
+}
+
 #[test]
 fn finds_letters_of_two_cells() {
     let mut emulator = Emulator::new(Size::new(8, 4), 100, Palette::DARK);

@@ -22,6 +22,10 @@ pub(crate) const MAX_MARKS: usize = 8;
 /// Letters of a title that are kept. A tab shows about thirty.
 pub(crate) const MAX_TITLE: usize = 256;
 
+/// On a space in the last column that was written, and not left over or erased. See [`Lines`](crate::text::Lines).
+/// `alacritty_terminal` has no use for this bit.
+pub(crate) const WRITTEN: Flags = Flags::from_bits_retain(1 << 15);
+
 /// The emulator, as the parser gets to see it.
 pub(crate) struct Limited<'a, T>(pub &'a mut Term<T>);
 
@@ -65,6 +69,13 @@ impl<T: EventListener> Handler for Limited<'_, T> {
             return;
         }
         self.0.input(char);
+        if char == ' ' {
+            let grid = self.0.grid_mut();
+            if grid.cursor.input_needs_wrap {
+                let place = grid.cursor.point;
+                grid[place].flags.insert(WRITTEN);
+            }
+        }
     }
 
     fn set_title(&mut self, title: Option<String>) {
@@ -316,6 +327,11 @@ mod tests {
                 "\x1b[1;1 k"
             ]
         );
+    }
+
+    #[test]
+    fn the_bit_for_written_spaces_is_free() {
+        assert!(!Flags::all().intersects(WRITTEN));
     }
 
     #[test]
