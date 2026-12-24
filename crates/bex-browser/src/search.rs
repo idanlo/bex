@@ -22,11 +22,10 @@ use bex_core::{
 use bex_settings::FolderView;
 use bex_workbench::{SearchScope, SearchState, TabEvent};
 use futures::channel::mpsc;
-use gpui::{Context, SharedString, px};
+use gpui::{Context, SharedString};
 use parking_lot::{Condvar, Mutex};
 
 use crate::{
-    header::ColumnLayout,
     listing::{Listing, Wake, next_wakes},
     messages::{Answer, Message},
     shared::Shared,
@@ -40,8 +39,6 @@ const TYPING: Duration = Duration::from_millis(150);
 const READERS: usize = 6;
 /// Nobody looks through more. The first letter of a word is in half of the names of a disk.
 const MOST: usize = 100_000;
-/// What the column with the folder starts with, in pixels at 100%.
-const FOLDER_WIDTH: f32 = 220.;
 
 /// A search that shows its results instead of the folder.
 pub(crate) struct Search {
@@ -468,19 +465,6 @@ pub(crate) fn folder_text(folder: &Location, top: &Location) -> SharedString {
         text.push_str(&name.display());
     }
     text.into()
-}
-
-/// Puts the folder of each result behind its name.
-pub(crate) fn add_folder_column(view: &FolderView, columns: &mut Vec<ColumnLayout>) {
-    let saved = view.columns.iter().find(|column| column.id == "folder");
-    let column = ColumnLayout {
-        id: "folder",
-        name: "Folder".into(),
-        sort_by: SortBy::Folder,
-        width: Some(px(saved.map_or(FOLDER_WIDTH, |column| column.width))),
-        right: false,
-    };
-    columns.insert(1.min(columns.len()), column);
 }
 
 /// Changes to items, by the folder they are in. Results come from many folders.

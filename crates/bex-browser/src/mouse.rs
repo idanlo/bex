@@ -76,6 +76,10 @@ pub(crate) struct Marquee {
 struct Geometry {
     bounds: Bounds<Pixels>,
     offset: Pixels,
+    /// How far the list is scrolled sideways: zero or less.
+    across: Pixels,
+    /// Where the last column ends. What is right of it belongs to the folder.
+    end: Pixels,
     row_height: Pixels,
     rows: usize,
 }
@@ -84,7 +88,7 @@ impl Geometry {
     /// A point of the window, from the top left of the first row.
     fn inside(&self, at: Point<Pixels>) -> Point<Pixels> {
         point(
-            at.x - self.bounds.left(),
+            at.x - self.bounds.left() - self.across,
             at.y - self.bounds.top() - LIST_TOP - self.offset,
         )
     }
@@ -92,8 +96,7 @@ impl Geometry {
     /// The row at a point of the window.
     fn row_at(&self, at: Point<Pixels>) -> Option<usize> {
         let inside = self.inside(at);
-        let right = self.bounds.size.width - metrics::SCROLLBAR_LANE;
-        if inside.y < px(0.) || inside.x < ROW_MARGIN || inside.x >= right {
+        if inside.y < px(0.) || inside.x < ROW_MARGIN || inside.x >= self.end {
             return None;
         }
         let row = (inside.y / self.row_height).floor() as usize;
@@ -115,6 +118,8 @@ impl FilesTab {
         Some(Geometry {
             bounds: handle.bounds(),
             offset: handle.offset().y,
+            across: handle.offset().x,
+            end: ROW_MARGIN + self.columns.width(),
             row_height: self.row_height,
             rows: listing.snapshot.len(),
         })
@@ -168,31 +173,33 @@ impl FilesTab {
         let top =
             geometry.bounds.top() + LIST_TOP + geometry.offset + geometry.row_height * row as f32;
         let part = |part, from: Pixels, to: Pixels| {
-            let origin = point(geometry.bounds.left() + from, top);
+            let origin = point(geometry.bounds.left() + geometry.across + from, top);
             let bounds = Bounds::new(origin, size(to - from, geometry.row_height));
             (x >= from && x < to).then_some((row, part, bounds))
         };
-        // From the right: the name takes what the other columns leave, and a long one is cut there.
-        let mut end = geometry.bounds.size.width - metrics::SCROLLBAR_LANE;
-        for column in self.columns().iter().rev() {
-            let Some(width) = column.width else {
+        // The name is the first column, and a long one is cut at its end.
+        let mut from = ROW_MARGIN;
+        for column in self.columns.shown().iter() {
+            let to = from + column.width;
+            if x >= to {
+                from = to;
                 continue;
-            };
-            let start = end - width;
-            if x >= start {
-                return (column.id == "size")
-                    .then(|| part(Part::Size, start, end))
-                    .flatten();
             }
-            end = start;
+            return match column.id {
+                "name" => {
+                    let start = from + metrics::SPACE_S;
+                    let width = self.name_width(row, window, cx)?;
+                    part(
+                        Part::Name,
+                        start,
+                        (start + width).min(to - metrics::SPACE_S),
+                    )
+                }
+                "size" => part(Part::Size, from, to),
+                _ => None,
+            };
         }
-        let start = ROW_MARGIN + metrics::SPACE_S;
-        let width = self.name_width(row, window, cx)?;
-        part(
-            Part::Name,
-            start,
-            (start + width).min(end - metrics::SPACE_S),
-        )
+        None
     }
 
     /// Whether a point is on the icon or the text of the name, and not in the empty part of the column.
@@ -492,7 +499,7 @@ impl FilesTab {
                     let colors = cx.theme().colors;
                     div()
                         .absolute()
-                        .left(shown.left())
+                        .left(shown.left() + geometry.across)
                         .top(top)
                         .w(shown.size.width)
                         .h(shown.size.height)

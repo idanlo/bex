@@ -9,10 +9,10 @@ use bex_ui::{
 };
 use bex_workbench::context;
 use gpui::{
-    AnyElement, Context, HighlightStyle, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Role, ScrollEvent, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledText, Window, anchored, deferred, div, prelude::FluentBuilder as _, px,
-    uniform_list,
+    AnyElement, Context, HighlightStyle, InteractiveElement as _, IntoElement,
+    ListHorizontalSizingBehavior, MouseButton, ParentElement as _, Pixels, Role, ScrollEvent,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window, anchored,
+    deferred, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 
 use crate::{
@@ -30,8 +30,13 @@ use crate::{
 const NEAR_END: usize = 200;
 
 /// How a row looks besides its texts.
+#[derive(Clone)]
 struct Look {
     columns: Rc<[ColumnLayout]>,
+    /// Of a row.
+    width: Pixels,
+    /// A list that is narrower than this scrolls sideways.
+    needed: Pixels,
     /// The list has the keyboard and the window is in front.
     active: bool,
     /// The focused item shows its ring.
@@ -47,51 +52,65 @@ impl FilesTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let columns: Rc<[ColumnLayout]> = self.columns().into();
+        let fonts = cx.theme().fonts.clone();
+        let row_height = cx.theme().sizes.row_height;
         let path: SharedString = self.place().to_string().into();
         let Some(listing) = self.shown() else {
             return div().into_any_element();
         };
         let (scroll, rows) = (listing.scroll.clone(), listing.snapshot.len());
+        let handle = scroll.0.borrow().base_handle.clone();
+        let sideways = handle.max_offset().x > px(0.);
         let message = self
             .ready()
             .and_then(|listing| messages::message(listing, self.slow, self.search.as_deref(), cx));
         let waiting = self.slow > Slow::No;
-        let look = Rc::new(Look {
-            columns: columns.clone(),
+        let look = Look {
+            columns: self.columns.shown(),
+            width: self.columns.width(),
+            needed: self.columns.needed(),
             active: self.focus_handle.contains_focused(window, cx) && window.is_window_active(),
             ring: self.focus_handle.is_focused(window) && window.last_input_was_keyboard(),
             described: window.is_a11y_active() || cfg!(test),
             row_count: rows,
-        });
+        };
         let list = message.is_none().then(|| {
             uniform_list(
                 "files.rows",
                 rows,
                 cx.processor(move |tab: &mut Self, range: Range<usize>, _, cx| {
+                    // The header has found out since how much room there is.
+                    let look = Look {
+                        columns: tab.columns.shown(),
+                        width: tab.columns.width(),
+                        needed: tab.columns.needed(),
+                        ..look.clone()
+                    };
                     tab.render_rows(range, &look, cx)
                 }),
             )
+            .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
             .track_scroll(&scroll)
             // One line of the wheel is one row. The rows set their own height of a line again.
-            .line_height(theme.sizes.row_height)
+            .line_height(row_height)
             .size_full()
             .pt(LIST_TOP)
-            .pl(ROW_MARGIN)
-            .pr(metrics::SCROLLBAR_LANE)
+            // The last row ends above the bar at the bottom.
+            .when(sideways, |list| list.pb(metrics::SCROLLBAR_LANE))
         });
-        self.actions(div(), cx)
+        let list = self
+            .actions(div(), cx)
             .control("files", Role::List, "Files")
             .aria_description(path)
             .key_context(context::FILE_LIST)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
-            .size_full()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .flex()
             .flex_col()
-            .type_list(&theme.fonts)
-            .child(header::header(self, &columns, cx))
+            .type_list(&fonts)
             .child(
                 div()
                     .id("files.body")
@@ -126,8 +145,16 @@ impl FilesTab {
                                 .child(ProgressBar::waiting("files.loading", "Loading")),
                         )
                     })
-                    .child(Scrollbar::for_list("files.scroll", &scroll)),
-            )
+                    .child(Scrollbar::horizontal("files.scroll.across", &handle).shares_corner())
+                    .child(Scrollbar::for_list("files.scroll", &scroll).shares_corner()),
+            );
+        // Beside the list and not in it: the keys of the list would come first.
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(self.render_header(cx))
+            .child(list)
             .into_any_element()
     }
 
@@ -173,7 +200,10 @@ impl FilesTab {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         if self.only_measures(&range) {
-            let row = div().w_full().h(cx.theme().sizes.row_height);
+            let row = div()
+                .w_full()
+                .min_w(look.needed)
+                .h(cx.theme().sizes.row_height);
             return vec![row.into_any_element()];
         }
         if let Some(listing) = self.ready()
@@ -298,7 +328,7 @@ fn render_row(
         let frame = div().absolute().inset_0().rounded(radius);
         frame.border_1().border_color(color)
     };
-    div()
+    let content = div()
         .control(id.clone(), Role::ListItem, row.name.clone())
         .aria_selected(selected)
         .aria_position_in_set(index + 1)
@@ -311,9 +341,11 @@ fn render_row(
             })
         })
         .when(state.focused, |content| content.aria_active_descendant())
-        .relative()
-        .w_full()
-        .h(theme.sizes.row_height)
+        .absolute()
+        .top_0()
+        .left(ROW_MARGIN)
+        .h_full()
+        .w(look.width)
         .flex()
         .items_center()
         .rounded(radius)
@@ -334,7 +366,15 @@ fn render_row(
         })
         .when(state.focused && look.ring, |content| {
             content.child(frame(colors.focus_stroke_color_outer))
-        })
+        });
+    // The list asks its first row how wide it wants to be. That is not the length of a name, so the content, which has a
+    // place of its own, has no say in it.
+    div()
+        .relative()
+        .w_full()
+        .min_w(look.needed)
+        .h(theme.sizes.row_height)
+        .child(content)
         .into_any_element()
 }
 

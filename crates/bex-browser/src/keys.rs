@@ -4,12 +4,14 @@ use std::time::{Duration, Instant};
 
 use bex_core::dir::{Selection, Snapshot};
 use bex_workbench::actions::{ListMove, ListStep, MoveInList};
-use gpui::{Context, KeyDownEvent, Pixels, ScrollStrategy, Task, Window, px};
+use gpui::{Context, KeyDownEvent, Pixels, ScrollStrategy, Task, Window, point, px};
 
 use crate::{listing::Listing, tab::FilesTab};
 
 /// After this long without a letter, typing starts over.
 const TYPING_ENDS: Duration = Duration::from_millis(1000);
+/// How far Left and Right scroll a list whose columns don't fit.
+const SIDEWAYS: Pixels = px(48.);
 
 /// What was typed to find a name.
 #[derive(Default)]
@@ -88,7 +90,7 @@ fn target(step: ListStep, listing: &Listing, row_height: Pixels) -> Option<usize
         ListStep::Up | ListStep::Down if listing.fresh => focus,
         ListStep::Up => focus.saturating_sub(1),
         ListStep::Down => (focus + 1).min(last),
-        // Every column fits, so there is nothing to scroll sideways to.
+        // These scroll sideways, see `move_in_list`.
         ListStep::Left | ListStep::Right => return None,
         ListStep::First => 0,
         ListStep::Last => last,
@@ -116,6 +118,18 @@ impl FilesTab {
         let Some(listing) = self.ready() else {
             return;
         };
+        if matches!(action.to, ListStep::Left | ListStep::Right) {
+            let handle = listing.scroll.0.borrow().base_handle.clone();
+            let step = if action.to == ListStep::Left {
+                SIDEWAYS
+            } else {
+                -SIDEWAYS
+            };
+            let hidden = handle.max_offset().x;
+            let across = (handle.offset().x + step).clamp(-hidden.max(px(0.)), px(0.));
+            handle.set_offset(point(across, handle.offset().y));
+            return cx.notify();
+        }
         let Some(row) = target(action.to, listing, row_height) else {
             return;
         };

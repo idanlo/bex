@@ -34,7 +34,7 @@ const TILE_MIN: Pixels = px(240.);
 const SECTION_HEIGHT: Pixels = px(36.);
 /// Recent files that Home shows.
 const RECENT: usize = 20;
-/// The columns of the recent files besides the name.
+/// The columns of the recent files besides the name, with text of the usual size.
 const MODIFIED_WIDTH: Pixels = px(156.);
 const LOCATION_WIDTH: Pixels = px(240.);
 const SIZE_WIDTH: Pixels = px(92.);
@@ -404,10 +404,11 @@ impl FilesTab {
     }
 }
 
-/// How many tiles fit next to each other on a page this wide.
-fn columns_in(width: Pixels) -> usize {
+/// How many tiles fit next to each other on a page this wide. Larger text needs wider ones.
+fn columns_in(width: Pixels, text_scale: f32) -> usize {
     let width = width - metrics::SPACE_M - metrics::SCROLLBAR_LANE;
-    let columns = ((width + metrics::SPACE_XS) / (TILE_MIN + metrics::SPACE_XS)).floor();
+    let tile = TILE_MIN * text_scale;
+    let columns = ((width + metrics::SPACE_XS) / (tile + metrics::SPACE_XS)).floor();
     (columns as usize).clamp(1, 6)
 }
 
@@ -458,9 +459,13 @@ pub(crate) fn render(
     }
     let home = *tab.place() == Location::Home;
     let all = tab.things(cx);
+    let text_scale = theme.fonts.scale;
     let columns = if tab.page.columns == 0 {
         // Not drawn yet. The guess is right unless the navigation pane was resized, and then it lasts one frame.
-        columns_in(window.viewport_size().width - metrics::NAVPANE_WIDTH)
+        columns_in(
+            window.viewport_size().width - metrics::NAVPANE_WIDTH,
+            text_scale,
+        )
     } else {
         tab.page.columns
     };
@@ -468,7 +473,7 @@ pub(crate) fn render(
     let this = cx.weak_entity();
     let measure = gpui::canvas(
         move |bounds, window, _| {
-            let fits = columns_in(bounds.size.width);
+            let fits = columns_in(bounds.size.width, text_scale);
             if fits != columns {
                 window.on_next_frame(move |_, cx| {
                     let _ = this.update(cx, |tab, cx| {
@@ -811,6 +816,7 @@ fn recent_header(cx: &Context<FilesTab>) -> impl IntoElement + use<> {
             .text_color(theme.colors.text_fill_color_secondary),
         div().child(name("Name")),
         [name("Date modified"), name("Location"), name("Size")],
+        theme.fonts.scale,
     )
 }
 
@@ -819,8 +825,9 @@ fn recent_cells<E: gpui::ParentElement + gpui::Styled>(
     row: E,
     name: gpui::Div,
     [modified, location, size]: [Label; 3],
+    text_scale: f32,
 ) -> E {
-    let cell = |width: Pixels| div().w(width).px(metrics::SPACE_S);
+    let cell = |width: Pixels| div().w(width * text_scale).px(metrics::SPACE_S);
     row.flex()
         .items_center()
         .child(
@@ -875,5 +882,6 @@ fn recent_row(
             Label::new(inside.unwrap_or_default()),
             Label::new(size),
         ],
+        theme.fonts.scale,
     )
 }

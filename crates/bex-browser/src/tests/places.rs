@@ -89,10 +89,10 @@ impl Places for Drives {
     fn drives(&self) -> Vec<Drive> {
         let drive = |letter: &char| Drive {
             root: LocalPath::parse(&format!(r"{letter}:\")).expect("a path"),
-            kind: if *letter == 'E' {
-                DriveKind::Removable
-            } else {
-                DriveKind::Fixed
+            kind: match letter {
+                'E' => DriveKind::Removable,
+                'N' => DriveKind::Network,
+                _ => DriveKind::Fixed,
             },
             remote: None,
         };
@@ -366,6 +366,19 @@ fn home_has_menus_and_sections_that_close(cx: &mut TestAppContext) {
     assert_eq!(state.closed_sections, ["home.drives"]);
     f.press("home.drives", MouseButton::Left);
     assert!(f.shows("home.drive:D"));
+}
+
+/// The same as in the navigation pane.
+#[gpui::test]
+fn a_network_drive_on_home_can_be_disconnected(cx: &mut TestAppContext) {
+    let (mut f, drives) = home(cx);
+    drives.set("CDN");
+    f.until("the drive is there", |_| true);
+    f.press("home.drive:N", MouseButton::Right);
+    assert!(f.shows("menu.disconnect"));
+    f.keys("escape");
+    f.press("home.drive:D", MouseButton::Right);
+    assert!(f.shows("menu.open") && !f.shows("menu.disconnect"));
 }
 
 #[gpui::test]
