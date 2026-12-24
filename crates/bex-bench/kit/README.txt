@@ -108,11 +108,12 @@ BEFORE YOU PUBLISH A NUMBER
   says "lower in every run, but unsteady" you can say who was faster, but not
   by how much. A row that says "coarse" is good for "about" and no more. The page
   says when it uses these words.
-- Memory: quote the line "Memory that one open window ... adds" first. Expect a
-  tie there: in our tests Bex and File Explorer were about the same, so don't say
-  from this line that Bex needs less. "Memory of the whole program" has the
-  desktop and the taskbar in File Explorer's number. Say so when you quote it, and
-  quote it only from a run right after a restart; the page says when it was not.
+- Memory: quote the line "Memory that one open window ... adds" first. Expect the
+  two to be close there: in our tests they were from about the same to a fifth or
+  so apart. Don't make much of this line, and say what your own PC gave.
+  "Memory of the whole program" has the desktop and the taskbar in File Explorer's
+  number. Say so when you quote it, and quote it only from a run right after a
+  restart; the page says when it was not.
 - Times under about 100 ms are only good to one picture of the display. Say
   "about 20 ms against about 130 ms", not "six times faster".
 - Say what was measured: results.html says it above every table.

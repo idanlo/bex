@@ -160,8 +160,8 @@ opened its folder in a window before, so what Explorer loads for its very first 
 The whole process is only worth quoting from a run right after a restart. In a test VM it had 188 MB in a first run and 383 MB
 in a second one ten minutes later, without a restart in between, while Bex had 36 and 37 MB. In another test it had
 107 MB after a restart and 367 MB in the next run. What the window added hardly changed: 36 and 38 MB in the first test, 38 and
-33 MB in the other. So that number stands first, and in it Bex, whose number is the whole program, and Explorer are about the
-same. The kit leaves a mark on the window of the desktop, in memory only, which goes with Explorer's
+33 MB in the other. So that number stands first, and in it Bex, whose number is the whole program, and Explorer are close to
+each other. The kit leaves a mark on the window of the desktop, in memory only, which goes with Explorer's
 process. It says in the results when it has already run since that process started, or when the process is older than an hour.
 
 The private part of the memory is the number in Task Manager. Windows 10 says it only in 22H2 with the update of
