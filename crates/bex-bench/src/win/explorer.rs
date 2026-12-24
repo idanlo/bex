@@ -72,10 +72,7 @@ impl List {
                 let Ok(browser) = item.cast::<IWebBrowserApp>() else {
                     continue;
                 };
-                if browser
-                    .HWND()
-                    .is_ok_and(|handle| handle.0 == window.0)
-                {
+                if browser.HWND().is_ok_and(|handle| handle.0 == window.0) {
                     let services: IServiceProvider = browser.cast().map_err(failed)?;
                     let shell: IShellBrowser = services
                         .QueryService(&SID_STopLevelBrowser)
