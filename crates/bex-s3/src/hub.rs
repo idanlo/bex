@@ -279,8 +279,7 @@ impl S3 {
             hub.secrets.clone(),
             hub.around.clone(),
             hub.pending.clone(),
-            vouched,
-            accepted,
+            (accepted, vouched),
             hub.clock_error,
         )))
     }
@@ -467,7 +466,9 @@ impl Place {
                 fault.problem,
                 Problem::Tls | Problem::Disconnected | Problem::NotS3
             );
-            if is_tls && client.speaks_plain_http(&call) {
+            // One that knows encryption leaves a plain question unanswered, and the person waiting.
+            let speaks_tls = fault.evidence.as_ref().is_some_and(|e| e.speaks_tls());
+            if is_tls && !speaks_tls && client.speaks_plain_http(&call) {
                 return Fault {
                     problem: Problem::PlainHttp,
                     ..fault

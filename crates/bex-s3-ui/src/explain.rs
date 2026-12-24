@@ -110,7 +110,7 @@ pub(crate) fn in_short(problem: Problem) -> &'static str {
         | Problem::CertificateIssuerMissing
         | Problem::CertificateName
         | Problem::CertificateExpired => "Not trusted",
-        Problem::Tls => "No secure connection",
+        Problem::Tls => "Can't connect",
         Problem::Settings
         | Problem::NoCertificateFile
         | Problem::NotACertificate
@@ -535,7 +535,7 @@ mod tests {
         let nas = connection("https://nas");
         let services = bex_platform::Services::fallback();
         // No certificate was judged: nothing may send the person to look for a button that trusts one.
-        assert_eq!(in_short(Problem::Tls), "No secure connection");
+        assert_eq!(in_short(Problem::Tls), "Can't connect");
         let found = say_of(Problem::Tls, "", &nas, None);
         assert_eq!(found.remedies, [Remedy::CopyDetails]);
         let old = shown(Problem::CertificateUntrusted);

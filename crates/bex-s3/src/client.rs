@@ -557,8 +557,7 @@ impl Client {
         secrets: Arc<dyn Secrets>,
         around: Surroundings,
         pending: Arc<Pending>,
-        vouched: Option<Vouched>,
-        accepted: Accepted,
+        (accepted, vouched): (Accepted, Option<Vouched>),
         clock_error: i64,
     ) -> Self {
         let name = crate::secret_name(&connection.id);

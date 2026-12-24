@@ -105,6 +105,11 @@ impl Evidence {
         }
     }
 
+    /// Whether what answered knows encryption, although nothing came of it.
+    pub fn speaks_tls(&self) -> bool {
+        self.greeting.alert.is_some() || self.greeting.chosen.is_some()
+    }
+
     /// Whether this PC offered TLS 1.3. No Windows 10 can.
     pub fn has_tls_1_3(&self) -> bool {
         self.greeting.has_tls_1_3()

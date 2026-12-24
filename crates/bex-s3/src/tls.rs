@@ -65,7 +65,9 @@ impl Accepted {
 
 /// Is told the address and the SHA-256 of a certificate that Windows accepted. It has no say in the matter.
 #[derive(Clone)]
-pub(crate) struct Vouched(pub Arc<dyn Fn(&str, &str) + Send + Sync>);
+pub(crate) struct Vouched(pub Arc<Tell>);
+
+type Tell = dyn Fn(&str, &str) + Send + Sync;
 
 impl fmt::Debug for Vouched {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
