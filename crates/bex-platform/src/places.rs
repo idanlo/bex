@@ -145,8 +145,16 @@ pub trait Places: Send + Sync {
     /// has to spin up. The UI uses [`VolumeProbe`].
     fn volume_info(&self, at: &LocalPath) -> Result<VolumeInfo>;
 
-    /// Calls back when drives come, go, or get another disc.
+    /// Calls back when drives come, go, or get another disc or another name. Ask for everything again then: a disc can
+    /// be swapped without a letter changing.
     fn on_drives_changed(&self, changed: Changed) -> Result<Registration>;
+
+    /// Calls back when the computer joins or leaves a network, also a VPN. Shares that didn't answer may do so now, and
+    /// the other way round. Call [`VolumeProbe::try_again`] and ask about network drives.
+    fn on_network_changed(&self, changed: Changed) -> Result<Registration> {
+        let _ = changed;
+        Err(Error::unsupported())
+    }
 }
 
 /// Asks for [`VolumeInfo`] without letting dead servers pile up threads. For the main thread.
@@ -176,6 +184,12 @@ impl VolumeProbe {
             places,
             roots: Mutex::default(),
         }))
+    }
+
+    /// Forgets that servers didn't answer, because the network has changed.
+    pub fn try_again(&self) {
+        let mut roots = self.0.roots.lock();
+        roots.retain(|_, asked| matches!(asked, Asked::Waiting(_)));
     }
 
     /// Asks about the drive or share that `at` is on. Returns at once. The answer may never come if a server hangs:
@@ -346,5 +360,10 @@ mod tests {
         ask("Z:\\");
         assert_eq!(next().unwrap_err().code(), Some(53));
         assert_eq!(places.asked.load(Relaxed), 3);
+
+        probe.try_again();
+        ask("Z:\\");
+        open.send(Ok(VolumeInfo::default())).unwrap();
+        assert_eq!(next(), Ok(0));
     }
 }

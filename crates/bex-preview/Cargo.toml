@@ -11,6 +11,67 @@ workspace = true
 
 [dependencies]
 bex-core = { workspace = true }
+bex-platform = { workspace = true }
+log = { workspace = true }
+parking_lot = { workspace = true }
+crossbeam-channel = { workspace = true }
+memchr = { workspace = true }
+
+# --- the pipeline, pictures, text, trees, cards ---
+image = { workspace = true }
+resvg = { workspace = true }
+skrifa = { workspace = true }
+encoding_rs = { workspace = true }
+chardetng = { workspace = true }
+syntect = { workspace = true }
+two-face = { workspace = true }
+zip = { workspace = true }
+sevenz-rust2 = { workspace = true }
+tar = { workspace = true }
+flate2 = { workspace = true }
+bzip2 = { workspace = true }
+lzma-rust2 = { workspace = true }
+ruzstd = { workspace = true }
+crossbeam-utils = { workspace = true }
+
+# --- PDF, DOCX, spreadsheets, Markdown ---
+calamine = { workspace = true }
+hayro = { workspace = true }
+pulldown-cmark = { workspace = true }
+quick-xml = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-core = { workspace = true }
+windows-future = { workspace = true }
+windows-numerics = { workspace = true }
+windows = { workspace = true, features = [
+    # --- the pipeline, pictures, text, trees, cards ---
+    "Win32_Foundation",
+    "Win32_Graphics_Imaging",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+    # --- PDF: Windows.Data.Pdf as the fallback, DirectWrite to find fonts ---
+    "Data_Pdf",
+    "Foundation",
+    "Graphics_Imaging",
+    "Storage_Streams",
+    "Win32_Graphics_DirectWrite",
+    "Win32_System_WinRT",
+    # --- slides (src/pptx) ---
+    "Foundation_Numerics",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_System_DataExchange",
+] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

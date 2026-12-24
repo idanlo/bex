@@ -99,14 +99,53 @@ memchr = "2.8"
 # --- bex-ops ----------------------------------------------------------------
 
 # --- bex-archive ------------------------------------------------------------
+# `zip` and `sevenz-rust2` release often and read files from strangers: pinned exactly, read the diff before raising.
+# Never turn on `zip`'s `zstd` feature: it brings in C.
+zip = { version = "=9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64", "aes-crypto", "bzip2", "lzma", "xz", "ppmd"] }
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs", "runtime_detection"] }
+crc32fast = "1.5.6"
+sevenz-rust2 = { version = "=0.30.0", default-features = false, features = ["aes256", "bzip2", "ppmd", "deflate"] }
+lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz", "optimization"] }
+bzip2 = "0.6.1"
+ruzstd = "0.9.1"
+tar = { version = "0.4.47", default-features = false }
+encoding_rs = "0.8.44"
+oem_cp = "2.1.2"
 
 # --- bex-s3 -----------------------------------------------------------------
+# `~3.6`: Bex supplies the socket under ureq, through an interface that may change in a minor version.
+ureq = { version = "~3.6.0", default-features = false, features = ["native-tls-no-default"] }
+quick-xml = "0.43"
+hmac = "0.13"
+sha2 = "0.11"
+md-5 = "0.11"
+base64 = "0.23"
+percent-encoding = "2.3"
+# `poll` for a socket, without `unsafe`, on Windows and elsewhere.
+rustix = { version = "1.1", default-features = false, features = ["std", "event", "net"] }
 
 # --- bex-scan ---------------------------------------------------------------
+hashbrown = { version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }
 
 # --- bex-preview ------------------------------------------------------------
+# The pipeline, pictures, text, trees, cards. `image`, `resvg` and `usvg` are the versions GPUI uses. The archive
+# readers and `encoding_rs` are declared under bex-archive, `quick-xml` under bex-s3.
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff", "ico"] }
+resvg = { version = "0.51", default-features = false, features = ["text", "raster-images"] }
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
+chardetng = "1.0"
+syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy"] }
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
+crossbeam-utils = "0.8"
+# PDF, DOCX, spreadsheets, Markdown
+hayro = "0.10"
+calamine = "0.40"
+pulldown-cmark = { version = "0.13", default-features = false }
+windows-future = "0.3"
+windows-numerics = "0.3"
 
 # --- bex-term ---------------------------------------------------------------
+alacritty_terminal = { version = "0.26", default-features = false }
 
 # --- bex-settings -----------------------------------------------------------
 
@@ -117,6 +156,7 @@ unicode-segmentation = "1"
 # --- feature UI crates ------------------------------------------------------
 
 # --- bex-app, bex-cli -------------------------------------------------------
+png = "0.18" # for bex-cli, to look at icons and thumbnails. The version GPUI has
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

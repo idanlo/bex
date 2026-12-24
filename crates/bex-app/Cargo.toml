@@ -12,8 +12,11 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+bex-archive.workspace = true
 bex-core.workspace = true
+bex-ops.workspace = true
 bex-platform.workspace = true
+bex-s3.workspace = true
 bex-settings.workspace = true
 bex-ui.workspace = true
 bex-workbench.workspace = true
@@ -26,6 +29,12 @@ gpui_platform_windows.workspace = true
 
 [target.'cfg(not(windows))'.dependencies]
 gpui_platform.workspace = true
+
+[dev-dependencies]
+bex-preview.workspace = true
+bex-scan.workspace = true
+bex-term.workspace = true
+tempfile.workspace = true
 
 [[bin]]
 name = "bex"
