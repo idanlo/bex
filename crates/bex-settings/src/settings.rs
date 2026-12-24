@@ -31,6 +31,10 @@ pub struct Settings {
     pub folder_sizes: bool,
     /// Ask before moving items to the recycle bin. Deleting permanently always asks.
     pub confirm_recycle: bool,
+    /// Show the folders that are pinned in File Explorer among the pinned ones.
+    pub explorer_pins: bool,
+    /// Show the bookmarks of Clover there too, on a PC that has Clover.
+    pub clover_bookmarks: bool,
 
     /// What a new tab shows.
     pub new_tab: NewTab,
@@ -67,6 +71,8 @@ impl Default for Settings {
             show_protected: false,
             folder_sizes: true,
             confirm_recycle: false,
+            explorer_pins: true,
+            clover_bookmarks: true,
             new_tab: NewTab::Home,
             reopen_tabs: true,
             open_folders_from_other_apps: false,

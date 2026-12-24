@@ -202,7 +202,8 @@ pub use registry::{
     DropPart, DropTarget, PathTaker, PreviewView, StatusItem, StatusSide, ViewFactory, path_taker,
     register_action, register_address_resolver, register_address_words, register_close_guard,
     register_command, register_drop_targets, register_nav_section, register_new_tab_entries,
-    register_preview, register_status_item, register_tab_kind, set_default_tab, take_dropped_paths,
+    register_pinned_places, register_preview, register_status_item, register_tab_kind,
+    set_default_tab, take_dropped_paths,
 };
 pub use saved::{AppSettings, AppState, SavedFiles, for_this_run, init_saved};
 pub use session::{LaunchRequest, open_launched, open_session};

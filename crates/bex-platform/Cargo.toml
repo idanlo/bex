@@ -14,6 +14,7 @@ bex-core = { workspace = true }
 bitflags = { workspace = true }
 log = { workspace = true }
 parking_lot = { workspace = true }
+serde_json = { workspace = true } # Clover's bookmarks
 
 [target.'cfg(windows)'.dependencies]
 smallvec = { workspace = true }

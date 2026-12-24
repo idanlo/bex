@@ -33,6 +33,9 @@ pub struct State {
 
     /// Pinned places in order. `None` until the person changes them: Desktop, Downloads, Documents, Pictures.
     pub pinned: Option<Vec<Place>>,
+    /// Folders pinned in File Explorer or in Clover that Bex doesn't show, because they were unpinned here.
+    #[serde(deserialize_with = "skip_bad")]
+    pub hidden_pins: Vec<Place>,
     /// Places that were open, the latest first. Add with [`visited`](Self::visited).
     #[serde(deserialize_with = "skip_bad")]
     pub recent_locations: Vec<Place>,

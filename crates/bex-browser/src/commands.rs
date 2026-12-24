@@ -527,6 +527,15 @@ impl FilesTab {
         cx: &mut Context<Self>,
     ) {
         let items = match self.selected_thing(cx) {
+            Some(crate::home::Thing::Pinned(pin)) if self.listing.is_none() && pin.unavailable => {
+                if let Some(workbench) = Workbench::of(window, cx) {
+                    // The answer can come back to this tab.
+                    window.defer(cx, move |window, cx| {
+                        crate::pins::open(pin.location, open_in, &workbench, window, cx);
+                    });
+                }
+                return;
+            }
             Some(thing) if self.listing.is_none() => vec![thing.item()],
             _ => self.selection(cx).items(),
         };
