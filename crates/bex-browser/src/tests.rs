@@ -658,9 +658,15 @@ fn the_tree_says_what_is_on_the_screen(cx: &mut TestAppContext) {
 
 /// Files that are changed, copied and deleted.
 mod files {
+    use std::{cell::RefCell, rc::Rc};
+
     use bex_core::path::LocalPath;
-    use bex_platform::{DragState, DropEffects, DropEvent};
-    use gpui::{Pixels, Point};
+    use bex_platform::{DragState, DropAnswer, DropEffects, DropEvent};
+    use bex_workbench::take_dropped_paths;
+    use gpui::{
+        AppContext as _, Context, InteractiveElement as _, IntoElement, Pixels, Point, Render,
+        Styled as _, Window, div,
+    };
 
     use super::*;
 
@@ -865,6 +871,60 @@ mod files {
             listing.snapshot.len() == 11
         });
         assert!(f.exists(r"C:\work\sub\a.txt") && !f.exists(r"C:\work\a.txt"));
+    }
+
+    /// A terminal types the paths. Nothing happens to the files.
+    #[gpui::test]
+    fn dropped_paths_are_taken_by_who_wants_them(cx: &mut TestAppContext) {
+        struct Prompt(Rc<RefCell<Vec<String>>>);
+        impl Render for Prompt {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let typed = self.0.clone();
+                let prompt = div().id("prompt").w(px(100.)).h(px(50.));
+                take_dropped_paths(prompt, "Paste path", move |paths, _, _| {
+                    let paths = paths.iter().map(|path| path.display().to_string());
+                    typed.borrow_mut().extend(paths);
+                })
+            }
+        }
+
+        let mut f = Fixture::new(cx, r"C:\work", small);
+        let typed = Rc::new(RefCell::new(Vec::new()));
+        let prompt = Prompt(typed.clone());
+        let window = f.cx.add_window(|_, _| prompt).into();
+        f.settle();
+        let scale =
+            f.cx.update_window(window, |_, window, _| window.scale_factor())
+                .expect("a window");
+        let state = |x: f32| DragState {
+            x: (x * scale) as i32,
+            y: (10. * scale) as i32,
+            ..DragState::default()
+        };
+        let mut drag = |event: DropEvent| {
+            let answer = f.cx.update_window(window, |_, window, cx| {
+                crate::drops::dragged(event, window, cx)
+            });
+            answer.expect("a window")
+        };
+        let enter = |allowed| DropEvent::Enter {
+            paths: vec![LocalPath::parse(r"C:\work\a.txt").expect("a path")],
+            allowed,
+            state: state(10.),
+        };
+        let answer = drag(enter(DropEffects::all()));
+        assert_eq!(answer, DropAnswer::new(DropEffects::COPY, "Paste path", ""));
+        assert_eq!(drag(DropEvent::Over(state(150.))), DropAnswer::NO);
+        assert_eq!(drag(DropEvent::Drop(state(150.))), DropAnswer::NO);
+        assert!(typed.borrow().is_empty());
+        // Who only gives files away can't be told that they stay.
+        assert_eq!(drag(enter(DropEffects::MOVE)), DropAnswer::NO);
+        drag(DropEvent::Leave);
+        drag(enter(DropEffects::all()));
+        drag(DropEvent::Drop(state(10.)));
+        assert_eq!(*typed.borrow(), [r"C:\work\a.txt"]);
+        f.settle();
+        assert!(f.exists(r"C:\work\a.txt"));
     }
 
     #[gpui::test]

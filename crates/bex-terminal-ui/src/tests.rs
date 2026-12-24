@@ -161,19 +161,18 @@ impl Fixture {
     }
 
     /// Takes what the engine's own thread has to say, until the status bar says this.
-    fn until_status(&mut self, wanted: &str) {
+    fn until_note(&mut self, wanted: &str) {
         let tab = self.tab(0);
         let started = std::time::Instant::now();
         loop {
             tab.update(&mut self.cx, |tab, cx| tab.take_news(cx));
-            let texts = tab.read_with(&self.cx, |tab, cx| tab.status(cx));
-            if texts.iter().any(|text| text.text == wanted) {
+            let note = tab.read_with(&self.cx, |tab, cx| tab.search_state(cx).note);
+            if note.as_deref() == Some(wanted) {
                 return self.settle();
             }
             assert!(
                 started.elapsed() < Duration::from_secs(10),
-                "not {wanted:?} but {:?}",
-                texts.iter().map(|text| &text.text).collect::<Vec<_>>()
+                "not {wanted:?} but {note:?}"
             );
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -614,7 +613,7 @@ fn a_search_marks_and_counts(cx: &mut TestAppContext) {
     fixture.cx.update(|window, cx| {
         tab.update(cx, |tab, cx| tab.search(Some("apple"), window, cx));
     });
-    fixture.until_status("2 of 2 matches");
+    fixture.until_note("2 of 2");
     tab.read_with(&fixture.cx, |tab, _| {
         assert_eq!(tab.screen.matches(0).next(), Some(0..5));
     });
@@ -622,7 +621,7 @@ fn a_search_marks_and_counts(cx: &mut TestAppContext) {
     // The number follows the output, and the current match stays.
     fixture.feed("apple apple\r\n");
     fixture.wait(COUNT_AGAIN);
-    fixture.until_status("2 of 4 matches");
+    fixture.until_note("2 of 4");
     fixture.wait(Duration::from_secs(60));
     assert!(
         tab.read_with(&fixture.cx, |tab, _| tab.counting.is_none()),
@@ -633,10 +632,10 @@ fn a_search_marks_and_counts(cx: &mut TestAppContext) {
     fixture.cx.update(|window, cx| {
         tab.update(cx, |tab, cx| tab.search(Some("cherry"), window, cx));
     });
-    fixture.until_status("No matches");
+    fixture.until_note("No matches");
     fixture.feed("cherry\r\n");
     fixture.wait(COUNT_AGAIN);
-    fixture.until_status("1 match");
+    fixture.until_note("1 match");
 }
 
 /// What is typed at the prompt must not run because somebody goes from match to match.
@@ -650,17 +649,17 @@ fn enter_in_the_search_box_stays_there(cx: &mut TestAppContext) {
     fixture.cx.simulate_input("apple");
     fixture.settle();
     fixture.wait(Duration::from_millis(500));
-    fixture.until_status("3 of 3 matches");
+    fixture.until_note("3 of 3");
     for (key, status) in [
-        ("enter", "2 of 3 matches"),
-        ("f3", "1 of 3 matches"),
-        ("shift-enter", "2 of 3 matches"),
-        ("shift-f3", "3 of 3 matches"),
-        ("up", "2 of 3 matches"),
-        ("down", "3 of 3 matches"),
+        ("enter", "2 of 3"),
+        ("f3", "1 of 3"),
+        ("shift-enter", "2 of 3"),
+        ("shift-f3", "3 of 3"),
+        ("up", "2 of 3"),
+        ("down", "3 of 3"),
     ] {
         fixture.press(key);
-        fixture.until_status(status);
+        fixture.until_note(status);
     }
     assert_eq!(fixture.typed(), "");
 
@@ -670,9 +669,9 @@ fn enter_in_the_search_box_stays_there(cx: &mut TestAppContext) {
         .cx
         .update(|window, cx| window.focus(&tab.read(cx).focus.clone(), cx));
     fixture.press("f3");
-    fixture.until_status("2 of 3 matches");
+    fixture.until_note("2 of 3");
     fixture.press("shift-f3");
-    fixture.until_status("3 of 3 matches");
+    fixture.until_note("3 of 3");
     assert_eq!(fixture.typed(), "");
     fixture.press("enter");
     assert_eq!(fixture.typed(), "\r");

@@ -17,18 +17,18 @@ use bex_ui::{
     ThemeMode, TypeExt as _, metrics,
 };
 use bex_workbench::{
-    Address, AppSettings, BarItem, CloseDecision, Command, CommandBarLayout, CommandScope,
-    MenuEntry, MenuItem, MenuOptions, NavigateTo, OpenIn, Placement, SearchStep, StatusText,
-    TabEvent, TabItem, Workbench, actions, context, show_menu,
+    Address, AppSettings, BarItem, CloseDecision, CommandBarLayout, CommandScope, MenuEntry,
+    MenuItem, MenuOptions, NavigateTo, OpenIn, Placement, SearchState, SearchStep, StatusText,
+    TabEvent, TabItem, Workbench, actions, context, show_menu, take_dropped_paths,
 };
 use futures::{
     StreamExt as _,
     channel::{mpsc, oneshot},
 };
 use gpui::{
-    App, Bounds, ClipboardItem, ClipboardKind, Context, Entity, EventEmitter, ExternalPaths,
-    FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Point, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    App, Bounds, ClipboardItem, ClipboardKind, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point,
+    Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, WeakEntity, Window, canvas, div, fill, point, prelude::FluentBuilder as _,
     px, size,
 };
@@ -59,6 +59,9 @@ pub(crate) const LONG_COMMAND: Duration = Duration::from_millis(500);
 pub(crate) const LOOK_AGAIN: Duration = Duration::from_secs(2);
 /// While output arrives, matches are counted again this often. Counting reads the whole history.
 pub(crate) const COUNT_AGAIN: Duration = Duration::from_millis(250);
+
+/// The tag beside the pointer while files are dragged over a terminal.
+const PASTE_PATH: &str = "Paste path";
 
 /// A terminal with a shell.
 pub struct TerminalTab {
@@ -284,7 +287,7 @@ impl TerminalTab {
         }
         if news.found.is_some() && self.query.is_some() && news.found != self.found {
             self.found = news.found;
-            cx.emit(TabEvent::Status);
+            cx.emit(TabEvent::Search);
         }
         if news.screen {
             self.count_matches(cx);
@@ -295,7 +298,7 @@ impl TerminalTab {
         }
     }
 
-    /// The number of matches in the status bar follows the output, some time later.
+    /// The number of matches in the search box follows the output, some time later.
     pub(crate) fn count_matches(&mut self, cx: &mut Context<Self>) {
         if self.query.is_none() || self.counting.is_some() {
             return;
@@ -621,7 +624,6 @@ impl TerminalTab {
             Status::Starting | Status::Running => return None,
         };
         let theme = cx.theme();
-        let settings = Command::find(crate::SETTINGS_COMMAND, cx).filter(|_| failed);
         Some(
             div()
                 .flex_none()
@@ -642,11 +644,10 @@ impl TerminalTab {
                         .min_w_0()
                         .child(text),
                 )
-                .when_some(settings, |bar, command| {
+                .when(failed, |bar| {
                     bar.child(
-                        Button::new("terminal.settings", "Terminal settings").on_press(
-                            move |_, window, cx| Workbench::run(command.action(), window, cx),
-                        ),
+                        Button::new("terminal.settings", "Terminal settings")
+                            .on_press(|_, window, cx| Workbench::open_settings(window, cx)),
                     )
                 })
                 .child(
@@ -843,17 +844,6 @@ impl TabItem for TerminalTab {
                 text: format!("{} × {}", size.columns, size.rows).into(),
             });
         }
-        if let Some(found) = self.found {
-            texts.push(StatusText {
-                id: "matches".into(),
-                text: match (found.current, found.total) {
-                    (_, 0) => "No matches".into(),
-                    (0, 1) => "1 match".into(),
-                    (0, total) => format!("{total} matches").into(),
-                    (current, total) => format!("{current} of {total} matches").into(),
-                },
-            });
-        }
         texts
     }
 
@@ -865,18 +855,34 @@ impl TabItem for TerminalTab {
         self.query.clone()
     }
 
+    /// The matches are counted in the box, where the person looks, and not in the status bar.
+    fn search_state(&self, _: &App) -> SearchState {
+        SearchState {
+            note: self.found.map(|found| match (found.current, found.total) {
+                (_, 0) => "No matches".into(),
+                (0, 1) => "1 match".into(),
+                (0, total) => format!("{total} matches").into(),
+                (current, total) => format!("{current} of {total}").into(),
+            }),
+            ..SearchState::default()
+        }
+    }
+
     fn search(&mut self, query: Option<&str>, _: &mut Window, cx: &mut Context<Self>) {
         self.query = query
             .filter(|query| !query.is_empty())
             .map(|query| query.to_owned().into());
-        self.found = None;
+        // The box keeps the old number until the new one comes, or it would flicker with every letter.
+        if self.query.is_none() {
+            self.found = None;
+        }
         if let Some(session) = &self.session {
             match &self.query {
                 Some(query) => session.find(query, false),
                 None => session.end_find(),
             }
         }
-        cx.emit(TabEvent::Status);
+        cx.emit(TabEvent::Search);
         cx.notify();
     }
 
@@ -975,6 +981,16 @@ impl Render for TerminalTab {
             .then(|| self.screen.text())
             .filter(|text| !text.is_empty());
         let grid: Entity<Self> = cx.entity();
+        let this = cx.weak_entity();
+        let take_paths = move |paths: &[LocalPath], window: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| {
+                this.insert_paths(paths, cx);
+                window.focus(&this.focus, cx);
+            })
+            .ok();
+            // The rest of the command is typed here.
+            window.activate_window();
+        };
         div()
             .size_full()
             .flex()
@@ -1015,10 +1031,9 @@ impl Render for TerminalTab {
                     }))
                     .on_any_mouse_down(cx.listener(Self::mouse_down))
                     .on_scroll(cx.listener(Self::wheel))
-                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                        this.insert_files(paths, cx);
-                        window.focus(&this.focus, cx);
-                    }))
+                    .when(!self.has_ended(), |terminal| {
+                        take_dropped_paths(terminal, PASTE_PATH, take_paths)
+                    })
                     .child(Grid(grid))
                     .child(self.history())
                     .child(Scrollbar::vertical("terminal.scrollbar", &self.scrollbar)),
