@@ -3,6 +3,7 @@
 //! Nothing is replaced before "Continue". The buttons above the table only set the choices in it, so a wrong press can be
 //! taken back. Esc never decides anything: the copy waits in the flyout.
 
+use bex_core::{NameRef, sort::natural_key};
 use bex_ops::{Age, Answer, Ask, Conflict, JobId, JobKind, OnConflict, QuestionId};
 use bex_ui::{
     ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, Button, ControlExt as _, FocusExt as _,
@@ -156,30 +157,33 @@ impl ConflictDialog {
                 Ask::Problem(_) => None,
             })
             .collect();
-        let same = open.len() == self.rows.len()
-            && open
-                .iter()
-                .zip(&self.rows)
-                .all(|((id, _), row)| *id == row.id);
-        if same {
+        let is_open = |id: QuestionId| open.iter().any(|(one, _)| *one == id);
+        if open.len() == self.rows.len() && self.rows.iter().all(|row| is_open(row.id)) {
             return;
         }
         if open.is_empty() {
             cx.emit(DismissEvent);
             return;
         }
-        let old = std::mem::take(&mut self.rows);
-        self.rows = open
+        // Files are copied side by side, so the questions come in any order. What is on the screen stays where it is,
+        // because somebody may be about to press it. The rest comes after it, sorted.
+        self.rows.retain(|row| is_open(row.id));
+        let mut new: Vec<_> = open
             .into_iter()
-            .map(|(id, conflict)| {
-                let known = old.iter().find(|row| row.id == id).map(|row| row.choice);
-                Row {
-                    id,
-                    choice: known.unwrap_or_else(|| self.first_choice(&conflict)),
-                    conflict,
-                }
+            .filter(|(id, _)| self.rows.iter().all(|row| row.id != *id))
+            .map(|(id, conflict)| Row {
+                id,
+                choice: self.first_choice(&conflict),
+                conflict,
             })
             .collect();
+        new.sort_by_cached_key(|row| {
+            let mut name = Vec::new();
+            natural_key(NameRef::new(&text::name(&row.conflict.to)), &mut name);
+            let folder = row.conflict.to.parent();
+            (folder.map(|folder| folder.folder_key()), name)
+        });
+        self.rows.append(&mut new);
         while self.choices.len() < self.rows.len() {
             self.choices.push(stop(cx));
         }

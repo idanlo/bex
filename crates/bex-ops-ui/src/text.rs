@@ -586,6 +586,8 @@ pub(crate) enum NoBin {
     TooLarge,
     /// In S3.
     S3,
+    /// Not the same for all of them.
+    Several,
 }
 
 /// The question before something is deleted for good. `size` is left out when it isn't known.
@@ -614,6 +616,7 @@ pub(crate) fn delete_question(
         NoBin::Drive => format!("{they} on a drive that has no Recycle Bin."),
         NoBin::TooLarge => format!("{they} too large for the Recycle Bin."),
         NoBin::S3 => format!("{they} in S3, which has no Recycle Bin."),
+        NoBin::Several => "The Recycle Bin can't take them.".into(),
     };
     (
         format!("Delete {what} permanently?"),

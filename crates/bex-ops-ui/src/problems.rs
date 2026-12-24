@@ -158,7 +158,12 @@ impl ProblemsDialog {
                 Some(Help::DeletePermanently | Help::ChangeAnyway)
             )
         };
-        usize::from(self.rows.len() == 1 && self.is_open_question() && self.rows.iter().any(risky))
+        match self.rows.as_slice() {
+            _ if !self.is_open_question() => 0,
+            [only] => usize::from(risky(only)),
+            // Without "Try again", "Skip all" is the first button.
+            _ => usize::from(!self.can_retry()),
+        }
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
@@ -293,6 +298,27 @@ impl ProblemsDialog {
         });
     }
 
+    /// Whether trying again is an answer to any of these.
+    fn can_retry(&self) -> bool {
+        self.rows
+            .iter()
+            .any(|row| helps(&row.problem).contains(&Help::TryAgain))
+    }
+
+    /// "Try again" for all: only for those that offer it. Above all not for what the Recycle Bin has refused, because
+    /// Windows can take a second try as leave to delete it for good.
+    fn retry(&mut self, cx: &mut Context<Self>) {
+        let answers: Vec<_> = self
+            .rows
+            .iter()
+            .filter(|row| helps(&row.problem).contains(&Help::TryAgain))
+            .filter_map(|row| Some((row.id?, Answer::TryAgain)))
+            .collect();
+        self.with_job(cx, |job| {
+            job.answer_many(answers);
+        });
+    }
+
     fn cancel_job(&mut self, cx: &mut Context<Self>) {
         self.with_job(cx, bex_ops::Job::cancel);
         cx.emit(DismissEvent);
@@ -315,7 +341,8 @@ impl ProblemsDialog {
                 let help = helps(&only.problem)[0];
                 self.help(0, help, window, cx);
             }
-            _ => self.with_job(cx, bex_ops::Job::retry_problems),
+            _ if self.can_retry() => self.retry(cx),
+            _ => {}
         }
     }
 
@@ -435,13 +462,13 @@ impl Render for ProblemsDialog {
                 );
             }
         } else {
-            buttons.push(
-                button(IDS[0], "Try again".into(), 0)
-                    .accent(true)
-                    .on_press(cx.listener(|dialog, _, _, cx| {
-                        dialog.with_job(cx, bex_ops::Job::retry_problems);
-                    })),
-            );
+            if self.can_retry() {
+                buttons.push(
+                    button(IDS[0], "Try again".into(), 0)
+                        .accent(true)
+                        .on_press(cx.listener(|dialog, _, _, cx| dialog.retry(cx))),
+                );
+            }
             buttons.push(button(IDS[1], "Skip all".into(), 1).on_press(cx.listener(
                 |dialog, _, _, cx| {
                     dialog.with_job(cx, bex_ops::Job::skip_problems);
