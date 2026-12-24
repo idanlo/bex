@@ -33,6 +33,8 @@ mod drag_drop;
 mod fallback;
 mod fast_ops;
 mod format;
+#[cfg(any(windows, test))]
+mod hangs;
 mod images;
 mod listing;
 #[cfg(any(windows, test))]
@@ -86,6 +88,9 @@ pub fn compare_like_explorer(
 }
 
 /// Takes the answer of a service. Called once, on a thread of the service: do nothing slow in it.
+///
+/// On Windows that is never the thread that asked, so whoever asks may hold a lock that the answer needs. The fallback,
+/// for tests and the Mac, answers before the call returns.
 pub type Reply<T> = Box<dyn FnOnce(Result<T>) + Send>;
 
 /// Called when something changed, on any thread, possibly several times for one change. Only wake somebody in it.
