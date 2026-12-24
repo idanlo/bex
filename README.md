@@ -18,7 +18,8 @@ new and has faults: read [Known problems](#known-problems) before you use it for
 and AMD PCs. The [latest release](https://github.com/idanlo/bex/releases/latest) also has a zip with a README and
 checksums, and there is a short [website](https://idanlo.github.io/bex/).
 
-1. Download `bex.exe` and copy it to any folder on the PC.
+1. Download `bex.exe` and copy it to any folder on the PC. If Edge holds the download back, see
+   [Getting it](#getting-it).
 2. Double-click it. It opens on Home, with your drives and pinned folders.
 3. Use it like File Explorer. Then try **Space** on a file for a quick look, and **Ctrl+\`** for a terminal in the
    folder you are in.
@@ -154,7 +155,13 @@ starts from a network share or from a folder where you have no write permission.
 holds up a program file that it has never seen, most likely to check it for viruses. Wait, and do not click again. Later
 starts are much quicker.
 
-**If Windows stops it.** Bex is not signed yet. If the file came by download, mail or chat, Windows shows "Windows
+**If the browser holds it back.** Bex is not signed yet, so Edge says "bex.exe isn't commonly downloaded. Make sure you
+trust bex.exe before you open it." and shows no button. Move the mouse over that message and click the three dots, then
+**Keep**. In the next box click the small arrow beside the blue **Delete**, then **Keep anyway**. That is Edge 159 on
+Windows 11; other versions and browsers may word it differently. The zip from the release page came through Edge without
+this warning when we tried it on 24 December 2026.
+
+**If Windows stops it.** If the file came by download, mail or chat, Windows may show "Windows
 protected your PC", with "Unknown publisher". Choose **More info**, then **Run anyway**. On a PC without internet it
 says "SmartScreen can't be reached right now" instead: choose **Run**. Windows can ask again at every start until you
 unblock the file: right-click it, choose **Properties**, tick **Unblock**, and press OK. A file copied from a USB stick

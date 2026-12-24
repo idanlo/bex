@@ -36,7 +36,7 @@
       <a href="https://github.com/idanlo/bex">Source<span class="wide"> on GitHub</span></a>
     </div>
     <p class="fast">Written in Rust to be fast.</p>
-    <p>For Windows 10&nbsp;and&nbsp;11. <span class="whole">This is an early version.</span></p>
+    <p>For Windows 10&nbsp;and&nbsp;11. <span class="whole">This is an early version.</span> <a class="whole" href="#keep">If Edge holds the file back</a></p>
   </div>
 </header>
 
@@ -129,7 +129,7 @@
         <div><dt>Map a drive of 477,850&nbsp;files</dt><dd>3.1 seconds</dd></div>
         <div><dt>Processor time in 10 minutes, open and untouched</dt><dd>141 ms</dd></div>
       </dl>
-      <p class="condition">Measured on 24&nbsp;December 2026 with ARM64 builds in Windows 11 virtual machines (4&nbsp;cores, 6&nbsp;GB) on a busy Mac, Bex and File Explorer on the same one. Bex has not been measured on an Intel PC yet.</p>
+      <p class="condition">Measured on 24&nbsp;December 2026 with ARM64 builds made before version 0.1.2, in Windows 11 virtual machines (4&nbsp;cores, 6&nbsp;GB) on a busy Mac, Bex and File Explorer on the same one. Bex has not been measured on an Intel PC yet.</p>
     </div>
   </div>
 </section>
@@ -158,7 +158,8 @@
     <h2 id="last-title">One file. No&nbsp;installer, no&nbsp;internet.</h2>
     <div class="last-words">
       <p><b>bex.exe</b> is about 50 MB and needs no administrator rights. It connects only to the file shares and S3 servers you open in it. No update check, no statistics, no crash reports.</p>
-      <p>Bex is new and has <a href="https://github.com/idanlo/bex#known-problems">known problems</a>, so try it on copies of your files first. Our own testing so far is on Windows 11. Bex is not signed yet, so Windows asks at the first start, and that start can take 5 to 12 seconds.</p>
+      <p>Bex is new and has <a href="https://github.com/idanlo/bex#known-problems">known problems</a>, so try it on copies of your files first. Our own testing so far is on Windows 11.</p>
+      <p id="keep">Bex is not signed yet, so Edge says that bex.exe &ldquo;isn&rsquo;t commonly downloaded&rdquo;. Point at that message, click the three dots and <b>Keep</b>, then the small arrow beside Delete and <b>Keep anyway</b>. Windows may ask once more at the first start: More info, then Run anyway. That start can take 5 to 12 seconds. The zip among <a href="https://github.com/idanlo/bex/releases/latest">all files</a> came through Edge without the warning when we tried it.</p>
       <a class="button" href="https://github.com/idanlo/bex/releases/latest/download/bex.exe">Download for Windows</a>
       <p class="needs">For Windows 10 (1809 or later) and Windows 11, 64-bit Intel or AMD</p>
     </div>
