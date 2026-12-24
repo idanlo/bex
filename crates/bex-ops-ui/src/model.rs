@@ -370,6 +370,11 @@ impl Operations {
         self.rows().filter(|row| !row.is_over()).count()
     }
 
+    /// Those of them that do nothing until the person answers.
+    pub(crate) fn asking(&self) -> usize {
+        self.rows().filter(|row| row.needs_answer()).count()
+    }
+
     /// Every job that is not over, also one that started a moment ago.
     pub(crate) fn all_unfinished(&self) -> usize {
         self.rows.iter().filter(|row| !row.is_over()).count()

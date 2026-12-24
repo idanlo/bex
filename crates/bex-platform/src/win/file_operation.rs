@@ -85,6 +85,16 @@ impl RecycleBin for WindowsRecycleBin {
         look_at_the_bin_again();
         Ok(results)
     }
+
+    fn make_room(&self, items: &[LocalPath], job: &JobCtl) -> Result<Vec<Result<LocalPath>>> {
+        let mut bins = Bins::default();
+        Ok(items.iter().map(|item| bins.reserve(item, job)).collect())
+    }
+
+    fn forget(&self, place: &LocalPath) {
+        drop_record(place);
+        look_at_the_bin_again();
+    }
 }
 
 /// Its icon on the desktop says whether it is empty.
@@ -254,6 +264,30 @@ struct Volume {
 }
 
 impl Bins {
+    /// A place for an item that an administrator will move. Fails if it can't be recycled.
+    fn reserve(&mut self, item: &LocalPath, job: &JobCtl) -> Result<LocalPath> {
+        let bin = Bin::of(item)?.filter(|_| !has_odd_name(item));
+        let bin = bin.ok_or_else(Error::unsupported)?;
+        let size = measure(item, bin.capacity, job.cancel_flag())?.bytes;
+        let volume = self.volumes.entry(bin.volume).or_default();
+        if volume.folder.is_none() {
+            volume.folder = BinFolder::on(&bin.mount);
+        }
+        let folder = volume.folder.as_ref();
+        let folder = folder.ok_or_else(|| Error::other("Its Recycle Bin was never used."))?;
+        let holds = match volume.holds {
+            Some(holds) => holds,
+            None => folder.holds()?,
+        };
+        // Windows would make room by dropping the oldest items. Nobody does that here.
+        if holds.saturating_add(size) > bin.capacity {
+            return Err(Error::because(Reason::TooLarge));
+        }
+        let place = folder.reserve(item, size)?;
+        volume.holds = Some(holds + size);
+        Ok(place)
+    }
+
     /// Puts one item into its bin. Fails if it can't be recycled.
     fn take(&mut self, item: &LocalPath, job: &JobCtl) -> Result<LocalPath> {
         let folder = item.parent().unwrap_or_else(|| item.clone());
@@ -411,7 +445,13 @@ fn restore(item: &Recycled) -> Result<()> {
         moved = file_ops::rename(bin, &item.from, false);
     }
     moved?;
-    // `$R…` is the item and `$I…` says where it came from. Without the item it would stay in the bin as a dead entry.
+    drop_record(bin);
+    Ok(())
+}
+
+/// Deletes what the bin has written down about an item. `$R…` is the item and `$I…` says where it came from. Without the
+/// item it would stay in the bin as a dead entry.
+fn drop_record(bin: &LocalPath) {
     if let (Some(folder), Some(name)) = (bin.parent(), bin.file_name())
         && let Some(rest) = name.as_bytes().strip_prefix(b"$R")
         && let Some(name) = Name::from_wtf8(&[b"$I", rest].concat())
@@ -420,7 +460,6 @@ fn restore(item: &Recycled) -> Result<()> {
     {
         log::warn!("the bin keeps a dead entry: {e}");
     }
-    Ok(())
 }
 
 struct Shared {

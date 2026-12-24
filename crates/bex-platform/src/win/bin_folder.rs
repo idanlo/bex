@@ -95,6 +95,20 @@ impl BinFolder {
 
     /// Moves an item in and returns where it is now. `size` is what the bin will show for it.
     pub fn put(&self, item: &LocalPath, size: u64) -> Result<LocalPath> {
+        self.record(item, size, |place| file_ops::rename(item, place, false))
+    }
+
+    /// Writes down an item that somebody else will move in, and returns where to.
+    pub fn reserve(&self, item: &LocalPath, size: u64) -> Result<LocalPath> {
+        self.record(item, size, |_| Ok(()))
+    }
+
+    fn record(
+        &self,
+        item: &LocalPath,
+        size: u64,
+        then: impl Fn(&LocalPath) -> Result<()>,
+    ) -> Result<LocalPath> {
         for _ in 0..20 {
             let (record, place) = self.names(item)?;
             // The record first. One without an item is a dead entry that nobody sees. An item without a record would be
@@ -105,9 +119,7 @@ impl BinFolder {
             };
             let written = file.write_all(&record_of(item, size));
             drop(file);
-            let moved = written
-                .map_err(Error::from)
-                .and_then(|()| file_ops::rename(item, &place, false));
+            let moved = written.map_err(Error::from).and_then(|()| then(&place));
             if moved.is_err()
                 && let Err(e) = file_ops::delete(&record, true)
             {

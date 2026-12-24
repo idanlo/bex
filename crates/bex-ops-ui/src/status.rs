@@ -4,8 +4,6 @@
 //! The right one also decides for its window when the flyout opens by itself and when a question is asked. It is the only
 //! view of this crate that is always there.
 
-use std::{cell::Cell, time::Duration};
-
 use bex_ops::JobId;
 use bex_ui::{
     ActiveTheme as _, ControlExt as _, FocusExt as _, Icon, IconName, Label, Meter, TypeExt as _,
@@ -23,18 +21,15 @@ use gpui::{
 };
 
 use crate::{
+    attention::Attention,
     flyout::{self, OpenedBy},
     link::Link,
-    model::{self, NoticeAction, Operations},
+    model::{NoticeAction, Operations},
     questions, text,
 };
 
 /// The small meter beside "2 operations".
 const METER_WIDTH: Pixels = px(64.);
-
-/// A dialog that came by itself hears no keys until the person has stopped typing for so long. By then they have seen
-/// it, and the next key is meant for it.
-const HAS_NOTICED: Duration = Duration::from_millis(500);
 
 /// Adds both to every window's status bar.
 pub(crate) fn init(cx: &mut App) {
@@ -171,6 +166,8 @@ pub(crate) struct OperationsButton {
     flyout_has_keyboard: bool,
     /// The question on the screen.
     question: Option<Question>,
+    /// Keeps keys from a question that were meant for something else.
+    attention: Attention,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -178,8 +175,6 @@ pub(crate) struct OperationsButton {
 struct Question {
     job: JobId,
     dialog: OverlayId,
-    /// Keeps keys from it that were meant for something else.
-    _deaf: Option<Subscription>,
 }
 
 /// Whose flyout is whose.
@@ -211,35 +206,23 @@ pub(crate) fn question_opened(
     window: &Window,
     cx: &mut App,
 ) {
-    let deaf = by_itself.then(|| deaf_until_noticed(window, cx));
     if let Some(button) = button_of(window, cx) {
         button.update(cx, |button, _| {
-            button.question = Some(Question {
-                job,
-                dialog,
-                _deaf: deaf,
-            });
+            button.question = Some(Question { job, dialog });
+            if by_itself {
+                button.attention.wait_for_it(window);
+            } else {
+                button.attention.stop_waiting();
+            }
         });
     }
 }
 
-/// Swallows the keys of this window until there was a pause of [`HAS_NOTICED`].
-fn deaf_until_noticed(window: &Window, cx: &mut App) -> Subscription {
-    let here = window.window_handle().window_id();
-    let last_key = Cell::new(Some(model::now()));
-    cx.intercept_keystrokes(move |_, window, cx| {
-        let Some(last) = last_key.get() else { return };
-        if window.window_handle().window_id() != here {
-            return;
-        }
-        let now = model::now();
-        if now.saturating_duration_since(last) >= HAS_NOTICED {
-            last_key.set(None);
-        } else {
-            last_key.set(Some(now));
-            cx.stop_propagation();
-        }
-    })
+/// The person has pressed something in the question with the pointer. Keys are meant for it from now on.
+pub(crate) fn question_used(window: &Window, cx: &App) {
+    if let Some(button) = button_of(window, cx) {
+        button.read(cx).attention.stop_waiting();
+    }
 }
 
 /// Whether the keyboard is in a text or in a program that runs in a terminal. A dialog there would swallow words, and
@@ -273,8 +256,14 @@ impl OperationsButton {
                 }
                 button.look(window, cx);
             }));
+            subscriptions.push(cx.observe_window_activation(window, |button, window, _| {
+                if window.is_window_active() {
+                    button.attention.came_back();
+                }
+            }));
         }
         Self {
+            attention: Attention::new(window, cx),
             operations,
             focus: cx.focus_handle().tab_index(0).tab_stop(true),
             flyout: None,
@@ -332,6 +321,7 @@ impl OperationsButton {
             && !flyout::is_open(dialog, window, cx)
         {
             self.question = None;
+            self.attention.stop_waiting();
             operations.update(cx, |operations, _| {
                 if let Some(row) = operations.row_mut(job) {
                     row.questions_closed();
@@ -390,19 +380,23 @@ impl Render for OperationsButton {
         };
         let operations = operations.read(cx);
         let (running, problems) = (operations.unfinished(), operations.problems());
+        let asking = operations.asking();
         if running == 0 && problems == 0 && !open {
             return div().into_any_element();
         }
         let fraction = (running > 0).then(|| operations.fraction()).flatten();
+        // A full meter over a job that waits would look like the end of it.
+        let is_at_work = running > asking;
         let words: SharedString = match (running, problems) {
+            _ if asking > 0 => text::asking(asking).into(),
             (0, 0) => "File operations".into(),
             (0, 1) => "1 problem".into(),
             (0, problems) => format!("{problems} problems").into(),
             (running, _) => text::operations(running).into(),
         };
         let name = match fraction {
-            Some(fraction) => format!("{words}, {}%", text::percent(fraction)).into(),
-            None => words.clone(),
+            Some(fraction) if is_at_work => format!("{words}, {}%", text::percent(fraction)).into(),
+            _ => words.clone(),
         };
         div()
             .control("status.operations", Role::Button, name)
@@ -421,14 +415,14 @@ impl Render for OperationsButton {
             .focus_ring(&theme)
             .keep_focus_on_click()
             .key_context(context::TOOLBAR)
-            .when(running > 0, |button| {
+            .when(is_at_work, |button| {
                 button.child(
                     div()
                         .w(METER_WIDTH)
                         .child(Meter::new(fraction.unwrap_or_default())),
                 )
             })
-            .when(running == 0 && problems > 0, |button| {
+            .when(asking > 0 || running == 0 && problems > 0, |button| {
                 button.child(
                     Icon::new(IconName::Warning)
                         .size(metrics::CHEVRON_SIZE)

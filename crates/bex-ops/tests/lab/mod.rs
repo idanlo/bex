@@ -39,6 +39,8 @@ pub struct Crowd {
     renames: [AtomicUsize; 2],
     /// How often somebody was asked to allow something as an administrator.
     pub prompts: AtomicUsize,
+    /// They say no.
+    pub refuses: std::sync::atomic::AtomicBool,
     /// Called with the original when a copy of it is about to be made.
     pub before_copy: Mutex<Option<Box<Meanwhile>>>,
     /// Called with the target when a file is complete there. An error is what the engine gets to hear.
@@ -211,6 +213,9 @@ impl FastOps for MemFast {
 
     fn as_administrator(&self, _: Owner, tasks: &[AdminTask]) -> Result<Vec<Result<()>>> {
         self.1.prompts.fetch_add(1, Relaxed);
+        if self.1.refuses.load(Relaxed) {
+            return Err(Error::cancelled());
+        }
         let run = |task: &AdminTask| match task {
             AdminTask::Delete(path) => {
                 let mut all = self.0.tree();
@@ -219,6 +224,12 @@ impl FastOps for MemFast {
                 all.sort_by_key(|item| std::cmp::Reverse(item.len()));
                 all.iter().try_for_each(|item| self.0.delete(&at(item)))
             }
+            AdminTask::Move {
+                from,
+                into,
+                name,
+                replace: false,
+            } => (self.0).rename(&local(from), &local(&into.join(name).unwrap()), false),
             _ => Err(Error::unsupported()),
         };
         Ok(tasks.iter().map(run).collect())
@@ -370,6 +381,10 @@ pub const BIN: u64 = 10_000_000;
 /// A bin on `C:` only.
 pub struct MemBin(pub MemBackend, pub AtomicU64);
 
+fn is_locked(path: &LocalPath) -> bool {
+    path.display().starts_with(LOCKED)
+}
+
 impl RecycleBin for MemBin {
     fn can_recycle(&self, path: &LocalPath) -> Result<Recyclable> {
         if path.drive_letter() != Some('C') {
@@ -392,6 +407,7 @@ impl RecycleBin for MemBin {
             let bin = format!(r"C:\$Recycle.Bin\$R{number}");
             let bin = LocalPath::parse(&bin).unwrap();
             let result = match self.can_recycle(item) {
+                _ if is_locked(item) => Err(ErrorKind::AccessDenied.into()),
                 Ok(Recyclable::Yes) => self.0.rename(&local(item), &local(&bin), false),
                 Ok(Recyclable::TooLarge) => Err(Error::because(Reason::TooLarge)),
                 Ok(Recyclable::NoBin) => Err(Error::unsupported()),
@@ -411,9 +427,34 @@ impl RecycleBin for MemBin {
             .iter()
             .map(|item| {
                 let bin = item.result.as_ref().map_err(Clone::clone)?;
+                if is_locked(&item.from) {
+                    return Err(ErrorKind::AccessDenied.into());
+                }
                 self.0.rename(&local(bin), &local(&item.from), false)
             })
             .collect())
+    }
+
+    /// Writes a record, which has to be gone when the place is empty.
+    fn make_room(&self, items: &[LocalPath], _: &JobCtl) -> Result<Vec<Result<LocalPath>>> {
+        let place = |item: &LocalPath| match self.can_recycle(item)? {
+            Recyclable::Yes => {
+                let number = self.1.fetch_add(1, Relaxed);
+                self.0
+                    .add_file(&at(&format!(r"C:\$Recycle.Bin\$I{number}")), "record");
+                Ok(LocalPath::parse(&format!(r"C:\$Recycle.Bin\$R{number}")).unwrap())
+            }
+            Recyclable::TooLarge => Err(Error::because(Reason::TooLarge)),
+            Recyclable::NoBin => Err(Error::unsupported()),
+        };
+        Ok(items.iter().map(place).collect())
+    }
+
+    fn forget(&self, place: &LocalPath) {
+        let record = local(place).to_string().replace(r"Bin\$R", r"Bin\$I");
+        self.0
+            .delete(&at(&record))
+            .expect("there was a record of it");
     }
 }
 

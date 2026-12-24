@@ -273,7 +273,7 @@ impl ConflictDialog {
         let (new, old) = text::ages(conflict);
         let side = |entry: &bex_core::Entry, age: Option<&'static str>, strong: bool| {
             let size = words.size(entry.size);
-            let second = age.map_or(size.clone(), |age| format!("{size}, {age}"));
+            let second = text::size_and_age(size, age);
             div()
                 .w(SIDE_COLUMN)
                 .flex_none()
@@ -293,13 +293,11 @@ impl ConflictDialog {
         let age = conflict.age();
         let item = format!("conflict.row:{index}");
         let description = format!(
-            "Copying: {}, {}{}. Already there: {}, {}{}",
+            "Copying: {}, {}. Already there: {}, {}",
             words.date_time(conflict.new.modified),
-            words.size(conflict.new.size),
-            new.map_or_else(String::new, |age| format!(", {age}")),
+            text::size_and_age(words.size(conflict.new.size), new),
             words.date_time(conflict.old.modified),
-            words.size(conflict.old.size),
-            old.map_or_else(String::new, |age| format!(", {age}")),
+            text::size_and_age(words.size(conflict.old.size), old),
         );
         let folder = self
             .operations
@@ -497,6 +495,7 @@ impl Render for ConflictDialog {
         div()
             .control("dialog.conflict", Role::Dialog, "Replace or skip files")
             .key_context(context::DIALOG)
+            .capture_any_mouse_down(|_, window, cx| status::question_used(window, cx))
             .on_action(cx.listener(|dialog, _: &actions::ConfirmDialog, _, cx| dialog.answer(cx)))
             .on_action(cx.listener(|dialog, _: &actions::Dismiss, window, cx| {
                 dialog.later(window, cx);
