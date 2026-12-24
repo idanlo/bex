@@ -34,6 +34,7 @@ mod fallback;
 mod fast_ops;
 mod format;
 mod images;
+pub mod instance;
 mod listing;
 mod places;
 pub mod process;

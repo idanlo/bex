@@ -9,7 +9,7 @@ use bex_settings::{DataFolder, Settings, State, Store};
 use bex_ui::{ActiveTheme as _, Density, Theme, ThemeChoice};
 use gpui::{App, AppContext as _, Global, px};
 
-use crate::ShellLayout;
+use crate::{ShellLayout, session};
 
 /// The person's settings (ux-spec.md, section 18).
 ///
@@ -88,6 +88,15 @@ impl SavedFiles {
         }
     }
 
+    /// Settings and a state that are kept only while the test runs.
+    #[cfg(test)]
+    pub(crate) fn in_memory(settings: Settings, state: State) -> Self {
+        Self {
+            settings: Store::in_memory(settings),
+            state: Store::in_memory(state),
+        }
+    }
+
     /// The settings, for what has to be known before there is an [`App`].
     pub fn settings(&self) -> Arc<Settings> {
         self.settings.get()
@@ -118,14 +127,14 @@ pub fn init_saved(files: SavedFiles, cx: &mut App) {
         layout.tabs_width = width(state.side_tabs_width, layout.tabs_width);
     });
     cx.observe_global::<ShellLayout>(remember_layout).detach();
+    session::init(cx);
     // A setting is written before the window closes, and half a second is a long time then.
     cx.on_app_quit(|cx| {
         let (settings, state) = (AppSettings::store(cx), AppState::store(cx));
-        let writing = cx.background_spawn(async move {
+        cx.background_spawn(async move {
             settings.flush();
             state.flush();
-        });
-        async move { writing.await }
+        })
     })
     .detach();
 }

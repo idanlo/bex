@@ -5,6 +5,9 @@
 //! | Argument | |
 //! | --- | --- |
 //! | `--gallery` | Opens the control gallery of `bex-ui` instead of a window |
+//! | a path | Opens that folder, or the folder of that file, in front of the tabs from last time |
+//!
+//! When Bex runs already, it opens the window and this process ends.
 //!
 //! | Variable | |
 //! | --- | --- |
@@ -22,12 +25,16 @@ mod system_look;
 use std::time::Instant;
 
 use bex_core::Backends;
-use bex_platform::Services;
+use bex_platform::{
+    Services,
+    instance::{Done, Instance, Listener},
+};
 use bex_settings::DataFolder;
 use bex_ui::{Theme, ThemeChoice, gallery::Gallery};
 use bex_workbench::{
-    SavedFiles, ShellLayout, WindowRequest, init_addresses, init_saved, open_window,
+    LaunchRequest, SavedFiles, ShellLayout, init_addresses, init_saved, open_launched, open_session,
 };
+use futures::{StreamExt as _, channel::mpsc};
 use gpui::{
     App, AppContext as _, Application, Bounds, QuitMode, TitlebarOptions, Window, WindowBounds,
     WindowOptions, px, size,
@@ -35,15 +42,30 @@ use gpui::{
 
 fn main() {
     let started = Instant::now();
+    let folder = DataFolder::open();
+    let launch = LaunchRequest::new(
+        std::env::args_os().skip(1),
+        std::env::current_dir().ok().as_deref(),
+    );
+    let gallery = std::env::args()
+        .skip(1)
+        .any(|argument| argument == "--gallery");
+    // Before the log: it belongs to the Bex that runs already.
+    let listener = if gallery {
+        None
+    } else {
+        match Instance::claim(&folder.path().to_string_lossy(), &launch.to_bytes()) {
+            Instance::First(listener) => Some(listener),
+            Instance::Forwarded => return,
+            Instance::Alone => None,
+        }
+    };
     logging::init();
     // Read while Windows and GPUI get ready, so that nobody waits for it.
     let saved = std::thread::Builder::new()
         .name("bex-saved".into())
-        .spawn(|| SavedFiles::read(&DataFolder::open()));
+        .spawn(move || SavedFiles::read(&folder));
     log::info!("Bex {} starting", env!("CARGO_PKG_VERSION"));
-    let gallery = std::env::args()
-        .skip(1)
-        .any(|argument| argument == "--gallery");
     let application = match application() {
         Ok(application) => application,
         Err(error) => {
@@ -63,7 +85,10 @@ fn main() {
                 open_gallery(cx);
             } else {
                 let saved = saved.ok().and_then(|reading| reading.join().ok());
-                open_workbench(started, saved, cx);
+                open_workbench(started, saved, launch, cx);
+                if let Some(listener) = listener {
+                    open_for_others(listener, cx);
+                }
             }
         });
 }
@@ -75,7 +100,29 @@ fn theme_choice() -> ThemeChoice {
         .unwrap_or_default()
 }
 
-fn open_workbench(started: Instant, saved: Option<SavedFiles>, cx: &mut App) {
+/// Opens a window for every further start of `bex.exe`.
+fn open_for_others(listener: Listener, cx: &mut App) {
+    let (sender, mut starts) = mpsc::unbounded::<(Vec<u8>, Done)>();
+    listener.serve(move |message, done| {
+        // The receiver is gone only when Bex is closing. The other one then opens its own window.
+        sender.unbounded_send((message, done)).ok();
+    });
+    cx.spawn(async move |cx| {
+        while let Some((message, done)) = starts.next().await {
+            let launch = LaunchRequest::from_bytes(&message).unwrap_or_default();
+            cx.update(|cx| open_launched(launch, cx)).await;
+            done.done();
+        }
+    })
+    .detach();
+}
+
+fn open_workbench(
+    started: Instant,
+    saved: Option<SavedFiles>,
+    launch: LaunchRequest,
+    cx: &mut App,
+) {
     bex_workbench::init(cx);
     if let Some(saved) = saved {
         init_saved(saved, cx);
@@ -97,7 +144,7 @@ fn open_workbench(started: Instant, saved: Option<SavedFiles>, cx: &mut App) {
             }
         });
     }
-    let opening = open_window(WindowRequest::default(), cx);
+    let opening = open_session(launch, cx);
     cx.spawn(async move |cx| {
         let window = match opening.await {
             Ok(window) => window,

@@ -2,6 +2,7 @@
 
 pub mod disk;
 pub mod format;
+pub mod instance;
 pub mod places;
 pub mod process;
 pub mod sort;

@@ -6,7 +6,7 @@ use gpui::{
     WindowHandle, WindowOptions, px, size,
 };
 
-use crate::{TabRequest, workbench::Workbench};
+use crate::{TabRequest, session, workbench::Workbench};
 
 /// A window that should exist: its tabs and its place on the screen. [`Workbench::session`] makes one from a window.
 #[derive(Clone, Debug, Default)]
@@ -32,6 +32,7 @@ pub fn open_window(
         WindowBounds::Windowed(Bounds::centered(None, size(px(1180.), px(760.)), cx))
     });
     let options = WindowOptions {
+        display_id: session::display_for(&bounds, cx),
         window_bounds: Some(bounds),
         titlebar: Some(TitlebarOptions {
             title: Some("Bex".into()),

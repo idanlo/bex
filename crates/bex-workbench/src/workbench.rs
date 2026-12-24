@@ -15,8 +15,8 @@ use gpui::{
 };
 
 use crate::{
-    CloseDecision, Command, CommandScope, Dialog, DialogAnswer, NavigateTo, OverlayId,
-    OverlayStack, ShellLayout, TabEvent, TabHandle, TabRequest, WindowRequest,
+    AppSettings, AppState, CloseDecision, Command, CommandScope, Dialog, DialogAnswer, NavigateTo,
+    OverlayId, OverlayStack, ShellLayout, TabEvent, TabHandle, TabRequest, WindowRequest,
     actions::*,
     caption::CaptionButtons,
     command_bar::CommandBar,
@@ -24,7 +24,7 @@ use crate::{
     navigation_pane::{NavFlyout, NavigationPane},
     navigation_row::NavigationRow,
     registry::{PreviewHandle, Registry},
-    show_dialog,
+    session, show_dialog,
     status_bar::StatusBar,
     tab_strip::TabStrip,
 };
@@ -172,7 +172,8 @@ impl Workbench {
         windows.push((window.window_handle().window_id(), this.downgrade()));
 
         let content_focus = cx.focus_handle();
-        let subscriptions = vec![
+        let session = session::follow(&this, window, cx);
+        let mut subscriptions = vec![
             cx.observe_global_in::<ShellLayout>(window, |_, _, cx| cx.notify()),
             // Windows went from light to dark or back.
             cx.observe_window_appearance(window, |_, _, cx| Theme::appearance_changed(cx)),
@@ -189,6 +190,7 @@ impl Workbench {
                 }
             }),
         ];
+        subscriptions.extend(session);
         let weak = this.downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             weak.upgrade()
@@ -199,7 +201,11 @@ impl Workbench {
             tabs: Vec::new(),
             active: 0,
             opened_after_active: 0,
-            closed: VecDeque::new(),
+            closed: AppState::get(cx)
+                .closed_tabs
+                .iter()
+                .map(session::tab_request)
+                .collect(),
             closing: None,
             title: SharedString::default(),
             tab_strip: cx.new(|cx| TabStrip::new(&this, window, cx)),
@@ -383,7 +389,8 @@ impl Workbench {
             }
         }
         if this.read(cx).tabs.is_empty() {
-            let tab = default_tab(cx).and_then(|tab| Self::create_tab(&weak, &tab, window, cx));
+            let tab =
+                default_tab(None, cx).and_then(|tab| Self::create_tab(&weak, &tab, window, cx));
             match tab {
                 Some(handle) => {
                     Self::insert_tab(&weak, handle, TabPosition::End, window, cx);
@@ -416,7 +423,8 @@ impl Workbench {
 
     /// Opens the tab that Settings say a new tab shows: Home, unless changed.
     pub fn open_default_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match default_tab(cx) {
+        let current = self.active_tab().and_then(|tab| tab.location(cx));
+        match default_tab(current.as_ref(), cx) {
             Some(request) => self.open_tab(request, TabPosition::End, true, window, cx),
             None => log::error!("no crate registered a tab kind, so there is nothing to open"),
         }
@@ -647,6 +655,7 @@ impl Workbench {
         let (was_active, next) = this.update(cx, |workbench, cx| {
             workbench.tabs.remove(index);
             if let Some(request) = request {
+                AppState::update(cx, |state| state.tab_closed(session::tab_state(&request)));
                 workbench.closed.push_back(request);
                 if workbench.closed.len() > CLOSED_TABS_KEPT {
                     workbench.closed.pop_front();
@@ -761,6 +770,7 @@ impl Workbench {
             let Some(step) = step else {
                 workbench.update(cx, |workbench, _| workbench.closing = None);
                 if whole_window {
+                    session::closing(window, cx);
                     window.remove_window();
                 }
                 return;
@@ -911,7 +921,9 @@ impl Workbench {
             && guards
                 .iter()
                 .all(|(_, guard)| guard(this, window, cx) == CloseDecision::Close);
-        if !nobody_asks {
+        if nobody_asks {
+            session::closing(window, cx);
+        } else {
             Self::close_window(window, cx);
         }
         nobody_asks
@@ -933,6 +945,12 @@ impl Workbench {
     /// Opens the tab that was closed last.
     pub fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(request) = self.closed.pop_back() {
+            AppState::update(cx, |state| {
+                let tab = session::tab_state(&request);
+                if let Some(at) = state.closed_tabs.iter().rposition(|other| *other == tab) {
+                    state.closed_tabs.remove(at);
+                }
+            });
             self.open_tab(request, TabPosition::End, true, window, cx);
         }
     }
@@ -1560,8 +1578,17 @@ fn guard_steps(cx: &App) -> impl Iterator<Item = CloseStep> + use<> {
     (0..Registry::get(cx).close_guards.len()).map(CloseStep::Guard)
 }
 
-/// What a new tab shows.
-pub(crate) fn default_tab(cx: &App) -> Option<TabRequest> {
+/// What a new tab shows, as Settings say. `current` is where the tab in front is.
+pub(crate) fn default_tab(current: Option<&Location>, cx: &App) -> Option<TabRequest> {
+    let new_tab = &AppSettings::get(cx).new_tab;
+    if *new_tab != bex_settings::NewTab::Home {
+        let location = new_tab.location(current.unwrap_or(&Location::Home));
+        if location != Location::Home
+            && let Some(request) = TabRequest::for_location(&location, cx)
+        {
+            return Some(request);
+        }
+    }
     let registry = Registry::get(cx);
     registry
         .default_tab

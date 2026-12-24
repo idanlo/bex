@@ -23,7 +23,7 @@ use bex_core::{
 use bex_platform::{KnownFolder, Places};
 use bex_ui::{IconName, IconSource};
 use futures::{FutureExt as _, channel::oneshot};
-use gpui::{App, AppContext as _, SharedString, Task};
+use gpui::{App, AppContext as _, AsyncApp, Global, SharedString, Task};
 use parking_lot::Mutex;
 use serde_json::json;
 
@@ -63,12 +63,15 @@ pub fn init_addresses(backends: Backends, places: Arc<dyn Places>, cx: &mut App)
         backends,
         Known::new(places, |name| std::env::var(name).ok()),
     );
+    cx.set_global(addresses.clone());
     register_address_resolver(addresses, cx);
 }
 
+impl Global for Addresses {}
+
 /// The real [`AddressResolver`]. Clones share everything.
 #[derive(Clone)]
-struct Addresses {
+pub(crate) struct Addresses {
     known: Arc<Known>,
     listing: Arc<Listing>,
     lookups: Arc<Lanes>,
@@ -90,6 +93,63 @@ impl Addresses {
             backends,
             late: Rc::default(),
         }
+    }
+
+    /// The place that a path means, waiting this long at the most for a disk or a server. `None` if there is none.
+    pub(crate) async fn find_place(
+        &self,
+        text: &str,
+        base: Option<&Location>,
+        patience: Duration,
+        cx: &mut AsyncApp,
+    ) -> Option<Destination> {
+        let guessing = cx.background_spawn({
+            let (known, text, base) = (self.known.clone(), text.to_owned(), base.cloned());
+            async move { guesses(&text, base.as_ref(), &known, [].iter()) }
+        });
+        self.first_of(guessing.await, patience, cx).await
+    }
+
+    /// The first guess that exists, or that nobody can say doesn't.
+    async fn first_of(
+        &self,
+        guesses: Vec<Guess>,
+        patience: Duration,
+        cx: &mut AsyncApp,
+    ) -> Option<Destination> {
+        for Guess { at, sure } in guesses {
+            // Pages always exist. For S3 the tab asks: it has the sign-in, and it can say what is wrong.
+            if matches!(at.scheme(), Scheme::Page | Scheme::S3) {
+                return Some(Destination::Place {
+                    location: at,
+                    select: None,
+                });
+            }
+            let answer = {
+                let mut timer = cx.background_executor().timer(patience).fuse();
+                let mut entry = self.look(&at).fuse();
+                futures::select_biased! {
+                    entry = entry => entry.ok(),
+                    _ = timer => None,
+                }
+            };
+            match answer {
+                Some(Ok(entry)) => return Some(found(at, entry)),
+                // `backup.zip\` can be a folder with that name, and the next guess says so.
+                Some(Err(error))
+                    if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::Unsupported)
+                        || error_is_about_the_name(&error) => {}
+                // Not allowed, or no answer yet. The tab shows which, and can wait and try again.
+                _ if sure => {
+                    return Some(Destination::Place {
+                        location: at,
+                        select: None,
+                    });
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     /// Asks what is at a place.
@@ -140,37 +200,9 @@ impl AddressResolver for Addresses {
         });
         let this = self.clone();
         cx.spawn(async move |cx| {
-            for Guess { at, sure } in guessing.await {
-                // Pages always exist. For S3 the tab asks: it has the sign-in, and it can say what is wrong.
-                if matches!(at.scheme(), Scheme::Page | Scheme::S3) {
-                    return Ok(Destination::Place {
-                        location: at,
-                        select: None,
-                    });
-                }
-                let answer = {
-                    let mut timer = cx.background_executor().timer(PATIENCE).fuse();
-                    let mut entry = this.look(&at).fuse();
-                    futures::select_biased! {
-                        entry = entry => entry.ok(),
-                        _ = timer => None,
-                    }
-                };
-                match answer {
-                    Some(Ok(entry)) => return Ok(found(at, entry)),
-                    // `backup.zip\` can be a folder with that name, and the next guess says so.
-                    Some(Err(error))
-                        if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::Unsupported)
-                            || error_is_about_the_name(&error) => {}
-                    // Not allowed, or no answer yet. The tab shows which, and can wait and try again.
-                    _ if sure => {
-                        return Ok(Destination::Place {
-                            location: at,
-                            select: None,
-                        });
-                    }
-                    _ => {}
-                }
+            let found = this.first_of(guessing.await, PATIENCE, cx).await;
+            if let Some(place) = found {
+                return Ok(place);
             }
             let words = cx.update(|cx| {
                 ask_words(&text, base.as_ref(), cx).or_else(|| own_words(&text, base.as_ref(), cx))

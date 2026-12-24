@@ -167,6 +167,7 @@ mod navigation_row;
 mod overlay;
 mod registry;
 mod saved;
+mod session;
 mod status_bar;
 mod tab;
 mod tab_strip;
@@ -195,6 +196,7 @@ pub use registry::{
     register_status_item, register_tab_kind, set_default_tab,
 };
 pub use saved::{AppSettings, AppState, SavedFiles, init_saved};
+pub use session::{LaunchRequest, open_launched, open_session};
 pub use tab::{
     Address, CloseDecision, Crumb, History, HistoryEntry, NavigateTo, Navigation, NewTabEntry,
     SelectedItem, StatusText, TabEvent, TabHandle, TabItem, TabKind, TabRequest, TabSelection,
