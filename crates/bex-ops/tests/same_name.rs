@@ -154,7 +154,7 @@ fn a_lost_answer_while_replacing() {
     let questions = lab.asks(&job);
     job.answer(questions[0].id, Answer::Replace);
     let outcome = lab.ends(&job);
-    assert_eq!((outcome.items, outcome.undo), (1, Undoable::No));
+    assert_eq!((outcome.items, outcome.undo), (1, Undoable::Partly));
     assert_eq!(lab.text(r"D:\out\a.txt").unwrap(), "new content");
     assert!(lab.below(r"C:\in").is_empty());
 }
@@ -220,7 +220,7 @@ fn two_items_with_one_name_are_both_kept() {
     }
 }
 
-/// The person can still have it: the second one in place of the first. Then only the rest can be undone.
+/// The person can still have it: the second one in place of the first. Then the first one is gone, and the rest goes back.
 #[test]
 fn one_of_two_replaces_the_other_if_the_person_says_so() {
     let lab = Lab::new(true);
@@ -235,10 +235,14 @@ fn one_of_two_replaces_the_other_if_the_person_says_so() {
     job.answer(questions[0].id, Answer::Replace);
     let outcome = lab.ends(&job);
     assert_eq!(outcome.undo, Undoable::Partly);
-    let last = if asked.new.size == 3 { "one" } else { "two!" };
+    let (last, its_place) = match asked.new.size {
+        3 => ("one", r"C:\one\a.txt"),
+        _ => ("two!", r"C:\two\a.txt"),
+    };
     assert_eq!(lab.text(r"C:\out\a.txt").unwrap(), last);
     assert_eq!(lab.undo().problem_count, 0);
-    assert_eq!(lab.below(r"C:\out"), ["a.txt"]);
+    assert!(lab.below(r"C:\out").is_empty());
+    assert_eq!(lab.text(its_place).unwrap(), last);
     assert_eq!(lab.text(r"C:\two\b.txt").unwrap(), "b");
 }
 

@@ -262,7 +262,7 @@ pub(crate) fn what_was_done(about: &About, outcome: &Outcome, words: &Words) -> 
         .then(|| items(outcome.items, words))
 }
 
-/// How many files an undo of this leaves as they are, when it can undo the rest.
+/// How many files an undo of this leaves as they are or can't bring back, when it can undo the rest.
 pub(crate) fn stays(outcome: &Outcome) -> u64 {
     match outcome.undo {
         Undoable::Partly => outcome.not_undoable,
@@ -284,11 +284,18 @@ fn undo_is_partial(kind: JobKind, stays: u64, words: &Words) -> String {
     format!(". Undo won't bring back {what}.")
 }
 
-/// ", except 3 that replaced other files", behind what was undone.
+/// ", except 3 that replaced other files", behind what was undone. What was moved goes back in any case, and only what it
+/// replaced is missing.
 fn undone_except(kind: JobKind, stays: u64, words: &Words) -> String {
     let number = words.number(stays);
     match (kind, stays) {
         (_, 0) => String::new(),
+        (JobKind::Move | JobKind::Rename, 1) => {
+            ". The file it replaced can't be brought back.".into()
+        }
+        (JobKind::Move | JobKind::Rename, _) => {
+            format!(". The {number} files it replaced can't be brought back.")
+        }
         (JobKind::Recycle, 1) => ", except 1 that was deleted permanently".into(),
         (JobKind::Recycle, _) => format!(", except {number} that were deleted permanently"),
         (_, 1) => ", except 1 that replaced another file".into(),
@@ -472,6 +479,11 @@ fn finished(
         (Direction::Forward, 1..) => {
             format!(", {} can't be undone", words.number(self::stays(outcome)))
         }
+        (Direction::Undo, _)
+            if stays > 0 && matches!(about.kind, JobKind::Move | JobKind::Rename) =>
+        {
+            format!(", {} replaced can't be brought back", words.number(stays))
+        }
         (Direction::Undo, _) if stays == 1 => ", 1 stays as it is".into(),
         (Direction::Undo, _) if stays > 1 => {
             format!(", {} stay as they are", words.number(stays))
@@ -599,7 +611,8 @@ pub(crate) fn problem(
             ),
         },
         ProblemKind::NoPermission if problem.can_elevate => {
-            format!("You need administrator permission to change {at}.")
+            let what = quoted(problem.error.location().unwrap_or(&problem.at));
+            format!("You need administrator permission to change {what}.")
         }
         ProblemKind::NoPermission => format!("You don't have permission to change {at}."),
         ProblemKind::ReadOnly => format!("{at} is read-only."),
@@ -722,6 +735,25 @@ fn windows_says(code: u32) -> Option<String> {
         .rsplit_once(" (os error")
         .map_or(&*text, |(text, _)| text);
     (!text.trim().is_empty() && !text.starts_with("OS Error")).then(|| text.to_owned())
+}
+
+/// What several problems have in common that all want an administrator for the same folder: as one problem. `None` when
+/// they are about several places.
+pub(crate) fn one_lock<'a>(problems: impl Iterator<Item = &'a Problem>) -> Option<Problem> {
+    let problems: Vec<_> = problems.collect();
+    let (first, others) = problems.split_first()?;
+    let place = |problem: &Problem| problem.error.location().unwrap_or(&problem.at).clone();
+    let is_same = |place_of: &dyn Fn(&Problem) -> Option<Location>| {
+        let place = place_of(first)?;
+        let same = |other: &&Problem| place_of(other).is_some_and(|other| other.is_same(&place));
+        others.iter().all(same).then_some(place)
+    };
+    // Items that can't be changed themselves are locked with the folder they are in.
+    let place = is_same(&|problem| Some(place(problem)))
+        .or_else(|| is_same(&|problem| place(problem).parent()))?;
+    let mut one = Problem::clone(first);
+    one.error = one.error.at(&place);
+    Some(one)
 }
 
 /// `\\files01`.
@@ -1099,6 +1131,7 @@ mod tests {
     fn an_undo_that_cannot_undo_everything_says_so_before_and_after() {
         let words = words();
         let moved = about(JobKind::Move, 5, Some(r"P:\releases"));
+        let copied = about(JobKind::Copy, 5, Some(r"P:\releases"));
         let recycled = about(JobKind::Recycle, 5, None);
         let say = |about: &About, direction: Direction, stays: u64| {
             let (outcome, about) = (
@@ -1137,7 +1170,13 @@ mod tests {
                 &moved,
                 Undo,
                 3,
-                "Undid move of 5 items, except 3 that replaced other files",
+                "Undid move of 5 items. The 3 files it replaced can't be brought back.",
+            ),
+            (
+                &copied,
+                Undo,
+                3,
+                "Undid copy of 5 items, except 3 that replaced other files",
             ),
             (&moved, Redo, 3, "Redid move of 5 items"),
             (
@@ -1347,5 +1386,32 @@ mod tests {
             format!("{before}{place}{after}"),
             r"3 files in P:\releases have the same names as files you're copying."
         );
+    }
+
+    #[test]
+    fn what_wants_an_administrator_is_named_once() {
+        let locked = |at_: &str, place: &str| Problem {
+            at: at(at_),
+            error: Error::new(ErrorKind::AccessDenied).at(&at(place)),
+            can_elevate: true,
+            ..wrong(ProblemKind::NoPermission)
+        };
+        let place = |problems: &[Problem]| {
+            let one = one_lock(problems.iter())?;
+            one.error.location().map(Location::title)
+        };
+        let copies = [
+            locked(r"C:\in\a.txt", r"C:\tools"),
+            locked(r"D:\b.txt", r"C:\Tools"),
+        ];
+        let (one, two) = (locked(r"C:\etc\hosts", r"C:\etc\hosts"), r"C:\etc\networks");
+        for (problems, says) in [
+            (&copies[..], "tools"),
+            (std::slice::from_ref(&one), "hosts"),
+            (&[one.clone(), locked(two, two)], "etc"),
+        ] {
+            assert_eq!(place(problems).as_deref(), Some(says));
+        }
+        assert_eq!(place(&[one, copies[0].clone()]), None);
     }
 }

@@ -15,6 +15,9 @@ use gpui::{AnyWindowHandle, App, Modifiers, TestAppContext, VisualTestContext, W
 
 use crate::{demo, model, model::SKEW};
 
+#[cfg(unix)] // a folder that refuses is made with Unix permissions
+mod administrator;
+
 struct Fixture {
     cx: VisualTestContext,
     folder: tempfile::TempDir,
@@ -26,12 +29,17 @@ fn location(path: &Path) -> Location {
 
 impl Fixture {
     fn new(cx: &mut TestAppContext) -> Self {
+        Self::with(cx, |_| {})
+    }
+
+    fn with(cx: &mut TestAppContext, change: impl FnOnce(&mut Services)) -> Self {
         SKEW.set(Duration::ZERO);
         let folder = tempfile::tempdir().expect("a folder");
         cx.update(|cx| {
             Theme::init(ThemeChoice::Light, cx);
             bex_workbench::init(cx);
-            let services = Services::fallback();
+            let mut services = Services::fallback();
+            change(&mut services);
             let backends = Backends::new();
             bex_platform::register_disks(&backends);
             let engine = Engine::new(Setup::new(backends.clone(), &services, None));
@@ -512,10 +520,10 @@ fn an_undo_says_what_it_leaves(cx: &mut TestAppContext) {
     });
     fixture.work();
     assert_eq!(fixture.read("in/free.txt"), "new");
-    assert_eq!(fixture.read("out/newer.txt"), "new", "it stays there");
+    assert_eq!(fixture.read("in/newer.txt"), "new", "it goes back");
     assert_eq!(
         fixture.notice().as_deref(),
-        Some("Undid move of 2 items, except 1 that replaced another file")
+        Some("Undid move of 2 items. The file it replaced can't be brought back.")
     );
 }
 

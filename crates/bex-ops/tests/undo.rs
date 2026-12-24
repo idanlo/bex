@@ -341,6 +341,31 @@ fn replaced_files_stay() {
     assert_eq!(lab.text(r"C:\out\in\a.txt").unwrap(), "new");
 }
 
+/// What it replaced is gone for good. That is no reason to leave a folder in two halves.
+#[test]
+fn what_was_moved_goes_back_also_when_it_replaced_something() {
+    for to in [r"C:\out", r"D:\out"] {
+        let lab = Lab::new(true);
+        lab.dated(r"C:\in\a.txt", "new", 5);
+        lab.dated(r"C:\in\b.txt", "b", 5);
+        let before = lab.everything();
+        lab.dated(&format!(r"{to}\in\a.txt"), "old", 5);
+        lab.dated(&format!(r"{to}\in\c.txt"), "c", 5);
+        let request = Request::move_to([at(r"C:\in")], at(to)).on_conflict(OnConflict::Replace);
+        assert_eq!(lab.run(request).undo, Undoable::Partly);
+        let after = lab.everything();
+        assert_eq!(lab.undo().problem_count, 0, "{to}");
+        let mut left = lab.everything();
+        left.retain(|(path, _)| !path.starts_with(&format!(r"{to}\in")));
+        assert_eq!(left, before, "{to}");
+        assert_eq!(lab.below(&format!(r"{to}\in")), ["c.txt"]);
+
+        let redone = lab.engine.redo().unwrap();
+        assert_eq!(lab.ends(&redone).undo, Undoable::Yes);
+        assert_eq!(lab.everything(), after, "{to}");
+    }
+}
+
 #[test]
 fn a_cancelled_undo_leaves_the_rest_to_undo() {
     let lab = Lab::with(true, |setup| {
