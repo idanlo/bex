@@ -2437,7 +2437,7 @@ This project uses code from other open source projects which may include license
 
 This text is for 1 piece:
 
-  schannel 0.1.31+bex.6
+  schannel 0.1.31+bex.7
       changed by Bex, third_party/schannel in its source; https://github.com/steffengy/schannel-rs
       Copyright (c) 2015 steffengy
 

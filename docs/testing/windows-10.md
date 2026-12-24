@@ -13,12 +13,11 @@ ones can't start Bex: `CreatePseudoConsole` came with 1809.
 For somebody with a Windows 10 PC and the package. Go from the top, and stop where you like: the most important comes
 first. Write down the number of each step that goes wrong, with a photo or a screenshot (Windows+Shift+S).
 
-This list is for version 0.1.1 or newer: Settings, About says which one you have. In the packages before it, which all call
-themselves 0.1.0, steps 2, 4, 6 and 12 are known to go wrong, step 8 does where the server has a certificate of a public
-authority, and steps 23 to 38 are about things that they don't have.
-
-Take 0.1.2 or newer. In every package before it, Delete on a share in a server's list of shares (what `\\server` in the
-address bar shows) deletes every file in that share. Don't try that out on a share that somebody needs.
+This list is for version 0.1.3 or newer: Settings, About says which one you have. With an older one, take the new one
+first. In every package before 0.1.2, Delete on a share in a server's list of shares (what `\\server` in the address bar
+shows) deletes every file in that share. Don't try that out on a share that somebody needs. Steps 23 to 29 are about things
+that came with 0.1.1, and steps 30 to 38 about what 0.1.3 does. In the packages called 0.1.0, steps 2, 4, 6 and 12 are known
+to go wrong, and step 8 does where the server has a certificate of a public authority.
 
 Two things that are not where you may look for them: **Settings** is behind the three dots in the row of buttons
 above the files, and a **terminal** opens with the small arrow beside the + of the tabs.
@@ -48,7 +47,7 @@ First press Windows+R, type `winver`, press Enter, and note the version and the 
 **If S3 refuses the certificate.** Open the same address in Edge, click the lock, and look at who issued the certificate at
 the top of its path. A public name, such as DigiCert, Sectigo or GlobalSign: tell us, Bex should accept it. The company's
 own name: press Windows+R, `certlm.msc`, and look for it under Trusted Root Certification Authorities. If it isn't there,
-that is the reason, and IT can add it. From 0.1.1 on, do steps 30 to 38 as well.
+that is the reason, and IT can add it. From 0.1.3 on, do steps 30 to 38 as well.
 
 **With more time**
 
@@ -59,9 +58,11 @@ that is the reason, and IT can add it. From 0.1.1 on, do steps 30 to 38 as well.
 | 20 | If the taskbar hides itself on that PC: maximize Bex and push the mouse against that edge | The taskbar comes up | It stays hidden |
 | 21 | Drag Bex to a second screen with another scale while an `.html` file is shown | The page stays inside its pane | It is shifted, or blank |
 | 22 | Command Prompt and PowerShell: go to another folder with `cd` | The address above the terminal follows. The tab keeps its name, "Command Prompt" or "Windows PowerShell" | The address stays |
+| 22a | In a Command Prompt tab type `dir` and Enter, then half a word, and press "Clear" in the row of buttons above | The tab is empty but for the prompt, and there is nothing to scroll back to | The screen stays full, or `cls` stands there and did not run |
+| 22b | In a PowerShell tab type `alpha beta gamma` without Enter, then Ctrl+Backspace | "gamma" is gone | Only its last letter is, or strange characters appear |
 
-**New in 0.1.1.** If you came for one of the four things you asked for, do its steps first: the bar at the top is 2 and 23,
-the pins are 24 to 27, Windows+E is 28 and 29, and the certificate is 30 to 38.
+**Pins and Windows+E, and S3 in 0.1.3.** If you came for one of the four things you asked for, do its steps first: the bar
+at the top is 2 and 23, the pins are 24 to 27, Windows+E is 28 and 29, and S3 is 30 to 38, which need 0.1.3.
 
 | | Do this | Right | Wrong |
 | --- | --- | --- | --- |
@@ -72,14 +73,16 @@ the pins are 24 to 27, Windows+E is 28 and 29, and the certificate is 30 to 38.
 | 27 | If pins or bookmarks are missing: Settings, About, "Copy diagnostic info", and send it. It names no folder of yours | A line "Quick access has 19 items: 6 pinned", and one that says which part of Clover's folder isn't there | No such line, or all items "don't say" whether they are pinned |
 | 28 | Ask IT first. Then Settings, Startup, turn on "Open Bex with Win+E". Press Windows+E, and click File Explorer on the taskbar. Turn it off and do both again | With it on, Windows+E opens a new window of Bex. With it off, both open File Explorer | An error box, or File Explorer doesn't come back. We don't know yet what the taskbar button does on Windows 10 while it is on: write it down |
 | 29 | With it on: open File Explorer from Start, and with "Open in File Explorer" in the menu of the three dots in Bex. Turn it off again before `bex.exe` is deleted or moved away | File Explorer opens, both times | Bex opens, or nothing |
-| 30 | Open the S3 location that was refused before | Files are listed, or a sentence says why not and has buttons | Only "isn't trusted" without "Show certificate…", or an endless "Connecting…" |
-| 31 | Press "Show certificate…" | A window with the server's name, Windows' reason with a number in brackets, and a SHA-256 | No window, or empty rows |
-| 32 | Press "Copy details" and paste into Notepad. That text is what we need if S3 still fails: it has no keys, no passwords and nothing from a bucket | The first line names Windows 10.0.19045, and "This PC offered" has TLS 1.2 without TLS 1.3 | Nothing is pasted, the version of Windows is missing, or TLS 1.3 is in the list |
-| 33 | Compare the SHA-256 with IT, or with another PC, and press "Trust this certificate" | The files appear at once, and still do after Bex was closed and opened | It asks again for the same SHA-256 |
-| 34 | Copy a file from that location to the PC, and one back | Both arrive | "The certificate of … isn't trusted", although it was trusted a moment ago |
-| 35 | Take the trust away: right-click the location in the pane at the left, "Edit…", "Forget" beside the trusted certificate, "Save", and then "Save anyway" when it says that the certificate isn't trusted. Or open the location, right-click an empty place in its list of files, "Properties", "Forget". Close Bex and open the location again | It is refused as before | Files are still listed |
-| 36 | If the tab says "this PC doesn't have the certificate of whoever issued it": open the same address in Edge | Edge may show no warning, because it fetches the missing certificate. Bex fetches nothing, and says so. IT should let the server send its whole chain | Edge refuses it too: write down what it says |
+| 30 | S3 locations, "Add S3 location": type the endpoint and the two keys, nothing else. "Test connection", then "Add", and open it | Files are listed. Nobody has to decide anything, find a button or have a file. If Windows doesn't know the certificate, a line above the list says why, and that Bex has remembered it | A page instead of files. Press "Show certificate…" there, then "Copy details" (on a page about encryption "Copy details" is on the page itself), and send that text, with a picture of the page. It has no keys, no passwords and nothing from a bucket |
+| 31 | If there is such a line: "Show certificate…", and compare the SHA-256 with IT. Then "Copy details" there, and paste into Notepad | A window with the server's name and Windows' reason. The text's first line names Windows 10 build 19045, "This PC offered" has TLS 1.2 without TLS 1.3, and at the end it says what Bex remembered or fetched, when and why | No window, empty rows, or TLS 1.3 in the list. Send the text |
+| 32 | Close the line with its cross. Close Bex, open it and the location again | Files, and no line | The line is back, or it asks something |
+| 33 | Copy a file from that location to the PC, and one back | Both arrive | "The certificate of … isn't trusted", although the list worked a moment ago |
+| 34 | Right-click the location in the pane at the left, Properties | "Trusted certificate", with "Remembered by Bex on", the day and why, below it, or "Fetched certificate" with the server it came from; or neither, if Windows accepts the server by itself. Write down which | A line in the list spoke of it, and there is nothing here |
+| 35 | "Forget" there | The location stops: a page about the certificate, with "Show certificate…". After "Trust this certificate" the files are back | Files are still listed after F5. (If only a "Fetched certificate" was forgotten, Windows may have it from another program by now) |
+| 36 | "Show certificate…" of any refusal, then "Copy details", and look for "Windows was asked with" | "SCH_CREDENTIALS" | "SCHANNEL_CRED, after it refused …": S3 works all the same. Send that line, please: nobody has seen it yet |
+| 36a | Settings, S3 locations, "A certificate Windows doesn't know": "Ask me first". Remove the location, and add it again | A page with "Show certificate…", and nothing listed before you trust it. Put the setting back | Files are listed at once, although Windows doesn't know the certificate |
 | 37 | "Choose certificate…" with a file from IT: one `.pem` that holds the company's root certificate and the one in between | Files are listed | "one in between is missing, or it is the wrong file": the file has only the root, or belongs to another server |
+| 37a | Some weeks later, when IT has renewed the server's certificate | Files, and at most a line "has a new certificate from the same authority". If the server made its certificate itself, a red page: ask IT, then trust the new one | A red page although the same authority issued it. Send "Copy details": the server may not send its issuer's certificate, and then Bex can't know |
 | 38 | If the tab says "Can't make a secure connection": press "Copy details" on that page | "The server ended it" or "Windows says" has a reason, and there is no button to trust anything | The pane at the left says "Not trusted" for it |
 
 **Before you measure with the benchmark kit**: the build from `winver` should be 19045.3448 or higher. Below that, and on
@@ -91,7 +94,7 @@ pressed. Kits from 24 December 16:20 on have neither fault.
 
 | Bex uses | On Windows 10 | What Bex does | Known from |
 | --- | --- | --- | --- |
-| 558 functions of 39 DLLs | All there, on 1809 too. One missing function, and Bex would not start | `tools/check-imports` compares every build with what the DLLs of 1809 and 22H2 export, and `tools/build-win` fails if one is missing | The DLLs of both, from Microsoft's symbol server |
+| 560 functions of 40 DLLs | All there, on 1809 too. One missing function, and Bex would not start | `tools/check-imports` compares every build with what the DLLs of 1809 and 22H2 export, and `tools/build-win` fails if one is missing | The DLLs of both, from Microsoft's symbol server |
 | Mica behind the tabs and the address | Not there before Windows 11 22H2 (22621). What isn't painted is see-through | A solid colour wherever Mica can't be, chosen by the build of Windows, and also where something takes the Mica away. Since 0.1.1. In an older package: turn "Transparency effects" off | A person saw it. GPUI's `window.rs`, Microsoft's page on `DWM_SYSTEMBACKDROP_TYPE` |
 | Segoe Fluent Icons | Not installed | Segoe MDL2 Assets, chosen by asking for the font. It lacks two of 83: `Extract` and `Hide` have a substitute there, and a test holds every glyph against Microsoft's list | Microsoft's list; the fonts' own tables up to 1.78. Nobody has read the font of 22H2 (1.82) |
 | Segoe UI Variable, Cascadia Mono | Not installed | Segoe UI and Consolas, chosen the same way. 12 px text is 3 to 4 percent narrower | Microsoft's font lists; the fonts' tables |
@@ -99,6 +102,7 @@ pressed. Kits from 24 December 16:20 on have neither fault.
 | Terminal: `CreatePseudoConsole` | The console is an older one. It ends every row it draws, says nothing of full-screen programs or the mouse, and keeps `ESC[3J` to itself | Rows that are full to the last cell are joined for copying, search and links. Asked by a sequence that the newer console sends first (`ESC[?9001h`), not by the version of Windows. The rest: next section | `conhost.exe` and its symbols of 22H2; Microsoft's source |
 | Closing a terminal | `ClosePseudoConsole` waits until the output has been read (it doesn't on 24H2) | One thread reads to the end while another closes | Documentation, source |
 | TLS for S3 | TLS 1.2 at most. A server that only speaks 1.3 can't be reached | Asks for 1.3 from build 20348 on, where it is finished. Otherwise it says what IT has to change on the server | Documentation. Seen on Windows 11 with TLS 1.3 switched off |
+| `SCH_CREDENTIALS`, how Windows is asked for TLS | There since 1809, says Microsoft. .NET uses it on Windows 10, curl only from build 20348 on | If Windows refuses it, asks once more with `SCHANNEL_CRED`, the older one, with TLS 1.2. "Copy details" says which it was | Microsoft's page, the source of .NET and curl |
 | Public root certificates | Windows, 10 and 11, puts one into the PC's store when it is first needed | Lets Windows look among those inside `crypt32.dll`, without going online (below) | `crypt32.dll` of 22H2 and 24H2 |
 | `CopyFile2` with sparse copy and compressed traffic | The first is refused, on 1809 both | Copies again without them. A sparse file arrives at its full size | `kernelbase.dll` of both |
 | Deleting with `FileDispositionInfoEx` | There | Older way where a server refuses it | Documentation, source |
@@ -116,9 +120,13 @@ pressed. Kits from 24 December 16:20 on have neither fault.
 - `clear` in Linux doesn't empty Bex's history. The command "Clear" of Bex does.
 - **A line exactly as wide as the terminal**, such as a ruler, is always joined with the next one when it is copied. The
   console of Windows 11 does that by itself, but not each time: measured on 24H2, `cmd` 10 times of 10, PowerShell 7 of 15.
-- **Clear in a Command Prompt tab** leaves the screen full.
-- **A long line that is copied** can break where one of its rows ends in a space, and that space is lost.
-- **Ctrl+Backspace** in a terminal deletes one character and not a word, and **Shift+Enter** runs the command.
+- **A copied line that is a guess.** Where a row ends in one space with words on both sides, Bex takes it for one line. A
+  line of its own that is just one character shorter than the terminal can get the next one attached for that reason. And
+  a long line is still cut where a row ends in two spaces, in a space after "...", or in a space right after the whole
+  screen was drawn anew.
+- **Shift+Enter** in PowerShell runs the command and doesn't begin a new line: the console can't be told of Shift there.
+- **Ctrl+Backspace** deletes a word at the prompt of PowerShell, but one character in Command Prompt and in programs that
+  run in either.
 - On 1809 the picture of "Eject" is probably an empty box: the icon font of that time doesn't have it.
 
 Shipping Microsoft's own newer console (`conpty.dll` and `OpenConsole.exe`, MIT) would cure the first three. It is two more

@@ -313,6 +313,7 @@ every other task of the window until the drag ends (measured: 0 timer ticks in 2
 | `bex-watch` | Platform: one per watched folder | Until its registration is dropped |
 | `bex-watch-stop` | Platform: gets a `bex-watch` out of a call to a server that doesn't answer | Until that call has ended |
 | `bex-clipboard` | Platform: reads the clipboard, because the program that owns it can be slow | For the read |
+| `bex-cut-files` | Platform: after another program has changed the clipboard, waits until it stands still and looks for files that were cut. Reading at once made that program's copy fail | 0.3 s after a change, 5 s at most |
 | `bex-shell`, `bex-shell-far`, two `bex-thumbs`, two `bex-thumbs-far` | Platform, COM single-threaded apartments: icons, type names, thumbnails | From first use, asleep between requests |
 | `bex-watchdog` | Platform: replaces a thread of the line above, or gives up a menu, that a call holds too long | While something is asked |
 | `bex-menu`, `bex-open` | Platform: one per native menu, and per file opened or shown in Properties | For the request |

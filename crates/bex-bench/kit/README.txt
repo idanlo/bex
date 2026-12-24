@@ -8,11 +8,15 @@ bex.exe is already in it: Bex @VERSION@, build @BUILD@.
 It is the same file as in @PACKAGE@.
 The SHA-256 of both programs is at the end of this page.
 
-When you get a newer Bex, ask for the benchmark that belongs to it. Copying,
-deleting and zips are measured with a copy of Bex's engine that is built into
-BexBench.exe, and the two should be of the same version. The benchmark takes any
-bex.exe that you put into this folder. If that is of another version, the results
-say so in their first lines.
+Copying, deleting and zips are measured with a copy of Bex's engine that is built
+into BexBench.exe. It is the same code as in this bex.exe: that was checked when
+the two were packed, and the results say it beside those numbers ("the same code
+as in the bex.exe that is named above").
+
+When you get a newer Bex, ask for the benchmark that belongs to it. The benchmark
+takes any bex.exe that you put into this folder, but if it is not the one that
+came with it, the results say that it is not known whether the engine is the
+same. If it is of another version, they say so in their first lines.
 
 
 WHAT YOU DO
@@ -30,9 +34,9 @@ WHAT YOU DO
    (below), and then begin again with step 4.
 4. Plug in the charger. Restart the PC, sign in and wait two minutes. Do this
    after "Quick look.cmd" and before every normal run: File Explorer keeps memory
-   of every window that it ever had, and in our test its number was twice as high
-   in a second run without a restart. Close other programs, above all Outlook,
-   Teams and everything that shows messages.
+   of every window that it ever had. In our tests a second run without a restart
+   showed two to three times as much memory for it as the first run. Close other
+   programs, above all Outlook, Teams and everything that shows messages.
 5. Sit at the PC itself if you can. In a Remote Desktop window the results are
    marked, because Windows draws differently there. If you must use Remote
    Desktop, keep its window open and visible the whole time: minimized or
@@ -49,8 +53,10 @@ As long as that time moves on, it is working. It can stand still for a minute
 while a large file is copied.
 
 To stop it, press Ctrl+C, whichever window is in front. It then closes its
-windows, removes the test files and ends, which can take half a minute. If
-Windows asks "Terminate batch job (Y/N)?" after that, press Y and Enter.
+windows, removes the test files and ends, which can take half a minute. The tables
+that were finished are in the results; if there was none yet, it says that there
+are no results. If Windows asks "Terminate batch job (Y/N)?" after that, press Y
+and Enter.
 
 
 WHAT WINDOWS MAY ASK
@@ -102,9 +108,12 @@ BEFORE YOU PUBLISH A NUMBER
   says "lower in every run, but unsteady" you can say who was faster, but not
   by how much. A row that says "coarse" is good for "about" and no more. The page
   says when it uses these words.
-- Memory: quote "more than before" first. The whole memory of File Explorer is
-  only worth quoting from a run right after a restart; the page says when it was
-  not.
+- Memory: quote the line "Memory that one open window ... adds" first. Expect the
+  two to be close there: in our tests they were from about the same to a fifth or
+  so apart. Don't make much of this line, and say what your own PC gave.
+  "Memory of the whole program" has the desktop and the taskbar in File Explorer's
+  number. Say so when you quote it, and quote it only from a run right after a
+  restart; the page says when it was not.
 - Times under about 100 ms are only good to one picture of the display. Say
   "about 20 ms against about 130 ms", not "six times faster".
 - Say what was measured: results.html says it above every table.
@@ -171,10 +180,12 @@ type one of these lines and press Enter:
         Use a folder in which you may write, and expect 10 minutes more: it
         waits between two visits, so that Windows forgets the folder.
 
-    BexBench --also "Pathline=C:\Tools\Pathline.exe"
-        Also measures another explorer: its start with a folder, its memory and
-        what it uses while nothing is done, and opening folders if it answers to
-        the same keys. Can be given several times.
+    BexBench --also "Name=C:\Tools\Explorer2.exe"
+        Also measures another file explorer that you have on this PC. "Name" is
+        what the results call it, and after the = comes its program. Measured are
+        its start with a folder, its memory and what it uses while nothing is
+        done, and opening folders if it answers to the same keys. Can be given
+        several times.
 
     BexBench --first-start
         The first start of each program after a restart. For this one do not

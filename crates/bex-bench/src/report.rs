@@ -46,7 +46,7 @@ pub struct Line {
     pub task: String,
     pub bex: (String, String),
     pub explorer: (String, String),
-    /// What to say in place of who is lower, where that would mislead.
+    /// What a reader must know together with who is lower.
     pub remark: Option<String>,
 }
 
@@ -250,6 +250,55 @@ fn verdict(bex: &Row, explorer: &Row) -> &'static str {
     }
 }
 
+/// The same for memory. File Explorer is read once in a run, so there are no two ranges to compare, and a difference of
+/// less than a fifth is nothing that a second run would have to show again.
+fn memory_verdict(bex: &Row, explorer: &Row) -> &'static str {
+    if bex.missing.is_some() || explorer.missing.is_some() {
+        return "see the notes there";
+    }
+    let (Some(a), Some(b)) = (bex.median, explorer.median) else {
+        return "failed, see below";
+    };
+    if bex.spread() == Spread::Unsteady || explorer.spread() == Spread::Unsteady {
+        "too unsteady to compare"
+    } else if (a - b).abs() <= a.max(b) * 0.2 {
+        "about the same"
+    } else if a < b {
+        "Bex lower"
+    } else {
+        "File Explorer lower"
+    }
+}
+
+/// Whose code the numbers of Bex's engine belong to. `same_as` is the bex.exe that was measured, if it is the one that
+/// the kit was packed with: `tools/bench-kit` packs it only if the source of the engine is the same in both commits.
+pub fn engine_note(commit: &str, same_as: Option<&str>) -> String {
+    match same_as {
+        Some(bex) => format!(
+            "Bex's engine is the one built into this kit. It is the same code as in the bex.exe that is named above \
+             (Bex {bex}); \"This kit\" under \"The run\" says how that is known."
+        ),
+        None => format!(
+            "Bex's engine is the code of commit {commit}, built into this kit. The bex.exe that is named above is not \
+             the one that this kit was packed with, so whether its engine is the same code is not known."
+        ),
+    }
+}
+
+/// How a reader can tell, for the table about the run.
+pub fn engine_fact(commit: &str, same_as: Option<&str>) -> String {
+    match same_as {
+        Some(bex) => format!(
+            "Bex's engine for copying, deleting and zips is the one built into this kit, and it is the same code as in \
+             Bex {bex}: the bex.exe above has the SHA-256 of the one that the kit was packed with, and the kit is only \
+             packed if the source of the engine has no difference between commit {commit} and the commit of that bex.exe"
+        ),
+        None => "Bex's engine for copying, deleting and zips is the one built into this kit. The bex.exe above is not the \
+                 one that the kit was packed with, so it is not known whether its engine is the same code"
+            .into(),
+    }
+}
+
 /// Of sorted numbers.
 fn median(sorted: &[f64]) -> Option<f64> {
     let middle = sorted.len() / 2;
@@ -386,12 +435,21 @@ impl Report {
                     bex.map_or("-".into(), number),
                     explorer.map_or("-".into(), number),
                     match (bex, explorer) {
-                        (Some(_), Some(_)) if line.remark.is_some() =>
-                            line.remark.as_deref().unwrap_or_default(),
-                        (Some(bex), Some(explorer)) if scenario.unit == Unit::Milliseconds =>
-                            verdict(bex, explorer),
-                        (Some(_), Some(_)) => "see the notes there",
-                        _ => "not measured",
+                        (Some(bex), Some(explorer)) => {
+                            let says = match scenario.unit {
+                                Unit::Milliseconds => verdict(bex, explorer),
+                                Unit::Megabytes => memory_verdict(bex, explorer),
+                            };
+                            match &line.remark {
+                                Some(remark)
+                                    if bex.median.is_some() && explorer.median.is_some() =>
+                                {
+                                    format!("{says}, {}", cell(remark))
+                                }
+                                _ => says.into(),
+                            }
+                        }
+                        _ => "not measured".into(),
                     }
                 );
             }
@@ -737,6 +795,58 @@ mod tests {
         short.looked(16.7, 30.0);
         assert_eq!(short.about(), " \u{b1} 17");
         assert_eq!(steady.about(), "", "not from the screen");
+    }
+
+    #[test]
+    fn memory_has_a_winner_only_where_the_difference_is_plain() {
+        let bex = row(&[36.0, 38.0, 39.0]);
+        assert_eq!(memory_verdict(&bex, &row(&[34.0])), "about the same");
+        assert_eq!(memory_verdict(&bex, &row(&[47.0])), "about the same");
+        assert_eq!(memory_verdict(&bex, &row(&[107.0])), "Bex lower");
+        assert_eq!(memory_verdict(&bex, &row(&[20.0])), "File Explorer lower");
+        assert_eq!(memory_verdict(&bex, &row(&[])), "failed, see below");
+        assert_eq!(
+            memory_verdict(&row(&[30.0, 90.0]), &row(&[107.0])),
+            "too unsteady to compare"
+        );
+
+        let mut scenario = Scenario {
+            unit: Unit::Megabytes,
+            ..Scenario::default()
+        };
+        for (program, value) in [("Bex", 38.0), ("File Explorer", 107.0)] {
+            let mut one = row(&[value]);
+            (one.program, one.what) = (program.into(), "private".into());
+            scenario.rows.push(one);
+        }
+        scenario.summary.push(Line {
+            task: "All".into(),
+            bex: ("Bex".into(), "private".into()),
+            explorer: ("File Explorer".into(), "private".into()),
+            remark: Some("but not fresh".into()),
+        });
+        let report = Report {
+            scenarios: vec![scenario],
+            ..Report::default()
+        };
+        let text = report.to_markdown();
+        assert!(
+            text.contains("| All | 38 MB | 107 MB | Bex lower, but not fresh |"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_engine_is_the_same_code_only_for_the_bex_it_was_packed_with() {
+        let same = Some("0.1.2, build 57706a4");
+        for text in [engine_note("abc", same), engine_fact("abc", same)] {
+            assert!(text.contains("the same code as in"), "{text}");
+            assert!(text.contains("0.1.2, build 57706a4"), "{text}");
+        }
+        for text in [engine_note("abc", None), engine_fact("abc", None)] {
+            assert!(text.contains("not the one that"), "{text}");
+            assert!(text.contains("known"), "{text}");
+        }
     }
 
     #[test]

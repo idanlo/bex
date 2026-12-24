@@ -6,15 +6,16 @@
 
 use std::path::Path;
 
-use bex_browser::{Elsewhere, FilesTab, Trouble, set_elsewhere, set_place_menu};
+use bex_browser::{Elsewhere, FilesTab, Notice, Trouble, set_elsewhere, set_place_menu};
 use bex_core::{Location, error::Error};
 use bex_ops::Engine;
 use bex_s3_ui::{Action, PlacesEvent, Remedy};
+use bex_settings::UnknownCertificate;
 use bex_ui::IconName;
 use bex_workbench::{
-    Address, CommandScope, Destination, MenuEntry, MenuItem, OpenIn, SettingRow, SettingsSection,
-    Shell, TabRequest, not_found, register_address_words, register_settings_rows, set_shells,
-    settings_rows_changed,
+    Address, AppSettings, CommandScope, Destination, MenuEntry, MenuItem, OpenIn, SettingRow,
+    SettingsSection, Shell, TabRequest, not_found, register_address_words, register_settings_rows,
+    set_shells, settings_rows_changed,
 };
 use futures::{StreamExt as _, channel::mpsc};
 use gpui::{App, SharedString, Task, Window};
@@ -34,6 +35,14 @@ pub fn init(services: &Services, cache: &Path, cx: &mut App) {
         backends: services.backends.clone(),
     };
     bex_s3_ui::init(s3, cx);
+    let settings = AppSettings::store(cx);
+    services.s3.decide_by(move || {
+        let settings = settings.get();
+        bex_s3::Rules {
+            unknown: settings.unknown_certificate,
+            fetch: settings.fetch_certificates,
+        }
+    });
     // The Files tab lists `s3://` places like any folder. These are the words for them.
     set_elsewhere(S3Words, cx);
     follow_s3(cx);
@@ -62,26 +71,58 @@ impl Elsewhere for S3Words {
         let trouble = bex_s3_ui::trouble(error, at, Action::List, cx)?;
         Some(Trouble {
             text: trouble.text.to_string(),
-            buttons: trouble.remedies.iter().map(|r| r.label()).collect(),
+            buttons: trouble.remedies.iter().map(|r| trouble.label(*r)).collect(),
         })
     }
 
     fn answer(
         &self,
         button: usize,
+        name: &str,
         error: &Error,
         at: &Location,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        let trouble = bex_s3_ui::trouble(error, at, Action::List, cx);
-        match trouble.and_then(|trouble| trouble.remedies.get(button).copied()) {
+        let Some(trouble) = bex_s3_ui::trouble(error, at, Action::List, cx) else {
+            return false;
+        };
+        match trouble.remedies.get(button).copied() {
+            // Another copy may have met another certificate just now. The name of the server that Bex can ask is on the
+            // button, and nobody has agreed to another one.
+            Some(remedy) if trouble.label(remedy) != name => true,
             Some(Remedy::OpenTerminal) => {
                 bex_terminal_ui::open(None, None, OpenIn::NewTab, window, cx);
                 true
             }
-            Some(remedy) => bex_s3_ui::follow(remedy, at, window, cx),
+            Some(remedy) => bex_s3_ui::follow(&trouble, remedy, at, window, cx),
             None => false,
+        }
+    }
+
+    fn notice(&self, at: &Location, cx: &App) -> Option<Notice> {
+        let notice = bex_s3_ui::notice(at, cx)?;
+        Some(Notice {
+            about: notice.about,
+            text: notice.text,
+            buttons: notice.buttons.iter().map(|b| b.label().into()).collect(),
+            closes: notice.closes,
+        })
+    }
+
+    fn answer_notice(
+        &self,
+        notice: &Notice,
+        button: Option<usize>,
+        at: &Location,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        // Bex may have met another certificate since, and nobody has answered about that one.
+        let now = bex_s3_ui::notice(at, cx).filter(|now| now.about == notice.about);
+        if let Some(now) = now {
+            let button = button.and_then(|index| now.buttons.get(index).copied());
+            bex_s3_ui::answer_notice(&now, button, at, window, cx);
         }
     }
 
@@ -114,9 +155,15 @@ fn follow_s3(cx: &mut App) {
                 PlacesEvent::Reach => {
                     if failure.is_some_and(|error| bex_s3_ui::is_back(&error, &at, cx)) {
                         tab.update(cx, |tab, cx| tab.refresh(cx));
+                    } else {
+                        // There may be a line to show above the list, or none any more.
+                        tab.update(cx, |_, cx| cx.notify());
                     }
                 }
-                PlacesEvent::Removed(_) => {}
+                PlacesEvent::Fetching(about) if about == conn => {
+                    tab.update(cx, |_, cx| cx.notify());
+                }
+                PlacesEvent::Removed(_) | PlacesEvent::Fetching(_) => {}
             }
         }
     })
@@ -141,36 +188,84 @@ fn fill_settings(cx: &mut App) {
         .detach();
 }
 
-/// The saved S3 locations, each with "Edit" and "Remove", and "Add S3 location" below them.
+const CERTIFICATES: [(UnknownCertificate, &str); 3] = [
+    (
+        UnknownCertificate::Remember,
+        "Remember it the first time, and stop if it changes",
+    ),
+    (UnknownCertificate::Ask, "Ask me first"),
+    (UnknownCertificate::Refuse, "Refuse"),
+];
+
+/// What is decided for every location, which has to be in sight however many there are. Then the saved ones, each with
+/// "Edit" and "Remove", and "Add S3 location" below them.
 fn s3_rows(cx: &App) -> Vec<SettingRow> {
-    let saved = bex_s3_ui::places(cx).read(cx).connections();
-    let mut rows: Vec<_> = saved
-        .connections
+    let settings = AppSettings::get(cx);
+    let choice = CERTIFICATES
         .iter()
-        .map(|connection| {
-            let id = connection.id.clone();
-            let (edited, removed) = (connection.conn_id(), connection.conn_id());
-            SettingRow::new(format!("s3:{id}"), connection.name.clone())
-                .explanation(match &connection.endpoint {
-                    Some(server) => format!("{} on {server}", connection.location()),
-                    None => connection.location().to_string(),
-                })
-                .button(
-                    format!("s3.edit:{id}"),
-                    "Edit\u{2026}",
-                    move |window, cx| {
-                        bex_s3_ui::edit_location(&edited, window, cx);
-                    },
-                )
-                .button(
-                    format!("s3.remove:{id}"),
-                    "Remove\u{2026}",
-                    move |window, cx| {
-                        bex_s3_ui::remove_location(&removed, window, cx);
-                    },
-                )
+        .position(|(choice, _)| *choice == settings.unknown_certificate);
+    let mut rows = Vec::with_capacity(16);
+    rows.push(
+        SettingRow::new(
+            "s3.certificates",
+            "A certificate Windows doesn\u{2019}t know",
+        )
+        .explanation(match settings.unknown_certificate {
+            UnknownCertificate::Remember => {
+                "Bex connects and tells you once. Nobody has checked that certificate, but a different one later is refused, unless the same authority renewed it."
+            }
+            UnknownCertificate::Ask => {
+                "Bex connects to a new server after you have looked at its certificate and trusted it. What it remembered before still counts."
+            }
+            UnknownCertificate::Refuse => {
+                "Bex connects only if Windows accepts the certificate, or a file you chose for the location does. What was trusted before doesn\u{2019}t count."
+            }
         })
-        .collect();
+        .choice(
+            CERTIFICATES.iter().map(|(_, name)| *name),
+            choice.unwrap_or(0),
+            |index, _, cx| {
+                if let Some((choice, _)) = CERTIFICATES.get(index) {
+                    AppSettings::update(cx, |to| to.unknown_certificate = *choice);
+                }
+            },
+        ),
+    );
+    rows.push(
+        SettingRow::new("s3.fetch", "Fetch a missing issuer certificate")
+            .explanation(if settings.fetch_certificates {
+                "If a server leaves it out, Bex asks for it over http at the address in the server\u{2019}s own certificate, once for each certificate."
+            } else {
+                "Nothing is fetched until you press the button for it."
+            })
+            .switch(settings.fetch_certificates, |on, _, cx| {
+                AppSettings::update(cx, |to| to.fetch_certificates = on);
+            }),
+    );
+    let saved = bex_s3_ui::places(cx).read(cx).connections();
+    rows.extend(saved.connections.iter().map(|connection| {
+        let id = connection.id.clone();
+        let (edited, removed) = (connection.conn_id(), connection.conn_id());
+        SettingRow::new(format!("s3:{id}"), connection.name.clone())
+            .explanation(match &connection.endpoint {
+                Some(server) => format!("{} on {server}", connection.location()),
+                None => connection.location().to_string(),
+            })
+            .button(
+                format!("s3.edit:{id}"),
+                "Edit\u{2026}",
+                move |window, cx| {
+                    bex_s3_ui::edit_location(&edited, window, cx);
+                },
+            )
+            .button(
+                format!("s3.remove:{id}"),
+                "Remove\u{2026}",
+                move |window, cx| {
+                    bex_s3_ui::remove_location(&removed, window, cx);
+                },
+            )
+    }));
     rows.push(
         SettingRow::new("s3.new", "Folders on S3 servers, beside the drives").button(
             "s3.add",
@@ -295,6 +390,9 @@ pub mod tests {
                 addressing: Default::default(),
                 trust: Default::default(),
                 accepted: Vec::new(),
+                fetched: Vec::new(),
+                ask_at: Vec::new(),
+                told: Vec::new(),
                 proxy: Default::default(),
             }],
             ..Connections::default()

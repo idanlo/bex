@@ -9,6 +9,7 @@ use bex_workbench::TabItem as _;
 use futures::{
     StreamExt as _,
     channel::{mpsc, oneshot},
+    future::{Either, select},
 };
 use gpui::{App, Context, Window};
 
@@ -44,17 +45,25 @@ impl OnClipboard {
             .inspect_err(|error| log::debug!("no news from the clipboard: {error}"))
             .ok();
         cx.spawn(async move |this, cx| {
-            while changes.next().await.is_some() {
+            let mut changed = changes.next().await;
+            while changed.is_some() {
                 while changes.try_recv().is_ok() {}
-                let Ok(files) = this.update(cx, |this, cx| {
+                let Ok(cut) = this.update(cx, |this, cx| {
                     this.has_files = this.clipboard.has_files();
                     this.ours.clear();
                     cx.notify();
-                    ask(&*this.clipboard)
+                    ask_cut(&*this.clipboard)
                 }) else {
                     break;
                 };
-                let files = files.await.ok().flatten();
+                // The answer can take seconds. Paste goes on and off meanwhile, so the next change doesn't wait for it.
+                let files = match select(cut, changes.next()).await {
+                    Either::Left((files, _)) => files.ok().flatten(),
+                    Either::Right((another, _)) => {
+                        changed = another;
+                        continue;
+                    }
+                };
                 let told = this.update(cx, |this, cx| {
                     this.cut = cut_files(files);
                     cx.notify();
@@ -62,6 +71,7 @@ impl OnClipboard {
                 if told.is_err() {
                     break;
                 }
+                changed = changes.next().await;
             }
         })
         .detach();
@@ -93,6 +103,14 @@ impl OnClipboard {
 fn ask(clipboard: &dyn Clipboard) -> oneshot::Receiver<Option<FilesOnClipboard>> {
     let (reply, files) = oneshot::channel();
     clipboard.files(Box::new(move |files| {
+        reply.send(files.ok().flatten()).ok();
+    }));
+    files
+}
+
+fn ask_cut(clipboard: &dyn Clipboard) -> oneshot::Receiver<Option<FilesOnClipboard>> {
+    let (reply, files) = oneshot::channel();
+    clipboard.cut_files(Box::new(move |files| {
         reply.send(files.ok().flatten()).ok();
     }));
     files
@@ -240,4 +258,87 @@ impl FilesTab {
 
 fn locations(paths: &[LocalPath]) -> Vec<Location> {
     paths.iter().cloned().map(Location::Local).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bex_core::error::Result;
+    use bex_platform::{Changed, MemoryClipboard, Owner, Reply};
+    use gpui::{AppContext as _, TestAppContext};
+    use parking_lot::Mutex;
+
+    /// Answers what was cut only when it is told to, as when another program is busy.
+    #[derive(Default)]
+    struct Slow {
+        memory: MemoryClipboard,
+        asked: Mutex<Vec<Reply<Option<FilesOnClipboard>>>>,
+    }
+
+    impl Clipboard for Slow {
+        fn has_files(&self) -> bool {
+            self.memory.has_files()
+        }
+        fn set_files(&self, owner: Owner, files: &FilesOnClipboard) -> Result<()> {
+            self.memory.set_files(owner, files)
+        }
+        fn files(&self, _: Reply<Option<FilesOnClipboard>>) {
+            panic!("nobody pastes");
+        }
+        fn cut_files(&self, reply: Reply<Option<FilesOnClipboard>>) {
+            self.asked.lock().push(reply);
+        }
+        fn files_were_moved(&self, files: FilesOnClipboard, reply: Reply<()>) {
+            self.memory.files_were_moved(files, reply);
+        }
+        fn take_back(&self, owner: Owner) -> Result<()> {
+            self.memory.take_back(owner)
+        }
+        fn has_text(&self) -> bool {
+            self.memory.has_text()
+        }
+        fn set_text(&self, owner: Owner, text: &str) -> Result<()> {
+            self.memory.set_text(owner, text)
+        }
+        fn text(&self, reply: Reply<Option<String>>) {
+            self.memory.text(reply);
+        }
+        fn on_change(&self, changed: Changed) -> Result<Registration> {
+            self.memory.on_change(changed)
+        }
+    }
+
+    #[gpui::test]
+    fn paste_does_not_wait_for_a_busy_program(cx: &mut TestAppContext) {
+        let clipboard = Arc::new(Slow::default());
+        let shown = cx.new(|cx| OnClipboard::new(clipboard.clone(), cx));
+        let state = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            shown.read_with(cx, |shown, _| (shown.has_files(), shown.has_cut()))
+        };
+        assert_eq!(state(cx), (false, false));
+
+        let files = FilesOnClipboard {
+            paths: vec![LocalPath::parse(r"C:\a").expect("a path")],
+            intent: FileIntent::Cut,
+        };
+        clipboard.set_files(Owner::NONE, &files).expect("put");
+        assert_eq!(state(cx), (true, false));
+        clipboard.set_text(Owner::NONE, "text").expect("put");
+        assert_eq!(state(cx), (false, false));
+
+        // What was asked before the last change says nothing about it.
+        let mut asked = std::mem::take(&mut *clipboard.asked.lock());
+        let last = asked.pop().expect("asked again");
+        for old in asked {
+            old(Ok(Some(files.clone())));
+        }
+        assert_eq!(state(cx), (false, false));
+        last(Ok(None));
+
+        clipboard.set_files(Owner::NONE, &files).expect("put");
+        assert_eq!(state(cx), (true, false));
+        clipboard.asked.lock().pop().expect("asked")(Ok(Some(files)));
+        assert_eq!(state(cx), (true, true));
+    }
 }

@@ -386,10 +386,13 @@ impl Render for OperationsButton {
             return div().into_any_element();
         }
         let fraction = (running > 0).then(|| operations.fraction()).flatten();
-        // A full meter over a job that waits would look like the end of it.
-        let is_at_work = running > asking;
+        let comparing = operations.comparing();
+        // A full meter over a job that waits would look like the end of it. One that compares names has done nothing yet
+        // of what the meter shows.
+        let is_at_work = running > asking && comparing.is_none();
         let words: SharedString = match (running, problems) {
             _ if asking > 0 => text::asking(asking).into(),
+            _ if let Some(taken) = comparing => text::comparing(taken, &operations.words).into(),
             (0, 0) => "File operations".into(),
             (0, 1) => "1 problem".into(),
             (0, problems) => format!("{problems} problems").into(),

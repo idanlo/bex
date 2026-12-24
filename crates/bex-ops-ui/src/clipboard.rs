@@ -11,6 +11,7 @@ use bex_platform::{Changed, FileIntent, FilesOnClipboard, Owner, paths_as_text};
 use futures::{
     StreamExt as _,
     channel::{mpsc, oneshot},
+    future::{Either, select},
 };
 use gpui::{App, Context, Entity, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -214,20 +215,32 @@ impl Operations {
         let task = cx.spawn(async move |this, cx| {
             loop {
                 // Whatever was there before Bex started counts too.
-                let (reply, answer) = oneshot::channel();
-                let has_files = clipboard.has_files();
-                if has_files {
-                    clipboard.files(Box::new(move |files| {
-                        reply.send(files).ok();
-                    }));
-                } else {
-                    drop(reply);
-                }
-                let files = answer.await.ok().and_then(|files| files.ok()).flatten();
                 let alive = this.update(cx, |operations: &mut Self, cx| {
-                    operations.on_clipboard(files, cx);
+                    operations.can_paste = clipboard.has_files();
+                    cx.notify();
                 });
-                if alive.is_err() || changes.next().await.is_none() {
+                if alive.is_err() {
+                    break;
+                }
+                let (reply, answer) = oneshot::channel();
+                clipboard.cut_files(Box::new(move |files| {
+                    reply.send(files).ok();
+                }));
+                // The answer can take seconds, and is of no use after another change.
+                let changed = match select(answer, changes.next()).await {
+                    Either::Left((files, _)) => {
+                        let files = files.ok().and_then(|files| files.ok()).flatten();
+                        let alive = this.update(cx, |operations: &mut Self, cx| {
+                            operations.set_cut(files, cx);
+                        });
+                        if alive.is_err() {
+                            break;
+                        }
+                        changes.next().await
+                    }
+                    Either::Right((changed, _)) => changed,
+                };
+                if changed.is_none() {
                     break;
                 }
                 // One copy can say so several times.
@@ -239,6 +252,10 @@ impl Operations {
 
     fn on_clipboard(&mut self, files: Option<FilesOnClipboard>, cx: &mut Context<Self>) {
         self.can_paste = files.as_ref().is_some_and(|files| !files.paths.is_empty());
+        self.set_cut(files, cx);
+    }
+
+    fn set_cut(&mut self, files: Option<FilesOnClipboard>, cx: &mut Context<Self>) {
         let cut: HashSet<_> = files
             .filter(|files| files.intent == FileIntent::Cut)
             .into_iter()

@@ -188,7 +188,10 @@ impl Shell {
                 keys.extend(b"cls\r");
                 Some(keys)
             }
-            ShellKind::Cmd | ShellKind::Other => None,
+            // The console of Windows 10 doesn't take key events. End and Ctrl+Home empty the line there, and unlike an
+            // ESC they are whole sequences: `cls` can follow at once.
+            ShellKind::Cmd => Some(b"\x1b[F\x1b[1;5Hcls\r".into()),
+            ShellKind::Other => None,
         }
     }
 }
@@ -436,6 +439,20 @@ mod tests {
             quote_argument(argument, &mut line);
             assert_eq!(line, quoted);
         }
+    }
+
+    #[test]
+    fn clearing() {
+        let keys = |kind, modes| {
+            let keys = shell(kind).clear_keys(modes)?;
+            Some(String::from_utf8(keys).unwrap())
+        };
+        // Not an ESC with a letter after it: that is Alt.
+        let old = keys(ShellKind::Cmd, Modes::empty());
+        assert_eq!(old.as_deref(), Some("\x1b[F\x1b[1;5Hcls\r"));
+        let new = keys(ShellKind::Cmd, Modes::WINDOWS_KEYS);
+        assert!(new.is_some_and(|keys| keys.ends_with("_cls\r")));
+        assert_eq!(keys(ShellKind::Other, Modes::empty()), None);
     }
 
     #[test]

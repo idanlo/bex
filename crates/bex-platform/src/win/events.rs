@@ -460,7 +460,10 @@ unsafe extern "system" fn procedure(
     };
     match message {
         WM_SYNC => sync(window),
-        WM_CLIPBOARDUPDATE => tell(Topic::Clipboard),
+        WM_CLIPBOARDUPDATE => {
+            log::debug!("the clipboard changed");
+            tell(Topic::Clipboard);
+        }
         WM_CHANGED if is(Topic::Network) => later(window, Topic::Network, NETWORK_SETTLES),
         WM_CHANGED if is(Topic::Drives) => {
             if watched(Topic::Drives) {

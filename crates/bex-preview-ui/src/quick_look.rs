@@ -329,7 +329,14 @@ impl Render for QuickLook {
         let facts = previews.facts(format.as_ref());
         let fact = facts.iter().find_map(|(name, value)| match name.as_ref() {
             "Dimensions" | "Contents" => Some(value.to_string()),
-            "Lines" | "Rows" | "Sheets" => Some(format!("{value} {}", name.to_lowercase())),
+            "Lines" | "Rows" | "Sheets" => {
+                let many = name.to_lowercase();
+                let one = many.trim_end_matches('s');
+                Some(format!(
+                    "{value} {}",
+                    if value.as_ref() == "1" { one } else { &many }
+                ))
+            }
             _ => None,
         });
         let kind = previews.kind();

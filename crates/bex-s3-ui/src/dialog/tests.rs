@@ -201,7 +201,7 @@ impl Fixture {
         });
         self.dialog
             .read_with(&self.cx, |dialog, _| match &dialog.outcome {
-                Some(Outcome::Works(text) | Outcome::Fails { text, .. }) => text.to_string(),
+                Some(Outcome::Works { text, .. } | Outcome::Fails { text, .. }) => text.to_string(),
                 None => String::new(),
             })
     }
@@ -682,4 +682,99 @@ fn a_refused_certificate_is_trusted_for_the_location_and_saved_with_it(cx: &mut 
     f.wait("the file", |f| f.saved_file().contains(&shown.sha256));
     assert!(!f.saved_file().contains(SECRET));
     assert_eq!(f.saved.borrow()[0].accepted[0].address, shown.address);
+}
+
+/// With nothing but the endpoint and the keys: it connects, says so once, and what it remembered is saved.
+#[gpui::test]
+fn an_unknown_certificate_is_remembered_and_can_be_taken_back(cx: &mut TestAppContext) {
+    let asked = Arc::<AtomicUsize>::default();
+    let mut f = fixture(Form::default(), cx);
+    let places = f.cx.update(|_, cx| crate::places(cx));
+    f.cx.update(|_, cx| {
+        places.read(cx).s3.decide_by(|| bex_s3::Rules {
+            unknown: Default::default(),
+            fetch: false,
+        });
+    });
+    let endpoint = encrypted(asked.clone());
+    f.write(|d| &d.fields.endpoint, &endpoint);
+    f.write(|d| &d.fields.key_id, "test");
+    f.write(|d| &d.fields.secret, SECRET);
+    let test = |f: &mut Fixture| {
+        f.dialog.clone().update_in(&mut f.cx, |dialog, window, cx| {
+            dialog.press_test(window, cx)
+        });
+        f.answer()
+    };
+    let text = test(&mut f);
+    assert!(text.starts_with("Connected."), "{text}");
+    assert!(
+        text.contains("Windows doesn't know the certificate of 127.0.0.1")
+            && text
+                .contains("Bex has remembered this certificate and will stop if it ever changes."),
+        "{text}"
+    );
+    let one = f
+        .dialog
+        .read_with(&f.cx, |dialog, _| match &dialog.outcome {
+            Some(Outcome::Works {
+                remembered: Some(one),
+                ..
+            }) => one.clone(),
+            _ => panic!("nothing was remembered"),
+        });
+
+    // "Don't trust it": from then on somebody has to.
+    f.dialog.clone().update_in(&mut f.cx, |dialog, window, cx| {
+        dialog.forget(&crate::certificate::Kept::Accepted(one.clone()), window, cx);
+        assert!(dialog.accepted.is_empty() && dialog.outcome.is_none());
+    });
+    let before = asked.load(Relaxed);
+    let text = test(&mut f);
+    assert!(text.contains("it is self-signed"), "{text}");
+    assert_eq!(asked.load(Relaxed), before, "nothing is sent");
+
+    // Trusted by a person now.
+    f.dialog.clone().update_in(&mut f.cx, |dialog, window, cx| {
+        dialog.ask_at.clear();
+        dialog.changed(cx);
+        dialog.press_test(window, cx);
+    });
+    f.answer();
+    f.confirm();
+    f.wait("the dialog to close", |f| *f.closed.borrow());
+    f.wait("the file", |f| f.saved_file().contains(&one.sha256));
+
+    // The tab says it until somebody closes the line.
+    let at = f.saved.borrow()[0].location();
+    let notice = f.cx.update(|_, cx| crate::notice(&at, cx)).expect("a line");
+    assert!(notice.closes && notice.about == one.sha256.as_str());
+    assert_eq!(
+        notice.buttons,
+        [
+            crate::NoticeButton::ShowCertificate,
+            crate::NoticeButton::Distrust
+        ]
+    );
+    f.cx.update(|window, cx| crate::answer_notice(&notice, None, &at, window, cx));
+    assert_eq!(f.cx.update(|_, cx| crate::notice(&at, cx)), None);
+    f.wait("the file", |f| f.saved_file().contains("told"));
+
+    let id = f.saved.borrow()[0].conn_id();
+    f.cx.update(|window, cx| {
+        crate::answer_notice(
+            &notice,
+            Some(crate::NoticeButton::Distrust),
+            &at,
+            window,
+            cx,
+        );
+    });
+    let saved = |f: &mut Fixture| {
+        f.cx.update(|_, cx| places.read(cx).connections().get(&id).cloned().unwrap())
+    };
+    f.wait("trust to be taken back", |f| {
+        let connection = saved(f);
+        connection.accepted.is_empty() && !connection.ask_at.is_empty()
+    });
 }

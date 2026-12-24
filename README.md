@@ -81,7 +81,7 @@ arrow keys go on to the next file while either is open.
 - **Web pages,** as a page. Scripts do not run and nothing is loaded from the network.
 - **Archives,** as a tree of what is inside.
 
-![Quick Look over a folder: a slide with a chart from a board deck, with small pictures of the other slides in a strip on the left.](docs/screenshots/quick-look.png)
+![Quick Look over a folder: a slide titled Revenue with a bar chart of three quarters in three years, and a strip with small pictures of the first seven slides on its left.](docs/screenshots/quick-look.png)
 *Quick Look on a slide deck. Space opens it, Space closes it.*
 
 ### Copy and move, and change your mind
@@ -134,8 +134,28 @@ Not everything works on network drives and in S3 yet: see [Known problems](#know
 S3 locations are added with a name, an address and a key, and then look like folders: browse, preview, upload and
 download. The secret key goes to Windows Credential Manager, not into Bex's settings.
 
-![An S3 location opened in a tab: folders and release files with date, type and size. The preview pane shows a PDF from the bucket, and the status bar shows the server's address.](docs/screenshots/s3-location.png)
-*A bucket on a small test server, in the same list as any folder, with a PDF from the bucket in the preview pane.*
+![An S3 location opened in a tab. A line above the files says that Windows doesn't know the server's certificate and that Bex has remembered it, with the buttons "Show certificate…" and "Don't trust it". Below it are folders and release files, and the preview pane shows a PDF from the bucket, an administrator guide.](docs/screenshots/s3-location.png)
+*A bucket on a small test server that made its certificate itself. Bex says so once, above the files.*
+
+**If Windows doesn't know the server's certificate,** as with many company servers, there is still nothing to set up.
+Bex remembers that certificate, connects, and tells you in one line above the files. "Show certificate…" shows what was
+remembered, and "Don't trust it" takes it back and ends the connection. Close the line, and it doesn't come back for
+that certificate.
+
+From then on Bex stops if the server shows a different certificate. It sends no key and no request, and a page asks you
+to look at the new one. It goes on without asking only if the same authority has provably issued both. Bex also
+stops if Windows trusted the server until now and suddenly doesn't, or if the certificate was withdrawn.
+
+This is how SSH does it: **the first connection is believed.** Bex does not notice somebody who already stands between
+your PC and the server at that moment, only somebody who comes later. To be sure about the first time, choose "Show
+certificate…" and compare the SHA-256 fingerprint with the one your IT department gives you.
+
+Two choices are under **Settings, S3 locations**. "A certificate Windows doesn't know" can also be "Ask me first", or
+"Refuse". "Fetch a missing issuer certificate" is for servers that leave out part of their proof. Bex then gets that
+part itself, which is the one request described under [No internet](#no-internet).
+
+Several machines behind one address, each with a certificate it made itself, stop Bex at every machine that it hasn't
+met, until you have trusted each one.
 
 ## Getting it
 
@@ -181,10 +201,22 @@ Then close Bex, and delete `bex.exe` and these:
 ## No internet
 
 Bex is made for PCs without an internet connection. The rule is simple: **Bex opens no connection that you did not ask
-for.** No update check, no usage data, no crash upload, nothing downloaded at the first start. The only network traffic
-is to the file shares and S3 servers you name yourself. Previews of web pages load nothing from the network either.
+for,** with one exception, described next. No update check, no usage data, no crash upload, nothing downloaded at the
+first start. All other traffic is to the file shares and S3 servers you name yourself. Previews of web pages load
+nothing from the network either.
 
-This was checked on 24 December 2026, on the ARM64 release build of commit `a5f2068`, which is older than version 0.1.2:
+**The one request Bex makes by itself.** Some S3 servers leave out the certificate of whoever issued theirs, and then
+Windows can't check them. The server's own certificate says at which `http` address the missing one is, and Bex asks
+there. Whoever made the certificate chose that address; in a company it is normally a server of its own. The request
+holds the address, the word `bex`, and nothing about you: no name, no key, nothing from your bucket. Bex asks once for
+each such certificate while it runs, at most three times for one S3 server, and follows no redirects. A certificate that
+helps is kept, so that Bex doesn't need to ask again.
+
+To switch this off, turn off "Fetch a missing issuer certificate" under Settings, S3 locations. Then Bex asks only when
+you press the button for it. Without S3 locations it never happens.
+
+Apart from that request, which is newer, this was checked on 24 December 2026, on the ARM64 release build of commit
+`a5f2068`, which is older than version 0.1.2:
 
 - **With the firewall shut** for Bex and the browser component it uses for web pages, and every blocked attempt logged:
   about seven minutes of folders, previews, an archive, Storage, a terminal and Settings. No attempt came from that use.
@@ -198,6 +230,18 @@ This was checked on 24 December 2026, on the ARM64 release build of commit `a5f2
 The x86-64 build had a shorter check: ten minutes of folders, previews, an archive and a terminal while Windows logged
 all connections. Bex made none. Not checked at all: a network with IPv6, and a terminal tab with PowerShell 7, which looks
 for updates and sends usage data to Microsoft unless it is told not to.
+
+The request for a missing certificate was checked by the engineer who built it, on the same day, on the ARM64 release
+build of commit `4a807aa` (version 0.1.3). All servers were test servers on the same virtual machine, and their logs are
+the evidence:
+
+- The server that had the missing certificate got one request for each certificate, with its address, the word `bex` and
+  `accept: */*`, and nothing else.
+- Servers that Bex refused, because their certificate had changed or was no longer trusted, got no request at all.
+- The connections to other computers were not watched on this build. On an earlier build of the same work they were: with
+  Windows' log of name lookups on, Bex looked up no name. When a certificate gives the address by name, Bex does look up
+  that name.
+- Not checked: Windows 10, the x86-64 build, a real company server, and the limit of three.
 
 Two things that a company's network team may see: the browser component of Windows opens a UDP port for a moment when
 Bex previews a web page, and nothing was sent through it in this check. And Windows itself goes online for its own
@@ -231,8 +275,8 @@ The full list is in [the UX spec, section 2](docs/design/ux-spec.md#2-keyboard).
 
 ## Known problems
 
-These are known in version 0.1.2, from our own testing in virtual machines with Windows 11. The `README.txt` in the
-release's zip has the same list. If you meet another one, [tell us](https://github.com/idanlo/bex/issues). That page is
+These are known in version 0.1.3, from our own testing in virtual machines with Windows 11. The `README.txt` in the
+release's zip has them too. If you meet another one, [tell us](https://github.com/idanlo/bex/issues). That page is
 public: take server names and addresses out of what you paste there.
 
 These can cost you a file or a change:
@@ -243,38 +287,38 @@ These can cost you a file or a change:
   that you typed before you could see the question no longer answer it, but a mouse click that lands on it just as it
   appears still does.
 - **If the PC loses power, or Bex is ended by force,** while it copies many small files, some of the copies can be empty
-  although their names look right. The originals are not touched. Copy them again.
+  although their names look right. The originals are not touched. Copy them again. Files whose names end in
+  `.bex-partial` can stay behind as well; we saw two of them once, on a network share. They are half-written copies, and
+  you can delete them.
 - **A file that you open from S3 is a read-only copy,** and Bex says so. What you change does not go back to S3.
   Download the file, change it, and upload it again.
-- **A network drive has no Recycle Bin.** Delete there is for good, after one question that says so.
+- **A network drive has no Recycle Bin,** and neither has a drive letter made with `subst`. Delete there is for good,
+  after one question that says so.
 
 These are only in the way:
 
 - **Bex sometimes closes by itself while it shows PDF files** on our test PCs, which imitate an Intel processor. A small
   test program showed that the imitation makes the mistake, so a real Intel PC should not have it. If you see it, turn
   the preview pane off with Alt+P and tell us.
-- **If Bex opens behind another window,** its pinned folders and the free space of the drives stay as old as the start.
-  Press F5, or go to another window and come back.
 - **If a pinned folder is on a server that hangs,** the other pins of File Explorer may be missing in Bex too. F5 on
   Home asks again.
 - **Deleting in a folder that only an administrator may change** offers "Continue as administrator". Look whether the
   files are really gone. On a drive whose Recycle Bin was never used it ends with an error, and the files stay.
-- **Delete on a drive letter made with `subst`** fails with "The parameter is incorrect". Shift+Delete works there.
-- **Copying thousands of files over files with the same names on a network drive** can stand at 0% for close to a minute
-  before Bex asks what to do with them.
-- **While Bex is open, another program that copies files to the clipboard** can get an error now and then. Copy again.
-  Copying text is not affected.
 - **In Storage, with a filter on,** deleting a folder on a network drive asks twice.
-- **A number in a table** of a Word, Markdown or RTF file can break in the middle in the preview pane (98,765.4 and the
-  3 on the next line). Make the pane wider or use Quick Look (Space) before you read a sum from it.
+- **Tables of many columns** in previews of Word, Markdown and RTF files can be wider than the pane. Numbers and dates
+  stay whole, and you scroll sideways for the rest, with Shift and the wheel. A number at the edge that does not fit is
+  shown as ####.
 - **After a search,** "Open file location" for a file in the very folder you searched leaves no way Back to the results.
   Search again.
 - **Win+E,** if you turned it on, can take one to four seconds while Bex copies thousands of small files.
 - **A tab that you bring back with Ctrl+Shift+T** comes back as the last one, not in its old place.
-- **The buttons on a page that shows an error** ("Try again", "Show certificate...") cannot be reached with the Tab key.
-  Use the mouse.
-- **In the Properties of an S3 location whose certificate you trusted,** the keyboard starts on "Forget". Do not press
-  Enter there unless you mean it.
+- **In the Properties of an S3 location whose certificate you trusted,** the keyboard used to start on "Forget". That
+  was changed in 0.1.3, but we did not see the change ourselves: look before you press Enter there.
+- **An S3 service of several machines behind one address,** each with a certificate it made itself, stops Bex at every
+  machine that it has not met, until you have trusted each one.
+- **Terminal tabs on Windows 10** use an older console of Windows. From what we could imitate on Windows 11: a long
+  line that you copy can sometimes still come out as two, or with the next line attached. Shift+Enter in PowerShell runs
+  the command, and Ctrl+Backspace in Command Prompt deletes one character and not a word.
 - **Hebrew text in the fields of a PDF form** can be drawn backwards.
 
 ## Not there yet
@@ -293,7 +337,7 @@ Bex is young. These parts do not exist yet:
 - **Dragging files from S3 to other programs.** Use Download. An upload that loses the server for more than about a
   minute and a half starts again from the beginning.
 - **A signature** on `bex.exe`, so that Windows does not ask, and **an installer** for those who want one.
-- **Experience on real hardware.** Earlier versions run on a few PCs, some of them with Windows 10. Version 0.1.2 itself
+- **Experience on real hardware.** Earlier versions run on a few PCs, some of them with Windows 10. Version 0.1.3 itself
   was tried only in virtual machines with Windows 11 that imitate an Intel processor, with network drives only from
   shares on the same machine, and with S3 only on small test servers. Try it on copies before you trust it with the only
   version of something.

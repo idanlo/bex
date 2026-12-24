@@ -430,6 +430,9 @@ impl Shared {
             journal: Mutex::new(None),
             had: Mutex::default(),
             placed: Mutex::default(),
+            there: Mutex::default(),
+            volumes: Mutex::default(),
+            keeps_streams: Mutex::default(),
             takes_back: undoes.as_ref().map(|record| record.job),
             undoes: Mutex::new(undoes),
         }));
