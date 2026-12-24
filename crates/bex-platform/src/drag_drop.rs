@@ -54,7 +54,8 @@ pub enum DropEvent {
     Over(DragState),
     /// It went away, or was given up.
     Leave,
-    /// The files were let go here.
+    /// The files were let go here. The keys are those of this very moment, as Explorer has it: who lets go of Ctrl
+    /// together with the button gets a move, though the tag said copy.
     Drop(DragState),
 }
 
@@ -177,17 +178,18 @@ pub struct Drag {
 /// # Attaching it to a GPUI window
 ///
 /// ```ignore
-/// // In the callback of `cx.open_window`, or any time later, on the main thread. Fully qualified: `Window` has a
-/// // method of its own with that name.
+/// // In the callback of `cx.open_window`, or any time later, on the main thread. Both calls are fully qualified:
+/// // `Window` and the trait `HasWindowHandle` have a method of the same name.
 /// let RawWindowHandle::Win32(h) = HasWindowHandle::window_handle(window)?.as_raw() else { .. };
 /// let owner = Owner(h.hwnd.get());
-/// let (app, handle) = (cx.to_async(), window.window_handle());
+/// let (app, handle) = (cx.to_async(), Window::window_handle(window));
 /// let last = Cell::new(DropAnswer::NO);
 /// let drops = services.drag_drop.accept_drops(owner, Box::new(move |event| {
 ///     // `update_window` fails, instead of panicking, when GPUI is in the middle of an update. Keep the last answer.
 ///     let answer = app.clone().update_window(handle, |_, window, cx| {
 ///         let scale = window.scale_factor();
-///         // x and y are physical pixels from the corner of the client area, which is GPUI's (0, 0).
+///         // x and y are physical pixels from the corner of the client area, which is GPUI's (0, 0). Don't ask
+///         // `window.mouse_position()`: GPUI hears nothing of the pointer during a drag.
 ///         let at = |state: DragState| point(px(state.x as f32 / scale), px(state.y as f32 / scale));
 ///         ..                                    // hit test, highlight, cx.notify(), and the answer
 ///     });
@@ -223,6 +225,9 @@ pub trait DragDrop: Send + Sync {
     /// Runs a modal loop until the button is released. **Never call it inside an entity update, nor from a task**
     /// (`cx.spawn`). GPUI runs no other task until the one it is running returns, so every load, timer and animation
     /// would stand still during the drag. [`start_drag`](Self::start_drag) takes care of this.
+    ///
+    /// Explorer answers a drop at once and copies in the background, as if the files were its own. So the result says
+    /// what the target is doing, and not that it is done. Programs that copy first keep this waiting, and Bex with it.
     ///
     /// After a move, don't delete anything: the target has moved the files itself. If a target wants the source to
     /// delete them, which hardly any does, the files stay and the result is `COPY`.

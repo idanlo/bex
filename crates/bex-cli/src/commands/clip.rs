@@ -11,8 +11,8 @@ use crate::{Args, Command, Context, Failure};
 pub const COMMAND: Command = Command {
     name: "clip",
     usage: "get | set-copy <file>… | set-cut <file>… | copy-as-path <file>… | set-text <text> | moved",
-    about: "Reads the clipboard, or puts files or text on it for other programs to paste. moved says that the files \n\
-            that were cut have been moved, as Bex does after pasting them.",
+    about: "Reads the clipboard, or puts files or text on it for other programs to paste. moved takes files that \n\
+            were cut off the clipboard, as Bex does after it has moved them. No file is touched.",
     run,
 };
 
@@ -83,7 +83,12 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
                     let start = Instant::now();
                     wait(|reply| clipboard.files_were_moved(files, reply))?;
                     let took = ms(start.elapsed());
-                    writeln!(out, "said that {count} files were moved ({took:.3} ms)")?;
+                    let left = if clipboard.has_files() {
+                        "still"
+                    } else {
+                        "no longer"
+                    };
+                    writeln!(out, "{count} files, {left} on the clipboard ({took:.3} ms)")?;
                 }
                 None => writeln!(out, "no files on the clipboard")?,
             }
