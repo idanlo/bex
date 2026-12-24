@@ -34,6 +34,7 @@ enum Help {
     Skip,
     AsAdministrator,
     ChangeAnyway,
+    MoveAnyway,
     DeletePermanently,
     KeepBoth,
     Rename,
@@ -47,6 +48,7 @@ impl Help {
             Self::Skip => "skip",
             Self::AsAdministrator => "administrator",
             Self::ChangeAnyway => "change",
+            Self::MoveAnyway => "move",
             Self::DeletePermanently => "delete",
             Self::KeepBoth => "keepboth",
             Self::Rename => "rename",
@@ -65,6 +67,7 @@ impl Help {
                 JobKind::Recycle | JobKind::Delete => "Delete it anyway".into(),
                 _ => "Change it anyway".into(),
             },
+            Self::MoveAnyway => "Move it anyway".into(),
             Self::DeletePermanently => "Delete permanently".into(),
             Self::KeepBoth => "Keep both".into(),
             Self::Rename => "Rename".into(),
@@ -85,6 +88,7 @@ fn helps(problem: &Problem) -> Vec<Help> {
         P::BadName => vec![Help::Rename, Help::Skip],
         P::FolderAndFile => vec![Help::KeepBoth, Help::Skip],
         P::ReadOnly => vec![Help::ChangeAnyway, Help::Skip],
+        P::LosesData => vec![Help::MoveAnyway, Help::Skip],
         P::NoRecycleBin => vec![Help::DeletePermanently, Help::Skip],
         P::InUse | P::NoPermission | P::NameTaken | P::Other => vec![Help::TryAgain, Help::Skip],
     }
@@ -160,7 +164,7 @@ impl ProblemsDialog {
         let risky = |row: &Row| {
             matches!(
                 helps(&row.problem).first(),
-                Some(Help::DeletePermanently | Help::ChangeAnyway)
+                Some(Help::DeletePermanently | Help::ChangeAnyway | Help::MoveAnyway)
             )
         };
         match self.rows.as_slice() {
@@ -183,7 +187,8 @@ impl ProblemsDialog {
             .into_iter()
             .filter_map(|question| match question.ask {
                 Ask::Problem(problem) => Some((Some(question.id), problem)),
-                Ask::Conflict(_) => None,
+                // The last two only come from work that asks for them, and none of it does yet.
+                Ask::Conflict(_) | Ask::Password { .. } | Ask::Large { .. } => None,
             })
             .collect();
         let mut count = open.len();
@@ -247,6 +252,7 @@ impl ProblemsDialog {
             Help::TryAgain => Answer::TryAgain,
             Help::Skip => Answer::Skip,
             Help::ChangeAnyway => Answer::ChangeAnyway,
+            Help::MoveAnyway => Answer::GoOn,
             Help::DeletePermanently => Answer::DeletePermanently,
             Help::KeepBoth => Answer::KeepBoth,
             Help::AsAdministrator => Answer::AsAdministrator(clipboard::owner(window)),

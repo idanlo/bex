@@ -1,6 +1,12 @@
 //! What is done to one item, step by step.
 
-use std::{collections::HashSet, ops::ControlFlow, sync::Arc};
+use std::{
+    collections::{HashSet, hash_map::DefaultHasher},
+    hash::{Hash, Hasher},
+    ops::ControlFlow,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use bex_core::{
     backend::{Backend, Caps, Meta},
@@ -9,7 +15,7 @@ use bex_core::{
     location::{Location, Scheme},
     name::Name,
 };
-use bex_platform::{AdminTask, FastOps, PARTIAL_SUFFIX, Recycled, ZoneMark};
+use bex_platform::{AdminTask, FastOps, Recycled, ZoneMark, partial_name};
 use parking_lot::Mutex;
 
 use crate::{
@@ -91,6 +97,8 @@ pub(crate) struct Sides {
     pub implied_folders: bool,
     /// What Windows should know about where new files came from.
     pub mark: Option<ZoneMark>,
+    /// Whether files can have more than one stream of data at the target. Asked when the first one is moved there.
+    pub keeps_streams: OnceLock<bool>,
 }
 
 pub(crate) struct Item {
@@ -111,11 +119,26 @@ pub(crate) struct Item {
     /// The entry is from a listing or from the caller.
     pub known: bool,
     pub naming: Naming,
-    /// Instead of the rule of the job.
-    pub rule: Option<OnConflict>,
+    /// What is at the target may go. The rule of the job or the person has said so, about the one in `old`.
     pub replace: bool,
+    pub old: Option<Entry>,
+    /// Nothing has happened since `old` was looked at.
+    fresh: bool,
+    /// An attempt broke off after something was written. It can have been complete, and only the answer was lost.
+    begun: bool,
+    /// The connection broke during an attempt. Before anything was written there can be an empty file, which nobody has
+    /// told us about.
+    broke_off: bool,
+    /// What is at the target is of such an attempt.
+    leftover: bool,
+    /// It has its name in [`Placed`].
+    claimed: bool,
+    /// What has the name is from the same job. For a folder: it goes into one that this job has made.
+    twin: bool,
     /// Change read-only files.
     pub force: bool,
+    /// Move it although the target can't hold all of its data.
+    pub loses_data: bool,
     /// The folder exists already: put things into it.
     pub merge: bool,
     /// A copy of it is at the target. What remains of a move is to delete the original.
@@ -141,9 +164,16 @@ impl Item {
             entry: Entry::default(),
             known: false,
             naming: Naming::AsIs,
-            rule: None,
             replace: false,
+            old: None,
+            fresh: false,
+            begun: false,
+            broke_off: false,
+            leftover: false,
+            claimed: false,
+            twin: false,
             force: false,
+            loses_data: false,
             merge: false,
             copied: false,
             changes: 0,
@@ -153,7 +183,7 @@ impl Item {
 
     /// Whether what is at the target may go: the person said so, or it is our own.
     pub fn may_replace(&self) -> bool {
-        self.replace || self.copied
+        self.replace || self.copied || self.leftover
     }
 
     pub fn finds(&self) -> bool {
@@ -178,6 +208,9 @@ impl Item {
 
     /// Works out the target after the name or the number has changed.
     pub fn rename_target(&mut self) {
+        // What was known is about another name.
+        (self.replace, self.old, self.twin) = (false, None, false);
+        (self.begun, self.broke_off, self.leftover) = (false, false, false);
         let is_folder = self.is_folder();
         let name = match self.naming {
             Naming::AsIs => self.wanted.clone(),
@@ -227,6 +260,23 @@ impl Item {
     }
 }
 
+/// The names that a job has taken in folders which were there before, as hashes of their keys.
+///
+/// Two of its items can want the same name: they were chosen in different folders, or come from S3, where `A` and `a` are
+/// two names. "Replace all" is not about those. The first one would be lost, and in a move its original is gone.
+#[derive(Default)]
+pub(crate) struct Placed {
+    /// Somebody works on it.
+    busy: HashSet<u64>,
+    there: HashSet<u64>,
+}
+
+fn hash_of(what: impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    what.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// A folder that is being worked on. Lives as long as something in it does.
 pub(crate) struct Folder {
     pub item: Item,
@@ -245,7 +295,8 @@ pub(crate) struct FolderState {
     removed: bool,
     has: Content,
     has_any: bool,
-    listed: usize,
+    /// Hashes of what the listing has given so far. Gone when the listing is complete.
+    seen: Vec<u64>,
     pub tries: u8,
 }
 
@@ -295,6 +346,8 @@ enum Next {
     Done,
     Skip,
     Ask(Box<Conflict>),
+    /// Another item of this job has the name and isn't finished.
+    Wait,
 }
 
 /// How it ended for an item.
@@ -346,6 +399,9 @@ fn look_of_folder(entry: &Entry) -> Meta {
 /// ERROR_DIR_NOT_EMPTY
 const NOT_EMPTY: u32 = 145;
 
+/// How often an item looks whether another one is finished.
+const WAIT: Duration = Duration::from_millis(200);
+
 impl Inner {
     fn fast(&self) -> &dyn FastOps {
         &*self.tools.fast
@@ -371,7 +427,7 @@ impl Inner {
         loop {
             // Once a file has arrived, its source goes as well, also after a cancel. Or it would be in both places.
             if !(item.copied && item.act == Act::Remove) && self.ctl.checkpoint().is_err() {
-                return self.end(&item, End::Dropped);
+                return self.end(&mut item, End::Dropped);
             }
             if matches!(item.act, Act::RemoveTree | Act::Recycle | Act::Restore) {
                 return self.batch(vec![*item]);
@@ -396,14 +452,17 @@ impl Inner {
                 }
                 Ok(Next::Again) => {}
                 Ok(Next::Enter) => return self.enter(*item, is_lead),
-                Ok(Next::Done) => return self.end(&item, End::Done),
-                Ok(Next::Skip) => return self.end(&item, End::Skipped),
+                Ok(Next::Done) => return self.end(&mut item, End::Done),
+                Ok(Next::Skip) => return self.end(&mut item, End::Skipped),
+                Ok(Next::Wait) => {
+                    return self.state.lock().push_later(Work::Item(item), WAIT);
+                }
                 Ok(Next::Ask(conflict)) => {
                     let ask = Ask::Conflict(*conflict);
                     self.state.lock().ask(ask, Work::Item(item), false);
                     return self.changed();
                 }
-                Err(_) if self.ctl.is_cancelled() => return self.end(&item, End::Dropped),
+                Err(_) if self.ctl.is_cancelled() => return self.end(&mut item, End::Dropped),
                 Err(fault) => return self.trouble(Work::Item(item), fault),
             }
         }
@@ -455,6 +514,7 @@ impl Inner {
                 to_caps: Caps::default(),
                 implied_folders: false,
                 mark: None,
+                keeps_streams: OnceLock::new(),
             }));
             self.ctl.stats.add_total(1, 0);
             return Ok(Next::Again);
@@ -482,6 +542,7 @@ impl Inner {
             real: both_local && from_caps.real_paths && to_caps.real_paths,
             implied_folders: into.scheme() == Scheme::S3,
             mark: into.local().and_then(|_| mark_of(&item.from)),
+            keeps_streams: OnceLock::new(),
             from,
             to: Some(to),
             from_caps,
@@ -561,27 +622,121 @@ impl Inner {
         if item.merge {
             return Ok(Next::Enter);
         }
-        let target = item.target()?;
+        if self.is_own_target(item) {
+            return Err(Fault::of(ProblemKind::IntoItself, Error::unsupported()));
+        }
+        let target = item.target()?.clone();
         let to = sides.to.as_ref().ok_or_else(Error::unsupported)?;
         if sides.implied_folders {
-            if item.naming != Naming::AsIs && to.stat(target).is_ok() {
-                return Err(Error::new(ErrorKind::AlreadyExists).at(target).into());
+            if item.naming != Naming::AsIs && to.stat(&target).is_ok() {
+                return Err(Error::new(ErrorKind::AlreadyExists).at(&target).into());
             }
         } else {
-            to.create_dir(target)?;
+            self.claim(item)?;
+            to.create_dir(&target)?;
+            // Now others with this name can go into it.
+            self.let_go(item, true);
         }
         Ok(Next::Enter)
     }
 
+    /// Whether a folder that was found is the one its content is being copied to. A share can lead to a place below the
+    /// folder that is copied, and its path doesn't tell. Then the copy would copy itself until no path is long enough.
+    fn is_own_target(&self, item: &Item) -> bool {
+        let above = std::iter::successors(item.folder.as_ref(), |above| above.item.folder.as_ref());
+        let Some(target) = above.last().and_then(|chosen| chosen.item.to.as_ref()) else {
+            return false;
+        };
+        let same_name = target
+            .file_name()
+            .is_some_and(|name| name.as_ref().eq_ignore_case(item.entry.name.as_ref()));
+        match (item.from.local(), target.local()) {
+            (Some(at), Some(target)) if same_name => {
+                self.fast().is_same(at, target).unwrap_or(false)
+            }
+            _ => false,
+        }
+    }
+
+    // Names
+
+    /// Whether everything in the folder that an item goes into is from this job.
+    fn is_among_own(&self, item: &Item) -> bool {
+        // In S3 nobody can say whether a folder was there before.
+        let implied = item.sides.as_ref().is_some_and(|s| s.implied_folders);
+        !implied
+            && item
+                .folder
+                .as_ref()
+                .is_some_and(|above| above.item.twin || above.state.lock().created)
+    }
+
+    /// Takes the name for an item, so that no other one of this job gets it. Fails if one has.
+    fn claim(&self, item: &mut Item) -> Result<(), Error> {
+        let Some(to) = &item.to else {
+            return Ok(());
+        };
+        // A folder that was just made needs no such list, and it would be a long one.
+        if item.claimed || !matches!(item.goal, Goal::Copy | Goal::Move) || self.is_among_own(item)
+        {
+            return Ok(());
+        }
+        let key = hash_of(to.folder_key());
+        let mut placed = self.placed.lock();
+        if placed.there.contains(&key) || !placed.busy.insert(key) {
+            // The person was asked about these two and wants the later one.
+            if item.replace && item.twin {
+                return Ok(());
+            }
+            (item.replace, item.twin) = (false, true);
+            return Err(ErrorKind::AlreadyExists.into());
+        }
+        item.claimed = true;
+        Ok(())
+    }
+
+    /// Ends what [`claim`](Self::claim) has begun. The name stays taken if the item has it now.
+    fn let_go(&self, item: &mut Item, has_arrived: bool) {
+        if std::mem::take(&mut item.claimed)
+            && let Some(to) = &item.to
+        {
+            let key = hash_of(to.folder_key());
+            let mut placed = self.placed.lock();
+            placed.busy.remove(&key);
+            if has_arrived {
+                placed.there.insert(key);
+            }
+        }
+    }
+
+    fn take_number(&self, item: &mut Item, naming: Naming) -> Stepped {
+        self.let_go(item, false);
+        item.naming = naming;
+        item.rename_target();
+        Ok(Next::Again)
+    }
+
+    /// The person has decided about what was at the target then. If it is another file now, they are asked again.
+    fn check_old(&self, item: &mut Item, sides: &Sides, target: &Location) -> Result<(), Error> {
+        if !item.replace || item.copied || std::mem::take(&mut item.fresh) {
+            return Ok(());
+        }
+        let to = sides.to.as_ref().ok_or_else(Error::unsupported)?;
+        let now = match to.stat(target) {
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            other => Some(other?),
+        };
+        let facts = |e: &Entry| (e.size, e.modified, e.kind);
+        item.replace = now.is_some() && now.as_ref().map(facts) == item.old.as_ref().map(facts);
+        Ok(())
+    }
+
     /// Something has the name. Follows the rule, or asks.
     fn taken(&self, item: &mut Item) -> Stepped {
-        match &mut item.naming {
+        match item.naming {
             Naming::AsIs => {}
-            Naming::Copy(attempt) | Naming::Number(attempt) => {
-                *attempt += 1;
-                item.rename_target();
-                return Ok(Next::Again);
-            }
+            Naming::Copy(attempt) => return self.take_number(item, Naming::Copy(attempt + 1)),
+            Naming::Number(attempt) => return self.take_number(item, Naming::Number(attempt + 1)),
         }
         let target = item.target()?.clone();
         let sides = item.sides.clone();
@@ -589,17 +744,33 @@ impl Inner {
             Some(to) => to,
             None => self.tools.backends.for_location(&target)?,
         };
+        let rule = self.state.lock().on_conflict;
+        let numbers = matches!(
+            rule,
+            OnConflict::KeepBoth | OnConflict::Replace | OnConflict::ReplaceOlder
+        );
+        if item.twin && numbers && !item.is_folder() {
+            return self.take_number(item, Naming::Number(1));
+        }
         let old = match to.stat(&target) {
+            Err(_) if item.twin && self.is_busy(&target) => {
+                item.twin = false; // the next attempt finds out again
+                return Ok(Next::Wait);
+            }
             Err(e) if e.kind() == ErrorKind::NotFound && item.tries < 3 => {
-                item.tries += 1; // gone again: the name is free
+                // Gone again: the name is free.
+                item.tries += 1;
+                item.twin = false;
+                self.placed
+                    .lock()
+                    .there
+                    .remove(&hash_of(target.folder_key()));
                 return Ok(Next::Again);
             }
             other => other?,
         };
-        let (rule, renaming) = (
-            item.rule.unwrap_or(self.state.lock().on_conflict),
-            item.goal == Goal::Rename && item.root.is_some(),
-        );
+        let is_ours = item.twin || self.is_among_own(item);
+        let renaming = item.goal == Goal::Rename && item.root.is_some();
         let fail = |kind| {
             Err(Fault {
                 to: Some(target.clone()),
@@ -615,14 +786,28 @@ impl Inner {
             if self.is_same_item(item, &target) {
                 return fail(ProblemKind::IntoItself);
             }
+            // The next one with this name finds a folder that was there before, or one of ours.
+            self.let_go(item, false);
+            item.twin = is_ours;
             item.merge = true;
             item.act = Act::Walk;
             return Ok(Next::Again);
         }
-        if rule == OnConflict::KeepBoth {
-            item.naming = Naming::Number(1);
-            item.rename_target();
+        let is_leftover = match old.size {
+            0 => item.begun || item.broke_off,
+            size => item.begun && size == item.entry.size,
+        };
+        if is_leftover && folders == (false, false) {
+            // Our own, of an attempt whose answer was lost. It isn't somebody's newer file.
+            if item.old.is_some() {
+                (item.replace, item.old, item.fresh) = (true, Some(old), true);
+            } else {
+                item.leftover = true;
+            }
             return Ok(Next::Again);
+        }
+        if rule == OnConflict::KeepBoth || is_ours && numbers {
+            return self.take_number(item, Naming::Number(1));
         }
         if rule == OnConflict::Skip {
             return Ok(Next::Skip);
@@ -639,14 +824,27 @@ impl Inner {
             to: target.clone(),
             new: item.entry.clone(),
             old,
+            from_this_job: is_ours,
         };
+        item.old = Some(conflict.old.clone());
         match rule {
-            OnConflict::Replace => item.replace = true,
-            OnConflict::ReplaceOlder if conflict.age() == crate::Age::Newer => item.replace = true,
+            OnConflict::Replace => {}
+            OnConflict::ReplaceOlder if conflict.is_worth_replacing() => {}
             OnConflict::ReplaceOlder => return Ok(Next::Skip),
-            _ => return Ok(Next::Ask(Box::new(conflict))),
+            _ => {
+                item.twin = is_ours;
+                // Whoever wants this name as well doesn't wait for the answer.
+                self.let_go(item, false);
+                return Ok(Next::Ask(Box::new(conflict)));
+            }
         }
+        (item.replace, item.fresh) = (true, true);
         Ok(Next::Again)
+    }
+
+    fn is_busy(&self, target: &Location) -> bool {
+        let key = hash_of(target.folder_key());
+        self.placed.lock().busy.contains(&key)
     }
 
     /// Whether source and target are one item with two paths. Replacing it by itself and then deleting the source
@@ -661,6 +859,9 @@ impl Inner {
     fn copy(&self, item: &mut Item) -> Stepped {
         let sides = item.sides()?.clone();
         let target = item.target()?.clone();
+        self.check_streams(item, &sides, &target)?;
+        self.check_old(item, &sides, &target)?;
+        self.claim(item)?;
         if item.force
             && let Some(to) = &sides.to
         {
@@ -669,7 +870,15 @@ impl Inner {
         if item.is_link() {
             self.copy_link(item, &sides, &target)?;
         } else {
-            transfer::copy(self, item, &sides, &target)?;
+            let mut begun = false;
+            let copied = transfer::copy(self, item, &sides, &target, &mut begun);
+            let is_offline = |e: &Error| e.kind() == ErrorKind::Offline;
+            item.broke_off |= copied.as_ref().is_err_and(is_offline);
+            item.begun |= begun
+                && copied
+                    .as_ref()
+                    .is_err_and(|e| e.kind() != ErrorKind::AlreadyExists);
+            copied?;
         }
         item.copied = true;
         if item.how == How::MoveByCopy {
@@ -677,6 +886,31 @@ impl Inner {
             return Ok(Next::Again);
         }
         Ok(Next::Done)
+    }
+
+    /// A copy without the other streams of a file is still a copy. A move would lose them.
+    fn check_streams(&self, item: &Item, sides: &Sides, target: &Location) -> Result<(), Fault> {
+        let Some(from) = item.from.local() else {
+            return Ok(());
+        };
+        if item.how != How::MoveByCopy
+            || item.loses_data
+            || item.is_link()
+            || !sides.from_caps.real_paths
+        {
+            return Ok(());
+        }
+        let keeps = sides.keeps_streams.get_or_init(|| {
+            match target.parent().as_ref().and_then(Location::local) {
+                Some(folder) if sides.real => self.fast().keeps_streams(folder).unwrap_or(true),
+                _ => false,
+            }
+        });
+        if !keeps && self.fast().has_streams(from)? {
+            let error = Error::unsupported().at(&item.from);
+            return Err(Fault::of(ProblemKind::LosesData, error));
+        }
+        Ok(())
     }
 
     fn copy_link(&self, item: &Item, sides: &Sides, target: &Location) -> Result<(), Fault> {
@@ -692,13 +926,13 @@ impl Inner {
                 _ => e.into(),
             })
         };
-        if !item.replace {
+        if !item.may_replace() {
             return copy(to);
         }
         let name = target.file_name().unwrap_or_default();
-        let name = [name.as_bytes(), PARTIAL_SUFFIX.as_bytes()].concat();
-        let partial = Name::from_wtf8(&name)
-            .and_then(|name| to.parent()?.join(&name))
+        let partial = to
+            .parent()
+            .and_then(|folder| folder.join(&partial_name(name.as_ref())))
             .ok_or_else(|| Error::new(ErrorKind::TooLong))?;
         copy(&partial)?;
         self.fast()
@@ -712,6 +946,8 @@ impl Inner {
     fn rename(&self, item: &mut Item) -> Stepped {
         let sides = item.sides()?.clone();
         let target = item.target()?.clone();
+        self.check_old(item, &sides, &target)?;
+        self.claim(item)?;
         if item.force
             && let Some(to) = &sides.to
         {
@@ -733,7 +969,20 @@ impl Inner {
                 };
                 Ok(Next::Again)
             }
-            other => Ok(other.map(|()| Next::Done)?),
+            // The answer to the attempt before was lost, but that one has moved it.
+            Err(e) if e.kind() == ErrorKind::NotFound && item.begun => {
+                let there = sides.to.as_ref().and_then(|to| to.stat(&target).ok());
+                match there {
+                    Some(entry) if Facts::of(&item.entry).fit(&entry) => Ok(Next::Done),
+                    _ => Err(e.into()),
+                }
+            }
+            other => {
+                item.begun |= other
+                    .as_ref()
+                    .is_err_and(|e| e.kind() == ErrorKind::Offline);
+                Ok(other.map(|()| Next::Done)?)
+            }
         }
     }
 
@@ -769,7 +1018,8 @@ impl Inner {
         let sides = item.sides.as_ref().ok_or_else(Error::unsupported)?;
         let target = item.to.as_ref().ok_or_else(Error::unsupported)?;
         if let (Some(from), Some(to), true) = (item.from.local(), target.local(), sides.real) {
-            return self.fast().delete_original(from, &item.entry, to);
+            let fast = self.fast();
+            return fast.delete_original(from, &item.entry, to, &self.ctl);
         }
         let to = sides.to.as_ref().ok_or_else(Error::unsupported)?;
         let (now, copy) = (sides.from.stat(&item.from)?, to.stat(target));
@@ -811,26 +1061,47 @@ impl Inner {
         } else {
             to.open_write(target, &Default::default())?.commit()?;
         }
-        item.entry = match to.stat(target) {
-            Ok(entry) => entry,
-            Err(e) => {
-                log::debug!("a new item can't be looked at: {e}");
-                Entry::new(item.wanted.clone(), Kind::File)
-            }
-        };
+        self.look_at_new(item);
         Ok(Next::Done)
+    }
+
+    /// For the journal: what a new item is like, so that an undo can tell whether it was used since.
+    fn look_at_new(&self, item: &mut Item) {
+        let kind = match item.goal {
+            Goal::NewFolder => Kind::Folder,
+            _ => Kind::File,
+        };
+        let entry = match &item.to {
+            Some(to) => self.look(to),
+            None => Err(Error::unsupported()),
+        };
+        item.entry = entry.unwrap_or_else(|e| {
+            log::debug!("a new item can't be looked at: {e}");
+            Entry::new(item.wanted.clone(), kind)
+        });
     }
 
     fn undo_step(&self, item: &mut Item) -> Stepped {
         let backend = self.tools.backends.for_location(&item.from)?;
         match item.act {
-            Act::MakeFolder => match backend.create_dir(&item.from) {
-                Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e.into()),
-                Err(_) => {}
-                Ok(()) => self.record(Step::Refilled {
-                    at: Key(item.from.clone()),
-                }),
-            },
+            Act::MakeFolder => {
+                // The ones above it can be missing too: those that were moved in one piece come back later.
+                let missing = |at: &Location| {
+                    self.look(at)
+                        .is_err_and(|e| e.kind() == ErrorKind::NotFound)
+                };
+                let above = std::iter::successors(item.from.parent(), Location::parent);
+                let mut new: Vec<_> = above.take_while(missing).collect();
+                new.reverse();
+                new.push(item.from.clone());
+                for at in new {
+                    match backend.create_dir(&at) {
+                        Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e.into()),
+                        Err(_) => {}
+                        Ok(()) => self.record(Step::Refilled { at: Key(at) }),
+                    }
+                }
+            }
             Act::DropFolder => {
                 let entry = backend.stat(&item.from);
                 let deleted = match item.from.local() {
@@ -872,28 +1143,28 @@ impl Inner {
 
     fn list(self: &Arc<Self>, folder: Arc<Folder>, is_lead: bool) {
         let item = &folder.item;
-        // After an interruption: what was handed out already comes first again, as long as it wasn't deleted.
-        let skip = match item.how {
-            How::Delete => 0,
-            _ => folder.state.lock().listed,
-        };
-        let mut seen = 0;
+        // After an interruption the listing starts again, and not everything it gave before is still there. So it goes
+        // by name. S3 can have a file and a folder with the same one.
+        let before: HashSet<u64> = folder.state.lock().seen.iter().copied().collect();
         let listed = match &item.sides {
             Some(sides) => sides
                 .from
                 .list(&item.from, self.cancel_flag(), &mut |batch| {
                     let mut works = Vec::with_capacity(batch.len());
+                    let mut seen = Vec::with_capacity(batch.len());
+                    let has_any = !batch.is_empty();
                     for entry in batch {
-                        seen += 1;
-                        if seen > skip {
+                        let key = hash_of((entry.name.as_bytes(), entry.kind.is_container()));
+                        if before.is_empty() || !before.contains(&key) {
+                            seen.push(key);
                             works.push(Work::Item(Box::new(self.child(&folder, entry))));
                         }
                     }
                     {
                         let mut state = folder.state.lock();
                         state.left += works.len();
-                        state.listed = state.listed.max(seen);
-                        state.has_any |= seen > 0;
+                        state.seen.append(&mut seen);
+                        state.has_any |= has_any;
                     }
                     self.found(works, is_lead);
                     match self.ctl.checkpoint() {
@@ -908,7 +1179,7 @@ impl Inner {
             Ok(()) => {}
             Err(e) => return self.trouble(Work::List(folder), e.into()),
         }
-        let next = self.child_ended(folder, |_| {});
+        let next = self.child_ended(folder, |state| state.seen = Vec::new());
         self.close_all(next);
     }
 
@@ -988,19 +1259,22 @@ impl Inner {
             match self.delete_one(item) {
                 Ok(()) => {}
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
-                // Somebody has put something in while it was moving. That stays, and so does the folder.
-                Err(e) if e.code() == Some(NOT_EMPTY) && item.how != How::Delete => {
-                    folder.state.lock().kept = true;
-                }
                 Err(e) => {
-                    self.trouble(Work::Close(folder), e.into());
+                    // Somebody has put something in while it was moving. That stays, and so does the folder. The person
+                    // is told, because what they moved is now in two places.
+                    let is_new = e.code() == Some(NOT_EMPTY) && item.how != How::Delete;
+                    let fault = match is_new {
+                        true => Fault::of(ProblemKind::Changed, e),
+                        false => e.into(),
+                    };
+                    self.trouble(Work::Close(folder), fault);
                     return None;
                 }
             }
         }
         let kept = item.how != How::Copy && keeps(&folder);
 
-        let inside_new = self.is_inside_new(item);
+        let with_folder = self.goes_with_folder(item);
         let local = item.to.as_ref().is_some_and(|to| to.local().is_some());
         let from_disk = item.from.local().is_some();
         if let Some(target) = item.to.clone()
@@ -1013,7 +1287,7 @@ impl Inner {
                 Step::Tree {
                     at: Key(target),
                     from: (item.how == How::MoveByCopy).then(|| Key(item.from.clone())),
-                    top: !inside_new,
+                    top: !with_folder,
                     whole: item.how == How::MoveByCopy && !kept,
                     has,
                 }
@@ -1042,7 +1316,10 @@ impl Inner {
         item.folder.clone().and_then(|above| {
             self.child_ended(above, |state| {
                 state.kept |= kept || cancelled;
-                if created && let Some(name) = item.to.as_ref().and_then(Location::file_name) {
+                if created
+                    && with_folder
+                    && let Some(name) = item.to.as_ref().and_then(Location::file_name)
+                {
                     state.has.add(name.as_bytes(), Facts::Folder);
                 }
             })
@@ -1080,6 +1357,17 @@ impl Inner {
             .is_some_and(|folder| folder.state.lock().created)
     }
 
+    /// Whether an undo takes an item back along with the new folder it went into. Not what was moved and had to take another
+    /// name there, because it gets its own one back.
+    fn goes_with_folder(&self, item: &Item) -> bool {
+        let same_name = || {
+            let name = item.to.as_ref().and_then(Location::file_name);
+            name.is_none_or(|name| name == item.entry.name)
+        };
+        self.is_inside_new(item)
+            && (item.goal != Goal::Move || item.from.local().is_none() || same_name())
+    }
+
     pub fn record(&self, step: Step) {
         if let Some(journal) = &*self.journal.lock() {
             journal.add(step);
@@ -1109,10 +1397,14 @@ impl Inner {
     }
 
     /// Writes down and counts what became of an item, then closes the folders that were waiting for it.
-    fn end(self: &Arc<Self>, item: &Item, end: End) {
+    fn end(self: &Arc<Self>, item: &mut Item, end: End) {
         let arrived = item.arrived(end);
-        let inside_new = self.is_inside_new(item);
-        if !inside_new {
+        self.let_go(item, arrived);
+        let with_folder = match end {
+            End::Done => self.goes_with_folder(item),
+            _ => self.is_inside_new(item),
+        };
+        if !with_folder {
             self.record_end(item, end, arrived);
         }
         self.count_end(item, end);
@@ -1121,9 +1413,16 @@ impl Inner {
             self.child_ended(folder, |state| {
                 state.kept |= end != End::Done && item.how != How::Copy;
                 if arrived
-                    && inside_new
+                    && with_folder
                     && let Some(name) = item.to.as_ref().and_then(Location::file_name)
                 {
+                    // One of ours that the person didn't want after all.
+                    if item.replace
+                        && item.twin
+                        && let Some(old) = &item.old
+                    {
+                        state.has.remove(name.as_bytes(), Facts::of(old));
+                    }
                     state.has.add(name.as_bytes(), Facts::of(&item.entry));
                 }
             })
@@ -1147,6 +1446,9 @@ impl Inner {
                     || end != End::Done;
                 self.record(if item.replace || !made && !from_disk {
                     Step::Lost { at }
+                } else if item.goal == Goal::NewFolder {
+                    // Empty. If something was put in since, an undo must not take that along.
+                    journal::tree(at, Content::default(), true)
                 } else if made {
                     Step::Made { at, is }
                 } else if item.from == *to {
@@ -1171,8 +1473,10 @@ impl Inner {
     /// Goes on without something, because of an answer or a rule.
     fn skip(self: &Arc<Self>, work: Work) {
         match work {
-            Work::Item(item) => self.end(&item, End::Skipped),
-            Work::Batch(items) => items.iter().for_each(|item| self.end(item, End::Skipped)),
+            Work::Item(mut item) => self.end(&mut item, End::Skipped),
+            Work::Batch(items) => items
+                .into_iter()
+                .for_each(|mut item| self.end(&mut item, End::Skipped)),
             Work::List(folder) => {
                 self.state.lock().skipped += 1;
                 let next = self.child_ended(folder, |state| state.kept = true);
@@ -1192,8 +1496,10 @@ impl Inner {
     /// Lets go of something because the job was cancelled. Only the journal and the folders above hear of it.
     pub fn drop_work(self: &Arc<Self>, work: Work) {
         match work {
-            Work::Item(item) => self.end(&item, End::Dropped),
-            Work::Batch(items) => items.iter().for_each(|item| self.end(item, End::Dropped)),
+            Work::Item(mut item) => self.end(&mut item, End::Dropped),
+            Work::Batch(items) => items
+                .into_iter()
+                .for_each(|mut item| self.end(&mut item, End::Dropped)),
             Work::List(folder) => {
                 let next = self.child_ended(folder, |state| state.kept = true);
                 self.close_all(next);
@@ -1250,6 +1556,15 @@ impl Inner {
         let read = self.ctl.stats.read();
         problem.needs = read.bytes_total.saturating_sub(read.bytes_done);
 
+        let work = match work {
+            Work::Item(mut item) => {
+                // While it waits for an answer, another item can have the name. Not if its copy is there already.
+                let is_there = item.copied;
+                self.let_go(&mut item, is_there);
+                Work::Item(item)
+            }
+            work => work,
+        };
         let mut state = self.state.lock();
         let stops = problem.kind.stops_the_job();
         let quiet = match problem.kind {
@@ -1308,30 +1623,19 @@ impl Inner {
     }
 
     fn classify(&self, item: &Item, error: &Error) -> ProblemKind {
-        let backends = &self.tools.backends;
-        let stat = |at: &Location| backends.for_location(at).and_then(|b| b.stat(at));
-        match error.reason() {
-            Some(Reason::ReadOnly) if !item.force => return ProblemKind::ReadOnly,
-            Some(Reason::TooLarge) => return ProblemKind::TooLarge,
-            Some(Reason::BadName) => return ProblemKind::BadName,
-            _ => {}
-        }
-        match error.kind() {
-            ErrorKind::InUse => ProblemKind::InUse,
-            ErrorKind::NoSpace => ProblemKind::DiskFull,
-            ErrorKind::Offline => ProblemKind::ConnectionLost,
-            ErrorKind::Auth => ProblemKind::SignIn,
-            ErrorKind::TooLong => ProblemKind::BadName,
-            ErrorKind::AlreadyExists => ProblemKind::NameTaken,
-            ErrorKind::Changed => ProblemKind::Changed,
-            ErrorKind::AccessDenied => ProblemKind::NoPermission,
-            ErrorKind::NotFound
-                if !matches!(item.goal, Goal::NewFolder | Goal::NewFile)
-                    && stat(&item.from).is_err_and(|e| e.kind() == ErrorKind::NotFound) =>
+        let is_gone = |at| {
+            self.look(at)
+                .is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        };
+        match ProblemKind::of(error) {
+            ProblemKind::ReadOnly if item.force => ProblemKind::NoPermission,
+            // What wasn't found can also be the folder it goes into.
+            ProblemKind::SourceGone
+                if matches!(item.goal, Goal::NewFolder | Goal::NewFile) || !is_gone(&item.from) =>
             {
-                ProblemKind::SourceGone
+                ProblemKind::Other
             }
-            _ => ProblemKind::Other,
+            kind => kind,
         }
     }
 
@@ -1364,7 +1668,9 @@ impl Inner {
         let done = match self.tools.bin.recycle(&paths, &self.ctl) {
             Ok(done) => done,
             Err(_) if self.ctl.is_cancelled() => {
-                return items.iter().for_each(|item| self.end(item, End::Dropped));
+                return items
+                    .into_iter()
+                    .for_each(|mut item| self.end(&mut item, End::Dropped));
             }
             Err(e) => {
                 let results = paths.iter().map(|path| Recycled {
@@ -1375,17 +1681,17 @@ impl Inner {
             }
         };
         let mut done = done.into_iter().peekable();
-        for item in items {
+        for mut item in items {
             // The answers are in the order of the questions. One that is missing was not reached before the cancel.
             let is_this = |one: &Recycled| Some(&one.from) == item.from.local();
             match done.next_if(is_this).map(|one| one.result) {
-                None => self.end(&item, End::Dropped),
+                None => self.end(&mut item, End::Dropped),
                 Some(Ok(bin)) => {
                     self.record(Step::Recycled {
                         from: Key(item.from.clone()),
                         bin: Key(Location::Local(bin)),
                     });
-                    self.end(&item, End::Counted);
+                    self.end(&mut item, End::Counted);
                 }
                 Some(Err(e))
                     if e.kind() == ErrorKind::Unsupported
@@ -1403,7 +1709,9 @@ impl Inner {
             let rest = items.split_off(items.len().min(64));
             let chunk = std::mem::replace(&mut items, rest);
             if self.ctl.checkpoint().is_err() {
-                chunk.iter().for_each(|item| self.end(item, End::Dropped));
+                chunk
+                    .into_iter()
+                    .for_each(|mut item| self.end(&mut item, End::Dropped));
                 continue;
             }
             let recycled: Vec<_> = chunk
@@ -1420,7 +1728,7 @@ impl Inner {
                 Err(e) => vec![Err(e); chunk.len()],
             };
             let mut back = HashSet::new();
-            for (item, result) in chunk.into_iter().zip(restored) {
+            for (mut item, result) in chunk.into_iter().zip(restored) {
                 if let Err(e) = result {
                     self.trouble(Work::Batch(vec![item]), e.into());
                     continue;
@@ -1433,7 +1741,7 @@ impl Inner {
                     self.record(Step::Restored { at: Key(at), is });
                 }
                 self.keep_result(&item, true);
-                self.end(&item, End::Done);
+                self.end(&mut item, End::Done);
             }
             let came_back = |(at, _): &mut (Location, Content)| {
                 let mut place = Some(at.clone());
@@ -1446,13 +1754,7 @@ impl Inner {
                 false
             };
             for (at, has) in self.had.lock().extract_if(.., came_back) {
-                self.record(Step::Tree {
-                    at: Key(at),
-                    from: None,
-                    top: false,
-                    whole: false,
-                    has,
-                });
+                self.record(journal::tree(Key(at), has, false));
             }
         }
     }
@@ -1479,11 +1781,13 @@ impl Inner {
         let failed = match deleted {
             Ok(failed) => failed,
             Err(_) if self.ctl.is_cancelled() => {
-                return items.iter().for_each(|item| self.end(item, End::Dropped));
+                return items
+                    .into_iter()
+                    .for_each(|mut item| self.end(&mut item, End::Dropped));
             }
             Err(e) => places.into_iter().map(|at| (at, e.clone())).collect(),
         };
-        for item in items {
+        for mut item in items {
             // An error can be about something deep inside the item.
             let error = failed.iter().find(|(at, _)| {
                 at.is_same(&item.from) || {
@@ -1501,7 +1805,7 @@ impl Inner {
                 Some((at, e)) if e.kind() != ErrorKind::NotFound || at.is_same(&item.from) => {
                     self.trouble(Work::Batch(vec![item]), e.clone().into());
                 }
-                _ => self.end(&item, done),
+                _ => self.end(&mut item, done),
             }
         }
     }
@@ -1566,7 +1870,8 @@ impl Inner {
                 None => self.trouble(work, Error::new(ErrorKind::AccessDenied).into()),
             }
         }
-        let results = match self.fast().as_administrator(owner, &tasks) {
+        let asked = self.while_waiting(|| self.fast().as_administrator(owner, &tasks));
+        let results = match asked {
             Ok(results) => results,
             // "No" to Windows' question. Then ours stays open.
             Err(_) => vec![Err(Error::new(ErrorKind::AccessDenied)); tasks.len()],
@@ -1575,10 +1880,12 @@ impl Inner {
             match (result, work) {
                 (Ok(()), Work::Item(mut item)) => {
                     item.copied = true;
-                    if item.how == How::Copy || item.how == How::MoveByCopy {
+                    if item.act == Act::New {
+                        self.look_at_new(&mut item);
+                    } else if item.how == How::Copy || item.how == How::MoveByCopy {
                         self.ctl.stats.add_bytes(item.entry.size);
                     }
-                    self.end(&item, End::Done);
+                    self.end(&mut item, End::Done);
                 }
                 (Ok(()), Work::Close(folder)) => {
                     folder.state.lock().removed = true;

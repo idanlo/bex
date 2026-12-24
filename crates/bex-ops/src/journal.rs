@@ -108,15 +108,31 @@ impl Content {
                     .hash(&mut hasher)
             }
         }
-        self.count += 1;
+        self.count = self.count.wrapping_add(1);
         self.hash = self.hash.wrapping_add(hasher.finish());
+    }
+
+    /// Takes back an [`add`](Self::add) with the same facts.
+    pub fn remove(&mut self, name: &[u8], facts: Facts) {
+        let mut one = Self::default();
+        one.add(name, facts);
+        self.count = self.count.wrapping_sub(one.count);
+        self.hash = self.hash.wrapping_sub(one.hash);
+    }
+
+    /// Both together.
+    pub fn plus(self, other: Self) -> Self {
+        Self {
+            count: self.count.wrapping_add(other.count),
+            hash: self.hash.wrapping_add(other.hash),
+        }
     }
 }
 
 /// Something that was done and can be taken back, or not.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Step {
-    /// A file, a link or an empty folder that wasn't there before.
+    /// A file or a link that wasn't there before.
     #[serde(rename = "made")]
     Made { at: Key, is: Facts },
     /// A folder that wasn't there before, with what the job put in it.
@@ -150,7 +166,7 @@ pub(crate) enum Step {
     /// has to know whether it still is.
     #[serde(rename = "had")]
     Had { at: Key, has: Content },
-    /// Replaced or deleted for good.
+    /// Replaced or deleted for good. If the same job had put something there before, that is gone as well.
     #[serde(rename = "lost")]
     Lost { at: Key },
 }
@@ -432,6 +448,17 @@ impl History {
         let job = record.job;
         record.remove();
         journal.finish(job).1
+    }
+}
+
+/// A new folder that came from nowhere.
+pub(crate) fn tree(at: Key, has: Content, top: bool) -> Step {
+    Step::Tree {
+        at,
+        from: None,
+        top,
+        whole: false,
+        has,
     }
 }
 

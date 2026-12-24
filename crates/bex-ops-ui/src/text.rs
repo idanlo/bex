@@ -531,6 +531,10 @@ pub(crate) fn problem(
             format!("{at} is on a drive that has no Recycle Bin.")
         }
         ProblemKind::Link => format!("{at} is a link, and this drive can't hold links."),
+        ProblemKind::LosesData => format!(
+            "{at} has additional data that {} can't hold. If you move it there, that data is lost.",
+            words.disk(on)
+        ),
         ProblemKind::Changed => format!("{at} has changed since."),
         ProblemKind::Other => {
             let start = format!("Couldn't {} {at}.", verb(kind).plain);
@@ -957,6 +961,7 @@ mod tests {
             to: at(r"P:\releases\report.pdf"),
             new,
             old,
+            from_this_job: false,
         };
         assert_eq!(
             ages(&conflict(entry(9, 1), entry(1, 1))),

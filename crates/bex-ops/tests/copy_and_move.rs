@@ -159,7 +159,9 @@ fn deletes_for_good() {
                 r"C:\out",
                 r"C:\stays.txt",
                 r"D:\",
-                r"D:\out"
+                r"D:\out",
+                r"E:\",
+                r"E:\out"
             ]
         );
         assert_eq!(outcome.undo, Undoable::No);

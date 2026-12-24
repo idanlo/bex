@@ -556,6 +556,7 @@ The rest of the operation goes on. Problems are collected in one list with "Try 
 | Connection lost | "Lost the connection to \\files01. 812 of 1,914 items were copied." | Resume, Stop |
 | Name not allowed | "“aux.txt” isn't a name Windows allows." | Rename, Skip |
 | Read-only | "“plan.docx” is read-only." | Change it anyway, Skip |
+| Moving would lose data (alternate streams, to FAT, exFAT or S3) | "“plan.docx” has additional data that USB (E:) can't hold. If you move it there, that data is lost." | Move it anyway, Skip |
 | Unknown | "Couldn't copy “x.bin”. Windows says: *system text* (0x80070570)." | Try again, Skip |
 
 ### Undo

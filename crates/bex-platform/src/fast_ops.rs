@@ -1,21 +1,59 @@
 //! Moves and copies that Windows does in one call.
 
-use std::ops::ControlFlow;
+use std::{
+    fs::File,
+    hash::{BuildHasher, Hasher, RandomState},
+    io::Read as _,
+    ops::ControlFlow,
+};
 
 use bex_core::{
     entry::Entry,
-    error::{Error, Result},
+    error::{Error, ErrorKind, Result},
     job::JobCtl,
-    name::Name,
+    name::{Name, NameRef},
     path::LocalPath,
 };
 
 use crate::Owner;
 
-/// What a file is called while its new content is written next to it: `report.pdf.bex-partial`.
+/// How the name of a file ends while its content is written: `report.pdf.k3x90a1b.bex-partial`.
 ///
-/// A folder view can leave out names that end like this. One that stays behind means that Bex was killed in the middle.
+/// A folder view can leave out names that end like this. On Windows such a file deletes itself when Bex is killed or the
+/// connection is lost. One that stays is from a PC that lost power or a stick that was pulled out, and can be deleted.
 pub const PARTIAL_SUFFIX: &str = ".bex-partial";
+
+/// A name for the content of `name` until it is complete.
+///
+/// Another one with every call: two copies that wrote into one file would each finish with the other's content. And
+/// short, because the names of two long files can differ in their last signs only, and some servers stop before 255.
+pub fn partial_name(name: NameRef<'_>) -> Name {
+    const SIGNS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let name = name.display();
+    let mut end = name.len().min(100);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut text = format!("{}.", &name[..end]);
+    // The standard library makes a new random number for each of these.
+    let mut number = RandomState::new().build_hasher().finish();
+    for _ in 0..8 {
+        text.push(SIGNS[(number % 36) as usize].into());
+        number /= 36;
+    }
+    text.push_str(PARTIAL_SUFFIX);
+    NameRef::new(&text).to_name()
+}
+
+/// Where the content of `to` goes until it is complete: beside it, under a [`partial_name`].
+pub(crate) fn partial_of(to: &LocalPath) -> Result<LocalPath> {
+    let (Some(folder), Some(name)) = (to.parent(), to.file_name()) else {
+        return Err(Error::other("a drive can't be written like a file"));
+    };
+    folder
+        .join(&partial_name(name))
+        .ok_or_else(|| ErrorKind::NotFound.into())
+}
 
 /// The quick ways to rename and copy files on disks and shares (windows-shell.md, section 8).
 ///
@@ -31,8 +69,10 @@ pub trait FastOps: Send + Sync {
 
     /// Copies one file with its times, attributes and streams. Blocks.
     ///
-    /// `progress` gets the bytes copied so far. Pausing and cancelling through `job` work within the file. A copy that
-    /// did not finish leaves nothing behind.
+    /// `progress` gets the bytes copied so far. Pausing and cancelling through `job` work within the file.
+    ///
+    /// The content never stands under the name of `to` before it is complete, or it deletes itself: a copy that did not
+    /// finish leaves nothing there, also when Bex is killed or a connection is lost.
     fn copy(
         &self,
         from: &LocalPath,
@@ -88,11 +128,33 @@ pub trait FastOps: Send + Sync {
 
     /// Deletes a file of which `copy` was just made: the last step of a move to another volume.
     ///
-    /// `Changed` if the file isn't the `known` one any more, or if the copy isn't there in full, and `AlreadyExists` if
-    /// the two are one file with two paths. Then nothing is deleted.
-    fn delete_original(&self, path: &LocalPath, known: &Entry, copy: &LocalPath) -> Result<()> {
-        let _ = (path, known, copy);
+    /// The date of the copy says that it was made of this file. On a disk or server that doesn't keep dates the content
+    /// of both is compared, which `job` can pause and cancel.
+    ///
+    /// `Changed` if the copy isn't there in full, or isn't one of what the file is now. `AlreadyExists` if the two are one
+    /// file with two paths. Then nothing is deleted.
+    fn delete_original(
+        &self,
+        path: &LocalPath,
+        known: &Entry,
+        copy: &LocalPath,
+        job: &JobCtl,
+    ) -> Result<()> {
+        let _ = (path, known, copy, job);
         Err(Error::unsupported())
+    }
+
+    /// Whether the files in a folder can have more than one stream of data. FAT, exFAT and some servers drop all but the
+    /// first one without a word.
+    fn keeps_streams(&self, folder: &LocalPath) -> Result<bool> {
+        let _ = folder;
+        Ok(true)
+    }
+
+    /// Whether a file has more data than its content. The mark of the web doesn't count.
+    fn has_streams(&self, path: &LocalPath) -> Result<bool> {
+        let _ = path;
+        Ok(false)
     }
 
     /// Whether two paths lead to one item: through links, a mapped letter, a substituted drive, or because one server
@@ -164,4 +226,92 @@ pub enum AdminTask {
         /// Its name.
         name: Name,
     },
+}
+
+/// Whether the date of a copy says that it was made of the file as it is now, or as the listing `known` had it.
+///
+/// `None` if the dates don't tell, and only the content can. FAT keeps every other second, and some servers whole ones, so
+/// a date that is nearly right counts only for a file that nobody has touched since the listing.
+pub(crate) fn is_copy_of(copy: &Entry, now: &Entry, known: &Entry) -> Option<bool> {
+    let is = |entry: &Entry| (entry.size, entry.modified);
+    if copy.size != now.size {
+        return Some(false);
+    }
+    if !copy.modified.is_known() {
+        return None;
+    }
+    let apart = copy.modified.filetime().abs_diff(now.modified.filetime());
+    let is_near = is(now) == is(known) && apart <= 2 * 10_000_000;
+    (copy.modified == now.modified || is_near).then_some(true)
+}
+
+/// Reads both files, until they differ.
+pub(crate) fn have_same_content(a: &LocalPath, b: &LocalPath, job: &JobCtl) -> Result<bool> {
+    const CHUNK: u64 = 1 << 20;
+    let (mut a, mut b) = (File::open(a.to_path_buf())?, File::open(b.to_path_buf())?);
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    loop {
+        job.checkpoint()?;
+        for (file, chunk) in [(&mut a, &mut left), (&mut b, &mut right)] {
+            chunk.clear();
+            file.take(CHUNK).read_to_end(chunk)?;
+        }
+        if left != right {
+            return Ok(false);
+        }
+        if left.is_empty() {
+            return Ok(true);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bex_core::entry::Time;
+
+    use super::*;
+
+    #[test]
+    fn a_partial_name_is_short_and_never_the_same() {
+        let long = "ä".repeat(250);
+        for name in [
+            "report.pdf",
+            &long,
+            "🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂",
+        ] {
+            let names: std::collections::HashSet<_> = (0..1000)
+                .map(|_| partial_name(NameRef::new(name)))
+                .collect();
+            assert_eq!(names.len(), 1000);
+            for made in names {
+                let made = made.display().into_owned();
+                assert!(
+                    made.len() <= 121 && made.ends_with(PARTIAL_SUFFIX),
+                    "{made}"
+                );
+                assert_eq!(NameRef::new(&made).problem(), None);
+                let start = &made[..made.len() - PARTIAL_SUFFIX.len() - 9];
+                assert!(name.starts_with(start) && !start.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn what_the_date_of_a_copy_says() {
+        let file = |size, seconds: i64| Entry {
+            modified: Time::from_unix(seconds, 0),
+            ..Entry::file("a", size)
+        };
+        let (known, now) = (file(5, 1000), file(5, 1000));
+        let is = |copy: Entry, now: &Entry| is_copy_of(&copy, now, &known);
+        assert_eq!(is(file(5, 1000), &now), Some(true));
+        assert_eq!(is(file(4, 1000), &now), Some(false));
+        assert_eq!(is(file(5, 1002), &now), Some(true), "FAT rounds up");
+        assert_eq!(is(file(5, 1003), &now), None);
+        // Saved since the listing. A copy of the old content is not enough, whatever its size.
+        assert_eq!(is(file(5, 1000), &file(5, 1001)), None);
+        assert_eq!(is(file(5, 1001), &file(5, 1001)), Some(true));
+        let undated = Entry::file("a", 5);
+        assert_eq!(is_copy_of(&undated, &undated, &undated), None);
+    }
 }
