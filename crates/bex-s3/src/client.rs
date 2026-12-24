@@ -146,6 +146,7 @@ impl Call {
 
     /// How long to wait before trying again after `tries` failures of this kind, or `None` to give up.
     fn pause(&self, problem: Problem, tries: u32, busy: Duration) -> Option<Duration> {
+        let mut left = Duration::MAX;
         let (most, base) = match (problem, self.pace) {
             (Problem::Disconnected, Pace::Hurry) => (1, 50), // it may have been an old connection
             (_, Pace::Hurry) => (0, 0),
@@ -155,7 +156,8 @@ impl Call {
                     Pace::Test => BUSY_PATIENCE_OF_A_TEST,
                     _ => BUSY_PATIENCE,
                 };
-                (if busy < patience { u32::MAX } else { 0 }, 400)
+                left = patience.saturating_sub(busy);
+                (if left.is_zero() { 0 } else { u32::MAX }, 400)
             }
             (Problem::Disconnected | Problem::ServerError, Pace::Transfer | Pace::Slow) => (6, 200),
             (Problem::Disconnected | Problem::ServerError, _) => (4, 100),
@@ -177,7 +179,10 @@ impl Call {
             let longest = Duration::from_millis(base << tries.min(5)).min(Duration::from_secs(10));
             // Half of it is chance, so that many requests that failed together don't come back together.
             let chance = RandomState::new().hash_one(tries) as u32;
-            longest / 2 + longest.mul_f64(f64::from(chance) / f64::from(u32::MAX) / 2.0)
+            let pause =
+                longest / 2 + longest.mul_f64(f64::from(chance) / f64::from(u32::MAX) / 2.0);
+            // The last try is when the patience ends. A whole pause more would double the time of a test.
+            pause.min(left)
         })
     }
 }
@@ -1417,6 +1422,16 @@ fn read_certificates(bytes: &[u8]) -> Vec<Certificate<'static>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_busy_server_gets_no_more_time_than_our_patience() {
+        let test = Call::test(&Stop::default());
+        let pause = |busy| test.pause(Problem::Busy, 5, busy);
+        let nearly = BUSY_PATIENCE_OF_A_TEST - Duration::from_millis(1);
+        assert_eq!(pause(nearly), Some(Duration::from_millis(1)));
+        assert_eq!(pause(BUSY_PATIENCE_OF_A_TEST), None);
+        assert!(pause(Duration::ZERO) >= Some(Duration::from_secs(4)));
+    }
 
     #[test]
     fn the_etag_of_parts() {
