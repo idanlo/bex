@@ -12,7 +12,7 @@ use futures::{
     StreamExt as _,
     channel::{mpsc, oneshot},
 };
-use gpui::{App, Context, Window};
+use gpui::{App, Context, Entity, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::model::{self, Operations, OperationsEvent};
@@ -49,14 +49,7 @@ fn put(items: &[Location], intent: FileIntent, window: &Window, cx: &mut App) ->
     let done = clipboard.set_files(owner(window), &files);
     if let Err(error) = &done {
         log::warn!("cannot put files on the clipboard: {error}");
-        let id = window.window_handle().window_id();
-        operations.update(cx, |operations, cx| {
-            operations.say(
-                "Another program is using the clipboard. Try again.",
-                Some(id),
-                cx,
-            );
-        });
+        say_busy(&operations, window, cx);
     } else {
         // The clipboard calls back too. Rows are dimmed without waiting for that.
         operations.update(cx, |operations, cx| {
@@ -64,6 +57,14 @@ fn put(items: &[Location], intent: FileIntent, window: &Window, cx: &mut App) ->
         });
     }
     done.is_ok()
+}
+
+fn say_busy(operations: &Entity<Operations>, window: &Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    operations.update(cx, |operations, cx| {
+        let text = "Another program is using the clipboard. Try again.";
+        operations.say(text, Some(id), cx);
+    });
 }
 
 /// Esc after a cut: nothing is cut any more. Does nothing when something else is on the clipboard by now.
@@ -130,6 +131,8 @@ pub fn paste(to: Location, window: &mut Window, cx: &mut App) {
                 Ok(Ok(None)) | Err(_) => return,
                 Ok(Err(error)) => {
                     log::warn!("cannot read the clipboard: {error}");
+                    cx.update(|window, cx| say_busy(&operations, window, cx))
+                        .ok();
                     return;
                 }
             };
