@@ -40,7 +40,8 @@ The kit compares **Bex**, **File Explorer** and, if the person names them, other
    already be "unsteady", and the word would be about the display and not about the program. It helps whoever is quick, and
    in the tests that was mostly Bex: that is why such rows are marked. The short table at the top of the results names no
    winner when the ranges of two programs overlap. When a row is unsteady it can say who was lower in every run, but that no
-   number should be quoted.
+   number should be quoted. For memory, where File Explorer is read only once, it says "about the same" when the two are less
+   than a fifth apart.
 6. **Every scenario is in the results**, also where Bex is slower and where a program failed. A failed run is written as
    "failed" with the reason and never left out silently. If one part can't be measured at all, that is written too and the
    others still have their turn.
@@ -121,8 +122,11 @@ all of them. After every run the kit counts files and bytes, and a run in which 
 | Explorer's engine | `IFileOperation`, without progress window and questions | the same | `IFileOperation` out of the zip folder, as when files are dragged out of a zip | the zip folder (`CopyHere`), as when files are dropped on a zip |
 | Reference | `robocopy /E /MT:8` | `rd /s /q` | `tar.exe -xf` | `tar.exe -a -cf` |
 
-Bex's engine here is the code built into the kit, from the commit that the results name. It is the same code as in a
-`bex.exe` of that commit, and not the `bex.exe` in the folder. The rows are called "Bex's engine (in this kit)".
+Bex's engine here is the code built into the kit, and the rows are called "Bex's engine (in this kit)". It is the same code as
+in the `bex.exe` that comes with the kit. The two can be of different commits, so the script that packs the kit compares
+everything the engine is made of between them, and packs nothing if there is a difference. It leaves the SHA-256 of that
+`bex.exe` in the kit. The results say "the same code" only when the `bex.exe` that was measured has this SHA-256, and
+otherwise that it is not known. Whoever has the source can compare again: the results name both commits.
 
 Each run also starts and ends a process. How much that is stands in the table of the small files: the same engine copies an
 empty folder in every round. A person who copies something in Explorer or in Bex does not wait for it, because the program
@@ -148,13 +152,16 @@ For the second one the kit opens the copy right after the engine has ended, has 
 Explorer's windows live in the process `explorer.exe` that is also the desktop and the taskbar, and that process keeps part of
 the memory of every window it ever had. In a test VM it grew by about 12 MB with each window that the kit opened, and its
 growth by one window was 37 MB for a rested process and 12 MB right after another window had been closed. So a median of eight
-such readings would measure the kit. Explorer is therefore read once in a run of the kit, as the first thing: without any
-window, and then with its first one, which shows the 100,000 files. The results have the whole process and the growth. Neither
-is the "true" memory of one window. Whoever wants more readings restarts the PC and runs the kit again.
+such readings would measure the kit. Explorer is therefore read once in a run of the kit, as the first thing: before
+the kit has opened a window of it, and then with the first one that the kit opens, which shows the 100,000 files. The results
+have the whole process and what that window added. Neither is the "true" memory of one window. Whoever starts the kit has
+opened its folder in a window before, so what Explorer loads for its very first window may be missing from what was added. Whoever wants more readings restarts the PC and runs the kit again.
 
 The whole process is only worth quoting from a run right after a restart. In a test VM it had 188 MB in a first run and 383 MB
-in a second one ten minutes later, without a restart in between, while Bex had 36 and 37 MB. The growth stayed at 36 and
-38 MB, so it stands first. The kit leaves a mark on the window of the desktop, in memory only, which goes with Explorer's
+in a second one ten minutes later, without a restart in between, while Bex had 36 and 37 MB. In another test it had
+107 MB after a restart and 367 MB in the next run. What the window added hardly changed: 36 and 38 MB in the first test, 38 and
+33 MB in the other. So that number stands first, and in it Bex, whose number is the whole program, and Explorer are close to
+each other. The kit leaves a mark on the window of the desktop, in memory only, which goes with Explorer's
 process. It says in the results when it has already run since that process started, or when the process is older than an hour.
 
 The private part of the memory is the number in Task Manager. Windows 10 says it only in 22H2 with the update of
@@ -167,7 +174,7 @@ its true use is higher than its number.
 
 For the processor time there is a row with Explorer's process while Bex's window is in front of Explorer's, and a note with what
 the process of the desktop did before the kit had opened any window. If a person has set "Launch folder windows in a separate
-process", the process is the one that the window lives in, and "more than before" says that it can't be compared: that
+process", the process is the one that the window lives in, and "added by the kit's first window" says that it can't be compared: that
 process was not there before. Bex is one program with one window,
 and everything it starts itself is counted.
 
@@ -216,7 +223,8 @@ whichever window is in front.
 - Scrolling, finding a name, the size of a folder tree, and previews.
 - "Compress to" in the menu of Windows 11 24H2.
 
-The results list them too, with what the person left out by an option and what a stopped run did not come to.
+The results list them too, with what the person left out by an option and what a stopped run did not come to. A run that is
+stopped before its first table is finished writes no results and says so.
 
 ## What it leaves behind
 
@@ -239,8 +247,11 @@ tools/bench-kit arm64 --bex ~/.cache/bex/out/<stage of the same commit>/bex.exe
 
 It builds `BexBench.exe`, checks both programs (processor, version, engine, names of whoever built it, functions that Windows
 10 lacks), and makes `~/.cache/bex/bench/BexBench-<version>-<x64|arm64>/`, the zip beside it and a file with the SHA-256 sums.
-`--pack` in front of the kind takes the `BexBench.exe` that is there and makes only the texts and the zip again. Then run
-`Quick look.cmd` out of the zip once in a VM: the page must have no line about two versions and no "failed". Kits of older
+`--pack` in front of the kind takes the `BexBench.exe` that is there and makes only the texts and the zip again, with the same
+`bex.exe`: the program has its SHA-256 inside. `--to <folder>` puts the kit into another folder than `~/.cache/bex/bench/`, for
+trying out a change of the kit itself. Then run
+`Quick look.cmd` out of the zip once in a VM: the page must have no line about two versions, the words "the same code as in
+the bex.exe" under copying, and no "failed". Kits of older
 versions go to `~/.cache/bex/bench/older/` with `mv`.
 
 The page for the kit (`Method.html`) is this file up to the line "The published page ends here". The rule for "unsteady" and
