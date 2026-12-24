@@ -325,6 +325,21 @@ impl<P: Clone> Session<P> {
 
     /// These rows of a sheet are visible. Loads them if they are missing, and finds out how many there are.
     pub fn show_rows(&mut self, sheet: usize, rows: Range<u64>) {
+        self.look_at_rows(sheet, rows, false);
+    }
+
+    /// These rows are visible, and somebody wants to see the last one of the sheet: finds it also where `show_rows` would
+    /// only read the next few. `false` if it is not looked for, because that would read a whole file from a server.
+    pub fn show_last_row(&mut self, sheet: usize, rows: Range<u64>) -> bool {
+        let source = self.current.as_ref().and_then(|c| c.task.opened.get());
+        let near = source.is_some_and(|opened| opened.source.reach() != Reach::Remote);
+        self.look_at_rows(sheet, rows, near);
+        near
+    }
+
+    fn look_at_rows(&mut self, sheet: usize, rows: Range<u64>, to_end: bool) {
+        /// No sheet has so many rows.
+        const LAST: u64 = 1 << 40;
         let Some(Preview::Table(doc)) = self.shown() else {
             return;
         };
@@ -344,6 +359,8 @@ impl<P: Clone> Session<P> {
             return;
         } else if known > 0 && self.can_read_all() {
             Want::End(sheet)
+        } else if known > 0 && to_end {
+            Want::Rows(sheet, LAST..LAST + 1)
         } else if rows.end >= known {
             // The first rows of a sheet that nobody has looked at. Where not all is read at once, the next ones when the
             // last one is on the screen.
@@ -356,15 +373,14 @@ impl<P: Clone> Session<P> {
     }
 
     /// Whether all rows of the current table can be read because somebody looks at the first ones. From a server that
-    /// may be the whole file, and out of an archive all of it in memory, unless it is there already.
+    /// may be the whole file, and out of an archive all of a large one in memory.
     fn can_read_all(&self) -> bool {
         self.current.as_ref().is_some_and(|current| {
             let source = current.task.opened.get().map(|opened| &opened.source);
             // Until then the job that opened the file is at it.
             current.stage == Stage::Done
                 && source.is_some_and(|source| {
-                    let there = source.held_bytes() as u64 >= source.len();
-                    source.reach() != Reach::Remote && (there || !source.keeps_what_it_reads())
+                    source.reach() != Reach::Remote && source.may_be_read_whole()
                 })
         })
     }

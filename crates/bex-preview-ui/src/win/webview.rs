@@ -36,12 +36,12 @@ use webview2_com::{
     AcceleratorKeyPressedEventHandler, CallDevToolsProtocolMethodCompletedHandler,
     CapturePreviewCompletedHandler, CoreWebView2EnvironmentOptions,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    DownloadStartingEventHandler, ExecuteScriptCompletedHandler, FocusChangedEventHandler,
-    LaunchingExternalUriSchemeEventHandler, Microsoft::Web::WebView2::Win32::*,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
-    TrySuspendCompletedHandler, WebResourceRequestedEventHandler, ZoomFactorChangedEventHandler,
-    take_pwstr,
+    DOMContentLoadedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
+    FocusChangedEventHandler, LaunchingExternalUriSchemeEventHandler,
+    Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+    PermissionRequestedEventHandler, ProcessFailedEventHandler, TrySuspendCompletedHandler,
+    WebResourceRequestedEventHandler, ZoomFactorChangedEventHandler, take_pwstr,
 };
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
@@ -685,6 +685,21 @@ fn lock_down(
                 &mut token,
             )?;
         let this = web.clone();
+        view.cast::<ICoreWebView2_2>()?.add_DOMContentLoaded(
+            &DOMContentLoadedEventHandler::create(Box::new(move |view, args| {
+                let (Some(view), Some(args)) = (view, args) else {
+                    return Ok(());
+                };
+                let mut id = 0;
+                args.NavigationId(&mut id)?;
+                if this.borrow().navigation != Some(id) {
+                    return Ok(());
+                }
+                arrived(&this, &view, true)
+            })),
+            &mut token,
+        )?;
+        let this = web.clone();
         view.add_NavigationCompleted(
             &NavigationCompletedEventHandler::create(Box::new(move |view, args| {
                 let (Some(view), Some(args)) = (view, args) else {
@@ -779,19 +794,20 @@ fn lock_down(
         let this = web.clone();
         controller.add_GotFocus(
             &FocusChangedEventHandler::create(Box::new(move |_, _| {
-                let host = {
+                let (host, say, leaves) = {
                     let mut web = this.borrow_mut();
-                    if web.leaves_keyboard() {
+                    let leaves = web.leaves_keyboard();
+                    if leaves {
                         web.looks = LOOKS;
-                        Some(web.host)
-                    } else {
-                        None
                     }
+                    (web.host, web.say.clone(), leaves)
                 };
                 // The browser takes it again while it handles the click, so giving it back once is not enough.
-                if let Some(host) = host {
+                if leaves {
                     give_keyboard_back(&this);
                     SetTimer(Some(host), KEYBOARD, LOOK_EVERY, None);
+                } else {
+                    say(Said::Entered);
                 }
                 Ok(())
             })),
@@ -875,22 +891,26 @@ fn go(web: &Rc<RefCell<Web>>, view: &ICoreWebView2) -> Result<()> {
     }
 }
 
-/// The page is there, or it is not.
+/// The page is there, or it is not. Called when it can be read, and again when its pictures are there too: those can take
+/// seconds from a share, and only then its length is known.
 fn arrived(web: &Rc<RefCell<Web>>, view: &ICoreWebView2, worked: bool) -> Result<()> {
-    let (number, say) = {
+    let (number, known, say) = {
         let web = web.borrow();
         let Some(page) = &web.page else { return Ok(()) };
-        (page.number, web.say.clone())
+        let known = web.there == Some(page.number);
+        (page.number, known, web.say.clone())
     };
-    if !worked {
-        web.borrow_mut().there = None;
+    if !known {
+        web.borrow_mut().there = worked.then_some(number);
         put(web)?;
-        say(Said::Failed(number));
+        say(match worked {
+            true => Said::Shown(number),
+            false => Said::Failed(number),
+        });
+    }
+    if !worked {
         return Ok(());
     }
-    web.borrow_mut().there = Some(number);
-    put(web)?;
-    say(Said::Shown(number));
     // SAFETY: the script is ours and only reads two lengths. Scripts of the page are off all the same.
     unsafe {
         view.ExecuteScript(

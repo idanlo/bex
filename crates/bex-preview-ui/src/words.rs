@@ -4,7 +4,7 @@ use bex_core::{Entry, entry::Time};
 use bex_platform::Format;
 use bex_preview::{
     FileKind,
-    model::{CardReason, TreeSummary},
+    model::{CardReason, LeftOut, TreeSummary},
 };
 use gpui::SharedString;
 
@@ -57,6 +57,16 @@ pub(crate) fn no_preview(entry: &Entry) -> SharedString {
 
 /// What is said about a Word, Excel or PowerPoint file while "Preview Office files" is off.
 pub(crate) const OFFICE_IS_OFF: &str = "Office previews are turned off in Settings.";
+
+/// What is said below the cells of a sheet that has more on it than cells.
+pub(crate) fn left_out(what: LeftOut) -> Option<&'static str> {
+    match (what.charts, what.pictures) {
+        (true, true) => Some("Charts and pictures are not shown."),
+        (true, false) => Some("Charts are not shown."),
+        (false, true) => Some("Pictures are not shown."),
+        (false, false) => None,
+    }
+}
 
 /// Why there is no preview.
 pub(crate) fn reason(
@@ -209,6 +219,15 @@ mod tests {
         assert_eq!(say(&all).0, "3 files, 1 folder");
         all.cut = true;
         assert_eq!(say(&all), ("More than 3 files, 1 folder".to_owned(), None));
+    }
+
+    #[test]
+    fn what_a_sheet_has_besides_its_cells_is_said() {
+        let say = |charts, pictures| left_out(LeftOut { charts, pictures });
+        assert_eq!(say(false, false), None);
+        assert_eq!(say(true, false), Some("Charts are not shown."));
+        assert_eq!(say(false, true), Some("Pictures are not shown."));
+        assert_eq!(say(true, true), Some("Charts and pictures are not shown."));
     }
 
     #[test]
