@@ -55,6 +55,9 @@ pub(crate) fn no_preview(entry: &Entry) -> SharedString {
     }
 }
 
+/// What is said about a Word, Excel or PowerPoint file while "Preview Office files" is off.
+pub(crate) const OFFICE_IS_OFF: &str = "Office previews are turned off in Settings.";
+
 /// Why there is no preview.
 pub(crate) fn reason(
     reason: &CardReason,
@@ -110,7 +113,7 @@ pub(crate) fn contents(files: u64, folders: u64, format: &dyn Format) -> SharedS
     }
 }
 
-/// What is in an archive, and its size if that is known.
+/// What is in an archive or a folder, and its size if that is known.
 pub(crate) fn archive(all: &TreeSummary, format: &dyn Format) -> (String, Option<String>) {
     let contents = contents(all.files, all.folders, format);
     if all.cut {
@@ -118,7 +121,9 @@ pub(crate) fn archive(all: &TreeSummary, format: &dyn Format) -> (String, Option
         return (format!("More than {contents}"), None);
     }
     let more = if all.complete { "" } else { " so far" };
-    let size = (all.size > 0).then(|| format!("{}{more}", format.size(all.size)));
+    // Without what is in the folders the size would be too small, and nobody could tell.
+    let known = all.size > 0 && (!all.shallow || all.folders == 0);
+    let size = known.then(|| format!("{}{more}", format.size(all.size)));
     (format!("{contents}{more}"), size)
 }
 
@@ -196,9 +201,7 @@ mod tests {
             folders: 1,
             size: 2048,
             packed: None,
-            complete: false,
-            cut: false,
-            encrypted: false,
+            ..TreeSummary::default()
         };
         let say = |all: &TreeSummary| archive(all, format().as_ref());
         assert!(say(&all).0.ends_with(" so far"));
@@ -206,5 +209,24 @@ mod tests {
         assert_eq!(say(&all).0, "3 files, 1 folder");
         all.cut = true;
         assert_eq!(say(&all), ("More than 3 files, 1 folder".to_owned(), None));
+    }
+
+    #[test]
+    fn a_size_without_the_folders_is_not_given() {
+        let say = |files, folders, size| {
+            let all = TreeSummary {
+                files,
+                folders,
+                size,
+                complete: true,
+                shallow: true,
+                ..TreeSummary::default()
+            };
+            archive(&all, format().as_ref())
+        };
+        assert_eq!(say(0, 1, 0), ("1 folder".to_owned(), None));
+        assert_eq!(say(2, 1, 2048), ("2 files, 1 folder".to_owned(), None));
+        // With no folder in it, this is all.
+        assert!(say(2, 0, 2048).1.is_some());
     }
 }

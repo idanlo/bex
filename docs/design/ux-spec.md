@@ -426,11 +426,12 @@ Shows the focused item when one is selected.
 | --- | --- |
 | Nothing | "Select a file to preview it." |
 | One file | The content, then facts that the list doesn't have |
-| One folder | Icon, number of items and size, counted while you wait |
+| One folder | Icon, number of items and size, counted while you wait. On a network drive and in S3 only what is directly inside is counted, and the size is left out if there are folders in it |
 | Several | "3 items selected", total size, and the count of each type |
 | An archive | Its list of files |
 | A sheet of more than 100,000 rows | The first of them, and "First 100,000 rows" below |
 | A file it can't show | Large icon, and "No preview for .bak files." |
+| A Word, Excel or PowerPoint file, with "Preview Office files" off | "Office previews are turned off in Settings." |
 | A file over the limit | "This file is too large to preview (4.20 GB)." with "Preview anyway" |
 | A damaged file | "This file is damaged or not what its name says." |
 | One that takes too much | "This file took too long to open." or "This file is too large or complex to preview." |
