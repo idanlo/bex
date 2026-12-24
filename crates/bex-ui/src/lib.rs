@@ -19,7 +19,7 @@
 //! | On and off, one of a few | [`Checkbox`] in a dialog, [`Switch`] on a settings page, [`RadioGroup`] |
 //! | The columns of a list, and the boxes of its rows | [`ColumnHeader`], an entity |
 //! | The way to a folder | [`BreadcrumbBar`], an entity |
-//! | A scroll bar | [`Scrollbar`] |
+//! | A scroll bar, a list with one along two edges | [`Scrollbar`], [`ScrollPane`] |
 //! | The look of a dialog | [`DialogFrame`]. To ask something, `bex_workbench::show_dialog` |
 //! | A message in a page, a small count | [`InfoBar`], [`Badge`] |
 //! | A tooltip on your own element | [`TooltipExt::tooltip_text`] |
@@ -186,8 +186,8 @@ pub use controls::{
     Badge, BadgeTone, Breadcrumb, BreadcrumbBar, BreadcrumbEvent, BreadcrumbMenu, Button,
     CaretStep, Checkbox, Column, ColumnHeader, ColumnHeaderEvent, ColumnWidth, DialogFrame,
     Divider, EditText, FieldLook, IconButton, InfoBar, Label, Meter, Press, ProgressBar,
-    ProgressRing, RadioGroup, Scrollbar, Severity, Shorten, ShowAs, Splitter, Switch, TextField,
-    TextFieldEvent, TextMenuPlace, TooltipExt, TooltipLayer, TooltipPlacement,
+    ProgressRing, RadioGroup, ScrollPane, Scrollbar, Severity, Shorten, ShowAs, Splitter, Switch,
+    TextField, TextFieldEvent, TextMenuPlace, TooltipExt, TooltipLayer, TooltipPlacement,
     name_without_extension,
 };
 pub use elevation::{Elevation, ElevationExt};

@@ -4,11 +4,11 @@ use gpui::{
     App, ClickEvent, Context, DispatchPhase, Div, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, container_query,
-    div, point, prelude::FluentBuilder as _, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, canvas,
+    container_query, div, point, prelude::FluentBuilder as _, px,
 };
 
-use super::{Label, Splitter};
+use super::{Label, Splitter, on_escape};
 use crate::{
     ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, ControlExt as _, Elevation,
     ElevationExt as _, FocusExt as _, Icon, IconName, Roving, TypeExt as _, list_text_width,
@@ -221,7 +221,8 @@ pub enum ColumnHeaderEvent {
 ///
 /// A click sorts, a second one turns the order around. Dragging a divider resizes the column before it, and the first
 /// time also gives the column that fills the room the width it has, as File Explorer does: otherwise the divider would
-/// not follow the pointer. A double click asks for a [`ColumnHeaderEvent::Fit`]. Dragging a header moves the column.
+/// not follow the pointer. A double click asks for a [`ColumnHeaderEvent::Fit`]. Dragging a header moves the column. Esc
+/// ends either drag and puts everything back.
 ///
 /// For the keyboard the header is one stop, with the arrows between the columns, Enter and Space to sort, and the Menu
 /// key. Tab goes on to the divider of that column, where the arrows resize by 8 px. Draw it beside the element that has
@@ -242,6 +243,8 @@ pub struct ColumnHeader {
     press: Option<HeaderPress>,
     /// The button that comes up now ends a move and is not a click.
     moved: bool,
+    /// The columns before a divider was dragged, for Esc.
+    before: Option<Vec<Column>>,
 }
 
 /// A header that is held with the mouse.
@@ -251,8 +254,8 @@ struct HeaderPress {
     grip: Pixels,
     start: Point<Pixels>,
     pointer: Point<Pixels>,
-    /// The pointer went far enough to move the column.
-    held: bool,
+    /// The pointer went far enough to move the column, and Esc puts it back.
+    held: Option<Subscription>,
 }
 
 impl EventEmitter<ColumnHeaderEvent> for ColumnHeader {}
@@ -272,6 +275,7 @@ impl ColumnHeader {
             probe: BoundsProbe::new(),
             press: None,
             moved: false,
+            before: None,
         }
     }
 
@@ -291,6 +295,7 @@ impl ColumnHeader {
         if self.columns != columns {
             self.columns = columns;
             self.press = None;
+            self.before = None;
             cx.notify();
         }
     }
@@ -313,10 +318,7 @@ impl ColumnHeader {
     /// The box of a row, for a height and [`ColumnHeader::cells`]. It is as wide as the list and at least as wide as the
     /// columns.
     pub fn row(&self) -> Div {
-        div()
-            .relative()
-            .w_full()
-            .min_w(self.row_width() + metrics::LIST_MARGIN_START + metrics::LIST_MARGIN_END)
+        div().relative().w_full().min_w(self.list_width())
     }
 
     /// The part of a row under the names of the columns, to put the cells in. The fill of a selected row goes on it.
@@ -340,6 +342,11 @@ impl ColumnHeader {
             .fold(px(0.), |sum, column| sum + column.min_width())
     }
 
+    /// The room the list needs, for [`crate::ScrollPane::across`]: the columns and the margins beside them.
+    pub fn list_width(&self) -> Pixels {
+        self.row_width() + metrics::LIST_MARGIN_START + metrics::LIST_MARGIN_END
+    }
+
     /// Makes a column as wide as the widest text in it, and never narrower than its header.
     ///
     /// `content` is that text with everything beside it, such as the icon of a name, but without the padding of the
@@ -360,7 +367,7 @@ impl ColumnHeader {
         // One pixel more, or rounding cuts the last letter.
         let width = content.max(header).ceil() + metrics::SPACE_S * 2. + px(1.);
         self.resize(index, width, cx);
-        cx.emit(ColumnHeaderEvent::Resized);
+        self.finish_resize(cx);
     }
 
     /// Whether the keyboard is on a column or on a divider.
@@ -368,7 +375,22 @@ impl ColumnHeader {
         self.roving.contains_focus(window) || self.divider.is_focused(window)
     }
 
+    fn finish_resize(&mut self, cx: &mut Context<Self>) {
+        self.before = None;
+        cx.emit(ColumnHeaderEvent::Resized);
+    }
+
+    fn cancel_resize(&mut self, cx: &mut Context<Self>) {
+        if let Some(columns) = self.before.take() {
+            self.columns = columns;
+            cx.notify();
+        }
+    }
+
     fn resize(&mut self, index: usize, width: Pixels, cx: &mut Context<Self>) {
+        if self.before.is_none() {
+            self.before = Some(self.columns.clone());
+        }
         for (column, laid_out) in self.columns.iter_mut().zip(&self.laid_out) {
             if column.width == ColumnWidth::Fill {
                 column.width = ColumnWidth::Fixed(*laid_out);
@@ -449,7 +471,7 @@ impl ColumnHeader {
 
     /// Which gap the held column would go into, counted from the left, or `None` when it would stay.
     fn target_gap(&self) -> Option<usize> {
-        let press = self.press.as_ref().filter(|press| press.held)?;
+        let press = self.press.as_ref().filter(|press| press.held.is_some())?;
         let bounds = self.probe.bounds();
         if press.pointer.y < bounds.top() - DRAG_REACH
             || press.pointer.y > bounds.bottom() + DRAG_REACH
@@ -471,7 +493,7 @@ impl ColumnHeader {
         (gap != press.column && gap != press.column + 1).then_some(gap)
     }
 
-    fn on_drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+    fn on_drag(&mut self, event: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
         let Some(press) = &mut self.press else {
             return;
         };
@@ -486,10 +508,22 @@ impl ColumnHeader {
             .columns
             .get(press.column)
             .is_none_or(|column| column.pinned);
-        if !press.held {
-            press.held = !pinned && (event.position.x - press.start.x).abs() >= DRAG_THRESHOLD;
+        if press.held.is_none()
+            && !pinned
+            && (event.position.x - press.start.x).abs() >= DRAG_THRESHOLD
+        {
+            let this = cx.weak_entity();
+            press.held = Some(on_escape(window, cx, move |_, cx| {
+                this.update(cx, |this, cx| {
+                    this.press = None;
+                    // The button is still down, and when it comes up that is no click.
+                    this.moved = true;
+                    cx.notify();
+                })
+                .ok();
+            }));
         }
-        if press.held {
+        if press.held.is_some() {
             cx.notify();
         }
     }
@@ -499,7 +533,7 @@ impl ColumnHeader {
         let Some(press) = self.press.take() else {
             return;
         };
-        self.moved = press.held;
+        self.moved = press.held.is_some();
         if let Some(gap) = gap {
             let column = self.columns.remove(press.column);
             let place = if gap > press.column { gap - 1 } else { gap };
@@ -529,7 +563,7 @@ impl ColumnHeader {
         let held = self
             .press
             .as_ref()
-            .filter(|press| press.held)
+            .filter(|press| press.held.is_some())
             .map(|press| press.column);
 
         let headers = self.columns.iter().enumerate().map(|(index, column)| {
@@ -566,7 +600,7 @@ impl ColumnHeader {
                 .keep_focus_on_click()
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.listener(move |this, event: &MouseDownEvent, _, _| {
                         let left = this.lefts().get(index).copied().unwrap_or_default();
                         let origin = this.probe.bounds().left() + this.shift() + left;
                         this.moved = false;
@@ -575,9 +609,8 @@ impl ColumnHeader {
                             grip: event.position.x - origin,
                             start: event.position,
                             pointer: event.position,
-                            held: false,
+                            held: None,
                         });
-                        cx.notify();
                     }),
                 )
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
@@ -628,8 +661,11 @@ impl ColumnHeader {
                 };
                 let this = cx.weak_entity();
                 let finish = move |_: &mut Window, cx: &mut App| {
-                    this.update(cx, |_, cx| cx.emit(ColumnHeaderEvent::Resized))
-                        .ok();
+                    this.update(cx, |this, cx| this.finish_resize(cx)).ok();
+                };
+                let this = cx.weak_entity();
+                let cancel = move |_: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| this.cancel_resize(cx)).ok();
                 };
                 let (this, key) = (cx.weak_entity(), column.key.clone());
                 let fit = move |_: &mut Window, cx: &mut App| {
@@ -653,11 +689,14 @@ impl ColumnHeader {
                             column.min,
                             MAX_WIDTH,
                         )
+                        // As wide as the list. Nobody wants the widest there is with one key.
+                        .end(width - metrics::LIST_MARGIN_START - metrics::LIST_MARGIN_END)
                         .when(keyboard && current.as_ref() == Some(&column.key), |zone| {
                             zone.track_focus(&self.divider.clone().tab_index(0).tab_stop(true))
                         })
                         .on_resize(resize)
                         .on_finish(finish)
+                        .on_cancel(cancel)
                         .on_reset(fit),
                     )
             })
@@ -666,7 +705,7 @@ impl ColumnHeader {
         let ghost = self
             .press
             .as_ref()
-            .filter(|press| press.held)
+            .filter(|press| press.held.is_some())
             .and_then(|press| {
                 let column = self.columns.get(press.column)?;
                 let bounds = self.probe.bounds();
@@ -710,16 +749,19 @@ impl ColumnHeader {
             .children(ghost)
     }
 
-    /// Listens to the pointer while a header is held, wherever it goes.
+    /// Listens to the pointer while a header is held, wherever it goes. It is there in every frame: the pointer can move
+    /// before the frame after the press is drawn.
     fn listener(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let this = cx.weak_entity();
         canvas(
             |_, _, _| {},
             move |_, _, window, _| {
                 let header = this.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture {
-                        header.update(cx, |this, cx| this.on_drag(event, cx)).ok();
+                        header
+                            .update(cx, |this, cx| this.on_drag(event, window, cx))
+                            .ok();
                     }
                 });
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
@@ -790,9 +832,7 @@ impl Render for ColumnHeader {
                 })
                 .unwrap_or_else(|_| gpui::Empty.into_any_element())
             }))
-            .when(self.press.is_some(), |header| {
-                header.child(self.listener(cx))
-            })
+            .child(self.listener(cx))
     }
 }
 

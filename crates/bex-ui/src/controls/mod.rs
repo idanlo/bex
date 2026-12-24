@@ -13,6 +13,7 @@ mod meter;
 mod progress_bar;
 mod progress_ring;
 mod radio;
+mod scroll_pane;
 mod scrollbar;
 mod splitter;
 mod text_field;
@@ -33,6 +34,7 @@ pub use meter::Meter;
 pub use progress_bar::ProgressBar;
 pub use progress_ring::ProgressRing;
 pub use radio::RadioGroup;
+pub use scroll_pane::ScrollPane;
 pub use scrollbar::Scrollbar;
 pub use splitter::Splitter;
 pub use text_field::{
@@ -44,7 +46,7 @@ pub use tooltip::{TooltipExt, TooltipLayer, TooltipPlacement};
 
 use std::rc::Rc;
 
-use gpui::{App, Bounds, ClickEvent, FocusHandle, Pixels, Styled, Window, px};
+use gpui::{App, Bounds, ClickEvent, FocusHandle, Pixels, Styled, Subscription, Window, px};
 
 /// A control was used: clicked, pressed with Enter or Space, or invoked by an accessibility tool.
 #[derive(Clone, Debug)]
@@ -92,6 +94,71 @@ pub(crate) fn reachable(
     window: &Window,
 ) -> Option<FocusHandle> {
     handle.filter(|handle| !disabled || handle.is_focused(window))
+}
+
+/// Calls `cancel` when Esc is pressed in this window, wherever the keyboard is, and nothing else gets the key.
+///
+/// For something that is being dragged: keep the subscription as long as the drag goes on. The keyboard is usually in the
+/// list then, which would take Esc for itself.
+pub(crate) fn on_escape(
+    window: &Window,
+    cx: &mut App,
+    cancel: impl Fn(&mut Window, &mut App) + 'static,
+) -> Subscription {
+    let here = window.window_handle();
+    cx.intercept_keystrokes(move |event, window, cx| {
+        if event.keystroke.key == "escape" && window.window_handle() == here {
+            cx.stop_propagation();
+            cancel(window, cx);
+        }
+    })
+}
+
+/// The context of the controls that choose something and have no use for Enter. In a dialog Enter is the main button's.
+pub(crate) const CHOICE: &str = "Choice";
+
+/// Sends mouse events one right after the other, without a frame in between, as a busy window or a touch pad does.
+#[cfg(test)]
+pub(crate) fn at_once(
+    events: impl IntoIterator<Item = gpui::PlatformInput>,
+    cx: &mut gpui::VisualTestContext,
+) {
+    cx.platform_window().simulate_scheduled_frame();
+    cx.update(|window, cx| {
+        for event in events {
+            window.dispatch_event(event, cx);
+        }
+    });
+}
+
+/// The events of the left button for [`at_once`]: down, a move to each place, and up at the last one if `up` says so.
+#[cfg(test)]
+pub(crate) fn press_and_move(places: &[gpui::Point<Pixels>], up: bool) -> Vec<gpui::PlatformInput> {
+    use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+    let mut events = Vec::new();
+    for (index, position) in places.iter().copied().enumerate() {
+        events.push(if index == 0 {
+            PlatformInput::MouseDown(MouseDownEvent {
+                position,
+                click_count: 1,
+                ..Default::default()
+            })
+        } else {
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            })
+        });
+    }
+    if let Some(position) = places.last().copied().filter(|_| up) {
+        events.push(PlatformInput::MouseUp(MouseUpEvent {
+            position,
+            click_count: 1,
+            ..Default::default()
+        }));
+    }
+    events
 }
 
 /// Keeps the focus ring off a small box and its text, as in WinUI. The control takes no more room in its parent.
