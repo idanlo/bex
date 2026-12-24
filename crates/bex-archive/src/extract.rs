@@ -2,8 +2,9 @@
 //!
 //! Where every file can be reached on its own (zip, plain tar), all threads take work from one list, large files first,
 //! and small neighbours in the archive are read with a single call. Where files are packed together (7z, packed tar),
-//! one thread per packed stream unpacks and the others write. Most of the time goes into creating files, not into
-//! unpacking, and Windows Defender looks at every file when it is closed, so more threads help in both cases.
+//! one thread per packed stream unpacks and the others write. With large files the time goes into unpacking and writing,
+//! and threads help. With thousands of small ones it goes into creating them and into Windows Defender, which looks at
+//! each when it is closed, a few at a time however many threads wait for it.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -32,6 +33,7 @@ use crate::{
     contents::Contents,
     error::damaged,
     format::{self, Codec, Format, stem},
+    known::temp_room,
     names::{numbered, safe_name},
     opened::{self, Access, Crc, Opened},
     options::{Ask, Conflict, ExtractOptions, Layout, Resolution, Summary},
@@ -41,7 +43,7 @@ use crate::{
     sevenz::{Blocks, NO_BLOCK},
     source::{self, Section, Source, read_exact_at},
     tar::{self, SPARSE},
-    tree::{FolderId, Item, Node, TOP, Tree, What},
+    tree::{FolderId, Item, Node, Stamp, TOP, Tree, What},
     zip,
     zone::Zone,
 };
@@ -54,9 +56,6 @@ const GAP: u64 = 64 * 1024;
 /// Files up to this size are handed to a writing thread. Together with the length of the queue this bounds the memory.
 const HANDED_OVER: u64 = 1 << 20;
 const QUEUE: usize = 64;
-/// Unpacking to more than this, and to more than so many times the size of the archive, is worth a question.
-const LARGE: u64 = 1_000_000_000;
-const LARGE_RATIO: u64 = 200;
 /// Left free on the disk.
 const RESERVE: u64 = 64 << 20;
 /// How much a packed tar may take as a temporary file, to get at single files in it.
@@ -80,7 +79,8 @@ pub(crate) fn extract(job: Extraction<'_>) -> Result<Summary> {
     let name = name.display().into_owned();
     let (mut opened, password) = unlock(&job, &name)?;
     if !job.options.only.is_empty() {
-        opened = opened.unpack_tar(job.options.encoding, UNPACKED_COPY, cancel, &mut |_| {})?;
+        let most = || UNPACKED_COPY.min(temp_room(job.places));
+        opened = opened.unpack_tar(job.options.encoding, most, cancel, &mut |_| {})?;
     }
 
     let mut problems = Problems::default();
@@ -101,18 +101,17 @@ pub(crate) fn extract(job: Extraction<'_>) -> Result<Summary> {
     let room = free.map(|free| free.saturating_sub(RESERVE));
 
     // Everything that can be asked is asked before anything is written.
-    let listed = !matches!(
-        opened.index.access,
-        Access::PackedTar(_) | Access::Single(_)
-    );
     let mut paths = Paths::new(chosen);
-    if listed {
-        let bytes = paths.count(opened.tree()).1;
-        if room.is_some_and(|room| bytes > room) {
-            return Err(Error::from(ErrorKind::NoSpace).at(&job.dest.clone().into()));
-        }
-        if is_suspicious(bytes, opened.index.packed) && !job.ask.large(bytes, opened.index.packed) {
-            return Err(Error::cancelled());
+    if !matches!(opened.index.access, Access::PackedTar(_)) {
+        // The size that a single packed file has at its end is only a hint.
+        if !matches!(opened.index.access, Access::Single(_)) {
+            let (bytes, packed) = (paths.count(&opened).1, opened.index.packed);
+            if room.is_some_and(|room| bytes > room) {
+                return Err(Error::from(ErrorKind::NoSpace).at(&job.dest.clone().into()));
+            }
+            if is_suspicious(bytes, packed) && !job.ask.large(bytes, packed) {
+                return Err(Error::cancelled());
+            }
         }
         placing.ask_before(opened.tree(), &mut paths, job.ask)?;
     }
@@ -144,14 +143,11 @@ pub(crate) fn extract(job: Extraction<'_>) -> Result<Summary> {
     }
     problems.extend(written.problems);
     paths.set_times(&contents.tree);
-    let outside = |p: &&crate::Problem| p.why == Why::Outside;
-    let outside = contents.problems.list.iter().filter(outside).count() as u64;
-
     let mut summary = Summary {
         files: written.files,
         wanted: wanted
             + if job.options.only.is_empty() {
-                outside
+                contents.refused
             } else {
                 0
             },
@@ -176,12 +172,13 @@ pub(crate) fn extract(job: Extraction<'_>) -> Result<Summary> {
 }
 
 fn is_suspicious(unpacked: u64, packed: u64) -> bool {
-    unpacked > LARGE && unpacked / LARGE_RATIO > packed
+    unpacked > opened::suspicious(packed)
 }
 
-/// One for each processor. More than that didn't help in a VM with 4 of them: Defender reads every file when it is
-/// closed, and more threads only wait longer for it (5,000 files of 1 KB: 3.5 s with 2 threads, 3.9 s with 4 and 8, 3.7 s
-/// with 16).
+/// One for each processor, for the sake of large files. With small ones the number hardly matters, because they wait for
+/// Defender (5,000 files of 1 KB in a VM with 4 processors: 3.5 s with 2 threads, 3.9 s with 4 and 8, 3.7 s with 16).
+/// `tar.exe` needs half of that, but only in System32: a copy of it in another folder is no faster than we are, with its
+/// signature or without. Program Files didn't help us either.
 fn default_threads() -> usize {
     thread::available_parallelism().map_or(4, |n| n.get().clamp(4, 16))
 }
@@ -193,7 +190,7 @@ fn unlock(job: &Extraction<'_>, name: &str) -> Result<(Opened, Option<Secret>)> 
     let mut known = job.known.clone();
     let source = match &known {
         Some(opened) => opened.source.clone(),
-        None => source::open(&job.backend, job.file, cancel)?,
+        None => source::open(&job.backend, job.file, || temp_room(job.places), cancel)?,
     };
     loop {
         let opened = match known.take() {
@@ -320,8 +317,9 @@ struct Paths {
     chosen: Option<Chosen>,
     /// What the person chose to skip.
     skipped: HashSet<Node>,
-    /// By number. `None` for folders that aren't wanted. Grows while a stream is read.
-    folders: Vec<Option<PathBuf>>,
+    /// By number, whether they are wanted. Grows while a stream is read. Without their paths, which would take most of
+    /// the memory of an extraction: a hostile archive has many long ones.
+    folders: Vec<bool>,
 }
 
 impl Paths {
@@ -334,8 +332,9 @@ impl Paths {
         }
     }
 
-    /// Files and bytes that are wanted.
-    fn count(&self, tree: &Tree) -> (u64, u64) {
+    /// Files that are wanted, and the bytes that will come of them.
+    fn count(&self, opened: &Opened) -> (u64, u64) {
+        let tree = opened.tree();
         let mut wanted: Vec<bool> = Vec::with_capacity(tree.folders.len());
         for (folder, id) in tree.folders.iter().zip(0..) {
             let above = wanted.get(folder.parent as usize).copied();
@@ -345,7 +344,9 @@ impl Paths {
         items
             .filter(|(item, id)| self.is_wanted(Node::Item(*id), wanted[item.folder as usize]))
             .fold((0, 0), |(files, bytes), (item, _)| {
-                (files + 1, item.size.saturating_add(bytes))
+                // One size that can't be true must not look like a full disk to all the others.
+                let size = opened.damage(item).map_or(item.size, |_| 0);
+                (files + 1, size.saturating_add(bytes))
             })
     }
 
@@ -361,66 +362,89 @@ impl Paths {
     fn make_folders(&mut self, tree: &Tree, out: &Out) -> Result<()> {
         for id in self.folders.len()..tree.folders.len() {
             out.check()?;
-            let folder = Node::Folder(id as FolderId);
-            let own_name = self
-                .chosen
-                .as_ref()
-                .map(|c| c.folders.get(&(id as FolderId)));
-            let path = match own_name {
-                _ if self.skipped.contains(&folder) => None,
-                None if id == TOP as usize => Some(self.root.clone()),
-                Some(Some(name)) => Some(self.root.join(name)),
-                _ if id == TOP as usize => None,
+            let node = Node::Folder(id as FolderId);
+            let above = match id {
+                0 => self.chosen.is_none(),
                 // Folders are in the tree after the ones they are in.
-                _ => self.folders[tree.folders[id].parent as usize]
-                    .as_ref()
-                    .map(|above| above.join(tree.folder_name(id as FolderId))),
+                _ => self.folders[tree.folders[id].parent as usize],
             };
-            if let Some(path) = path.as_ref().filter(|path| **path != self.root) {
-                match fs::create_dir(path) {
-                    Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
-                        out.failed(|| tree.path(folder), e.into())?;
-                    }
-                    _ => {}
-                }
+            let wanted = self.is_wanted(node, above);
+            self.folders.push(wanted);
+            if !wanted || id == TOP as usize {
+                continue;
             }
-            self.folders.push(path);
+            match fs::create_dir(self.folder(tree, id as FolderId)) {
+                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
+                    out.failed(|| tree.path(node), e.into())?;
+                }
+                _ => {}
+            }
         }
         Ok(())
     }
 
+    /// Whether a file is wanted. Its folder must have been made.
+    fn wants(&self, tree: &Tree, id: u32) -> bool {
+        let folder = tree.items[id as usize].folder as usize;
+        let with_folder = self.folders.get(folder).copied().unwrap_or(false);
+        self.is_wanted(Node::Item(id), with_folder)
+    }
+
     /// Where a file goes, and its name. `None` if it isn't wanted.
     fn file<'t>(&'t self, tree: &'t Tree, id: u32) -> Option<(PathBuf, &'t str)> {
-        let item = &tree.items[id as usize];
-        if self.skipped.contains(&Node::Item(id)) {
+        if !self.wants(tree, id) {
             return None;
         }
-        if let Some(name) = self
+        let own_name = self
             .chosen
             .as_ref()
-            .and_then(|chosen| chosen.items.get(&id))
-        {
+            .and_then(|chosen| chosen.items.get(&id));
+        if let Some(name) = own_name {
             return Some((self.root.join(name), name));
         }
-        let folder = self.folders.get(item.folder as usize)?.as_ref()?;
+        let item = &tree.items[id as usize];
         let name = tree.item_name(item);
-        Some((folder.join(name), name))
+        let mut path = self.folder(tree, item.folder);
+        path.push(name);
+        Some((path, name))
+    }
+
+    /// Where a wanted folder goes.
+    fn folder(&self, tree: &Tree, mut id: FolderId) -> PathBuf {
+        let mut names = Vec::new();
+        while id != TOP {
+            // One that somebody picked comes without the folders above it.
+            if let Some(name) = self.chosen.as_ref().and_then(|c| c.folders.get(&id)) {
+                names.push(&**name);
+                break;
+            }
+            names.push(tree.folder_name(id));
+            id = tree.folders[id as usize].parent;
+        }
+        let mut path = self.root.clone();
+        path.extend(names.iter().rev());
+        path
     }
 
     /// Times and attributes of the folders, now that nothing changes in them any more. From the inside out.
     fn set_times(&self, tree: &Tree) {
-        for (folder, path) in tree.folders.iter().zip(&self.folders).rev() {
-            let Some(path) = path.as_ref().filter(|path| **path != self.root) else {
+        for (id, wanted) in self.folders.iter().enumerate().skip(1).rev() {
+            if !wanted {
                 continue;
-            };
+            }
+            let folder = &tree.folders[id];
             let hidden = folder.attrs.contains(bex_core::entry::Attrs::HIDDEN);
-            let hide = || {
-                let path = LocalPath::from_path(path).ok_or(ErrorKind::NotFound)?;
-                bex_platform::legacy::set_hidden(&path, true)
-            };
-            if let Err(e) = set_folder_time(path, folder.stamp.time()) {
+            if folder.stamp == Stamp::Unknown && !hidden {
+                continue; // most of them: they are only in the archive as a part of paths
+            }
+            let path = self.folder(tree, id as FolderId);
+            if let Err(e) = set_folder_time(&path, folder.stamp.time()) {
                 log::debug!("the time of an extracted folder could not be set: {e}");
             }
+            let hide = || {
+                let path = LocalPath::from_path(&path).ok_or(ErrorKind::NotFound)?;
+                bex_platform::legacy::set_hidden(&path, true)
+            };
             if hidden && let Err(e) = hide() {
                 log::debug!("an extracted folder could not be hidden: {e}");
             }
@@ -625,7 +649,7 @@ impl<'a> Run<'a> {
             _ => {}
         }
         let tree = opened.tree();
-        let (files, bytes) = paths.count(tree);
+        let (files, bytes) = paths.count(opened);
         stats.add_total(files, bytes);
         stats.finish_total();
         paths.make_folders(tree, self.out)?;
@@ -674,8 +698,14 @@ impl<'a> Run<'a> {
         let mut jobs = Vec::with_capacity(tree.items.len());
         for (item, id) in tree.items.iter().zip(0..) {
             if item.what == What::Link {
-                if paths.file(tree, id).is_some() {
+                if paths.wants(tree, id) {
                     self.out.left_out(tree.path(Node::Item(id)));
+                }
+                continue;
+            }
+            if let Some(damage) = opened.damage(item) {
+                if paths.wants(tree, id) {
+                    self.out.failed(|| tree.path(Node::Item(id)), damage)?;
                 }
                 continue;
             }
@@ -690,7 +720,7 @@ impl<'a> Run<'a> {
         if zip {
             self.bound_zip_entries(tree, &mut jobs, opened.source.len(), paths)?;
         }
-        jobs.retain(|job| paths.file(tree, job.id).is_some());
+        jobs.retain(|job| paths.wants(tree, job.id));
 
         let mut work = Vec::new();
         let mut large = Vec::new();
@@ -796,7 +826,7 @@ impl<'a> Run<'a> {
         }
         if !bad.is_empty() {
             for &id in &bad {
-                if paths.file(tree, id).is_some() {
+                if paths.wants(tree, id) {
                     let what = damaged("its data overlaps that of another file");
                     self.out.failed(|| tree.path(Node::Item(id)), what)?;
                 }
@@ -949,7 +979,7 @@ impl<'a> Run<'a> {
         let mut wanted: Vec<Vec<u32>> = vec![Vec::new(); blocks.count()];
         let mut empty = Vec::new();
         for (item, id) in tree.items.iter().zip(0..) {
-            if paths.file(tree, id).is_none() {
+            if !paths.wants(tree, id) {
                 continue;
             }
             if item.what == What::Link {
@@ -1091,10 +1121,10 @@ impl<'a> Run<'a> {
     }
 
     /// Asks once if a stream unpacks to suspiciously much.
-    fn check_size(&self, asked: &mut bool, packed: u64, ask: &dyn Ask) -> Result<()> {
-        if !*asked && is_suspicious(self.out.bytes(), packed) {
+    fn check_size(&self, asked: &mut bool, size: u64, packed: u64, ask: &dyn Ask) -> Result<()> {
+        if !*asked && is_suspicious(size, packed) {
             *asked = true;
-            if !ask.large(self.out.bytes(), packed) {
+            if !ask.large(size, packed) {
                 return Err(self.out.stop(Error::cancelled()));
             }
         }
@@ -1112,6 +1142,8 @@ impl<'a> Run<'a> {
         let mut contents = tar::contents();
         let cancel = self.out.ctl().cancel_flag();
         let mut asked = false;
+        // What the headers announce, and not what has been written: the next file can be a terabyte.
+        let mut announced = 0u64;
         let mut hard_links = Vec::new();
         self.with_writers(|writers| {
             let encoding = job.options.encoding;
@@ -1122,11 +1154,16 @@ impl<'a> Run<'a> {
                 cancel,
                 &mut |contents, id, reader| {
                     self.out.check()?;
-                    self.check_size(&mut asked, opened.source.len(), job.ask)?;
                     let tree = &contents.tree;
                     paths.make_folders(tree, self.out)?;
+                    if !paths.wants(tree, id) {
+                        return Ok(());
+                    }
+                    let item = &tree.items[id as usize];
+                    announced = announced.saturating_add(item.size);
+                    self.check_size(&mut asked, announced, opened.source.len(), job.ask)?;
                     self.out.ctl().stats.add_total(1, 0);
-                    match tree.items[id as usize].what {
+                    match item.what {
                         What::File => self.hand_over(tree, id, paths, reader, writers),
                         What::Link => {
                             self.out.left_out(tree.path(Node::Item(id)));
@@ -1145,14 +1182,17 @@ impl<'a> Run<'a> {
         paths.make_folders(tree, self.out)?; // empty ones at the end
         for (id, original) in hard_links {
             self.out.check()?;
-            let (Some((to, _)), Some((from, _))) =
-                (paths.file(tree, id), paths.file(tree, original))
-            else {
+            let Some((to, _)) = paths.file(tree, id) else {
                 continue;
             };
             let item = &tree.items[id as usize];
-            let copied = fs::File::open(from)
-                .map_err(Error::from)
+            let copied = paths
+                .file(tree, original)
+                .ok_or_else(|| {
+                    let why = "the file that it is another name for was left out";
+                    Error::from(ErrorKind::NotFound).with_text(why)
+                })
+                .and_then(|(from, _)| Ok(fs::File::open(from)?))
                 .and_then(|mut from| {
                     self.out
                         .large(&to, tree.item_name(item), item, Some(item.size), &mut from)
@@ -1219,8 +1259,9 @@ struct Asking<'a, R> {
 
 impl<R: Read> Read for Asking<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let size = self.run.out.bytes();
         self.run
-            .check_size(&mut self.asked, self.packed, self.ask)
+            .check_size(&mut self.asked, size, self.packed, self.ask)
             .map_err(crate::error::into_io)?;
         self.inner.read(buf)
     }

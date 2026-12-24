@@ -415,6 +415,23 @@ pub(crate) fn is_plain(item: &Item) -> bool {
     item.flags & ENCRYPTED == 0 && matches!(item.method, STORED | DEFLATED)
 }
 
+/// What is wrong with an entry that claims what can't be, in an archive of some length.
+pub(crate) fn damage(item: &Item, archive: u64) -> Option<Error> {
+    let end = item.at.checked_add(item.packed);
+    if end.is_none_or(|end| end > archive) {
+        return Some(damaged("the file ends too early"));
+    }
+    let possible = match item.method {
+        STORED if item.flags & ENCRYPTED == 0 => item.size == item.packed,
+        STORED => item.size <= item.packed,
+        // The shortest thing it can say is two bits long and stands for 258 bytes.
+        DEFLATED => item.size <= item.packed.saturating_mul(1032),
+        // Bzip2 makes 47 MB of the same byte into 40 bytes, and nothing does better.
+        _ => item.size <= item.packed.saturating_mul(2_000_000),
+    };
+    (!possible).then(|| damaged("its size can't be true"))
+}
+
 /// The packed data of an entry.
 pub(crate) fn packed(source: &Arc<dyn Source>, item: &Item) -> Result<Section> {
     let at = data_at(&**source, item)?;
@@ -558,10 +575,10 @@ struct Alone {
 
 impl Alone {
     fn new(source: &Arc<dyn Source>, item: &Item) -> Result<Self> {
-        let entry = data_at(&**source, item)? - item.at + item.packed;
-        if item.at + entry > source.len() {
-            return Err(damaged("the file ends too early"));
-        }
+        let entry = (data_at(&**source, item)? - item.at).checked_add(item.packed);
+        let entry = entry
+            .filter(|entry| *entry <= source.len() - item.at)
+            .ok_or_else(|| damaged("the file ends too early"))?;
         let mut fixed = [0; CENTRAL_LEN];
         read_exact_at(&**source, item.record, &mut fixed)?;
         let variable = usize::from(u16_at(&fixed, 28)) + usize::from(u16_at(&fixed, 30));

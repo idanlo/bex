@@ -169,6 +169,20 @@ fn text(len: usize, seed: u64) -> Vec<u8> {
     data
 }
 
+/// Data that doesn't pack.
+fn random(len: usize) -> Vec<u8> {
+    let mut x = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x.to_le_bytes()
+    };
+    let mut data: Vec<u8> = (0..len.div_ceil(8)).flat_map(|_| next()).collect();
+    data.truncate(len);
+    data
+}
+
 fn inside(file: &Location, inner: &str) -> Location {
     Location::Archive {
         file: Arc::new(file.clone()),
@@ -575,12 +589,13 @@ fn bombs() {
     assert_eq!(bench.files("out/bomb").len(), 1);
     assert_eq!(summary.problems.len(), 22);
 
-    // More than there is room for.
+    // More than there is room for. Data that doesn't pack, so that the size is one it could have.
+    let random = random(1_200_000);
     let mut huge = Raw::default();
     huge.add(RawEntry {
         name: b"huge",
-        data: b"x",
-        size: Some(4_000_000_000),
+        data: &random,
+        size: Some(1_200_000_000),
         ..RawEntry::default()
     });
     let huge = huge.finish();
@@ -622,6 +637,245 @@ fn bombs() {
         assert_eq!(error.kind(), ErrorKind::NoSpace, "{name}");
         assert!(poor.files("out").is_empty());
     }
+}
+
+#[test]
+fn a_size_that_cannot_be_true_costs_one_file() {
+    let mut raw = Raw::default().file("good.txt", b"good");
+    raw.add(RawEntry {
+        name: b"liar",
+        data: b"x",
+        size: Some(4_000_000_000),
+        ..RawEntry::default()
+    });
+    // Not enough for the liar, and nothing to ask about.
+    let bench = Bench::with_space(1 << 30);
+    let file = bench.archive("a.zip", &raw.file("also good.txt", b"good").finish());
+    let summary = bench.extract(&file, Layout::Here);
+    assert_eq!((summary.files, summary.wanted), (2, 3));
+    assert_eq!(summary.problems.len(), 1);
+    assert_eq!(summary.problems[0].path, "liar");
+    assert_eq!(bench.files("out").len(), 2);
+    let error = bench.read(&inside(&file, "liar"), None).unwrap_err();
+    assert!(is_damaged(&error));
+}
+
+/// A file that is one hole: nothing of it is in the archive.
+fn hole(tar: &mut ::tar::Builder<Vec<u8>>, name: &str, size: u64) {
+    let mut header = ::tar::Header::new_gnu();
+    header.set_entry_type(::tar::EntryType::GNUSparse);
+    header.set_size(0);
+    let mut number = [0; 12];
+    number[0] = 0x80; // not in octal
+    number[4..].copy_from_slice(&size.to_be_bytes());
+    let gnu = header.as_gnu_mut().unwrap();
+    gnu.name[..name.len()].copy_from_slice(name.as_bytes());
+    gnu.realsize = number;
+    gnu.sparse[0].offset = number;
+    gnu.sparse[0].numbytes = *b"00000000000\0";
+    header.set_cksum();
+    tar.append(&header, &b""[..]).unwrap();
+}
+
+fn add(tar: &mut ::tar::Builder<Vec<u8>>, name: &str, data: &[u8]) {
+    let mut header = ::tar::Header::new_gnu();
+    header.set_size(data.len() as u64);
+    header.as_gnu_mut().unwrap().name[..name.len()].copy_from_slice(name.as_bytes());
+    header.set_cksum();
+    tar.append(&header, data).unwrap();
+}
+
+#[test]
+fn holes_cost_nothing_to_look_at() {
+    let mut tar = ::tar::Builder::new(Vec::new());
+    add(&mut tar, "before", b"1");
+    hole(&mut tar, "hole", 1 << 62);
+    hole(&mut tar, "small hole", 100_000);
+    add(&mut tar, "after", b"2");
+    let tar = tar.into_inner().unwrap();
+    for (name, bytes) in [
+        ("a.tar", tar.clone()),
+        ("b.tar.gz", pack(Codec::Gzip, &tar)),
+    ] {
+        let bench = Bench::new();
+        let file = bench.archive(name, &bytes);
+        let started = Instant::now();
+        let sizes = bench.list(&inside(&file, "")).unwrap();
+        let sizes: Vec<_> = sizes.iter().map(|entry| entry.size).collect();
+        assert_eq!(sizes, [1, 1, 1 << 62, 100_000], "{name}");
+        // Read as far as somebody wants to, and no further.
+        let start = bench.read(&inside(&file, "hole"), Some(0..10)).unwrap();
+        assert_eq!(start, [0; 10], "{name}");
+        assert_eq!(bench.read(&inside(&file, "after"), None).unwrap(), b"2");
+        let small = bench.read(&inside(&file, "small hole"), None).unwrap();
+        assert_eq!(small, vec![0; 100_000]);
+        assert!(started.elapsed() < Duration::from_secs(5), "{name}");
+        // The disk is too small for it, whatever somebody says.
+        let yes = Answers {
+            large: true,
+            ..Answers::default()
+        };
+        let error = bench
+            .extract_with(&file, &ExtractOptions::default(), &yes, &JobCtl::new())
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::NoSpace, "{name}");
+        assert!(bench.files("out").is_empty());
+    }
+}
+
+#[test]
+fn a_large_file_in_a_packed_tar_is_asked_about_before_it_is_written() {
+    let mut tar = ::tar::Builder::new(Vec::new());
+    add(&mut tar, "before", b"1");
+    hole(&mut tar, "large", 3 << 30);
+    let bench = Bench::new();
+    let file = bench.archive("a.tgz", &pack(Codec::Gzip, &tar.into_inner().unwrap()));
+    let started = Instant::now();
+    let error = bench
+        .extract_with(
+            &file,
+            &ExtractOptions::default(),
+            &Answers::default(),
+            &JobCtl::new(),
+        )
+        .unwrap_err();
+    assert!(error.is_cancelled());
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(bench.files("out").is_empty());
+}
+
+#[test]
+fn a_refused_file_does_not_hide_the_ones_after_it() {
+    let mut tar = ::tar::Builder::new(Vec::new());
+    add(&mut tar, "before", b"1");
+    add(&mut tar, "../large", &random(20 << 20));
+    add(&mut tar, "after", b"2");
+    let bench = Bench::new();
+    let file = bench.archive("a.tgz", &pack(Codec::Gzip, &tar.into_inner().unwrap()));
+    let summary = bench.extract(&file, Layout::Here);
+    assert_eq!((summary.files, summary.problems.len()), (2, 1));
+    assert!(
+        !bench
+            .archives
+            .info(&file)
+            .is_some_and(|info| info.incomplete)
+    );
+}
+
+#[test]
+fn paths_without_an_end() {
+    let deep = "a/".repeat(32_000) + "b";
+    let deeper = "a/".repeat(500_000) + "b";
+    let mut raw = Raw::default().file("good", b"good");
+    for i in 0..50 {
+        let name = format!("{i}/{deep}");
+        raw = raw.file(&name, b"x");
+    }
+    let mut tar = ::tar::Builder::new(Vec::new());
+    add(&mut tar, "good", b"good");
+    for i in 0..5 {
+        let mut header = ::tar::Header::new_gnu();
+        header.set_size(1);
+        let name = format!("{i}/{deeper}");
+        tar.append_data(&mut header, name, &b"x"[..]).unwrap();
+    }
+    for (name, bytes, refused) in [
+        ("a.zip", raw.finish(), 50),
+        ("b.tgz", pack(Codec::Gzip, &tar.into_inner().unwrap()), 5),
+    ] {
+        let bench = Bench::new();
+        let file = bench.archive(name, &bytes);
+        let summary = bench.extract(&file, Layout::Here);
+        assert_eq!(summary.problems.len(), refused, "{name}");
+        assert_eq!((summary.files, summary.wanted), (1, 1 + refused as u64));
+        assert!(summary.problems.iter().all(|p| p.path.len() < 1000));
+        assert_eq!(bench.files("out").len(), 1, "{name}");
+        assert_eq!(bench.list(&inside(&file, "")).unwrap().len(), 1, "{name}");
+        assert_eq!(bench.archives.info(&file).unwrap().folders, 0, "{name}");
+    }
+}
+
+#[test]
+fn a_single_file_asks_before_it_is_unpacked() {
+    let bench = Bench::new();
+    fs::write(bench.temp.path().join("out/data.txt"), "mine").unwrap();
+    let file = bench.archive("data.txt.gz", &pack(Codec::Gzip, &text(5_000_000, 1)));
+    let options = ExtractOptions {
+        layout: Layout::Here,
+        ..ExtractOptions::default()
+    };
+    let ctl = JobCtl::new();
+    let error = bench
+        .extract_with(&file, &options, &Answers::default(), &ctl)
+        .unwrap_err();
+    assert!(error.is_cancelled());
+    assert_eq!(ctl.stats.read().bytes_done, 0);
+    assert_eq!(bench.files("out")["data.txt"], Some(b"mine".to_vec()));
+}
+
+#[test]
+fn what_nobody_looks_at_is_put_away() {
+    let bench = Bench::new();
+    let tar = tar_of(&[
+        ("inner.zip", zip_of(&[("x", b"in".to_vec())])),
+        ("y", vec![1]),
+    ]);
+    let file = bench.archive("a.tgz", &pack(Codec::Gzip, &tar));
+    let inner = inside(&file, "inner.zip");
+    let known = &bench.archives.known;
+    assert_eq!(known.rest(Instant::now()), None);
+    assert_eq!(bench.list(&inside(&inner, "")).unwrap().len(), 1);
+    let copies = || {
+        let copied = |file| known.find(file).map(|archive| archive.copied());
+        (copied(&file), copied(&inner))
+    };
+    assert!(copies().0.unwrap() > 0 && copies().1.unwrap() > 0);
+    let wait = known.rest(Instant::now()).unwrap();
+    assert!(wait > Duration::from_secs(200) && wait <= Duration::from_secs(300));
+    assert!(copies().0.unwrap() > 0);
+
+    assert_eq!(known.rest(Instant::now() + Duration::from_secs(400)), None);
+    assert_eq!(copies(), (Some(0), Some(0)));
+    // What a menu shows stays, and everything can still be read.
+    assert_eq!(bench.archives.info(&file).unwrap().files, 2);
+    assert_eq!(bench.read(&inside(&inner, "x"), None).unwrap(), b"in");
+    assert!(known.rest(Instant::now()).is_some());
+
+    // Only the last few archives stay, but none without the one it is inside of.
+    let others: Vec<_> = (0..3)
+        .map(|i| bench.archive(&format!("{i}.zip"), &zip_of(&[("z", vec![1])])))
+        .collect();
+    for other in &others {
+        bench.list(&inside(other, "")).unwrap();
+        bench.read(&inside(&inner, "x"), None).unwrap();
+        assert!(copies().0.is_some() && copies().1.is_some());
+    }
+    let other = &others[2];
+
+    // Somebody closes the outer one: the inner one goes with it.
+    bench.archives.forget(&file);
+    assert_eq!(copies(), (None, None));
+    assert!(bench.archives.info(&file).is_none());
+    assert!(bench.archives.info(other).is_some());
+}
+
+#[test]
+fn copies_leave_room_on_the_disk() {
+    let bench = Bench::with_space(1000);
+    let tar = tar_of(&[
+        ("inner.zip", zip_of(&[("x", random(2000))])),
+        ("y", vec![1]),
+    ]);
+    let file = bench.archive("a.tgz", &pack(Codec::Gzip, &tar));
+    // Without a copy files are read from the start of the archive.
+    assert_eq!(bench.list(&inside(&file, "")).unwrap().len(), 2);
+    assert_eq!(bench.read(&inside(&file, "y"), None).unwrap(), [1]);
+    // An archive in it has to be taken out to be read at all.
+    let error = bench.list(&inside(&file, "inner.zip")).err();
+    assert!(error.is_some());
+    let inner = inside(&inside(&file, "inner.zip"), "");
+    let error = bench.list(&inner).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::NoSpace);
 }
 
 /// Answers and remembers what was asked.

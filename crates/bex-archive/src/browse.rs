@@ -4,7 +4,7 @@ use std::{
     io::Read,
     mem,
     ops::{ControlFlow, Range},
-    sync::Arc,
+    sync::{Arc, Weak},
     time::{Duration, Instant},
 };
 
@@ -20,8 +20,10 @@ use bex_platform::Secret;
 use parking_lot::{Mutex, MutexGuard};
 
 use crate::{
+    archives::ArchiveInfo,
     contents::Contents,
     extract::UNPACKED_COPY,
+    known::Known,
     names::Encoding,
     opened::{self, Index, Opened},
     source::{self, Source},
@@ -33,6 +35,7 @@ pub(crate) struct Browsed {
     file: Location,
     /// Of the disk, bucket or archive that the file is in.
     backend: Arc<dyn Backend>,
+    known: Weak<Known>,
     chosen: Mutex<Chosen>,
     /// Locked while the list of files is being read, so that it is read once.
     state: Mutex<State>,
@@ -53,6 +56,10 @@ struct State {
     /// Kept only where that doesn't hold a file on somebody's disk open: a file in S3, and one that was taken out of
     /// another archive.
     source: Option<Arc<dyn Source>>,
+    /// When somebody last looked at it.
+    used: Option<Instant>,
+    /// Stays when the rest is put away: a menu needs it, and it is small.
+    info: Option<ArchiveInfo>,
 }
 
 /// Rows go out together, up to this many, and before anybody notices a pause.
@@ -60,10 +67,11 @@ const ROWS: usize = 2048;
 const PAUSE: Duration = Duration::from_millis(50);
 
 impl Browsed {
-    pub fn new(file: Location, backend: Arc<dyn Backend>) -> Self {
+    pub fn new(file: Location, backend: Arc<dyn Backend>, known: Weak<Known>) -> Self {
         Self {
             file,
             backend,
+            known,
             chosen: Mutex::default(),
             state: Mutex::default(),
         }
@@ -92,8 +100,42 @@ impl Browsed {
     }
 
     /// What is known without looking at the file. Doesn't wait while the list is being read.
-    pub fn index(&self) -> Option<Arc<Index>> {
-        self.state.try_lock()?.index.clone()
+    pub fn info(&self) -> Option<ArchiveInfo> {
+        self.state.try_lock()?.info.clone()
+    }
+
+    /// Bytes on the disk for temporary files, or in memory if they are few.
+    pub fn copied(&self) -> u64 {
+        let Some(state) = self.state.try_lock() else {
+            return 0;
+        };
+        let unpacked = state
+            .index
+            .as_ref()
+            .and_then(|index| index.unpacked.as_ref());
+        let taken_out = state.source.as_ref();
+        let taken_out = taken_out.filter(|_| matches!(self.file, Location::Archive { .. }));
+        let sources = unpacked.into_iter().chain(taken_out);
+        sources.map(|source| source.len()).sum()
+    }
+
+    /// When it was used last. `None` if nothing is kept.
+    pub fn unused_since(&self) -> Option<Instant> {
+        match self.state.try_lock() {
+            Some(state) => state.used.filter(|_| state.index.is_some()),
+            None => Some(Instant::now()), // it is being read
+        }
+    }
+
+    /// Lets go of what takes room and can be made again. Not while somebody is reading the list.
+    pub fn put_away(&self) {
+        if let Some(mut state) = self.state.try_lock() {
+            let info = state.info.take();
+            *state = State {
+                info,
+                ..State::default()
+            };
+        }
     }
 
     /// For an extraction: the open archive, if the list of files is known and still right.
@@ -123,11 +165,12 @@ impl Browsed {
         };
         let source = match &state.source {
             Some(source) => source.clone(),
-            None => source::open(&self.backend, &self.file, cancel)?,
+            None => source::open(&self.backend, &self.file, || self.room(), cancel)?,
         };
         if source.len() != index.packed {
             return Ok(None);
         }
+        state.used = Some(Instant::now());
         Ok(Some(Opened::new(source, index)))
     }
 
@@ -155,7 +198,7 @@ impl Browsed {
             None => self.backend.stat(&self.file)?,
         };
         *state = State::default();
-        let source = source::open(&self.backend, &self.file, cancel)?;
+        let source = source::open(&self.backend, &self.file, || self.room(), cancel)?;
         let chosen = self.chosen();
         let name = self.file.file_name().unwrap_or_else(|| Name::from(""));
         let opened = opened::open(
@@ -165,13 +208,42 @@ impl Browsed {
             chosen.encoding,
             cancel,
         )?
-        .unpack_tar(chosen.encoding, UNPACKED_COPY, cancel, progress)?;
+        .unpack_tar(
+            chosen.encoding,
+            || UNPACKED_COPY.min(self.room()),
+            cancel,
+            progress,
+        )?;
         *state = State {
             stamp: (stat.size, stat.modified),
             index: Some(opened.index.clone()),
             source: (!matches!(self.file, Location::Local(_))).then_some(source),
+            used: Some(Instant::now()),
+            info: Some(info(&opened.index)),
         };
+        drop(state);
+        if let Some(known) = self.known.upgrade() {
+            known.has_new();
+        }
         Ok(opened)
+    }
+
+    fn room(&self) -> u64 {
+        self.known.upgrade().map_or(u64::MAX, |known| known.room())
+    }
+}
+
+fn info(index: &Index) -> ArchiveInfo {
+    let contents = &index.contents;
+    ArchiveInfo {
+        format: index.format,
+        encrypted: contents.encrypted,
+        encoding: contents.encoding,
+        incomplete: contents.incomplete,
+        files: contents.tree.items.len() as u64,
+        folders: contents.tree.folders.len() as u64 - 1,
+        bytes: contents.tree.bytes,
+        problems: contents.problems.list.clone(),
     }
 }
 
@@ -326,14 +398,13 @@ impl Backend for Browsed {
     }
 
     fn open_read(&self, at: &Location, range: Option<Range<u64>>) -> Result<Box<dyn Read + Send>> {
-        let cancel = Cancel::new();
-        let opened = self.open(false, &cancel, &mut |_| {});
+        let opened = self.open(false, &Cancel::new(), &mut |_| {});
         let opened = opened.map_err(|e| e.or_at(&self.file))?;
         match find(&opened, at).map_err(|e| e.at(at))? {
             Node::Item(id) => {
                 let password = self.chosen().password;
                 opened
-                    .open_read(id, range, password.as_ref(), &cancel)
+                    .open_read(id, range, password.as_ref())
                     .map_err(|e| e.or_at(at))
             }
             Node::Folder(_) => Err(Error::from(ErrorKind::AccessDenied).at(at)),

@@ -27,7 +27,8 @@ pub const COMMAND: Command = Command {
     about: "Extracts into a folder with the archive's name, or with --here straight into the folder. --only takes one\n\
             file or folder. A name that is taken stops it unless --conflicts says what to do; --large allows what\n\
             looks like a zip bomb. --time prints how long it took. --pause-at waits a second there, and --cancel-at\n\
-            cancels.",
+            cancels. The mark of an archive from the internet goes to every file, or with --zone risky not to\n\
+            pictures, sound, video and plain text.",
     run,
 };
 
