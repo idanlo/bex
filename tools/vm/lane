@@ -100,8 +100,18 @@ try_acquire() {
     [ -z "$only" ] || [ "$only" = "$n" ] || continue
     lock="$ROOT/$n.lock"
     if [ -d "$lock" ] && [ "$(age "$lock")" -gt "$STALE_SECONDS" ]; then
-      # Abandoned. Move it aside first so two takers cannot both win.
-      mv "$lock" "$lock.stale.$$" 2>/dev/null && rm -rf "$lock.stale.$$"
+      # Abandoned. Move it aside first so two takers cannot both win. Between the look above and the
+      # move, another taker may have put its own new lock there: on 24 Dec two owners were both told
+      # that lane 1 was theirs. So look at what was moved, and put a lock that is not old back.
+      if mv "$lock" "$lock.stale.$$" 2>/dev/null; then
+        if [ "$(age "$lock.stale.$$" 2>/dev/null || echo 0)" -gt "$STALE_SECONDS" ]; then
+          rm -rf "$lock.stale.$$"
+        elif [ ! -e "$lock" ] && mv "$lock.stale.$$" "$lock" 2>/dev/null; then
+          continue
+        else
+          rm -rf "$lock.stale.$$"
+        fi
+      fi
     fi
     if mkdir "$lock" 2>/dev/null; then
       printf '%s\n' "$owner" > "$lock/owner"
