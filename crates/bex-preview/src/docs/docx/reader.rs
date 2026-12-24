@@ -917,15 +917,16 @@ impl Table {
         } else {
             0
         };
+        let rows = self.rows.len() as u64;
         flow.blocks.push(Block::Table {
             rows: self.rows,
             header_rows: headers.min(255) as u8,
             rtl: self.rtl,
         });
-        flow.append(self.pictures);
         if self.cut {
-            goes_on(flow);
+            flow.blocks.push(Block::FirstRows(rows));
         }
+        flow.append(self.pictures);
     }
 }
 

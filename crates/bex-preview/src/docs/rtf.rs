@@ -8,6 +8,7 @@ use encoding_rs::{Encoding, MACINTOSH, UTF_8, WINDOWS_1252};
 use super::{
     cost,
     docx::{link_of, symbol},
+    parts::apart,
     rich::starts_rtl,
 };
 use crate::{
@@ -41,7 +42,7 @@ impl Provider for RtfProvider {
     }
 
     fn load(&self, _: Tier, req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> {
-        emit(Content::Blocks(read(&*req.source, &req.cancel)?.into()));
+        emit(Content::Blocks(apart(read(&*req.source, &req.cancel)?)));
         Ok(())
     }
 }
