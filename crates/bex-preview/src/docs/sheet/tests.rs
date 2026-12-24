@@ -302,3 +302,109 @@ fn what_is_no_spreadsheet() {
         }
     }
 }
+
+/// A workbook in Excel's binary format with a visible and a hidden sheet of `rows` rows: a shared text, a number and a
+/// date.
+fn xlsb(rows: u32) -> Vec<u8> {
+    fn record(out: &mut Vec<u8>, kind: u16, body: &[u8]) {
+        let low = (kind & 0x7F) as u8;
+        if kind < 0x80 {
+            out.push(low);
+        } else {
+            out.extend([low | 0x80, (kind >> 7) as u8]);
+        }
+        assert!(body.len() < 0x80);
+        out.push(body.len() as u8);
+        out.extend(body);
+    }
+    fn wide(text: &str) -> Vec<u8> {
+        let mut out = (text.encode_utf16().count() as u32).to_le_bytes().to_vec();
+        out.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        out
+    }
+    let words = |words: &[u32]| -> Vec<u8> { words.iter().flat_map(|w| w.to_le_bytes()).collect() };
+
+    let mut book = Vec::new();
+    for (i, (name, state)) in [("Binary", 0), ("Hidden", 1)].iter().enumerate() {
+        let id = wide(&format!("rId{i}"));
+        record(
+            &mut book,
+            0x9C,
+            &[words(&[*state, i as u32 + 1]), id, wide(name)].concat(),
+        );
+    }
+    record(&mut book, 0x90, &[]);
+    record(&mut book, 0x84, &[]);
+
+    let mut strings = Vec::new();
+    record(&mut strings, 0x9F, &words(&[rows, 1]));
+    record(&mut strings, 0x13, &[vec![0], wide("שלום")].concat());
+
+    let mut styles = Vec::new();
+    record(&mut styles, 0x269, &words(&[2]));
+    for format in [0u8, 14] {
+        record(&mut styles, 0x2F, &[0, 0, format, 0]);
+    }
+
+    let mut sheet = Vec::new();
+    record(&mut sheet, 0x94, &words(&[0, rows - 1, 0, 2]));
+    record(&mut sheet, 0x91, &[]);
+    for row in 0..rows {
+        record(&mut sheet, 0x00, &words(&[row]));
+        record(&mut sheet, 0x07, &words(&[0, 0, 0]));
+        let number = (f64::from(row) + 0.5).to_le_bytes();
+        record(&mut sheet, 0x05, &[&words(&[1, 0])[..], &number].concat());
+        let day = f64::from(45943 + row).to_le_bytes();
+        record(&mut sheet, 0x05, &[&words(&[2, 1])[..], &day].concat());
+    }
+    record(&mut sheet, 0x92, &[]);
+
+    let relation = |i| {
+        format!(
+            r#"<Relationship Id="rId{i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{i}.bin"/>"#
+        )
+    };
+    pack(&[
+        ("[Content_Types].xml", b"<Types/>"),
+        (
+            "xl/_rels/workbook.bin.rels",
+            format!(
+                "<Relationships>{}{}</Relationships>",
+                relation(0),
+                relation(1)
+            )
+            .as_bytes(),
+        ),
+        ("xl/workbook.bin", &book),
+        ("xl/sharedStrings.bin", &strings),
+        ("xl/styles.bin", &styles),
+        ("xl/worksheets/sheet0.bin", &sheet),
+        ("xl/worksheets/sheet1.bin", &sheet),
+    ])
+}
+
+#[test]
+fn binary_workbooks() {
+    let cancel = Cancel::new();
+    let file = xlsb(1000);
+    let doc = load(file.clone(), "a.xlsb", &cancel).unwrap();
+    let names: Vec<_> = doc
+        .sheets()
+        .iter()
+        .map(|sheet| sheet.name.clone())
+        .collect();
+    assert_eq!(names, ["Binary".into()], "the hidden one is left out");
+    assert!(!doc.sheets()[0].complete);
+    let first = &texts(&*doc, 0, 0..1)[0];
+    assert_eq!(first[..2], ["שלום", "0.5"]);
+    assert!(first[2].contains("2025"), "a date, not a number: {first:?}");
+    doc.read_to_end(0, &cancel, &mut || {}).unwrap();
+    assert_eq!(
+        (doc.sheets()[0].rows, doc.sheets()[0].complete),
+        (1000, true)
+    );
+    assert_eq!(texts(&*doc, 0, 999..1000)[0][1], "999.5");
+    for len in (0..file.len()).step_by(97) {
+        _ = load(file[..len].to_vec(), "a.xlsb", &cancel);
+    }
+}
