@@ -50,11 +50,14 @@ pub fn start_with(cx: &mut App) {
     set_default_tab(TabRequest::new(KIND), cx);
 }
 
-/// Makes this tab the one that shows S3, unless another kind does: it comes last. After [`crate::init`].
+/// Makes this tab the one that shows S3 places, until the Files tab does. After [`crate::init`].
+///
+/// It comes after Files (0) and before Storage (200), which can show what takes up space in a bucket too: somebody who
+/// opens a bucket wants to see what is in it.
 pub fn register(keyer: Arc<dyn SortKeyer>, cx: &mut App) {
     let engine = DirEngine::new(places(cx).read(cx).backends.clone(), keyer);
     register_tab_kind(
-        TabKind::new(KIND, 900, move |request, workbench, window, cx| {
+        TabKind::new(KIND, 150, move |request, workbench, window, cx| {
             let engine = engine.clone();
             let location = request.location.clone();
             Ok(cx.new(|cx| DemoTab::new(engine, location, workbench, window, cx)))

@@ -177,7 +177,8 @@ pub mod tests {
             assert_eq!(opens(r"Storage > C:\"), kind("storage", Some(r"C:\")));
             assert_eq!(opens("storage.txt"), None);
             let logs = Location::parse(LOGS).unwrap().with_conn(&ConnId::new("1"));
-            assert!(TabRequest::for_location(&logs, cx).is_some());
+            let request = TabRequest::for_location(&logs, cx).expect("somebody lists S3");
+            assert_ne!(request.kind, bex_storage_ui::KIND);
 
             let ids = |place: &str| -> Vec<_> {
                 let entries = menu_entries(&Location::parse(place).unwrap());
