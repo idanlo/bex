@@ -1727,10 +1727,46 @@ No mapped drive was available, so `Drive::remote` is only **[checked]**.
   one pending probe per server and remember the failure for 30 s.
 - OneDrive's "back up my folders" moves Desktop, Documents and Pictures. Always ask for the known folder, never build `%USERPROFILE%\Desktop`.
 - Quick Access returns pinned folders and frequent ones, and recent files. `System.Home.IsPinned` tells them apart; the snippet has the right key. **[ran]**
-- Pin and unpin with the verbs `pintohome` and `unpinfromhome`. **[inferred]** Undocumented, so also keep Bex's own list.
+- Pin and unpin with the verbs `pintohome` and `unpinfromhome`. **[ran]** Undocumented, so also keep Bex's own list.
 - Mapped drives that are offline still appear. Show them at once, grayed when the probe fails.
 - `Network` discovery is slow by design. Accept typed `\\server` and remember servers. Don't browse.
 - A mapped drive is invisible to an elevated Bex. **[inferred]** Store the UNC path (`Drive::remote`) in saved tabs.
+
+### Pins of Explorer, and bookmarks of Clover
+
+Bex shows what is pinned elsewhere (ux-spec.md, "Pins of File Explorer and Clover") and never writes to it.
+
+**Explorer.** The folder above, with `System.Home.IsPinned`, kept to items that are `SFGAO_FILESYSTEM | SFGAO_FOLDER` and not
+`SFGAO_STREAM` (a zip). Explorer keeps the list in `%APPDATA%\Microsoft\Windows\Recent\AutomaticDestinations\
+f01b4d95cf55d32a.automaticDestinations-ms`. Its format is not documented, so Bex does not read it: size and date only say
+whether the shell must be asked again. Code: `crates/bex-platform/src/win/shell/quick_access.rs`.
+
+- Pinning or unpinning changes that file within 0.04 to 0.9 s, also with the verbs `pintohome` and `unpinfromhome`. **[ran]**
+- The list comes in Explorer's order, and none of the folders is looked at: a deleted one still counts as a folder, and with
+  a pin on a server that gave no answer at all the list took 0.3 s, where a look at that folder took 21 s. **[ran]**
+- 11 pins take 30 to 60 ms on a worker, up to 250 ms on a busy PC. **[ran]**
+- Windows 10: not seen. The file manager [Files](https://github.com/files-community/Files) 3.0 reads the same property of the
+  same folder and asks for Windows 10 2004 (`QuickAccessService.cs`, `TargetPlatformMinVersion` 10.0.19041), so it should be
+  there. **[inferred]** If it is not, the log says "none of the 12 items in Quick access says whether it is pinned".
+
+**Clover** ("Chrome tabs for Explorer", ejie.me). There is no description of its files, and it was not run for this: it
+hooks into explorer.exe. What was found, from its installer taken apart (`setup_clover@3.5.4.exe` from
+[ejie.me](http://en.ejie.me/download.html), 12,424,408 bytes, Clover.exe 3.5.4.20416) and from two public pages:
+
+| Finding | Seen in |
+| --- | --- |
+| It uses Chromium's bookmarks: `BookmarkModel`, `BookmarkNode`, `bookmark\bookmark_model.cpp` | names inside Clover.exe |
+| The words of Chrome's bookmark file stand together: `bookmark_bar`, `other`, `roots`, `checksum`, `version`, `date_added`, `type`, `name`, `folder`, `children` | strings in Clover.exe |
+| The pieces of the path: `Clover`, `User Data`, `Default\`, `Bookmarks` | strings in Clover.exe |
+| Addresses are written as `file:///`, and This PC as `::{20D04FE0-...}` | strings in Clover.exe |
+| `%LOCALAPPDATA%\Clover\User Data\Default\` holds `Preferences` and `Current Tabs` in version 3.0 | [advanceduninstaller.com](https://www.advanceduninstaller.com/Clover-3_0-7f7c688fb0b755bc347bda9a4984d311-application.htm) |
+| `Bookmarks.bak` lies in the same folder: Chromium writes that beside `Bookmarks` | [shouldicleanit.com](https://shouldicleanit.com/apps/clover-bookmarks-backup) |
+
+So Bex reads `%LOCALAPPDATA%\Clover\User Data\Default\Bookmarks` as Chrome's JSON: `roots.bookmark_bar` and then
+`roots.other`, nodes of `type` `url` (with `name` and `url`) or `folder` (with `name` and `children`). **[inferred]** Nobody
+has tried it beside a real Clover. The log and "Copy diagnostic info" name the first part of that path that isn't there. Version 3.5 can also sign in to an account of its own (it has a `user.db`); whether the
+bookmarks then lie elsewhere is not known. Code: `crates/bex-platform/src/pins.rs`, which takes any of the forms
+`file:///C:/a%20b`, `file://server/share`, `C:\a` and `\\server\share`, and leaves out everything that is no folder address.
 
 ## 12. Noticing changes
 

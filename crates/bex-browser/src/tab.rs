@@ -348,7 +348,10 @@ impl FilesTab {
         match &mut self.listing {
             None => {
                 let places = Shared::of(cx).places.clone();
-                places.update(cx, |places, _| places.measure());
+                places.update(cx, |places, cx| {
+                    places.measure();
+                    places.look_outside(cx);
+                });
             }
             Some(listing) if matches!(listing.snapshot.state(), LoadState::Failed(_)) => {
                 self.try_again(cx);
@@ -594,6 +597,21 @@ impl FilesTab {
             self.slowly = None;
             self.slow = Slow::No;
         }
+        if finished {
+            let error = match listing.snapshot.state() {
+                LoadState::Failed(error) => Some(error.kind()),
+                _ => None,
+            };
+            let is_there = !matches!(error, Some(ErrorKind::NotFound | ErrorKind::Offline));
+            let at = listing.location().clone();
+            let places = Shared::of(cx).places.clone();
+            places.update(cx, |places, cx| {
+                places.was_opened(&at, is_there, cx);
+                if error == Some(ErrorKind::Other) {
+                    places.was_refused(&at, cx);
+                }
+            });
+        }
         if finished || !empty {
             self.drop_old(cx);
         }
@@ -728,6 +746,7 @@ impl FilesTab {
         }
         cx.emit(TabEvent::Title);
         cx.emit(TabEvent::Location);
+        cx.emit(TabEvent::Status); // Home counts the drives and the pins
         if self.active {
             cx.notify();
         }

@@ -54,8 +54,11 @@ pub struct NavNode {
     /// Text at the right end: "71 GB free". Beside a `meter`, which says the same, it is shown only when the whole name
     /// fits as well.
     pub detail: Option<SharedString>,
-    /// What a screen reader adds: "71 GB free of 476 GB, 85% used". Also the row's tooltip.
+    /// What a screen reader adds: "71 GB free of 476 GB, 85% used". Also the row's tooltip, before the `source`.
     pub description: Option<SharedString>,
+    /// Who put the row here, if that was another program: "Pinned in File Explorer". It ends the name for a screen reader
+    /// and the tooltip.
+    pub source: Option<SharedString>,
     /// How full a drive is, from 0 to 1. It makes the row higher and puts a meter under the name.
     pub meter: Option<f32>,
     /// What it opens is gone or does not answer. The row stays, greyed.
@@ -81,6 +84,7 @@ impl NavNode {
             icon: Some(icon.into()),
             detail: None,
             description: None,
+            source: None,
             meter: None,
             unavailable: false,
             expanded: None,
@@ -698,8 +702,17 @@ impl NavigationPane {
                 )
             });
 
+        let spoken = match &node.source {
+            Some(source) => format!("{}, {}", node.name, uncapitalized(source)).into(),
+            None => node.name.clone(),
+        };
+        let tip: Vec<&str> = [&node.description, &node.source]
+            .into_iter()
+            .flatten()
+            .map(SharedString::as_ref)
+            .collect();
         let item = div()
-            .control(node.id.clone(), Role::TreeItem, node.name.clone())
+            .control(node.id.clone(), Role::TreeItem, spoken)
             .aria_selected(selected)
             .aria_level(row.level + 1)
             .when_some(expanded, |item, open| item.aria_expanded(open))
@@ -750,8 +763,8 @@ impl NavigationPane {
                     .child(Meter::new(fraction).critical(fraction >= 0.9))
                     .into_any_element(),
             })
-            .when_some(node.description.clone(), |item, text| {
-                item.tooltip_text(node.id.clone(), text, TooltipPlacement::Right)
+            .when(!tip.is_empty(), |item| {
+                item.tooltip_text(node.id.clone(), tip.join("\n"), TooltipPlacement::Right)
             })
             .on_click(cx.listener(move |pane, event: &ClickEvent, window, cx| {
                 let open_in = if event.modifiers().control {
@@ -943,6 +956,13 @@ impl Render for NavigationPane {
             .child(self.watch_overflow(cx))
             .child(Scrollbar::vertical("nav.scrollbar", &self.scroll))
     }
+}
+
+/// "Pinned in File Explorer" as the end of a sentence: "pinned in File Explorer".
+fn uncapitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    let first = chars.next().into_iter().flat_map(char::to_lowercase);
+    first.chain(chars.as_str().chars()).collect()
 }
 
 /// Where the letter is in the name of a drive, with the space before it: "Projects (P:)", "DVD Drive (D:) SETUP".

@@ -30,6 +30,7 @@ use crate::{Ahead, BrowserServices, FilesTab, listing::Listing};
 
 mod archives;
 mod objects;
+mod pins;
 mod places;
 
 struct Fixture {

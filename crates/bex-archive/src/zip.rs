@@ -251,7 +251,10 @@ impl<'a> Record<'a> {
             && let Some((_, mut field)) = self.extras().find(|(id, _)| *id == 1)
         {
             // Zip64: only the values that didn't fit, in this order.
-            for size in sizes.iter_mut().filter(|size| **size == u32::MAX.into()) {
+            for size in sizes
+                .iter_mut()
+                .filter(|size| **size == u64::from(u32::MAX))
+            {
                 let Some((value, rest)) = field.split_at_checked(8) else {
                     break;
                 };

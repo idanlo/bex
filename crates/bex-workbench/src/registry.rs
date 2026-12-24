@@ -31,6 +31,8 @@ pub(crate) struct Registry {
     pub(crate) default_tab: Option<TabRequest>,
     pub(crate) new_tab_entries: Vec<NewTabEntries>,
     pub(crate) nav_sections: Vec<(i32, Rc<dyn NavSectionHandle>)>,
+    pub(crate) pinned_places: Option<PinnedPlaces>,
+    pub(crate) diagnostics: Vec<Diagnostics>,
     pub(crate) status_items: Vec<StatusItem>,
     pub(crate) preview: Option<PreviewFactory>,
     pub(crate) addresses: Rc<dyn AddressResolver>,
@@ -50,6 +52,8 @@ impl Default for Registry {
             default_tab: None,
             new_tab_entries: Vec::new(),
             nav_sections: Vec::new(),
+            pinned_places: None,
+            diagnostics: Vec::new(),
             status_items: Vec::new(),
             preview: None,
             addresses: Rc::new(PlainAddresses),
@@ -60,6 +64,12 @@ impl Default for Registry {
         }
     }
 }
+
+/// See [`register_pinned_places`].
+type PinnedPlaces = Rc<dyn Fn(&App) -> Vec<(SharedString, Location)>>;
+
+/// See [`register_diagnostics`].
+type Diagnostics = Rc<dyn Fn(&App) -> String>;
 
 impl Global for Registry {}
 
@@ -257,6 +267,21 @@ pub fn register_preview<V: PreviewView>(
 /// Sets what turns text in the address bar into places. Without one only full paths work, and nothing is suggested.
 pub fn register_address_resolver(resolver: impl AddressResolver, cx: &mut App) {
     cx.global_mut::<Registry>().addresses = Rc::new(resolver);
+}
+
+/// Says which folders are pinned, with the names the person knows them by, for the command palette. Called while somebody
+/// types: from memory only. Without it, the palette knows those in [`State::pinned`](bex_settings::State::pinned).
+pub fn register_pinned_places(
+    places: impl Fn(&App) -> Vec<(SharedString, Location)> + 'static,
+    cx: &mut App,
+) {
+    cx.global_mut::<Registry>().pinned_places = Some(Rc::new(places));
+}
+
+/// Adds lines to "Copy diagnostic info", each with its end. They say what helps to explain a problem, and nothing about who
+/// the person is or what files there are.
+pub fn register_diagnostics(lines: impl Fn(&App) -> String + 'static, cx: &mut App) {
+    cx.global_mut::<Registry>().diagnostics.push(Rc::new(lines));
 }
 
 /// Gives text in the address bar a meaning that [`crate::init_addresses`] doesn't know. For the crate that owns `s3://`, or

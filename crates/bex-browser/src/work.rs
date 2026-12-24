@@ -220,6 +220,11 @@ impl Work {
         cx.notify();
     }
 
+    /// Says something in the status bar for a while that is about no job.
+    pub fn tell(&mut self, text: SharedString, cx: &mut Context<Self>) {
+        self.say(text, None, cx);
+    }
+
     /// Asks what a job can't decide, once it has done everything else. One dialog at a time.
     fn ask_next(&mut self, cx: &mut Context<Self>) {
         if self.asking || self.started.is_some() {
@@ -790,7 +795,7 @@ impl Render for WorkStatus {
             .gap(metrics::SPACE_S)
             .type_list(&theme.fonts)
             .text_color(theme.colors.text_fill_color_secondary);
-        if work.started.is_some() {
+        if work.started.is_some() && work.said.is_none() {
             return line;
         }
         let running = work

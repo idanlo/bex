@@ -581,5 +581,8 @@ fn copy_diagnostics(window: &mut Window, cx: &mut App) {
             },
         );
     }
+    for lines in &Registry::get(cx).diagnostics {
+        text += &lines(cx);
+    }
     cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(text));
 }

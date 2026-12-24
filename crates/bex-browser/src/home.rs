@@ -22,7 +22,8 @@ use gpui::{
 
 use crate::{
     icons::IconHandle,
-    places::{DRIVE_ICON, DriveInfo, NEARLY_FULL, NOT_CONNECTED, PINNED_ICON, Pinned},
+    pins::{Pinned, source_text},
+    places::{DRIVE_ICON, DriveInfo, NEARLY_FULL, NOT_CONNECTED, PINNED_ICON},
     shared::Shared,
     tab::FilesTab,
     words,
@@ -125,7 +126,7 @@ impl Thing {
     fn id(&self) -> SharedString {
         match self {
             Self::Drive(drive) => format!("home.drive:{}", drive.letter).into(),
-            Self::Pinned(pinned) => format!("home.pinned:{}", pinned.name).into(),
+            Self::Pinned(pinned) => format!("home.pinned:{}", pinned.id).into(),
             Self::Recent(file, _) => format!("home.recent:{file}").into(),
         }
     }
@@ -679,7 +680,10 @@ fn pressable(
             None if !drive.drive.connected => NOT_CONNECTED.into(),
             None => SharedString::default(),
         },
-        Thing::Pinned(pinned) => pinned.inside.clone(),
+        Thing::Pinned(pinned) => match pinned.source {
+            Some(source) => format!("{}, {}", pinned.inside, source_text(source)).into(),
+            None => pinned.inside.clone(),
+        },
         Thing::Recent(file, _) => file.to_string().into(),
     };
     div()
@@ -768,15 +772,22 @@ fn tile(
             (drive.icon_large.source(), DRIVE_ICON, texts)
         }
         Thing::Pinned(pinned) => {
+            let gone = pinned.unavailable;
             let texts = div()
                 .flex()
                 .flex_col()
                 .child(
                     div()
                         .type_list(&theme.fonts)
+                        .when(gone, |name| {
+                            name.text_color(colors.text_fill_color_disabled)
+                        })
                         .child(Label::new(pinned.name.clone())),
                 )
-                .child(secondary(pinned.inside.clone()));
+                .child(secondary(match gone {
+                    true => "Not available".into(),
+                    false => pinned.inside.clone(),
+                }));
             (pinned.icon_large.source(), PINNED_ICON, texts)
         }
         Thing::Recent(_, name) => (

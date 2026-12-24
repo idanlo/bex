@@ -500,8 +500,7 @@ fn theirs(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
 }
 
 fn pin(item: &SelectedItem, cx: &App) -> MenuEntry {
-    let places = Shared::of(cx).places.clone();
-    let pinned = places.read(cx).is_pinned(&item.location);
+    let pinned = Shared::of(cx).places.read(cx).is_pinned(&item.location);
     let (id, name, icon) = if pinned {
         ("unpin", "Unpin from navigation pane", IconName::Unpin)
     } else {
@@ -511,7 +510,7 @@ fn pin(item: &SelectedItem, cx: &App) -> MenuEntry {
     MenuItem::new(id, name)
         .icon(icon)
         .on_choose(move |_, cx| {
-            places.update(cx, |places, cx| places.set_pinned(&at, !pinned, cx));
+            crate::pins::set_pinned(&at, !pinned, cx);
         })
         .into()
 }
