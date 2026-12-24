@@ -10,7 +10,9 @@ use std::sync::OnceLock;
 
 use windows::Win32::System::{
     Com::CoIncrementMTAUsage,
-    Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST},
+    Threading::{
+        GetCurrentThread, SetThreadPriority, SetThreadPriorityBoost, THREAD_PRIORITY_LOWEST,
+    },
 };
 
 /// Makes COM usable on every thread that has not chosen otherwise, for as long as Bex runs. Quick after the first call.
@@ -25,6 +27,18 @@ fn com() {
             log::error!("COM is not available for previews: {e}");
         }
     });
+}
+
+/// Keeps the calling thread from pushing the main thread aside.
+///
+/// Windows lifts a thread that is woken above the others for a moment. A worker that the main thread has just given a
+/// job would then take its processor, and the window would wait until the file is open: in a VM with four processors,
+/// 0.3 ms at each step of a held arrow key and up to 12 ms, instead of 0.05 ms.
+pub fn no_boost() {
+    // SAFETY: a handle that always means this thread.
+    if let Err(e) = unsafe { SetThreadPriorityBoost(GetCurrentThread(), true) } {
+        log::debug!("can't turn the boost off: {e}");
+    }
 }
 
 /// Puts the calling thread behind the ones that somebody waits for.
