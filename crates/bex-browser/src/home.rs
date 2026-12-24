@@ -14,9 +14,10 @@ use bex_workbench::{
     context,
 };
 use gpui::{
-    App, AppContext as _, Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement as _, Pixels, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, Window, div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement as _, Pixels, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _,
+    px,
 };
 
 use crate::{
@@ -246,10 +247,7 @@ impl FilesTab {
             count => format!("{count} {many}"),
         };
         if self.search.is_some() {
-            say(
-                "count",
-                count(self.things(cx).len(), "result", "results"),
-            );
+            say("count", count(self.things(cx).len(), "result", "results"));
         } else {
             let places = Shared::of(cx).places.read(cx);
             say("count", count(places.drives().len(), "drive", "drives"));

@@ -128,10 +128,9 @@ fn failed(location: &Location, error: &Error, places: &Places) -> Message {
     let drive = drive.map_or(name.clone(), |root| places.title(&Location::Local(root)));
     let on_server = location.local().is_some_and(|path| path.is_unc());
     match (error.kind(), error.reason()) {
-        (_, Some(Reason::NoDisk)) => Message::new(
-            format!("There's no disk in {drive}."),
-            &[Answer::TryAgain],
-        ),
+        (_, Some(Reason::NoDisk)) => {
+            Message::new(format!("There's no disk in {drive}."), &[Answer::TryAgain])
+        }
         (_, Some(Reason::Locked)) => {
             Message::new(format!("{drive} is locked."), &[Answer::TryAgain])
         }

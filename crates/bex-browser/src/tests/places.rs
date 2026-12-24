@@ -1,0 +1,393 @@
+//! Drives that come and go, folders that return, and Home.
+
+use bex_core::{Location, dir::Notice, error::Result, path::LocalPath};
+use bex_platform::{
+    Changed, Drive, DriveKind, KnownFolder, Places, Registration, VolumeInfo, WatchEvent, Watcher,
+};
+use parking_lot::Mutex;
+
+use super::*;
+use crate::tips::Part;
+
+type OnEvent = Arc<dyn Fn(WatchEvent) + Send + Sync>;
+
+/// Watches the disk in memory. The test says what has changed.
+#[derive(Clone)]
+struct Watching {
+    disk: MemBackend,
+    folders: Arc<Mutex<Vec<(LocalPath, OnEvent)>>>,
+}
+
+impl Watcher for Watching {
+    fn watch(
+        &self,
+        folder: &LocalPath,
+        on_event: Box<dyn Fn(WatchEvent) + Send + Sync>,
+    ) -> Result<Registration> {
+        if self.disk.stat(&Location::Local(folder.clone())).is_err() {
+            on_event(WatchEvent::Gone);
+            return Ok(Registration::new(|| {}));
+        }
+        let on_event: OnEvent = on_event.into();
+        self.folders.lock().push((folder.clone(), on_event.clone()));
+        let folders = self.folders.clone();
+        Ok(Registration::new(move || {
+            folders
+                .lock()
+                .retain(|(_, other)| !Arc::ptr_eq(other, &on_event));
+        }))
+    }
+}
+
+impl Watching {
+    fn is_on(&self, folder: &str) -> bool {
+        let folders = self.folders.lock();
+        folders
+            .iter()
+            .any(|(watched, _)| watched.to_string() == folder)
+    }
+
+    fn tell(&self, folder: &str, event: WatchEvent) {
+        let folders = self.folders.lock().clone();
+        for (watched, on_event) in folders {
+            if watched.to_string() == folder {
+                on_event(event.clone());
+            }
+        }
+    }
+
+    fn added(&self, folder: &str, name: &str) {
+        self.tell(
+            folder,
+            WatchEvent::Changed(vec![Notice::Added(name.into())]),
+        );
+    }
+}
+
+/// The drives that the test says there are.
+#[derive(Clone, Default)]
+struct Drives {
+    letters: Arc<Mutex<Vec<char>>>,
+    changed: Arc<Mutex<Option<Changed>>>,
+}
+
+impl Drives {
+    fn set(&self, letters: &str) {
+        *self.letters.lock() = letters.chars().collect();
+        let changed = self.changed.lock().clone();
+        if let Some(changed) = changed {
+            changed();
+        }
+    }
+}
+
+impl Places for Drives {
+    fn known_folder(&self, which: KnownFolder) -> Option<LocalPath> {
+        (which == KnownFolder::Documents).then(|| LocalPath::parse(r"C:\work").expect("a path"))
+    }
+
+    fn drives(&self) -> Vec<Drive> {
+        let drive = |letter: &char| Drive {
+            root: LocalPath::parse(&format!(r"{letter}:\")).expect("a path"),
+            kind: if *letter == 'E' {
+                DriveKind::Removable
+            } else {
+                DriveKind::Fixed
+            },
+            remote: None,
+        };
+        self.letters.lock().iter().map(drive).collect()
+    }
+
+    fn volume_info(&self, _: &LocalPath) -> Result<VolumeInfo> {
+        Err(ErrorKind::Unsupported.into())
+    }
+
+    fn on_drives_changed(&self, changed: Changed) -> Result<Registration> {
+        *self.changed.lock() = Some(changed);
+        Ok(Registration::new(|| {}))
+    }
+}
+
+/// A window with drives and a disk that is watched.
+fn world(
+    cx: &mut TestAppContext,
+    folder: &str,
+    letters: &str,
+    ahead: bool,
+    fill: impl FnOnce(&MemBackend),
+) -> (Fixture, Watching, Drives) {
+    let disk = MemBackend::new();
+    fill(&disk);
+    let watching = Watching {
+        disk: disk.clone(),
+        folders: Arc::default(),
+    };
+    let drives = Drives::default();
+    drives.set(letters);
+    let mut platform = Services::fallback();
+    platform.watcher = Arc::new(watching.clone());
+    platform.places = Arc::new(drives.clone());
+    let f = Fixture::on(cx, folder, disk, platform, ahead);
+    (f, watching, drives)
+}
+
+fn says(tab: &FilesTab, cx: &gpui::App) -> Option<String> {
+    let listing = tab.listing.as_ref()?;
+    let places = Shared::of(cx).places.read(cx);
+    crate::messages::message(listing, tab.slow, None, places).map(|message| message.text.into())
+}
+
+impl Fixture {
+    fn message(&mut self) -> Option<String> {
+        self.tab.read_with(&self.cx, says)
+    }
+
+    fn until_rows(&mut self, names: &[&str]) {
+        for _ in 0..2000 {
+            self.settle();
+            if self.names() == names {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("{:?} never becomes {names:?}", self.names());
+    }
+
+    fn until_message(&mut self, text: &str) {
+        for _ in 0..2000 {
+            self.settle();
+            if self.message().as_deref() == Some(text) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("{:?} never becomes {text:?}", self.message());
+    }
+
+    /// The name of what is selected on Home or This PC.
+    fn thing(&mut self) -> Option<String> {
+        self.tab.read_with(&self.cx, |tab, cx| {
+            let selection = tab.selection(cx);
+            let item = selection.items().first().cloned()?;
+            Some(item.location.to_string())
+        })
+    }
+
+    fn press(&mut self, id: &'static str, button: MouseButton) {
+        let bounds = self.cx.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
+        self.cx
+            .simulate_mouse_down(bounds.center(), button, Modifiers::none());
+        self.settle();
+        self.cx
+            .simulate_mouse_up(bounds.center(), button, Modifiers::none());
+        self.settle();
+    }
+
+    fn shows(&mut self, id: &'static str) -> bool {
+        self.cx.debug_bounds(id).is_some()
+    }
+}
+
+#[gpui::test]
+fn a_folder_that_returns_is_followed_again(cx: &mut TestAppContext) {
+    let sub = r"C:\work\sub";
+    let (mut f, watching, _) = world(cx, sub, "C", false, |disk| {
+        disk.add_file(&at(r"C:\work\sub\one"), vec![]);
+    });
+    assert_eq!(f.names(), ["one"]);
+    f.disk.delete(&at(r"C:\work\sub\one")).expect("deleted");
+    f.disk.delete(&at(sub)).expect("deleted");
+    watching.tell(sub, WatchEvent::Gone);
+    f.until_message("\u{201C}sub\u{201D} isn't here any more.");
+    assert!(watching.is_on(r"C:\work"), "it is waited for");
+    watching.added(r"C:\work", "other");
+    f.settle();
+    f.disk.add_file(&at(r"C:\work\sub\two"), vec![]);
+    watching.added(r"C:\work", "sub");
+    f.until_rows(&["two"]);
+    assert!(!watching.is_on(r"C:\work"), "nobody waits any more");
+    f.disk.add_file(&at(r"C:\work\sub\three"), vec![]);
+    watching.added(sub, "three");
+    f.until_rows(&["three", "two"]);
+}
+
+#[gpui::test]
+fn a_stick_that_is_pulled_out(cx: &mut TestAppContext) {
+    let photos = r"E:\photos";
+    let (mut f, watching, drives) = world(cx, photos, "CE", false, |disk| {
+        disk.add_dir(&at(r"C:\work"));
+        disk.add_file(&at(r"E:\photos\beach.jpg"), vec![]);
+    });
+    assert_eq!(f.names(), ["beach.jpg"]);
+    f.disk.refuse(&at(photos), Some(ErrorKind::NotFound));
+    watching.tell(photos, WatchEvent::Gone);
+    drives.set("C");
+    f.until_message("USB Drive (E:) was removed.");
+    assert!(f.shows("files.message.action:0"));
+    f.disk.refuse(&at(photos), None);
+    drives.set("CE");
+    f.until_rows(&["beach.jpg"]);
+    assert_eq!(f.message(), None);
+    f.disk.add_file(&at(r"E:\photos\city.jpg"), vec![]);
+    watching.added(photos, "city.jpg");
+    f.until_rows(&["beach.jpg", "city.jpg"]);
+    // Home takes its place when it is asked for.
+    f.disk.refuse(&at(photos), Some(ErrorKind::NotFound));
+    watching.tell(photos, WatchEvent::Gone);
+    drives.set("C");
+    f.until_message("USB Drive (E:) was removed.");
+    f.press("files.message.action:0", MouseButton::Left);
+    assert_eq!(f.place(), "Home");
+}
+
+#[gpui::test]
+fn the_first_folder_is_read_before_the_window(cx: &mut TestAppContext) {
+    let (mut f, watching, _) = world(cx, r"C:\work", "C", true, small);
+    assert_eq!(f.names().len(), 12);
+    let lists = f.disk.calls(Op::List);
+    assert_eq!(lists, 1, "and only once");
+    f.disk.add_file(&at(r"C:\work\new"), vec![]);
+    watching.added(r"C:\work", "new");
+    f.until("the new file is there", |tab| {
+        let listing = tab.listing.as_ref();
+        listing.is_some_and(|listing| listing.snapshot.len() == 13)
+    });
+}
+
+#[gpui::test]
+fn a_name_that_is_cut_is_told_in_full(cx: &mut TestAppContext) {
+    let long = "x".repeat(300);
+    let (mut f, ..) = world(cx, r"C:\work", "C", false, |disk| {
+        disk.add_file(&at(&format!(r"C:\work\{long}")), vec![0; 2000]);
+        disk.add_file(&at(r"C:\work\short"), vec![]);
+    });
+    let tip = |f: &mut Fixture, row: usize, part: Part| {
+        let tab = f.tab.clone();
+        f.cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                let slot = tab.ready()?.snapshot.slot(row)?;
+                let bounds = tab.row_bounds(row)?;
+                let at = tab.part_at(bounds.origin + point(px(10.), px(5.)), window, cx);
+                let bounds = at.map_or(bounds, |(_, _, bounds)| bounds);
+                tab.tip_text(row, slot, part, bounds, window, cx)
+            })
+        })
+    };
+    let short = tip(&mut f, 0, Part::Name).expect("a tooltip");
+    assert!(short.starts_with("Type: "), "{short}");
+    let cut = tip(&mut f, 1, Part::Name).expect("a tooltip");
+    assert!(
+        cut.starts_with(&long) && cut.contains("Size: 1.95 KB"),
+        "{cut}"
+    );
+    assert_eq!(tip(&mut f, 1, Part::Size).as_deref(), Some("2,000 bytes"));
+    // It comes when the pointer has rested, and goes with the next move.
+    let at = f.row(0);
+    f.cx.simulate_mouse_move(at, None, Modifiers::none());
+    f.settle();
+    assert!(!f.shows("tooltip"));
+    f.cx.scheduler().advance_clock(Duration::from_millis(1100));
+    f.settle();
+    assert!(f.shows("tooltip"));
+    let away = at + point(px(500.), px(300.));
+    f.cx.simulate_mouse_move(away, None, Modifiers::none());
+    f.settle();
+    f.cx.scheduler().advance_clock(Duration::from_millis(500));
+    f.settle();
+    assert!(!f.shows("tooltip"));
+}
+
+/// Home with the drives C:, D: and E:, and `C:\work` as Documents.
+fn home(cx: &mut TestAppContext) -> (Fixture, Drives) {
+    let (mut f, _, drives) = world(cx, r"C:\work", "CDE", false, |disk| {
+        small(disk);
+        disk.add_dir(&at(r"D:\"));
+        disk.add_dir(&at(r"E:\"));
+    });
+    f.cx.update(|_, cx| {
+        AppState::update(cx, |state| {
+            state.file_opened(&at(r"C:\work\a.txt"), bex_core::entry::Time::now());
+        });
+    });
+    f.keys("alt-home");
+    f.until("the drives are there", |_| true);
+    (f, drives)
+}
+
+#[gpui::test]
+fn home_keeps_what_is_selected(cx: &mut TestAppContext) {
+    let (mut f, drives) = home(cx);
+    assert_eq!(f.place(), "Home");
+    assert_eq!(f.status(), ["3 drives", "1 pinned", "1 recent file"]);
+    f.keys("down right");
+    assert_eq!(f.thing().as_deref(), Some(r"D:\"));
+    assert_eq!(f.status()[3], "1 item selected");
+    f.keys("enter");
+    f.loaded();
+    assert_eq!(f.place(), r"D:\");
+    f.navigate(NavigateTo::Back);
+    assert_eq!(f.thing().as_deref(), Some(r"D:\"), "as it was left");
+    // Another drive in front of it changes nothing.
+    drives.set("ACDE");
+    f.until("the drive is there", |_| true);
+    assert_eq!(f.thing().as_deref(), Some(r"D:\"));
+    // A click beside the tiles clears.
+    let page = f.cx.debug_bounds("files").expect("a page");
+    let empty = point(page.center().x, page.bottom() - px(10.));
+    f.cx.simulate_click(empty, Modifiers::none());
+    f.settle();
+    assert_eq!(f.thing(), None);
+    // The start of a name finds it, also of a recent file.
+    f.keys("a . t");
+    assert_eq!(f.thing().as_deref(), Some(r"C:\work\a.txt"));
+}
+
+#[gpui::test]
+fn home_has_menus_and_sections_that_close(cx: &mut TestAppContext) {
+    let (mut f, _) = home(cx);
+    f.press("home.drive:D", MouseButton::Right);
+    assert_eq!(f.thing().as_deref(), Some(r"D:\"));
+    for id in [
+        "menu",
+        "menu.files.open",
+        "menu.files.properties",
+        "menu.pin",
+    ] {
+        assert!(f.shows(id), "{id}");
+    }
+    f.keys("escape");
+    assert!(!f.shows("menu"));
+    f.keys("shift-f10");
+    assert!(f.shows("menu"), "with the keyboard too");
+    f.keys("escape");
+    // Closed, a section is out of the way of the keyboard too, and stays closed.
+    f.press("home.drives", MouseButton::Left);
+    assert!(!f.shows("home.drive:D") && f.shows("home.drives"));
+    assert_eq!(f.thing(), None);
+    f.keys("down");
+    assert_eq!(f.thing().as_deref(), Some(r"C:\work"));
+    let state = f.cx.update(|_, cx| AppState::store(cx).get());
+    assert_eq!(state.closed_sections, ["home.drives"]);
+    f.press("home.drives", MouseButton::Left);
+    assert!(f.shows("home.drive:D"));
+}
+
+#[gpui::test]
+fn home_can_be_searched(cx: &mut TestAppContext) {
+    let (mut f, _) = home(cx);
+    let hint = f.tab.read_with(&f.cx, |tab, cx| tab.search_hint(cx));
+    assert_eq!(hint.as_deref(), Some("Search Home"));
+    let search = |f: &mut Fixture, text: Option<&str>| {
+        let tab = f.tab.clone();
+        f.cx.update(|window, cx| tab.update(cx, |tab, cx| tab.search(text, window, cx)));
+        f.settle();
+    };
+    search(&mut f, Some("WORK"));
+    assert_eq!(f.status(), ["1 result"]);
+    assert!(!f.shows("home.drive:D"));
+    f.keys("down");
+    assert_eq!(f.thing().as_deref(), Some(r"C:\work"));
+    search(&mut f, None);
+    assert!(f.shows("home.drive:D"));
+}

@@ -1,10 +1,13 @@
 //! Named threads that exist only while there is work.
 
 use std::{
-    cmp::Reverse,
+    cmp::{self, Reverse},
     collections::{BinaryHeap, VecDeque},
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -19,8 +22,8 @@ pub const IDLE: Duration = Duration::from_secs(5);
 /// One named thread that runs jobs in order. It starts with the first job and ends a few seconds after the last, so an
 /// idle Bex has no threads of its own.
 ///
-/// Clones share the thread. When the last clone is dropped, jobs that were already posted still run.
-#[derive(Clone)]
+/// Clones share the thread. When the last clone is dropped, jobs that were already posted still run, and then the thread
+/// ends without waiting for more.
 pub struct Worker(Arc<Shared>);
 
 struct Shared {
@@ -28,6 +31,25 @@ struct Shared {
     idle: Duration,
     queue: Mutex<Queue>,
     wake: Condvar,
+    /// How many [`Worker`]s there are. Without one, no job can come any more.
+    workers: AtomicUsize,
+}
+
+impl Clone for Worker {
+    fn clone(&self) -> Self {
+        self.0.workers.fetch_add(1, Ordering::Relaxed);
+        Self(self.0.clone())
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        if self.0.workers.fetch_sub(1, Ordering::AcqRel) == 1 {
+            // With the lock, the thread either sleeps already or has yet to look at the count.
+            let _queue = self.0.queue.lock();
+            self.0.wake.notify_one();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -58,6 +80,7 @@ impl Worker {
             idle,
             queue,
             wake,
+            workers: AtomicUsize::new(1),
         }))
     }
 
@@ -132,7 +155,9 @@ impl Shared {
             }
             let until = match due {
                 Some(due) => due,
-                None if now >= idle_since + self.idle => {
+                None if now >= idle_since + self.idle
+                    || self.workers.load(Ordering::Acquire) == 0 =>
+                {
                     // Still under the lock: a job posted from here on starts a new thread.
                     queue.running = false;
                     return;
@@ -151,12 +176,12 @@ impl PartialEq for Timed {
 }
 impl Eq for Timed {}
 impl PartialOrd for Timed {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+    fn partial_cmp(&self, other: &Self) -> Option<cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 impl Ord for Timed {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+    fn cmp(&self, other: &Self) -> cmp::Ordering {
         (self.due, self.order).cmp(&(other.due, other.order))
     }
 }
@@ -217,6 +242,30 @@ mod tests {
                 assert!(start.elapsed() < WAIT, "should have ended");
                 thread::sleep(Duration::from_millis(5));
             }
+        }
+    }
+
+    #[test]
+    fn ends_with_its_last_owner() {
+        let worker = Worker::new("bex-test-owner");
+        let (tx, rx) = channel();
+        let other = worker.clone();
+        worker.post(|| {});
+        let sent = tx.clone();
+        worker.post_after(Duration::from_millis(30), move || sent.send(()).unwrap());
+        let shared = Arc::downgrade(&worker.0);
+        drop(worker);
+        thread::sleep(Duration::from_millis(50));
+        assert!(other.is_running(), "a clone may still have work");
+        other.post_after(Duration::from_millis(30), move || tx.send(()).unwrap());
+        drop(other);
+        rx.recv_timeout(WAIT).unwrap();
+        rx.recv_timeout(WAIT)
+            .expect("what was posted before the end still runs");
+        let start = Instant::now();
+        while shared.strong_count() > 0 {
+            assert!(start.elapsed() < IDLE / 2, "should have ended at once");
+            thread::sleep(Duration::from_millis(5));
         }
     }
 

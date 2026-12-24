@@ -33,14 +33,18 @@ pub(crate) struct Tip {
 }
 
 impl FilesTab {
-    /// The pointer is over the list, with no button down.
+    /// The pointer moved over the list.
     pub(crate) fn pointer_over(
         &mut self,
         event: &MouseMoveEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let free = event.pressed_button.is_none() && self.renaming.is_none();
+        if event.pressed_button.is_some() {
+            self.hide_tip(cx);
+            return self.pressed_over(event, window, cx);
+        }
+        let free = self.renaming.is_none();
         let on = free
             .then(|| self.part_at(event.position, window, cx))
             .flatten()
@@ -92,7 +96,7 @@ impl FilesTab {
         }
     }
 
-    fn tip_text(
+    pub(crate) fn tip_text(
         &self,
         row: usize,
         slot: Slot,

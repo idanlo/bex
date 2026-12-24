@@ -13,6 +13,9 @@ const BLEND: Duration = Duration::from_millis(100);
 const CROSS: Duration = Duration::from_millis(1200);
 /// Work that ends sooner shows no bar, so that fast folders do not flicker.
 const WAIT: Duration = Duration::from_millis(300);
+/// How often the moving bar is drawn. Every frame would redraw the whole tab at the speed of the screen, for as long as
+/// a slow server takes, and look no better.
+const CROSS_FPS: f32 = 30.;
 /// The part of the track the moving bar covers.
 const PART: f32 = 1. / 3.;
 
@@ -83,7 +86,11 @@ impl RenderOnce for ProgressBar {
             } else {
                 track.child(fill.w(relative(PART)).with_animations(
                     ElementId::Name(format!("{}.waiting", self.id).into()),
-                    vec![Animation::new(WAIT), Animation::new(CROSS).repeat()],
+                    vec![
+                        // One step: nothing is drawn until it is over.
+                        Animation::new(WAIT).with_steps(1),
+                        Animation::new(CROSS).repeat().with_max_fps(CROSS_FPS),
+                    ],
                     |fill, stage, t| match stage {
                         0 => fill.opacity(0.),
                         _ => fill.left(relative(-PART + t * (1. + PART))),

@@ -47,9 +47,9 @@ mod rename;
 mod rows;
 mod shared;
 mod tab;
-mod tips;
 #[cfg(test)]
 mod tests;
+mod tips;
 mod words;
 mod work;
 

@@ -197,10 +197,7 @@ impl FilesTab {
 
     /// Whether a point is on the icon or the text of the name, and not in the empty part of the column.
     fn on_name(&self, at: Point<Pixels>, window: &Window, cx: &Context<Self>) -> bool {
-        matches!(
-            self.part_at(at, window, cx),
-            Some((_, Part::Name, _))
-        )
+        matches!(self.part_at(at, window, cx), Some((_, Part::Name, _)))
     }
 
     pub(crate) fn left_down(
@@ -272,6 +269,19 @@ impl FilesTab {
             _ => {}
         }
         cx.notify(); // the button is followed outside of the list too
+    }
+
+    /// The pointer moved over the list with a button down. [`follow`] does this too, also outside of the list, but only
+    /// from the next frame on, and the start of a quick drag comes before that.
+    pub(crate) fn pressed_over(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pointer.press.is_some() && self.pointer.marquee.is_none() {
+            self.pointer_moved(event, window, cx);
+        }
     }
 
     fn pointer_moved(
@@ -388,7 +398,11 @@ impl FilesTab {
         });
     }
 
-    fn left_up(&mut self, _: &MouseUpEvent, cx: &mut Context<Self>) {
+    /// The list hears it as well as [`follow`]: a tap on a touchpad is over before there is another frame.
+    pub(crate) fn left_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.pointer.press.is_none() {
+            return;
+        }
         let pointer = std::mem::take(&mut self.pointer);
         if let (None, Some(press)) = (&pointer.marquee, &pointer.press)
             && press.again
@@ -526,9 +540,9 @@ fn follow(tab: &Entity<FilesTab>, window: &mut Window) {
         }
     });
     let up = tab.clone();
-    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
         if phase.bubble() && event.button == MouseButton::Left {
-            up.update(cx, |tab, cx| tab.left_up(event, cx));
+            up.update(cx, |tab, cx| tab.left_up(event, window, cx));
         }
     });
 }

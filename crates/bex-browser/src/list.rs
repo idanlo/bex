@@ -11,7 +11,8 @@ use bex_workbench::context;
 use gpui::{
     AnyElement, Context, HighlightStyle, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Role, ScrollEvent, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledText, Window, anchored, deferred, div, prelude::FluentBuilder as _, px, uniform_list,
+    Styled as _, StyledText, Window, anchored, deferred, div, prelude::FluentBuilder as _, px,
+    uniform_list,
 };
 
 use crate::{
@@ -50,12 +51,10 @@ impl FilesTab {
             return div().into_any_element();
         };
         let (scroll, rows) = (listing.scroll.clone(), listing.snapshot.len());
-        let message = self
-            .ready()
-            .and_then(|listing| {
-                let places = Shared::of(cx).places.read(cx);
-                messages::message(listing, self.slow, self.search.as_deref(), places)
-            });
+        let message = self.ready().and_then(|listing| {
+            let places = Shared::of(cx).places.read(cx);
+            messages::message(listing, self.slow, self.search.as_deref(), places)
+        });
         let waiting = self.slow > Slow::No;
         let look = Rc::new(Look {
             columns: columns.clone(),
@@ -77,6 +76,8 @@ impl FilesTab {
             .line_height(theme.sizes.row_height)
             .size_full()
             .pt(LIST_TOP)
+            .pl(ROW_MARGIN)
+            .pr(metrics::SCROLLBAR_LANE)
         });
         self.actions(div(), cx)
             .control("files", Role::List, "Files")
@@ -101,6 +102,7 @@ impl FilesTab {
                     .on_mouse_down(MouseButton::Middle, cx.listener(Self::middle_down))
                     .on_mouse_down(MouseButton::Right, cx.listener(Self::right_down))
                     .on_mouse_up(MouseButton::Right, cx.listener(Self::right_up))
+                    .on_mouse_up(MouseButton::Left, cx.listener(Self::left_up))
                     .on_drag_move(cx.listener(Self::dragged_over))
                     .on_mouse_move(cx.listener(Self::pointer_over))
                     .on_hover(cx.listener(|tab, over: &bool, _, cx| {
@@ -150,12 +152,26 @@ impl FilesTab {
         })
     }
 
+    /// Before it asks for the rows on the screen, the list asks for the first one, twice, to see how high a row is.
+    fn only_measures(&self, range: &Range<usize>) -> bool {
+        let Some(listing) = self.old.as_ref().or(self.listing.as_ref()) else {
+            return false;
+        };
+        let shown = listing.scroll.0.borrow().last_item_size;
+        let several = shown.is_some_and(|shown| shown.item.height > self.row_height * 2.);
+        *range == (0..1) && listing.snapshot.len() > 1 && several
+    }
+
     fn render_rows(
         &mut self,
         range: Range<usize>,
         look: &Look,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        if self.only_measures(&range) {
+            let row = div().w_full().h(cx.theme().sizes.row_height);
+            return vec![row.into_any_element()];
+        }
         let prepared = self.prepare(range.clone(), cx);
         let Some(listing) = self.old.as_ref().or(self.listing.as_ref()) else {
             return Vec::new();
@@ -219,7 +235,7 @@ fn render_row(
     let RowState {
         index, selected, ..
     } = state;
-    let ids = row.ids(index);
+    let id = row.id(index);
     let radius = metrics::CONTROL_CORNER_RADIUS;
     let fill = if look.active {
         colors.bex_selection_fill
@@ -232,57 +248,47 @@ fn render_row(
         (true, false) => colors.bex_selection_fill_inactive,
     };
     let cells = look.columns.iter().map(|column| {
-        let (text, id) = match column.id {
-            "name" => (&row.name, &ids.name),
-            "modified" => (&row.modified, &ids.modified),
-            "type" => (&row.type_name, &ids.type_name),
-            _ => (&row.size, &ids.size),
+        let text = match column.id {
+            "name" => &row.name,
+            "modified" => &row.modified,
+            "type" => &row.type_name,
+            _ => &row.size,
         };
-        let cell = header::place(div(), column)
-            .flex()
-            .items_center()
-            .h_full()
-            .px(metrics::SPACE_S);
+        let cell = header::place(div(), column).h_full().px(metrics::SPACE_S);
         let cell = if column.id == "name" {
-            cell.gap(metrics::SPACE_S)
-                .child(
-                    div()
-                        .flex_none()
-                        .when(row.hidden || state.cut, |icon| icon.opacity(0.5))
-                        .child(Icon::new(row.icon.source()).size(metrics::ICON_SIZE)),
-                )
+            cell.flex()
+                .items_center()
+                .gap(metrics::SPACE_S)
+                .child(icon(row, state.cut))
                 .map(|cell| match renaming {
-                    Some(renaming) => cell.child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            // A click in the field is not a click on the row.
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                            .child(renaming.field.clone())
-                            .children(
-                                renaming
-                                    .problem
-                                    .clone()
-                                    .map(|problem| name_tip(problem, cx)),
-                            ),
-                    ),
+                    Some(renaming) => cell.child(name_field(renaming, cx)),
                     None => cell.child(name_text(text, state.matched, cx)),
                 })
         } else {
-            cell.when(column.right, |cell| cell.justify_end().tabular_digits())
+            // The text is in the cell itself, in a line as high as the row: every element less counts here.
+            cell.line_height(theme.sizes.row_height)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .when(column.right, |cell| cell.text_right().tabular_digits())
                 .text_color(colors.text_fill_color_secondary)
-                .child(Label::new(text.clone()))
+                .child(text.clone())
         };
         if look.described {
-            cell.control(id.clone(), Role::Label, text.clone())
+            let id = format!("{id}.{}", column.id);
+            cell.control(id, Role::Label, text.clone())
                 .into_any_element()
         } else {
             cell.into_any_element()
         }
     });
-    let content = div()
-        .control(ids.row.clone(), Role::ListItem, row.name.clone())
+    // Drawn over the row, so that neither takes room.
+    let frame = |color: gpui::Hsla| {
+        let frame = div().absolute().inset_0().rounded(radius);
+        frame.border_1().border_color(color)
+    };
+    div()
+        .control(id.clone(), Role::ListItem, row.name.clone())
         .aria_selected(selected)
         .aria_position_in_set(index + 1)
         .aria_size_of_set(look.row_count)
@@ -295,7 +301,8 @@ fn render_row(
         })
         .when(state.focused, |content| content.aria_active_descendant())
         .relative()
-        .size_full()
+        .w_full()
+        .h(theme.sizes.row_height)
         .flex()
         .items_center()
         .rounded(radius)
@@ -308,27 +315,42 @@ fn render_row(
                 .when(state.below, |content| content.rounded_b(px(0.)))
         })
         .hover(|style| style.bg(hover))
-        .when(state.drop, |content| {
-            content.bg(colors.bex_selection_fill_hover)
-        })
         .children(cells)
+        .when(state.drop, |content| {
+            content
+                .bg(colors.bex_selection_fill_hover)
+                .child(frame(colors.accent_fill_color_default))
+        })
         .when(state.focused && look.ring, |content| {
-            content.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(radius)
-                    .border_1()
-                    .border_color(colors.focus_stroke_color_outer),
-            )
-        });
-    div()
-        .w_full()
-        .h(theme.sizes.row_height)
-        .pl(ROW_MARGIN)
-        .pr(metrics::SCROLLBAR_LANE)
-        .child(content)
+            content.child(frame(colors.focus_stroke_color_outer))
+        })
         .into_any_element()
+}
+
+fn icon(row: &Row, cut: bool) -> AnyElement {
+    let icon = Icon::new(row.icon.source()).size(metrics::ICON_SIZE);
+    if row.hidden || cut {
+        div()
+            .flex_none()
+            .opacity(0.5)
+            .child(icon)
+            .into_any_element()
+    } else {
+        icon.into_any_element()
+    }
+}
+
+/// The name while it is being typed.
+fn name_field(renaming: &Renaming, cx: &Context<FilesTab>) -> impl IntoElement {
+    let problem = renaming.problem.clone();
+    div()
+        .min_w_0()
+        .flex_1()
+        // A click in the field is not a click on the row.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .child(renaming.field.clone())
+        .children(problem.map(|problem| name_tip(problem, cx)))
 }
 
 /// What is wrong with a name that is being typed, under its field.

@@ -27,6 +27,8 @@ use gpui::{
 
 use crate::{Ahead, BrowserServices, FilesTab, listing::Listing, shared::Shared};
 
+mod places;
+
 struct Fixture {
     cx: VisualTestContext,
     workbench: Entity<Workbench>,
@@ -38,13 +40,23 @@ struct Fixture {
 impl Fixture {
     /// A window at a folder of a disk that `fill` puts things on.
     fn new(cx: &mut TestAppContext, folder: &str, fill: impl FnOnce(&MemBackend)) -> Self {
-        // Listings come from real threads.
-        cx.executor().allow_parking();
         let disk = MemBackend::new();
         fill(&disk);
+        Self::on(cx, folder, disk, Services::fallback(), false)
+    }
+
+    /// The same with other services than the fallback. `ahead`: the folder is read before there is a window.
+    fn on(
+        cx: &mut TestAppContext,
+        folder: &str,
+        disk: MemBackend,
+        platform: Services,
+        ahead: bool,
+    ) -> Self {
+        // Listings come from real threads.
+        cx.executor().allow_parking();
         let data = tempfile::tempdir().expect("a folder for settings");
         let store = DataFolder::at(data.path());
-        let platform = Services::fallback();
         let backends = Backends::new();
         let shared: Arc<dyn bex_core::backend::Backend> = Arc::new(disk.clone());
         backends.register(Scheme::Local, move |_, _| Ok(shared.clone()));
@@ -64,7 +76,19 @@ impl Fixture {
             ops,
             archives,
         };
-        cx.update(|cx| crate::init(services, Ahead::default(), cx));
+        let ahead = if ahead {
+            let (settings, views) = (services.settings.get(), services.views.get());
+            let place = at(folder);
+            let (platform, dirs) = (&services.platform, &services.dirs);
+            let (mut ahead, places) = Ahead::start(platform, dirs, &settings, &views, Some(&place));
+            places();
+            let rows = ahead.first_rows(std::future::pending());
+            cx.foreground_executor().block_on(rows);
+            ahead
+        } else {
+            Ahead::default()
+        };
+        cx.update(|cx| crate::init(services, ahead, cx));
         let request = WindowRequest {
             tabs: vec![TabRequest::new(crate::KIND).location(at(folder))],
             ..WindowRequest::default()
@@ -373,6 +397,54 @@ fn ctrl_drags_a_selection(cx: &mut TestAppContext) {
     assert_eq!(f.selected(), ["b.txt", "f.txt"]);
     f.click(5, ctrl());
     assert_eq!(f.selected(), ["b.txt", "d.txt", "f.txt"], "and in again");
+}
+
+#[gpui::test]
+fn a_tap_and_a_quick_drag(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    let none = Modifiers::none();
+    f.click(3, none);
+    f.click(5, ctrl());
+    // Down and up again before the next frame, as touchpads do it.
+    let tap = f.row(5);
+    f.cx.simulate_mouse_down(tap, MouseButton::Left, none);
+    f.cx.simulate_mouse_up(tap, MouseButton::Left, none);
+    f.settle();
+    assert_eq!(f.selected(), ["d.txt"]);
+    // The first move is far away already.
+    let from = f.row(2) + point(px(400.), px(0.));
+    let to = f.row(4) + point(px(500.), px(0.));
+    f.cx.simulate_mouse_down(from, MouseButton::Left, none);
+    f.cx.simulate_mouse_move(to, MouseButton::Left, none);
+    assert!(
+        f.tab
+            .read_with(&f.cx, |tab, _| tab.pointer.marquee.is_some())
+    );
+    f.settle();
+    f.cx.simulate_mouse_up(to, MouseButton::Left, none);
+    f.settle();
+    assert_eq!(f.selected(), ["a.txt", "b.txt", "c.txt"]);
+}
+
+#[gpui::test]
+fn many_are_asked_about_before_they_open(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", |disk| {
+        for index in 10..30 {
+            disk.add_dir(&at(&format!(r"C:\work\{index}")));
+        }
+    });
+    let tabs = |f: &Fixture| {
+        f.workbench
+            .read_with(&f.cx, |workbench, _| workbench.tabs().len())
+    };
+    f.keys("ctrl-a enter");
+    assert!(f.cx.debug_bounds("dialog.open_many").is_some());
+    assert_eq!(tabs(&f), 1);
+    f.keys("escape");
+    assert_eq!((tabs(&f), f.selected().len()), (1, 20));
+    f.keys("home shift-down shift-down enter");
+    assert!(f.cx.debug_bounds("dialog.open_many").is_none());
+    assert!(tabs(&f) > 1, "a few just open");
 }
 
 #[gpui::test]
@@ -949,6 +1021,46 @@ mod files {
         });
         assert_eq!(f.field(), Some(("b.txt".into(), "b".into())));
         assert!(f.exists(r"C:\work\first.txt"));
+    }
+
+    #[gpui::test]
+    fn shift_tab_goes_back_and_f2_goes_round(cx: &mut TestAppContext) {
+        let mut f = Fixture::new(cx, r"C:\work", |disk| {
+            small(disk);
+            disk.add_file(&at(r"C:\work\report.final.txt"), vec![]);
+        });
+        let edits = |row: usize| {
+            move |tab: &FilesTab| {
+                let renaming = tab.renaming.as_ref();
+                renaming.is_some_and(|renaming| tab.row_of_slot(renaming.slot) == Some(row))
+            }
+        };
+        f.click(3, Modifiers::none());
+        f.keys("f2");
+        f.types("second");
+        f.keys("shift-tab");
+        f.until("the one above is edited", edits(2));
+        assert_eq!(f.field(), Some(("a.txt".into(), "a".into())));
+        assert!(f.exists(r"C:\work\second.txt"));
+        f.keys("escape");
+        // At the ends there is nothing further: the name is saved, and that is all.
+        f.click(0, Modifiers::none());
+        f.keys("f2");
+        f.keys("shift-tab");
+        f.until("nothing is edited", |tab| tab.renaming.is_none());
+        f.keys("end f2");
+        assert_eq!(
+            f.field(),
+            Some(("report.final.txt".into(), "report.final".into()))
+        );
+        let mut parts = Vec::new();
+        for _ in 0..3 {
+            f.keys("f2");
+            parts.extend(f.field().map(|field| field.1));
+        }
+        assert_eq!(parts, ["txt", "report.final.txt", "report.final"]);
+        f.keys("tab");
+        f.until("nothing is edited", |tab| tab.renaming.is_none());
     }
 
     #[gpui::test]
