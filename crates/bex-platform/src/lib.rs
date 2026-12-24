@@ -55,6 +55,8 @@ mod pool;
 pub mod process;
 mod programs;
 mod recycle_bin;
+#[cfg(any(windows, test))]
+mod refusal;
 mod secrets;
 mod shell;
 mod system;

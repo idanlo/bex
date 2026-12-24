@@ -204,7 +204,7 @@ struct Layer {
     /// A key opened it, so it does not fade in.
     at_once: bool,
     /// Until then a press can be the second one of a double click whose first one opened this question. Nobody has read it
-    /// yet, so such a press answers nothing.
+    /// yet, so such a press answers nothing, and the pause begins again with it.
     unread_until: Option<Instant>,
     entrance: Entrance,
     /// Where it was drawn last.
@@ -860,6 +860,25 @@ impl OverlayStack {
         .size_0()
     }
 
+    /// Whether a press belongs to the clicks before it. The next one after that does too: whoever clicks three times or
+    /// more in a row has not read what came up under the pointer.
+    fn is_early(&mut self, press: &MouseDownEvent, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        let over = Self::double_click_over(cx);
+        let top = self.layers.iter_mut().rfind(|layer| !layer.closing);
+        let unread = top.and_then(|layer| layer.unread_until.as_mut());
+        let answered = self.answered_until.as_mut();
+        let answered = answered.filter(|_| press.click_count > 1);
+        let mut is_early = false;
+        for until in [unread, answered].into_iter().flatten() {
+            if now < *until {
+                *until = over;
+                is_early = true;
+            }
+        }
+        is_early
+    }
+
     /// Keeps a press from a question that opened a moment ago, and from what is behind one that was just answered: see
     /// [`Layer::unread_until`] and [`OverlayStack::answered_until`].
     fn catch_press(cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -868,19 +887,9 @@ impl OverlayStack {
             |_, _, _| {},
             move |_, _, window, _| {
                 window.on_mouse_event(move |press: &MouseDownEvent, phase, window, cx| {
-                    let now = cx.background_executor().now();
-                    let is_early = |stack: &Self| {
-                        let top = stack.layers.iter().rfind(|layer| !layer.closing);
-                        let unread_until = top.and_then(|layer| layer.unread_until);
-                        let answered_until = stack.answered_until.filter(|_| press.click_count > 1);
-                        [unread_until, answered_until]
-                            .into_iter()
-                            .flatten()
-                            .any(|until| now < until)
-                    };
                     if phase == DispatchPhase::Capture
                         && stack
-                            .read_with(cx, |stack, _| is_early(stack))
+                            .update(cx, |stack, cx| stack.is_early(press, cx))
                             .unwrap_or(false)
                     {
                         window.prevent_default();
