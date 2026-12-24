@@ -514,9 +514,9 @@ fn what_an_empty_list_says(cx: &mut TestAppContext) {
         disk.edit(&at(r"C:\work\Zoo\one"), |entry| entry.attrs = Attrs::HIDDEN);
     });
     let message = |f: &mut Fixture| {
-        f.tab.read_with(&f.cx, |tab, _| {
+        f.tab.read_with(&f.cx, |tab, cx| {
             let listing = tab.listing.as_ref().expect("a folder");
-            crate::messages::message(listing, tab.slow, None).map(|message| message.text)
+            crate::messages::message(listing, tab.slow, None, cx).map(|message| message.text)
         })
     };
     assert_eq!(message(&mut f).as_deref(), Some("This folder is empty."));

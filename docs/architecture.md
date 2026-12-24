@@ -236,8 +236,8 @@ every other task of the window until the drag ends (measured: 0 timer ticks in 2
   register a factory with the workbench, so the "new tab" menu and session restore need no `match` in the workbench.
 - Tab kinds in v1: **Files** (local folders, S3, archives, Home, This PC, all through `Backend`), **Storage**,
   **Terminal**, **Settings**. An S3 bucket is a Files tab with an S3 `Location`, not its own kind. Which kind opens a
-  place is decided by the lowest `order` among those that serve it: until the Files tab serves `s3://`, a plain list
-  (`bex_s3_ui::demo`, order 150) does.
+  place is decided by the lowest `order` among those that serve it: Files (0) before Storage (200). What the lists need
+  to know about S3 beside the listing comes from `bex-s3-ui` through `bex_browser::set_elsewhere`.
 - The tab strip is horizontal at the top or vertical at the side (collapsible to icons). It is one component with two
   layouts; the setting applies to every window at once.
 - Feature crates add themselves through extension points, not by editing the workbench: tab kinds, commands,

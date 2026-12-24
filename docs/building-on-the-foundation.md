@@ -255,7 +255,7 @@ fn init(cx: &mut App) {
 
 The row of the current tab is highlighted by itself: `NavNode::location` and `TabItem::location` lead to the same key.
 `menu` gives a row its context menu, `reveal` opens the rows that lead to the current place. A drive's row has a `meter`,
-a `detail` ("71.4 GB free") and a `description` for screen readers; `crates/bex-app/src/navigation.rs` fills them.
+a `detail` ("71.4 GB free") and a `description` for screen readers; `crates/bex-browser/src/nav.rs` fills them.
 
 ## Something in the status bar
 
@@ -989,7 +989,16 @@ fn largest_first(window: &Window, cx: &mut App) {
 }
 ```
 
-- `set_quick_look` and `set_operations_ui` are the two places where `bex-app` puts something in.
+`s3://` places are its work too. What only `bex-s3-ui` knows about them, the names, the reasons why a server says no and
+the extra lines of the menus, comes in through the trait `Elsewhere`; `S3Words` in `crates/bex-app/src/tabs.rs` is the
+one that does it. Listing, downloads, uploads and deleting go through `DirEngine` and the operations like everywhere else.
+
+- `set_quick_look`, `set_operations_ui`, `set_elsewhere` and `set_place_menu` are the places where `bex-app` puts something
+  in. `init_features` in its `main.rs` calls everything in the right order, and tests start Bex with it.
+- `FilesTab::all(cx)` has the tabs of every window, for a crate whose places changed: `failure()` says why one shows a
+  message, `refresh(cx)` reads it again, `belongs_at(place, cx)` sends it elsewhere without a step to go back to.
+- Its commands `files.*` replace the ones that `bex-ops-ui` registered before. In a tab of another kind they hand on to
+  those, so Delete and Properties work in Storage as they did.
 - The tab emits `TabEvent::Selection` also when the selected file is renamed or written, so a preview is never old.
 
 ### Operations
@@ -1047,10 +1056,13 @@ of the status bar, "71.4 GB free of 476 GB", is in `place.rs` beside it.
 Most of Bex needs nothing from the three crates: `TabRequest::new("terminal").location(..)`, the commands `terminal.new`,
 `terminal.open_here`, `storage.show` and `s3.add_location`, and `Workbench::open_location` for an S3 place do it by name.
 
+`tabs.rs` is also where they hear of each other: Storage of what the operations changed (`Engine::on_change`), the Files
+tab of S3 locations that were edited or removed, and Settings of the shells and of the saved locations.
+
 ### Terminal
 
 `bex-terminal-ui`. Shells are looked for half a second after the start, on a thread. `shells(cx)` is the list for Settings,
-empty until then. `request_for_address` knows `cmd`, `powershell`, `pwsh` and `wsl`.
+empty until then, and `on_shells` calls back when they are known. `request_for_address` knows `cmd`, `powershell`, `pwsh` and `wsl`.
 
 ```rust,ignore
 // crates/bex-app/src/guide.rs
@@ -1105,8 +1117,6 @@ fn why_not(error: &Error, place: &Location, cx: &App) -> Option<(String, Vec<&'s
   ask `is_back(error, at, cx)`, and refresh a tab that shows an error; and while a listing runs, `waiting(at, cx)`, which
   has the sentence and the "Stop" for a server that is busy for more than 30 seconds.
 - `menu_entries(scope, cx)` are its lines for a row's context menu, `storage_class_name` the text of that column.
-- `demo.rs` is a plain list of an S3 place, and shows all of this in use. It is the tab for `s3://` until the Files tab
-  serves those places: its order is 150, because Storage (200) can show a bucket too and would get it otherwise.
 
 ## A bex-cli command
 

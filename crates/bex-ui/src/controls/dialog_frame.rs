@@ -95,6 +95,13 @@ impl RenderOnce for DialogFrame {
         };
         let has_body = self.message.is_some() || !self.children.is_empty();
         let single = self.buttons.len() == 1;
+        // They share the width of the dialog, which a short sentence doesn't make wide enough for their names.
+        let count = self.buttons.len() as f32;
+        let min_width = metrics::DIALOG_MIN_WIDTH.max(
+            metrics::DIALOG_BUTTON_MIN_WIDTH * count
+                + metrics::SPACE_S * (count - 1.)
+                + metrics::SPACE_XL * 2.,
+        );
         let scrolls = scroll.max_offset().y > gpui::px(0.);
 
         div()
@@ -110,7 +117,7 @@ impl RenderOnce for DialogFrame {
                     dialog.w(metrics::DIALOG_WIDE_WIDTH.min(room.width))
                 } else {
                     dialog
-                        .min_w(metrics::DIALOG_MIN_WIDTH.min(room.width))
+                        .min_w(min_width.min(room.width))
                         .max_w(metrics::DIALOG_MAX_WIDTH.min(room.width))
                 }
             })

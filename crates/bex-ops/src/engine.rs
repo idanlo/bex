@@ -399,6 +399,7 @@ impl Shared {
             eta: Mutex::default(),
             journal: Mutex::new(None),
             had: Mutex::default(),
+            takes_back: undoes.as_ref().map(|record| record.job),
             undoes: Mutex::new(undoes),
         }));
         {

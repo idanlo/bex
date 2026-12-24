@@ -343,7 +343,10 @@ impl Operations {
         window: Option<WindowId>,
         cx: &mut Context<Self>,
     ) -> Job {
-        let what = what.unwrap_or_else(|| text::what(&job.about(), &self.words).into());
+        // An undo knows how much it takes back only when it has read its journal. What it takes back has a name.
+        let what = what
+            .or_else(|| self.name_of(job.takes_back()?))
+            .unwrap_or_else(|| text::what(&job.about(), &self.words).into());
         self.remember(job.id(), what.clone());
         self.rows.insert(0, Row::new(job.clone(), what, window));
         self.refresh(cx);

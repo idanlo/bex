@@ -41,7 +41,6 @@
 
 mod combo;
 mod commands;
-pub mod demo;
 mod dialog;
 mod explain;
 mod form;
