@@ -241,7 +241,8 @@ impl ServerCertificate {
         .into_iter()
         .find(|one| format!("{one:?}") == problem)
         .unwrap_or(Problem::CertificateUntrusted);
-        Some(Self::new(&accepted.address, &der, problem, code))
+        let one = Self::new(&accepted.address, &der, problem, code);
+        Some(one.with(Evidence::from_before(&accepted.address, der)))
     }
 }
 

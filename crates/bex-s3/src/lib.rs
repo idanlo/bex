@@ -34,7 +34,7 @@ mod xml;
 
 pub use address::Pasted;
 pub use certificate::{Fault as CertificateFault, ServerCertificate, fingerprint};
-pub use decide::{Decided, Rules};
+pub use decide::{Decided, Rules, same_server};
 pub use evidence::{Cause, Evidence, Found, Step, by_itself, details};
 pub use hub::{Fetched, Refused, S3, Tested, Verdict};
 pub use issuer::{Missing, Offer, Origin, Unfetched};

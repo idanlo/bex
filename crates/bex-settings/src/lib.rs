@@ -34,7 +34,7 @@ mod store;
 
 pub use connections::{
     AcceptedCertificate, Addressing, ByItself, Connection, Connections, FetchedCertificate, Proxy,
-    SignIn, Trust,
+    SignIn, Trust, VouchedCertificate,
 };
 pub use folders::{Column, FolderView, FolderViews, ViewMode};
 pub use place::Place;

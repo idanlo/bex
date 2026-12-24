@@ -17,7 +17,7 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use bex_core::{entry::Time, location::ConnId};
 use bex_settings::{
     AcceptedCertificate, Addressing, ByItself, Connection, Connections, FetchedCertificate, Store,
-    Trust, UnknownCertificate,
+    Trust, UnknownCertificate, VouchedCertificate,
 };
 use parking_lot::Mutex;
 
@@ -56,15 +56,21 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// `CERT_TRUST_STATUS`: withdrawn, and distrusted on purpose.
 const REVOKED: u32 = 0x4;
 const DISTRUSTED: u32 = 0x400_0000;
-/// What Windows may hold against a renewal: that it doesn't know the authority, or can't ask whether it was withdrawn.
-const ONLY_UNKNOWN: u32 = 0x20 | 0x40 | 0x1_0000 | 0x20_0000 | 0x100_0000;
+/// That Windows can't ask whether a certificate was withdrawn.
+const UNCHECKED: u32 = 0x40 | 0x100_0000;
+/// What Windows may hold against a renewal: that, or that it doesn't know the authority.
+const ONLY_UNKNOWN: u32 = UNCHECKED | 0x20 | 0x1_0000 | 0x20_0000;
+
+/// So many certificates Bex fetches by itself for one address while it runs. A server that shows another one each time
+/// chooses whom that would ask.
+const MOST_FETCHED: usize = 3;
 
 /// What is known at the address that has shown a certificate.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Known {
     /// What this location accepts there.
     pub here: Vec<AcceptedCertificate>,
-    /// What other locations accept there.
+    /// What this location accepts at the other addresses of the same server, and other locations at any of them.
     pub elsewhere: Vec<AcceptedCertificate>,
     /// Windows accepted a certificate there before.
     pub vouched: bool,
@@ -75,23 +81,81 @@ pub(crate) struct Known {
 }
 
 impl Known {
-    pub fn at(address: &str, connection: &Connection, saved: &Connections) -> Self {
-        let there = |c: &Connection| {
-            let all = c.accepted.iter().filter(|one| one.address == address);
-            all.cloned().collect::<Vec<_>>()
+    pub fn at(shown: &ServerCertificate, connection: &Connection, saved: &Connections) -> Self {
+        let is_there = same_server(&shown.address, connection, saved);
+        let others = saved.connections.iter().filter(|c| c.id != connection.id);
+        let all = std::iter::once(connection).chain(others);
+        let accepted = all.clone().flat_map(|c| {
+            let all = c.accepted.iter().filter(|one| is_there(&one.address));
+            all.map(move |one| (c.id == connection.id && one.address == shown.address, one))
+        });
+        let (here, elsewhere): (Vec<_>, Vec<_>) = accepted.partition(|(is_here, _)| *is_here);
+        let only = |all: Vec<(bool, &AcceptedCertificate)>| {
+            all.into_iter().map(|(_, one)| one.clone()).collect()
         };
-        let others = saved.connections.iter();
         Self {
-            here: there(connection),
-            elsewhere: others
-                .filter(|c| c.id != connection.id)
-                .flat_map(there)
-                .collect(),
-            vouched: saved.vouched_at(address).next().is_some(),
-            asks: connection.ask_at.iter().any(|at| at == address),
-            has_file: connection.trust != Trust::System,
+            here: only(here),
+            elsewhere: only(elsewhere),
+            vouched: is_vouched(shown, connection, saved),
+            // Whoever takes trust back in one location means the server.
+            asks: all.flat_map(|c| &c.ask_at).any(|at| is_there(at)),
+            // It can also be the one that a profile or the environment names.
+            has_file: connection.trust != Trust::System || shown.evidence.chosen.is_some(),
         }
     }
+}
+
+/// Which addresses are the same server as this one, for a location: its endpoint, and all the buckets in front of it.
+/// Every bucket has an address of its own, and the server names them: if each counted for itself, whoever gets in between
+/// would only have to wait for one that nobody has opened yet.
+///
+/// Not the endpoint of another location that happens to have such a name: `test.s3.company.local` is another machine than
+/// `s3.company.local`.
+pub fn same_server(
+    address: &str,
+    connection: &Connection,
+    saved: &Connections,
+) -> impl Fn(&str) -> bool {
+    let own_of = |c: &Connection| c.endpoint.as_deref().map(crate::certificate_address);
+    let own = own_of(connection).unwrap_or_default();
+    let is_ours = address == own || is_in_front(address, &own);
+    let others: Vec<String> = saved
+        .connections
+        .iter()
+        .filter_map(own_of)
+        .filter(|other| *other != own)
+        .collect();
+    let address = address.to_owned();
+    move |other| {
+        other == address
+            || is_ours
+                && (other == own
+                    || is_in_front(other, &own) && !others.iter().any(|one| one == other))
+    }
+}
+
+/// Whether an address is that of a bucket in front of an endpoint: `https://reports.nas:9000`.
+fn is_in_front(address: &str, own: &str) -> bool {
+    let bucket = || {
+        let own = own.strip_prefix("https://")?;
+        address.strip_prefix("https://")?.strip_suffix(own)
+    };
+    !own.is_empty() && bucket().is_some_and(|bucket| bucket.len() > 1 && bucket.ends_with('.'))
+}
+
+/// Whether Windows accepted a certificate of this server until now, and this isn't just the same one at a bucket whose
+/// name isn't in it: who has its key is the server.
+fn is_vouched(shown: &ServerCertificate, connection: &Connection, saved: &Connections) -> bool {
+    let is_there = same_server(&shown.address, connection, saved);
+    let mut vouched = saved.vouched.iter().filter(|one| is_there(&one.address));
+    let is_only_the_name =
+        shown.problem == Problem::CertificateName && flags(shown) & !UNCHECKED == 0;
+    let is_known = |one: &VouchedCertificate| {
+        is_only_the_name && one.sha256 == shown.sha256 && one.address != shown.address
+    };
+    let mut any = vouched.clone().peekable();
+    any.peek().is_some()
+        && (saved.vouched_at(&shown.address).next().is_some() || !vouched.any(is_known))
 }
 
 /// What to do about a certificate that Windows refuses and nobody has accepted.
@@ -127,7 +191,7 @@ pub(crate) fn decide(
         let old = known.here.iter().find(renews);
         return old.map_or(Step::Ask, |old| Step::Renew(old.clone()));
     }
-    // This location is new, and the server isn't: it has another certificate than it had.
+    // This address is new, and the server isn't: it has another certificate than it had.
     let has_changed = !known.elsewhere.is_empty()
         && !known.elsewhere.iter().any(|one| one.sha256 == shown.sha256)
         && !known.elsewhere.iter().any(|one| renews(&one));
@@ -198,8 +262,10 @@ pub(crate) struct Deciding {
     pub known: Mutex<HashMap<ConnId, (Accepted, Links)>>,
     /// What came of fetching by itself, by the SHA-256 of the server's certificate: each is tried once while Bex runs.
     tried: Mutex<HashMap<String, Result<FetchedCertificate, Unfetched>>>,
-    /// One at a time: whoever opens the same place twice waits for the first.
-    fetching: Mutex<()>,
+    /// How often that was done for each address.
+    asked: Mutex<HashMap<String, usize>>,
+    /// One at a time for each certificate: whoever opens the same place twice waits for the first.
+    fetching: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// The locations that a certificate is being fetched for.
     checking: Mutex<HashMap<ConnId, usize>>,
     /// The certificates that were remembered since Bex started, with all that Windows said about them.
@@ -214,6 +280,7 @@ impl Deciding {
             rules: Mutex::new(Arc::new(Rules::default)),
             known: Mutex::default(),
             tried: Mutex::default(),
+            asked: Mutex::default(),
             fetching: Mutex::default(),
             checking: Mutex::default(),
             remembered: Mutex::default(),
@@ -334,6 +401,14 @@ impl Keeper {
         }
     }
 
+    /// The location's id. That of one in an open dialog may be empty.
+    fn id(&self) -> ConnId {
+        match &self.of {
+            Of::Saved(id) => id.clone(),
+            Of::Unsaved(connection) => connection.lock().conn_id(),
+        }
+    }
+
     /// What was decided for a location that isn't saved, if it was anything.
     pub fn decided(&self, before: &Connection) -> Option<Decided> {
         let Of::Unsaved(connection) = &self.of else {
@@ -350,15 +425,39 @@ impl Keeper {
     /// Whether a certificate that Windows refuses now was accepted before, and that still holds. What Bex has accepted by
     /// itself doesn't once Windows has something to say about it that is for the person to decide.
     pub fn counts(&self, shown: &ServerCertificate) -> bool {
-        if self.all.rules().unknown == UnknownCertificate::Refuse {
+        if self.refuses() {
             return false;
         }
         let Some(one) = self.accepted.find(&shown.address, &shown.sha256) else {
             return false;
         };
         let saved = self.all.store.get();
-        one.by_itself.is_none()
-            || (!is_withdrawn(shown) && saved.vouched_at(&shown.address).next().is_none())
+        let is_left_to_the_person = || {
+            // Who has chosen a file since wants what the file says.
+            is_withdrawn(shown)
+                || shown.evidence.chosen.is_some()
+                || self
+                    .connection(&saved)
+                    .is_none_or(|connection| is_vouched(shown, &connection, &saved))
+        };
+        one.by_itself.is_none() || !is_left_to_the_person()
+    }
+
+    /// Whether the settings let nobody accept a certificate that Windows refuses.
+    pub fn refuses(&self) -> bool {
+        self.all.rules().unknown == UnknownCertificate::Refuse
+    }
+
+    /// Whether everything is known already about a certificate that [`counts`](Self::counts).
+    pub fn has_seen(&self, one: &AcceptedCertificate) -> bool {
+        let key = format!("{} {}", one.address, one.sha256);
+        self.all.remembered.lock().contains_key(&key)
+    }
+
+    /// What Windows says now about a certificate that was accepted before Bex was started: for "Copy details".
+    pub fn saw(&self, shown: Arc<ServerCertificate>) {
+        let key = format!("{} {}", shown.address, shown.sha256);
+        self.all.remembered.lock().insert(key, shown);
     }
 
     /// Whether [`keep`](Self::keep) would accept a certificate. Decides nothing yet: the server has still to prove that it
@@ -369,7 +468,7 @@ impl Keeper {
             return false;
         };
         // First the certificate that is missing, if there is one to be had.
-        self.offer(shown, &connection).is_none()
+        self.offer(shown, &connection, &saved).is_none()
             && self.step(shown, &connection, &saved) != Step::Ask
     }
 
@@ -382,14 +481,21 @@ impl Keeper {
         if !is_own(&shown.address, connection) {
             return Step::Ask;
         }
-        let known = Known::at(&shown.address, connection, saved);
+        let known = Known::at(shown, connection, saved);
         decide(shown, &known, self.all.rules().unknown, Time::now())
     }
 
     /// Remembers a certificate, if that is what [`decide`] says now. Says whether the connection may be used.
     pub fn keep(&self, shown: &Arc<ServerCertificate>) -> bool {
+        if let Of::Saved(_) = &self.of {
+            // Another Bex, one that runs as administrator, may have met the server before this one.
+            self.all.store.read_again();
+        }
         // One after the other: of two servers behind one address, only one can be the first.
         let mut lists = self.all.known.lock();
+        if let Of::Saved(id) = &self.of {
+            self.all.lists_in(&mut lists, id);
+        }
         let saved = self.all.store.get();
         let Some(connection) = self.connection(&saved) else {
             return false;
@@ -427,9 +533,9 @@ impl Keeper {
             }
         }
         drop(lists);
-        let key = format!("{} {}", shown.address, shown.sha256);
-        self.all.remembered.lock().insert(key, shown.clone());
+        self.saw(shown.clone());
         if let Of::Saved(id) = &self.of {
+            self.all.store.flush();
             self.all.tell(id);
         }
         true
@@ -437,10 +543,15 @@ impl Keeper {
 
     /// What to fetch before anybody decides about a certificate: the one of its issuer, if the server leaves that out, the
     /// server's own certificate says where it is, and nobody has tried yet.
-    fn offer(&self, shown: &ServerCertificate, connection: &Connection) -> Option<Offer> {
+    fn offer(
+        &self,
+        shown: &ServerCertificate,
+        connection: &Connection,
+        saved: &Connections,
+    ) -> Option<Offer> {
         let is_wanted = self.all.rules().fetch
             && is_own(&shown.address, connection)
-            && !connection.ask_at.contains(&shown.address);
+            && !Known::at(shown, connection, saved).asks;
         let Some(Missing::At(offer)) = is_wanted.then(|| shown.missing()).flatten() else {
             return None;
         };
@@ -450,7 +561,10 @@ impl Keeper {
             return None;
         }
         let is_open = match self.all.tried.lock().get(&shown.sha256) {
-            None => true,
+            None => {
+                let asked = self.all.asked.lock().get(&shown.address).copied();
+                asked.unwrap_or_default() < MOST_FETCHED
+            }
             Some(Ok(one)) => issuer::der(one).is_some_and(|der| !self.links.has(&der)),
             Some(Err(_)) => false,
         };
@@ -460,18 +574,32 @@ impl Keeper {
     /// Fetches what is missing above a certificate that was just refused, without being asked: one request, once for each
     /// certificate while Bex runs. Says whether it is worth connecting again. Blocks for some seconds at most.
     pub fn mend(&self, shown: &ServerCertificate, proxy: Option<ureq::Proxy>, stop: &Stop) -> bool {
-        let connection = |keeper: &Self| keeper.connection(&keeper.all.store.get());
-        let Some(offer) = connection(self).and_then(|c| self.offer(shown, &c)) else {
+        let saved = self.all.store.get();
+        let offer = self
+            .connection(&saved)
+            .and_then(|connection| self.offer(shown, &connection, &saved));
+        let Some(offer) = offer else {
             return false;
         };
-        let _checking = Checking::begin(self);
-        let Ok(_alone) = stop.lock(&self.all.fetching) else {
+        let id = self.id();
+        let _checking = Checking::begin(&self.all, &id);
+        let fetching = {
+            let mut all = self.all.fetching.lock();
+            all.entry(shown.sha256.clone()).or_default().clone()
+        };
+        let Ok(_alone) = stop.lock(&fetching) else {
             return false;
         };
         let before = self.all.tried.lock().get(&shown.sha256).cloned();
         let result = match before {
             Some(result) => result,
             None => {
+                *self
+                    .all
+                    .asked
+                    .lock()
+                    .entry(shown.address.clone())
+                    .or_default() += 1;
                 let result = issuer::fetch(&offer, proxy, &stop.clone().within(PATIENCE));
                 if stop.is_set() {
                     // Somebody went elsewhere. That says nothing about the address.
@@ -514,22 +642,19 @@ impl Keeper {
 }
 
 /// While it is there, the location says that its certificate is being checked.
-struct Checking<'a>(Option<(&'a Deciding, &'a ConnId)>);
+struct Checking<'a>(&'a Deciding, &'a ConnId);
 
 impl<'a> Checking<'a> {
-    fn begin(keeper: &'a Keeper) -> Self {
-        let Of::Saved(id) = &keeper.of else {
-            return Self(None);
-        };
-        *keeper.all.checking.lock().entry(id.clone()).or_default() += 1;
-        keeper.all.tell(id);
-        Self(Some((&keeper.all, id)))
+    fn begin(all: &'a Deciding, id: &'a ConnId) -> Self {
+        *all.checking.lock().entry(id.clone()).or_default() += 1;
+        all.tell(id);
+        Self(all, id)
     }
 }
 
 impl Drop for Checking<'_> {
     fn drop(&mut self) {
-        let Some((all, id)) = self.0 else { return };
+        let Self(all, id) = *self;
         {
             let mut checking = all.checking.lock();
             if let Some(count) = checking.get_mut(id) {
@@ -550,13 +675,8 @@ fn is_own(address: &str, connection: &Connection) -> bool {
         return false;
     };
     let own = crate::certificate_address(endpoint);
-    let bucket_in_front = || {
-        let own = own.strip_prefix("https://")?;
-        let bucket = address.strip_prefix("https://")?.strip_suffix(own)?;
-        (connection.addressing == Addressing::VirtualHost && bucket.len() > 1)
-            .then(|| bucket.ends_with('.'))
-    };
-    !own.is_empty() && (address == own || bucket_in_front() == Some(true))
+    let has_buckets_in_front = connection.addressing == Addressing::VirtualHost;
+    !own.is_empty() && (address == own || has_buckets_in_front && is_in_front(address, &own))
 }
 
 #[cfg(test)]

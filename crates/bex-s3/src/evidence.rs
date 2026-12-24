@@ -39,6 +39,8 @@ pub struct Evidence {
     pub(crate) chosen: Option<usize>,
     /// The certificates that were fetched for this location before, which Windows could use to build the chain.
     pub(crate) fetched: Vec<Origin>,
+    /// Only the server's certificate is known, from an earlier start of Bex, and nothing about the connection.
+    pub(crate) is_from_before: bool,
 }
 
 /// A certificate in the chain that Windows built.
@@ -95,6 +97,16 @@ pub enum Cause {
 }
 
 impl Evidence {
+    /// What is left of a connection after Bex was started again: the certificate that was accepted.
+    pub(crate) fn from_before(address: &str, der: Vec<u8>) -> Self {
+        Self {
+            address: address.into(),
+            sent: vec![der],
+            is_from_before: true,
+            ..Self::default()
+        }
+    }
+
     /// Why there is no encryption. Not for a certificate that was refused.
     pub fn cause(&self) -> Cause {
         let code = self.failure.as_ref().and_then(|(code, _)| *code);
@@ -183,6 +195,15 @@ impl Evidence {
             let names: Vec<_> = list.iter().map(|one| name(*one)).collect();
             names.join(", ")
         };
+        if self.is_from_before {
+            let certificate = self.sent.first().map(|der| self.describe(der, true));
+            return writeln!(
+                out,
+                "\nThis certificate was accepted before Bex was started, and the server hasn't been asked again since. What \
+                 Windows said then is at the end.\n\nTHE SERVER'S CERTIFICATE\n   {}",
+                certificate.unwrap_or_default()
+            );
+        }
         let heard = &self.greeting;
         writeln!(out, "\nENCRYPTION")?;
         match heard.asked_with {
@@ -348,7 +369,7 @@ impl Evidence {
             lines.push(match &one.issuer_at[..] {
                 [] => "Address of its issuer's certificate: none in it".into(),
                 all => format!(
-                    "Address of its issuer's certificate (Bex asks there only when somebody presses for it, and only at http://): {}",
+                    "Address of its issuer's certificate (Bex asks there only at http://): {}",
                     all.join(" ")
                 ),
             });

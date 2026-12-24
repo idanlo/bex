@@ -187,7 +187,8 @@ impl S3 {
         *self.0.deciding.tell.lock() = Some(Arc::new(tell));
     }
 
-    /// Whether Bex is fetching a certificate for this location by itself, or waiting for that. Quick.
+    /// Whether Bex is fetching a certificate for this location by itself, or waiting for that. One that is being tested
+    /// before it is saved has an empty id. Quick.
     pub fn is_checking(&self, id: &ConnId) -> bool {
         self.0.deciding.is_checking(id)
     }
@@ -294,7 +295,13 @@ impl S3 {
         })?;
         let mut open = self.0.open.lock();
         let shared = match open.get(conn) {
-            Some((with, shared)) if is_as_it_was(with, connection) => shared.clone(),
+            Some((with, shared)) if is_as_it_was(with, connection) => {
+                if with.accepted != connection.accepted || with.fetched != connection.fetched {
+                    // Another Bex may have changed them on the disk.
+                    self.0.deciding.lists(conn);
+                }
+                shared.clone()
+            }
             _ => {
                 let known = self.0.deciding.lists(conn);
                 let (accepted, links) = known.clone();
@@ -368,8 +375,10 @@ impl S3 {
             let (accepted, links) = known.clone();
             Keeper::unsaved(self.0.deciding.clone(), connection.clone(), accepted, links)
         });
+        // Also before it is saved: the next certificate there must not be taken for the first.
+        let vouched = decides.then(|| self.vouched(&connection));
         Place::new(
-            self.shared(&connection, secret, None, known, keeper),
+            self.shared(&connection, secret, vouched, known, keeper),
             bucket,
         )
     }
@@ -629,7 +638,7 @@ impl S3 {
     }
 
     /// Tries a connection before it is saved: whether the server is there, the keys are right, and what they may do.
-    /// Leaves nothing behind. Blocks: some 10 seconds if the server is silent, and never longer than 25 seconds, also when
+    /// Leaves nothing behind but which certificate Windows accepted there. Blocks: some 10 seconds if the server is silent, and never longer than 25 seconds, also when
     /// it is busy or slow.
     ///
     /// Without `secret`, the one saved for the connection's id is used.

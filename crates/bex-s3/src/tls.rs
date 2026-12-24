@@ -198,6 +198,10 @@ impl Judge {
             && keeper.counts(&certificate(evidence(false)))
         {
             log::debug!("{address}: the certificate {sha256} was accepted before. {words}");
+            // Once for each start of Bex: only its fingerprint and itself were saved.
+            if !keeper.has_seen(&one) {
+                keeper.saw(Arc::new(certificate(evidence(true))));
+            }
             basis.set(On::Accepted(one));
             return Ok(());
         }
@@ -322,7 +326,7 @@ impl<In: Transport> Connector<In> for Secure {
         Ok(Some(Either::B(Encrypted {
             stream,
             failure,
-            rests_on: rests_on.map(|one| (self.0.accepted.clone(), one)),
+            rests_on: rests_on.map(|one| (self.0.clone(), one)),
             buffers: LazyBuffers::new(config.input_buffer_size(), config.output_buffer_size()),
         })))
     }
@@ -439,13 +443,15 @@ pub(crate) struct Encrypted {
     stream: system::Stream,
     failure: Failure,
     /// The certificate that somebody has accepted for it, and where that can be taken back.
-    rests_on: Option<(Accepted, AcceptedCertificate)>,
+    rests_on: Option<(Arc<Judge>, AcceptedCertificate)>,
     buffers: LazyBuffers,
 }
 
 impl Encrypted {
     fn is_trusted(&self) -> bool {
-        let still = |(accepted, one): &(Accepted, _)| accepted.still_has(one);
+        let still = |(judge, one): &(Arc<Judge>, _)| {
+            judge.accepted.still_has(one) && !judge.keeper.as_ref().is_some_and(|k| k.refuses())
+        };
         self.rests_on.as_ref().is_none_or(still)
     }
 

@@ -19,7 +19,8 @@ use bex_core::{backend::Backend as _, error::Error, job::Cancel, location::Locat
 use bex_platform::{MemorySecrets, Secret};
 use bex_s3::{Problem, Rules, S3, ServerCertificate};
 use bex_settings::{
-    ByItself, Connection, Connections, DataFolder, SignIn, Store, Trust, UnknownCertificate,
+    Addressing, ByItself, Connection, Connections, DataFolder, SignIn, Store, Trust,
+    UnknownCertificate,
 };
 use native_tls::{Identity, TlsAcceptor};
 
@@ -501,6 +502,183 @@ fn a_location_that_is_not_saved_yet() {
     server.shows("first");
     let moved = bex.s3.test(&new, secret(), &Cancel::new()).unwrap();
     assert_eq!(moved.decided.unwrap().accepted.len(), 2);
+}
+
+/// Every bucket has an address of its own, and all of them are the same server.
+#[test]
+fn a_bucket_in_front_of_a_server_that_is_known() {
+    for known in ["remembered", "accepted by Windows"] {
+        let server = Server::new("first");
+        let bex = Bex::new(&server);
+        let nas = Connection {
+            endpoint: Some(format!("https://localhost:{}", server.port)),
+            addressing: Addressing::VirtualHost,
+            ..bex.saved()
+        };
+        bex.s3.save(nas, None).unwrap();
+        let bucket = |name: &str| {
+            let at = Location::parse(&format!("s3://{name}/")).unwrap();
+            at.with_conn(&bex.saved().conn_id())
+        };
+        if known == "remembered" {
+            bex.list_at(&bucket("one")).unwrap();
+        } else {
+            let endpoint = format!("https://localhost:{}", server.port);
+            bex.store.update(|all| all.vouch(&endpoint, "ab"));
+        }
+        let (asked, before) = (server.requests(), bex.saved());
+        server.shows("stolen, real CA");
+        bex.list_at(&bucket("two")).unwrap_err();
+        assert_eq!(server.requests(), asked, "{known}");
+        assert_eq!(bex.saved(), before);
+        // In a new location for that server too.
+        let new = Connection {
+            id: String::new(),
+            name: "new".into(),
+            bucket: "three".into(),
+            ..before.clone()
+        };
+        bex.s3.test(&new, secret(), &Cancel::new()).unwrap_err();
+        assert_eq!(server.requests(), asked, "{known}");
+        if known != "remembered" {
+            continue;
+        }
+        // The one it had is the same server, and so is its renewal.
+        server.shows("first");
+        bex.list_at(&bucket("two")).unwrap();
+        server.shows("second");
+        bex.list_at(&bucket("three")).unwrap();
+        assert_eq!(bex.saved().accepted.len(), 3);
+        // Another machine that has such a name, in a location of its own.
+        let other = Connection {
+            id: String::new(),
+            endpoint: Some(format!("https://test.localhost:{}", server.port)),
+            addressing: Addressing::Path,
+            accepted: Vec::new(),
+            ..new
+        };
+        server.shows("self");
+        bex.s3.test(&other, secret(), &Cancel::new()).unwrap();
+    }
+}
+
+/// The file of a profile or of the environment is as good as one that was chosen in the location.
+#[test]
+#[allow(unsafe_code)]
+fn a_file_that_the_environment_names() {
+    let server = Server::new("first");
+    let bex = Bex::new(&server);
+    let file = bex.folder.path().join("it.pem");
+    std::fs::write(&file, include_bytes!("data/renewed/first.pem")).unwrap();
+    // SAFETY: only this test reads them, and nothing here reads the environment by other means than Rust's.
+    unsafe {
+        std::env::set_var("AWS_ACCESS_KEY_ID", "KEYID");
+        std::env::set_var("AWS_SECRET_ACCESS_KEY", "top-secret");
+        std::env::set_var("AWS_CA_BUNDLE", &file);
+    }
+    let with_environment = Connection {
+        sign_in: SignIn::Environment,
+        ..bex.saved()
+    };
+    bex.s3.save(with_environment, None).unwrap();
+    server.shows("self");
+    bex.refused(&server);
+    // What Bex remembered before there was a file doesn't count any more.
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("AWS_CA_BUNDLE") };
+    bex.anew();
+    bex.list("nas").unwrap();
+    // SAFETY: as above.
+    unsafe { std::env::set_var("AWS_CA_BUNDLE", &file) };
+    bex.refused(&server);
+}
+
+#[test]
+fn no_in_one_location_is_no_in_all() {
+    let server = Server::new("self");
+    let bex = Bex::new(&server);
+    bex.list("nas").unwrap();
+    let nas = bex.saved();
+    bex.s3
+        .forget_accepted(&nas.conn_id(), &nas.accepted[0])
+        .unwrap();
+    let second = server.connection("second");
+    bex.s3.save(second, secret().as_ref()).unwrap();
+    let asked = server.requests();
+    bex.list("second").unwrap_err();
+    assert_eq!(server.requests(), asked);
+}
+
+/// As when a second one runs as administrator.
+#[test]
+fn two_of_bex_on_one_folder() {
+    let server = Server::new("self");
+    let one = Bex::new(&server);
+    one.store.flush();
+    let store: Store<Connections> = DataFolder::at(one.folder.path()).store();
+    let two = S3::new(store.clone(), Arc::new(MemorySecrets::default()));
+    two.decide_by(|| Rules {
+        unknown: UnknownCertificate::Remember,
+        fetch: false,
+    });
+    let nas = store.get().connections[0].clone();
+    one.list("nas").unwrap();
+    // The other one was started before that.
+    server.shows("another self");
+    two.save(nas.clone(), secret().as_ref()).unwrap();
+    let asked = server.requests();
+    let list = || {
+        let at = nas.location();
+        let place = two.place(&at)?;
+        place.list(&at, &Cancel::new(), &mut |_| ControlFlow::Continue(()))
+    };
+    list().unwrap_err();
+    assert_eq!(server.requests(), asked);
+    server.shows("self");
+    list().unwrap();
+    store.flush();
+    let after = DataFolder::at(one.folder.path()).store::<Connections>();
+    assert_eq!(after.get().connections[0].accepted, one.saved().accepted);
+}
+
+/// "Copy details" after Bex was started again.
+#[test]
+fn what_is_said_about_one_from_before() {
+    let server = Server::new("first");
+    let bex = Bex::new(&server);
+    bex.list("nas").unwrap();
+    let one = bex.saved().accepted[0].clone();
+    let details = |bex: &Bex| {
+        let shown = bex.s3.remembered(&one).unwrap();
+        bex_s3::details(Some(&shown.evidence), "", "It works.")
+    };
+    let first = details(&bex);
+    let bex = bex.restart();
+    let text = details(&bex);
+    assert!(
+        text.contains(&format!("Server: {}\n", one.address)),
+        "{text}"
+    );
+    assert!(text.contains("THE SERVER'S CERTIFICATE"), "{text}");
+    for wrong in ["nothing was sent", "didn't answer", "No certificate"] {
+        assert!(!text.contains(wrong), "{text}");
+    }
+    // The server was asked again, and it is all there.
+    bex.list("nas").unwrap();
+    let again = details(&bex);
+    assert!(again.contains("CERTIFICATES THE SERVER SENT: 2"), "{again}");
+    assert_eq!(again.lines().count(), first.lines().count());
+}
+
+#[test]
+fn refuse_ends_what_is_open() {
+    let server = Server::new("self");
+    let bex = Bex::new(&server);
+    bex.list("nas").unwrap();
+    bex.set(UnknownCertificate::Refuse);
+    let asked = server.requests();
+    bex.list("nas").unwrap_err();
+    assert_eq!(server.requests(), asked);
 }
 
 /// Many connections at once are one decision.
