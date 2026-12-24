@@ -162,6 +162,7 @@ pub struct TextField {
     placeholder: SharedString,
     icon: Option<IconName>,
     clear: Option<SharedString>,
+    trailing: Pixels,
     error: Option<SharedString>,
     disabled: bool,
     occlude: bool,
@@ -219,6 +220,7 @@ impl TextField {
             placeholder: SharedString::default(),
             icon: None,
             clear: None,
+            trailing: Pixels::ZERO,
             error: None,
             disabled: false,
             occlude: false,
@@ -360,6 +362,14 @@ impl TextField {
         let placeholder = placeholder.into();
         if self.placeholder != placeholder {
             self.placeholder = placeholder;
+            cx.notify();
+        }
+    }
+
+    /// Keeps room at the right end, inside the frame, for something that the owner draws there.
+    pub fn set_trailing_space(&mut self, space: Pixels, cx: &mut Context<Self>) {
+        if self.trailing != space {
+            self.trailing = space;
             cx.notify();
         }
     }
@@ -841,6 +851,9 @@ impl Render for TextField {
                                 }),
                         ),
                     )
+                })
+                .when(self.trailing > Pixels::ZERO, |field| {
+                    field.child(div().flex_none().w(self.trailing))
                 });
 
         match (self.look, self.error.clone()) {

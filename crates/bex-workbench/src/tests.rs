@@ -46,6 +46,7 @@ struct TestTab {
     busy: bool,
     selected: Option<String>,
     searched: Option<String>,
+    scope: SearchScope,
     renamed: usize,
     deleted: usize,
     looked: usize,
@@ -72,6 +73,7 @@ impl TestTab {
             busy: name.starts_with("busy"),
             selected: None,
             searched: None,
+            scope: SearchScope::default(),
             renamed: 0,
             deleted: 0,
             looked: 0,
@@ -257,6 +259,20 @@ impl TabItem for TestTab {
     fn search(&mut self, query: Option<&str>, _: &mut Window, cx: &mut Context<Self>) {
         self.searched = query.map(ToOwned::to_owned);
         cx.emit(TabEvent::Location);
+    }
+    fn search_state(&self, _: &App) -> SearchState {
+        let folder = SearchScope::Subfolders;
+        SearchState {
+            scopes: vec![folder, SearchScope::ThisFolder, SearchScope::ThisPc],
+            scope: self.scope,
+            found: self.searched.as_ref().map(String::len),
+            running: self.busy,
+            note: (self.searched.as_deref() == Some("nothing")).then(|| "No matches".into()),
+        }
+    }
+    fn set_search_scope(&mut self, scope: SearchScope, _: &mut Window, cx: &mut Context<Self>) {
+        self.scope = scope;
+        cx.emit(TabEvent::Search);
     }
     fn before_close(&mut self, _: &mut Window, _: &mut Context<Self>) -> CloseDecision {
         if self.busy {

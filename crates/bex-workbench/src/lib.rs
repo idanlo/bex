@@ -207,8 +207,8 @@ pub use settings_page::{
 };
 pub use tab::{
     Address, CloseDecision, Crumb, History, HistoryEntry, NavigateTo, Navigation, NewTabEntry,
-    SelectedItem, StatusText, TabEvent, TabHandle, TabItem, TabKind, TabRequest, TabSelection,
-    nav_key,
+    SearchScope, SearchState, SelectedItem, StatusText, TabEvent, TabHandle, TabItem, TabKind,
+    TabRequest, TabSelection, nav_key,
 };
 pub use window::{WindowRequest, open_window};
 pub use workbench::{OpenIn, Pane, TabPosition, Workbench, WorkbenchEvent};

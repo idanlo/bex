@@ -220,3 +220,27 @@ fn the_palette_goes_to_tabs_and_places(cx: &mut TestAppContext) {
     fixture.keys("enter");
     assert_eq!(fixture.titles().last().map(String::as_str), Some("sam"));
 }
+
+#[gpui::test]
+fn the_search_box_says_where_and_how_it_goes(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    assert!(!fixture.shown("search.scope"), "not while nobody searches");
+    fixture.keys("ctrl-f");
+    assert!(fixture.shown("search.scope"));
+    fixture.type_text("nothing");
+    assert!(fixture.shown("search.note"));
+    fixture.click("search.scope");
+    fixture.click("menu.scope:thispc");
+    assert_eq!(fixture.current(|tab| tab.scope), SearchScope::ThisPc);
+    assert_eq!(
+        fixture.current(|tab| tab.searched.clone()).as_deref(),
+        Some("nothing"),
+        "the text stays"
+    );
+    fixture.keys("escape");
+    assert!(!fixture.shown("search.note"));
+    assert!(
+        fixture.shown("search.scope"),
+        "a choice that is not the usual one can be seen"
+    );
+}

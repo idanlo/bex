@@ -23,7 +23,7 @@ use gpui::{
 use crate::{
     Address, Crumb, Destination, DropPart, MenuEntry, MenuItem, MenuItemKind, MenuOptions,
     NavigateTo, Navigation, OpenIn, OverlayId, OverlayMotion, OverlayOptions, OverlayStack, Pane,
-    Placement, ShellLayout, Suggestion, TabEvent, TabHandle, TabRequest,
+    Placement, SearchScope, ShellLayout, Suggestion, TabEvent, TabHandle, TabRequest,
     actions::{
         ClearSearch, CompleteAddress, EditAddress, EnterResults, GoBack, GoForward, GoToAddress,
         GoToAddressInNewTab, GoUp, LeaveAddress, MoveDown, MoveFirst, MoveLast, MoveLeft,
@@ -49,6 +49,8 @@ const NAV_BUTTON: &str = "toolbar.nav";
 /// The button that holds the crumbs there is no room for.
 const HIDDEN_CRUMBS: &str = "address.hidden";
 const RECENT: &str = "address.recent";
+const SCOPE: &str = "search.scope";
+const SCOPE_NAME: &str = "Search options";
 
 /// Padding on both sides of a crumb's name.
 const CRUMB_PADDING: Pixels = px(6.);
@@ -87,6 +89,8 @@ pub(crate) struct NavigationRow {
     /// The address is being edited.
     editing: Option<Editing>,
     pub(crate) search: Entity<TextField>,
+    /// The chevron in the search box.
+    scope: FocusHandle,
     /// In a window without room for the search box, it is in place of the address.
     search_open: bool,
     _subscriptions: [Subscription; 3],
@@ -154,6 +158,7 @@ impl NavigationRow {
             address_bounds: BoundsProbe::new(),
             crumb_bounds: BoundsProbe::new(),
             editing: None,
+            scope: cx.focus_handle().tab_index(0).tab_stop(true),
             search_open: false,
             _subscriptions: [
                 cx.subscribe_in(workbench, window, |row, _, event, window, cx| match event {
@@ -164,6 +169,7 @@ impl NavigationRow {
                         cx.notify();
                     }
                     // The icon before the address is the tab's.
+                    WorkbenchEvent::ActiveTabUpdated(TabEvent::Search) => cx.notify(),
                     WorkbenchEvent::ActiveTabUpdated(TabEvent::Location | TabEvent::Title) => {
                         row.sync_search(cx);
                         cx.notify();
@@ -238,6 +244,37 @@ impl NavigationRow {
             let query = (!text.trim().is_empty()).then_some(text.as_ref());
             tab.search(query, window, cx);
         }
+    }
+
+    /// The chevron in the box: where to search.
+    fn open_scopes(&mut self, press: &Press, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab(cx) else {
+            return;
+        };
+        let state = tab.search_state(cx);
+        let entries = state.scopes.iter().map(|scope| {
+            let (tab, scope) = (tab.boxed_clone(), *scope);
+            MenuItem::new(format!("scope:{scope:?}").to_lowercase(), scope.name())
+                .kind(MenuItemKind::Radio(scope == state.scope))
+                .on_choose(move |window, cx| {
+                    if tab.search_state(cx).scope != scope {
+                        tab.set_search_scope(scope, window, cx);
+                    }
+                })
+                .into()
+        });
+        let menu = show_menu(
+            entries.collect(),
+            MenuOptions {
+                name: SCOPE_NAME.into(),
+                placement: Placement::Below(press.bounds),
+                by_keyboard: press.by_keyboard(),
+            },
+            window,
+            cx,
+        );
+        self.menu.set(SCOPE, menu);
+        cx.notify();
     }
 
     /// Esc in the box: the folder again, or back to it when nothing is searched for.
@@ -1230,6 +1267,7 @@ impl NavigationRow {
         &self,
         place: SearchPlace,
         enabled: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if place == SearchPlace::Button {
@@ -1242,6 +1280,24 @@ impl NavigationRow {
                 .on_press(cx.listener(|row, _: &Press, window, cx| row.focus_search(window, cx)))
                 .into_any_element();
         }
+        let state = self.tab(cx).map(|tab| tab.search_state(cx));
+        let state = state.filter(|_| enabled).unwrap_or_default();
+        let note = state.note.filter(|note| !note.is_empty());
+        // An empty box that nobody is in shows only what it is for.
+        let is_used = !self.search.read(cx).text().is_empty()
+            || self.search.focus_handle(cx).is_focused(window)
+            || self.scope.is_focused(window)
+            || self.menu.is(SCOPE)
+            || state.scope != SearchScope::default();
+        let with_scopes = state.scopes.len() > 1 && is_used;
+        let mut room = Pixels::ZERO;
+        if let Some(note) = &note {
+            room += list_text_width(note, &cx.theme().fonts, window) + metrics::SPACE_XS;
+        }
+        if with_scopes {
+            room += metrics::SMALL_BUTTON_SIZE - metrics::SPACE_XS;
+        }
+        (self.search).update(cx, |search, cx| search.set_trailing_space(room, cx));
         div()
             .key_context(context::SEARCH_BOX)
             .on_action(cx.listener(|row, _: &EnterResults, window, cx| {
@@ -1254,7 +1310,40 @@ impl NavigationRow {
                 SearchPlace::OverAddress => field.flex_1().min_w_0(),
                 _ => field.flex_none().w(metrics::SEARCH_WIDTH),
             })
+            .relative()
             .child(self.search.clone())
+            .child(
+                // Over the room that the field keeps free at its end.
+                div()
+                    .absolute()
+                    .top_0()
+                    .right(metrics::SPACE_XS)
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap(metrics::SPACE_XS)
+                    .when_some(note, |end, note| {
+                        end.child(
+                            div()
+                                .control("search.note", Role::Status, note.clone())
+                                .text_color(cx.theme().colors.text_fill_color_secondary)
+                                .child(note),
+                        )
+                    })
+                    .when(with_scopes, |end| {
+                        end.child(
+                            IconButton::new(SCOPE, IconName::ChevronDown, SCOPE_NAME)
+                                .size(metrics::SMALL_BUTTON_SIZE, metrics::SMALL_BUTTON_SIZE)
+                                .icon_size(metrics::CHEVRON_SIZE)
+                                .occlude()
+                                .menu(self.menu.is(SCOPE))
+                                .track_focus(&self.scope)
+                                .on_press(cx.listener(|row, press: &Press, window, cx| {
+                                    row.open_scopes(press, window, cx);
+                                })),
+                        )
+                    }),
+            )
             .into_any_element()
     }
 
@@ -1411,7 +1500,7 @@ impl Render for NavigationRow {
                 Some(field) => row.child(self.render_editing(field, cx)),
                 None => row.child(self.render_address(icon, address, shown, cx)),
             })
-            .child(self.render_search(search, searchable, cx))
+            .child(self.render_search(search, searchable, window, cx))
             .when(layout.side_tabs, |row| {
                 // With tabs down the side this row is the title bar. Everything in it that takes clicks hides the drag
                 // area behind it.
