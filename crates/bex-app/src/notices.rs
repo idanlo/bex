@@ -2,7 +2,11 @@
 //!
 //! The text is inside bex.exe, so that it goes wherever the program goes. `tools/notices` writes it.
 
-use std::{fs, path::Path, sync::Arc};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use bex_core::{Error, path::LocalPath};
 use bex_platform::{OpenAs, Owner, Shell};
@@ -16,14 +20,18 @@ const TEXT: &str = include_str!("../resources/third-party-notices.txt");
 const NAME: &str = "Third-party notices.txt";
 
 pub fn init(services: &Services, cx: &mut App) {
-    let shell = services.platform.shell.clone();
+    let folder = std::env::temp_dir().join("Bex");
+    add_button(services.platform.shell.clone(), folder, cx);
+}
+
+fn add_button(shell: Arc<dyn Shell>, folder: PathBuf, cx: &mut App) {
     let rows = move |_: &App| {
-        let shell = shell.clone();
+        let (shell, folder) = (shell.clone(), folder.clone());
         vec![
             SettingRow::new("opensource", "Open-source software in Bex").button(
                 "licences",
                 "Open-source licences",
-                move |window, cx| open(shell.clone(), window, cx),
+                move |window, cx| open(shell.clone(), folder.clone(), window, cx),
             ),
         ]
     };
@@ -31,10 +39,10 @@ pub fn init(services: &Services, cx: &mut App) {
 }
 
 /// Opens the text in the program that the PC has for text files.
-fn open(shell: Arc<dyn Shell>, window: &mut Window, cx: &mut App) {
+fn open(shell: Arc<dyn Shell>, folder: PathBuf, window: &mut Window, cx: &mut App) {
     let window = window.window_handle();
     cx.spawn(async move |cx| {
-        let written = cx.background_spawn(async { write_to(&std::env::temp_dir().join("Bex")) });
+        let written = cx.background_spawn(async move { write_to(&folder) });
         let opened = match written.await {
             Ok(path) => {
                 let (reply, opened) = oneshot::channel();
@@ -82,7 +90,82 @@ fn write_to(folder: &Path) -> Result<LocalPath, Error> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
+    use bex_platform::{App as Program, Changed, MenuChoice, MenuTarget, Registration, Reply};
+    use bex_ui::{Theme, ThemeChoice};
+    use bex_workbench::{Command, WindowRequest, Workbench, open_window};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+
     use super::*;
+
+    /// Remembers what it should open, and opens the first one only.
+    #[derive(Default)]
+    struct Opened(Mutex<Vec<PathBuf>>);
+
+    impl Shell for Opened {
+        fn open(&self, _: Owner, path: LocalPath, how: OpenAs, reply: Reply<()>) {
+            assert_eq!(how, OpenAs::Default);
+            let mut opened = self.0.lock().unwrap();
+            opened.push(path.to_path_buf());
+            reply(match opened.len() {
+                1 => Ok(()),
+                _ => Err(Error::other("No program for it.")),
+            });
+        }
+
+        fn type_names(&self, _: Vec<Arc<str>>, _: Reply<Vec<(Arc<str>, Arc<str>)>>) {}
+        fn apps_for(&self, _: Arc<str>, _: Reply<Vec<Program>>) {}
+        fn shortcut_target(&self, _: LocalPath, _: Reply<LocalPath>) {}
+        fn properties(&self, _: Owner, _: Vec<LocalPath>, _: Reply<()>) {}
+        fn reveal_in_explorer(&self, _: LocalPath, _: Reply<()>) {}
+        fn who_uses(&self, _: Vec<LocalPath>, _: Reply<Vec<String>>) {}
+        fn prepare_menu(&self, _: MenuTarget) {}
+        fn show_menu(&self, _: MenuTarget, _: i32, _: i32, _: bool, _: Reply<MenuChoice>) {}
+        fn on_types_changed(&self, _: Changed) -> Result<Registration, Error> {
+            Err(Error::unsupported())
+        }
+    }
+
+    #[gpui::test]
+    async fn the_button_opens_the_text(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let shell = Arc::new(Opened::default());
+        let opening = cx.update(|cx| {
+            Theme::init(ThemeChoice::Dark, cx);
+            bex_workbench::init(cx);
+            add_button(shell.clone(), temp.path().join("Bex"), cx);
+            open_window(WindowRequest::default(), cx)
+        });
+        let window = opening.await.expect("the window opens");
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let settle = |cx: &mut VisualTestContext| {
+            for _ in 0..150 {
+                cx.run_until_parked();
+                if !cx.platform_window().simulate_scheduled_frame() {
+                    break;
+                }
+            }
+        };
+        cx.update(|window, cx| {
+            window.activate_window();
+            let settings = Command::find("settings.open", cx).expect("the command");
+            Workbench::run(settings.action(), window, cx);
+        });
+        settle(&mut cx);
+        let mut press = |id| {
+            let button = cx.debug_bounds(id).expect(id);
+            cx.simulate_click(button.center(), Modifiers::none());
+            settle(&mut cx);
+            cx.debug_bounds("dialog.open").is_some()
+        };
+        press("settings.nav:about");
+        assert!(!press("settings.licences"), "it opened");
+        let file = temp.path().join("Bex").join(NAME);
+        assert_eq!(*shell.0.lock().unwrap(), [file.clone()]);
+        assert_eq!(fs::read_to_string(file).unwrap(), TEXT);
+        assert!(press("settings.licences"), "the dialog says why not");
+    }
 
     #[test]
     fn the_text_becomes_a_file_once() {
