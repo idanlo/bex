@@ -270,7 +270,8 @@ impl ByteSource for BlockSource {
                         end += 1;
                     }
                 }
-                self.fetch(block..end, cancel)?
+                // Watched, so that a request that is under way ends when the preview isn't wanted any more.
+                cancel.watch(|| self.fetch(block..end, cancel))?
             }
         };
         let from = (offset - block * BLOCK) as usize;
@@ -332,12 +333,12 @@ impl ByteSource for SpoolSource {
                 return Err(interrupted());
             }
             if reader.is_none() {
-                *reader = Some(self.backend.open_read(&self.at, None)?);
+                *reader = Some(cancel.watch(|| self.backend.open_read(&self.at, None))?);
             }
             let Some(reader) = reader else { break };
             let start = bytes.len();
             bytes.resize(start + (64 << 10), 0);
-            let read = match reader.read(&mut bytes[start..]) {
+            let read = match cancel.watch(|| reader.read(&mut bytes[start..])) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {
                     bytes.truncate(start);
                     continue;

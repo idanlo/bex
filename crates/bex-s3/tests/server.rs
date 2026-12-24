@@ -7,11 +7,14 @@
 use std::{
     collections::BTreeSet,
     io::{Read, Write},
-    net::{TcpListener, TcpStream},
+    net::{Shutdown, TcpListener, TcpStream},
     ops::ControlFlow,
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::Arc,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -24,7 +27,7 @@ use bex_core::{
     location::{ConnId, Location},
 };
 use bex_platform::{MemorySecrets, Secret};
-use bex_s3::{Place, Problem, S3};
+use bex_s3::{Details, Place, Problem, S3};
 use bex_settings::{Addressing, Connection, DataFolder, SignIn, Trust};
 
 struct Server {
@@ -41,6 +44,10 @@ impl Drop for Server {
     }
 }
 
+/// A program that starts gets everything that is open at that moment, for an instant. If that is the port that another
+/// test is just trying out, its server finds it taken. So: one at a time.
+static STARTING: Mutex<()> = Mutex::new(());
+
 /// `None` when there is no server to test with.
 fn server(with: &[&str]) -> Option<Server> {
     let Some(program) = std::env::var_os("BEX_TEST_VERSITYGW") else {
@@ -54,12 +61,13 @@ fn server(with: &[&str]) -> Option<Server> {
     // Elsewhere it keeps ETags and the like in extended attributes, which it can't on Windows.
     let sidecar = cfg!(windows).then(|| ["--sidecar".into(), meta.into_os_string()]);
     let sidecar = sidecar.into_iter().flatten();
+    let one_at_a_time = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
         .port();
-    let process = Command::new(program)
+    let mut process = Command::new(program)
         .env("ROOT_ACCESS_KEY", "test")
         .env("ROOT_SECRET_KEY", "testsecret")
         .args([
@@ -79,11 +87,13 @@ fn server(with: &[&str]) -> Option<Server> {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
+    drop(one_at_a_time);
     let end = Instant::now() + Duration::from_secs(10);
     while TcpStream::connect(("127.0.0.1", port)).is_err() {
         assert!(Instant::now() < end, "the server doesn't start");
         thread::sleep(Duration::from_millis(20));
     }
+    assert!(process.try_wait().unwrap().is_none(), "the server ended");
     let scheme = if with.contains(&"--cert") {
         "https"
     } else {
@@ -116,6 +126,21 @@ impl Server {
     fn s3(&self) -> S3 {
         let store = DataFolder::at(self.folder.path().join("settings")).store();
         S3::new(store, Arc::new(MemorySecrets::default()))
+    }
+
+    /// Changes the metadata of an object behind the server's back, where versitygw keeps it.
+    fn set_metadata(&self, key: &str, json: &str) {
+        if cfg!(windows) {
+            let file = format!("meta/box/{key}/meta/metadata");
+            std::fs::write(self.folder.path().join(file), json).unwrap();
+            return;
+        }
+        let _one_at_a_time = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+        let set = Command::new("xattr")
+            .args(["-w", "user.metadata", json])
+            .arg(self.folder.path().join("data/box").join(key))
+            .status();
+        assert!(set.unwrap().success());
     }
 
     /// A new bucket.
@@ -193,6 +218,44 @@ fn names(place: &Place, key: &str) -> Vec<String> {
     names
 }
 
+/// Every key below a folder, those of folders included, in the order in which they come. Checks what a walk promises:
+/// a folder is an entry before anything in it comes.
+fn walk(place: &Place, key: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    let top = at(key);
+    place
+        .walk(&top, &Cancel::new(), &mut |folder, items| {
+            let known = |folder: &Location| *folder == top || keys.contains(&key_of(folder));
+            assert!(known(folder), "{folder} comes out of nowhere");
+            for entry in items.unwrap() {
+                let at = folder.child(&entry.name, entry.kind).unwrap();
+                keys.push(key_of(&at));
+            }
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+    let distinct: BTreeSet<_> = keys.iter().collect();
+    assert_eq!(distinct.len(), keys.len(), "something came twice");
+    keys
+}
+
+fn key_of(at: &Location) -> String {
+    match at {
+        Location::S3 { key, .. } => key.to_string(),
+        other => panic!("{other} is not in S3"),
+    }
+}
+
+/// How many are gone, as the progress says, and what is left.
+fn delete(place: &Place, items: &[Location]) -> (u64, Vec<(Location, Error)>) {
+    let mut gone = 0;
+    let failed = place.delete_many(items, &Cancel::new(), &mut |count, _| {
+        gone += count;
+        ControlFlow::Continue(())
+    });
+    (gone, failed.unwrap())
+}
+
 fn problem<T>(result: Result<T>) -> Problem {
     match result {
         Ok(_) => panic!("it worked"),
@@ -261,34 +324,16 @@ fn odd_keys() {
     thread::sleep(Duration::from_millis(2100));
     assert!(ureq::get(&link.unwrap().url).call().is_err());
 
-    let mut seen = BTreeSet::new();
-    place
-        .walk(&at(""), &Cancel::new(), &mut |items| {
-            seen.extend(items.into_iter().map(|(path, _)| path));
-            ControlFlow::Continue(())
-        })
-        .unwrap();
-    let all: BTreeSet<_> = ODD_KEYS.iter().map(|key| (*key).to_owned()).collect();
-    assert_eq!(
-        seen.iter()
-            .filter(|p| !p.ends_with('/'))
-            .cloned()
-            .collect::<BTreeSet<_>>(),
-        all
-    );
+    let mut seen = walk(&place, "");
+    seen.retain(|key| !key.ends_with('/'));
+    seen.sort();
+    let mut all = ODD_KEYS.to_vec();
+    all.sort();
+    assert_eq!(seen, all);
 
     // And away with them, in one request.
     let items: Vec<_> = ODD_KEYS.iter().map(|key| at(key)).collect();
-    assert_eq!(
-        place
-            .delete_many(
-                &items,
-                &Cancel::new(),
-                &mut |_, _| ControlFlow::Continue(())
-            )
-            .unwrap(),
-        []
-    );
+    assert_eq!(delete(&place, &items), (all.len() as u64, vec![]));
     assert_eq!(names(&place, ""), [""; 0]);
 }
 
@@ -308,10 +353,13 @@ fn ranges_and_details() {
     let details = place.details(&at("a/x.PNG"), &Cancel::new()).unwrap();
     assert_eq!(details.content_type, "image/png");
     assert_eq!((details.entry.size, details.etag.len()), (100_000, 32));
-    assert_eq!(
-        place.storage_class(&at("a/x.PNG")).unwrap().label(),
-        "Standard"
-    );
+    assert_eq!(details.storage_class.label(), "Standard");
+    // A listing and a look at one object say the same.
+    let (listed, _) = list(&place, "a/").unwrap();
+    let extra = listed[0].extra.clone().unwrap();
+    assert_eq!(extra.version.as_deref(), Some(details.etag.as_str()));
+    assert_eq!(extra.storage_class.as_deref(), Some("STANDARD"));
+    assert_eq!(place.stat(&at("a/x.PNG")).unwrap().extra, Some(extra));
 
     put(&place, "empty", b"", false).unwrap();
     assert_eq!(get(&place, "empty", None).unwrap(), b"");
@@ -351,10 +399,14 @@ fn nothing_is_overwritten_unasked() {
     put(&place, "big", b"small now", true).unwrap();
     assert_eq!(get(&place, "small", None).unwrap(), b"second");
     assert_eq!(get(&place, "big", None).unwrap(), b"small now");
-    let copy = place.copy_native(&at("small"), &at("big"), false, &Cancel::new(), &mut |_| {
-        ControlFlow::Continue(())
-    });
-    assert_eq!(copy.unwrap_err().kind(), ErrorKind::AlreadyExists);
+    let copy = |replace| {
+        let go_on = &mut |_| ControlFlow::Continue(());
+        place.copy_native(&at("small"), &at("big"), replace, &Cancel::new(), go_on)
+    };
+    assert_eq!(copy(false).unwrap_err().kind(), ErrorKind::AlreadyExists);
+    assert_eq!(get(&place, "big", None).unwrap(), b"small now");
+    copy(true).unwrap();
+    assert_eq!(get(&place, "big", None).unwrap(), b"second");
     assert_eq!(place.open_uploads(&at(""), &Cancel::new()).unwrap(), []);
 }
 
@@ -441,6 +493,151 @@ fn nothing_is_left_of_an_unfinished_upload() {
     assert!(sink.commit().is_err());
 }
 
+/// Two uploads for the same new key, with as many bytes in as many parts but not the same ones. Only one can win, and
+/// the other one has to be told.
+#[test]
+fn the_second_of_two_equal_uploads_is_refused() {
+    let Some(server) = server(&[]) else { return };
+    let place = server.place();
+    let first = content(20 << 20);
+    let mut second = first.clone();
+    second.reverse();
+    let open = |data: &[u8]| {
+        let mut sink = place
+            .open_write(&at("same"), &WriteOpts::default())
+            .unwrap();
+        sink.write_all(data).unwrap();
+        sink
+    };
+    // One after the other: both began before anything was there.
+    let (one, two) = (open(&first), open(&second));
+    one.commit().unwrap();
+    assert_eq!(two.commit().unwrap_err().kind(), ErrorKind::AlreadyExists);
+    assert!(get(&place, "same", None).unwrap() == first);
+    assert_eq!(place.open_uploads(&at(""), &Cancel::new()).unwrap(), []);
+
+    // At the same moment.
+    for round in 0..5 {
+        delete(&place, &[at("same")]);
+        let sinks = [open(&first), open(&second)];
+        let results = thread::scope(|scope| {
+            sinks
+                .map(|sink| scope.spawn(|| sink.commit()))
+                .map(|thread| thread.join().unwrap())
+        });
+        let there = get(&place, "same", None).unwrap();
+        let won = usize::from(there != first);
+        assert!(there == first || there == second);
+        assert!(results[won].is_ok(), "round {round}: {results:?}");
+        // versitygw looks first and writes then, so both can get through. Whoever is refused is told so.
+        if let Err(e) = &results[1 - won] {
+            assert_eq!(e.kind(), ErrorKind::AlreadyExists, "round {round}");
+        }
+        assert_eq!(place.open_uploads(&at(""), &Cancel::new()).unwrap(), []);
+    }
+}
+
+/// Passes everything on, except that the first upload to be completed is, but nobody hears of it. The second try is
+/// told that there is no such upload, as servers do that don't remember: versitygw would say yes once more.
+fn lose_an_answer(to: u16) -> (u16, Arc<AtomicU32>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let tries = Arc::new(AtomicU32::new(0));
+    let counted = tries.clone();
+    thread::spawn(move || {
+        for client in listener.incoming() {
+            let (mut client, tries) = (client.unwrap(), tries.clone());
+            let mut server = TcpStream::connect(("127.0.0.1", to)).unwrap();
+            let is_lost = Arc::new(AtomicBool::new(false));
+            let lost = is_lost.clone();
+            let (mut answers, mut back) =
+                (server.try_clone().unwrap(), client.try_clone().unwrap());
+            thread::spawn(move || {
+                let mut buffer = [0; 1 << 16];
+                while let Ok(size @ 1..) = answers.read(&mut buffer) {
+                    if is_lost.load(Ordering::SeqCst) {
+                        _ = back.shutdown(Shutdown::Both);
+                        break;
+                    }
+                    if back.write_all(&buffer[..size]).is_err() {
+                        break;
+                    }
+                }
+            });
+            thread::spawn(move || {
+                let mut buffer = [0; 1 << 16];
+                while let Ok(size @ 1..) = client.read(&mut buffer) {
+                    let start = String::from_utf8_lossy(&buffer[..size.min(300)]).into_owned();
+                    let line = start.lines().next().unwrap_or_default();
+                    if line.starts_with("POST") && line.contains("uploadId") {
+                        if tries.fetch_add(1, Ordering::SeqCst) > 0 {
+                            let body = "<Error><Code>NoSuchUpload</Code></Error>";
+                            _ = write!(
+                                client,
+                                "HTTP/1.1 404 Not Found\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            break;
+                        }
+                        lost.store(true, Ordering::SeqCst);
+                    }
+                    if server.write_all(&buffer[..size]).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    (port, counted)
+}
+
+#[test]
+fn a_lost_answer_is_not_a_lost_upload() {
+    let Some(server) = server(&[]) else { return };
+    server.place();
+    for (key, replace) in [("new", false), ("again", true)] {
+        let (port, tries) = lose_an_answer(server.port);
+        let mut connection = server.connection("box");
+        connection.endpoint = Some(format!("http://127.0.0.1:{port}"));
+        let place = server
+            .s3()
+            .unsaved(&connection, Some(Secret::new("testsecret")));
+        let data = content((20 << 20) + 1);
+        // Only the ETag of what is there can tell that it is ours.
+        put(&place, key, &data, replace).unwrap();
+        assert_eq!(tries.load(Ordering::SeqCst), 2);
+        assert!(get(&place, key, None).unwrap() == data);
+        assert_eq!(place.open_uploads(&at(""), &Cancel::new()).unwrap(), []);
+    }
+}
+
+#[test]
+fn copying_in_parts_keeps_the_details() {
+    let Some(server) = server(&[]) else { return };
+    let place = server.place();
+    // More than one request may copy.
+    let data = content(257 << 20);
+    put(&place, "big", &data, false).unwrap();
+    // Set by somebody else, with spaces in a row. They are part of what is signed.
+    server.set_metadata("big", r#"{"he":"שלום","title":"two  spaces   and three"}"#);
+    let details = place.details(&at("big"), &Cancel::new()).unwrap();
+    let title = ("title".to_owned(), "two  spaces   and three".to_owned());
+    let hebrew = ("he".to_owned(), "שלום".to_owned());
+    assert!(details.metadata.contains(&title), "{:?}", details.metadata);
+    assert!(details.metadata.contains(&hebrew), "{:?}", details.metadata);
+    let go_on = &mut |_| ControlFlow::Continue(());
+    place
+        .copy_native(&at("big"), &at("copy"), false, &Cancel::new(), go_on)
+        .unwrap();
+    let copied = place.details(&at("copy"), &Cancel::new()).unwrap();
+    assert!(copied.etag.ends_with("-3"), "{}", copied.etag);
+    // They come in any order.
+    let sorted = |details: &Details| details.metadata.iter().cloned().collect::<BTreeSet<_>>();
+    assert_eq!(sorted(&copied), sorted(&details));
+    assert!(get(&place, "copy", None).unwrap() == data);
+    assert_eq!(place.open_uploads(&at(""), &Cancel::new()).unwrap(), []);
+}
+
 #[test]
 fn folders() {
     let Some(server) = server(&[]) else { return };
@@ -505,14 +702,26 @@ fn thousands_of_objects() {
         .unwrap();
     assert_eq!(batches, 1);
 
-    let failed = place
-        .delete_many(
-            &[at("דוחות של 2026/")],
-            &Cancel::new(),
-            &mut |_, _| ControlFlow::Continue(()),
-        )
-        .unwrap();
+    // Going on where a listing stopped: nothing twice, nothing left out.
+    let mut seen = Vec::new();
+    let mut from = None;
+    loop {
+        let stop = &mut |batch: Vec<Entry>| {
+            seen.extend(batch.into_iter().map(|e| e.name));
+            ControlFlow::Break(())
+        };
+        let next = place.list_from(&at("דוחות של 2026/"), from.as_ref(), &Cancel::new(), stop);
+        from = next.unwrap();
+        if from.is_none() {
+            break;
+        }
+    }
+    let distinct: BTreeSet<_> = seen.iter().collect();
+    assert_eq!((seen.len(), distinct.len()), (2501, 2501));
+
+    let (gone, failed) = delete(&place, &[at("דוחות של 2026/")]);
     assert_eq!(failed, []);
+    assert!(gone >= 2530, "{gone}"); // the server may count folders too
     assert_eq!(names(&place, ""), [""; 0]);
 }
 

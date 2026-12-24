@@ -16,6 +16,7 @@ use std::{
 };
 
 use bex_core::job::Cancel;
+use crossbeam_channel::{SendError, bounded};
 use parking_lot::{Mutex, MutexGuard};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use ureq::{
@@ -88,6 +89,40 @@ impl Stop {
                 return Ok(());
             }
             thread::sleep(left.min(STEP / 2));
+        }
+    }
+}
+
+/// Runs a request that must not be broken off once it has begun, because the server would go on without us. When a flag
+/// is set nobody waits for it any longer, and `late` gets the result whenever it comes.
+pub(crate) fn see_through<T: Send + 'static>(
+    stop: &Stop,
+    work: impl FnOnce() -> Result<T, Fault> + Send + 'static,
+    late: impl FnOnce(Result<T, Fault>) + Send + 'static,
+) -> Result<T, Fault> {
+    stop.check()?;
+    if stop.0.is_empty() {
+        return work();
+    }
+    // Without room for even one result: it is either taken or comes back, and never lost in between.
+    let (sender, receiver) = bounded(0);
+    let request = move || {
+        if let Err(SendError(result)) = sender.send(work()) {
+            late(result);
+        }
+    };
+    thread::Builder::new()
+        .name("bex-s3-request".into())
+        .spawn(request)
+        .map_err(|e| Fault::new(Problem::Other, format!("can't start a thread: {e}")))?;
+    loop {
+        stop.check()?;
+        match receiver.recv_timeout(STEP / 2) {
+            Ok(result) => return result,
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                return Err(Fault::new(Problem::Other, "a request crashed"));
+            }
         }
     }
 }

@@ -15,9 +15,9 @@ use crossbeam_channel::{RecvTimeoutError, unbounded};
 
 use crate::{
     client::{Call, Client, Head, Making},
+    parts::{Multipart, Started},
     problem::{Fault, Problem, Result},
-    upload::{Leftover, abandon},
-    wire::Stop,
+    wire::{Stop, see_through},
 };
 
 /// Up to here one request does it. S3 would take 5 GB, but it answers only at the end, and can't be stopped.
@@ -29,36 +29,56 @@ const PART: u64 = 128 << 20;
 /// Parts copied at the same time. The work is the server's, so it is more than for an upload.
 const PARALLEL: u32 = 6;
 
-/// Copies an object of any size. Fails with [`Problem::AlreadyExists`] if the target is there.
+/// Bucket and key.
+type At<'a> = (&'a Arc<str>, &'a str);
+
+/// Copies an object of any size. Unless it may `replace` it, fails with [`Problem::AlreadyExists`] if the target is
+/// there.
+///
+/// When a flag is set, this returns at once. If the server was at the last step, it goes on, and the copy can still
+/// appear, complete.
 pub(crate) fn copy(
     client: &Arc<Client>,
-    from: (&str, &str),
-    to: (&str, &str),
+    from: At,
+    to: At,
+    replace: bool,
     stop: &Stop,
     progress: &mut dyn FnMut(u64) -> ControlFlow<()>,
 ) -> Result<()> {
     let browse = Call::browse(stop);
     let source = client.head(&browse, from.0, from.1)?;
-    match client.head(&browse, to.0, to.1) {
-        Ok(_) => return Err(Problem::AlreadyExists.into()),
-        Err(fault) if matches!(fault.problem, Problem::NotFound | Problem::NoAccess) => {}
-        Err(fault) => return Err(fault),
+    if !replace {
+        match client.head(&browse, to.0, to.1) {
+            Ok(_) => return Err(Problem::AlreadyExists.into()),
+            Err(fault) if matches!(fault.problem, Problem::NotFound | Problem::NoAccess) => {}
+            Err(fault) => return Err(fault),
+        }
     }
-    stop.check()?;
     if source.size > AT_ONCE {
-        return in_parts(client, &source, from, to, stop, progress);
+        return in_parts(client, &source, from, to, replace, stop, progress);
     }
-    // Not interrupted: the server would go on, and the copy would appear after we said that there is none.
-    client.copy(&Call::copy(), from, to, &source.storage_class)?;
-    _ = progress(source.size); // too late to stop
+    let size = source.size;
+    let busy = client.pending().begin();
+    let own = |(bucket, key): At| (bucket.clone(), key.to_owned());
+    let (client, from, to) = (client.clone(), own(from), own(to));
+    let key = to.1.clone();
+    let work = move || client.copy((&from.0, &from.1), (&to.0, &to.1), &source, !replace);
+    see_through(stop, work, move |late| {
+        if late.is_ok() {
+            log::info!("the copy {key} was there before it could be cancelled");
+        }
+        drop(busy);
+    })?;
+    _ = progress(size); // too late to stop
     Ok(())
 }
 
 fn in_parts(
     client: &Arc<Client>,
     source: &Head,
-    from: (&str, &str),
-    to: (&str, &str),
+    from: At,
+    to: At,
+    replace: bool,
     stop: &Stop,
     progress: &mut dyn FnMut(u64) -> ControlFlow<()>,
 ) -> Result<()> {
@@ -77,26 +97,15 @@ fn in_parts(
         storage_class: source.storage_class.clone(),
         tags,
     };
-    let id = client.create_upload(to.0, to.1, &making)?;
-    let upload = (to.0, to.1, id.as_str());
-    let result = copy_parts(client, source, from, upload, stop, progress)
-        .and_then(|etags| client.complete_upload(upload, &etags, source.size, true));
-    if result.is_err() {
-        abandon(Leftover {
-            client: client.clone(),
-            bucket: to.0.into(),
-            key: to.1.into(),
-            id: id.clone(),
-        });
-    }
-    result
+    let upload = Multipart::begin(client, to.0, to.1, &making, stop)?;
+    let etags = copy_parts(upload.started(), source, from, stop, progress)?;
+    upload.complete(etags, !replace, stop)
 }
 
 fn copy_parts(
-    client: &Client,
+    upload: &Started,
     source: &Head,
-    from: (&str, &str),
-    upload: (&str, &str, &str),
+    from: At,
     stop: &Stop,
     progress: &mut dyn FnMut(u64) -> ControlFlow<()>,
 ) -> Result<Vec<String>> {
@@ -119,7 +128,11 @@ fn copy_parts(
             }
             let start = u64::from(part) * size;
             let range = (start, (start + size).min(source.size));
-            let result = client.copy_part(&call, upload, part + 1, from, range, &source.etag);
+            let from = (&**from.0, from.1);
+            let result =
+                upload
+                    .client
+                    .copy_part(&call, upload.names(), part + 1, from, range, &source.etag);
             let failed = result.is_err();
             _ = sender.send((part, range.1 - range.0, result));
             if failed {

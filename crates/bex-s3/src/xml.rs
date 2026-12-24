@@ -62,6 +62,7 @@ pub(crate) struct Object {
     pub key: String,
     pub size: u64,
     pub modified: String,
+    pub etag: String,
     pub storage_class: String,
 }
 
@@ -86,6 +87,7 @@ pub(crate) fn parse_page(xml: &str) -> Result<Page, String> {
         [_, "Contents", "Key"] => object.key = text,
         [_, "Contents", "Size"] => object.size = text.parse().unwrap_or(0),
         [_, "Contents", "LastModified"] => object.modified = text,
+        [_, "Contents", "ETag"] => object.etag = text,
         [_, "Contents", "StorageClass"] => object.storage_class = text,
         [_, "Contents"] => page.objects.push(std::mem::take(&mut object)),
         _ => {}
@@ -180,7 +182,14 @@ pub(crate) fn parse_delete_errors(xml: &str) -> Result<Vec<[String; 3]>, String>
     Ok(failed)
 }
 
-pub(crate) fn delete_request(keys: &[String]) -> String {
+/// Whether XML can hold a key. References to these characters aren't allowed either, and one of them makes the server
+/// refuse the whole request.
+pub(crate) fn can_hold(key: &str) -> bool {
+    let good = |c: char| (' '..'\u{FFFE}').contains(&c) || c > '\u{FFFF}' || "\t\n\r".contains(c);
+    key.chars().all(good)
+}
+
+pub(crate) fn delete_request(keys: &[&String]) -> String {
     let mut xml = String::from(
         "<Delete xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Quiet>true</Quiet>",
     );
@@ -222,6 +231,7 @@ mod tests {
             (page.objects[0].size, page.objects[0].storage_class.as_str()),
             (7, "GLACIER")
         );
+        assert_eq!(page.objects[0].etag, "\"e\"");
         assert_eq!(page.prefixes, ["x/d e/"]);
         assert_eq!(page.next.as_deref(), Some("t&1"));
     }
@@ -258,10 +268,20 @@ mod tests {
     }
 
     #[test]
+    fn what_xml_can_hold() {
+        for good in ["", "a b/ש/🦀\t\r\n", "\u{7F}\u{85}"] {
+            assert!(can_hold(good), "{good:?}");
+        }
+        for bad in ["a\u{1}", "\u{1F}", "\0", "x\u{FFFE}", "\u{FFFF}"] {
+            assert!(!can_hold(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn requests() {
-        let xml = delete_request(&["a&<b".into(), "c\u{1}\r".into()]);
+        let xml = delete_request(&[&"a&<b".into(), &"c\r".into()]);
         assert!(
-            xml.contains("<Key>a&amp;&lt;b</Key>") && xml.contains("<Key>c&#x1;&#13;</Key>"),
+            xml.contains("<Key>a&amp;&lt;b</Key>") && xml.contains("<Key>c&#13;</Key>"),
             "{xml}"
         );
         assert!(

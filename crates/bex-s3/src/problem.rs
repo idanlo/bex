@@ -2,12 +2,13 @@
 
 use std::fmt::Write as _;
 
-use bex_core::error::{Error, ErrorKind};
+use bex_core::error::{Error, ErrorKind, Reason};
 use bex_settings::{Connection, SignIn, Trust};
 
 /// What went wrong with a connection or a request, in more detail than [`ErrorKind`] has.
 ///
-/// Every error of this crate carries one: [`Problem::of`] gets it back from an [`Error`], wherever that came through.
+/// Every error of this crate carries one: [`Problem::of`] gets it back from an [`Error`], wherever that came through. Those
+/// that have a [`Reason`] have that too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Problem {
@@ -159,7 +160,7 @@ impl Problem {
             | Self::WrongSecret
             | Self::SignInExpired
             | Self::ClockWrong { .. } => ErrorKind::Auth,
-            Self::NoAccess => ErrorKind::AccessDenied,
+            Self::NoAccess | Self::Archived => ErrorKind::AccessDenied,
             Self::NoSuchBucket | Self::NotFound => ErrorKind::NotFound,
             Self::HostUnknown
             | Self::CantConnect
@@ -178,13 +179,26 @@ impl Problem {
             Self::TooLong => ErrorKind::TooLong,
             Self::Unsupported => ErrorKind::Unsupported,
             Self::Cancelled => ErrorKind::Cancelled,
-            Self::Archived
-            | Self::Changed
-            | Self::WrongRegion
-            | Self::NotS3
-            | Self::Settings
-            | Self::Other => ErrorKind::Other,
+            Self::Changed => ErrorKind::Changed,
+            Self::WrongRegion | Self::NotS3 | Self::Settings | Self::Other => ErrorKind::Other,
         }
+    }
+
+    /// The same for the reason, where there is one.
+    pub fn reason(self) -> Option<Reason> {
+        Some(match self {
+            Self::WrongKey => Reason::WrongKey,
+            Self::WrongSecret => Reason::WrongSecret,
+            Self::SignInExpired => Reason::SessionExpired,
+            Self::ClockWrong { .. } => Reason::ClockSkew,
+            Self::NoSuchBucket => Reason::NoSuchBucket,
+            Self::CertificateUntrusted | Self::CertificateName | Self::CertificateExpired => {
+                Reason::BadCertificate
+            }
+            Self::Busy => Reason::Busy,
+            Self::Archived => Reason::Archived,
+            _ => return None,
+        })
     }
 
     /// Whether the person should edit the connection, rather than try again or fix something else.
@@ -334,6 +348,7 @@ pub(crate) fn host_name(connection: &Connection) -> String {
     let host = endpoint
         .split_once("://")
         .map_or(endpoint, |(_, rest)| rest);
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host); // not for showing, and no good anyway
     host.split('/').next().unwrap_or(host).to_owned()
 }
 
@@ -360,6 +375,9 @@ pub(crate) struct Fault {
     pub message: String,
     /// The region that would be right.
     pub region: Option<String>,
+    /// An earlier try of the same request ended without an answer. The server may have done what it was asked for, and
+    /// refuse now for that reason.
+    pub unheard: bool,
 }
 
 pub(crate) type Result<T, E = Fault> = std::result::Result<T, E>;
@@ -372,6 +390,7 @@ impl Fault {
             code: String::new(),
             message: message.into(),
             region: None,
+            unheard: false,
         }
     }
 
@@ -434,6 +453,7 @@ impl Fault {
             code,
             message,
             region: None,
+            unheard: false,
         }
     }
 
@@ -454,6 +474,10 @@ impl From<Fault> for Error {
         if fault.is_cancelled() {
             return error;
         }
+        let error = match fault.problem.reason() {
+            Some(reason) => error.with_reason(reason),
+            None => error,
+        };
         let word = match fault.problem {
             Problem::ClockWrong { seconds } => format!("{CLOCK}{seconds:+}"),
             problem => WORDS
@@ -466,10 +490,15 @@ impl From<Fault> for Error {
         let parts: Vec<_> = parts.iter().filter(|p| !p.is_empty()).collect();
         let text: Vec<_> = parts.iter().map(|part| part.as_str()).collect();
         let error = error.with_text(text.join(": "));
-        if fault.status == 0 {
-            error
-        } else {
-            error.with_code(fault.status.into())
+        match (fault.problem, fault.status) {
+            (Problem::ClockWrong { seconds: 0 }, _) => error, // unknown
+            // Not the status: see `Reason::ClockSkew`.
+            (Problem::ClockWrong { seconds }, _) => {
+                let minutes = (seconds.unsigned_abs() + 30) / 60;
+                error.with_code(u32::try_from(minutes).unwrap_or(u32::MAX))
+            }
+            (_, 0) => error,
+            (_, status) => error.with_code(status.into()),
         }
     }
 }
@@ -491,6 +520,10 @@ mod tests {
         for (problem, _) in WORDS {
             let error: Error = Fault::new(*problem, "why: because").into();
             assert_eq!(Problem::of(&error), Some(*problem), "{error}");
+            assert_eq!(error.reason(), problem.reason());
+            if let Some(reason) = error.reason() {
+                assert_eq!(error.kind(), reason.kind(), "{error}");
+            }
             // And through `Read`.
             let error = Error::from(std::io::Error::from(error));
             assert_eq!(Problem::of(&error), Some(*problem), "{error}");
@@ -498,7 +531,12 @@ mod tests {
         for seconds in [540, -7200, 0] {
             let error: Error = Fault::from(Problem::ClockWrong { seconds }).into();
             assert_eq!(Problem::of(&error), Some(Problem::ClockWrong { seconds }));
-            assert_eq!(error.kind(), ErrorKind::Auth);
+            assert_eq!(
+                (error.kind(), error.reason()),
+                (ErrorKind::Auth, Some(Reason::ClockSkew))
+            );
+            let minutes = (seconds != 0).then_some(seconds.unsigned_abs() as u32 / 60);
+            assert_eq!(error.code(), minutes);
         }
         assert_eq!(Problem::of(&Error::other("anything: else")), None);
         assert_eq!(Problem::of(&ErrorKind::NotFound.into()), None);
