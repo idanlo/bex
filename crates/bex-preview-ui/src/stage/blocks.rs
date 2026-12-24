@@ -19,7 +19,11 @@ use gpui::{
     px,
 };
 
-use super::{Stage, mark, word_around};
+use super::{
+    Stage,
+    both_ways::{BothWays, BothWaysLayout, RIGHT_TO_LEFT, has_right_to_left},
+    mark, word_around,
+};
 use crate::{
     previews::{Pic, Place, Previews},
     words,
@@ -36,7 +40,25 @@ struct Drawn {
     block: usize,
     text: usize,
     bounds: Bounds<Pixels>,
-    layout: TextLayout,
+    layout: Layout,
+}
+
+/// Finds the letter at a point.
+enum Layout {
+    Usual(TextLayout),
+    BothWays(BothWaysLayout),
+}
+
+impl Layout {
+    fn index_for_position(&self, position: Point<Pixels>) -> usize {
+        match self {
+            Self::Usual(layout) => {
+                let (Ok(byte) | Err(byte)) = layout.index_for_position(position);
+                byte
+            }
+            Self::BothWays(layout) => layout.index_for_position(position),
+        }
+    }
 }
 
 pub(super) struct BlocksView {
@@ -110,7 +132,7 @@ impl BlocksView {
             let (a, b) = (distance(a), distance(b));
             a.partial_cmp(&b).unwrap_or(Ordering::Equal)
         })?;
-        let (Ok(byte) | Err(byte)) = nearest.layout.index_for_position(position);
+        let byte = nearest.layout.index_for_position(position);
         Some((nearest.block, nearest.text, byte))
     }
 }
@@ -471,8 +493,8 @@ impl Ends {
 }
 
 impl Look<'_> {
-    /// A text that the mouse can select. `runs` have to fit it.
-    fn text(&mut self, text: String, runs: Vec<TextRun>) -> AnyElement {
+    /// A text that the mouse can select. `runs` have to fit it. `rtl`: the paragraph runs from right to left.
+    fn text(&mut self, text: String, runs: Vec<TextRun>, rtl: bool) -> AnyElement {
         let (block, number) = (self.number, self.texts);
         self.texts += 1;
         let part = self
@@ -484,8 +506,16 @@ impl Look<'_> {
             Some(part) => mark(runs, part, highlight),
             None => runs,
         };
-        let text = StyledText::new(text).with_runs(runs);
-        let (layout, drawn) = (text.layout().clone(), self.drawn.clone());
+        let (text, layout) = if has_right_to_left(&text) {
+            let text = BothWays::new(text, runs, rtl);
+            let layout = Layout::BothWays(text.layout().clone());
+            (text.into_any_element(), layout)
+        } else {
+            let text = StyledText::new(text).with_runs(runs);
+            let layout = Layout::Usual(text.layout().clone());
+            (text.into_any_element(), layout)
+        };
+        let drawn = self.drawn.clone();
         let tell = canvas(
             move |bounds, _, _| {
                 // The text has its place by now: it comes before this.
@@ -567,6 +597,8 @@ impl Look<'_> {
                     Marker::Bullet => {
                         ["\u{2022}", "\u{25E6}", "\u{25AA}"][usize::from(*depth) % 3].into()
                     }
+                    // The dot is at the left of the number where the text runs to the left.
+                    Marker::Number(number) if text.rtl => format!("{RIGHT_TO_LEFT}{number}").into(),
                     Marker::Number(number) => number.to_string().into(),
                     Marker::Task(true) => "\u{2611}".into(),
                     Marker::Task(false) => "\u{2610}".into(),
@@ -575,6 +607,7 @@ impl Look<'_> {
                 let sign = div()
                     .flex_none()
                     .min_w(px(20.) * self.zoom)
+                    .when(text.rtl, |sign| sign.text_right())
                     .font(self.font(FontWeight::NORMAL))
                     .text_size(size)
                     .line_height((size * 1.45).round())
@@ -639,7 +672,7 @@ impl Look<'_> {
                     .text_size(size)
                     .line_height((size * 1.4).round())
                     .overflow_hidden()
-                    .child(self.text(code, vec![run]))
+                    .child(self.text(code, vec![run], false))
                     .into_any_element()
             }
             Block::Table {
@@ -813,7 +846,7 @@ impl Look<'_> {
             .line_height((size * 1.45).round())
             .when(to_right, |text| text.text_right())
             .when(rich.align == Align::Center, |text| text.text_center())
-            .child(self.text(text, runs))
+            .child(self.text(text, runs, rich.rtl))
             .into_any_element()
     }
 
@@ -1081,6 +1114,35 @@ mod tests {
             assert_eq!(pieces[1].bottom(), whole[0].bottom());
             assert_eq!(pieces[2], whole[1]);
         }
+    }
+
+    #[gpui::test]
+    fn hebrew_takes_the_rows_it_needs(cx: &mut TestAppContext) {
+        let hebrew = |text: &str| Rich {
+            rtl: true,
+            ..rich(text)
+        };
+        let word = "\u{5e9}\u{5dc}\u{5d5}\u{5dd} ";
+        let texts = [
+            hebrew(word),
+            hebrew(&format!("{word}\n\n{word}")),
+            hebrew(&word.repeat(60)),
+            // In an English paragraph and in a cell.
+            rich(&format!("abc {}", word.repeat(60))),
+        ];
+        let table = Block::Table {
+            rows: vec![vec![hebrew(&word.repeat(60)), rich("7")]],
+            header_rows: 0,
+            rtl: true,
+        };
+        let blocks = texts.map(Block::Paragraph).into_iter().chain([table]);
+        let places = places(blocks.collect(), cx);
+        let rows = |at: usize, height: f32| places[at].size.height / px(height);
+        assert_eq!(rows(1, 20.), rows(0, 20.) * 3.);
+        assert!(rows(2, 20.) > rows(0, 20.) * 2.);
+        assert!(rows(3, 20.) >= rows(2, 20.));
+        assert!(places[4].size.height > places[5].size.height);
+        assert!(places.iter().all(|place| place.right() <= px(500.)));
     }
 
     #[test]

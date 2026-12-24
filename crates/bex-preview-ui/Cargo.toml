@@ -17,7 +17,9 @@ bex-ui.workspace = true
 bex-workbench.workspace = true
 futures.workspace = true
 gpui.workspace = true
+icu_segmenter.workspace = true
 log.workspace = true
+unicode-bidi.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle.workspace = true

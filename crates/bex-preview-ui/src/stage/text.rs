@@ -15,7 +15,13 @@ use gpui::{
     TextRun, Window, canvas, div, fill, point, px, size,
 };
 
-use super::{Stage, mark, scroll::Rows, word_around};
+use super::{
+    Stage,
+    both_ways::{Marked, has_right_to_left, index_at},
+    mark,
+    scroll::Rows,
+    word_around,
+};
 use crate::{syntax, words};
 
 const PADDING_X: Pixels = px(12.);
@@ -41,6 +47,9 @@ struct Row {
     line: u64,
     /// Where in the line the row starts.
     from: usize,
+    /// How many bytes of it are in this row, and how many of marks were shaped before them.
+    len: usize,
+    lead: usize,
     shape: ShapedLine,
     /// The distance from the left edge.
     left: Pixels,
@@ -53,7 +62,7 @@ struct Row {
 
 impl Row {
     fn end(&self) -> usize {
-        self.from + self.shape.text.len()
+        self.from + self.len
     }
 
     /// With the mark, if it has one.
@@ -130,7 +139,11 @@ impl TextView {
         let found = self.drawn.iter().find(|drawn| drawn.row == row);
         match (found, &self.wrapped) {
             (Some(found), _) => {
-                let index = found.shape.closest_index_for_x(x - found.left);
+                let x = x - found.left;
+                let index = match found.lead {
+                    0 => found.shape.closest_index_for_x(x),
+                    lead => index_at(&found.shape, lead, found.len, x, found.rtl),
+                };
                 (found.line, found.from + index)
             }
             (None, Some(wrapped)) => match wrapped.rows.get(row as usize) {
@@ -360,7 +373,8 @@ pub(super) fn render(
         let Some(Some(line)) = lines.get((number - from) as usize) else {
             continue;
         };
-        let (mut text, mut runs) = drawn(line);
+        let (whole, mut runs) = drawn(line);
+        let mut text = whole.clone();
         let part = part.unwrap_or(0..text.len());
         let goes_on = line.cut && part.end == text.len();
         if part.len() < text.len() {
@@ -400,6 +414,14 @@ pub(super) fn render(
             Some(part) => mark(runs, part, highlight),
             None => runs,
         };
+        // A row that is only a part of a line looks like that part of it, whatever letter it begins with.
+        let (text, runs, lead, len) = if part.len() < whole.len() && has_right_to_left(&whole) {
+            let row = Marked::cut(&whole, &part, &runs, line.rtl);
+            (row.text, row.runs, row.lead, row.len)
+        } else {
+            let len = text.len();
+            (text, runs, 0, len)
+        };
         let shape = window
             .text_system()
             .shape_line(text, style.size, &runs, None);
@@ -421,6 +443,8 @@ pub(super) fn render(
             row,
             line: number,
             from: part.start,
+            len,
+            lead,
             shape,
             left: PADDING_X,
             more,
@@ -561,7 +585,7 @@ fn press(stage: &mut Stage, event: &MouseDownEvent, _: &mut Window, cx: &mut Con
 fn word_at(text: &TextView, at: At) -> Option<(At, At)> {
     let on = |row: &&Row| row.line == at.0 && (row.from..=row.end()).contains(&at.1);
     let row = text.drawn.iter().find(on)?;
-    let line: &str = &row.shape.text;
+    let line = row.shape.text.get(row.lead..row.lead + row.len)?;
     let found = word_around(line, (at.1 - row.from).min(line.len()));
     Some(((at.0, row.from + found.start), (at.0, row.from + found.end)))
 }

@@ -163,6 +163,8 @@ unicode-bidi = "0.3"
 # --- feature UI crates ------------------------------------------------------
 # bex-preview-ui: the browser control for HTML. Uses the `windows` that GPUI uses, and links its loader statically.
 webview2-com = "0.39"
+# bex-preview-ui: where a line can end, in Hebrew and Arabic text. GPUI uses the same version for all other text.
+icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data"] }
 # bex-s3-ui: reads the certificate of a server that was refused, to say who made it. bex-s3: looks whether a file has a
 # certificate in it. The same one as under ureq.
 native-tls = "0.2.18"
