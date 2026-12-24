@@ -24,7 +24,7 @@ use gpui::{
 };
 
 use super::StorageTab;
-use crate::picture::Target;
+use crate::{Shared, cache::Cache, picture::Target};
 
 const MB: u64 = 1 << 20;
 
@@ -186,6 +186,22 @@ impl Fixture {
             .update_in(&mut self.cx, |tab, window, cx| tab.navigate(to, window, cx));
         self.draw();
         self.wait("the board of the place", |tab, _| tab.making.is_none());
+    }
+
+    /// Goes to a place, or to the drives.
+    fn go(&mut self, place: &str) {
+        let place = (!place.is_empty()).then(|| at(place));
+        self.tab
+            .clone()
+            .update_in(&mut self.cx, |tab, window, cx| tab.go(place, window, cx));
+        self.draw();
+    }
+
+    /// As if the tab had been closed and opened again.
+    fn forget(&mut self) {
+        self.tab
+            .clone()
+            .update_in(&mut self.cx, |tab, _, _| tab.run = None);
     }
 
     fn run(&mut self, command: &str) {
@@ -504,4 +520,38 @@ fn the_mouse_zooms_and_comes_to_rest(cx: &mut TestAppContext) {
     fixture.cx.executor().advance_clock(Duration::from_secs(1));
     fixture.draw();
     assert!(!fixture.cx.platform_window().simulate_scheduled_frame());
+}
+
+#[gpui::test]
+fn a_later_visit_begins_with_the_last_map(cx: &mut TestAppContext) {
+    let folder = std::env::temp_dir().join(format!("bex-storage-tab-{}", std::process::id()));
+    _ = std::fs::remove_dir_all(&folder);
+    let kept = Cache::of_everything(folder.clone());
+    let mut fixture = Fixture::new(cx, None);
+    fixture
+        .cx
+        .update(|_, cx| cx.global_mut::<Shared>().cache = Some(kept.clone()));
+
+    // Nothing is kept yet.
+    fixture.go(r"C:\");
+    fixture.wait("the first scan", |tab, _| tab.is_in(&Phase::Done));
+    fixture.finish();
+    let first = fixture.rows();
+    fixture.wait("it is written", |_, _| kept.read(&at(r"C:\")).is_some());
+
+    // This time the disk doesn't answer.
+    let gate = fixture.disk.stall(Op::List, 1);
+    fixture.go("");
+    fixture.forget();
+    fixture.go(r"C:\");
+    fixture.wait("the last map", |tab, cx| tab.board(cx).is_some());
+    assert_eq!(fixture.rows(), first);
+    assert!(fixture.facts().ends_with("Updating\u{2026}"));
+    assert!(fixture.has("storage.progress"));
+    fixture.run("storage.stop");
+    fixture.wait("it stops", |tab, _| tab.is_in(&Phase::Stopped));
+    assert!(fixture.facts().ends_with("The update was stopped."));
+    assert_eq!(fixture.rows(), first);
+    gate.release();
+    _ = std::fs::remove_dir_all(&folder);
 }

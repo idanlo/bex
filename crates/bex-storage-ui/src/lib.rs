@@ -16,6 +16,8 @@
 //! bex_storage_ui::init(&backends, &services, cx);
 //! // "Delete" asks and deletes the way the Files tab does. Without this it is greyed out.
 //! bex_storage_ui::set_delete_handler(|items, permanently, window, cx| { /* bex-ops-ui */ }, cx);
+//! // The next visit begins with the last map.
+//! bex_storage_ui::set_cache_folder("the data folder/cache/storage".into(), cx);
 //! # }
 //! ```
 //!
@@ -44,6 +46,7 @@
 #![warn(missing_docs)]
 
 mod board;
+mod cache;
 mod drives;
 mod header;
 mod map;
@@ -54,7 +57,7 @@ mod tab;
 mod text;
 mod unreadable;
 
-use std::{rc::Rc, sync::Arc};
+use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 use bex_core::{Location, backend::Backends};
 use bex_platform::{Format, Places, Services};
@@ -67,8 +70,8 @@ use bex_workbench::{
 use gpui::{App, AppContext as _, Entity, Global, WeakEntity, Window, actions};
 use serde_json::Value;
 
-use crate::drives::Drives;
 pub use crate::tab::StorageTab;
+use crate::{cache::Cache, drives::Drives};
 
 /// The id of the tab kind.
 pub const KIND: &str = "storage";
@@ -107,6 +110,8 @@ struct Shared {
     format: Arc<dyn Format>,
     drives: Entity<Drives>,
     delete: Option<DeleteHandler>,
+    /// Where the last scans are kept.
+    cache: Option<Cache>,
     tabs: Vec<WeakEntity<StorageTab>>,
     /// How the tab that was used last measured: a new one starts the same way.
     by: SizeBy,
@@ -132,6 +137,7 @@ pub fn init(backends: &Backends, services: &Services, cx: &mut App) {
         format: services.format.clone(),
         drives,
         delete: None,
+        cache: None,
         tabs: Vec::new(),
         by: SizeBy::default(),
     });
@@ -174,6 +180,15 @@ pub fn set_delete_handler(
     cx: &mut App,
 ) {
     cx.global_mut::<Shared>().delete = Some(Rc::new(handler));
+}
+
+/// Keeps the last scan of a place in a folder of its own, so that a later visit shows the map at once and reads the drive
+/// again behind it. Without this every visit begins with an empty map.
+///
+/// The folder is made when there is something to put in it. It holds at most eight files, 23 MB for a drive with 430,000
+/// files.
+pub fn set_cache_folder(folder: PathBuf, cx: &mut App) {
+    cx.global_mut::<Shared>().cache = Some(Cache::new(folder));
 }
 
 /// Opens what takes up space in a place: a drive, a folder, a share, a bucket or a prefix.

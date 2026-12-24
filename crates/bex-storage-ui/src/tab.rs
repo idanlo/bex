@@ -4,7 +4,7 @@ use std::{rc::Rc, sync::Arc, time::Duration};
 
 use bex_core::{Error, ErrorKind, Kind, Location, Time, backend::Backends};
 use bex_platform::{Format, Places, VolumeInfo};
-use bex_scan::{NodeId, Phase, Scan, Show, SizeBy, Status};
+use bex_scan::{NodeId, Phase, Saved, Scan, Show, SizeBy, Status};
 use bex_ui::{
     ActiveTheme as _, Button, ControlExt as _, IconName, IconSource, TypeExt as _, metrics,
 };
@@ -86,6 +86,8 @@ impl Filter {
 struct Run {
     scan: Scan,
     status: Status,
+    /// All of the place was read once. What follows are updates.
+    was_complete: bool,
     _follow: Task<()>,
 }
 
@@ -105,6 +107,8 @@ pub struct StorageTab {
     /// What to scan first, when that is more than the place that is shown.
     root: Option<Location>,
     run: Option<Run>,
+    /// Looks for the last scan of the place before there is a `run`.
+    opening: Option<Task<()>>,
     counting: Option<Task<()>>,
 
     filter: Filter,
@@ -223,6 +227,7 @@ impl StorageTab {
             current: 0,
             root: saved_root(request.state.as_ref()),
             run: None,
+            opening: None,
             counting: None,
             filter: Filter::default(),
             by,
@@ -349,14 +354,43 @@ impl StorageTab {
     // The scan.
 
     fn scan(&mut self, root: Location, cx: &mut Context<Self>) {
-        let (wake, mut woken) = mpsc::unbounded();
         // S3 has one size only.
         if root.local().is_none() {
             self.by = SizeBy::Content;
         }
-        let scan = Scan::start(&self.backends, self.places.clone(), root, move || {
-            _ = wake.unbounded_send(());
-        });
+        let old = self.run.take();
+        cx.background_spawn(async move { drop(old) }).detach();
+        self.making = None;
+        self.picture
+            .update(cx, |picture, cx| picture.set_board(None, cx));
+        let Some(cache) = Shared::get(cx).cache.clone() else {
+            self.begin(root, None, cx);
+            return;
+        };
+        let place = root.clone();
+        let saved = cx
+            .background_executor()
+            .spawn_blocking(move || cache.read(&place));
+        self.opening = Some(cx.spawn(async move |this, cx| {
+            let saved = saved.await;
+            this.update(cx, |this, cx| {
+                this.opening = None;
+                this.begin(root, saved, cx);
+            })
+            .ok();
+        }));
+    }
+
+    /// Reads a place. With the last scan of it, that is on the map until this one is done.
+    fn begin(&mut self, root: Location, saved: Option<Saved>, cx: &mut Context<Self>) {
+        let (wake, mut woken) = mpsc::unbounded();
+        let notify = move || _ = wake.unbounded_send(());
+        let was_complete = saved.is_some();
+        let places = self.places.clone();
+        let scan = match saved {
+            Some(saved) => Scan::resume(&self.backends, places, saved, notify),
+            None => Scan::start(&self.backends, places, root, notify),
+        };
         let follow = cx.spawn(async move |this, cx| {
             while woken.next().await.is_some() {
                 while woken.try_recv().is_ok() {}
@@ -365,16 +399,29 @@ impl StorageTab {
                 }
             }
         });
-        let old = self.run.replace(Run {
+        self.run = Some(Run {
             status: scan.status(),
             scan,
+            was_complete,
             _follow: follow,
         });
-        cx.background_spawn(async move { drop(old) }).detach();
-        self.making = None;
-        self.picture
-            .update(cx, |picture, cx| picture.set_board(None, cx));
+        if was_complete {
+            self.make_board(cx);
+        }
+        self.update_words(cx);
         self.count(cx);
+        cx.emit(TabEvent::Commands);
+        cx.notify();
+    }
+
+    /// Writes a complete scan to disk for the next visit.
+    fn keep(&self, cx: &mut Context<Self>) {
+        let saved = self.run.as_ref().and_then(|run| run.scan.saved());
+        if let (Some(saved), Some(cache)) = (saved, Shared::get(cx).cache.clone()) {
+            cx.background_executor()
+                .spawn_blocking(move || cache.write(&saved))
+                .detach();
+        }
     }
 
     /// The scan has another tree, or is in another phase.
@@ -382,6 +429,8 @@ impl StorageTab {
         let Some(run) = &mut self.run else { return };
         let before = std::mem::replace(&mut run.status, run.scan.status());
         let phase_changed = before.phase != run.status.phase;
+        let is_complete = run.status.phase == Phase::Done;
+        run.was_complete |= is_complete;
         let root = run.scan.root().clone();
         if let Some(volume) = run.status.volume.clone() {
             self.drives
@@ -391,6 +440,9 @@ impl StorageTab {
         self.update_words(cx);
         self.count(cx);
         if phase_changed {
+            if is_complete {
+                self.keep(cx);
+            }
             cx.emit(TabEvent::Commands);
             cx.notify();
         }
@@ -528,7 +580,15 @@ impl StorageTab {
     }
 
     fn update_words(&mut self, cx: &mut Context<Self>) {
-        let (Some(run), Some(place)) = (&self.run, self.place()) else {
+        let Some(place) = self.place() else { return };
+        let Some(run) = &self.run else {
+            // For the moment that it takes to look for the last scan.
+            let words = Words {
+                headline: self.name_of(place, cx).into(),
+                ..Words::default()
+            };
+            self.header
+                .update(cx, |header, cx| header.set_words(words, cx));
             return;
         };
         let status = &run.status;
@@ -554,18 +614,14 @@ impl StorageTab {
         let is_over = matches!(status.phase, Phase::Done | Phase::Stopped);
         let board = self.picture.read(cx).board();
         let unreadable = board.map_or(0, |board| board.unreadable_below);
-        let missing = match status.unaccounted(root).filter(|_| volume.is_some()) {
-            Some(bytes) if status.phase == Phase::Done => {
-                text::unaccounted(bytes, unreadable, format)
-            }
-            _ if is_over => text::unreadable(unreadable, format),
-            _ => None,
-        };
+        let missing = text::unreadable(unreadable, format).filter(|_| is_over);
         let words = Words {
             headline: headline.into(),
-            facts: text::facts(status, Time::now(), format).into(),
+            facts: text::facts(status, run.was_complete, Time::now(), format).into(),
             missing: missing.map(Into::into),
-            missing_has_list: unreadable > 0,
+            not_on_the_map: run
+                .was_complete
+                .then(|| text::not_on_the_map(unreadable).into()),
             busy: matches!(status.phase, Phase::Scanning | Phase::Updating),
             volume,
         };
@@ -602,11 +658,11 @@ impl StorageTab {
             _ => false,
         };
         if picked.is_none() {
-            self.picture
-                .update(cx, |picture, cx| match picture.selected {
-                    Some(Target::Item(_)) => picture.select(None, cx),
-                    _ => {}
-                });
+            self.picture.update(cx, |picture, cx| {
+                if let Some(Target::Item(_)) = picture.selected {
+                    picture.select(None, cx);
+                }
+            });
         }
         self.picked = picked;
         if !same {

@@ -12,7 +12,8 @@ use gpui::{
 
 use crate::text;
 
-const ROW_HEIGHT: Pixels = px(24.);
+/// As wide as a dialog can be: these are long paths, and their ends alone say little.
+const WIDTH: Pixels = px(498.);
 const MOST_VISIBLE: usize = 12;
 
 struct Folders {
@@ -58,17 +59,19 @@ impl Render for Folders {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.rows.len();
         let theme = cx.theme();
+        let row_height = theme.sizes.row_height;
         div()
             .control("storage.unreadable", Role::List, "Folders")
             .relative()
-            .w_full()
-            .h(ROW_HEIGHT * count.min(MOST_VISIBLE) as f32)
+            .w(WIDTH)
+            .max_w_full()
+            .h(row_height * count.min(MOST_VISIBLE) as f32)
             .type_list(&theme.fonts)
             .child(
                 uniform_list(
                     "storage.unreadable.rows",
                     count,
-                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                         let colors = cx.theme().colors;
                         range
                             .filter_map(|at| {
@@ -79,7 +82,7 @@ impl Render for Folders {
                                         Role::ListItem,
                                         format!("{path}, {why}"),
                                     )
-                                    .h(ROW_HEIGHT)
+                                    .h(row_height)
                                     .w_full()
                                     .pr(metrics::SCROLLBAR_LANE)
                                     .flex()

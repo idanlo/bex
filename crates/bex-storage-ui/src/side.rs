@@ -3,7 +3,7 @@
 use bex_scan::NodeId;
 use bex_ui::{
     ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, ControlExt as _, FocusExt as _, IconButton,
-    IconName, Label, Roving, Scrollbar, Shorten, TypeExt as _, metrics,
+    IconName, LIST, Label, Roving, Scrollbar, Shorten, TypeExt as _, metrics,
 };
 use bex_workbench::{
     MenuEntry, MenuItem, MenuItemKind, MenuOptions, Placement,
@@ -13,7 +13,7 @@ use bex_workbench::{
     context, show_menu,
 };
 use gpui::{
-    Bounds, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
+    App, Bounds, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
     MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, Role, ScrollStrategy,
     SharedString, StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window,
     div, prelude::FluentBuilder as _, px, uniform_list,
@@ -27,7 +27,8 @@ use crate::{
 
 /// Width of the list, height of a row, and the bar in the colour of the category: design-language.md, section 8.
 pub const WIDTH: Pixels = px(296.);
-const ROW_HEIGHT: Pixels = px(42.);
+/// Above and below the two lines of a row, together.
+const ROW_PADDING: Pixels = px(10.);
 const MARK: (Pixels, Pixels) = (px(4.), px(28.));
 /// The mark below the list that is chosen, as WinUI's SelectorBar has it.
 const PILL: (Pixels, Pixels) = (px(16.), px(3.));
@@ -158,7 +159,7 @@ impl SideList {
         let area = self.probe.bounds();
         let top = self
             .selected_row(cx)
-            .map_or(px(0.), |row| ROW_HEIGHT * (row as f32 + 1.))
+            .map_or(px(0.), |row| row_height(cx) * (row as f32 + 1.))
             + self.scroll.0.borrow().base_handle.offset().y;
         let mut at = area.origin;
         at.x += metrics::SPACE_M;
@@ -366,14 +367,14 @@ impl SideList {
             div()
                 .control(format!("storage.largest.row:{at}"), Role::ListItem, name)
                 .aria_selected(selected)
-                .h(ROW_HEIGHT)
+                .h(row_height(cx))
                 .w_full()
                 .flex()
                 .items_center()
                 .gap(metrics::SPACE_S)
                 .pl(metrics::SPACE_S)
                 // Beside the scroll bar and not below it.
-                .pr(metrics::SPACE_M)
+                .pr(metrics::SCROLLBAR_LANE)
                 .rounded(metrics::CONTROL_CORNER_RADIUS)
                 .bg(fill)
                 .when(!selected && !hovered, |row| {
@@ -447,6 +448,12 @@ impl SideList {
                 })),
         )
     }
+}
+
+/// A name above its folder, at the text size of Windows.
+fn row_height(cx: &App) -> Pixels {
+    let line = LIST.scaled(cx.theme().fonts.scale).line_height;
+    line * 2. + ROW_PADDING
 }
 
 impl Render for SideList {

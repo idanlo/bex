@@ -75,6 +75,8 @@ fn open_workbench(started: Instant, cx: &mut App) {
     let backends = Backends::new();
     register_disks(&backends);
     bex_storage_ui::init(&backends, &services, cx);
+    let kept = logging::data_dir().join("cache").join("storage");
+    bex_storage_ui::set_cache_folder(kept, cx);
     let layout = std::env::var("BEX_LAYOUT").unwrap_or_default();
     if !layout.is_empty() {
         ShellLayout::update(cx, |shell| {

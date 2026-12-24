@@ -5,7 +5,8 @@ use std::sync::Arc;
 use bex_platform::{Format, VolumeInfo};
 use bex_scan::Category;
 use bex_ui::{
-    ActiveTheme as _, ControlExt as _, FocusExt as _, ProgressBar, Roving, TypeExt as _, metrics,
+    ActiveTheme as _, ControlExt as _, FocusExt as _, ProgressBar, Roving, TooltipExt as _,
+    TooltipPlacement, TypeExt as _, metrics,
 };
 use bex_workbench::{
     actions::{MoveFirst, MoveLast, MoveLeft, MoveRight},
@@ -33,10 +34,10 @@ pub struct Words {
     pub headline: SharedString,
     /// "Scanned 1,284,906 files in 6.2 seconds at 9:51 AM."
     pub facts: SharedString,
-    /// "2.2 GB in 3 folders couldn't be read."
+    /// "3 folders couldn't be read." It opens the list of them.
     pub missing: Option<SharedString>,
-    /// Whether there is a list of folders to open from it.
-    pub missing_has_list: bool,
+    /// Why there is less on the map than the drive has in use. `None` before all of it was read once.
+    pub not_on_the_map: Option<SharedString>,
     /// A scan is running.
     pub busy: bool,
     /// Room on the drive, when a whole drive is shown.
@@ -222,15 +223,17 @@ impl Header {
             .min_h(metrics::SMALL_BUTTON_SIZE)
             .type_list(&theme.fonts)
             .children(entries);
-        if !self.words.busy && unseen as f64 > used as f64 * WORTH_NAMING {
+        let why = self.words.not_on_the_map.clone();
+        if let Some(why) = why.filter(|_| unseen as f64 > used as f64 * WORTH_NAMING) {
             let size: SharedString = self.format.size(unseen).into();
             row.child(
                 entry()
                     .control(
                         "storage.notshown",
                         Role::Label,
-                        format!("Not on the map, {size}"),
+                        format!("Not on the map, {size}. {why}"),
                     )
+                    .tooltip_text("storage.notshown", why, TooltipPlacement::Below)
                     .px(metrics::SPACE_XS)
                     .child(square(colors.bex_category_other.opacity(0.5)))
                     .child(
@@ -254,18 +257,9 @@ impl Header {
         let text = self.words.missing.clone()?;
         let theme = cx.theme();
         let colors = theme.colors;
-        let plain = div()
-            .flex_none()
-            .text_color(colors.text_fill_color_secondary);
-        if !self.words.missing_has_list {
-            return Some(
-                plain
-                    .control("storage.missing", Role::Label, text.clone())
-                    .child(text),
-            );
-        }
         Some(
-            plain
+            div()
+                .flex_none()
                 .control("storage.missing", Role::Button, text.clone())
                 .tab_index(0)
                 .rounded(metrics::CONTROL_CORNER_RADIUS)

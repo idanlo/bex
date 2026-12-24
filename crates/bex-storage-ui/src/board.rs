@@ -319,10 +319,11 @@ impl Board {
         let usage = self.tree.usage(node);
         // S3 has no size on disk.
         let differ = usage.on_disk > 0 && text::sizes_differ(usage.size, usage.on_disk);
-        differ.then(|| match self.show.by {
+        let other = match self.show.by {
             SizeBy::OnDisk => usage.size,
             SizeBy::Content => usage.on_disk,
-        })
+        };
+        differ.then_some(other)
     }
 
     /// "11.9%" of what is shown.

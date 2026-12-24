@@ -87,8 +87,8 @@ pub fn sizes_differ(size: u64, on_disk: u64) -> bool {
     size.abs_diff(on_disk) > (size.max(on_disk) / 10).max(1 << 20)
 }
 
-/// The line beside the headline: how far the scan is, or when it was.
-pub fn facts(status: &Status, now: Time, format: &dyn Format) -> String {
+/// The line beside the headline: how far the scan is, or when it was. `is_update` when there was a complete scan before.
+pub fn facts(status: &Status, is_update: bool, now: Time, format: &dyn Format) -> String {
     let count = files(status.found.files, format);
     let size = || format.size(status.found.on_disk.max(status.found.size));
     match &status.phase {
@@ -101,32 +101,29 @@ pub fn facts(status: &Status, now: Time, format: &dyn Format) -> String {
             let when = when(status.started, now, format);
             format!("Scanned {count} in {} {when}.", took(status.took))
         }
+        // All of the place is on the map, so "Stopped after" all of its files would puzzle people.
+        Phase::Stopped if is_update => {
+            let when = when(status.started, now, format);
+            format!("Scanned {when}. The update was stopped.")
+        }
         Phase::Stopped => format!("Stopped after {count}."),
         Phase::Failed(_) => String::new(),
     }
 }
 
-/// What the drive has in use and the map doesn't show, for a whole drive.
+/// Why a drive has more in use than the map shows.
 ///
 /// Folders that can't be read are one reason. The other is what the file system needs for itself, which on a small
 /// drive is much more. Saying that only the folders are to blame would be wrong.
-pub fn unaccounted(bytes: u64, unreadable: usize, format: &dyn Format) -> Option<String> {
-    // Less than what rounding hides anyway.
-    if bytes < 1 << 20 {
-        return None;
-    }
-    let size = format.size(bytes);
-    Some(if unreadable == 0 {
-        format!("{size} is used by Windows itself.")
+pub fn not_on_the_map(unreadable: usize) -> &'static str {
+    if unreadable == 0 {
+        "Windows itself uses this."
     } else {
-        format!(
-            "{size} is used by Windows itself or in {} that couldn't be read.",
-            folders(unreadable, format)
-        )
-    })
+        "Windows itself uses this, or it is in folders that couldn't be read."
+    }
 }
 
-/// The same for a folder or a share, where nobody knows how much is missing.
+/// "82 folders couldn't be read."
 pub fn unreadable(count: usize, format: &dyn Format) -> Option<String> {
     (count > 0).then(|| format!("{} couldn't be read.", folders(count, format)))
 }
@@ -231,7 +228,7 @@ mod tests {
             took: Duration::from_millis(6_200),
             volume: None,
         };
-        let line = |status: &Status| facts(status, noon, format);
+        let line = |status: &Status| facts(status, false, noon, format);
         assert!(line(&status).starts_with("412,000 files, "));
         assert!(line(&status).ends_with(" so far"));
         status.phase = Phase::Stopped;
@@ -242,6 +239,11 @@ mod tests {
         let earlier = Time::from_unix(1_798_016_400 - DAY, 0);
         status.started = earlier;
         assert!(line(&status).starts_with("Scanned yesterday at "));
+        status.phase = Phase::Stopped;
+        let stopped = facts(&status, true, noon, format);
+        assert!(stopped.starts_with("Scanned yesterday at "));
+        assert!(stopped.ends_with(". The update was stopped."));
+        status.phase = Phase::Updating;
         status.started = Time::from_unix(1_798_016_400 - 9 * DAY, 0);
         assert!(line(&status).starts_with("Scanned on "));
         status.phase = Phase::Failed(Error::new(ErrorKind::NotFound));
@@ -261,11 +263,8 @@ mod tests {
     fn what_is_missing_is_named_honestly() {
         let services = Services::fallback();
         let format = &*services.format;
-        assert_eq!(unaccounted(1000, 3, format), None);
-        let text = unaccounted(16 << 30, 82, format).expect("a line");
-        assert!(
-            text.ends_with("is used by Windows itself or in 82 folders that couldn't be read.")
-        );
+        assert!(!not_on_the_map(0).contains("folders"));
+        assert!(not_on_the_map(82).contains("folders that couldn't be read"));
         assert_eq!(
             unreadable(1, format).as_deref(),
             Some("1 folder couldn't be read.")
