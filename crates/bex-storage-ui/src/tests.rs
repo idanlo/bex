@@ -1,32 +1,74 @@
 //! The tab as a whole, in a window, on a disk in memory.
 
 use std::{
-    cell::RefCell,
-    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use bex_core::{
-    Entry, Location, Scheme, Time,
+    Entry, ErrorKind, Location, Scheme, Time,
     backend::Backends,
     testing::{Gate, MemBackend, Op, at},
 };
-use bex_platform::Services;
-use bex_scan::Phase;
+use bex_platform::{Services, VolumeInfo};
+use bex_scan::{
+    Phase, SizeBy,
+    map::{Rect, Tile, TileKind},
+};
 use bex_ui::{Theme, ThemeChoice};
 use bex_workbench::{
-    Command, NavigateTo, OpenIn, TabItem as _, TabRequest, WindowRequest, Workbench, open_window,
+    Availability, Command, CommandScope, NavigateTo, OpenIn, TabItem as _, TabRequest,
+    WindowRequest, Workbench, open_window, register_action, register_command,
 };
 use gpui::{
-    AnyWindowHandle, Entity, Modifiers, TestAppContext, TestBackgroundExecutorExt as _,
-    VisualTestContext, px, size,
+    AnyWindowHandle, App, Entity, Global, Modifiers, TestAppContext,
+    TestBackgroundExecutorExt as _, VisualTestContext, Window, actions, px, size,
 };
 
 use super::StorageTab;
 use crate::{Shared, cache::Cache, picture::Target};
 
 const MB: u64 = 1 << 20;
+
+actions!(storage_tests, [Delete, DeletePermanently]);
+
+/// What was to be deleted, and whether for good.
+#[derive(Default)]
+struct Asked(Vec<(String, bool)>);
+
+impl Global for Asked {}
+
+/// The commands of the Files tab, as the crate that has them registers them.
+fn register_files_commands(cx: &mut App) {
+    cx.set_global(Asked::default());
+    let has_items = |scope: &CommandScope, cx: &App| scope.selection(cx).count > 0;
+    let commands = [
+        Command::new("files.delete", "Delete", Delete).enabled(has_items),
+        Command::new(
+            "files.delete_permanently",
+            "Delete permanently",
+            DeletePermanently,
+        )
+        .enabled(has_items),
+    ];
+    for command in commands {
+        register_command(command, cx);
+    }
+    fn ask(workbench: &Entity<Workbench>, for_good: bool, window: &Window, cx: &mut App) {
+        let scope = workbench.read(cx).command_scope(window, cx);
+        let items = scope.selection(cx).items();
+        let items = items.iter().map(|it| (it.location.to_string(), for_good));
+        cx.global_mut::<Asked>().0.extend(items);
+    }
+    register_action(
+        |_: &Delete, workbench, window, cx| ask(workbench, false, window, cx),
+        cx,
+    );
+    register_action(
+        |_: &DeletePermanently, workbench, window, cx| ask(workbench, true, window, cx),
+        cx,
+    );
+}
 
 /// A window with one Storage tab, and the disk it looks at.
 struct Fixture {
@@ -74,6 +116,7 @@ impl Fixture {
             Theme::init(ThemeChoice::Dark, cx);
             bex_workbench::init(cx);
             crate::init(&backends, &Services::fallback(), cx);
+            register_files_commands(cx);
         });
         let mut tab = TabRequest::new(crate::KIND);
         tab.location = place.map(at);
@@ -115,7 +158,8 @@ impl Fixture {
         loop {
             self.draw();
             if self.cx.read(|cx| is_so(self.tab.read(cx), cx)) {
-                return;
+                // While something moves, drawing ends after some frames and not with the last news.
+                return self.draw();
             }
             assert!(started.elapsed() < Duration::from_secs(20), "never: {what}");
             std::thread::sleep(Duration::from_millis(5));
@@ -126,6 +170,69 @@ impl Fixture {
         self.wait("the scan ends", |tab, cx| {
             tab.is_in(&Phase::Done) && tab.board(cx).is_some() && tab.making.is_none()
         });
+    }
+
+    /// Long enough for a new size of the window to settle.
+    fn rest(&mut self) {
+        self.cx
+            .executor()
+            .advance_clock(Duration::from_millis(1000));
+        self.draw();
+    }
+
+    fn select(&mut self, item: &str) {
+        let item = at(item);
+        self.tab.clone().update(&mut self.cx, |tab, cx| {
+            let board = tab.board(cx).expect("a board").clone();
+            let node = board.tree.find(&item).expect("the item");
+            tab.select(Some(Target::Item(node)), cx);
+        });
+        self.draw();
+    }
+
+    fn choose(&mut self, by: SizeBy) {
+        self.tab
+            .clone()
+            .update(&mut self.cx, |tab, cx| tab.set_filter(tab.filter, by, cx));
+        self.wait("the board", |tab, _| tab.making.is_none());
+    }
+
+    fn asked(&mut self) -> Vec<(String, bool)> {
+        self.cx
+            .update(|_, cx| std::mem::take(&mut cx.global_mut::<Asked>().0))
+    }
+
+    fn availability(&mut self, command: &str) -> Availability {
+        self.cx.update(|window, cx| {
+            let workbench = Workbench::of(window, cx).expect("a workbench");
+            let scope = workbench.read(cx).command_scope(window, cx);
+            let command = Command::find(command, cx).expect("a command");
+            command.availability(&scope, cx)
+        })
+    }
+
+    /// The part of the list beside the map that has the keyboard.
+    fn focused_part(&mut self) -> Option<&'static str> {
+        let tab = self.tab.clone();
+        self.cx
+            .update(|window, cx| tab.read(cx).side.read(cx).focused_part(window))
+    }
+
+    /// What is drawn, and whether it is only stretched.
+    fn tiles(&mut self) -> (Vec<Tile>, bool) {
+        self.cx.read(|cx| self.tab.read(cx).map.read(cx).tiles())
+    }
+
+    /// What shares are parts of.
+    fn whole(&mut self) -> String {
+        self.cx.read(|cx| {
+            let board = self.tab.read(cx).board(cx).expect("a board");
+            board.whole_name.to_string()
+        })
+    }
+
+    fn filter_button(&mut self) -> String {
+        self.cx.read(|cx| self.tab.read(cx).filter_name())
     }
 
     fn press(&mut self, keys: &str) {
@@ -319,51 +426,356 @@ fn a_scan_can_be_stopped_and_begun_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn deleting_asks_the_one_who_can(cx: &mut TestAppContext) {
+fn the_commands_of_the_files_tab_work_here(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(cx, Some(r"C:\"));
     fixture.finish();
-    let asked: Rc<RefCell<Vec<(String, bool)>>> = Rc::default();
-    fixture.press("home delete");
-    fixture.cx.update({
-        let asked = asked.clone();
-        |_, cx| {
-            crate::set_delete_handler(
-                move |items, permanently, _, _| {
-                    let items = items.iter().map(|item| item.location.to_string());
-                    asked
-                        .borrow_mut()
-                        .extend(items.map(|item| (item, permanently)));
-                },
-                cx,
-            );
-        }
-    });
-    assert!(asked.borrow().is_empty(), "nobody could delete yet");
     fixture.press("delete");
+    assert!(fixture.asked().is_empty(), "nothing is selected");
+    fixture.press("home delete");
     fixture.press("shift-delete");
     let build = r"C:\VMs\build.vhdx".to_owned();
-    assert_eq!(asked.take(), [(build.clone(), false), (build, true)]);
+    assert_eq!(fixture.asked(), [(build.clone(), false), (build, true)]);
 
-    // Windows needs its page file.
-    let page_file = at(r"C:\pagefile.sys");
+    // Windows needs its page file. The other commands don't mind.
+    fixture.select(r"C:\pagefile.sys");
+    fixture.press("delete");
+    fixture.press("shift-delete");
+    assert!(fixture.asked().is_empty());
+    assert_eq!(
+        fixture.availability("files.delete").reason().as_deref(),
+        Some("Windows uses this file. Change its size in Windows Settings.")
+    );
+    assert!(fixture.availability("storage.open_location").is_enabled());
+    fixture.select(r"C:\Windows");
+    assert!(fixture.availability("files.delete").is_enabled());
+}
+
+#[gpui::test]
+fn a_tile_goes_with_its_file_and_comes_back(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx, Some(r"C:\"));
+    fixture.finish();
+    fixture.press("home");
+    let has_it = |tab: &StorageTab, cx: &gpui::App| {
+        let board = tab.board(cx).expect("a board");
+        board.rows.iter().any(|row| row.name == "build.vhdx")
+    };
+    let gone = [at(r"C:\VMs\build.vhdx"), at(r"D:\elsewhere.txt")];
     fixture
+        .cx
+        .update(|_, cx| crate::items_deleted(&gone[..], cx));
+    fixture.wait("the tile goes", |tab, cx| !has_it(tab, cx));
+    assert_eq!(fixture.picked(), None);
+    assert_eq!(
+        fixture.cx.read(|cx| fixture.tab.read(cx).is_scanning()),
+        false
+    );
+    // Undone. It was on the disk all the time.
+    fixture
+        .cx
+        .update(|_, cx| crate::folders_changed(&[at(r"C:\VMs")], cx));
+    fixture.wait("the tile comes back", has_it);
+}
+
+/// Whoever deletes a folder full of files from a list in Bex must not hold up the window with a Storage tab in it.
+#[gpui::test]
+fn thousands_of_deleted_items_cost_the_main_thread_nothing(cx: &mut TestAppContext) {
+    let disk = disk();
+    let name = |i: usize| at(&format!(r"C:\many\file {i}.txt"));
+    for i in 0..10_000 {
+        disk.add_file(&name(i), "text");
+    }
+    let mut fixture = Fixture::on(disk, cx, Some(r"C:\"));
+    fixture.finish();
+    let items: Vec<_> = (1..10_000).map(name).collect();
+    let started = Instant::now();
+    fixture.cx.update(|_, cx| crate::items_deleted(items, cx));
+    let took = started.elapsed();
+    // Looking for them one after the other took 400 ms for 2,000 of 20,000.
+    assert!(took < Duration::from_millis(50), "{took:?}");
+    fixture.wait("they are gone", |tab, _| {
+        let run = tab.run.as_ref().expect("a scan");
+        run.scan.tree().total().files == 8
+    });
+}
+
+#[gpui::test]
+fn by_file_size_every_number_is_about_the_files(cx: &mut TestAppContext) {
+    let disk = disk();
+    // A disk of a virtual machine that is mostly empty.
+    disk.edit(&at(r"C:\VMs\test.vhdx"), |entry: &mut Entry| {
+        entry.allocated = Some(0);
+    });
+    let mut fixture = Fixture::on(disk, cx, Some(r"C:\"));
+    fixture.finish();
+    let volume = VolumeInfo {
+        label: String::new(),
+        file_system: "NTFS".into(),
+        total: 10_000 * MB,
+        free: 1_000 * MB,
+        read_only: false,
+    };
+    fixture.tab.clone().update(&mut fixture.cx, |tab, cx| {
+        tab.drives.update(cx, |drives, cx| {
+            drives.set_volume(&at(r"C:\"), volume, cx);
+        });
+    });
+    fixture.choose(SizeBy::OnDisk);
+    assert_eq!(fixture.headline(), "8.78 GB used, 0.97 GB free");
+    assert!(
+        fixture
+            .cx
+            .read(|cx| fixture.tab.read(cx).words(cx).volume.is_some())
+    );
+    assert_eq!(fixture.whole(), "used space");
+    assert_eq!(fixture.filter_button(), "All files");
+
+    fixture.choose(SizeBy::Content);
+    assert_eq!(fixture.headline(), "9.91 GB of files on Local Disk (C:)");
+    // So the bar has no part for what is free, and nothing is "not on the map".
+    assert!(
+        fixture
+            .cx
+            .read(|cx| fixture.tab.read(cx).words(cx).volume.is_none())
+    );
+    assert_eq!(fixture.whole(), "all files here");
+    assert_eq!(fixture.filter_button(), "All files, by file size");
+    let other_size = |fixture: &mut Fixture, name: &str| {
+        fixture.cx.read(|cx| {
+            let board = fixture.tab.read(cx).board(cx).expect("a board");
+            let row = board.rows.iter().find(|row| row.name == name);
+            row.expect("a row").other_size.clone().map(String::from)
+        })
+    };
+    assert_eq!(
+        other_size(&mut fixture, "test.vhdx").as_deref(),
+        Some("On disk 0 bytes")
+    );
+    assert_eq!(other_size(&mut fixture, "build.vhdx"), None);
+    fixture.go(r"C:\Users\sam");
+    fixture.wait("the folder", |tab, _| tab.making.is_none());
+    assert_eq!(fixture.headline(), "2.88 GB of files in sam");
+}
+
+#[gpui::test]
+fn a_bucket_is_shown_and_changes_no_choice(cx: &mut TestAppContext) {
+    let disk = disk();
+    for (key, size) in [
+        ("logs/2026/a.log", 300),
+        ("logs/b.log", 40),
+        ("index.html", 1),
+    ] {
+        let object = at(&format!("s3://site/{key}"));
+        disk.add_file(&object, "");
+        disk.edit(&object, |entry: &mut Entry| entry.size = size * MB);
+    }
+    let mut fixture = Fixture::on(disk, cx, Some("s3://site/"));
+    fixture.finish();
+    assert_eq!(fixture.title(), "Storage (site)");
+    assert_eq!(fixture.headline(), "341 MB in site");
+    assert_eq!(fixture.rows()[0], "a.log");
+    assert_eq!(fixture.filter_button(), "All files");
+    fixture.go("s3://site/logs/");
+    fixture.wait("the folder", |tab, _| tab.making.is_none());
+    assert_eq!(fixture.headline(), "340 MB in logs");
+    fixture.navigate(NavigateTo::Up);
+    assert_eq!(fixture.picked().as_deref(), Some("s3://site/logs/"));
+    fixture
+        .cx
+        .update(|_, cx| crate::items_deleted([at("s3://site/logs/b.log")], cx));
+    fixture.wait("the object goes", |tab, cx| {
+        tab.board(cx).is_some_and(|board| board.total == 301 * MB)
+    });
+
+    // S3 has one size. The drive after it is still measured the way it was.
+    let by = |fixture: &mut Fixture| {
+        let tab = fixture.tab.clone();
+        fixture
+            .cx
+            .read(|cx| tab.read(cx).board(cx).map(|board| board.show.by))
+    };
+    assert_eq!(by(&mut fixture), Some(SizeBy::Content));
+    fixture.go(r"C:\");
+    fixture.wait("the drive", |tab, _| {
+        tab.is_in(&Phase::Scanning) || tab.is_in(&Phase::Done)
+    });
+    fixture.finish();
+    assert_eq!(by(&mut fixture), Some(SizeBy::OnDisk));
+    assert_eq!(fixture.filter_button(), "All files");
+}
+
+/// The Tab key leads through every control beside the map.
+#[gpui::test]
+fn the_tab_key_reaches_every_control(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx, Some(r"C:\"));
+    fixture.finish();
+    fixture.press("home");
+    let mut parts = Vec::new();
+    for _ in 0..3 {
+        fixture.press("tab");
+        parts.push(fixture.focused_part());
+    }
+    assert_eq!(parts, [Some("lists"), Some("sort"), Some("rows")]);
+    fixture.press("shift-tab enter");
+    assert!(fixture.has("menu.name"));
+    fixture.press("escape");
+    assert_eq!(fixture.focused_part(), Some("sort"));
+    fixture.press("tab");
+    assert_eq!(fixture.focused_part(), Some("rows"));
+    fixture.press("down");
+    assert!(fixture.picked().is_some());
+}
+
+#[gpui::test]
+fn a_folder_that_is_gone_can_be_looked_for_again(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx, Some(r"C:\"));
+    fixture.finish();
+    let new = at(r"C:\Users\sam\New\film.mp4");
+    fixture.go(r"C:\Users\sam\New");
+    fixture.wait("the message", |tab, _| tab.is_gone);
+    assert!(fixture.has("storage.message"));
+    // Still not there.
+    let calls = fixture.disk.calls(Op::List);
+    fixture.click("storage.tryagain");
+    let disk = fixture.disk.clone();
+    fixture.wait("it is looked for", |tab, _| {
+        disk.calls(Op::List) > calls && tab.is_in(&Phase::Done)
+    });
+    assert!(fixture.has("storage.tryagain"));
+
+    fixture.disk.add_file(&new, "");
+    fixture
+        .disk
+        .edit(&new, |entry: &mut Entry| entry.size = 700 * MB);
+    let button = fixture
+        .cx
+        .read(|cx| fixture.tab.read(cx).message_focus.clone());
+    fixture.cx.update(|window, cx| window.focus(&button, cx));
+    fixture.press("enter");
+    fixture.wait("the folder", |tab, cx| tab.board(cx).is_some());
+    assert_eq!(fixture.rows(), ["film.mp4"]);
+    assert!(!fixture.has("storage.message"));
+    // The button had the keyboard, and now the map has it.
+    fixture.press("home");
+    assert_eq!(fixture.picked(), Some(new.to_string()));
+}
+
+#[gpui::test]
+fn a_folder_that_could_not_be_read_can_be_tried_again(cx: &mut TestAppContext) {
+    let disk = disk();
+    let private = at(r"C:\Users\sam\Videos");
+    disk.refuse(&private, Some(ErrorKind::AccessDenied));
+    let mut fixture = Fixture::on(disk, cx, Some(r"C:\"));
+    fixture.finish();
+    fixture.go(r"C:\Users\sam\Videos");
+    fixture.wait("the folder", |tab, _| tab.making.is_none());
+    assert!(fixture.has("storage.message"));
+    fixture.disk.refuse(&private, None);
+    fixture.click("storage.tryagain");
+    fixture.wait("its files", |tab, cx| {
+        tab.board(cx).is_some_and(|board| board.total > 0)
+    });
+    assert_eq!(fixture.rows(), ["walk.mp4", "talk.mp4"]);
+    assert!(!fixture.has("storage.message"));
+}
+
+/// "Show in Storage" for a file, when the tab shows its folder already.
+#[gpui::test]
+fn an_item_is_selected_where_the_tab_is(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx, Some(r"C:\Users\sam"));
+    fixture.finish();
+    let mut request = crate::request(at(r"C:\Users\sam"));
+    request.select = at(r"C:\report.docx").file_name();
+    let went = fixture
         .tab
         .clone()
-        .update_in(&mut fixture.cx, |tab, _, cx| {
-            let board = tab.board(cx).expect("a board").clone();
-            let node = board.tree.find(&page_file).expect("the file");
-            tab.select(Some(Target::Item(node)), cx);
+        .update_in(&mut fixture.cx, |tab, window, cx| {
+            tab.open_here(&request, window, cx)
         });
-    fixture.press("delete");
-    assert!(asked.borrow().is_empty());
+    assert!(went);
+    let report = r"C:\Users\sam\report.docx";
+    assert_eq!(fixture.picked().as_deref(), Some(report));
+}
 
-    // Once something is gone, its tile is.
-    let gone = at(r"C:\VMs\build.vhdx");
-    fixture.cx.update(|_, cx| crate::items_deleted(&[gone], cx));
-    fixture.wait("the tile goes", |tab, cx| {
-        let board = tab.board(cx).expect("a board");
-        !board.rows.iter().any(|row| row.name == "build.vhdx")
+/// They have no room on the map of the folder they are in, so a list shows them.
+#[gpui::test]
+fn the_small_items_of_the_folder_that_is_shown_open_as_a_list(cx: &mut TestAppContext) {
+    let disk = disk();
+    for i in 0..3000 {
+        let note = at(&format!(r"C:\note {i}.txt"));
+        disk.add_file(&note, "");
+        disk.edit(&note, |entry: &mut Entry| entry.size = MB / 2);
+    }
+    let mut fixture = Fixture::on(disk, cx, Some(r"C:\"));
+    fixture.finish();
+    let (tiles, _) = fixture.tiles();
+    let small = tiles.iter().find(|tile| {
+        matches!(tile.kind, TileKind::Rest { .. }) && tile.node == bex_scan::NodeId::ROOT
     });
+    let small = Target::Rest(small.expect("a tile for the small files").node);
+    let opened = fixture.cx.update(|window, cx| {
+        fixture
+            .tab
+            .update(cx, |tab, cx| tab.open(small, window, cx));
+        Workbench::of(window, cx).expect("a workbench")
+    });
+    fixture.draw();
+    // No Files tab is here, and a Storage tab can show the place too.
+    let places = fixture.cx.read(|cx| {
+        let tabs = opened.read(cx).tabs();
+        tabs.filter_map(|tab| tab.location(cx)).collect::<Vec<_>>()
+    });
+    assert_eq!(places, [at(r"C:\"), at(r"C:\")]);
+}
+
+#[gpui::test]
+fn tiles_stay_where_they_are_while_the_window_is_resized(cx: &mut TestAppContext) {
+    let disk = disk();
+    for i in 0..60_u64 {
+        let file = at(&format!(r"C:\Games\level {i}.pak"));
+        disk.add_file(&file, "");
+        disk.edit(&file, |entry: &mut Entry| entry.size = (20 + i * i) * MB);
+    }
+    let mut fixture = Fixture::on(disk, cx, Some(r"C:\"));
+    fixture.finish();
+    fixture.rest();
+    let resize = |fixture: &mut Fixture, width: f32| {
+        fixture.cx.simulate_resize(size(px(width), px(900.)));
+        fixture.cx.run_until_parked();
+        fixture.cx.platform_window().simulate_scheduled_frame();
+        fixture.cx.run_until_parked();
+    };
+    const STEP: f32 = 4.;
+    let (mut before, _) = fixture.tiles();
+    let mut width = 1440.;
+    for _ in 0..40 {
+        width -= STEP;
+        resize(&mut fixture, width);
+        let (tiles, is_stretched) = fixture.tiles();
+        assert!(is_stretched);
+        assert_eq!(tiles.len(), before.len());
+        for (new, old) in tiles.iter().zip(&before) {
+            assert_eq!((new.node, new.kind), (old.node, old.kind));
+            let edges = |tile: &Tile| {
+                let Rect { x, y, w, h } = tile.rect;
+                [x, y, x + w, y + h]
+            };
+            for (new, old) in edges(new).into_iter().zip(edges(old)) {
+                assert!((new - old).abs() <= STEP + 2., "{old} became {new}");
+            }
+        }
+        before = tiles;
+    }
+    // Once the person holds still they are laid out for the new size, and then nothing happens any more.
+    fixture.rest();
+    let (settled, is_stretched) = fixture.tiles();
+    assert!(!is_stretched);
+    assert!(!fixture.cx.platform_window().simulate_scheduled_frame());
+    // A window that is maximized and restored has nothing in between.
+    resize(&mut fixture, width + 300.);
+    assert!(!fixture.tiles().1);
+    fixture.rest();
+    resize(&mut fixture, width);
+    assert_eq!(fixture.tiles(), (settled, false));
 }
 
 #[gpui::test]

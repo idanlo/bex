@@ -10,7 +10,10 @@ use windows::{
         System::{
             Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetErrorMode},
             ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
-            Threading::{GetCurrentProcess, GetProcessTimes},
+            Threading::{
+                GetCurrentProcess, GetCurrentThread, GetProcessTimes, SetThreadPriority,
+                THREAD_PRIORITY_LOWEST,
+            },
         },
     },
 };
@@ -57,4 +60,14 @@ pub fn memory() -> Option<Memory> {
         peak_working_set: counters.PeakWorkingSetSize as u64,
         committed: counters.PagefileUsage as u64,
     })
+}
+
+pub fn give_way() {
+    // SAFETY: the handle of this thread needs no closing.
+    //
+    // Not "below normal": Windows lifts a thread by one for a moment when something was read for it, and by two when it
+    // came from the network, which would put it on a level with the window's thread again and again.
+    if let Err(e) = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) } {
+        log::debug!("can't lower a thread's priority: {e}");
+    }
 }

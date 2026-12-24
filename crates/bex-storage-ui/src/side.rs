@@ -3,7 +3,7 @@
 use bex_scan::NodeId;
 use bex_ui::{
     ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, ControlExt as _, FocusExt as _, IconButton,
-    IconName, LIST, Label, Roving, Scrollbar, Shorten, TypeExt as _, metrics,
+    IconName, LIST, Label, Roving, Scrollbar, Shorten, TypeExt as _, focus_ring_shadows, metrics,
 };
 use bex_workbench::{
     MenuEntry, MenuItem, MenuItemKind, MenuOptions, Placement,
@@ -21,7 +21,7 @@ use gpui::{
 
 use crate::{
     board::ListOf,
-    map::colors_of,
+    map::{FADED, colors_of},
     picture::{Picture, Target},
 };
 
@@ -57,6 +57,7 @@ pub struct SideList {
     scroll: UniformListScrollHandle,
     list: ListOf,
     choices: Roving,
+    sort_button: FocusHandle,
     sort: (SortBy, bool),
     /// Rows of the board in the order they are shown in.
     order: Vec<usize>,
@@ -80,6 +81,7 @@ impl SideList {
             scroll: UniformListScrollHandle::new(),
             list: ListOf::default(),
             choices: Roving::new(),
+            sort_button: cx.focus_handle().tab_stop(true),
             sort: (SortBy::Size, true),
             order: Vec::new(),
             ordered_for: None,
@@ -88,9 +90,24 @@ impl SideList {
         }
     }
 
-    /// Whether the keyboard is somewhere in the list.
+    /// Whether the keyboard is somewhere in the list, or on what is above it.
     pub fn has_focus(&self, window: &Window) -> bool {
-        self.focus.is_focused(window) || self.choices.contains_focus(window)
+        self.focus.is_focused(window)
+            || self.choices.contains_focus(window)
+            || self.sort_button.is_focused(window)
+    }
+
+    /// Where the keyboard is: "lists", "sort" or "rows".
+    #[cfg(test)]
+    pub fn focused_part(&self, window: &Window) -> Option<&'static str> {
+        let parts = [
+            ("lists", self.choices.contains_focus(window)),
+            ("sort", self.sort_button.is_focused(window)),
+            ("rows", self.focus.is_focused(window)),
+        ];
+        parts
+            .into_iter()
+            .find_map(|(name, here)| here.then_some(name))
     }
 
     /// Orders the rows of a new board, and scrolls to what was selected on the map.
@@ -328,6 +345,7 @@ impl SideList {
             .child(
                 IconButton::new("storage.largest.sort", IconName::Sort, "Sort")
                     .size(metrics::SMALL_BUTTON_SIZE, metrics::SMALL_BUTTON_SIZE)
+                    .track_focus(&self.sort_button)
                     .on_press({
                         let this = cx.weak_entity();
                         move |press, window, cx| {
@@ -355,6 +373,11 @@ impl SideList {
         let theme = cx.theme();
         let colors = theme.colors;
         let (mark, _) = colors_of(row.category, &colors);
+        // The mark fades as its tile does. Fading the texts too would make them unreadable, so they only step back.
+        let (mark, strong) = match lit {
+            true => (mark, colors.text_fill_color_primary),
+            false => (mark.opacity(FADED), colors.text_fill_color_secondary),
+        };
         let fill = match (selected, hovered) {
             (true, false) => colors.bex_selection_fill,
             (true, true) => colors.bex_selection_fill_hover,
@@ -381,9 +404,8 @@ impl SideList {
                     row.hover(|row| row.bg(colors.subtle_fill_color_secondary))
                 })
                 .when(selected && focused, |row| {
-                    row.shadow(bex_ui::focus_ring_shadows(&theme))
+                    row.shadow(focus_ring_shadows(&theme))
                 })
-                .when(!lit, |row| row.opacity(0.4))
                 .type_list(&theme.fonts)
                 .child(
                     div()
@@ -401,7 +423,7 @@ impl SideList {
                         .flex_col()
                         .child(
                             div()
-                                .text_color(colors.text_fill_color_primary)
+                                .text_color(strong)
                                 .child(Label::new(row.name).shorten(Shorten::Middle)),
                         )
                         .child(
@@ -417,12 +439,12 @@ impl SideList {
                         .flex_col()
                         .items_end()
                         .tabular_digits()
-                        .text_color(colors.text_fill_color_primary)
+                        .text_color(strong)
                         .child(row.size_text)
                         .children(row.other_size.map(|size| {
                             div()
                                 .text_color(colors.text_fill_color_secondary)
-                                .child(format!("Size {size}"))
+                                .child(size)
                         })),
                 )
                 .on_mouse_down(
@@ -460,8 +482,10 @@ impl Render for SideList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = window.last_input_was_keyboard() && self.focus.is_focused(window);
         let count = self.order.len();
-        let colors = cx.theme().colors;
-        let fonts = cx.theme().fonts.clone();
+        let theme = cx.theme();
+        let (colors, fonts) = (theme.colors, theme.fonts.clone());
+        // Otherwise the row says where the keyboard is.
+        let has_ring = focused && self.selected_row(cx).is_none();
         let empty = count == 0 && self.picture.read(cx).board().is_some();
         let head = self.head(window, cx);
         div()
@@ -479,6 +503,10 @@ impl Render for SideList {
                     .flex_1()
                     .min_h_0()
                     .probe_bounds(&self.probe)
+                    .when(has_ring, |list| {
+                        list.rounded(metrics::CONTROL_CORNER_RADIUS)
+                            .shadow(focus_ring_shadows(&theme))
+                    })
                     .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.step(false, cx)))
                     .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.step(true, cx)))
                     .on_action(cx.listener(|this, _: &MoveFirst, _, cx| this.go_to(0, cx)))
