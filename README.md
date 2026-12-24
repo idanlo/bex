@@ -265,51 +265,50 @@ The full list is in [the UX spec, section 2](docs/design/ux-spec.md#2-keyboard).
 
 ## Known problems
 
-Found by testing on 24 December 2026, in the build of commit `a5f2068`. They are being fixed. Until you have a newer
-build, be careful with these, because they can cost you a file or give you a wrong answer:
+Found by testing on 24 December 2026, and still so in version 0.1.3. These can cost you a file or a change:
 
-- **Files opened from S3 are copies.** What you change and save in one does not go back to S3, and Bex deletes the copy
-  later. Download the file, change it, and upload it.
-- **Extracting an archive again** over the folder from the first time: Enter replaces files that you have changed since,
-  for good. Choose "Keep both".
-- **Delete in the Storage map** also deletes a selected file that the filter has just hidden. Ctrl+Z brings it back.
-- **Delete does not work on network drives.** It says "Couldn't delete" and offers to delete for good, one file at a
-  time. Shift+Delete works there, also for several files, and deletes for good.
-- **Search looks only in the open folder,** not in the folders below it. "No items match" does not mean that the file is
-  not there.
-- **Tables are cut short in previews.** Of an Excel file only the first sheet shows, the others stay empty. A long CSV
-  file ends after 255 rows. Neither says so: open the file before you conclude that something is not in it.
-- **The x86-64 build closed by itself twice** while going quickly through files, PDF files among them, with the preview
-  pane open. That was on a test machine that imitates an Intel processor. The imitation seems to be the cause, but that
-  is not proven. If it happens on a real PC, turn the preview pane off with Alt+P, and tell us.
+- **What you replace on purpose,** while copying, moving or extracting, is gone. It is not in the Recycle Bin, and Ctrl+Z
+  does not bring it back.
+- **Files opened from S3 are read-only copies.** What you change does not go back to S3. Download the file, change it,
+  and upload it.
+- **If the PC loses power, or Bex is ended by force,** while it copies many small files, some of the copies can be empty
+  although their names look right. The originals are not touched. Copy them again.
+- **After Ctrl+V, look before you click.** If files with the same names are there already, Bex asks what to do. Keys that
+  you typed before you could see the question do not answer it, but a click that lands on it just as it appears does.
+- **On network drives there is no Recycle Bin.** Delete there is for good, after a question.
 
 These are only in the way:
 
-- **Network drives that Windows has not connected are missing.** File Explorer shows them with a red cross. After you
-  open the drive there once, it should appear in Bex too.
-- **Hebrew and Arabic file names** are shown with their ending on the left. The name on the disk is right.
-- **Folders are shown only as a list with details,** without thumbnails. The columns cannot be resized, and in a small
-  window with the preview pane open the size is cut off.
-- **Folders in S3** cannot be renamed, and a new one is always called "New folder".
-- **Web pages in previews** lack the styles and pictures that are in files of their own. After a click on a link in one,
-  the keyboard does nothing until you click in the file list.
-- **With several Bex windows open,** closing one of them forgets its tabs.
-- **Moving files to another drive** gives them today as their creation date. The date of the last change stays right.
+- **The x86-64 build sometimes closes by itself** while it shows PDF files on our test machines, which imitate an Intel
+  processor. A small test program showed the mistake in the imitation, so a real Intel PC should not have it. If yours
+  does, turn the preview pane off with Alt+P, and [tell us](https://github.com/idanlo/bex/issues).
+- **Tables of many columns** in previews of Word, Markdown and RTF files can be wider than the pane. Numbers and dates
+  stay whole, and you scroll sideways for the rest, with Shift and the wheel. A number at the edge that does not fit is
+  shown as ####.
+- **Hebrew text in the fields of a PDF form** can be drawn backwards. Right-to-left sheets are right in `.xlsx` files,
+  but not yet in `.xls`, `.xlsb` and `.ods`.
+- **An S3 service of several machines behind one address,** each with a certificate it made itself, stops Bex at every
+  machine that it has not met, until you have trusted each one.
+- **Terminal tabs on Windows 10** use an older console of Windows. From what we could imitate on Windows 11: a long
+  line that you copy can sometimes still come out as two, or with the next line attached. Shift+Enter in PowerShell runs
+  the command, and Ctrl+Backspace in Command Prompt deletes one character and not a word.
 
 ## Not there yet
 
 Bex is young. These parts do not exist yet:
 
-- **Sound and video** in previews, and the old Word and PowerPoint formats `.doc` and `.ppt`.
+- **Large icons, thumbnails, grouping and the sizes of folders.** The list has one form, with columns.
+- **Sound and video** in previews, the old Word and PowerPoint formats `.doc` and `.ppt`, and Office files with a
+  password.
 - **Office files exactly as Office shows them.** Text, tables, pictures and charts are there, but line and page breaks
-  can differ.
-- **RAR, CAB and ISO files** do not open in Bex. Open them in File Explorer.
-- **Archives with a password** cannot be opened as folders. Extract asks for the password and unpacks them.
-- **Dragging or copying files out of an open archive.** Extract unpacks them into a folder instead.
+  can differ. Charts in Excel files are not drawn, and Bex says so under the sheet.
+- **RAR, CAB and ISO files** do not open in Bex. It hands them to Windows.
+- **Dragging files out of an open archive or out of S3** to other programs. From an archive, Ctrl+C and then Ctrl+V in
+  another folder in Bex works. From S3, use Download.
 - **A signature** on `bex.exe`, so that Windows does not ask, and **an installer** for those who want one.
-- **Experience on real hardware.** Until now Bex has run in virtual machines only: not on an Intel PC, with network
-  drives only from shares on the same machine, and with S3 only on a small test server. Try it on copies before you trust
-  it with the only version of something.
+- **Experience on real hardware.** Earlier versions run on a few PCs, some of them with Windows 10. Version 0.1.3 was
+  tried only in virtual machines with Windows 11, with network drives only from shares on the same machine, and with S3
+  only on small test servers. Try it on copies before you trust it with the only version of something.
 
 ## For developers
 

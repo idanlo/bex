@@ -13,12 +13,11 @@ ones can't start Bex: `CreatePseudoConsole` came with 1809.
 For somebody with a Windows 10 PC and the package. Go from the top, and stop where you like: the most important comes
 first. Write down the number of each step that goes wrong, with a photo or a screenshot (Windows+Shift+S).
 
-This list is for version 0.1.1 or newer: Settings, About says which one you have. In the packages before it, which all call
-themselves 0.1.0, steps 2, 4, 6 and 12 are known to go wrong, step 8 does where the server has a certificate of a public
-authority, and steps 23 to 38 are about things that they don't have.
-
-Take 0.1.3 or newer: steps 30 to 38 are about what it does. In every package before 0.1.2, Delete on a share in a server's list of shares (what `\\server` in the
-address bar shows) deletes every file in that share. Don't try that out on a share that somebody needs.
+This list is for version 0.1.3 or newer: Settings, About says which one you have. With an older one, take the new one
+first. In every package before 0.1.2, Delete on a share in a server's list of shares (what `\\server` in the address bar
+shows) deletes every file in that share. Don't try that out on a share that somebody needs. Steps 23 to 29 are about things
+that came with 0.1.1, and steps 30 to 38 about what 0.1.3 does. In the packages called 0.1.0, steps 2, 4, 6 and 12 are known
+to go wrong, and step 8 does where the server has a certificate of a public authority.
 
 Two things that are not where you may look for them: **Settings** is behind the three dots in the row of buttons
 above the files, and a **terminal** opens with the small arrow beside the + of the tabs.
@@ -59,9 +58,11 @@ that is the reason, and IT can add it. From 0.1.3 on, do steps 30 to 38 as well.
 | 20 | If the taskbar hides itself on that PC: maximize Bex and push the mouse against that edge | The taskbar comes up | It stays hidden |
 | 21 | Drag Bex to a second screen with another scale while an `.html` file is shown | The page stays inside its pane | It is shifted, or blank |
 | 22 | Command Prompt and PowerShell: go to another folder with `cd` | The address above the terminal follows. The tab keeps its name, "Command Prompt" or "Windows PowerShell" | The address stays |
+| 22a | In a Command Prompt tab type `dir` and Enter, then half a word, and press "Clear" in the row of buttons above | The tab is empty but for the prompt, and there is nothing to scroll back to | The screen stays full, or `cls` stands there and did not run |
+| 22b | In a PowerShell tab type `alpha beta gamma` without Enter, then Ctrl+Backspace | "gamma" is gone | Only its last letter is, or strange characters appear |
 
-**New in 0.1.1, and with S3 in 0.1.3.** If you came for one of the four things you asked for, do its steps first: the bar at the top is 2 and 23,
-the pins are 24 to 27, Windows+E is 28 and 29, and the certificate is 30 to 38, which need 0.1.3.
+**Pins and Windows+E, and S3 in 0.1.3.** If you came for one of the four things you asked for, do its steps first: the bar
+at the top is 2 and 23, the pins are 24 to 27, Windows+E is 28 and 29, and S3 is 30 to 38, which need 0.1.3.
 
 | | Do this | Right | Wrong |
 | --- | --- | --- | --- |
