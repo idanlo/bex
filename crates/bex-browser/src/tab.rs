@@ -643,6 +643,12 @@ impl FilesTab {
         };
         let LoadState::Failed(error) = listing.snapshot.state() else {
             listing.drive_gone = false;
+            // The folder behind a letter of `subst` is still there without the letter, so nobody says that it has gone.
+            let root = crate::places::drive_of(listing.location()).filter(|_| changed);
+            let places = Shared::of(cx).places.read(cx);
+            if listing.is_finished() && root.is_some_and(|root| places.is_missing(&root)) {
+                self.refresh(cx);
+            }
             return;
         };
         let again = matches!(error.kind(), ErrorKind::NotFound | ErrorKind::Offline);

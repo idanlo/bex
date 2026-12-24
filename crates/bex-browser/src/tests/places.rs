@@ -312,6 +312,24 @@ fn a_share_that_goes_away_takes_its_rows_along(cx: &mut TestAppContext) {
     nothing(&mut f);
 }
 
+/// The folder behind a letter of `subst` is still there without the letter, and so is whoever watches it.
+#[gpui::test]
+fn a_letter_that_is_taken_away(cx: &mut TestAppContext) {
+    let (mut f, _, drives) = world(cx, r"S:\", "CS", false, |disk| {
+        disk.add_file(&at(r"S:\one"), vec![]);
+        disk.add_file(&at(r"C:\two"), vec![]);
+    });
+    assert_eq!(f.names(), ["one"]);
+    f.disk.refuse(&at(r"S:\"), Some(ErrorKind::NotFound));
+    drives.set("C");
+    f.until_message("Local Disk (S:) was removed.");
+    f.disk.refuse(&at(r"S:\"), None);
+    drives.set("CS");
+    f.until_rows(&["one"]);
+    drives.set("CSE");
+    f.until_rows(&["one"]);
+}
+
 /// The scroll bars go with the rows.
 #[gpui::test]
 fn a_message_has_no_scroll_bar(cx: &mut TestAppContext) {
