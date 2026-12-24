@@ -137,6 +137,9 @@ pub trait Shell: Send + Sync {
 
     /// Starts to build the native menu, since that takes up to a second the first time. Call it when our own menu has
     /// been open for 300 ms.
+    ///
+    /// Not on a click or when the selection changes. Every menu that is built costs something for good, even if nobody
+    /// sees it: Windows' own "Work Folders" starts a thread for each and never ends it, in Explorer as well.
     fn prepare_menu(&self, target: MenuTarget);
 
     /// Shows the native menu, "Show more options", at a screen position in physical pixels.
@@ -144,7 +147,8 @@ pub trait Shell: Send + Sync {
     /// `extended` is for Shift + right click. Fails with `Other` when an extension of another program hangs for more
     /// than 3 seconds. The answer comes when the command is done, and some show a window first.
     ///
-    /// The menu needs the keyboard, so Bex's window is not the active one while it is open. It is again afterwards.
+    /// The menu needs the keyboard, so Bex's window is not the active one while it is open. It is again afterwards. When
+    /// the person has switched to another program before the menu was ready, it isn't shown: the answer is `Nothing`.
     fn show_menu(
         &self,
         target: MenuTarget,

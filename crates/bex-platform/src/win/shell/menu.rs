@@ -16,10 +16,11 @@ use bex_core::{
 use parking_lot::Mutex;
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+        Foundation::{HMODULE, HWND, LPARAM, LRESULT, POINT, WPARAM},
         System::{
             LibraryLoader::{
-                GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+                GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleHandleExW, GetModuleHandleW,
+                GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
             },
             Threading::GetCurrentProcessId,
         },
@@ -83,6 +84,8 @@ struct Order {
 
 struct Show {
     at: POINT,
+    /// The program that had the keyboard when the menu was asked for.
+    front: u32,
     answer: Answer<MenuChoice>,
 }
 
@@ -117,6 +120,8 @@ impl Menus {
     ) {
         let mut show = Some(Show {
             at: POINT { x, y },
+            // SAFETY: a plain question.
+            front: process_of(unsafe { GetForegroundWindow() }),
             answer: Answer::new(reply),
         });
         let prepared = self.prepared.lock().take();
@@ -203,7 +208,7 @@ fn serve(apartment: &Apartment, target: &MenuTarget, extended: bool, order: &Mut
         apartment.sleep(Some(KEEP.saturating_sub(start.elapsed())));
     };
     show.answer
-        .send(menu.and_then(|menu| menu.run(target, show.at)));
+        .send(menu.and_then(|menu| menu.run(target, show.at, show.front)));
 }
 
 /// The entries of the native menu, with those of its submenus.
@@ -273,19 +278,26 @@ impl NativeMenu {
                 .QueryContextMenu(handle, 0, FIRST_ID, LAST_ID, flags)
                 .ok()
                 .map_err(error)?;
+            keep_work_folders();
             CURRENT.with_borrow_mut(|current| *current = Some(native.menu.clone()));
             Ok(native)
         }
     }
 
-    /// Shows the menu and does what is chosen.
-    fn run(&self, target: &MenuTarget, at: POINT) -> Result<MenuChoice> {
+    /// Shows the menu and does what is chosen. Doesn't show it when the person has gone on to another program than
+    /// `front`, or when the menu can't have the keyboard: it would then stay open whatever they press or click.
+    fn run(&self, target: &MenuTarget, at: POINT, front: u32) -> Result<MenuChoice> {
         // SAFETY: plain questions and requests about windows, some of which may be gone: that only fails.
         let (before, chosen) = unsafe {
             let before = GetForegroundWindow();
-            // Without this, the menu gets no keys and stays open when somebody clicks elsewhere.
-            if !SetForegroundWindow(self.window).as_bool() {
-                log::debug!("the context menu can't get the keyboard");
+            if process_of(before) != front {
+                log::debug!("another program is in front now, so the context menu is not shown");
+                return Ok(MenuChoice::Nothing);
+            }
+            let _ = SetForegroundWindow(self.window);
+            if GetForegroundWindow() != self.window {
+                log::warn!("the context menu can't get the keyboard, so it is not shown");
+                return Ok(MenuChoice::Nothing);
             }
             let side = match GetSystemMetrics(SM_MENUDROPALIGNMENT) {
                 0 => TPM_LEFTALIGN,
@@ -311,11 +323,8 @@ impl NativeMenu {
             return Ok(MenuChoice::Ours(verb));
         }
         // Windows that the command opens belong to Bex's, so that they come up in front of it.
-        let mut process = 0;
-        // SAFETY: writes a number of ours.
-        unsafe { GetWindowThreadProcessId(before, Some(&mut process)) };
-        // SAFETY: as above.
-        let ours = process == unsafe { GetCurrentProcessId() };
+        // SAFETY: only returns a number.
+        let ours = process_of(before) == unsafe { GetCurrentProcessId() };
         self.invoke(if ours { before } else { self.window }, chosen, at)
     }
 
@@ -391,6 +400,30 @@ impl NativeMenu {
         };
         (0..count).filter_map(item).collect()
     }
+}
+
+/// The process a window belongs to, 0 if there is none.
+fn process_of(window: HWND) -> u32 {
+    let mut process = 0;
+    // SAFETY: writes a number of ours. A window that is gone leaves it at 0.
+    unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+    process
+}
+
+/// Keeps the code of Windows' "Work Folders" loaded once a menu has loaded it.
+///
+/// It starts a thread for every menu and never ends it, in Explorer as well. Without this, its code would go away with
+/// our thread while those threads still exist, and the first one to wake up would crash Bex.
+fn keep_work_folders() {
+    let mut module = HMODULE::default();
+    // SAFETY: only counts one more user of a module that is there already. Fails if it isn't.
+    let _ = unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_PIN,
+            w!("WorkfoldersShell.dll"),
+            &mut module,
+        )
+    };
 }
 
 /// Whether the menu is for a folder, or several.

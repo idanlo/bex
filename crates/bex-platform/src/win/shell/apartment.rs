@@ -5,6 +5,7 @@
 
 use std::{sync::Arc, thread, time::Duration};
 
+use parking_lot::Mutex;
 use windows::{
     Win32::{
         Foundation::{CloseHandle, HANDLE, HWND, LPARAM},
@@ -131,7 +132,10 @@ pub fn on_own_thread(name: &str, job: impl FnOnce(&Apartment) + Send + 'static) 
 
 /// The same, for a thread that can be woken.
 pub fn on_own_thread_with(name: &str, waker: Waker, job: impl FnOnce(&Apartment) + Send + 'static) {
+    let job = Arc::new(Mutex::new(Some(job)));
+    let own = job.clone();
     let started = thread::Builder::new().name(name.into()).spawn(move || {
+        let Some(job) = own.lock().take() else { return };
         let apartment = Apartment::enter(waker);
         // The shell counts in here who still needs this thread, and sends it an empty message when nobody does.
         let mut users = Box::new(0i32);
@@ -153,7 +157,8 @@ pub fn on_own_thread_with(name: &str, waker: Waker, job: impl FnOnce(&Apartment)
         log::debug!("nothing needs this thread any more");
     });
     if let Err(e) = started {
-        log::error!("can't start thread {name}: {e}"); // the job is dropped, which answers its caller
+        log::error!("can't start thread {name}: {e}");
+        super::drop_elsewhere(job); // which answers its caller
     }
 }
 

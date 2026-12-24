@@ -156,6 +156,10 @@ impl NavSection for Section {
                         node.meter = Some(space.used);
                         node.detail = Some(space.free.clone());
                         node.description = Some(space.description.clone());
+                    } else if !drive.drive.connected {
+                        let text = crate::places::NOT_CONNECTED;
+                        node.detail = Some(text.into());
+                        node.description = Some(text.into());
                     }
                     self.with_children(node, &drive.location)
                 });

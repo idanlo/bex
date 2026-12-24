@@ -446,8 +446,12 @@ impl FilesTab {
         self.selection_changed(cx);
     }
 
-    /// The window came to the front: a folder that nobody watches may have changed.
+    /// The window came to the front: a folder that nobody watches may have changed, or one on a server that doesn't tell.
     fn look_again(&mut self, cx: &mut Context<Self>) {
+        if self.active {
+            // For all folders of all tabs, so once is enough. Those in the back are read when they come to the front.
+            Shared::of(cx).services.platform.watcher.check();
+        }
         if let Some(listing) = &self.listing
             && self.active
             && listing.unwatched

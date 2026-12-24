@@ -46,6 +46,7 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
             .split_once(',')
             .and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?)));
         let (x, y) = point.ok_or_else(|| Failure::Usage("--show needs X,Y".into()))?;
+        bex_platform::process::allow_to_front();
         if let Some(before) = prepare {
             shell.prepare_menu(target.clone());
             std::thread::sleep(Duration::from_millis(before));

@@ -16,23 +16,6 @@ impl Image {
         self
     }
 
-    /// Undoes [`premultiplied`](Self::premultiplied), as far as rounding allows.
-    pub(crate) fn with_straight_alpha(mut self) -> Self {
-        for pixel in self.pixels.as_chunks_mut::<4>().0 {
-            let alpha = u32::from(pixel[3]);
-            if alpha == 255 {
-                continue; // nearly always: a photo has no other pixels
-            }
-            for color in &mut pixel[..3] {
-                *color = match alpha {
-                    0 => 0,
-                    _ => ((u32::from(*color) * 255 + alpha / 2) / alpha).min(255) as u8,
-                };
-            }
-        }
-        self
-    }
-
     /// Whether every pixel outside the square of `side` pixels at the top left is transparent.
     pub(crate) fn is_empty_outside(&self, side: u32) -> bool {
         let rows = self.pixels.chunks_exact(self.width as usize * 4);
@@ -185,17 +168,12 @@ mod tests {
     }
 
     #[test]
-    fn premultiplying_and_back() {
+    fn premultiplying() {
         let half = image(2, 1, |x, _| [200, 100, 50, if x == 0 { 128 } else { 255 }]);
-        let there = half.clone().premultiplied();
-        assert_eq!(there.pixels, [100, 50, 25, 128, 200, 100, 50, 255]);
-        let back = there.with_straight_alpha();
-        for (a, b) in back.pixels.iter().zip(&half.pixels) {
-            assert!(a.abs_diff(*b) <= 1);
-        }
-        // Colour under full transparency is noise.
-        let nothing = image(1, 1, |_, _| [9, 9, 9, 0]).with_straight_alpha();
-        assert_eq!(nothing.pixels, [0, 0, 0, 0]);
+        assert_eq!(
+            half.premultiplied().pixels,
+            [100, 50, 25, 128, 200, 100, 50, 255]
+        );
     }
 
     #[test]

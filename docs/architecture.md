@@ -215,9 +215,9 @@ error, and the others are simple stand-ins; the first page of the crate says wha
 | `Secrets` | Windows Credential Manager, for S3 keys | terminal-s3.md B3 |
 
 COM threads are Bex's own and named: `bex-shell` for icons and names, `bex-shell-far` for icons of items on network
-drives, two `bex-thumbs`, one `bex-menu` per context menu, one `bex-open` per file that is opened or whose properties
-are shown, one `bex-fileop-shell` per use of the Recycle Bin. A slow program that extends the shell can so hold up only
-its own request.
+drives, two `bex-thumbs` and two `bex-thumbs-far` in the same way, one `bex-menu` per context menu, one `bex-open` per
+file that is opened or whose properties are shown, one `bex-fileop-shell` per use of the Recycle Bin. A slow program that
+extends the shell can so hold up only its own request.
 
 `DoDragDrop` has to run on the main thread and has a message loop of its own. It is started from a posted window
 message, as `DragDrop::start_drag` does. Neither an entity update nor a spawned task may start it: from a task it stops
@@ -292,8 +292,9 @@ every other task of the window until the drag ends (measured: 0 timer ticks in 2
 | `bex-settings`, `bex-log` | Writing the files of section 8 | Same as `bex-model` |
 | `bex-events` | Platform: drives, network, colours and file types that change | While somebody listens |
 | `bex-watch` | Platform: one per watched folder | Until its registration is dropped |
+| `bex-watch-stop` | Platform: gets a `bex-watch` out of a call to a server that doesn't answer | Until that call has ended |
 | `bex-clipboard` | Platform: reads the clipboard, because the program that owns it can be slow | For the read |
-| `bex-shell`, `bex-shell-far`, two `bex-thumbs` | Platform, COM single-threaded apartments: icons, type names, thumbnails | From first use, asleep between requests |
+| `bex-shell`, `bex-shell-far`, two `bex-thumbs`, two `bex-thumbs-far` | Platform, COM single-threaded apartments: icons, type names, thumbnails | From first use, asleep between requests |
 | `bex-watchdog` | Platform: replaces a thread of the line above, or gives up a menu, that a call holds too long | While something is asked |
 | `bex-menu`, `bex-open` | Platform: one per native menu, and per file opened or shown in Properties | For the request |
 | `bex-fileop-*` | Copies, moves, deletes and archives: a few workers per operation, `-read` and `-write` beside a large file, `-shell` for the Recycle Bin | For the operation |

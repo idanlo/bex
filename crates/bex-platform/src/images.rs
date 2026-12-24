@@ -34,9 +34,9 @@ pub enum IconOf {
     /// One file or folder that may have an icon of its own: programs, shortcuts, customized folders, drives. Opens the
     /// file, so ask only for what can be seen. A shortcut comes with its arrow.
     ///
-    /// The answer can take many seconds for something on a server that is gone. Icons of other items don't wait for it.
-    ///
-    /// Files that are only in the cloud, and types that never have an icon of their own, get that of their type.
+    /// Types that never have an icon of their own get that of their type. So does what can't be looked at: files that are
+    /// only in the cloud, shortcuts to such files, and whatever is on a server that doesn't answer. Finding out about the
+    /// server takes five seconds the first time. Icons of other items don't wait for it.
     Item(LocalPath),
     /// The arrow in the corner that marks a link, alone on a transparent picture. Draw it over the icon of symbolic
     /// links and junctions. Shortcuts have it already.
@@ -92,7 +92,7 @@ pub trait Icons: Send + Sync {
     /// `Arc` is kept with the texture.
     ///
     /// The newest request goes first. When more than a thousand are waiting, the oldest are answered with `Cancelled`:
-    /// ask again if the row can still be seen.
+    /// ask again if the row can still be seen. Any other error is rare and means that there is none for now.
     fn icon(&self, of: IconOf, size: u32, reply: Reply<Arc<Image>>);
 
     /// Forgets everything, after file associations changed.
@@ -122,7 +122,8 @@ pub trait Thumbnails: Send + Sync {
     /// wait until everything in the cache was delivered, so one request without `cached_only` is enough.
     ///
     /// Fails with `Unsupported` if Windows can't make one for this file: show its icon. A clean Windows makes none for PDF
-    /// and Office files.
+    /// and Office files. A file that takes longer than five seconds gets the same answer, and isn't tried again until Bex
+    /// is restarted. `Offline` means that its server doesn't answer; asking again after 15 seconds can help.
     fn thumbnail(&self, request: ThumbnailRequest, reply: Reply<Image>);
 }
 
