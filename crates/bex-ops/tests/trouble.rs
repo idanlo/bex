@@ -498,7 +498,9 @@ fn what_the_administrator_is_needed_for() {
     });
     assert_eq!(there, at(r"D:\out"));
     let unreadable = locked(copy(), &|disk| {
-        [1, 2].map(|nth| disk.fail(Op::OpenRead, nth, denied));
+        for nth in [1, 2] {
+            disk.fail(Op::OpenRead, nth, denied);
+        }
     });
     assert_eq!(unreadable, at(free));
     let there = locked(move_to(free), &|disk| {
