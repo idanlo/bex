@@ -11,7 +11,7 @@ use bex_ui::{
 use bex_workbench::{
     AppState, OpenIn, SelectedItem, StatusText, TabEvent, TabSelection,
     actions::{ListMove, ListStep, MoveInList},
-    context,
+    context, place_name,
 };
 use gpui::{
     App, AppContext as _, Context, InteractiveElement as _, IntoElement, MouseButton,
@@ -751,7 +751,7 @@ fn tile(
                 .child(
                     div()
                         .type_list(&theme.fonts)
-                        .child(Label::new(drive.name.clone())),
+                        .child(place_name(&thing.id(), &drive.name)),
                 )
                 .children(drive.space.as_ref().map(|space| {
                     Meter::new(space.used)

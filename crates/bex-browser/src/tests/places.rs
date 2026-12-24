@@ -67,6 +67,7 @@ impl Watching {
 /// The drives that the test says there are.
 #[derive(Clone, Default)]
 pub(super) struct Drives {
+    /// A small letter: Windows remembers the drive, and it is not connected.
     letters: Arc<Mutex<Vec<char>>>,
     /// Of 100 GB, on each of them. `None`: they don't answer.
     free: Arc<Mutex<Option<u64>>>,
@@ -90,15 +91,19 @@ impl Places for Drives {
 
     fn drives(&self) -> Vec<Drive> {
         let drive = |letter: &char| Drive {
-            root: LocalPath::parse(&format!(r"{letter}:\")).expect("a path"),
-            kind: match letter {
+            root: LocalPath::parse(&format!(r"{}:\", letter.to_ascii_uppercase())).expect("a path"),
+            kind: match letter.to_ascii_uppercase() {
                 'E' => DriveKind::Removable,
-                'N' => DriveKind::Network,
+                'N' | 'L' => DriveKind::Network,
                 _ => DriveKind::Fixed,
             },
-            remote: None,
+            remote: letter.eq_ignore_ascii_case(&'L').then(|| {
+                let share =
+                    r"\\fileserver.example.com\projects\2026\north\\u{5E6}\u{5D5}\u{5D5}\u{5EA}";
+                LocalPath::parse(share).expect("a path")
+            }),
             label: None,
-            connected: true,
+            connected: letter.is_ascii_uppercase(),
         };
         self.letters.lock().iter().map(drive).collect()
     }
@@ -519,6 +524,29 @@ fn a_network_drive_on_home_can_be_disconnected(cx: &mut TestAppContext) {
     f.keys("escape");
     f.press("home.drive:D", MouseButton::Right);
     assert!(f.shows("menu.open") && !f.shows("menu.disconnect"));
+}
+
+#[gpui::test]
+fn a_long_name_on_home_keeps_the_letter_of_its_drive(cx: &mut TestAppContext) {
+    let (mut f, drives) = home(cx);
+    drives.set("CDl");
+    f.until("the drive is there", |_| true);
+    for scale in [1., 1.5, 2.25] {
+        f.cx.update(|_, cx| {
+            let look = bex_ui::SystemLook {
+                text_scale: scale,
+                ..bex_ui::SystemLook::default()
+            };
+            bex_ui::Theme::set_system(look, cx);
+        });
+        f.settle();
+        f.settle();
+        let tile = f.cx.debug_bounds("home.drive:L").expect("a tile");
+        let letter = f.cx.debug_bounds("home.drive:L.letter").expect("a letter");
+        assert!(letter.size.width > px(0.));
+        assert_eq!(letter.intersect(&tile), letter, "text {scale}");
+        assert!(letter.right() > tile.right() - px(20.), "it uses the room");
+    }
 }
 
 #[gpui::test]
