@@ -29,15 +29,54 @@ pub trait TextDoc: Send + Sync {
     /// The lines of `range` that are in memory, `None` in the place of each that is not. Quick.
     fn lines(&self, range: Range<u64>) -> Vec<Option<TextLine>>;
 
-    /// Loads and decodes `range`, and indexes the file up to its end if that has not happened. Blocks.
+    /// Loads and decodes `range`, and counts lines up to its end if that has not happened. Blocks.
+    ///
+    /// Past the lines found so far it goes on counting, so asking for the lines after the last known one is how a view
+    /// over S3 finds out whether there are more.
     fn fetch(&self, range: Range<u64>, cancel: &Cancel) -> Result<(), Fail>;
+
+    /// Whether [`fetch`](Self::fetch) would bring something new for `range`: lines that are missing or not coloured yet.
+    /// Quick. The pipeline asks before it wakes a worker.
+    fn wants(&self, range: Range<u64>) -> bool {
+        self.lines(range).iter().any(Option::is_none)
+    }
+
+    /// The same text in another encoding, one of [`ENCODINGS`], after the person said that the guess was wrong. `None`
+    /// where there is no choice, as in the hex view. Quick; the first lines have to be fetched again.
+    fn reopen_as(&self, encoding: &str) -> Option<Arc<dyn TextDoc>> {
+        let _ = encoding;
+        None
+    }
 
     /// The encoding in use, as the footer shows it: `"UTF-8"`, `"Windows-1255"`. `"Hex"` for the hex view.
     fn encoding(&self) -> Arc<str>;
 
-    /// What this holds in memory now. Quick.
+    /// What this holds in memory now, for the cache's accounting. Quick.
+    ///
+    /// **With** what its source keeps, unlike every other document: it may read from another one than it was opened
+    /// from, an unpacked file for example.
     fn byte_len(&self) -> usize;
 }
+
+/// What [`TextDoc::reopen_as`] takes, for the menu in the footer.
+pub const ENCODINGS: &[&str] = &[
+    "UTF-8",
+    "UTF-16LE",
+    "UTF-16BE",
+    "windows-1255",
+    "ISO-8859-8",
+    "IBM862",
+    "windows-1252",
+    "windows-1250",
+    "windows-1251",
+    "windows-1253",
+    "windows-1254",
+    "windows-1256",
+    "Shift_JIS",
+    "EUC-KR",
+    "GBK",
+    "Big5",
+];
 
 /// One line of a [`TextDoc`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -239,7 +278,8 @@ pub trait TableDoc: Send + Sync {
         grown: &mut dyn FnMut(),
     ) -> Result<(), Fail>;
 
-    /// What this holds in memory now. Quick.
+    /// What this holds in memory now, without what its source keeps: see
+    /// [`PagedDoc::byte_len`](crate::api::PagedDoc::byte_len). Quick.
     fn byte_len(&self) -> usize;
 }
 
@@ -282,7 +322,8 @@ pub trait TreeDoc: Send + Sync {
     /// What is directly inside a folder, folders first; `None` asks for the top. Quick.
     fn children(&self, parent: Option<u32>) -> Arc<[TreeNode]>;
 
-    /// What this holds in memory now. Quick.
+    /// What this holds in memory now, without what its source keeps: see
+    /// [`PagedDoc::byte_len`](crate::api::PagedDoc::byte_len). Quick.
     fn byte_len(&self) -> usize;
 }
 
@@ -361,6 +402,8 @@ pub enum CardReason {
     Blocked(Arc<str>),
     /// Reading failed: the system's message.
     ReadFailed(Arc<str>),
+    /// The file has no content: 0 bytes.
+    Empty,
 }
 
 /// Something a card offers. The UI shows a button and asks the pipeline again with the matching option.
@@ -378,12 +421,14 @@ pub enum CardAction {
 }
 
 /// A page for the WebView2 host. The provider only decides that it is one; drawing is the UI's.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct WebDoc {
-    /// The local file to show. Remote files are saved to a temporary file first, by the pipeline.
+    /// The local file to show. Remote files are saved to a temporary file first.
     pub file: PathBuf,
     /// The file came from the internet (it carries the mark): scripts and network stay off.
     pub from_internet: bool,
+    /// Deletes the temporary file when the last clone is gone. `None` for a file that was here before.
+    pub temporary: Option<Arc<dyn Send + Sync + std::fmt::Debug>>,
 }
 
 #[cfg(test)]

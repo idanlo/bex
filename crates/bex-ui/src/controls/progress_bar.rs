@@ -1,25 +1,26 @@
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt as _, App, ElementId, IntoElement, ParentElement as _, RenderOnce,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, relative,
+    Animation, AnimationExt as _, App, Bounds, ElementId, IntoElement, ParentElement as _,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    point, px, relative, size,
 };
 
+use super::waiting::waiting;
 use crate::{ActiveTheme as _, ControlExt as _, metrics};
 
 /// How long the bar takes to follow a new value.
 const BLEND: Duration = Duration::from_millis(100);
 /// How long the short bar takes to cross while the length of the work is unknown.
 const CROSS: Duration = Duration::from_millis(1200);
-/// Work that ends sooner shows no bar, so that fast folders do not flicker.
-const WAIT: Duration = Duration::from_millis(300);
 /// The part of the track the moving bar covers.
 const PART: f32 = 1. / 3.;
 
 /// How far an operation is, or that something is still going on.
 ///
 /// A [`crate::Meter`] says how full something is; this says that work is being done. Take it out of the tree when the
-/// work ends: the waiting bar moves, and a bar that nobody needs keeps the window drawing.
+/// work ends: the waiting bar moves, and a bar that nobody needs keeps the window drawing. One that is scrolled out of
+/// sight does not.
 #[derive(IntoElement)]
 pub struct ProgressBar {
     id: SharedString,
@@ -77,19 +78,25 @@ impl RenderOnce for ProgressBar {
             .bg(colors.accent_fill_color_default);
 
         let Some(value) = self.value else {
-            return if cx.reduce_motion() {
-                // Still, but not to be taken for finished.
-                track.child(fill.left_0().w_full().opacity(0.5))
-            } else {
-                track.child(fill.w(relative(PART)).with_animations(
-                    ElementId::Name(format!("{}.waiting", self.id).into()),
-                    vec![Animation::new(WAIT), Animation::new(CROSS).repeat()],
-                    |fill, stage, t| match stage {
-                        0 => fill.opacity(0.),
-                        _ => fill.left(relative(-PART + t * (1. + PART))),
-                    },
-                ))
-            };
+            let id = SharedString::from(format!("{}.waiting", self.id));
+            let color = colors.accent_fill_color_default;
+            return track.child(waiting(id, window, cx, move |track, time, window| {
+                let width = track.size.width;
+                let (left, width, color) = match time {
+                    Some(time) => {
+                        let t = (time.as_secs_f32() / CROSS.as_secs_f32()).fract();
+                        (width * (-PART + t * (1. + PART)), width * PART, color)
+                    }
+                    // Still, but not to be taken for finished.
+                    None => (px(0.), width, color.opacity(0.5)),
+                };
+                let part = Bounds::new(
+                    point(track.left() + left, track.top()),
+                    size(width, track.size.height),
+                );
+                // The rounded ends of the track don't clip what is painted in it, so keep the bar inside.
+                window.paint_quad(gpui::fill(part.intersect(&track), color).corner_radii(radius));
+            }));
         };
 
         let shown = window.use_keyed_state(

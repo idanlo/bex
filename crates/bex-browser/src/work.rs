@@ -1,0 +1,744 @@
+//! Things that are done to files. Every one of them is a job of the operations engine; this is where the list starts
+//! them, hears how they ended, and shows the result.
+//!
+//! What a running job looks like belongs to the operations flyout. Until [`set_operations_ui`] hands that over, a line in
+//! the status bar and plain dialogs do.
+
+use std::{
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use bex_core::{
+    Location, Name,
+    dir::{Change, Notice, Slot, Snapshot},
+};
+use bex_ops::{Direction, Job, JobKind, OnConflict, Outcome, Phase, ProblemKind, Request, Source};
+use bex_platform::{FilesOnClipboard, OpenAs};
+use bex_ui::{ActiveTheme as _, ControlExt as _, Meter, TypeExt as _, metrics};
+use bex_workbench::{
+    Dialog, StatusItem, StatusSide, TabItem as _, register_action, register_status_item,
+    show_dialog,
+};
+use futures::{StreamExt as _, channel::mpsc};
+use gpui::{
+    AnyWindowHandle, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Task, WeakEntity, Window, div, px,
+};
+
+use crate::{
+    commands::{Redo, Undo},
+    elsewhere,
+    shared::Shared,
+    tab::FilesTab,
+    words,
+};
+
+/// "Moved 12 items" stays this long.
+const SAID: Duration = Duration::from_secs(8);
+/// A job that is over sooner only shows its result.
+const QUICK: Duration = Duration::from_millis(500);
+/// How often a running job is asked how far it is.
+const LOOK: Duration = Duration::from_millis(100);
+/// More new names than this are read with the whole folder.
+const FEW: usize = 200;
+
+type Started = Rc<dyn Fn(&Job, &mut Window, &mut App)>;
+
+/// What a tab does when its job is over.
+pub(crate) enum Then {
+    /// Selects what is there now.
+    Select,
+    /// Goes to a folder and selects what is new there.
+    Reveal(Location),
+    /// Selects the one new thing and starts editing its name.
+    Edit,
+    /// Selects what took the place of the items that are gone.
+    AfterDelete(Arc<Snapshot>, Vec<Slot>),
+    /// The name that was typed is in use, or not.
+    Renamed(Vec<(Name, Name)>),
+    /// Files that were cut are where they were pasted.
+    Pasted(FilesOnClipboard),
+    /// Opens the file that was made.
+    Open(OpenAs),
+}
+
+struct Followed {
+    job: Job,
+    tab: WeakEntity<FilesTab>,
+    window: AnyWindowHandle,
+    then: Then,
+    since: Instant,
+    /// See [`Expected::choices`].
+    choices: usize,
+}
+
+/// The jobs the lists started.
+pub(crate) struct Work {
+    followed: Vec<Followed>,
+    said: Option<Said>,
+    /// Redraws the line about a running job.
+    looking: Option<Task<()>>,
+    started: Option<Started>,
+    /// A dialog about a job is open.
+    asking: bool,
+}
+
+struct Said {
+    text: SharedString,
+    undo: Option<Job>,
+    _ends: Task<()>,
+}
+
+impl Work {
+    pub fn new(engine: &bex_ops::Engine, cx: &mut Context<Self>) -> Self {
+        let (changed, mut changes) = mpsc::unbounded();
+        engine.on_change(move |job| _ = changed.unbounded_send(job.clone()));
+        cx.spawn(async move |this, cx| {
+            while let Some(job) = changes.next().await {
+                if this.update(cx, |work, cx| work.changed(job, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Self {
+            followed: Vec::new(),
+            said: None,
+            looking: None,
+            started: None,
+            asking: false,
+        }
+    }
+
+    fn follow(&mut self, followed: Followed, cx: &mut Context<Self>) {
+        self.said = None;
+        self.followed.push(followed);
+        if self.looking.is_none() {
+            self.looking = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(QUICK).await;
+                loop {
+                    let goes_on = this.update(cx, |work, cx| {
+                        cx.notify();
+                        let goes_on = !work.followed.is_empty();
+                        if !goes_on {
+                            work.looking = None;
+                        }
+                        goes_on
+                    });
+                    if !goes_on.unwrap_or(false) {
+                        break;
+                    }
+                    cx.background_executor().timer(LOOK).await;
+                }
+            }));
+        }
+        cx.notify();
+    }
+
+    fn changed(&mut self, job: Job, cx: &mut Context<Self>) {
+        let Some(index) = self.followed.iter().position(|f| f.job.id() == job.id()) else {
+            return;
+        };
+        match job.outcome() {
+            Some(outcome) if job.status().phase.is_over() => {
+                let followed = self.followed.swap_remove(index);
+                self.over(followed, outcome, cx);
+                self.ask_next(cx);
+            }
+            _ => self.ask_next(cx),
+        }
+    }
+
+    fn over(&mut self, followed: Followed, outcome: Outcome, cx: &mut Context<Self>) {
+        let Followed {
+            job,
+            tab,
+            window,
+            then,
+            choices,
+            ..
+        } = followed;
+        let about = job.about();
+        if self.started.is_none() {
+            if let Some(text) = words::done(&about, &outcome) {
+                self.say(text, job.can_undo().then(|| job.clone()), cx);
+            }
+            // What was asked about has been answered. This is about what nobody could be asked.
+            let tells = about.direction != Direction::Forward
+                && outcome
+                    .problems
+                    .iter()
+                    .any(|p| p.kind == ProblemKind::Changed);
+            if tells || (outcome.problem_count > 0 && about.kind == JobKind::Extract) {
+                let (title, text) = words::problems(&about, &outcome);
+                let _ = window.update(cx, |_, window, cx| {
+                    show_dialog(
+                        Dialog::new("problems", title, "Close")
+                            .message(text)
+                            .without_cancel(),
+                        window,
+                        cx,
+                    );
+                });
+            }
+        }
+        show_everywhere(&job, &outcome, &then, cx);
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                tab.update(cx, |tab, cx| {
+                    tab.job_over(then, &outcome, choices, window, cx)
+                })
+                .ok();
+            });
+        });
+    }
+
+    fn say(&mut self, text: SharedString, undo: Option<Job>, cx: &mut Context<Self>) {
+        let ends = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAID).await;
+            this.update(cx, |work: &mut Self, cx| {
+                work.said = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        self.said = Some(Said {
+            text,
+            undo,
+            _ends: ends,
+        });
+        cx.notify();
+    }
+
+    /// Asks what a job can't decide, once it has done everything else. One dialog at a time.
+    fn ask_next(&mut self, cx: &mut Context<Self>) {
+        if self.asking || self.started.is_some() {
+            return;
+        }
+        let waiting = self
+            .followed
+            .iter()
+            .find(|followed| matches!(followed.job.status().phase, Phase::NeedsAnswer));
+        let Some(followed) = waiting else {
+            return;
+        };
+        let (job, window) = (followed.job.clone(), followed.window);
+        self.asking = true;
+        let work = cx.weak_entity();
+        cx.defer(move |cx| {
+            let answered = {
+                let work = work.clone();
+                move |cx: &mut App| {
+                    work.update(cx, |work, cx| {
+                        work.asking = false;
+                        work.ask_next(cx);
+                    })
+                    .ok();
+                }
+            };
+            let shown = window.update(cx, |_, window, cx| {
+                crate::questions::ask(&job, answered, window, cx)
+            });
+            if !matches!(shown, Ok(true)) {
+                work.update(cx, |work, _| work.asking = false).ok();
+            }
+        });
+    }
+}
+
+/// Tells every open folder what changed in it, so that the result shows at once and not when the disk reports it.
+fn show_everywhere(job: &Job, outcome: &Outcome, then: &Then, cx: &mut App) {
+    let complete = !outcome.cancelled && outcome.problem_count == 0 && outcome.skipped == 0;
+    if complete && matches!(then, Then::Renamed(_)) {
+        return; // the tab says it itself. Reading the folder again would move the row away
+    }
+    let tabs = Shared::tabs(cx);
+    for tab in &tabs {
+        let tab = tab.read(cx);
+        let Some(listing) = &tab.listing else {
+            continue;
+        };
+        let here = listing.location();
+        if !outcome.folders.iter().any(|folder| folder.is_same(here)) {
+            continue;
+        }
+        if listing.unwatched && !matches!(here, Location::Archive { .. }) {
+            listing.dir.refresh();
+            continue;
+        }
+        let new: Vec<Notice> = outcome
+            .results
+            .iter()
+            .filter(|at| at.parent().is_some_and(|folder| folder.is_same(here)))
+            .take(FEW)
+            .filter_map(|at| Some(Notice::Added(at.file_name()?)))
+            .collect();
+        if !new.is_empty() {
+            listing.dir.notice(new);
+        }
+        match then {
+            Then::AfterDelete(before, slots) if complete => {
+                let gone = |slot: &Slot| {
+                    let item = before.item(*slot)?;
+                    let there = item.folder.is_same(here);
+                    there.then(|| Change::Removed(item.name.to_name(), None))
+                };
+                listing.dir.apply(slots.iter().filter_map(gone).collect());
+            }
+            Then::Pasted(files) if complete && job.about().kind == JobKind::Move => {
+                let gone = files.paths.iter().filter_map(|path| {
+                    let folder = Location::Local(path.parent()?);
+                    let name = path.file_name()?.to_name();
+                    folder.is_same(here).then_some(Change::Removed(name, None))
+                });
+                listing.dir.apply(gone.collect());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// New items that are to be selected as soon as the list has them.
+pub(crate) struct Expected {
+    names: Vec<Name>,
+    edit: bool,
+    /// How often the person had chosen something by then. If they chose since, theirs counts.
+    choices: usize,
+}
+
+/// Items that are being deleted.
+pub(crate) struct Leaving {
+    before: Arc<Snapshot>,
+    slots: Vec<Slot>,
+    over: bool,
+    choices: usize,
+}
+
+impl FilesTab {
+    /// Starts something and follows it until it is over.
+    pub(crate) fn start(
+        &mut self,
+        request: Request,
+        then: Then,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let job = Shared::of(cx).services.ops.start(request);
+        self.follow(job, then, window, cx);
+    }
+
+    pub(crate) fn follow(
+        &mut self,
+        job: Job,
+        then: Then,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Then::AfterDelete(before, slots) = &then {
+            self.leaving = Some(Leaving {
+                before: before.clone(),
+                slots: slots.clone(),
+                over: false,
+                choices: self.choices,
+            });
+        }
+        let work = Shared::of(cx).work.clone();
+        let followed = Followed {
+            job: job.clone(),
+            tab: cx.weak_entity(),
+            window: window.window_handle(),
+            then,
+            since: Instant::now(),
+            choices: self.choices,
+        };
+        work.update(cx, |work, cx| work.follow(followed, cx));
+        let started = work.read(cx).started.clone();
+        if let Some(started) = started {
+            window.defer(cx, move |window, cx| started(&job, window, cx));
+        }
+    }
+
+    fn job_over(
+        &mut self,
+        then: Then,
+        outcome: &Outcome,
+        choices: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match then {
+            Then::Select => self.expect(&outcome.results, false, choices, cx),
+            Then::Reveal(folder) => {
+                if outcome.items > 0 || !outcome.results.is_empty() {
+                    let first = outcome.results.first().and_then(Location::file_name);
+                    self.go(folder, first, cx);
+                }
+            }
+            Then::Edit => self.expect(&outcome.results, true, choices, cx),
+            Then::Pasted(files) => {
+                self.expect(&outcome.results, false, choices, cx);
+                if files.intent == bex_platform::FileIntent::Cut && outcome.items > 0 {
+                    let clipboard = Shared::of(cx).services.platform.clipboard.clone();
+                    clipboard.files_were_moved(files, Box::new(|_| {}));
+                }
+            }
+            Then::AfterDelete(..) => {
+                if let Some(leaving) = &mut self.leaving {
+                    leaving.over = true;
+                }
+                self.items_left(cx);
+            }
+            Then::Open(how) => {
+                if let [file] = &outcome.results[..] {
+                    let file = file.clone();
+                    self.in_window(cx, move |tab, window, cx| {
+                        tab.open_file(file, how, window, cx);
+                    });
+                }
+            }
+            Then::Renamed(names) => self.rename_over(names, outcome, window, cx),
+        }
+        cx.emit(bex_workbench::TabEvent::Commands); // what can be undone is something else now
+    }
+
+    fn expect(&mut self, results: &[Location], edit: bool, choices: usize, cx: &mut Context<Self>) {
+        let here = self.place();
+        let names: Vec<Name> = results
+            .iter()
+            .filter(|at| at.parent().is_some_and(|folder| folder.is_same(here)))
+            .filter_map(Location::file_name)
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        self.expected = Some(Expected {
+            names,
+            edit,
+            choices,
+        });
+        self.items_arrived(cx);
+    }
+
+    /// Selects what a job made, once all of it is in the list.
+    pub(crate) fn items_arrived(&mut self, cx: &mut Context<Self>) {
+        let Some(expected) = &self.expected else {
+            return;
+        };
+        if expected.choices != self.choices {
+            self.expected = None;
+            return;
+        }
+        let Some(listing) = self.ready() else {
+            return;
+        };
+        let snapshot = listing.snapshot.clone();
+        let mut rows: Vec<usize> = Vec::with_capacity(expected.names.len());
+        for name in &expected.names {
+            match snapshot.find(name.as_ref()) {
+                Some(row) => rows.push(row),
+                None => return, // not yet
+            }
+        }
+        let edit = expected.edit;
+        self.expected = None;
+        rows.sort_unstable();
+        self.change_selection(cx, |selection, snapshot| {
+            selection.select(snapshot, rows[0]);
+            for row in rows.iter().skip(1) {
+                selection.set_rows(snapshot, *row..*row + 1, true);
+            }
+        });
+        self.show_row(rows[0]);
+        if edit {
+            self.in_window(cx, |tab, window, cx| tab.start_rename(window, cx));
+        }
+    }
+
+    /// Selects what took the place of deleted items, once they are gone from the list.
+    pub(crate) fn items_left(&mut self, cx: &mut Context<Self>) {
+        let Some(leaving) = &self.leaving else {
+            return;
+        };
+        if leaving.choices != self.choices {
+            self.leaving = None;
+            return;
+        }
+        let Some(listing) = self.ready() else {
+            return;
+        };
+        let snapshot = &listing.snapshot;
+        let still_there = leaving
+            .slots
+            .iter()
+            .any(|slot| snapshot.row_of(*slot).is_some());
+        if still_there && !leaving.over {
+            return;
+        }
+        let row = snapshot.after_delete(&leaving.before, &leaving.slots);
+        if row.is_none() && still_there {
+            return; // the list hasn't heard yet
+        }
+        self.leaving = None;
+        if let Some(row) = row {
+            self.change_selection(cx, |selection, snapshot| selection.select(snapshot, row));
+            self.show_row(row);
+        }
+    }
+
+    /// Runs something that needs the window, right after this.
+    pub(crate) fn in_window(
+        &self,
+        cx: &mut Context<Self>,
+        run: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let (window, tab) = (self.window, cx.weak_entity());
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                tab.update(cx, |tab, cx| run(tab, window, cx)).ok();
+            });
+        });
+    }
+
+    /// The selected items of the folder, as the engine wants them.
+    pub(crate) fn sources(&self, cx: &App) -> Vec<Source> {
+        self.selection(cx)
+            .items()
+            .into_iter()
+            .map(|item| Source::new(item.location, item.entry))
+            .collect()
+    }
+
+    /// The folder on the screen, if things can be put in it.
+    pub(crate) fn writable(&self) -> Option<&Location> {
+        let listing = self.ready()?;
+        let at = listing.location();
+        (matches!(at, Location::Local(_)) || elsewhere::takes_files(at)).then_some(at)
+    }
+
+    pub(crate) fn new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(folder) = self.writable().cloned() else {
+            return;
+        };
+        let request =
+            Request::new_folder(folder, Name::from("New folder")).on_conflict(OnConflict::KeepBoth);
+        self.start(request, Then::Edit, window, cx);
+    }
+
+    /// Delete, or Shift+Delete.
+    pub(crate) fn delete(
+        &mut self,
+        permanently: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(folder) = self.writable() else {
+            return;
+        };
+        let has_no_bin = folder.local().is_none();
+        let permanently = permanently || has_no_bin;
+        let items = self.sources(cx);
+        let Some(first) = items.first().and_then(|item| item.entry.clone()) else {
+            return;
+        };
+        if !permanently && !Shared::of(cx).services.settings.get().confirm_recycle {
+            return self.delete_now(items, false, window, cx);
+        }
+        let format = Shared::of(cx).services.platform.format.clone();
+        let size = items
+            .iter()
+            .map(|item| match &item.entry {
+                Some(entry) if !entry.kind.is_container() => Some(entry.size),
+                _ => None, // counting a folder would take a while
+            })
+            .sum::<Option<u64>>()
+            .map(|size| format.size(size));
+        let (title, button) = words::delete_question(&first, items.len(), size, permanently);
+        let tab = cx.weak_entity();
+        let mut dialog = Dialog::new("delete", title, button)
+            .for_tab(cx.entity_id())
+            .on_answer(move |answer, window, cx| {
+                if answer == bex_workbench::DialogAnswer::Primary {
+                    tab.update(cx, |tab, cx| tab.delete_now(items, permanently, window, cx))
+                        .ok();
+                }
+            });
+        if permanently {
+            let message = if has_no_bin {
+                "S3 has no Recycle Bin. You can't undo this."
+            } else {
+                "You can't undo this."
+            };
+            dialog = dialog.message(message).start_on_cancel();
+        }
+        show_dialog(dialog, window, cx);
+    }
+
+    fn delete_now(
+        &mut self,
+        items: Vec<Source>,
+        permanently: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(listing) = self.ready() else {
+            return;
+        };
+        let snapshot = listing.snapshot.clone();
+        let slots = listing
+            .selection
+            .selected_rows(&snapshot)
+            .map(|item| item.slot)
+            .collect();
+        let request = if permanently {
+            Request::delete(items)
+        } else {
+            Request::recycle(items)
+        };
+        self.start(request, Then::AfterDelete(snapshot, slots), window, cx);
+    }
+
+    /// Ctrl+Z and Ctrl+Y.
+    pub(crate) fn undo(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let engine = &Shared::of(cx).services.ops;
+        let job = if redo { engine.redo() } else { engine.undo() };
+        if let Some(job) = job {
+            self.follow(job, Then::Select, window, cx);
+        }
+    }
+}
+
+/// Hands running operations over to their own controls: their progress, their questions, and what they say at the end.
+/// `started` is called for each job that a list starts, in its window. The controls hear of everything after that from
+/// `bex_ops::Engine::on_change`.
+pub fn set_operations_ui(started: impl Fn(&Job, &mut Window, &mut App) + 'static, cx: &mut App) {
+    let work = Shared::of(cx).work.clone();
+    work.update(cx, |work, cx| {
+        work.started = Some(Rc::new(started));
+        cx.notify();
+    });
+}
+
+pub(crate) fn register(cx: &mut App) {
+    // Undo is for the whole program. In a list the tab does it, and selects what came back.
+    register_action(
+        |_: &Undo, _, _, cx| _ = Shared::of(cx).services.ops.undo(),
+        cx,
+    );
+    register_action(
+        |_: &Redo, _, _, cx| _ = Shared::of(cx).services.ops.redo(),
+        cx,
+    );
+    register_status_item(
+        StatusItem {
+            side: StatusSide::Left,
+            order: 0,
+            create: Rc::new(|_, _, cx: &mut App| {
+                let work = Shared::of(cx).work.clone();
+                cx.new(|cx| WorkStatus::new(work, cx)).into()
+            }),
+        },
+        cx,
+    );
+}
+
+/// A button the height of the status bar: a word to press.
+fn link(
+    id: &'static str,
+    text: &'static str,
+    cx: &App,
+    press: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let colors = cx.theme().colors;
+    div()
+        .control(id, Role::Button, text)
+        .px(metrics::SPACE_XS)
+        .rounded(metrics::CONTROL_CORNER_RADIUS)
+        .text_color(colors.accent_text_fill_color_primary)
+        .hover(|style| style.bg(colors.subtle_fill_color_secondary))
+        .on_click(move |_, window, cx| press(window, cx))
+        .child(text)
+}
+
+/// The line in the status bar: what is running, or what was done.
+struct WorkStatus {
+    work: Entity<Work>,
+}
+
+impl WorkStatus {
+    fn new(work: Entity<Work>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&work, |_, _, cx| cx.notify()).detach();
+        Self { work }
+    }
+}
+
+impl Render for WorkStatus {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let work = self.work.read(cx);
+        let line = div()
+            .flex()
+            .items_center()
+            .gap(metrics::SPACE_S)
+            .type_list(&theme.fonts)
+            .text_color(theme.colors.text_fill_color_secondary);
+        if work.started.is_some() {
+            return line;
+        }
+        let running = work
+            .followed
+            .iter()
+            .find(|followed| followed.since.elapsed() >= QUICK);
+        if let Some(followed) = running {
+            let (job, status) = (followed.job.clone(), followed.job.status());
+            let text = words::running(&job.about(), &status);
+            return line
+                .child(
+                    div()
+                        .control("status.operations", Role::Label, text.clone())
+                        .child(text),
+                )
+                .children(
+                    status
+                        .fraction
+                        .map(|fraction| div().w(px(96.)).child(Meter::new(fraction))),
+                )
+                .child(link(
+                    "operations.item:0.cancel",
+                    "Cancel",
+                    cx,
+                    move |_, _| {
+                        job.cancel();
+                    },
+                ));
+        }
+        let Some(said) = &work.said else {
+            return line;
+        };
+        let undo = said.undo.clone().map(|job| {
+            let work = self.work.clone();
+            link("operations.item:0.undo", "Undo", cx, move |window, cx| {
+                let undone = Shared::of(cx).services.ops.undo_job(job.id());
+                work.update(cx, |work, cx| {
+                    work.said = None;
+                    cx.notify();
+                });
+                let tab = bex_workbench::Workbench::of(window, cx).and_then(|workbench| {
+                    let scope = workbench.read(cx).command_scope(window, cx);
+                    scope.tab_as::<FilesTab>()
+                });
+                if let (Some(undone), Some(tab)) = (undone, tab) {
+                    tab.update(cx, |tab, cx| tab.follow(undone, Then::Select, window, cx));
+                }
+            })
+        });
+        line.child(
+            div()
+                .control("status.result", Role::Label, said.text.clone())
+                .child(said.text.clone()),
+        )
+        .children(undo)
+    }
+}

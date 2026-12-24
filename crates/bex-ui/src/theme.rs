@@ -153,6 +153,8 @@ pub struct Theme {
     pub choice: ThemeChoice,
     /// The row height setting.
     pub density: Density,
+    /// The person switched animation off in Bex, whatever Windows says.
+    pub still: bool,
     /// What Windows says.
     pub system: SystemLook,
 }
@@ -178,6 +180,7 @@ impl Theme {
             sizes: Sizes::new(Density::Default, system.text_scale),
             choice,
             density: Density::Default,
+            still: false,
             system,
         });
         cx.set_global(ActiveThemeGlobal(RefCell::new(theme)));
@@ -194,12 +197,24 @@ impl Theme {
         Self::update(cx, |theme| theme.density = density);
     }
 
+    /// Switches animation off in Bex, or leaves it to Windows again.
+    pub fn set_still(still: bool, cx: &mut App) {
+        Self::update(cx, |theme| theme.still = still);
+        Self::apply_motion(cx);
+    }
+
     /// Takes over what Windows says now: accent colour, animation, transparency, text size, caret.
     pub fn set_system(system: SystemLook, cx: &mut App) {
-        if cx.reduce_motion() != system.reduced_motion {
-            cx.set_reduce_motion(system.reduced_motion);
-        }
         Self::update(cx, |theme| theme.system = system);
+        Self::apply_motion(cx);
+    }
+
+    fn apply_motion(cx: &mut App) {
+        let theme = cx.theme();
+        let still = theme.still || theme.system.reduced_motion;
+        if cx.reduce_motion() != still {
+            cx.set_reduce_motion(still);
+        }
     }
 
     /// Looks again whether Windows is light or dark. Windows call this when they are told it changed.
@@ -385,6 +400,20 @@ mod tests {
             );
             assert_eq!(cx.theme().colors.accent_fill_color_default, accent.light_2);
             assert!(cx.reduce_motion());
+        });
+    }
+
+    #[gpui::test]
+    fn animation_is_off_when_windows_or_bex_says_so(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            Theme::init(ThemeChoice::Dark, cx);
+            Theme::set_still(true, cx);
+            assert!(cx.reduce_motion());
+            // Windows tells its look again after any change of it.
+            Theme::set_system(SystemLook::default(), cx);
+            assert!(cx.reduce_motion());
+            Theme::set_still(false, cx);
+            assert!(!cx.reduce_motion());
         });
     }
 

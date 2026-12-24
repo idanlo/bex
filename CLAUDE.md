@@ -12,6 +12,7 @@ folders, S3 locations, a storage map or a terminal. Speed, low memory and zero i
 | [`docs/design/design-language.md`](docs/design/design-language.md), [`docs/design/mockups/`](docs/design/mockups) | Look and motion. Each screen has a `.dark.png` and `.light.png` |
 | [`docs/research/`](docs/research) | Measured findings and tested code: `gpui.md`, `windows-shell.md`, `engines.md`, `preview.md`, `terminal-s3.md` |
 | [`docs/testing/vm.md`](docs/testing/vm.md), [`docs/testing/seed-corpus.md`](docs/testing/seed-corpus.md) | Driving the Windows VMs, and the test files on them |
+| [`docs/building-on-the-foundation.md`](docs/building-on-the-foundation.md), [`docs/testing/baseline.md`](docs/testing/baseline.md) | How the parts are wired, with code that compiles; and what start-up, idle and memory measured (`tools/vm/measure.ps1`) |
 
 Read the sections that cover your task before writing code. The research already answers most "how do I do X in GPUI
 or Win32" questions with code that ran.
@@ -65,6 +66,7 @@ Everything is built on the Mac. The VMs only run the result.
 ```
 cargo test -p <crate>                      tests on the Mac
 tools/clippy -p <crate>                    clippy with warnings as errors (not `cargo clippy`: it mixes up checkouts)
+tools/check [-p <crate>]                   format, clippy for the Mac and for Windows, and the tests: clean before `dev`
 cargo check -p <crate> --target aarch64-pc-windows-msvc     the Windows code must type-check too
 tools/build-win [--release] [-p bex-cli]   cross-build and stage to ~/.cache/bex/out/<stage>/  (use this for any .exe)
 tools/vm/lane acquire --owner <you>        take a test VM: prints LANE=<n> VM=<id>
@@ -79,7 +81,8 @@ tools/vm/lane release <n> --owner <you>    give it back, always, also after a fa
 The VMPal tools are MCP tools (`mcp__vmpal__vmpal_exec`, `_screenshot`, `_tree`, `_act`, ...); load them with ToolSearch.
 
 1. `tools/vm/lane acquire --owner <task>`. Use only the VM it gives you, and release it within minutes. Do not hold a
-   lane while you think, write code or build.
+   lane while you think, write code or build. After 15 minutes the lane goes to whoever waits: if you need longer, run
+   `tools/vm/lane touch <n> --owner <task>` before then, and if it refuses, stop using the VM at once.
 2. Start the app: `vmpal_exec` with `powershell.exe -NoProfile -ExecutionPolicy Bypass -File Z:\bex\tools\vm\run.ps1
    -Stage <stage> [-Arguments "C:\BexTest\names"] [-Env "BEX_LOG=debug"]`. It copies the build to `C:\dev\run\<stage>`,
    gives it an empty data folder, and prints the process id. `bex-cli.exe` needs no launcher: copy and run it directly.

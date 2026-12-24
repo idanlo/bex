@@ -1,6 +1,8 @@
 //! The look of Windows (windows-shell.md, section 13).
 
-use bex_core::error::{Error, Result};
+use std::time::Duration;
+
+use bex_core::error::Result;
 use windows::{
     UI::ViewManagement::{UIColorType, UISettings},
     Win32::{
@@ -9,12 +11,14 @@ use windows::{
         UI::{
             Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
             WindowsAndMessaging::{
-                SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+                GetCaretBlinkTime, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+                SystemParametersInfoW,
             },
         },
     },
 };
 
+use super::events::{self, Topic};
 use crate::{
     Accent, Changed, ContrastColors, Look, Registration, Rgb, System, fallback::GenericSystem,
 };
@@ -40,8 +44,8 @@ impl System for WindowsSystem {
         unsafe { GetSystemPowerStatus(&mut status) }.is_ok() && status.SystemStatusFlag == 1
     }
 
-    fn on_change(&self, _: Changed) -> Result<Registration> {
-        Err(Error::unsupported()) // `UISettings` has the events: see windows-shell.md, section 13
+    fn on_change(&self, changed: Changed) -> Result<Registration> {
+        events::subscribe(Topic::Look, changed)
     }
 }
 
@@ -65,7 +69,16 @@ fn settings() -> windows::core::Result<Look> {
         animations: settings.AnimationsEnabled()?,
         transparency: settings.AdvancedEffectsEnabled()?,
         text_scale: settings.TextScaleFactor()? as f32,
+        caret_blink: caret_blink(),
     })
+}
+
+fn caret_blink() -> Option<Duration> {
+    // SAFETY: takes nothing and only reads a setting of the session.
+    match unsafe { GetCaretBlinkTime() } {
+        0 | u32::MAX => None,
+        milliseconds => Some(Duration::from_millis(milliseconds.into())),
+    }
 }
 
 fn contrast() -> Option<ContrastColors> {
