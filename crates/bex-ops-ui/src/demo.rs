@@ -426,10 +426,15 @@ fn run(program: &str, arguments: &[&str]) {
 }
 
 /// The disk that is always too small, in memory.
-const SMALL_DISK: &str = "s3://small-disk/backup";
+pub(crate) const SMALL_DISK: &str = "s3://small-disk/backup/";
 
 /// Makes the demo the tab that windows start with. In `backends` it takes the place of S3, which the demo doesn't have.
 pub fn init(backends: &Backends, cx: &mut App) {
+    add_small_disk(backends);
+    init_with(Folders::new(), cx);
+}
+
+fn add_small_disk(backends: &Backends) {
     let small = MemBackend::new();
     small.set_capacity(1_000_000);
     if let Ok(at) = Location::parse(SMALL_DISK) {
@@ -437,12 +442,12 @@ pub fn init(backends: &Backends, cx: &mut App) {
     }
     let small: Arc<dyn Backend> = Arc::new(small);
     backends.register(Scheme::S3, move |_, _| Ok(small.clone()));
-    init_with(Folders::new(), cx);
 }
 
 /// The same in another folder than the one of the test machines, for the tests of this crate.
 #[cfg(test)]
-pub(crate) fn init_inside(ops: &Path, cx: &mut App) {
+pub(crate) fn init_inside(ops: &Path, backends: &Backends, cx: &mut App) {
+    add_small_disk(backends);
     init_with(Folders::inside(ops), cx);
 }
 

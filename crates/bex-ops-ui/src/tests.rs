@@ -35,7 +35,7 @@ impl Fixture {
             let backends = Backends::new();
             bex_platform::register_disks(&backends);
             crate::init(&services, &backends, None, cx);
-            demo::init_inside(folder.path(), cx);
+            demo::init_inside(folder.path(), &backends, cx);
         });
         let opening = cx.update(|cx| open_window(WindowRequest::default(), cx));
         cx.run_until_parked();
@@ -378,6 +378,32 @@ fn skipping_everything_is_not_called_copying(cx: &mut TestAppContext) {
     fixture.work();
     assert_eq!(fixture.read("out/newer.txt"), "old");
     assert_eq!(fixture.notice().as_deref(), Some("Skipped 2 items"));
+}
+
+#[gpui::test]
+fn a_full_disk_says_how_much_is_missing(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let at = fixture.file("in/big.iso", &"x".repeat(1_700_000), 1);
+    let to = Location::parse(demo::SMALL_DISK).expect("a place");
+    fixture.act(|window, cx| {
+        crate::copy(vec![location(&at).into()], to, window, cx);
+    });
+    fixture.work();
+    assert!(fixture.shown("dialog.problems"));
+    let engine = fixture.cx.update(|_, cx| crate::engine(cx)).expect("init");
+    let questions = engine.jobs()[0].questions();
+    assert_eq!(questions.len(), 1);
+    let bex_ops::Ask::Problem(problem) = &questions[0].ask else {
+        panic!("a problem, not a conflict");
+    };
+    assert_eq!(
+        (problem.kind, problem.needs),
+        (bex_ops::ProblemKind::DiskFull, 1_700_000)
+    );
+    // "Cancel copy" ends it, and nothing half stays behind.
+    fixture.click("dialog.secondary");
+    fixture.work();
+    assert!(!fixture.shown("dialog.problems"));
 }
 
 #[gpui::test]
