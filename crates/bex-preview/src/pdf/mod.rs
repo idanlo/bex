@@ -9,12 +9,14 @@
 //!
 //! hayro is asked first because its slowest first page took 16 ms where the system's took 48 to 1,587
 //! (docs/research/preview.md, section 4). The system's renderer is started only for a page hayro got wrong, a file
-//! hayro can't read, and files that would take long to read whole or don't fit in memory. A page that hayro gave up
-//! because it takes too much memory is not handed on: the system has no limit that we could set.
+//! hayro can't read, and files that would take long to read whole or don't fit in memory. It runs in a process of its own,
+//! because nothing else can stop or limit it (`helper.rs`).
 //!
 //! hayro is a patched copy, with limits on memory and a way to stop it: `third_party/hayro.md`.
 
 mod fonts;
+#[cfg(windows)]
+mod helper;
 mod render;
 mod text;
 #[cfg(windows)]
@@ -124,18 +126,15 @@ impl Text {
     }
 }
 
-/// Ends the process at once with this code if it has used the system's PDF code, and does nothing otherwise: call it
-/// last, when everything is saved. A process that returns from `main` without it ends the same way, with code 0;
-/// one that calls `std::process::exit` must call this first, or it may hang on PCs with Intel graphics.
-pub fn end_process_after_use(code: u8) {
-    #[cfg(windows)]
-    win::end_process_after_use(code);
-    #[cfg(not(windows))]
-    let _ = code;
-}
+#[cfg(windows)]
+pub use helper::serve_if_asked;
+
+/// There is nothing to serve elsewhere.
+#[cfg(not(windows))]
+pub fn serve_if_asked() {}
 
 #[cfg(windows)]
-type System = win::Document;
+use helper::System;
 /// There is no other renderer elsewhere.
 #[cfg(not(windows))]
 enum System {}
@@ -240,8 +239,9 @@ impl PdfDoc {
         match &self.engine {
             Engine::System(system, _) => system.render(page, part, cancel),
             Engine::Hayro { doc, .. } => match doc.render(page, part, cancel) {
-                Err(Fail::Damaged) => {
-                    let system = self.system(cancel)?.ok_or(Fail::Damaged)?;
+                // Memory is what a drawing takes that hayro has to record first, and the system doesn't.
+                Err(fail @ (Fail::Damaged | Fail::Blocked("limit"))) => {
+                    let system = self.system(cancel)?.ok_or(fail)?;
                     system.render(page, part, cancel)
                 }
                 other => other,
@@ -326,8 +326,8 @@ impl PagedDoc for PdfDoc {
     fn byte_len(&self) -> usize {
         let held = match &self.engine {
             Engine::Hayro { doc, bytes, .. } => bytes.len() + doc.byte_len(),
-            // The system keeps to itself what it holds.
-            Engine::System(_, text) => (4 << 20) + text.held.load(Relaxed),
+            // What the helper process holds is gone a few seconds after the last page.
+            Engine::System(_, text) => text.held.load(Relaxed),
         };
         held + size_of_val(&*self.sizes)
     }

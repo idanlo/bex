@@ -11,7 +11,7 @@ Every change is marked `// Bex:` or lives in a file that starts with `//! Bex:`.
 
 | Crate | Change |
 | --- | --- |
-| `hayro-syntax` | `src/limit.rs`: what a stream (256 MB), a picture (512 MB), the contents of a page (256 MB) and all object streams together (512 MB) may unpack to, and how many objects and pages there may be. and how many objects and pages there may be. Each filter gets the limit. Fax pictures without a height stop there too |
+| `hayro-syntax` | `src/limit.rs`: what a stream (256 MB), a picture (512 MB), the contents of a page (256 MB) and all object streams together (512 MB) may unpack to, and how many objects and pages there may be. Each filter gets the limit. Fax pictures without a height stop there too |
 | `hayro` | `src/bound.rs`: a page that holds more than 96 MB of recorded drawing is painted in between. `RenderCache::bounds.watch` is called before each thing that is drawn, with an estimate of the bytes held, and may unwind to stop. `RenderCache::byte_len` |
 | `hayro-font` | The font resolver is asked for the font by its name before a standard font takes its place. Symbol fonts such as Wingdings are read through their own table of codes. `is_fixed_pitch` was always false |
 

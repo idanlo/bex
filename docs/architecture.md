@@ -254,6 +254,7 @@ inside an entity update.
 | `bex-fileop-*` | One enumerator and a few workers per operation | For the operation |
 | `bex-preview-1/2`, `bex-prefetch` | Preview pipeline, one-job mailboxes: a new request replaces the waiting one | End 30 s after the last preview |
 | `bex-pdf` | One open PDF: its fonts and glyphs can't change threads. At most two may be busy with a page nobody wants any more | Ends 5 s after its last page |
+| `bex.exe --pdf-helper`, a process | Windows' own PDF renderer, for pages that hayro can't draw and for large files on shares. Nothing else can stop it or limit its memory (1 GB). `main` begins with `bex_preview::pdf::serve_if_asked`, which turns the process into it | Ends 5 s after its last page, when nobody wants that page any more, after 30 s with one page, and with Bex |
 | `bex-scan-*` | Storage scan, up to `min(cores, 8)` | For the scan |
 | `bex-s3-*` | Blocking S3 calls, a small pool per connection | End when unused |
 | `bex-term-*` | PTY reader and writer per terminal | For the session |
