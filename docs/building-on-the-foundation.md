@@ -928,7 +928,8 @@ impl Filter {
 ```
 
 A file name, or a sentence that can begin with one, is drawn by `Label`, or with `bex_ui::name_from_left` around the text
-of a plain `.child(..)`. Otherwise a Hebrew or Arabic first letter puts the extension at the left. It is for drawing only:
+of a plain `.child(..)`. Otherwise a Hebrew or Arabic first letter puts the extension at the left. Where the text may take
+several rows it is a `bex_ui::Sentence` instead, or a long Hebrew name begins in the second one. Both are for drawing only:
 never for an accessible name, the clipboard or a path. The text inside a file keeps its own direction.
 
 ### Menus and dropdowns

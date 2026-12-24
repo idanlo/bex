@@ -89,6 +89,23 @@ impl Browsed {
         self.chosen.lock().password = password;
     }
 
+    /// Some files need a password, and nobody has given one.
+    pub fn is_locked(&self) -> bool {
+        self.info().is_some_and(|info| info.encrypted) && self.chosen.lock().password.is_none()
+    }
+
+    /// Keeps a password if it opens the archive. Otherwise the one before stays, and the error is `Auth`. Blocks.
+    pub fn unlock(&self, password: Secret, cancel: &Cancel) -> Result<()> {
+        let before = self.chosen.lock().password.replace(password.clone());
+        // The list of files can be packed with the password as well, so opening it is the first test.
+        let opened = self.open(true, cancel, &mut |_| {});
+        let tested = opened.and_then(|opened| opened.check_password(Some(&password), cancel));
+        if tested.is_err() {
+            self.chosen.lock().password = before;
+        }
+        tested.map_err(|e| e.or_at(&self.file))
+    }
+
     /// Names are read again with the next listing.
     pub fn set_encoding(&self, encoding: Option<Encoding>) {
         let mut chosen = self.chosen.lock();

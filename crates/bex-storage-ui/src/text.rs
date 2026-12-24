@@ -7,6 +7,8 @@ use bex_core::{Error, ErrorKind, entry::Time};
 use bex_platform::Format;
 use bex_scan::{Phase, SizeBy, Status};
 
+use crate::board::Hidden;
+
 const DAY: i64 = 86_400;
 
 /// "412,000 files", "1 file".
@@ -137,6 +139,25 @@ pub fn unreadable(count: usize, format: &dyn Format) -> Option<String> {
     (count > 0).then(|| format!("{} couldn't be read.", folders(count, format)))
 }
 
+/// The question before a folder is deleted of which the filter hides a part.
+pub fn delete_all_of(folder: &str, hidden: Hidden, format: &dyn Format) -> (String, String) {
+    let all = format.number(hidden.of.into());
+    let title = format!("Delete all of \u{201C}{folder}\u{201D}?");
+    let message = format!(
+        "The filter hides {} of the {all} files in this folder, {}. All {all} will be deleted.",
+        format.number(hidden.files.into()),
+        format.size(hidden.size),
+    );
+    (title, message)
+}
+
+/// The question before an item is deleted that has neither a tile nor a row on the screen.
+pub fn delete_unseen(name: &str, folder: &str) -> (String, String) {
+    let title = format!("Delete \u{201C}{name}\u{201D}?");
+    let message = format!("It has no tile of its own on the map. It's in {folder}.");
+    (title, message)
+}
+
 /// Why a place couldn't be scanned, as a sentence and what to do about it: ux-spec.md, section 20.
 pub fn failure(name: &str, error: &Error) -> String {
     match error.kind() {
@@ -184,6 +205,28 @@ mod tests {
     use bex_scan::Usage;
 
     use super::*;
+
+    #[test]
+    fn questions_say_what_would_go() {
+        let format = &*Services::fallback().format;
+        let hidden = Hidden {
+            files: 1204,
+            of: 1206,
+            size: 3 << 30,
+        };
+        let (title, message) = delete_all_of("Projects", hidden, format);
+        assert_eq!(title, "Delete all of \u{201C}Projects\u{201D}?");
+        assert_eq!(
+            message,
+            "The filter hides 1,204 of the 1,206 files in this folder, 3.00 GB. All 1,206 will be deleted."
+        );
+        let (title, message) = delete_unseen("notes.txt", r"C:\Work");
+        assert_eq!(title, "Delete \u{201C}notes.txt\u{201D}?");
+        assert_eq!(
+            message,
+            r"It has no tile of its own on the map. It's in C:\Work."
+        );
+    }
 
     #[test]
     fn durations_have_as_many_digits_as_matter() {

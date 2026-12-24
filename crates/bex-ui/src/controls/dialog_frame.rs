@@ -4,7 +4,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
-use super::{Button, Scrollbar, lines::lines_from_left, name_from_left};
+use super::{Button, Scrollbar, Sentence};
 use crate::{ActiveTheme as _, ControlExt as _, TypeExt as _, metrics};
 
 /// The look of a dialog: a title, a message, what the person fills in, and a row of buttons.
@@ -186,7 +186,7 @@ impl RenderOnce for DialogFrame {
                                 metrics::SPACE_XL
                             })
                             .type_subtitle(&theme.fonts)
-                            .child(name_from_left(self.title)),
+                            .child(Sentence::new(self.title)),
                     )
                     .when(has_body, |body| {
                         body.child(
@@ -218,7 +218,7 @@ impl RenderOnce for DialogFrame {
                                                         message.clone(),
                                                     )
                                                     .flex_none()
-                                                    .child(lines_from_left(message)),
+                                                    .child(Sentence::new(message)),
                                             )
                                         })
                                         .children(self.children),

@@ -807,6 +807,10 @@ impl Backend for Place {
         VolumeKey::new(format!("s3:{}/{bucket}", self.shared.conn.as_str()))
     }
 
+    fn is_out_of_reach(&self) -> bool {
+        self.client().is_out_of_reach()
+    }
+
     /// One batch per 1,000 objects. A folder that doesn't exist is an empty one: S3 doesn't know the difference, and
     /// a folder is gone with its last object. [`stat`](Backend::stat) tells.
     fn list(
