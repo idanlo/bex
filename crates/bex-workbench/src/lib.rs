@@ -15,7 +15,7 @@
 //! | Lines in the menu beside "New tab" | [`NewTabEntry`]s | [`TabKind::entries`] or [`register_new_tab_entries`] |
 //! | Something in the status bar | any view | [`register_status_item`] |
 //! | The preview pane | a view that implements [`PreviewView`] | [`register_preview`] |
-//! | What text in the address bar means | an [`AddressResolver`] | [`register_address_resolver`] |
+//! | What text in the address bar means | an [`AddressResolver`] for paths, a function for words of your own | [`register_address_resolver`], [`register_address_words`] |
 //! | A question before a window closes | a function | [`register_close_guard`] |
 //! | Files dropped on tabs, breadcrumbs and the navigation pane | a function | [`register_drop_targets`] |
 //! | An action for the whole window | a function | [`register_action`] |
@@ -193,9 +193,9 @@ pub use overlay::{
 };
 pub use registry::{
     DropPart, DropTarget, PreviewView, StatusItem, StatusSide, ViewFactory, register_action,
-    register_address_resolver, register_close_guard, register_command, register_drop_targets,
-    register_nav_section, register_new_tab_entries, register_preview, register_status_item,
-    register_tab_kind, set_default_tab,
+    register_address_resolver, register_address_words, register_close_guard, register_command,
+    register_drop_targets, register_nav_section, register_new_tab_entries, register_preview,
+    register_status_item, register_tab_kind, set_default_tab,
 };
 pub use saved::{AppSettings, AppState, SavedFiles, for_this_run, init_saved};
 pub use tab::{

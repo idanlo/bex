@@ -1,40 +1,4 @@
-//! Names of objects as names of files, and what kind of content a name promises.
-
-/// A name for a file on disk, made from the last part of an object's key or from one of its folders.
-///
-/// Keys allow what Windows doesn't. This also stops `..` and `C:` in a key from leading out of the folder that
-/// something is downloaded to. Different keys can get the same name, `a:b` and `a?b` for example.
-pub fn local_name(segment: &str) -> String {
-    let allowed = |c: char| c >= ' ' && !"<>:\"/\\|?*".contains(c);
-    let mut name: String = segment
-        .chars()
-        .map(|c| if allowed(c) { c } else { '_' })
-        .collect();
-    if name.ends_with(['.', ' ']) {
-        name.pop();
-        name.push('_');
-    }
-    let stem = name.split('.').next().unwrap_or("").trim_end();
-    let stem = stem.to_uppercase();
-    let numbered = |device: &str| {
-        let digit = stem.strip_prefix(device);
-        digit.is_some_and(|d| {
-            matches!(
-                d,
-                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-            )
-        })
-    };
-    let is_device = matches!(
-        stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || numbered("COM")
-        || numbered("LPT");
-    if name.is_empty() || is_device {
-        name.insert(0, '_');
-    }
-    name
-}
+//! What kind of content the name of an object promises.
 
 /// What browsers are told an uploaded object is. Matters for links and static websites, and can't be changed later
 /// without copying the object.
@@ -89,30 +53,6 @@ pub(crate) fn content_type(key: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn names_for_windows() {
-        for (from, to) in [
-            ("ok.txt", "ok.txt"),
-            ("דוח שנתי.pdf", "דוח שנתי.pdf"),
-            ("..", "._"),
-            (".", "_"),
-            ("a:b?.txt", "a_b_.txt"),
-            ("NUL.txt", "_NUL.txt"),
-            ("nul .txt", "_nul .txt"),
-            ("com1", "_com1"),
-            ("COM¹", "_COM¹"),
-            ("COM10", "COM10"),
-            ("x.", "x_"),
-            ("x. .", "x. _"),
-            ("", "_"),
-            (r"..\..\evil", ".._.._evil"),
-            ("C:", "C_"),
-            ("a\nb", "a_b"),
-        ] {
-            assert_eq!(local_name(from), to, "{from:?}");
-        }
-    }
 
     #[test]
     fn content_types() {

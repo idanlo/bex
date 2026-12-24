@@ -7,7 +7,7 @@ use bex_core::{
     error::Error,
     location::{ConnId, Location},
 };
-use bex_platform::{Format, Secret, Secrets};
+use bex_platform::{Format, Secret};
 use bex_s3::S3;
 use bex_settings::{Connection, Connections, Store};
 use futures::{FutureExt as _, StreamExt as _, channel::oneshot};
@@ -21,13 +21,13 @@ pub(crate) const PATIENCE: Duration = Duration::from_millis(350);
 
 /// What this crate needs from the program around it.
 pub struct Setup {
-    /// `connections.json`. The same store everywhere.
+    /// The S3 of this Bex, so that others who use it see the same buckets and unfinished uploads.
+    pub s3: S3,
+    /// `connections.json`, the store that `s3` was made with.
     pub store: Store<Connections>,
-    /// Where secrets are kept: `Services::secrets`.
-    pub secrets: Arc<dyn Secrets>,
     /// How sizes and dates are written: `Services::format`.
     pub format: Arc<dyn Format>,
-    /// S3 registers itself here.
+    /// Who serves `s3://` here from now on also reports how it went: see [`S3Places::reach`].
     pub backends: Backends,
 }
 
@@ -70,9 +70,8 @@ pub(crate) fn init(setup: Setup, cx: &mut App) -> Entity<S3Places> {
 
 impl S3Places {
     fn new(setup: Setup, cx: &mut Context<Self>) -> Self {
-        let s3 = S3::new(setup.store.clone(), setup.secrets);
         let (reports, mut changed) = Reports::new();
-        watched::register(&s3, &reports, &setup.backends);
+        watched::register(&setup.s3, &reports, &setup.backends);
         let listening = cx.spawn(async move |this, cx| {
             while changed.next().await.is_some() {
                 // One listing can report many times before this gets its turn.
@@ -83,7 +82,7 @@ impl S3Places {
             }
         });
         Self {
-            s3,
+            s3: setup.s3,
             store: setup.store,
             backends: setup.backends,
             format: setup.format,

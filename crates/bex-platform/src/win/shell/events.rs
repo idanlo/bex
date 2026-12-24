@@ -1,0 +1,167 @@
+//! What the shell tells everybody: file types changed. Drives and the rest are in `win::events`.
+
+use std::{any::Any, sync::Once};
+
+use bex_core::error::Result;
+use parking_lot::Mutex;
+use windows::{
+    Win32::{
+        Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM},
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{Shell::*, WindowsAndMessaging::*},
+    },
+    core::w,
+};
+
+use crate::{Changed, Registration};
+
+struct Listener {
+    id: u64,
+    changed: Changed,
+}
+
+static LISTENERS: Mutex<(u64, Vec<Listener>)> = Mutex::new((0, Vec::new()));
+
+/// Calls back when a program was installed, or the program for a type or its icon changed, until the registration is
+/// dropped. Needs the [`Window`] of `bex-shell`, which hears about it.
+pub fn listen(changed: Changed) -> Registration {
+    let mut listeners = LISTENERS.lock();
+    listeners.0 += 1;
+    let id = listeners.0;
+    listeners.1.push(Listener { id, changed });
+    Registration::new(move || {
+        let mut listeners = LISTENERS.lock();
+        if let Some(at) = listeners.1.iter().position(|l| l.id == id) {
+            let gone = listeners.1.swap_remove(at);
+            drop(listeners);
+            drop(gone); // runs code of others: not under the lock
+        }
+    })
+}
+
+fn tell() {
+    super::forget(); // before anybody asks again
+    let all: Vec<Changed> = {
+        let listeners = LISTENERS.lock();
+        listeners.1.iter().map(|l| l.changed.clone()).collect()
+    };
+    log::debug!("file types changed, telling {}", all.len());
+    all.iter().for_each(|changed| changed());
+}
+
+/// Installing one program sends dozens of messages. They count as one when there is a pause of this many ms.
+const PAUSE: u32 = 300;
+
+const MESSAGE: u32 = WM_APP + 1;
+
+const TYPES: SHCNE_ID = SHCNE_ID(SHCNE_ASSOCCHANGED.0 | SHCNE_UPDATEIMAGE.0);
+const TIMER: usize = 1;
+
+/// A hidden window that the shell sends its messages to. It has to stay on the thread that makes it.
+pub struct Window {
+    window: HWND,
+    registration: u32,
+}
+
+impl Window {
+    /// For [`Pool::with_idle_hook`](crate::pool::Pool::with_idle_hook).
+    pub fn open() -> Box<dyn Any> {
+        match Self::try_open() {
+            Ok(window) => Box::new(window),
+            Err(e) => {
+                log::error!("can't listen for changes of file types: {e}");
+                Box::new(())
+            }
+        }
+    }
+
+    fn try_open() -> Result<Self> {
+        static REGISTER: Once = Once::new();
+        let class = w!("BexShellEvents");
+        let events = TYPES.0;
+        // SAFETY: the class name is constant, the procedure lives as long as the program, and the entry is only read
+        // during the call. A null id stands for everything.
+        unsafe {
+            let instance = GetModuleHandleW(None).map_err(super::super::error)?.into();
+            REGISTER.call_once(|| {
+                RegisterClassW(&WNDCLASSW {
+                    lpfnWndProc: Some(window_procedure),
+                    hInstance: instance,
+                    lpszClassName: class,
+                    ..Default::default()
+                });
+            });
+            let (style, size) = (WS_POPUP, 0);
+            let window = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                class,
+                None,
+                style,
+                size,
+                size,
+                size,
+                size,
+                None,
+                None,
+                Some(instance),
+                None,
+            )
+            .map_err(super::super::error)?;
+            let entry = SHChangeNotifyEntry {
+                pidl: std::ptr::null_mut(),
+                fRecursive: true.into(),
+            };
+            let sources = SHCNRF_ShellLevel | SHCNRF_InterruptLevel | SHCNRF_NewDelivery;
+            let registration =
+                SHChangeNotifyRegister(window, sources, events as i32, MESSAGE, 1, &entry);
+            Ok(Self {
+                window,
+                registration,
+            })
+        }
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        // SAFETY: both were made by us on this thread.
+        unsafe {
+            let _ = SHChangeNotifyDeregister(self.registration);
+            let _ = DestroyWindow(self.window);
+        }
+    }
+}
+
+extern "system" fn window_procedure(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match message {
+        MESSAGE => {
+            let mut event = 0;
+            // SAFETY: the two parameters are what the shell sent for this message, and are given back right away.
+            unsafe {
+                let lock = SHChangeNotification_Lock(
+                    HANDLE(w.0 as *mut _),
+                    l.0 as u32,
+                    None,
+                    Some(&mut event),
+                );
+                if !lock.is_invalid() {
+                    let _ = SHChangeNotification_Unlock(lock);
+                }
+            }
+            if event as u32 & TYPES.0 != 0 {
+                // Starts over with each message.
+                // SAFETY: a timer of our own window.
+                unsafe { SetTimer(Some(window), TIMER, PAUSE, None) };
+            }
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            // SAFETY: a timer of our own window.
+            let _ = unsafe { KillTimer(Some(window), w.0) };
+            tell();
+            LRESULT(0)
+        }
+        // SAFETY: what Windows sent, passed on.
+        _ => unsafe { DefWindowProcW(window, message, w, l) },
+    }
+}

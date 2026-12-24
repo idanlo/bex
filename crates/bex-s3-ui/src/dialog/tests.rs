@@ -108,8 +108,8 @@ fn fixture(form: Form, cx: &mut TestAppContext) -> Fixture {
     let (vault, backends) = (Arc::new(Vault::default()), Backends::new());
     let store = folder.store::<Connections>();
     let setup = Setup {
+        s3: bex_s3::S3::new(store.clone(), vault.clone()),
         store: store.clone(),
-        secrets: vault.clone(),
         format: Services::fallback().format,
         backends: backends.clone(),
     };

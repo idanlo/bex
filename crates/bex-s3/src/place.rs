@@ -1,7 +1,7 @@
 //! The [`Backend`] for S3 locations, and what S3 has beyond it.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     hash::{BuildHasher, RandomState},
     io::Read,
     ops::{ControlFlow, Range},
@@ -10,8 +10,8 @@ use std::{
 };
 
 use bex_core::{
-    backend::{Backend, Caps, Sink, VolumeKey, WriteOpts},
-    entry::{Attrs, Entry, Kind, Time},
+    backend::{Backend, Caps, ListPlace, Sink, VolumeKey, WalkSink, WriteOpts},
+    entry::{Attrs, Entry, Extra, Kind, Time},
     error::{Error, Result},
     job::Cancel,
     location::{ConnId, Location},
@@ -20,18 +20,19 @@ use bex_settings::{Connection, SignIn};
 use parking_lot::Mutex;
 
 use crate::{
-    client::{Call, Client, Head, Making},
+    client::{Call, Client, Head, Making, bare},
     copy, delete,
     download::Download,
+    parts::Multipart,
     problem::{Fault, Problem},
     time,
-    upload::{Leftover, Upload, abandon},
+    upload::Upload,
     wire::Stop,
     xml::{Object, Page},
 };
 
-/// Storage classes that are remembered from listings, at most. Beyond that the memory starts anew.
-const MOST_CLASSES: usize = 200_000;
+/// So many objects of a folder are loaded without anyone asking for more (ux-spec.md, section 15).
+const LIST_LIMIT: u32 = 10_000;
 
 /// How an object is kept, which decides what reading it costs and how long that takes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -61,7 +62,8 @@ pub enum StorageClass {
 }
 
 impl StorageClass {
-    fn from_s3(word: &str) -> Self {
+    /// What S3's word for it means, such as the one in [`Extra::storage_class`].
+    pub fn from_s3(word: &str) -> Self {
         match word {
             "" | "STANDARD" => Self::Standard,
             "REDUCED_REDUNDANCY" => Self::ReducedRedundancy,
@@ -74,6 +76,15 @@ impl StorageClass {
             "EXPRESS_ONEZONE" => Self::Express,
             _ => Self::Other,
         }
+    }
+
+    /// The class of an object that was listed or looked at.
+    pub fn of(entry: &Entry) -> Self {
+        let word = entry
+            .extra
+            .as_ref()
+            .and_then(|e| e.storage_class.as_deref());
+        Self::from_s3(word.unwrap_or_default())
     }
 
     /// For the column "Storage class".
@@ -125,7 +136,8 @@ pub struct Details {
     pub storage_class: StorageClass,
     /// `text/html`.
     pub content_type: String,
-    /// Without its quotes. Often the MD5 of the content, but not for objects that were uploaded in parts.
+    /// Without its quotes, and the same as [`Extra::version`]. Often the MD5 of the content, but not for objects that
+    /// were uploaded in parts.
     pub etag: String,
     /// What people attached, without `x-amz-meta-`.
     pub metadata: Vec<(String, String)>,
@@ -182,12 +194,10 @@ pub struct OpenUpload {
 pub(crate) struct Shared {
     pub client: Arc<Client>,
     conn: ConnId,
-    /// By the hash of bucket and key: a listing has no field for it, and there can be many. Only those that are not
-    /// [`StorageClass::Standard`].
-    classes: Mutex<HashMap<u64, StorageClass>>,
-    hasher: RandomState,
     /// By bucket. Only what was found out: see [`Place::check_access`].
     writable: Mutex<HashMap<String, bool>>,
+    /// The buckets of the last list.
+    buckets: Mutex<HashSet<String>>,
 }
 
 impl Shared {
@@ -195,34 +205,74 @@ impl Shared {
         Self {
             conn: client.connection().conn_id(),
             client: Arc::new(client),
-            classes: Mutex::default(),
-            hasher: RandomState::new(),
             writable: Mutex::default(),
+            buckets: Mutex::default(),
         }
     }
 
-    fn remember(&self, bucket: &str, objects: &[Object]) {
-        let mut classes = self.classes.lock();
-        for object in objects {
-            let id = self.hasher.hash_one((bucket, object.key.as_str()));
-            match StorageClass::from_s3(&object.storage_class) {
-                StorageClass::Standard => _ = classes.remove(&id),
-                class => {
-                    if classes.len() >= MOST_CLASSES {
-                        classes.clear();
-                    }
-                    classes.insert(id, class);
-                }
+    /// Whether the bucket was in the last list of buckets. Quick.
+    pub fn has_listed(&self, bucket: &str) -> bool {
+        self.buckets.lock().contains(bucket)
+    }
+}
+
+/// Makes entries of what S3 says. Each storage class is in memory once, and not once for each object.
+#[derive(Default)]
+struct Entries {
+    classes: Vec<Arc<str>>,
+}
+
+impl Entries {
+    fn object(&mut self, name: &str, object: &Object) -> Entry {
+        let word = object.storage_class.as_str();
+        let class = match self.classes.iter().find(|class| ***class == *word) {
+            Some(class) => Some(class.clone()),
+            None if word.is_empty() => None,
+            None => {
+                self.classes.push(word.into());
+                self.classes.last().cloned()
             }
+        };
+        let version = bare(&object.etag);
+        let extra = Extra {
+            version: (!version.is_empty()).then(|| version.into()),
+            storage_class: class,
+        };
+        Entry {
+            modified: time::parse(&object.modified),
+            attrs: if StorageClass::from_s3(word).is_archived() {
+                Attrs::OFFLINE | Attrs::DEHYDRATED
+            } else {
+                Attrs::default()
+            },
+            extra: (extra != Extra::default()).then(|| Arc::new(extra)),
+            ..Entry::file(name, object.size)
         }
     }
+}
+
+/// The entry of one object.
+fn object_entry(key: &str, head: &Head) -> Entry {
+    let object = Object {
+        key: key.into(),
+        size: head.size,
+        modified: head.modified.clone(),
+        etag: head.etag.clone(),
+        // S3 leaves it out when it is this one.
+        storage_class: match head.storage_class.as_str() {
+            "" => "STANDARD".into(),
+            class => class.into(),
+        },
+    };
+    Entries::default().object(last_part(key), &object)
 }
 
 /// A bucket of a saved connection, or its list of buckets. Get one from [`S3::place`](crate::S3::place), or as the
 /// [`Backend`] of a location.
 ///
 /// Every method blocks until the server has answered. They all end with `Cancelled` shortly after `cancel`, or the flag
-/// of [`Cancel::watch`], is set, also when the server is silent.
+/// of [`Cancel::watch`], is set, also when the server is silent. What the server was doing at that moment it may still
+/// finish: an object that was at its last step can appear after `Cancelled`, but only complete.
 ///
 /// Every error carries a [`Problem`] and the location. A lost connection, a busy server and one in the wrong region
 /// were dealt with before an error comes out.
@@ -242,22 +292,11 @@ fn folder_key(key: &str) -> String {
     format!("{key}{slash}")
 }
 
-fn object_entry(name: &str, object: &Object) -> Entry {
-    let archived = StorageClass::from_s3(&object.storage_class).is_archived();
-    Entry {
-        modified: time::parse(&object.modified),
-        attrs: if archived {
-            Attrs::OFFLINE | Attrs::DEHYDRATED
-        } else {
-            Attrs::default()
-        },
-        ..Entry::file(name, object.size)
-    }
-}
-
+/// The name of an object, or of a folder by its key. A folder without one is called `/`: see [`Location::child`].
 fn last_part(key: &str) -> &str {
     let key = key.strip_suffix('/').unwrap_or(key);
-    key.rsplit('/').next().unwrap_or(key)
+    let name = key.rsplit('/').next().unwrap_or(key);
+    if name.is_empty() { "/" } else { name }
 }
 
 impl Place {
@@ -321,27 +360,21 @@ impl Place {
         let page = self
             .client()
             .list(call, bucket, &prefix, true, most, after)?;
-        self.shared.remember(bucket, &page.objects);
         let Page {
             objects,
             prefixes,
             next,
         } = page;
         let mut entries = Vec::with_capacity(objects.len() + prefixes.len());
-        for prefix in &prefixes {
-            match prefix
-                .get(folder.len()..)
-                .map(|rest| rest.trim_end_matches('/'))
-            {
-                Some(name) if !name.is_empty() => entries.push(Entry::folder(name)),
-                // Keys with two slashes in a row. A folder without a name can't be shown or opened.
-                _ => log::warn!("the folder {prefix} has no name and is left out"),
-            }
-        }
+        // Of what a server sends for another folder, nothing could be opened under its name here.
+        let inside = |key: &&str| key.len() > folder.len() && key.starts_with(folder);
+        let folders = prefixes.iter().map(String::as_str).filter(inside);
+        entries.extend(folders.map(|key| Entry::folder(last_part(key))));
+        let mut made = Entries::default();
         for object in &objects {
-            match object.key.get(folder.len()..) {
-                Some("") | None => {} // stands for the folder itself
-                Some(name) => entries.push(object_entry(name, object)),
+            // One is as long as the folder: it stands for the folder itself.
+            if inside(&object.key.as_str()) {
+                entries.push(made.object(&object.key[folder.len()..], object));
             }
         }
         Ok(Listed { entries, next })
@@ -373,6 +406,8 @@ impl Place {
 
     fn buckets(&self, call: &Call) -> Result<Vec<Entry>, Fault> {
         let buckets = self.client().list_buckets(call)?;
+        let names = buckets.iter().map(|(name, _)| name.clone()).collect();
+        *self.shared.buckets.lock() = names;
         let entry = |(name, created): (String, String)| Entry {
             created: time::parse(&created),
             ..Entry::new(name.as_str(), Kind::Bucket)
@@ -380,43 +415,73 @@ impl Place {
         Ok(buckets.into_iter().map(entry).collect())
     }
 
-    /// Everything below a folder, whatever the depth, in the order of the keys and with one request for 1,000 objects.
-    /// Gives each item's path from the folder, `a/b.txt`, and its entry. Folders come only if an object stands for
-    /// them; their paths end in `/`.
-    pub fn walk(
+    /// [`Backend::walk`] in one bucket. The keys come in order, so a folder is complete when the first key outside of it
+    /// comes, and only the folders that lead to the current key have to be remembered.
+    fn walk_bucket(
         &self,
+        call: &Call,
         at: &Location,
-        cancel: &Cancel,
-        sink: &mut dyn FnMut(Vec<(String, Entry)>) -> ControlFlow<()>,
-    ) -> Result<()> {
+        sink: &mut WalkSink<'_>,
+    ) -> Result<ControlFlow<()>> {
         let (bucket, key) = self.parts(at)?;
-        if bucket.is_empty() {
-            return Err(Error::unsupported().at(at));
-        }
-        let folder = folder_key(key);
-        let call = Call::browse(&Stop::here().and(cancel));
-        let mut after = None;
+        let top = folder_key(key);
+        let place = |key: &str| match at {
+            Location::S3 { conn, .. } => Arc::new(Location::S3 {
+                conn: conn.clone(),
+                bucket: bucket.clone(),
+                key: key.into(),
+            }),
+            other => Arc::new(other.clone()),
+        };
+        let mut open = vec![(top.clone(), Arc::new(at.clone()))];
+        let (mut after, mut made) = (None, Entries::default());
         loop {
             let page = self
                 .client()
-                .list(&call, bucket, &folder, false, 1000, after.as_deref())
+                .list(call, bucket, &top, false, 1000, after.as_deref())
                 .map_err(|e| Error::from(e).at(at))?;
-            self.shared.remember(bucket, &page.objects);
-            let items = page.objects.iter().filter_map(|object| {
-                let path = object.key.get(folder.len()..).filter(|p| !p.is_empty())?;
-                let entry = if path.ends_with('/') {
-                    Entry {
-                        modified: time::parse(&object.modified),
-                        ..Entry::folder(last_part(path))
+            let mut batch = Vec::new();
+            let mut flush = |open: &[(String, Arc<Location>)], batch: &mut Vec<Entry>| match open
+                .last()
+            {
+                Some((_, folder)) if !batch.is_empty() => sink(folder, Ok(std::mem::take(batch))),
+                _ => ControlFlow::Continue(()),
+            };
+            for object in page.objects.iter().filter(|o| o.key.starts_with(&top)) {
+                while open.len() > 1 && !open.last().is_some_and(|(k, _)| object.key.starts_with(k))
+                {
+                    if flush(&open, &mut batch).is_break() {
+                        return Ok(ControlFlow::Break(()));
                     }
-                } else {
-                    object_entry(last_part(path), object)
-                };
-                Some((path.to_owned(), entry))
-            });
-            after = page.next.clone();
-            if sink(items.collect()).is_break() || after.is_none() {
-                return Ok(());
+                    open.pop();
+                }
+                let mut start = open.last().map_or(0, |(key, _)| key.len());
+                while let Some(slash) = object.key[start..].find('/') {
+                    start += slash + 1;
+                    let folder = &object.key[..start];
+                    batch.push(Entry {
+                        modified: if start == object.key.len() {
+                            time::parse(&object.modified) // of the object that stands for it
+                        } else {
+                            Time::UNKNOWN
+                        },
+                        ..Entry::folder(last_part(folder))
+                    });
+                    if flush(&open, &mut batch).is_break() {
+                        return Ok(ControlFlow::Break(()));
+                    }
+                    open.push((folder.to_owned(), place(folder)));
+                }
+                if start < object.key.len() {
+                    batch.push(made.object(&object.key[start..], object));
+                }
+            }
+            if flush(&open, &mut batch).is_break() {
+                return Ok(ControlFlow::Break(()));
+            }
+            after = page.next;
+            if after.is_none() {
+                return Ok(ControlFlow::Continue(()));
             }
         }
     }
@@ -429,47 +494,51 @@ impl Place {
         cancel: &Cancel,
         progress: &mut dyn FnMut(Totals),
     ) -> Result<Totals> {
-        let mut totals = Totals::default();
-        self.walk(at, cancel, &mut |items| {
-            for (_, entry) in items.iter().filter(|(_, entry)| entry.kind == Kind::File) {
+        let (mut totals, mut failed) = (Totals::default(), None);
+        self.walk(at, cancel, &mut |_, items| {
+            let items = match items {
+                Ok(items) => items,
+                Err(e) => {
+                    failed = Some(e); // a sum without one of the buckets would be wrong
+                    return ControlFlow::Break(());
+                }
+            };
+            for entry in items.iter().filter(|entry| entry.kind == Kind::File) {
                 totals.objects += 1;
                 totals.bytes += entry.size;
             }
             progress(totals);
             ControlFlow::Continue(())
         })?;
-        Ok(totals)
+        failed.map_or(Ok(totals), Err)
     }
 
-    /// The storage class of an object that was listed or looked at. `None` for a folder, and for one that nobody
-    /// listed the class is said to be [`StorageClass::Standard`]. Quick: asks nobody.
-    pub fn storage_class(&self, at: &Location) -> Option<StorageClass> {
-        let (bucket, key) = self.object(at).ok()?;
-        let id = self.shared.hasher.hash_one((&**bucket, key));
-        Some(
-            self.shared
-                .classes
-                .lock()
-                .get(&id)
-                .copied()
-                .unwrap_or_default(),
-        )
+    fn download(
+        &self,
+        at: &Location,
+        version: Option<&str>,
+        range: Option<Range<u64>>,
+    ) -> Result<Box<dyn Read + Send>> {
+        let (bucket, key) = self.object(at)?;
+        let client = self.client().clone();
+        match Download::open(client, bucket.clone(), key.into(), version, range) {
+            Ok(download) => Ok(Box::new(download)),
+            Err(fault) => Err(Error::from(fault).at(at)),
+        }
     }
 
-    /// `HEAD` has no body, so a refused one doesn't say why. A listing does, and it needs the same keys.
+    /// What is known about an object. Whoever may list a folder and not read what is in it gets what the listing says.
     fn head(&self, call: &Call, bucket: &str, key: &str) -> Result<Head, Fault> {
         let fault = match self.client().head(call, bucket, key) {
-            Ok(head) => return Ok(head),
-            Err(fault) => fault,
+            Err(fault) if fault.problem == Problem::NoAccess => fault,
+            result => return result,
         };
-        if !matches!(fault.status, 400 | 401 | 403) || !fault.code.is_empty() {
-            return Err(fault);
-        }
         let page = self.client().list(call, bucket, key, false, 1, None)?;
         match page.objects.into_iter().next() {
             Some(object) if object.key == key => Ok(Head {
                 size: object.size,
                 modified: object.modified,
+                etag: object.etag,
                 storage_class: object.storage_class,
                 ..Head::default()
             }),
@@ -521,16 +590,7 @@ impl Place {
             return self.folder(call, bucket, key)?.ok_or_else(missing);
         }
         match self.head(call, bucket, key) {
-            Ok(head) => {
-                let object = Object {
-                    key: key.into(),
-                    size: head.size,
-                    modified: head.modified,
-                    storage_class: head.storage_class,
-                };
-                self.shared.remember(bucket, std::slice::from_ref(&object));
-                Ok(object_entry(last_part(key), &object))
-            }
+            Ok(head) => Ok(object_entry(key, &head)),
             // Typed without the slash.
             Err(fault) if fault.problem == Problem::NotFound => {
                 self.folder(call, bucket, key)?.ok_or(fault)
@@ -546,6 +606,7 @@ impl Place {
         let head = self
             .head(&call, bucket, key)
             .map_err(|e| Error::from(e).at(at))?;
+        let mut entry = object_entry(key, &head);
         let mut content_type = String::new();
         let mut metadata = Vec::new();
         for (name, value) in head.metadata {
@@ -563,22 +624,14 @@ impl Place {
             date.and_then(|rest| rest.split('"').next())
                 .map_or(Restore::None, |date| Restore::Until(time::parse(date)))
         };
-        let object = Object {
-            key: key.into(),
-            size: head.size,
-            modified: head.modified,
-            storage_class: head.storage_class,
-        };
-        self.shared.remember(bucket, std::slice::from_ref(&object));
-        let mut entry = object_entry(last_part(key), &object);
         if matches!(restore, Restore::Until(_)) {
             entry.attrs = Attrs::default();
         }
         Ok(Details {
+            storage_class: StorageClass::of(&entry),
             entry,
-            storage_class: StorageClass::from_s3(&object.storage_class),
             content_type,
-            etag: head.etag.trim_matches('"').to_owned(),
+            etag: bare(&head.etag).to_owned(),
             metadata,
             tags: head.tags,
             restore,
@@ -631,7 +684,12 @@ impl Place {
             .map_err(|e| Error::from(e).at(at))
     }
 
-    pub(crate) fn access(&self, stop: &Stop, bucket: &str, folder: &str) -> Result<Access, Fault> {
+    pub(crate) fn access(
+        &self,
+        stop: &Stop,
+        bucket: &Arc<str>,
+        folder: &str,
+    ) -> Result<Access, Fault> {
         let call = Call::browse(stop);
         let client = self.client();
         client.list(&call, bucket, folder, true, 1, None)?;
@@ -652,18 +710,8 @@ impl Place {
             Problem::NotFound,
         )?;
         stop.check()?;
-        let upload = client.create_upload(bucket, &key, &Making::default());
-        let write = answer(
-            upload.map(|id| {
-                abandon(Leftover {
-                    client: client.clone(),
-                    bucket: bucket.into(),
-                    key: key.clone(),
-                    id,
-                });
-            }),
-            Problem::NotFound,
-        )?;
+        let upload = Multipart::begin(client, bucket, &key, &Making::default(), stop);
+        let write = answer(upload.map(drop), Problem::NotFound)?;
         let can_leave_mark = match client.is_versioned(&call, bucket)? {
             Some(versioned) => versioned,
             None => !client.checks_conditions(),
@@ -679,7 +727,7 @@ impl Place {
         };
         if let Some(write) = write {
             let mut writable = self.shared.writable.lock();
-            writable.insert(bucket.to_owned(), write || delete == Some(true));
+            writable.insert(bucket.to_string(), write || delete == Some(true));
         }
         Ok(Access {
             read,
@@ -714,19 +762,26 @@ impl Place {
     /// Throws away the parts of an unfinished upload. Breaks it if it is still running somewhere.
     pub fn abort_upload(&self, at: &Location, upload: &OpenUpload) -> Result<()> {
         let (bucket, _) = self.parts(at)?;
+        let call = Call::settle(&Stop::here());
         self.client()
-            .abort_upload(&Call::settle(), (bucket, &upload.key, &upload.id))
+            .abort_upload(&call, (bucket, &upload.key, &upload.id))
             .map_err(|e| Error::from(e).at(at))
     }
 
     /// Makes a bucket. For tests and the command line: Bex has no command for it.
     pub fn create_bucket(&self, bucket: &str) -> Result<()> {
-        self.client().create_bucket(bucket).map_err(Error::from)
+        let call = Call::settle(&Stop::here());
+        self.client()
+            .create_bucket(&call, bucket)
+            .map_err(Error::from)
     }
 
     /// Removes an empty bucket. See [`create_bucket`](Self::create_bucket).
     pub fn delete_bucket(&self, bucket: &str) -> Result<()> {
-        self.client().delete_bucket(bucket).map_err(Error::from)
+        let call = Call::settle(&Stop::here());
+        self.client()
+            .delete_bucket(&call, bucket)
+            .map_err(Error::from)
     }
 }
 
@@ -741,6 +796,7 @@ impl Backend for Place {
             remote: true,
             share_links: signed && !self.bucket.is_empty(),
             write: !self.bucket.is_empty() && known.unwrap_or(signed),
+            list_limit: Some(LIST_LIMIT),
             ..Caps::default()
         }
     }
@@ -761,14 +817,52 @@ impl Backend for Place {
         cancel: &Cancel,
         sink: &mut dyn FnMut(Vec<Entry>) -> ControlFlow<()>,
     ) -> Result<()> {
-        let mut after = None;
+        self.list_from(at, None, cancel, sink).map(drop)
+    }
+
+    fn list_from(
+        &self,
+        at: &Location,
+        from: Option<&ListPlace>,
+        cancel: &Cancel,
+        sink: &mut dyn FnMut(Vec<Entry>) -> ControlFlow<()>,
+    ) -> Result<Option<ListPlace>> {
+        let mut after = from.map(|place| place.as_str().to_owned());
         loop {
             let page = self.page(at, "", 1000, after.as_deref(), cancel)?;
-            if sink(page.entries).is_break() || page.next.is_none() {
+            let flow = sink(page.entries);
+            match page.next {
+                None => return Ok(None),
+                Some(next) if flow.is_break() => return Ok(Some(ListPlace::new(next))),
+                next => after = next,
+            }
+        }
+    }
+
+    /// With one request for 1,000 objects, whatever the depth, and in the order of the keys. All of a list of buckets
+    /// too.
+    fn walk(&self, at: &Location, cancel: &Cancel, sink: &mut WalkSink<'_>) -> Result<()> {
+        let call = Call::browse(&Stop::here().and(cancel));
+        if !self.parts(at)?.0.is_empty() {
+            return self.walk_bucket(&call, at, sink).map(drop);
+        }
+        let buckets = self.buckets(&call).map_err(|e| Error::from(e).at(at))?;
+        let places = buckets.iter().filter_map(|b| at.child(&b.name, b.kind));
+        let places: Vec<_> = places.map(Arc::new).collect();
+        if sink(&Arc::new(at.clone()), Ok(buckets)).is_break() {
+            return Ok(());
+        }
+        for bucket in places {
+            let flow = match self.walk_bucket(&call, &bucket, sink) {
+                Err(e) if e.is_cancelled() => return Err(e),
+                Err(e) => sink(&bucket, Err(e)),
+                Ok(flow) => flow,
+            };
+            if flow.is_break() {
                 return Ok(());
             }
-            after = page.next;
         }
+        Ok(())
     }
 
     fn stat(&self, at: &Location) -> Result<Entry> {
@@ -778,11 +872,16 @@ impl Backend for Place {
     }
 
     fn open_read(&self, at: &Location, range: Option<Range<u64>>) -> Result<Box<dyn Read + Send>> {
-        let (bucket, key) = self.object(at)?;
-        match Download::open(self.client().clone(), bucket.clone(), key.into(), range) {
-            Ok(download) => Ok(Box::new(download)),
-            Err(fault) => Err(Error::from(fault).at(at)),
-        }
+        self.download(at, None, range)
+    }
+
+    fn open_version(
+        &self,
+        at: &Location,
+        version: &str,
+        range: Option<Range<u64>>,
+    ) -> Result<Box<dyn Read + Send>> {
+        self.download(at, Some(version), range)
     }
 
     fn open_write(&self, at: &Location, opt: &WriteOpts) -> Result<Box<dyn Sink + '_>> {
@@ -803,13 +902,16 @@ impl Backend for Place {
         let stop = Stop::here();
         let call = Call::browse(&stop);
         let make = || {
-            let is_there = match self.look(&call, bucket, folder.trim_end_matches('/')) {
-                Ok(_) => true,
-                Err(fault) if fault.problem == Problem::NotFound => false,
-                Err(fault) => return Err(fault),
+            let name = folder.strip_suffix('/').unwrap_or(&folder);
+            let found = if name.is_empty() || name.ends_with('/') {
+                self.look(&call, bucket, &folder) // it has no name, so there can be no object with it
+            } else {
+                self.look(&call, bucket, name)
             };
-            if is_there {
-                return Err(Problem::AlreadyExists.into());
+            match found {
+                Ok(_) => return Err(Problem::AlreadyExists.into()),
+                Err(fault) if fault.problem == Problem::NotFound => {}
+                Err(fault) => return Err(fault),
             }
             let making = Making {
                 metadata: vec![("content-type".into(), "application/x-directory".into())],
@@ -851,26 +953,26 @@ impl Backend for Place {
             targets.push((&**bucket, key));
         }
         let stop = Stop::here().and(cancel);
-        let failed = delete::delete(self.client(), &targets, &stop)?;
-        if let Some(last) = items.last() {
-            _ = progress(items.len() as u64, last); // too late to stop
-        }
+        let place = |bucket: &str, key: &str| Location::S3 {
+            conn: self.shared.conn.clone(),
+            bucket: bucket.into(),
+            key: key.into(),
+        };
+        let failed = delete::delete(self.client(), &targets, &stop, &mut |gone, bucket, key| {
+            progress(gone, &place(bucket, key))
+        })?;
         Ok(failed
             .into_iter()
             .map(|(bucket, key, fault)| {
-                let at = Location::S3 {
-                    conn: self.shared.conn.clone(),
-                    bucket: bucket.into(),
-                    key: key.into(),
-                };
+                let at = place(&bucket, &key);
                 let error = Error::from(fault).at(&at);
                 (at, error)
             })
             .collect())
     }
 
-    /// Between any two buckets of a connection, with everything that belongs to the object. A copy of up to 256 MB is
-    /// one request that can't be stopped once it has begun.
+    /// Between any two buckets of a connection, with everything that belongs to the object. `progress` hears of a copy
+    /// of up to 256 MB only when it is done.
     fn copy_native(
         &self,
         from: &Location,
@@ -879,16 +981,11 @@ impl Backend for Place {
         cancel: &Cancel,
         progress: &mut dyn FnMut(u64) -> ControlFlow<()>,
     ) -> Result<()> {
-        if replace {
-            // Whoever wants to replace reads and writes: the copy below refuses an existing target.
-            return Err(Error::unsupported().at(from));
-        }
         let (from_bucket, from_key) = self.object(from)?;
         let (to_bucket, to_key) = self.object(to)?;
-        let source = (&**from_bucket, from_key);
-        let target = (&**to_bucket, to_key);
+        let (source, target) = ((from_bucket, from_key), (to_bucket, to_key));
         let stop = Stop::here().and(cancel);
-        copy::copy(self.client(), source, target, &stop, progress).map_err(|fault| {
+        copy::copy(self.client(), source, target, replace, &stop, progress).map_err(|fault| {
             let is_target = matches!(fault.problem, Problem::AlreadyExists | Problem::NoSpace);
             Error::from(fault).at(if is_target { to } else { from })
         })
@@ -907,24 +1004,35 @@ mod tests {
         assert_eq!(last_part("a/b/"), "b");
         assert_eq!(last_part("a/b"), "b");
         assert_eq!(last_part("b"), "b");
+        assert_eq!(last_part("a//"), "/");
+        assert_eq!(last_part("/"), "/");
     }
 
     #[test]
     fn archived_objects_are_marked() {
-        let entry = |class: &str| {
-            object_entry(
-                "x",
-                &Object {
-                    storage_class: class.into(),
-                    ..Object::default()
-                },
-            )
+        let mut made = Entries::default();
+        let mut entry = |class: &str| {
+            let object = Object {
+                storage_class: class.into(),
+                etag: "\"tag\"".into(),
+                ..Object::default()
+            };
+            made.object("x", &object)
         };
         assert!(entry("GLACIER").attrs.is_dehydrated());
         assert!(entry("DEEP_ARCHIVE").attrs.is_dehydrated());
         for class in ["", "STANDARD", "GLACIER_IR", "SOMETHING"] {
-            assert!(!entry(class).attrs.is_dehydrated(), "{class}");
+            let entry = entry(class);
+            assert!(!entry.attrs.is_dehydrated(), "{class}");
+            let extra = entry.extra.unwrap();
+            assert_eq!(extra.version.as_deref(), Some("tag"));
+            assert_eq!(extra.storage_class.as_deref().unwrap_or(""), class);
         }
+        assert_eq!(StorageClass::of(&entry("GLACIER")), StorageClass::Glacier);
+        assert_eq!(
+            StorageClass::of(&Entry::folder("x")),
+            StorageClass::Standard
+        );
         assert_eq!(
             StorageClass::from_s3("GLACIER_IR").label(),
             "Glacier Instant"

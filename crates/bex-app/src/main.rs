@@ -5,7 +5,7 @@
 //! | Argument | |
 //! | --- | --- |
 //! | `--gallery` | Opens the control gallery of `bex-ui` instead of a window |
-//! | `--s3-demo` | Opens a window that has nothing but S3 in it: the saved locations, and a plain list of what is in them |
+//! | `--s3-demo` | Begins with a page for S3, to try a server: a plain list of what is in a saved location |
 //!
 //! | Variable | |
 //! | --- | --- |
@@ -14,17 +14,27 @@
 //! | `BEX_PERF` | `1` writes the times of the start and of opening folders to the log |
 //! | `BEX_THEME` | `light` or `dark` instead of what the settings say |
 //! | `BEX_LAYOUT` | Instead of the settings, with commas between: `top` or `side`, `collapsed` for side tabs without names, `preview` for the preview pane |
+//! | `BEX_STORAGE` | A place, for tests until places can be given on the command line: the first tab shows what takes up space there |
 //!
 //! What a variable asks for holds for this run and is not saved.
 #![windows_subsystem = "windows"]
 
+#[cfg(test)]
+mod guide;
 mod look;
 mod navigation;
+mod place;
 mod placeholder;
 mod services;
+mod tabs;
 
-use std::sync::{Arc, OnceLock};
+use std::{
+    path::Path,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
+use bex_core::Location;
 use bex_settings::{Connections, DataFolder, Store, logger, perf};
 use bex_ui::{Theme, ThemeChoice, gallery::Gallery};
 use bex_workbench::{
@@ -48,7 +58,8 @@ fn main() {
     let has = |wanted: &str| std::env::args().skip(1).any(|argument| argument == wanted);
     let (gallery, s3_demo) = (has("--gallery"), has("--s3-demo"));
     // The disk is asked while GPUI starts, and the main thread does not wait for either.
-    let (saved, kept) = read_saved(folder);
+    let (journal, cache) = (folder.journal(), folder.cache());
+    let (files, kept) = read_files(folder);
 
     let application = match application() {
         Ok(application) => application,
@@ -65,18 +76,19 @@ fn main() {
             perf::mark("GPUI ready");
             Theme::init(ThemeChoice::System, cx);
             bex_workbench::init(cx);
-            let services = Services::new();
-            look::follow(services.platform.system.clone(), cx);
+            let platform = bex_platform::Services::new();
+            look::follow(platform.system.clone(), cx);
             cx.spawn(async move |cx| {
                 // It is only cancelled when the thread could not start. The defaults work too.
-                let Files { saved, connections } = saved.await.unwrap_or_default();
+                let files = files.await.unwrap_or_default();
                 cx.update(|cx| {
-                    init_saved(saved, cx);
+                    let services = Services::new(platform, files.connections, journal);
+                    init_saved(files.saved, cx);
                     apply_variables(cx);
                     if gallery {
                         open_gallery(cx);
                     } else {
-                        open_workbench(services, connections, s3_demo, cx);
+                        open_workbench(services, &cache, s3_demo, cx);
                     }
                 });
             })
@@ -87,15 +99,15 @@ fn main() {
         files.saved.flush();
         files.connections.flush();
     }
+    bex_terminal_ui::wait_for_shells(Duration::from_secs(2));
     log::info!("Bex is done");
     logger::flush();
 }
 
-/// What is read before the first window.
+/// The files of the data folder that are read before the first window. The defaults are kept in memory only.
 #[derive(Clone)]
 struct Files {
     saved: SavedFiles,
-    /// The S3 locations.
     connections: Store<Connections>,
 }
 
@@ -109,17 +121,17 @@ impl Default for Files {
 }
 
 /// Reads them on a thread of its own. They are for the window; the other handle is for the end.
-fn read_saved(folder: DataFolder) -> (oneshot::Receiver<Files>, Arc<OnceLock<Files>>) {
-    let (sender, saved) = oneshot::channel();
+fn read_files(folder: DataFolder) -> (oneshot::Receiver<Files>, Arc<OnceLock<Files>>) {
+    let (sender, files) = oneshot::channel();
     let kept = Arc::new(OnceLock::new());
     let keep = kept.clone();
+    let read = move || Files {
+        saved: SavedFiles::read(&folder),
+        connections: folder.store(),
+    };
     let spawned = std::thread::Builder::new()
         .name("bex-start".into())
         .spawn(move || {
-            let read = || Files {
-                saved: SavedFiles::read(&folder),
-                connections: folder.store(),
-            };
             let files = keep.get_or_init(read).clone();
             perf::mark("settings read");
             // Nobody waits any more when Bex could not start.
@@ -128,7 +140,7 @@ fn read_saved(folder: DataFolder) -> (oneshot::Receiver<Files>, Arc<OnceLock<Fil
     if let Err(error) = spawned {
         log::error!("cannot read the settings: {error}");
     }
-    (saved, kept)
+    (files, kept)
 }
 
 /// `BEX_THEME` and `BEX_LAYOUT`.
@@ -153,26 +165,19 @@ fn apply_variables(cx: &mut App) {
     });
 }
 
-fn open_workbench(
-    services: Services,
-    connections: Store<Connections>,
-    s3_demo: bool,
-    cx: &mut App,
-) {
+fn open_workbench(services: Services, cache: &Path, s3_demo: bool, cx: &mut App) {
     let places = navigation::init(&services.platform, cx);
-    let s3 = bex_s3_ui::Setup {
-        store: connections,
-        secrets: services.platform.secrets.clone(),
-        format: services.platform.format.clone(),
-        backends: services.backends.clone(),
-    };
-    bex_s3_ui::init(s3, cx);
+    placeholder::init(services.clone(), places, cx);
+    tabs::init(&services, cache, cx);
     if s3_demo {
-        bex_s3_ui::demo::init(services.platform.sort_keyer.clone(), cx);
-    } else {
-        placeholder::init(services, places, cx);
+        bex_s3_ui::demo::start_with(cx);
     }
-    let opening = open_window(WindowRequest::default(), cx);
+    let mut request = WindowRequest::default();
+    let storage = std::env::var("BEX_STORAGE").unwrap_or_default();
+    if let Ok(place) = Location::parse(&storage) {
+        request.tabs = vec![bex_storage_ui::request(place)];
+    }
+    let opening = open_window(request, cx);
     cx.spawn(async move |cx| {
         let window = match opening.await {
             Ok(window) => window,

@@ -10,7 +10,15 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+bex-archive = { workspace = true }
 bex-core = { workspace = true }
+bex-ops = { workspace = true }
 bex-platform = { workspace = true }
+bex-preview = { workspace = true }
 bex-s3 = { workspace = true }
+bex-scan = { workspace = true }
 bex-settings = { workspace = true }
+bex-term = { workspace = true }
+flate2 = { workspace = true }
+image = { workspace = true }
+png = { workspace = true }

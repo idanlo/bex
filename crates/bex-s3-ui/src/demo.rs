@@ -2,7 +2,7 @@
 //!
 //! It is here for testers, to try a server without the rest of Bex, and it shows how a real tab uses this crate: the
 //! listing, [`crate::trouble`] with its buttons, [`crate::menu_entries`], titles and addresses, and what to do when a
-//! location gets other settings.
+//! location gets other settings. [`register`] alone makes it the tab for S3 places as long as no other kind serves them.
 
 use std::{ops::Range, sync::Arc};
 
@@ -45,8 +45,13 @@ const MODIFIED: Pixels = px(150.);
 const CLASS: Pixels = px(130.);
 const SIZE: Pixels = px(90.);
 
-/// Makes this tab the one that shows S3, and the one a window starts with. After [`crate::init`].
-pub fn init(keyer: Arc<dyn SortKeyer>, cx: &mut App) {
+/// Makes this tab the one that a window starts with. After [`crate::init`] and [`register`].
+pub fn start_with(cx: &mut App) {
+    set_default_tab(TabRequest::new(KIND), cx);
+}
+
+/// Makes this tab the one that shows S3, unless another kind does: it comes last. After [`crate::init`].
+pub fn register(keyer: Arc<dyn SortKeyer>, cx: &mut App) {
     let engine = DirEngine::new(places(cx).read(cx).backends.clone(), keyer);
     register_tab_kind(
         TabKind::new(KIND, 900, move |request, workbench, window, cx| {
@@ -57,7 +62,6 @@ pub fn init(keyer: Arc<dyn SortKeyer>, cx: &mut App) {
         .serves(|location| location.scheme() == Scheme::S3),
         cx,
     );
-    set_default_tab(TabRequest::new(KIND), cx);
 }
 
 struct DemoTab {

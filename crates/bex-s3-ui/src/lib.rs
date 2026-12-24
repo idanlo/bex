@@ -11,12 +11,12 @@
 //! # use bex_core::backend::Backends;
 //! let services = bex_platform::Services::new();
 //! let backends = Backends::new();
-//! let folder = bex_settings::DataFolder::open();
+//! let store = bex_settings::DataFolder::open().store();
 //! bex_workbench::init(cx);
 //! bex_s3_ui::init(
 //!     bex_s3_ui::Setup {
-//!         store: folder.store(),
-//!         secrets: services.secrets.clone(),
+//!         s3: bex_s3::S3::new(store.clone(), services.secrets.clone()),
+//!         store,
 //!         format: services.format.clone(),
 //!         backends: backends.clone(),
 //!     },

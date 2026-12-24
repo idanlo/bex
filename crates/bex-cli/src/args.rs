@@ -63,6 +63,22 @@ impl Args {
             return Ok(None);
         }
         let text = self.0.remove(0);
+        Self::to_place(text).map(Some)
+    }
+
+    /// The place after `--name`.
+    pub fn option_place(&mut self, name: &str) -> Result<Option<Location>, Failure> {
+        let Some(at) = self.0.iter().position(|arg| arg == name) else {
+            return Ok(None);
+        };
+        self.0.remove(at);
+        if at == self.0.len() {
+            return Err(Failure::Usage(format!("{name} needs a place")));
+        }
+        Self::to_place(self.0.remove(at)).map(Some)
+    }
+
+    fn to_place(text: OsString) -> Result<Location, Failure> {
         if text.to_str().is_some_and(|text| text.starts_with("--")) {
             return Err(Failure::Usage(format!("unknown option {text:?}")));
         }
@@ -75,9 +91,7 @@ impl Args {
         };
         let typed = text.to_str().and_then(|text| Location::parse(text).ok());
         let place = typed.or(place).or_else(relative);
-        place
-            .map(Some)
-            .ok_or_else(|| Failure::Usage(format!("{text:?} is not a place")))
+        place.ok_or_else(|| Failure::Usage(format!("{text:?} is not a place")))
     }
 
     /// Fails if something is left over.

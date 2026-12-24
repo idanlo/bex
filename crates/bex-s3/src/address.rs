@@ -126,14 +126,14 @@ impl Server {
         let Some(endpoint) = endpoint.map(str::trim).filter(|e| !e.is_empty()) else {
             return Ok(Self::Amazon);
         };
+        // What somebody typed can hold a password, and this ends up in messages and logs.
+        let shown = crate::proxy::without_sign_in(endpoint);
         let (scheme, rest) = endpoint.split_once("://").unwrap_or(("https", endpoint));
         let is_https = match scheme.to_ascii_lowercase().as_str() {
             "https" => true,
             "http" => false,
             _ => {
-                return Err(format!(
-                    "{endpoint} starts with neither https:// nor http://"
-                ));
+                return Err(format!("{shown} starts with neither https:// nor http://"));
             }
         };
         let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
@@ -145,7 +145,7 @@ impl Server {
             url.host().is_some_and(|host| !host.is_empty()) && !authority.contains(['@', '?', '#'])
         });
         if !is_good {
-            return Err(format!("{endpoint} is not an address"));
+            return Err(format!("{shown} is not an address"));
         }
         Ok(Self::Own {
             is_https,

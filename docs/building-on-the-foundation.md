@@ -1,8 +1,8 @@
 # Building on the foundation
 
-How to add things to Bex, with code to start from. The Rust blocks without a file name are compiled by
-`cargo test -p bex-workbench --doc`; the ones that name a file are copied from it. When something here no longer
-compiles, the test says so: fix both.
+How to add things to Bex, with code to start from, and how to use [the engines](#the-engines). The Rust blocks without
+a file name are compiled by `cargo test -p bex-workbench --doc`; the ones that name a file are copied from it. When
+something here no longer compiles, the test says so: fix both.
 
 Every public item is documented where it is defined. Start with the first pages of `bex-workbench`, `bex-ui` and
 `bex-core::dir`; they have longer examples. [`architecture.md`](architecture.md) has the rules, and
@@ -17,8 +17,8 @@ below:
 
 `crates/bex-app/src/main.rs` starts GPUI while a thread reads the settings. Then it calls every crate's `init` and opens
 the window. An `init` registers and returns; it reads no disk and asks Windows nothing. **What a crate needs from others
-are parameters of its `init`** (`bex_platform::Services`, `DirEngine`, a `Places` entity), and `crates/bex-app/src/services.rs`
-is the only place that knows how those are built. There is no global to fetch services from. Three things are globals,
+are parameters of its `init`** (`bex_platform::Services`, `Backends`, `DirEngine`, the operations `Engine`), and
+`crates/bex-app/src/services.rs` is the only place that knows how those are built. There is no global to fetch services from. Three things are globals,
 because everybody reads them: the theme (`cx.theme()`), the settings (`AppSettings`, `AppState`) and the arrangement of
 the window (`ShellLayout`).
 
@@ -550,8 +550,339 @@ impl Facts {
 `cx.background_spawn` is for short work of the processor. Anything that can wait for a disk, a server or the shell blocks
 the other users of that pool, so it gets a `Worker`.
 
-A service whose field in `Services::new` is `Unsupported` is an interface that waits for its code. Its calls answer
-`ErrorKind::Unsupported`: handle that like any other failure, and the feature starts to work when the service arrives.
+On the Mac, `Services::fallback()` has no recycle bin, no dragging and no watcher. Those calls answer
+`ErrorKind::Unsupported`: handle that like any other failure, because it also comes from Windows, for a share without a
+recycle bin or a file without a thumbnail.
+
+## The engines
+
+`Services` in `crates/bex-app/src/services.rs` has one of each: `platform`, `backends`, `folders`, `operations`,
+`archives`, `s3` and `connections`. All are cheap to clone. Hand your crate what it needs as parameters of its `init`.
+A scan, a search, a preview session and a terminal belong to one tab or window: make them there.
+
+None of them knows GPUI. Their `wake`, `notify` and reply functions run on other threads and only send into a channel,
+as in the sections above. Dropping a scan, a search, a terminal or a registration ends it.
+
+The examples of this section are compiled and run by `cargo test -p bex-app`.
+
+### Icons, thumbnails, menus, opening files
+
+`platform.icons`, `.thumbnails` and `.shell` answer once, on another thread, or with `Cancelled` when newer requests
+pushed yours out.
+
+```rust,ignore
+// crates/bex-app/src/guide.rs
+fn icon(
+    platform: &bex_platform::Services,
+    folder: &LocalPath,
+    entry: &Entry,
+    scale: f32,
+) -> oneshot::Receiver<Result<Arc<Image>>> {
+    let (sender, icon) = oneshot::channel();
+    let pixels = (16. * scale).round() as u32;
+    let of = IconOf::entry(entry, Some(folder)); // for most files their type: no disk is touched
+    let reply = move |image| _ = sender.send(image);
+    platform.icons.icon(of, pixels, Box::new(reply));
+    icon
+}
+```
+
+- Repeated requests return the same `Arc`: key a texture by its address, and keep the `Arc` as long as the texture.
+  Pixels are BGRA with straight alpha, as GPUI wants them. An icon can be smaller than asked, never larger.
+- Links and junctions don't have their arrow yet: draw `IconOf::LinkArrow` over them. Shortcuts have it.
+- `Thumbnails::thumbnail` with `cached_only: true` while the list scrolls, then `false` for rows that stay. Set the
+  request's `cancel` when the row leaves the screen. `Unsupported` means: show the icon.
+- `Shell::open`, `properties`, `reveal_in_explorer`, `type_names`, `apps_for`, `new_items`. For the native menu call
+  `prepare_menu` on mouse down, then `show_menu`: `MenuChoice::Ours(verb)` is one that Bex has to do itself, such as
+  `rename`. Ignore verbs you don't know.
+
+### What changes outside
+
+```rust,ignore
+// crates/bex-app/src/guide.rs
+/// Right after the folder was opened. Watching ends when the registration is dropped.
+fn follow(
+    platform: &bex_platform::Services,
+    folder: &LocalPath,
+    dir: &Dir,
+) -> Result<Registration> {
+    let dir = dir.downgrade();
+    let changed = move |event| {
+        let Some(dir) = dir.upgrade() else { return };
+        match event {
+            WatchEvent::Changed(notices) => dir.notice(notices),
+            WatchEvent::Gone => dir.refresh(), // shows whether the folder itself is gone
+        }
+    };
+    platform.watcher.watch(folder, Box::new(changed))
+}
+```
+
+`places.on_drives_changed`, `places.on_network_changed`, `system.on_change`, `clipboard.on_change` and
+`shell.on_types_changed` are for everything else, and also return a registration. They say that something changed, not
+what: ask again.
+
+### Clipboard, dragging, secrets
+
+- **Copy and cut**: `clipboard.set_files(owner, &FilesOnClipboard { paths, intent })`. **Paste**: `files(reply)`, and
+  after a paste that moved, `files_were_moved(files, reply)`. It only empties the clipboard; telling Explorer more makes
+  it delete the originals. `has_files()` is quick and says whether Paste is enabled.
+- **Drops**: `drag_drop.accept_drops(owner, handler)` once per window. The handler runs inside a Windows callback: it asks
+  no disk, and answers with `DropAnswer::new(default_drop_effect(..), "Move to %1", "invoices")`. Bex does the moving.
+  **Drags**: `start_drag` from `on_mouse_move` after 4 px. This replaces GPUI's own `on_drag` and `on_drop` for files.
+- `Owner` is the window's HWND: `HasWindowHandle::window_handle(window)`, written like this, because GPUI's `Window` has a
+  method of the same name.
+- `secrets.get`, `set`, `delete` block. They are the Windows Credential Manager, under `Bex/<key>`.
+
+### Copy, move, delete, undo
+
+One `Engine` for the whole app. A job runs on its own threads; draw `job.status()` while it is on screen, ten times a
+second at most, and hear of everything else through `on_change`.
+
+```rust,ignore
+// crates/bex-app/src/guide.rs
+fn copy(operations: &Engine, items: Vec<Location>, to: Location) -> Job {
+    let job = operations.start(Request::copy(items, to)); // or move_to, recycle, delete, rename, new_folder, ...
+    log::debug!("{:?}", job.status().fraction);
+    job
+}
+
+/// When `on_change` says that a job needs an answer. This is what "Replace if newer" does.
+fn replace_older(job: &Job) {
+    for question in job.questions() {
+        if let Ask::Conflict(conflict) = question.ask {
+            job.answer(question.id, conflict.suggested());
+        }
+    }
+}
+```
+
+- `job.pause()`, `resume()`, `cancel()`. `engine.undo()` takes back the last one and `redo()` does it again, each as a
+  job of its own. `next_undo()` says what it would be, for "Undo move".
+- Conflicts and errors never stop the rest of a job. An item that needs an answer waits in `job.questions()`.
+- `Request::recycle` can come back with a problem that offers `Answer::DeletePermanently`. Send that only after the
+  person was asked.
+- `engine.run(..)` puts the work of another engine into the same list, as here:
+
+### Archives
+
+An archive is a folder: `location.enter_archive()` gives a location that `folders.open` lists and `backends` reads.
+Extracting and packing block, so run them as a job.
+
+```rust,ignore
+// crates/bex-app/src/guide.rs
+/// An extraction that has progress, pause, cancel and undo like a copy.
+fn extract(
+    services: &Services,
+    archive: Location,
+    to: LocalPath,
+    ask: impl bex_archive::Ask + 'static, // passwords and conflicts
+) -> Job {
+    let (archives, backends) = (services.archives.clone(), services.backends.clone());
+    let (items, into) = (vec![archive.clone()], Location::Local(to.clone()));
+    let run = move |job: &bex_ops::External| {
+        let options = ExtractOptions::default();
+        let done = archives.extract(&backends, &archive, &to, &options, &ask, job.ctl())?;
+        for made in done.created {
+            let made = Location::Local(made);
+            job.made(&made, &backends.for_location(&made)?.stat(&made)?);
+        }
+        Ok(())
+    };
+    let operations = &services.operations;
+    operations.run(JobKind::Extract, items, Some(into), run)
+}
+```
+
+- `Ask` is called on the thread of the job and may wait there for a dialog: for a password, for all conflicts in one
+  question, and for archives that unpack to suspiciously much. `Answers` is for code without a person.
+- Damaged and refused files are in `Summary::problems`, and the rest is extracted. An error means that nothing was.
+- When reading fails with `ErrorKind::Auth`, call `archives.set_password` and try again. `create_zip` makes one.
+
+### S3
+
+`s3://bucket/prefix/` is a location like any other. What only S3 has is behind `s3.place(&at)`: `share_link`,
+`storage_class`, `restore`, `create_bucket`, `check_access`, `open_uploads`.
+
+```rust,ignore
+// crates/bex-app/src/guide.rs
+/// Blocks: on a worker.
+fn share(services: &Services, typed: &Location, cancel: &Cancel) -> Result<String> {
+    // Which saved connection has the bucket of "s3://backups/nightly/db.gz".
+    let at = services.s3.resolve(typed);
+    let day = Duration::from_secs(24 * 60 * 60);
+    Ok(services.s3.place(&at)?.share_link(&at, day, cancel)?.url)
+}
+```
+
+- `s3.save(connection, secret)`, `remove` and `test` are for the dialog. `Tested::text` and `Refused::text` are the
+  sentences of ux-spec.md. For any other error `Problem::of(&error)` has them, in `explain`.
+- `stat`, `open_read` and `open_write` take no `Cancel`. Put them inside `cancel.watch(|| ..)`, and a request that hangs
+  ends when the flag is set.
+
+### What takes up space, and search
+
+```rust,ignore
+// crates/bex-app/src/guide.rs
+fn scan(services: &Services, root: Location, wake: impl Fn() + Send + Sync + 'static) -> Scan {
+    Scan::start(
+        &services.backends,
+        services.platform.places.clone(),
+        root,
+        wake,
+    )
+}
+
+/// The first step belongs on a worker and is kept. The second takes microseconds, for every new size of the window.
+fn tiles(scan: &Scan, width: f32, height: f32) -> Vec<Tile> {
+    let overview = Overview::new(&scan.tree(), NodeId::ROOT, &Show::default());
+    overview.layout(Rect::new(0., 0., width, height), &MapStyle::default())
+}
+
+fn find(services: &Services, below: Location, text: &str, results: mpsc::Sender<Found>) -> Search {
+    let query = Query {
+        text: text.into(),
+        ..Query::default()
+    };
+    Search::start(&services.backends, vec![below], query, move |found| {
+        _ = results.send(found)
+    })
+}
+```
+
+- `scan.tree()` is a finished picture that never changes: a new one comes every 500 ms while the scan runs. A `NodeId`
+  belongs to its tree. To keep a selection, keep the `Location` and call `tree.find`.
+- `tile_at` and `tile_towards` in `bex_scan::map` are the mouse and the arrow keys. `scan.remove` takes items out right
+  after a delete, `scan.refresh` reads some folders again.
+- `Found::Hits` come in batches, `Found::Done` once at the end, but not after `stop`.
+
+### Previews
+
+`bex_preview::pipeline::Session` turns the selected item into something to draw. It waits for a rest, loads the
+neighbours ahead, shows the thumbnail first, and keeps the last previews.
+
+```rust,ignore
+// crates/bex-app/src/guide.rs
+/// One for each window, on its main thread. `wake` makes that thread call `poll`.
+fn previews(
+    services: &Services,
+    wake: impl Fn() + Send + Sync + 'static,
+) -> bex_preview::pipeline::Session<Arc<Bitmap>> {
+    let mut env = Env::new(services.backends.clone());
+    env.thumbnails = Some(services.platform.thumbnails.clone());
+    // With GPUI the last parameter makes a `RenderImage`.
+    let mut session = bex_preview::pipeline::Session::new(env, wake, Arc::new);
+    session.set_size((1200, 1600), true); // of the pane, in pixels of the screen
+    session
+}
+```
+
+- The selection changed: `session.show(Item { location, entry }, near)`, with the neighbours in the order of `nearby(..)`.
+- Woken: `if session.poll() { cx.notify() }`, then give everything in `session.take_dropped()` to `drop_image`.
+- Drawing: `session.view()`. While a document is on screen say what is visible with `show_lines`, `show_rows` or
+  `show_pages`, in every frame.
+- `Preview::Web` is a file from somebody else: whoever shows it has to block scripts and the network.
+- A new format is an `api::Provider` and one line in `registry.rs`, before `Cards`.
+
+### A terminal
+
+```rust,ignore
+// crates/bex-app/src/guide.rs
+/// A terminal for tests of the view. A real one is `Session::start`, and everything after it is the same.
+fn terminal() -> (bex_term::Session, bex_term::Screen) {
+    let size = bex_term::Size::new(80, 24);
+    let session = bex_term::Session::detached(size, bex_term::Options::default());
+    session.feed(b"C:\\Users\\me> dir\r\n");
+    let mut screen = bex_term::Screen::new();
+    session.update(&mut screen); // before drawing a frame, and only then
+    (session, screen)
+}
+```
+
+- `shells::installed()` blocks: once, on a worker. `shells::choose` picks one, `Launch::new(shell, folder)` says where.
+- When `wake` came: `session.take_news()` has the title, the folder, the bell and whether the screen changed. Draw rows by
+  their `stamp()`: the same stamp is the same row.
+- Keys go through `keys::action` and the mouse through `mouse::encode`, which know what the terminal keeps for itself.
+- Before Bex ends, close every session and call `wait_closed` off the main thread.
+
+## The other kinds of tab
+
+`crates/bex-app/src/tabs.rs` starts Terminal, Storage and S3, after what registers `files.*`: Storage has commands of its
+own on the same keys, and the last one gets a key first. It also says which words of the address bar open them, and has
+the two lines that the menu of a folder or a drive gets from them (`tabs::menu_entries`). The view at the right end of the
+status bar, "71.4 GB free of 476 GB", is in `place.rs` beside it.
+
+Most of Bex needs nothing from the three crates: `TabRequest::new("terminal").location(..)`, the commands `terminal.new`,
+`terminal.open_here`, `storage.show` and `s3.add_location`, and `Workbench::open_location` for an S3 place do it by name.
+
+### Terminal
+
+`bex-terminal-ui`. Shells are looked for half a second after the start, on a thread. `shells(cx)` is the list for Settings,
+empty until then. `request_for_address` knows `cmd`, `powershell`, `pwsh` and `wsl`.
+
+```rust,ignore
+// crates/bex-app/src/guide.rs
+/// A terminal in this folder, with the shell from Settings, and what takes up space there. Each in a tab of its own.
+fn look_closer(folder: LocalPath, window: &mut Window, cx: &mut App) {
+    bex_terminal_ui::open(Some(folder.clone()), None, OpenIn::NewTab, window, cx);
+    bex_storage_ui::show(Location::Local(folder), OpenIn::NewTab, window, cx);
+}
+```
+
+- A tab closes its shell when it goes, and that takes a moment. `main` calls `wait_for_shells` after the last window, or a
+  Command Prompt on a share would leave its drive letter behind.
+
+### Storage
+
+`bex-storage-ui`. It scans by itself; what it can't know is what the rest of Bex does to files. Whoever deletes, moves or
+copies says so:
+
+```rust,ignore
+// crates/bex-app/src/guide.rs
+/// After an operation: Storage tabs that know these places take the tiles away at once, and read only these folders again.
+fn tell_storage(deleted: &[Location], changed_folders: &[Location], cx: &mut App) {
+    bex_storage_ui::items_deleted(deleted, cx);
+    bex_storage_ui::folders_changed(changed_folders, cx);
+}
+
+/// "Delete" in a Storage tab. It is greyed out until somebody says what it does.
+fn let_storage_delete(operations: Engine, cx: &mut App) {
+    let delete = move |items: Vec<SelectedItem>, permanently, _: &mut Window, _: &mut App| {
+        let items: Vec<_> = items.into_iter().map(|item| item.location).collect();
+        // The real one asks first, and calls `items_deleted` when the job is done.
+        operations.start(match permanently {
+            true => Request::delete(items),
+            false => Request::recycle(items),
+        });
+    };
+    bex_storage_ui::set_delete_handler(delete, cx);
+}
+```
+
+- The last scan of a place is kept in `cache/storage` of the data folder, and a later visit begins with it.
+
+### S3 in the window
+
+`bex-s3-ui`: the dialog, the S3 section of the navigation pane, and its commands. Listing a place is the work of the Files
+tab, through `DirEngine` like any folder. What it asks this crate:
+
+```rust,ignore
+// crates/bex-app/src/guide.rs
+/// What a tab shows when an S3 place can't be listed: a sentence, and the names of the buttons below it.
+fn why_not(error: &Error, place: &Location, cx: &App) -> Option<(String, Vec<&'static str>)> {
+    let trouble = bex_s3_ui::trouble(error, place, bex_s3_ui::Action::List, cx)?;
+    // A button calls `bex_s3_ui::follow(remedy, place, window, cx)`. False means: try again.
+    let buttons = trouble.remedies.iter().map(|remedy| remedy.label());
+    Some((trouble.text.to_string(), buttons.collect()))
+}
+```
+
+- `title(at, cx)` and `address(at, cx)` are what a tab and its address bar call a place: a saved location has a name.
+- Subscribe to `places(cx)`: after `PlacesEvent::Saved` a location has other settings, so read again. After
+  `PlacesEvent::Reach` ask `is_back(error, at, cx)`, and refresh a tab that shows an error.
+- `menu_entries(scope, cx)` are its lines for a row's context menu, `storage_class_name` the text of that column.
+- `demo.rs` is a plain list of an S3 place, and shows all of this in use. It is the tab for `s3://` as long as no other
+  kind serves it.
 
 ## A bex-cli command
 

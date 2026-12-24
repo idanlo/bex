@@ -4,8 +4,9 @@
 //!
 //! # Using it
 //!
-//! `bex-app` builds one [`Services`] value and hands it to the UI as a global and to engines through their
-//! constructors. [`register_disks`] makes disks and shares available as a `Backend`. Call [`process::init`] first.
+//! `bex-app` builds one [`Services`] value and hands its parts to the engines through their constructors and to the UI
+//! through the `init` of each crate. [`register_disks`] makes disks and shares available as a `Backend`. Call
+//! [`process::init`] first.
 //!
 //! # Which calls may block
 //!
@@ -17,10 +18,10 @@
 //!   channel that a `cx.spawn` task waits on. A reply that is dropped without being called means the service went away.
 //! - **Blocks**: call it on a worker thread.
 //!
-//! # State of the Windows side
+//! # Not on Windows
 //!
-//! Services whose field in [`Services::new`] is [`Unsupported`] are interfaces waiting for their implementation: every
-//! call answers `ErrorKind::Unsupported`. `grep -n Unsupported src/lib.rs` lists them.
+//! [`Services::fallback`] works anywhere, for tests and for a look at the UI on a Mac. Dragging files, the recycle bin
+//! and the watcher have no plain version: there every call answers `ErrorKind::Unsupported`.
 
 #![warn(missing_docs)]
 
@@ -36,10 +37,16 @@ mod format;
 #[cfg(any(windows, test))]
 mod hdrop;
 mod images;
+pub mod legacy;
 mod listing;
 #[cfg(any(windows, test))]
+mod manifest;
+#[cfg(any(windows, test))]
 mod notices;
+mod pixels;
 mod places;
+#[cfg(any(windows, test))]
+mod pool;
 pub mod process;
 mod recycle_bin;
 mod secrets;
@@ -56,14 +63,14 @@ pub use drag_drop::{
     Drag, DragDone, DragDrop, DragImage, DragItem, DragState, DropAnswer, DropEffects, DropEvent,
     DropHandler, DropTag, default_drop_effect,
 };
-pub use fallback::{MemoryClipboard, MemorySecrets, StdDisk};
-pub use fast_ops::FastOps;
+pub use fallback::{MemoryClipboard, MemorySecrets, StdDisk, StdFileOps};
+pub use fast_ops::{AdminTask, FastOps, PARTIAL_SUFFIX};
 pub use format::Format;
 pub use images::{IconOf, Icons, Image, ThumbnailRequest, Thumbnails};
 pub use places::{Drive, DriveKind, KnownFolder, Places, VolumeInfo, VolumeProbe};
 pub use recycle_bin::{Recyclable, RecycleBin, Recycled};
 pub use secrets::{Secret, Secrets};
-pub use shell::{App, MenuChoice, MenuTarget, OpenAs, Shell};
+pub use shell::{App, MenuChoice, MenuItem, MenuTarget, NewContent, NewItem, OpenAs, Shell};
 pub use system::{Accent, ContrastColors, Look, Rgb, System};
 pub use unsupported::Unsupported;
 pub use watcher::{WatchEvent, Watcher};
@@ -146,13 +153,13 @@ impl Services {
         Self {
             sort_keyer: Arc::new(win::sort::WindowsKeyer),
             places: Arc::new(win::places::WindowsPlaces),
-            icons: Arc::new(Unsupported),
-            thumbnails: Arc::new(Unsupported),
-            shell: Arc::new(Unsupported),
+            icons: Arc::new(win::shell::WindowsIcons),
+            thumbnails: Arc::new(win::shell::WindowsThumbnails::new()),
+            shell: Arc::new(win::shell::WindowsShell::new()),
             clipboard: Arc::new(win::clipboard::WindowsClipboard::default()),
             drag_drop: Arc::new(win::drag_drop::WindowsDragDrop),
-            recycle_bin: Arc::new(Unsupported),
-            fast_ops: Arc::new(Unsupported),
+            recycle_bin: Arc::new(win::file_operation::WindowsRecycleBin),
+            fast_ops: Arc::new(win::file_ops::WindowsFileOps),
             watcher: Arc::new(win::watcher::WindowsWatcher),
             format: Arc::new(win::format::WindowsFormat),
             system: Arc::new(win::system::WindowsSystem),
@@ -171,13 +178,13 @@ impl Services {
         Self {
             sort_keyer: Arc::new(bex_core::sort::NaturalKeyer),
             places: Arc::new(fallback::StdPlaces),
-            icons: Arc::new(Unsupported),
-            thumbnails: Arc::new(Unsupported),
-            shell: Arc::new(Unsupported),
+            icons: Arc::new(fallback::GenericIcons::default()),
+            thumbnails: Arc::new(fallback::NoThumbnails),
+            shell: Arc::new(fallback::GenericShell),
             clipboard: Arc::new(MemoryClipboard::default()),
             drag_drop: Arc::new(Unsupported),
             recycle_bin: Arc::new(Unsupported),
-            fast_ops: Arc::new(Unsupported),
+            fast_ops: Arc::new(StdFileOps),
             watcher: Arc::new(Unsupported),
             format: Arc::new(fallback::GenericFormat),
             system: Arc::new(fallback::GenericSystem),

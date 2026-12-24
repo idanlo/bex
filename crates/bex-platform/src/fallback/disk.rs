@@ -8,8 +8,8 @@ use std::{
 };
 
 use bex_core::{
-    backend::{Backend, Caps, Sink, VolumeKey, WriteOpts},
-    entry::{Attrs, Entry, Kind, Time},
+    backend::{Backend, Caps, Meta, Sink, VolumeKey, WriteOpts},
+    entry::{Attrs, Entry, FileId, Kind, Time},
     error::{Error, Result},
     job::Cancel,
     location::Location,
@@ -17,9 +17,9 @@ use bex_core::{
     path::LocalPath,
 };
 
-/// Lists and reads disks with `std::fs`, one system call per file. For tests and for the Mac.
-///
-/// It can't write yet: deleting, renaming and copying come with the file operations.
+use super::file_ops;
+
+/// Disks through `std::fs`, one system call per file. For tests and for the Mac.
 pub struct StdDisk {
     root: LocalPath,
 }
@@ -30,6 +30,34 @@ impl StdDisk {
     /// The disk with this root.
     pub fn new(root: LocalPath) -> Self {
         Self { root }
+    }
+
+    /// Lists a folder for adding up what takes up space: see the one for Windows. Here the entries have ids as well, for
+    /// telling hard links.
+    #[cfg_attr(windows, allow(dead_code))] // `LocalBackend` is another type there
+    pub fn list_usage(
+        &self,
+        at: &Location,
+        _: &mut Vec<u64>,
+        cancel: &Cancel,
+        found: &mut dyn FnMut(Entry),
+    ) -> Result<()> {
+        for item in fs::read_dir(path(at)?.to_path_buf()).map_err(|e| Error::from(e).at(at))? {
+            cancel.check()?;
+            let item = item.map_err(|e| Error::from(e).at(at))?;
+            let Ok(about) = item.metadata() else { continue };
+            found(Entry {
+                id: id(&about),
+                ..entry(Name::from_os(&item.file_name()), &about)
+            });
+        }
+        Ok(())
+    }
+
+    /// One item as [`list_usage`](Self::list_usage) gives it.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn stat_usage(&self, at: &Location) -> Result<Entry> {
+        self.stat(at)
     }
 }
 
@@ -57,6 +85,19 @@ fn allocated(_: &fs::Metadata) -> Option<u64> {
     None // the standard library doesn't say
 }
 
+#[cfg(unix)]
+fn id(about: &fs::Metadata) -> Option<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    Some(FileId::new(
+        (about.dev() as u128) << 64 | about.ino() as u128,
+    ))
+}
+
+#[cfg(not(unix))]
+fn id(_: &fs::Metadata) -> Option<FileId> {
+    None
+}
+
 /// `about` describes the item itself, not what a link leads to.
 fn entry(name: Name, about: &fs::Metadata) -> Entry {
     let mut attrs = Attrs::empty();
@@ -79,6 +120,8 @@ impl Backend for StdDisk {
     fn caps(&self) -> Caps {
         Caps {
             real_paths: true,
+            rename: true,
+            set_times: true,
             write: true,
             ..Caps::default()
         }
@@ -150,32 +193,89 @@ impl Backend for StdDisk {
         Ok(Box::new(file.take(range.end.saturating_sub(range.start))))
     }
 
-    fn open_write(&self, _: &Location, _: &WriteOpts) -> Result<Box<dyn Sink + '_>> {
-        Err(Error::unsupported())
+    fn open_write(&self, at: &Location, options: &WriteOpts) -> Result<Box<dyn Sink + '_>> {
+        let sink = file_ops::FileSink::create(path(at)?, options).map_err(|e| e.at(at))?;
+        Ok(Box::new(sink))
     }
 
     fn create_dir(&self, at: &Location) -> Result<()> {
         fs::create_dir(path(at)?.to_path_buf()).map_err(|e| Error::from(e).at(at))
     }
 
-    fn delete(&self, _: &Location) -> Result<()> {
-        Err(Error::unsupported())
+    fn set_meta(&self, at: &Location, meta: &Meta) -> Result<()> {
+        file_ops::set_meta(path(at)?, meta).map_err(|e| e.at(at))
+    }
+
+    fn delete(&self, at: &Location) -> Result<()> {
+        let path = path(at)?;
+        file_ops::check_writable(path)
+            .and_then(|()| file_ops::delete(path))
+            .map_err(|e| e.at(at))
     }
 
     fn delete_many(
         &self,
-        _: &[Location],
-        _: &Cancel,
-        _: &mut dyn FnMut(u64, &Location) -> ControlFlow<()>,
+        items: &[Location],
+        cancel: &Cancel,
+        progress: &mut dyn FnMut(u64, &Location) -> ControlFlow<()>,
     ) -> Result<Vec<(Location, Error)>> {
-        Err(Error::unsupported())
+        let mut failed = Vec::new();
+        for item in items {
+            self.delete_tree(item, cancel, progress, &mut failed)?;
+        }
+        Ok(failed)
+    }
+
+    fn rename(&self, from: &Location, to: &Location, replace: bool) -> Result<()> {
+        file_ops::rename(path(from)?, path(to)?, replace).map_err(|e| e.at(from))
+    }
+}
+
+impl StdDisk {
+    /// Deletes an item with everything in it, but not what links in it lead to.
+    fn delete_tree(
+        &self,
+        at: &Location,
+        cancel: &Cancel,
+        progress: &mut dyn FnMut(u64, &Location) -> ControlFlow<()>,
+        failed: &mut Vec<(Location, Error)>,
+    ) -> Result<()> {
+        cancel.check()?;
+        let before = failed.len();
+        let is_folder = |entry: &Entry| entry.kind.is_container() && !entry.attrs.is_link();
+        if self.stat(at).is_ok_and(|entry| is_folder(&entry)) {
+            let mut inside = Vec::new();
+            let listed = self.list(at, cancel, &mut |batch| {
+                inside.extend(batch);
+                ControlFlow::Continue(())
+            });
+            match listed {
+                Err(e) if e.is_cancelled() => return Err(e),
+                Err(e) => failed.push((at.clone(), e)),
+                Ok(()) => {}
+            }
+            for entry in inside {
+                if let Some(child) = at.child(&entry.name, entry.kind) {
+                    self.delete_tree(&child, cancel, progress, failed)?;
+                }
+            }
+        }
+        if failed.len() > before {
+            return Ok(()); // it is not empty, and the reason is known
+        }
+        match self.delete(at) {
+            Ok(()) if progress(1, at).is_break() => return Err(Error::cancelled()),
+            Ok(()) => {}
+            Err(e) => failed.push((at.clone(), e)),
+        }
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bex_core::error::ErrorKind;
+    use bex_core::error::{ErrorKind, Reason};
 
     #[test]
     fn lists_reads_and_creates() {
@@ -230,6 +330,24 @@ mod tests {
         assert_eq!(text, "345");
         assert_eq!(disk.volume(&at("a.txt")), disk.volume(&at("not there yet")));
 
+        let mut usage = Vec::new();
+        let mut add = |entry| usage.push(entry);
+        disk.list_usage(&folder, &mut Vec::new(), &Cancel::new(), &mut add)
+            .unwrap();
+        usage.sort_by(|a: &Entry, b| a.name.cmp(&b.name));
+        assert_eq!(usage.len(), all.len());
+        assert_eq!(usage[1].id.is_some(), cfg!(unix));
+        assert!(usage[1].allocated.unwrap() >= 10, "takes at least its size");
+        for (usage, listed) in usage.iter().zip(&all) {
+            assert_eq!(
+                &Entry {
+                    id: None,
+                    ..usage.clone()
+                },
+                listed
+            );
+        }
+
         let missing = disk
             .list(&at("nope"), &Cancel::new(), &mut |_| {
                 ControlFlow::Continue(())
@@ -246,5 +364,77 @@ mod tests {
                 .unwrap_err()
                 .is_cancelled()
         );
+    }
+
+    #[test]
+    fn writes_renames_and_deletes() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = Location::Local(LocalPath::from_path(temp.path()).unwrap());
+        let disk = StdDisk::new(folder.local().unwrap().root());
+        let at = |name: &str| folder.child(name, Kind::File).unwrap();
+        let write = |name: &str, text: &str, replace: bool| {
+            let options = WriteOpts {
+                replace,
+                modified: Some(Time::from_unix(1_000_000_000, 0)),
+                ..Default::default()
+            };
+            let mut sink = disk.open_write(&at(name), &options)?;
+            io::Write::write_all(&mut sink, text.as_bytes())?;
+            sink.commit()
+        };
+        let names = || {
+            let mut names: Vec<_> = fs::read_dir(temp.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        write("a", "one", false).unwrap();
+        assert_eq!(
+            disk.stat(&at("a")).unwrap().modified.unix_seconds(),
+            Some(1_000_000_000)
+        );
+        assert_eq!(
+            write("a", "two", false).unwrap_err().kind(),
+            ErrorKind::AlreadyExists
+        );
+        write("a", "three", true).unwrap();
+        drop(disk.open_write(&at("b"), &WriteOpts::default()).unwrap());
+        assert_eq!(names(), ["a"]);
+        assert_eq!(fs::read(temp.path().join("a")).unwrap(), b"three");
+
+        write("b", "", false).unwrap();
+        assert_eq!(
+            disk.rename(&at("a"), &at("b"), false).unwrap_err().kind(),
+            ErrorKind::AlreadyExists
+        );
+        disk.rename(&at("a"), &at("b"), true).unwrap();
+        disk.create_dir(&at("d")).unwrap();
+        disk.rename(&at("b"), &at("d").child("b", Kind::File).unwrap(), false)
+            .unwrap();
+        assert!(disk.delete(&at("d")).is_err());
+        let mut gone = 0;
+        let failed = disk
+            .delete_many(&[at("d"), at("nope")], &Cancel::new(), &mut |count, _| {
+                gone += count;
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+        assert_eq!((failed.len(), failed[0].1.kind()), (1, ErrorKind::NotFound));
+        assert_eq!((gone, names().len()), (2, 0));
+
+        write("r", "old", false).unwrap();
+        let read_only = |on| Meta {
+            attrs: Some(if on { Attrs::READ_ONLY } else { Attrs::empty() }),
+            ..Meta::default()
+        };
+        disk.set_meta(&at("r"), &read_only(true)).unwrap();
+        for refused in [write("r", "new", true), disk.delete(&at("r"))] {
+            assert_eq!(refused.unwrap_err().reason(), Some(Reason::ReadOnly));
+        }
+        disk.set_meta(&at("r"), &read_only(false)).unwrap();
+        write("r", "new", true).unwrap();
+        disk.delete(&at("r")).unwrap();
     }
 }
