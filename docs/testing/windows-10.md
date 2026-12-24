@@ -17,6 +17,12 @@ This list is for version 0.1.1 or newer: Settings, About says which one you have
 themselves 0.1.0, steps 2, 4, 6 and 12 are known to go wrong, step 8 does where the server has a certificate of a public
 authority, and steps 23 to 38 are about things that they don't have.
 
+Take 0.1.2 or newer. In every package before it, Delete on a share in a server's list of shares (what `\\server` in the
+address bar shows) deletes every file in that share. Don't try that out on a share that somebody needs.
+
+Two things that are not where you may look for them: **Settings** is behind the three dots ("See more") at the right end of
+the row of buttons, and a **terminal** opens with the small arrow beside the + of the tabs.
+
 First press Windows+R, type `winver`, press Enter, and note the version and the build, such as "22H2, 19045.6456".
 
 | | Do this | Right | Wrong |
@@ -25,15 +31,15 @@ First press Windows+R, type `winver`, press Enter, and note the version and the 
 | 2 | Put a colourful window behind Bex and look at the bar with the tabs. Then click the window behind, and look again | Plain light grey, or nearly black in the dark theme | You see what is behind. If so: in Bex, Settings, Appearance, "Window background", choose "Solid", and say whether that helps. If not: Windows Settings, Personalization, Colors, turn "Transparency effects" off. Say also whether you sit at that PC or use it through Remote Desktop |
 | 3 | Look at all the small pictures in the row of buttons above the files, and at minimize, maximize and close at the top right | Each is a picture | An empty little box, or a gap, instead of one. Which? |
 | 4 | Click a `.zip` file once, then right-click it. Look at the picture beside "Extract" | A page or folder with an arrow | An empty box |
-| 5 | Open a terminal tab, type `dir`, press Enter. Then type `ping -t localhost`, press Enter, wait a little, and close the tab while it runs | Text appears as you type, and the tab closes within a second | Nothing appears, strange characters stand in front of the line, or Bex hangs |
+| 5 | Open a terminal tab, type `dir`, press Enter. Then type `ping -t localhost`, press Enter, wait a little, and close the tab while it runs. Bex asks "Close this tab?", because `ping` still runs: say yes | Text appears as you type, and after your yes the tab closes within a second | Nothing appears, strange characters stand in front of the line, or Bex hangs |
 | 6 | Turn the preview on (Alt+P) and click an `.html` file | The page as in a browser, exactly inside the pane | Its source text. A line below says why. Note the version of "Microsoft Edge WebView2 Runtime" in Windows Settings, Apps, or that it isn't there |
 | 7 | Click a PDF file | Its first page, sharp | Nothing, an error, or Bex closes |
 | 8 | Open an S3 location | The buckets or files | A message about the certificate: do "If S3 refuses the certificate" below |
 | 9 | Settings, About, "Copy diagnostic info", and paste it into your answer | Some lines with the version of Bex, the size of the window and the graphics card | Nothing to paste. If the line about graphics says "in software", scrolling will be slower on that PC |
 | 10 | Copy a few files, one of them read-only, to a network drive. Delete the copies, press Ctrl+Z | All arrive, the originals stay, and Ctrl+Z brings the copies back or Bex has said before that it can't | An error about a wrong parameter, or a file missing |
 | 11 | Copy one file of some GB to a network drive and back | It ends, and both have the same size | It stops, or the sizes differ |
-| 12 | In a PowerShell tab, make the window narrow, type `echo` and a text that is longer than the window. Select what it printed, copy it, and paste it into Notepad | One line | A line break where the window ended |
-| 13 | In the same tab, print many long lines (`Get-Process` with the window narrow), then make the window wider, narrower, and maximize it | The text rearranges, and you type on the last line | Rows twice, rows missing, or the place where you type is in the middle of old text |
+| 12 | In a PowerShell tab, make the window narrow. Copy this line with its quotes, paste it into the tab and press Enter: `echo 'this-is-one-long-line-without-a-space-and-it-goes-past-the-right-edge-of-the-window-so-that-the-terminal-breaks-it-into-several-rows-but-copied-it-has-to-be-one-line-again-up-to-the-last-word-which-is-finished'`. Select what it printed, copy it, and paste it into Notepad (without "Word wrap") | One line. (It has no spaces on purpose: see "What stays different" below) | A line break where the window ended |
+| 13 | In the same tab, print many long lines with the window narrow: `foreach ($n in 1..40) { "$n" + '-one-two-three-four-five' * 8 }`. Then make the window wider, narrower, and maximize it. (Not with a table such as `Get-Process`: PowerShell itself cuts that to the window, and it stays cut) | The text rearranges, and you type on the last line | Rows twice, rows missing, or the place where you type is in the middle of old text |
 | 14 | Drag the window larger at its top edge, a top corner, the right edge and the bottom | The pointer turns into an arrow and the window follows | No arrow at the top, or a strip that flashes with what is behind |
 | 15 | Maximize Bex and click the close button at the very top of the screen | It closes | Nothing happens there |
 | 16 | Right-click a file, "Show more options" | The same menu as in File Explorer, with 7-Zip and the others | Another menu, an empty one, or Bex hangs |
@@ -42,7 +48,7 @@ First press Windows+R, type `winver`, press Enter, and note the version and the 
 **If S3 refuses the certificate.** Open the same address in Edge, click the lock, and look at who issued the certificate at
 the top of its path. A public name, such as DigiCert, Sectigo or GlobalSign: tell us, Bex should accept it. The company's
 own name: press Windows+R, `certlm.msc`, and look for it under Trusted Root Certification Authorities. If it isn't there,
-that is the reason, and IT can add it. With 0.1.1, do steps 30 to 38 as well.
+that is the reason, and IT can add it. From 0.1.1 on, do steps 30 to 38 as well.
 
 **With more time**
 
@@ -52,7 +58,7 @@ that is the reason, and IT can add it. With 0.1.1, do steps 30 to 38 as well.
 | 19 | Windows+R, `charmap`, font "Segoe MDL2 Assets", tick "Advanced view", and type `E8DE`, then `E890`, at "Go to Unicode" | A page with an arrow, and an eye. (`F012` and `ED1A` show nothing on Windows 10. That is why Bex uses these two) | A box |
 | 20 | If the taskbar hides itself on that PC: maximize Bex and push the mouse against that edge | The taskbar comes up | It stays hidden |
 | 21 | Drag Bex to a second screen with another scale while an `.html` file is shown | The page stays inside its pane | It is shifted, or blank |
-| 22 | Command Prompt and PowerShell: go to another folder with `cd` | The name of the tab follows | It stays |
+| 22 | Command Prompt and PowerShell: go to another folder with `cd` | The address above the terminal follows. The tab keeps its name, "Command Prompt" or "Windows PowerShell" | The address stays |
 
 **New in 0.1.1.** If you came for one of the four things you asked for, do its steps first: the bar at the top is 2 and 23,
 the pins are 24 to 27, Windows+E is 28 and 29, and the certificate is 30 to 38.
@@ -71,7 +77,7 @@ the pins are 24 to 27, Windows+E is 28 and 29, and the certificate is 30 to 38.
 | 32 | Press "Copy details" and paste into Notepad. That text is what we need if S3 still fails: it has no keys, no passwords and nothing from a bucket | The first line names Windows 10.0.19045, and "This PC offered" has TLS 1.2 without TLS 1.3 | Nothing is pasted, the version of Windows is missing, or TLS 1.3 is in the list |
 | 33 | Compare the SHA-256 with IT, or with another PC, and press "Trust this certificate" | The files appear at once, and still do after Bex was closed and opened | It asks again for the same SHA-256 |
 | 34 | Copy a file from that location to the PC, and one back | Both arrive | "The certificate of … isn't trusted", although it was trusted a moment ago |
-| 35 | Take the trust away: right-click the location, Properties, "Forget". Close Bex and open the location again | It is refused as before | Files are still listed |
+| 35 | Take the trust away: right-click the location in the pane at the left, "Edit…", "Forget" beside the trusted certificate, "Save", and then "Save anyway" when it says that the certificate isn't trusted. Or open the location, right-click an empty place in its list of files, "Properties", "Forget". Close Bex and open the location again | It is refused as before | Files are still listed |
 | 36 | If the tab says "this PC doesn't have the certificate of whoever issued it": open the same address in Edge | Edge may show no warning, because it fetches the missing certificate. Bex fetches nothing, and says so. IT should let the server send its whole chain | Edge refuses it too: write down what it says |
 | 37 | "Choose certificate…" with a file from IT: one `.pem` that holds the company's root certificate and the one in between | Files are listed | "one in between is missing, or it is the wrong file": the file has only the root, or belongs to another server |
 | 38 | If the tab says "Can't make a secure connection": press "Copy details" on that page | "The server ended it" or "Windows says" has a reason, and there is no button to trust anything | The pane at the left says "Not trusted" for it |
@@ -110,6 +116,9 @@ pressed. Kits from 24 December 16:20 on have neither fault.
 - `clear` in Linux doesn't empty Bex's history. The command "Clear" of Bex does.
 - **A line exactly as wide as the terminal**, such as a ruler, is always joined with the next one when it is copied. The
   console of Windows 11 does that by itself, but not each time: measured on 24H2, `cmd` 10 times of 10, PowerShell 7 of 15.
+- **Clear in a Command Prompt tab** leaves the screen full.
+- **A long line that is copied** can break where one of its rows ends in a space, and that space is lost.
+- **Ctrl+Backspace** in a terminal deletes one character and not a word, and **Shift+Enter** runs the command.
 - On 1809 the picture of "Eject" is probably an empty box: the icon font of that time doesn't have it.
 
 Shipping Microsoft's own newer console (`conpty.dll` and `OpenConsole.exe`, MIT) would cure the first three. It is two more
