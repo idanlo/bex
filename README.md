@@ -286,6 +286,9 @@ These can cost you a file or a change:
 - **After Ctrl+V, look before you click.** If files with the same names are there already, Bex asks what to do. Keys
   that you typed before you could see the question no longer answer it, but a mouse click that lands on it just as it
   appears still does.
+- **"Replace" beside "Apply to all"** also replaces a file that somebody changed while the question was open, and Bex
+  does not ask again. On a shared drive that can be a colleague's change. With the choices Bex suggests, and with
+  "Replace older files", it asks again about exactly those files.
 - **If the PC loses power, or Bex is ended by force,** while it copies many small files, some of the copies can be empty
   although their names look right. The originals are not touched. Copy them again.
 - **A file that you open from S3 is a read-only copy,** and Bex says so. What you change does not go back to S3.
@@ -314,6 +317,8 @@ These are only in the way:
 - **Tables of many columns** in previews of Word, Markdown and RTF files can be wider than the pane. Numbers and dates
   stay whole, and you scroll sideways for the rest, with Shift and the wheel. A number at the edge that does not fit is
   shown as ####.
+- **In a right-to-left table that is wider than the preview pane,** Shift with the wheel turned down does nothing. Turn
+  the wheel up.
 - **After a search,** "Open file location" for a file in the very folder you searched leaves no way Back to the results.
   Search again.
 - **Win+E,** if you turned it on, can take one to four seconds while Bex copies thousands of small files.
