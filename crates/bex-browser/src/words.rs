@@ -1,6 +1,6 @@
 //! What Bex says about operations (ux-spec.md, section 13).
 
-use bex_core::{Entry, Location, entry::Kind};
+use bex_core::{Entry, Error, Location, entry::Kind};
 use bex_ops::{About, Direction, JobKind, Outcome, Phase, Problem, ProblemKind, Status};
 use gpui::SharedString;
 
@@ -200,8 +200,27 @@ pub(crate) fn problem(about: &About, problem: &Problem) -> String {
                 JobKind::Extract => "extract",
                 JobKind::Compress => "compress",
             };
-            format!("Couldn't {failed} {name}. Windows says: {}", problem.error)
+            match system(&problem.error) {
+                Some(text) => format!("Couldn't {failed} {name}. Windows says: {text}"),
+                None => format!("Couldn't {failed} {name}."),
+            }
         }
+    }
+}
+
+/// What the system says about an error, with its code last: "The parameter is incorrect. (0x80070057)".
+pub(crate) fn system(error: &Error) -> Option<String> {
+    let text = error.text().map(str::trim).filter(|text| !text.is_empty());
+    let code = error.code().map(|code| match code {
+        // As Explorer writes them, and as they are found on the web.
+        0..=0xFFFF => format!("0x{:08X}", 0x8007_0000 | code),
+        code => format!("0x{code:08X}"),
+    });
+    match (text, code) {
+        (Some(text), Some(code)) => Some(format!("{text} ({code})")),
+        (Some(text), None) => Some(text.to_owned()),
+        (None, Some(code)) => Some(format!("Error {code}")),
+        (None, None) => None,
     }
 }
 

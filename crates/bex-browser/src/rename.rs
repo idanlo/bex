@@ -1,6 +1,6 @@
 //! Editing a name in the list: F2, a slow second click, and the name of something new.
 
-use std::{ops::Range, time::Duration};
+use std::ops::Range;
 
 use bex_core::{
     Location, Name,
@@ -27,6 +27,10 @@ actions!(
         SaveName,
         /// Tab in the name: saves it and goes on to the next item.
         SaveAndNext,
+        /// Shift+Tab in the name: saves it and goes back to the item above.
+        SaveAndPrevious,
+        /// F2 in the name: selects the name, then the extension, then both.
+        SelectNextPart,
         /// Esc in the name.
         KeepName,
     ]
@@ -34,10 +38,17 @@ actions!(
 
 /// Where the keys of the name work.
 const IN_NAME: &str = "FileList > TextField";
-/// A second click later than this is not part of a double click. Windows' own value unless somebody changed it.
-const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 const REFUSED: &[char] = &['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
 const REFUSED_TEXT: &str = "A file name can't contain any of these characters: \\ / : * ? \" < > |";
+
+/// Where to go once a name is saved.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Onward {
+    #[default]
+    Stay,
+    Next,
+    Previous,
+}
 
 /// A name that is being edited.
 pub(crate) struct Renaming {
@@ -52,8 +63,7 @@ pub(crate) struct Renaming {
     hidden: String,
     /// The name is being saved, or a question about it is open.
     busy: bool,
-    /// Tab was pressed.
-    next: bool,
+    onward: Onward,
     /// The last change was our own, taking out a character that no name can have.
     refused: bool,
     /// What is wrong with the name, shown under the field.
@@ -87,6 +97,18 @@ pub(crate) fn register(cx: &mut App) {
             SaveAndNext,
         )
         .key("tab", IN_NAME),
+        Command::new(
+            "rename.previous",
+            "Save the name and rename the item above",
+            SaveAndPrevious,
+        )
+        .key("shift-tab", IN_NAME),
+        Command::new(
+            "rename.part",
+            "Select the name, the extension or both",
+            SelectNextPart,
+        )
+        .key("f2", IN_NAME),
         Command::new("rename.cancel", "Keep the old name", KeepName).key("escape", IN_NAME),
     ];
     for command in keys {
@@ -97,8 +119,16 @@ pub(crate) fn register(cx: &mut App) {
 pub(crate) fn actions<E: InteractiveElement>(element: E, cx: &Context<FilesTab>) -> E {
     element
         .on_action(cx.listener(|tab, _: &Rename, window, cx| tab.start_rename(window, cx)))
-        .on_action(cx.listener(|tab, _: &SaveName, window, cx| tab.save_name(false, window, cx)))
-        .on_action(cx.listener(|tab, _: &SaveAndNext, window, cx| tab.save_name(true, window, cx)))
+        .on_action(cx.listener(|tab, _: &SaveName, window, cx| {
+            tab.save_name(Onward::Stay, window, cx);
+        }))
+        .on_action(cx.listener(|tab, _: &SaveAndNext, window, cx| {
+            tab.save_name(Onward::Next, window, cx);
+        }))
+        .on_action(cx.listener(|tab, _: &SaveAndPrevious, window, cx| {
+            tab.save_name(Onward::Previous, window, cx);
+        }))
+        .on_action(cx.listener(|tab, _: &SelectNextPart, _, cx| tab.select_next_part(cx)))
         .on_action(cx.listener(|tab, _: &KeepName, window, cx| tab.end_rename(window, cx)))
 }
 
@@ -111,7 +141,34 @@ fn stem(name: &str, kind: Kind) -> Range<usize> {
     0..name.as_ref().split_for_rename().0.as_bytes().len()
 }
 
+/// What F2 selects in a name when `selected` is selected now: the name, the extension without its dot, then both.
+fn next_part(name: &str, kind: Kind, selected: &Range<usize>) -> Range<usize> {
+    let stem = stem(name, kind);
+    let extension = (stem.end + 1).min(name.len())..name.len();
+    if extension.is_empty() {
+        return 0..name.len();
+    }
+    if *selected == stem {
+        extension
+    } else if *selected == extension {
+        0..name.len()
+    } else {
+        stem
+    }
+}
+
 impl FilesTab {
+    fn select_next_part(&mut self, cx: &mut Context<Self>) {
+        let Some(renaming) = &self.renaming else {
+            return;
+        };
+        let kind = renaming.kind;
+        renaming.field.update(cx, |field, cx| {
+            let part = next_part(field.text(), kind, &field.selection());
+            field.select(part, cx);
+        });
+    }
+
     /// Puts a field over the name of the selected item.
     pub(crate) fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.writable().is_none() || self.renaming.is_some() {
@@ -169,7 +226,7 @@ impl FilesTab {
             TextFieldEvent::Blurred => {
                 // Its own context menu gives the keyboard back, and a question about the name comes from us.
                 if !OverlayStack::has_keyboard(window, cx) {
-                    tab.save_name(false, window, cx);
+                    tab.save_name(Onward::Stay, window, cx);
                 }
             }
         });
@@ -178,6 +235,7 @@ impl FilesTab {
             listing.dir.hold(slot);
         }
         self.typed.forget();
+        self.hide_tip(cx);
         self.renaming = Some(Renaming {
             slot,
             field: field.clone(),
@@ -187,7 +245,7 @@ impl FilesTab {
             others,
             hidden,
             busy: false,
-            next: false,
+            onward: Onward::Stay,
             refused: false,
             problem: None,
             _events: events,
@@ -231,14 +289,14 @@ impl FilesTab {
         window.focus(&field.focus_handle(cx), cx);
     }
 
-    fn save_name(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_name(&mut self, onward: Onward, window: &mut Window, cx: &mut Context<Self>) {
         let Some(renaming) = &mut self.renaming else {
             return;
         };
         if renaming.busy {
             return;
         }
-        renaming.next = next;
+        renaming.onward = onward;
         // Windows drops dots and spaces at the end by itself, without saying so.
         let typed = renaming.field.read(cx).text().to_string();
         let typed = typed.trim_start();
@@ -431,21 +489,23 @@ impl FilesTab {
         }
     }
 
-    /// Takes the field away. After Tab it goes to the next row.
+    /// Takes the field away. After Tab it goes to the next row, and after Shift+Tab to the one before.
     fn renamed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(renaming) = self.renaming.take() else {
             return;
         };
         self.focus_if_in(&renaming, window, cx);
         cx.notify();
-        if !renaming.next {
-            return;
-        }
-        let next = self.ready().and_then(|listing| {
-            let row = listing.snapshot.row_of(renaming.slot)? + 1;
+        let onward = self.ready().and_then(|listing| {
+            let row = listing.snapshot.row_of(renaming.slot)?;
+            let row = match renaming.onward {
+                Onward::Stay => return None,
+                Onward::Next => row + 1,
+                Onward::Previous => row.checked_sub(1)?,
+            };
             (row < listing.snapshot.len()).then_some(row)
         });
-        if let Some(row) = next {
+        if let Some(row) = onward {
             self.change_selection(cx, |selection, snapshot| selection.select(snapshot, row));
             self.start_rename(window, cx);
         }
@@ -473,9 +533,9 @@ impl FilesTab {
 
     /// The name of the only selected item was clicked again: rename it, unless this becomes a double click.
     pub(crate) fn clicked_again(&mut self, slot: Slot, cx: &mut Context<Self>) {
-        let choices = self.choices;
+        let (choices, double_click) = (self.choices, self.double_click);
         self.second_click = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(DOUBLE_CLICK).await;
+            cx.background_executor().timer(double_click).await;
             this.update(cx, |tab, cx| {
                 let still = tab.choices == choices
                     && tab.pointer.press.is_none()

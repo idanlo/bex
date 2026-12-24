@@ -1,6 +1,6 @@
 //! The context menus of the list (ux-spec.md, section 12), and Windows' own behind "Show more options".
 
-use bex_core::{Location, entry::Kind};
+use bex_core::{Location, entry::Kind, path::LocalPath};
 use bex_platform::{MenuChoice, MenuTarget, NewContent, NewItem, OpenAs};
 use bex_ui::IconName;
 use bex_workbench::{
@@ -40,6 +40,7 @@ impl FilesTab {
     ) {
         window.focus(&self.focus_handle, cx);
         self.typed.forget();
+        self.hide_tip(cx);
         self.right_button = true;
         if self.ready().is_none() {
             return;
@@ -66,7 +67,8 @@ impl FilesTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !std::mem::take(&mut self.right_button) || self.ready().is_none() {
+        let loading = self.listing.is_some() && self.ready().is_none();
+        if !std::mem::take(&mut self.right_button) || loading {
             return;
         }
         self.menu_at = event.position;
@@ -84,6 +86,10 @@ impl FilesTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.listing.is_none() {
+            self.menu_at = self.page.menu_at();
+            return self.open_menu(true, window, cx);
+        }
         let Some(listing) = self.ready() else {
             return;
         };
@@ -111,9 +117,12 @@ impl FilesTab {
                 return;
             };
             let scope = workbench.read(cx).command_scope(window, cx);
+            let on_page = tab.read(cx).listing.is_none();
             let entries = tab.update(cx, |tab, cx| tab.menu_items(cx));
             let entries = match entries {
+                Some(items) if on_page => thing_menu(&tab, &items, &scope, cx),
                 Some(items) => item_menu(&tab, &items, &scope, cx),
+                None if on_page => return, // nothing can be done beside the tiles
                 None => empty_space_menu(&scope, cx),
             };
             let options = MenuOptions {
@@ -212,19 +221,7 @@ impl FilesTab {
         if paths.is_empty() {
             paths.extend(self.place().local().cloned());
         }
-        if paths.is_empty() {
-            return;
-        }
-        let shell = &Shared::of(cx).services.platform.shell;
-        shell.properties(
-            owner_of(window),
-            paths,
-            Box::new(|shown| {
-                if let Err(error) = shown {
-                    log::warn!("no properties: {error}");
-                }
-            }),
-        );
+        show_properties(paths, window, cx);
     }
 
     /// Makes a file of a type from the "New" menu, and starts editing its name.
@@ -264,6 +261,23 @@ impl FilesTab {
     }
 }
 
+/// Windows' own Properties.
+pub(crate) fn show_properties(paths: Vec<LocalPath>, window: &Window, cx: &App) {
+    if paths.is_empty() {
+        return;
+    }
+    let shell = &Shared::of(cx).services.platform.shell;
+    shell.properties(
+        owner_of(window),
+        paths,
+        Box::new(|shown| {
+            if let Err(error) = shown {
+                log::warn!("no properties: {error}");
+            }
+        }),
+    );
+}
+
 /// Writes a file under a name that is free. Blocks.
 fn write_new(
     folder: &Location,
@@ -297,6 +311,66 @@ fn verbs(ids: &[&str], scope: &CommandScope, cx: &App) -> Vec<MenuItem> {
     ids.iter()
         .filter_map(|id| MenuItem::command(id, scope, cx))
         .collect()
+}
+
+/// The menu of a drive, a pinned folder or a recent file on Home (ux-spec.md, section 8).
+fn thing_menu(
+    tab: &gpui::Entity<FilesTab>,
+    items: &[SelectedItem],
+    scope: &CommandScope,
+    cx: &App,
+) -> Vec<MenuEntry> {
+    let Some(item) = items.first() else {
+        return Vec::new();
+    };
+    let mut entries = command_entries(&["files.open"], scope, cx);
+    if item.entry.kind.is_container() {
+        entries.extend(command_entries(
+            &[
+                "files.open_in_new_tab",
+                "files.open_in_new_window",
+                "-",
+                "terminal.open_here",
+                "storage.show",
+            ],
+            scope,
+            cx,
+        ));
+        separator(&mut entries);
+        entries.push(pin(item, cx));
+    } else {
+        if Shared::of(cx).quick_look.is_some() {
+            entries.extend(command_entries(&["files.quick_look"], scope, cx));
+        }
+        entries.push(open_with(tab, item));
+        entries.push(open_file_location(tab, &item.location));
+        separator(&mut entries);
+    }
+    entries.extend(command_entries(
+        &[
+            "files.copy_path",
+            "files.properties",
+            "-",
+            // Eject, Disconnect and the name of a drive are in here.
+            "files.more_options",
+        ],
+        scope,
+        cx,
+    ));
+    entries
+}
+
+fn open_file_location(tab: &gpui::Entity<FilesTab>, file: &Location) -> MenuEntry {
+    let (tab, file) = (tab.downgrade(), file.clone());
+    MenuItem::new("openfilelocation", "Open file location")
+        .icon(IconName::Folder)
+        .on_choose(move |_, cx| {
+            if let Some(folder) = file.parent() {
+                let name = file.file_name();
+                tab.update(cx, |tab, cx| tab.go(folder, name, cx)).ok();
+            }
+        })
+        .into()
 }
 
 fn item_menu(

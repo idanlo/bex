@@ -30,12 +30,13 @@ mod tabs;
 
 use std::{
     cell::OnceCell,
-    path::Path,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, OnceLock},
     time::Duration,
 };
 
+use bex_browser::Ahead;
 use bex_core::Location;
 use bex_platform::instance::{Done, Instance, Listener};
 use bex_settings::{Connections, DataFolder, FolderViews, Store, logger, perf};
@@ -81,7 +82,8 @@ fn main() {
     perf::mark("main");
     // The disk is asked while GPUI starts, and the main thread does not wait for either.
     let (journal, cache) = (folder.journal(), folder.cache());
-    let (files, kept) = read_files(folder);
+    let platform = bex_platform::Services::new();
+    let (ready, kept) = read_files(folder, journal.clone(), platform.clone(), launch.clone());
     // For the end: parts of cancelled uploads are still being removed from their servers then.
     let s3 = Rc::<OnceCell<bex_s3::S3>>::default();
     let used = s3.clone();
@@ -101,19 +103,26 @@ fn main() {
             perf::mark("GPUI ready");
             Theme::init(ThemeChoice::System, cx);
             bex_workbench::init(cx);
-            let platform = bex_platform::Services::new();
             look::follow(platform.system.clone(), cx);
             cx.spawn(async move |cx| {
                 // It is only cancelled when the thread could not start. The defaults work too.
-                let files = files.await.unwrap_or_default();
+                let ready = ready.await;
+                let (files, services, mut ahead) = ready.unwrap_or_else(|_| {
+                    let files = Files::default();
+                    let services = Services::new(platform, files.connections.clone(), journal);
+                    (files, services, Ahead::default())
+                });
+                // Most folders have been read by now. The window then opens with its rows, and not empty.
+                let at_most = cx.background_executor().timer(FIRST_ROWS);
+                ahead.first_rows(at_most).await;
                 cx.update(|cx| {
-                    let services = Services::new(platform, files.connections, journal);
                     used.set(services.s3.clone()).ok();
                     init_saved(files.saved, cx);
                     apply_variables(cx);
                     if gallery {
                         open_gallery(cx);
                     } else {
+                        ahead.hand_over(cx);
                         open_workbench(&services, files.views, &cache, launch, cx);
                         if let Some(listener) = listener {
                             open_for_others(listener, cx);
@@ -159,9 +168,21 @@ impl Default for Files {
     }
 }
 
-/// Reads them on a thread of its own. They are for the window; the other handle is for the end.
-fn read_files(folder: DataFolder) -> (oneshot::Receiver<Files>, Arc<OnceLock<Files>>) {
-    let (sender, files) = oneshot::channel();
+/// The window waits so long for the first rows of its folder. A slow folder shows up in a window that is there.
+const FIRST_ROWS: Duration = Duration::from_millis(20);
+
+/// What a thread of its own makes while GPUI starts: the files, the engines, and the folder of the first tab, which is
+/// being read already.
+type Ready = (Files, Services, Ahead);
+
+/// Starts that thread. The other handle is for the end of Bex.
+fn read_files(
+    folder: DataFolder,
+    journal: PathBuf,
+    platform: bex_platform::Services,
+    launch: LaunchRequest,
+) -> (oneshot::Receiver<Ready>, Arc<OnceLock<Files>>) {
+    let (sender, ready) = oneshot::channel();
     let kept = Arc::new(OnceLock::new());
     let keep = kept.clone();
     let read = move || Files {
@@ -174,13 +195,39 @@ fn read_files(folder: DataFolder) -> (oneshot::Receiver<Files>, Arc<OnceLock<Fil
         .spawn(move || {
             let files = keep.get_or_init(read).clone();
             perf::mark("settings read");
+            let services = Services::new(platform, files.connections.clone(), journal);
+            let (ahead, find_places) = Ahead::start(
+                &services.platform,
+                &services.folders,
+                &files.saved.settings(),
+                &files.views.get(),
+                first_folder(&files.saved, &launch).as_ref(),
+            );
             // Nobody waits any more when Bex could not start.
-            sender.send(files).ok();
+            sender.send((files, services, ahead)).ok();
+            find_places();
+            perf::mark("drives known");
         });
     if let Err(error) = spawned {
         log::error!("cannot read the settings: {error}");
     }
-    (files, kept)
+    (ready, kept)
+}
+
+/// What the tab in front will show: the folder Bex is started for, or the one from last time. A wrong guess costs one
+/// listing that nobody looks at.
+fn first_folder(saved: &SavedFiles, launch: &LaunchRequest) -> Option<Location> {
+    if let Some(place) = launch.open.last() {
+        return Location::parse(place).ok();
+    }
+    if !saved.settings().reopen_tabs {
+        return None;
+    }
+    let state = saved.state();
+    let window = state.windows.last()?;
+    let tab = window.tabs.get(window.active)?;
+    let place = tab.location.as_ref()?;
+    (tab.kind == bex_browser::KIND).then(|| place.0.clone())
 }
 
 /// `BEX_THEME` and `BEX_LAYOUT`.

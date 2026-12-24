@@ -27,6 +27,12 @@ use crate::{
 pub struct WindowsSystem;
 
 impl System for WindowsSystem {
+    fn double_click_time(&self) -> Duration {
+        // SAFETY: only returns a number.
+        let time = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
+        Duration::from_millis(time.into())
+    }
+
     fn look(&self) -> Look {
         let look = settings().unwrap_or_else(|e| {
             log::warn!("can't read the look of Windows: {e}");

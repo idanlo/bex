@@ -17,40 +17,20 @@ pub(crate) struct Row {
     pub icon: IconHandle,
     /// Hidden items are drawn weaker.
     pub hidden: bool,
-    /// The automation ids go by position, and the row can be in another one tomorrow.
-    ids: RefCell<(usize, RowIds)>,
-}
-
-/// The automation ids of a row: `files.row:7` and one for each cell.
-#[derive(Clone)]
-pub(crate) struct RowIds {
-    pub row: SharedString,
-    pub name: SharedString,
-    pub modified: SharedString,
-    pub type_name: SharedString,
-    pub size: SharedString,
-}
-
-impl RowIds {
-    fn new(row: usize) -> Self {
-        let id = |cell: &str| SharedString::from(format!("files.row:{row}{cell}"));
-        Self {
-            row: id(""),
-            name: id(".name"),
-            modified: id(".modified"),
-            type_name: id(".type"),
-            size: id(".size"),
-        }
-    }
+    /// The automation id goes by position, and the item can be in another row tomorrow.
+    id: RefCell<Option<(usize, SharedString)>>,
 }
 
 impl Row {
-    pub fn ids(&self, row: usize) -> RowIds {
-        let mut ids = self.ids.borrow_mut();
-        if ids.0 != row {
-            *ids = (row, RowIds::new(row));
+    /// `files.row:7`.
+    pub fn id(&self, row: usize) -> SharedString {
+        match &mut *self.id.borrow_mut() {
+            Some((made_for, id)) if *made_for == row => id.clone(),
+            id => {
+                let made = SharedString::from(format!("files.row:{row}"));
+                id.insert((row, made)).1.clone()
+            }
         }
-        ids.1.clone()
     }
 
     /// What a screen reader says after the name.
@@ -92,7 +72,7 @@ impl Preparing<'_> {
                 .unwrap_or_default(),
             icon: self.icons.get(icon_of(&item), self.icon_size),
             hidden: item.attrs.contains(Attrs::HIDDEN),
-            ids: RefCell::new((usize::MAX, RowIds::new(0))),
+            id: RefCell::default(),
         })
     }
 

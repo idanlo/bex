@@ -1,6 +1,9 @@
 //! The tab: where it is, where it was, and what the window shows about it.
 
-use std::{rc::Rc, time::Duration};
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use bex_core::{
     Location, Name,
@@ -9,7 +12,7 @@ use bex_core::{
     error::ErrorKind,
 };
 use bex_platform::{IconOf, KnownFolder};
-use bex_settings::{FolderView, NewTab, perf};
+use bex_settings::{FolderView, NewTab, Settings, perf};
 use bex_ui::{ActiveTheme as _, IconName, IconSource};
 use bex_workbench::{
     Address, AppState, CommandBarLayout, History, HistoryEntry, MenuEntry, NavigateTo, Navigation,
@@ -25,10 +28,11 @@ use crate::{
     commands, elsewhere, home,
     icons::IconHandle,
     keys::TypeAhead,
-    listing::{Kept, Listing, Wake, next_wakes},
+    listing::{Kept, Listing, Opened, Wake, next_wakes},
     messages, mouse,
     rename::Renaming,
     shared::Shared,
+    tips::Tip,
     work::{Expected, Leaving},
 };
 
@@ -57,6 +61,18 @@ pub(crate) enum Slow {
 struct Step {
     location: Location,
     kept: Kept,
+    /// What was selected on Home or This PC.
+    thing: Option<SharedString>,
+}
+
+impl Step {
+    fn new(location: Location, kept: Kept) -> Self {
+        Self {
+            location,
+            kept,
+            thing: None,
+        }
+    }
 }
 
 /// A tab with a folder, or with Home or This PC.
@@ -73,6 +89,10 @@ pub struct FilesTab {
     /// Waits for the moments when a slow folder looks different.
     slowly: Option<Task<()>>,
     active: bool,
+    /// How often Windows had told about drives when this tab looked last.
+    arrivals: usize,
+    /// When the window came to the front. The click that did it starts no rename.
+    pub(crate) activated: Option<Instant>,
     pub(crate) page: home::Page,
     pub(crate) typed: TypeAhead,
     pub(crate) pointer: mouse::Pointer,
@@ -92,6 +112,10 @@ pub struct FilesTab {
     pub(crate) renaming: Option<Renaming>,
     /// Waits to see whether a second click becomes a double click.
     pub(crate) second_click: Option<Task<()>>,
+    /// The time between two clicks that still make a double click.
+    pub(crate) double_click: Duration,
+    /// What the pointer rests on.
+    pub(crate) tip: Option<Tip>,
     /// The right button went down in the list.
     pub(crate) right_button: bool,
     /// Where the last context menu opened, in the window.
@@ -121,12 +145,17 @@ impl FilesTab {
             .unwrap_or_else(|| start_place(&workbench, cx));
         let shared = Shared::of(cx);
         let (icons, places) = (shared.icons.clone(), shared.places.clone());
+        let double_click = shared.services.platform.system.double_click_time();
         cx.observe(&icons, |tab, _, cx| tab.icons_arrived(cx))
             .detach();
         cx.observe(&places, |tab, _, cx| tab.places_changed(cx))
             .detach();
         cx.observe_window_activation(window, |tab, window, cx| {
             if window.is_window_active() {
+                tab.activated = Some(cx.background_executor().now());
+                if let Some(press) = &mut tab.pointer.press {
+                    press.only_activates();
+                }
                 tab.look_again(cx);
             }
             cx.notify(); // the selection has another colour
@@ -138,13 +167,15 @@ impl FilesTab {
         let mut tab = Self {
             workbench,
             focus_handle: cx.focus_handle().tab_index(0).tab_stop(true),
-            history: vec![Step { location, kept }],
+            history: vec![Step::new(location, kept)],
             current: 0,
             listing: None,
             old: None,
             slow: Slow::No,
             slowly: None,
             active: false,
+            arrivals: 0,
+            activated: None,
             page: home::Page::default(),
             typed: TypeAhead::default(),
             pointer: mouse::Pointer::default(),
@@ -159,6 +190,8 @@ impl FilesTab {
             leaving: None,
             renaming: None,
             second_click: None,
+            double_click,
+            tip: None,
             right_button: false,
             menu_at: Point::default(),
             to_mark: None,
@@ -209,7 +242,7 @@ impl FilesTab {
         }
         self.leave(cx);
         self.history.truncate(self.current + 1);
-        self.history.push(Step { location, kept });
+        self.history.push(Step::new(location, kept));
         let extra = self.history.len().saturating_sub(HISTORY);
         self.history.drain(..extra);
         self.current = self.history.len() - 1;
@@ -241,7 +274,7 @@ impl FilesTab {
         if perf::is_on() {
             perf::mark("refresh");
         }
-        match &self.listing {
+        match &mut self.listing {
             None => {
                 let places = Shared::of(cx).places.clone();
                 places.update(cx, |places, _| places.measure());
@@ -249,7 +282,7 @@ impl FilesTab {
             Some(listing) if matches!(listing.snapshot.state(), LoadState::Failed(_)) => {
                 self.try_again(cx);
             }
-            Some(listing) => listing.dir.refresh(),
+            Some(listing) => listing.refresh(cx),
         }
     }
 
@@ -264,8 +297,10 @@ impl FilesTab {
         if self.old.is_some() {
             return; // it was never shown, and what was to be restored stays to be restored
         }
-        if let Some(listing) = &self.listing {
-            self.history[self.current].kept = listing.keep(self.row_height);
+        let step = &mut self.history[self.current];
+        match &self.listing {
+            Some(listing) => step.kept = listing.keep(self.row_height),
+            None => (step.kept, step.thing) = (Kept::default(), self.page.selected()),
         }
     }
 
@@ -273,6 +308,7 @@ impl FilesTab {
     fn arrive(&mut self, cx: &mut Context<Self>) {
         self.search = None;
         self.typed.forget();
+        self.hide_tip(cx);
         self.pointer = mouse::Pointer::default();
         (self.expected, self.leaving) = (None, None);
         (self.renaming, self.second_click) = (None, None);
@@ -313,9 +349,12 @@ impl FilesTab {
         let location = self.place().clone();
         if matches!(location, Location::Home | Location::ThisPc) {
             self.drop_old(cx);
-            if let Some(name) = &self.history[self.current].kept.focus {
-                self.page.select_drive(name.display().as_ref(), cx);
+            let step = &self.history[self.current];
+            match &step.kept.focus {
+                Some(name) => self.page.select_drive(name.display().as_ref()),
+                None => self.page.select(step.thing.clone()),
             }
+            self.read_recent(cx);
             let places = Shared::of(cx).places.clone();
             places.update(cx, |places, _| places.measure());
             return;
@@ -324,7 +363,22 @@ impl FilesTab {
         let options = view_options(&view, None, cx);
         let kept = &self.history[self.current].kept;
         let restore = (kept.focus.is_some() || kept.top.is_some()).then(|| kept.clone());
-        let (mut listing, mut wakes) = Listing::open(&location, view, options, restore, cx);
+        let ahead = crate::ahead::take(&location, cx);
+        let read_already = ahead.is_some();
+        let opened = match ahead {
+            Some(opened) => {
+                if opened.options != options {
+                    opened.dir.set_view(options);
+                }
+                opened
+            }
+            None => {
+                let services = &Shared::of(cx).services;
+                let watcher = &*services.platform.watcher;
+                Opened::start(&location, options, &services.dirs, watcher)
+            }
+        };
+        let (mut listing, mut wakes) = Listing::new(opened, view, restore);
         listing.task = Some(cx.spawn(async move |this, cx| {
             while let Some(wakes) = next_wakes(&mut wakes).await {
                 if this.update(cx, |tab, cx| tab.woken(&wakes, cx)).is_err() {
@@ -347,6 +401,9 @@ impl FilesTab {
             timer(WAITING_TEXT - WAITING_BAR).await;
             this.update(cx, |tab, cx| tab.is_slow(Slow::Text, cx)).ok();
         }));
+        if read_already {
+            self.woken(&[Wake::Snapshot], cx); // the first frame has rows then
+        }
     }
 
     fn is_slow(&mut self, slow: Slow, cx: &mut Context<Self>) {
@@ -372,12 +429,9 @@ impl FilesTab {
                     listing.stale = true;
                     listing.stop_watching();
                 }
-                Wake::Unwatched => {
-                    listing.stop_watching();
-                    listing.unwatched = true;
-                    // Whether it is still there. If not, this says so.
-                    listing.dir.refresh();
-                }
+                Wake::Unwatched => listing.is_unwatched(),
+                Wake::Back => listing.refresh(cx),
+                Wake::FurtherUp => listing.wait_further_up(cx),
             }
         }
         if !wakes.contains(&Wake::Snapshot) {
@@ -415,15 +469,48 @@ impl FilesTab {
         } else if finished && !was_finished {
             cx.emit(TabEvent::Commands); // what can be done here is known now
         }
+        if let Some(listing) = &mut self.listing {
+            match listing.snapshot.state() {
+                LoadState::Failed(error) if error.kind() == ErrorKind::NotFound => {
+                    listing.wait_for_return(cx);
+                }
+                LoadState::Loading | LoadState::Refreshing | LoadState::Failed(_) => {}
+                _ => listing.is_here(),
+            }
+        }
+        self.follow_drive(false, cx);
         self.items_left(cx);
         self.items_arrived(cx);
         cx.emit(TabEvent::Status);
         cx.notify();
     }
 
+    /// A drive that was pulled out and is back brings the folder on it back. `changed`: Windows has just said something
+    /// about the drives.
+    fn follow_drive(&mut self, changed: bool, cx: &mut Context<Self>) {
+        let Some(listing) = &mut self.listing else {
+            return;
+        };
+        let LoadState::Failed(error) = listing.snapshot.state() else {
+            listing.drive_gone = false;
+            return;
+        };
+        let again = matches!(error.kind(), ErrorKind::NotFound | ErrorKind::Offline);
+        let places = Shared::of(cx).places.read(cx);
+        match crate::places::drive_of(listing.location()) {
+            Some(root) if places.is_missing(&root) => listing.drive_gone = true,
+            // Whatever the error was: that was about the drive that wasn't there.
+            Some(_) if std::mem::take(&mut listing.drive_gone) => listing.refresh(cx),
+            // Another disc, or a card in a reader that is always there.
+            Some(_) if again && changed => listing.refresh(cx),
+            _ => {}
+        }
+    }
+
     /// The selection, the focus or both were changed by the person.
     pub(crate) fn selection_changed(&mut self, cx: &mut Context<Self>) {
         self.choices += 1;
+        self.hide_tip(cx);
         if let Some(listing) = &mut self.listing {
             listing.fresh = false;
             listing.restore = None;
@@ -471,29 +558,11 @@ impl FilesTab {
 
     /// Drives came, went or were measured.
     fn places_changed(&mut self, cx: &mut Context<Self>) {
-        self.page.places_changed(cx);
-        let failed = self.listing.as_ref().is_some_and(|listing| {
-            matches!(listing.snapshot.state(), LoadState::Failed(error)
-                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::Offline))
-                && listing
-                    .location()
-                    .local()
-                    .is_some_and(|path| !path.is_unc())
-        });
-        // A stick that is back in brings its folder back.
-        let drive_is_there = || {
-            let root = Location::Local(self.place().local()?.root());
-            let places = Shared::of(cx).places.read(cx);
-            places.drives().iter().find(|d| d.location.is_same(&root))?;
-            Some(())
-        };
-        if failed
-            && self.active
-            && drive_is_there().is_some()
-            && self.slowly.is_none()
-            && let Some(listing) = &self.listing
-        {
-            listing.dir.refresh();
+        let arrivals = Shared::of(cx).places.read(cx).arrivals();
+        if self.arrivals != arrivals {
+            self.arrivals = arrivals;
+            self.follow_drive(true, cx);
+            self.read_recent(cx);
         }
         cx.emit(TabEvent::Title);
         cx.emit(TabEvent::Location);
@@ -643,6 +712,14 @@ fn folder_view(location: &Location, cx: &App) -> FolderView {
 
 fn view_options(view: &FolderView, search: Option<&str>, cx: &App) -> ViewOptions {
     let settings = Shared::of(cx).services.settings.get();
+    options_for(view, search, &settings)
+}
+
+pub(crate) fn options_for(
+    view: &FolderView,
+    search: Option<&str>,
+    settings: &Settings,
+) -> ViewOptions {
     ViewOptions {
         sort: view.sort,
         filter: search.unwrap_or_default().to_owned(),
@@ -681,7 +758,7 @@ impl TabItem for FilesTab {
 
     fn selection(&self, cx: &App) -> TabSelection {
         match &self.listing {
-            None => self.page.selection(cx),
+            None => self.page_selection(cx),
             Some(_) => self
                 .ready()
                 .map(|listing| TabSelection::from_snapshot(&listing.snapshot, &listing.selection))
@@ -784,12 +861,12 @@ impl TabItem for FilesTab {
     }
 
     fn status(&self, cx: &App) -> Vec<StatusText> {
-        let texts = match &self.listing {
-            None => self.page.status(cx),
-            Some(_) => match self.ready() {
-                Some(listing) => messages::status(listing, self.search.is_some(), cx),
-                None => Vec::new(),
-            },
+        if self.listing.is_none() {
+            return self.page_status(cx);
+        }
+        let texts = match self.ready() {
+            Some(listing) => messages::status(listing, self.search.is_some(), cx),
+            None => Vec::new(),
         };
         let ids = ["count", "selection"];
         let texts = ids.into_iter().zip(texts);
@@ -802,8 +879,6 @@ impl TabItem for FilesTab {
     }
 
     fn search_hint(&self, cx: &App) -> Option<SharedString> {
-        // Looking through what is open is all there is so far, and Home has nothing to look through.
-        self.listing.as_ref()?;
         Some(format!("Search {}", self.title(cx)).into())
     }
 
@@ -818,6 +893,7 @@ impl TabItem for FilesTab {
             let options = view_options(&listing.view, self.search.as_deref(), cx);
             listing.dir.set_view(options);
         }
+        cx.emit(TabEvent::Selection); // on Home the selected thing may not be shown any more
         cx.emit(TabEvent::Status);
         cx.notify();
     }
@@ -837,6 +913,7 @@ impl TabItem for FilesTab {
             cx.notify();
         } else {
             self.drop_old(cx);
+            self.hide_tip(cx);
             self.pointer = mouse::Pointer::default();
         }
     }
