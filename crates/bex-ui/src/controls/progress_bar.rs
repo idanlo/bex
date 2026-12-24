@@ -95,7 +95,7 @@ impl RenderOnce for ProgressBar {
                 return track.child(fill.w_full().opacity(0.5));
             }
             let color = colors.accent_fill_color_default;
-            return track.text_color(color).child(container_query(|room, _, _| {
+            return track.child(container_query(move |room, _, _| {
                 let (width, height) = (room.width * PART, room.height);
                 let (w, h) = (f32::from(width), f32::from(height));
                 let picture = format!(
@@ -110,7 +110,7 @@ impl RenderOnce for ProgressBar {
                     .relative()
                     .w(width)
                     .h(height)
-                    .child(moving(&picture, cross))
+                    .child(moving(&picture, color, cross))
             }));
         };
 

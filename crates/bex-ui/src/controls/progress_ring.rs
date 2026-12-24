@@ -68,7 +68,7 @@ impl RenderOnce for ProgressRing {
             if !waited(format!("{}.waiting", self.id), window, cx) {
                 return ring;
             }
-            let ring = ring.relative().text_color(color);
+            let ring = ring.relative();
             if cx.reduce_motion() {
                 let still = move |bounds, (), window: &mut Window, _: &mut App| {
                     paint_arc(bounds, 0., 0.75, color, window);
@@ -78,9 +78,11 @@ impl RenderOnce for ProgressRing {
             // Two quarters of a circle that go round together. One keeps its speed and the other runs ahead and falls
             // behind, so that what they cover grows to half a circle and shrinks again, as in Windows.
             let round = TimedTransformation::new(ROUND).to(Transformation::rotate(turns(2.)));
-            return ring
-                .child(moving(QUARTER, round))
-                .child(moving(QUARTER, round.with_easing(Easing::EaseInOut)));
+            return ring.child(moving(QUARTER, color, round)).child(moving(
+                QUARTER,
+                color,
+                round.with_easing(Easing::EaseInOut),
+            ));
         };
         ring.aria_numeric_value(f64::from(value * 100.).round())
             .aria_min_numeric_value(0.)
