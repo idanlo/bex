@@ -1,6 +1,7 @@
 //! The content itself, in the pane and in Quick Look: one module for each kind.
 
 mod blocks;
+mod both_ways;
 mod card;
 mod pages;
 mod picture;
