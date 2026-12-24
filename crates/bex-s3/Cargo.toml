@@ -10,3 +10,29 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+base64 = { workspace = true }
+bex-core = { workspace = true }
+bex-platform = { workspace = true }
+bex-settings = { workspace = true }
+crossbeam-channel = { workspace = true }
+hmac = { workspace = true }
+log = { workspace = true }
+md-5 = { workspace = true }
+native-tls = { workspace = true }
+parking_lot = { workspace = true }
+percent-encoding = { workspace = true }
+quick-xml = { workspace = true }
+rustix = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+ureq = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+schannel = { workspace = true }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinHttp",
+] }
+
+[dev-dependencies]
+tempfile = { workspace = true }

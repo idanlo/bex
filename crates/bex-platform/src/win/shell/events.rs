@@ -1,4 +1,4 @@
-//! What the shell tells everybody: file types changed, drives came or went.
+//! What the shell tells everybody: file types changed. Drives and the rest are in `win::events`.
 
 use std::{
     any::Any,
@@ -19,29 +19,20 @@ use windows::{
 
 use crate::{Changed, Registration};
 
-/// What somebody wants to hear about.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Topic {
-    /// A program was installed, or the program for a type or its icon changed.
-    Types,
-    /// A drive, a disk in a drive or a mapped share came or went.
-    Drives,
-}
-
 struct Listener {
     id: u64,
-    topic: Topic,
     changed: Changed,
 }
 
 static LISTENERS: Mutex<(u64, Vec<Listener>)> = Mutex::new((0, Vec::new()));
 
-/// Calls back until the registration is dropped. Needs the [`Window`] of `bex-shell`, which hears about it.
-pub fn listen(topic: Topic, changed: Changed) -> Registration {
+/// Calls back when a program was installed, or the program for a type or its icon changed, until the registration is
+/// dropped. Needs the [`Window`] of `bex-shell`, which hears about it.
+pub fn listen(changed: Changed) -> Registration {
     let mut listeners = LISTENERS.lock();
     listeners.0 += 1;
     let id = listeners.0;
-    listeners.1.push(Listener { id, topic, changed });
+    listeners.1.push(Listener { id, changed });
     Registration::new(move || {
         let mut listeners = LISTENERS.lock();
         if let Some(at) = listeners.1.iter().position(|l| l.id == id) {
@@ -52,16 +43,13 @@ pub fn listen(topic: Topic, changed: Changed) -> Registration {
     })
 }
 
-fn tell(topic: Topic) {
-    if topic == Topic::Types {
-        super::forget(); // before anybody asks again
-    }
+fn tell() {
+    super::forget(); // before anybody asks again
     let all: Vec<Changed> = {
         let listeners = LISTENERS.lock();
-        let ours = listeners.1.iter().filter(|l| l.topic == topic);
-        ours.map(|l| l.changed.clone()).collect()
+        listeners.1.iter().map(|l| l.changed.clone()).collect()
     };
-    log::debug!("{topic:?} changed, telling {}", all.len());
+    log::debug!("file types changed, telling {}", all.len());
     all.iter().for_each(|changed| changed());
 }
 
@@ -71,13 +59,7 @@ const PAUSE: u32 = 300;
 const MESSAGE: u32 = WM_APP + 1;
 
 const TYPES: SHCNE_ID = SHCNE_ID(SHCNE_ASSOCCHANGED.0 | SHCNE_UPDATEIMAGE.0);
-const DRIVES: SHCNE_ID = SHCNE_ID(
-    SHCNE_DRIVEADD.0
-        | SHCNE_DRIVEREMOVED.0
-        | SHCNE_MEDIAINSERTED.0
-        | SHCNE_MEDIAREMOVED.0
-        | SHCNE_SERVERDISCONNECT.0,
-);
+const TIMER: usize = 1;
 
 /// What Explorer tells all windows when it has a taskbar: at the start, and again after a crash.
 static TASKBAR_CREATED: LazyLock<u32> = LazyLock::new(|| {
@@ -119,7 +101,7 @@ fn register(window: HWND) {
         fRecursive: true.into(),
     };
     let sources = SHCNRF_ShellLevel | SHCNRF_InterruptLevel | SHCNRF_NewDelivery;
-    let events = (TYPES.0 | DRIVES.0) as i32;
+    let events = TYPES.0 as i32;
     // SAFETY: the entry is only read during the call. A null id stands for everything.
     let number = unsafe { SHChangeNotifyRegister(window, sources, events, MESSAGE, 1, &entry) };
     if number == 0 {
@@ -140,7 +122,7 @@ impl Window {
         match Self::try_open() {
             Ok(window) => Box::new(window),
             Err(e) => {
-                log::error!("can't listen for changes of file types and drives: {e}");
+                log::error!("can't listen for changes of file types: {e}");
                 Box::new(())
             }
         }
@@ -208,29 +190,17 @@ extern "system" fn window_procedure(window: HWND, message: u32, w: WPARAM, l: LP
                     let _ = SHChangeNotification_Unlock(lock);
                 }
             }
-            for (topic, events) in [(Topic::Types, TYPES), (Topic::Drives, DRIVES)] {
-                if event as u32 & events.0 != 0 {
-                    // Starts over with each message.
-                    // SAFETY: a timer of our own window.
-                    unsafe { SetTimer(Some(window), topic as usize + 1, PAUSE, None) };
-                }
+            if event as u32 & TYPES.0 != 0 {
+                // Starts over with each message.
+                // SAFETY: a timer of our own window.
+                unsafe { SetTimer(Some(window), TIMER, PAUSE, None) };
             }
             LRESULT(0)
-        }
-        // Explorer passes this on to the shell's listeners, but later, and not at all while it is busy or gone.
-        WM_DEVICECHANGE if matches!(w.0 as u32, DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE) => {
-            // SAFETY: as above.
-            unsafe { SetTimer(Some(window), Topic::Drives as usize + 1, PAUSE, None) };
-            LRESULT(1)
         }
         WM_TIMER => {
             // SAFETY: a timer of our own window.
             let _ = unsafe { KillTimer(Some(window), w.0) };
-            tell(if w.0 == Topic::Types as usize + 1 {
-                Topic::Types
-            } else {
-                Topic::Drives
-            });
+            tell();
             LRESULT(0)
         }
         // Also sent when the taskbar is only made again, for another scale of the display: then nothing is lost.
@@ -238,10 +208,8 @@ extern "system" fn window_procedure(window: HWND, message: u32, w: WPARAM, l: LP
             // Without ending the old one: its number may mean somebody else by now.
             register(window);
             // Something may have changed while nobody told us.
-            for topic in [Topic::Types, Topic::Drives] {
-                // SAFETY: as above.
-                unsafe { SetTimer(Some(window), topic as usize + 1, PAUSE, None) };
-            }
+            // SAFETY: as above.
+            unsafe { SetTimer(Some(window), TIMER, PAUSE, None) };
             LRESULT(0)
         }
         // SAFETY: what Windows sent, passed on.

@@ -9,9 +9,10 @@ use gpui::{
     App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Pixels, Render, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _,
+    relative,
 };
 
-use crate::TabRequest;
+use crate::{TabRequest, registry::Registry};
 
 /// Turns what a person types into the address bar into places. Register one with
 /// [`crate::register_address_resolver`].
@@ -41,6 +42,12 @@ pub trait AddressResolver: 'static {
         _cx: &mut App,
     ) -> Task<Vec<Suggestion>> {
         Task::ready(Vec::new())
+    }
+
+    /// Asked right after [`suggest`](Self::suggest) has answered: what it did not wait for, because a server was slow. The
+    /// answer replaces the first one. `None` when nothing is missing.
+    fn suggest_later(&self, _text: &str, _cx: &mut App) -> Option<Task<Vec<Suggestion>>> {
+        None
     }
 
     /// The last places that were typed or visited, newest first, for F4 and the chevron at the end of the address. From
@@ -81,16 +88,20 @@ pub struct Suggestion {
     pub detail: Option<SharedString>,
 }
 
-/// What the address bar does until somebody registers a resolver: whole paths, and no suggestions.
+/// What the address bar does until somebody registers a resolver: words of other crates, whole paths, no suggestions.
 pub(crate) struct PlainAddresses;
 
 impl AddressResolver for PlainAddresses {
     fn resolve(
         &self,
         text: &str,
-        _: Option<&Location>,
-        _: &mut App,
+        base: Option<&Location>,
+        cx: &mut App,
     ) -> Task<Result<Destination, SharedString>> {
+        let words = Registry::get(cx).address_words.clone();
+        if let Some(answer) = words.iter().find_map(|words| words(text, base, cx)) {
+            return answer;
+        }
         Task::ready(match Location::parse(text) {
             Ok(location) => Ok(Destination::Place {
                 location,
@@ -230,18 +241,26 @@ impl AddressList {
             .hover(|style| style.bg(colors.subtle_fill_color_secondary))
             .active(|style| style.bg(colors.subtle_fill_color_tertiary))
             .child(Icon::new(suggestion.icon.clone()).size(metrics::ICON_SIZE))
+            // A long path gives way to the name, which is what people look for.
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_none()
+                    .max_w(relative(if suggestion.detail.is_some() {
+                        0.5
+                    } else {
+                        0.9
+                    }))
                     .child(Label::new(suggestion.name.clone())),
             )
             .when_some(suggestion.detail.clone(), |row, detail| {
                 row.child(
                     div()
+                        .flex()
+                        .flex_1()
                         .min_w_0()
+                        .justify_end()
                         .text_color(colors.text_fill_color_secondary)
-                        .child(Label::new(detail)),
+                        .child(div().min_w_0().child(Label::new(detail))),
                 )
             })
             // The keyboard stays in the field.

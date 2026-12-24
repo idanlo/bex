@@ -20,7 +20,11 @@ use windows::{
     core::PWSTR,
 };
 
-use super::{error, pcwstr, text};
+use super::{
+    error,
+    events::{self, Topic},
+    pcwstr, text,
+};
 use crate::{Changed, Drive, DriveKind, KnownFolder, Places, Registration, VolumeInfo};
 
 /// Known folders and drives from Windows.
@@ -94,7 +98,11 @@ impl Places for WindowsPlaces {
     }
 
     fn on_drives_changed(&self, changed: Changed) -> Result<Registration> {
-        Ok(super::shell::on_drives_changed(changed))
+        events::subscribe(Topic::Drives, changed)
+    }
+
+    fn on_network_changed(&self, changed: Changed) -> Result<Registration> {
+        events::subscribe(Topic::Network, changed)
     }
 }
 

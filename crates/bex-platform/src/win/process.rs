@@ -10,7 +10,10 @@ use windows::{
         System::{
             Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetErrorMode},
             ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
-            Threading::{GetCurrentProcess, GetProcessTimes},
+            Threading::{
+                GetCurrentProcess, GetCurrentThread, GetProcessTimes, SetThreadPriority,
+                THREAD_PRIORITY_LOWEST,
+            },
         },
         UI::Input::KeyboardAndMouse::*,
     },
@@ -35,6 +38,17 @@ pub fn age() -> Option<Duration> {
     unsafe { GetProcessTimes(GetCurrentProcess(), &mut created, exited, kernel, user) }.ok()?;
     let created = (created.dwHighDateTime as i64) << 32 | created.dwLowDateTime as i64;
     Some(Time::now().since(Time::from_filetime(created)))
+}
+
+pub fn cpu_time() -> Option<Duration> {
+    let mut times = [FILETIME::default(); 4];
+    let [created, exited, kernel, user] = &mut times;
+    // SAFETY: the handle of this process needs no closing, and the rest are structures of ours.
+    unsafe { GetProcessTimes(GetCurrentProcess(), created, exited, kernel, user) }.ok()?;
+    let ticks = |time: &FILETIME| (time.dwHighDateTime as u64) << 32 | time.dwLowDateTime as u64;
+    Some(Duration::from_nanos(
+        (ticks(&times[2]) + ticks(&times[3])) * 100,
+    ))
 }
 
 pub fn memory() -> Option<Memory> {
@@ -71,4 +85,14 @@ pub fn allow_to_front() {
     });
     // SAFETY: complete keyboard events, with the size of one passed along.
     unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
+}
+
+pub fn give_way() {
+    // SAFETY: the handle of this thread needs no closing.
+    //
+    // Not "below normal": Windows lifts a thread by one for a moment when something was read for it, and by two when it
+    // came from the network, which would put it on a level with the window's thread again and again.
+    if let Err(e) = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) } {
+        log::debug!("can't lower a thread's priority: {e}");
+    }
 }
