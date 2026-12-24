@@ -1,8 +1,9 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gpui::{
-    AppContext as _, Bounds, Entity, Modifiers, TestAppContext, TestBackgroundExecutorExt as _,
-    VisualTestContext, point, px, size,
+    AppContext as _, Bounds, Entity, ListHorizontalSizingBehavior, Modifiers, TestAppContext,
+    TestBackgroundExecutorExt as _, UniformListScrollHandle, VisualTestContext, point, px, size,
+    uniform_list,
 };
 
 use super::*;
@@ -318,4 +319,106 @@ fn the_menu_knows_its_column(cx: &mut TestAppContext) {
         by_keyboard: false,
     };
     assert_eq!(f.take(), [menu(Some("type"), at), menu(None, beside)]);
+}
+
+/// The header over a list that scrolls sideways when the columns need more room than there is.
+struct Wide {
+    header: Entity<ColumnHeader>,
+    rows: UniformListScrollHandle,
+}
+
+impl Render for Wide {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let header = self.header.clone();
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(self.header.clone())
+            .child(
+                uniform_list("rows", 50, move |rows, _, cx| {
+                    let header = header.read(cx);
+                    rows.map(|row| {
+                        header.row().h(px(28.)).child(header.cells().children(
+                            header.columns().iter().map(|column| {
+                                column
+                                    .cell()
+                                    .h_full()
+                                    .control(format!("{row}.{}", column.key), Role::Label, "x")
+                                    .child(Label::new(
+                                        "a name that is longer than its column ".repeat(9),
+                                    ))
+                            }),
+                        ))
+                    })
+                    .collect::<Vec<_>>()
+                })
+                .flex_1()
+                .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+                .track_scroll(&self.rows),
+            )
+    }
+}
+
+#[gpui::test]
+fn a_narrow_list_scrolls_sideways_with_its_header(cx: &mut TestAppContext) {
+    cx.update(|cx| Theme::init(ThemeChoice::Light, cx));
+    let rows = UniformListScrollHandle::new();
+    let window = cx.add_window({
+        let rows = rows.clone();
+        |_, cx| {
+            let base = rows.0.borrow().base_handle.clone();
+            let header = cx.new(|cx| {
+                let columns = vec![
+                    Column::main("name", "Name"),
+                    Column::new("type", "Type", px(300.)),
+                    Column::new("size", "Size", px(92.)).right_aligned(),
+                ];
+                ColumnHeader::new("header", columns, cx).follow(&base)
+            });
+            Wide { header, rows }
+        }
+    });
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    let settle = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.platform_window().simulate_scheduled_frame();
+        }
+        cx.run_until_parked();
+    };
+    let check = |cx: &mut VisualTestContext, widths: [f32; 3]| {
+        for ((header, cell), width) in [
+            ("header.name", "0.name"),
+            ("header.type", "0.type"),
+            ("header.size", "0.size"),
+        ]
+        .into_iter()
+        .zip(widths)
+        {
+            let header = cx.debug_bounds(header).expect("the header");
+            let cell = cx.debug_bounds(cell).expect("the cell");
+            assert_eq!((header.left(), header.right()), (cell.left(), cell.right()));
+            assert_eq!(header.size.width, px(width));
+        }
+    };
+    let base = rows.0.borrow().base_handle.clone();
+    // Enough room: nothing scrolls, and Name takes what is left.
+    cx.simulate_resize(size(px(800.), px(200.)));
+    settle(&mut cx);
+    assert_eq!(base.max_offset().x, px(0.));
+    check(&mut cx, [388., 300., 92.]);
+    // 552 for the columns and 20 beside them.
+    cx.simulate_resize(size(px(400.), px(200.)));
+    settle(&mut cx);
+    assert_eq!(base.max_offset().x, px(172.));
+    check(&mut cx, [160., 300., 92.]);
+    for x in [-100., -172.] {
+        base.set_offset(point(px(x), px(0.)));
+        cx.update(|window, _| window.refresh());
+        settle(&mut cx);
+        check(&mut cx, [160., 300., 92.]);
+        let name = cx.debug_bounds("0.name").expect("the cell");
+        assert_eq!(name.left(), px(4. + x));
+    }
 }

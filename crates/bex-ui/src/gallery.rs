@@ -18,6 +18,7 @@ use crate::{
 
 mod live_fields;
 mod live_list;
+mod live_path;
 mod messages;
 
 /// The gallery's view. Put it in a window of its own.
@@ -30,6 +31,7 @@ pub struct Gallery {
     fraction: f32,
     live_fields: Vec<Entity<TextField>>,
     live_list: Entity<live_list::LiveList>,
+    live_path: Entity<live_path::LivePath>,
     choice: usize,
     /// Shows the bar and the ring that move.
     busy: bool,
@@ -56,6 +58,7 @@ impl Gallery {
             fraction: 0.4,
             live_fields,
             live_list: cx.new(|cx| live_list::LiveList::new(window, cx)),
+            live_path: cx.new(|cx| live_path::LivePath::new(window, cx)),
             choice: 0,
             busy: false,
             fields,
@@ -96,6 +99,7 @@ impl Gallery {
             vec![
                 section("Live: try the pointer, Tab and the arrows", self.live(cx)),
                 section("Live: text", live_fields::show(&self.live_fields)),
+                section("Live: a path", self.live_path.clone()),
                 section("Live: 500,000 rows", self.live_list.clone()),
             ]
         } else {

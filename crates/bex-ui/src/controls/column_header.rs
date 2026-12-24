@@ -91,8 +91,7 @@ impl Column {
 
     /// The box of a cell in this column, for the header and for every row. This is what keeps them in line.
     ///
-    /// Put the cells of a row in a flex row that starts [`metrics::LIST_MARGIN_START`] from the left of the list and
-    /// ends [`metrics::LIST_MARGIN_END`] from its right, and give that row `.min_w(header.row_width())`.
+    /// The cells of a row go into [`ColumnHeader::cells`].
     pub fn cell(&self) -> Div {
         div()
             .flex()
@@ -175,7 +174,7 @@ pub enum ColumnHeaderEvent {
 /// row is in line with the header in the same frame, also while a divider moves:
 ///
 /// ```
-/// use bex_ui::{Column, ColumnHeader, ColumnHeaderEvent, metrics};
+/// use bex_ui::{Column, ColumnHeader, ColumnHeaderEvent};
 /// use gpui::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px};
 ///
 /// struct Files {
@@ -208,12 +207,8 @@ pub enum ColumnHeaderEvent {
 ///
 ///     fn row(&self, texts: [&'static str; 3], cx: &Context<Self>) -> impl IntoElement {
 ///         let header = self.header.read(cx);
-///         div()
-///             .flex()
-///             .ml(metrics::LIST_MARGIN_START)
-///             .mr(metrics::LIST_MARGIN_END)
-///             .min_w(header.row_width())
-///             .children(header.columns().iter().zip(texts).map(|(column, text)| column.cell().child(text)))
+///         let cells = header.columns().iter().zip(texts).map(|(column, text)| column.cell().child(text));
+///         header.row().h(px(28.)).child(header.cells().children(cells))
 ///     }
 /// }
 ///
@@ -313,6 +308,29 @@ impl ColumnHeader {
             self.sort = sort;
             cx.notify();
         }
+    }
+
+    /// The box of a row, for a height and [`ColumnHeader::cells`]. It is as wide as the list and at least as wide as the
+    /// columns.
+    pub fn row(&self) -> Div {
+        div()
+            .relative()
+            .w_full()
+            .min_w(self.row_width() + metrics::LIST_MARGIN_START + metrics::LIST_MARGIN_END)
+    }
+
+    /// The part of a row under the names of the columns, to put the cells in. The fill of a selected row goes on it.
+    ///
+    /// It takes its size from the row and gives none back: a list that scrolls sideways asks its first row how wide it
+    /// would like to be, and the answer must not be the length of a file name.
+    pub fn cells(&self) -> Div {
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(metrics::LIST_MARGIN_START)
+            .right(metrics::LIST_MARGIN_END)
+            .flex()
     }
 
     /// The room a row needs without its margins. When the list is narrower it scrolls sideways.

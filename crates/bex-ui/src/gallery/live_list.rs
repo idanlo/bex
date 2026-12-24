@@ -4,8 +4,9 @@ use std::ops::Range;
 
 use gpui::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Role, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
-    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, uniform_list,
+    ListHorizontalSizingBehavior, ParentElement as _, Render, Role, ScrollHandle,
+    StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window, div,
+    prelude::FluentBuilder as _, px, uniform_list,
 };
 
 use crate::{
@@ -90,10 +91,10 @@ impl LiveList {
         let theme = cx.theme();
         let colors = theme.colors;
         let header = self.header.read(cx);
-        let width = header.row_width();
         rows.map(|row| {
             let file = file(row, self.descending);
-            div()
+            header
+                .row()
                 .control(
                     format!("gallery.live.row:{row}"),
                     Role::ListItem,
@@ -101,36 +102,37 @@ impl LiveList {
                 )
                 .aria_position_in_set(row + 1)
                 .aria_size_of_set(ROWS)
-                .flex()
                 .h(theme.sizes.row_height)
-                .ml(metrics::LIST_MARGIN_START)
-                .mr(metrics::LIST_MARGIN_END)
-                .min_w(width)
-                .rounded(metrics::CONTROL_CORNER_RADIUS)
-                .hover(|style| style.bg(colors.subtle_fill_color_secondary))
-                .children(header.columns().iter().map(|column| {
-                    let name = column.key == "name";
-                    column
-                        .cell()
-                        .h_full()
-                        .gap(metrics::SPACE_S)
-                        .text_color(if name {
-                            colors.text_fill_color_primary
-                        } else {
-                            colors.text_fill_color_secondary
-                        })
-                        .when(name, |cell| {
-                            cell.child(
-                                Icon::new(IconName::Folder).color(colors.text_fill_color_secondary),
-                            )
-                        })
-                        .when(column.right_aligned, |cell| cell.tabular_digits())
-                        .child(Label::new(text(file, &column.key)).shorten(if name {
-                            Shorten::Middle
-                        } else {
-                            Shorten::End
-                        }))
-                }))
+                .child(
+                    header
+                        .cells()
+                        .rounded(metrics::CONTROL_CORNER_RADIUS)
+                        .hover(|style| style.bg(colors.subtle_fill_color_secondary))
+                        .children(header.columns().iter().map(|column| {
+                            let name = column.key == "name";
+                            column
+                                .cell()
+                                .h_full()
+                                .gap(metrics::SPACE_S)
+                                .text_color(if name {
+                                    colors.text_fill_color_primary
+                                } else {
+                                    colors.text_fill_color_secondary
+                                })
+                                .when(name, |cell| {
+                                    cell.child(
+                                        Icon::new(IconName::Folder)
+                                            .color(colors.text_fill_color_secondary),
+                                    )
+                                })
+                                .when(column.right_aligned, |cell| cell.tabular_digits())
+                                .child(Label::new(text(file, &column.key)).shorten(if name {
+                                    Shorten::Middle
+                                } else {
+                                    Shorten::End
+                                }))
+                        })),
+                )
                 .into_any_element()
         })
         .collect()
@@ -159,6 +161,7 @@ impl Render for LiveList {
         let theme = cx.theme();
         let this = cx.weak_entity();
         let width = self.header.read(cx).row_width();
+        let base = self.rows.0.borrow().base_handle.clone();
         div()
             .flex()
             .flex_col()
@@ -184,8 +187,12 @@ impl Render for LiveList {
                                     }
                                 })
                                 .size_full()
+                                .with_horizontal_sizing_behavior(
+                                    ListHorizontalSizingBehavior::Unconstrained,
+                                )
                                 .track_scroll(&self.rows),
                             )
+                            .child(Scrollbar::horizontal("gallery.live.across", &base))
                             .child(
                                 Scrollbar::for_list("gallery.live.scrollbar", &self.rows)
                                     .drag_label(move |cx| {

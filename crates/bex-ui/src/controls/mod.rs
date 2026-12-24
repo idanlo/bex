@@ -1,6 +1,7 @@
 //! Controls. Each file is one control, built the way the crate documentation describes.
 
 mod badge;
+mod breadcrumb;
 mod button;
 mod column_header;
 mod dialog_frame;
@@ -20,6 +21,7 @@ mod tooltip;
 mod waiting;
 
 pub use badge::{Badge, BadgeTone};
+pub use breadcrumb::{Breadcrumb, BreadcrumbBar, BreadcrumbEvent, BreadcrumbMenu};
 pub use button::Button;
 pub use column_header::{Column, ColumnHeader, ColumnHeaderEvent, ColumnWidth};
 pub use dialog_frame::DialogFrame;
