@@ -191,8 +191,8 @@ impl LocalBackend {
                     {
                         // Either it is a file, which can be opened like a folder but not listed, or this file system
                         // doesn't know the class.
-                        if attributes(&handle).is_ok_and(|about| {
-                            about.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0
+                        if attributes(&handle).is_ok_and(|(attributes, _)| {
+                            attributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0
                         }) {
                             return Err(Error::from_windows(ERROR_DIRECTORY.0).at(at));
                         }
@@ -312,29 +312,26 @@ fn ask<const N: usize>(file: &OwnedHandle, class: FILE_INFO_BY_HANDLE_CLASS) -> 
     Ok(answer)
 }
 
-/// Attributes and reparse tag, the way `file_ops` reads them.
-pub fn attributes(file: &OwnedHandle) -> Result<FILE_ATTRIBUTE_TAG_INFO> {
+/// Attributes and reparse tag.
+pub fn attributes(file: &OwnedHandle) -> Result<(u32, u32)> {
     type Info = FILE_ATTRIBUTE_TAG_INFO;
     match ask::<{ size_of::<Info>() }>(file, FileAttributeTagInfo) {
-        Ok(answer) => Ok(Info {
-            FileAttributes: answer.u32(offset_of!(Info, FileAttributes)),
-            ReparseTag: answer.u32(offset_of!(Info, ReparseTag)),
-        }),
+        Ok(answer) => Ok((
+            answer.u32(offset_of!(Info, FileAttributes)),
+            answer.u32(offset_of!(Info, ReparseTag)),
+        )),
         // FAT has no links, and calls a question about them invalid.
         Err(e) if e.code() == Some(ERROR_INVALID_PARAMETER.0) => {
             type Basic = FILE_BASIC_INFO;
             let basic = ask::<{ size_of::<Basic>() }>(file, FileBasicInfo)?;
-            Ok(Info {
-                FileAttributes: basic.u32(offset_of!(Basic, FileAttributes)),
-                ReparseTag: 0,
-            })
+            Ok((basic.u32(offset_of!(Basic, FileAttributes)), 0))
         }
         Err(e) => Err(e),
     }
 }
 
 /// Serial number of the volume, and the id of the file on it.
-fn id(file: &OwnedHandle) -> Result<(u64, FileId)> {
+pub fn id(file: &OwnedHandle) -> Result<(u64, FileId)> {
     type Info = FILE_ID_INFO;
     let answer = ask::<{ size_of::<Info>() }>(file, FileIdInfo)?;
     let mut id = [0; 16];
@@ -576,18 +573,6 @@ impl Backend for LocalBackend {
     fn rename(&self, from: &Location, to: &Location, replace: bool) -> Result<()> {
         file_ops::rename(path(from)?, path(to)?, replace).map_err(|e| e.at(from))
     }
-
-    fn copy_native(
-        &self,
-        from: &Location,
-        to: &Location,
-        replace: bool,
-        cancel: &Cancel,
-        progress: &mut dyn FnMut(u64) -> ControlFlow<()>,
-    ) -> Result<()> {
-        file_ops::copy_native(path(from)?, path(to)?, replace, cancel, progress)
-            .map_err(|e| e.at(from))
-    }
 }
 
 impl LocalBackend {
@@ -628,11 +613,11 @@ impl LocalBackend {
             if failed.len() > before {
                 return Ok(());
             }
-            file_ops::delete(path(at)?, true).map_err(|e| e.at(at))?;
-            if progress(1, at).is_break() {
-                return Err(Error::cancelled());
+            file_ops::delete(path(at)?, false).map_err(|e| e.at(at))?;
+            match progress(1, at) {
+                ControlFlow::Continue(()) => Ok(()),
+                ControlFlow::Break(()) => Err(Error::cancelled()),
             }
-            Ok(())
         });
         match result {
             Err(e) if e.is_cancelled() => Err(e),
@@ -646,7 +631,7 @@ impl LocalBackend {
 }
 
 /// Sets times and attributes in one step, of the item itself if it is a link.
-fn change(path: &LocalPath, meta: &Meta) -> Result<()> {
+pub fn change(path: &LocalPath, meta: &Meta) -> Result<()> {
     let access = FILE_READ_ATTRIBUTES.0 | FILE_WRITE_ATTRIBUTES.0;
     let file = open(path, access, FILE_FLAG_OPEN_REPARSE_POINT)?;
     // 0 leaves a value as it is, and less than that has meanings of its own.
@@ -658,7 +643,7 @@ fn change(path: &LocalPath, meta: &Meta) -> Result<()> {
     };
     if let Some(attrs) = meta.attrs {
         let settable = Meta::SETTABLE.bits();
-        let now = attributes(&file)?.FileAttributes;
+        let (now, _) = attributes(&file)?;
         let wanted = (now & !settable) | (attrs.bits() & settable);
         info.FileAttributes = if wanted == 0 {
             FILE_ATTRIBUTE_NORMAL.0 // none of all
@@ -679,13 +664,13 @@ fn change(path: &LocalPath, meta: &Meta) -> Result<()> {
 }
 
 /// Everything but the name, from the file itself.
-fn about(file: &OwnedHandle) -> Result<Entry> {
+pub fn about(file: &OwnedHandle) -> Result<Entry> {
     type Basic = FILE_BASIC_INFO;
     type Standard = FILE_STANDARD_INFO;
     let basic = ask::<{ size_of::<Basic>() }>(file, FileBasicInfo)?;
     let standard = ask::<{ size_of::<Standard>() }>(file, FileStandardInfo)?;
     // Some shares don't answer these two. Without them it is a file without a link and without an id.
-    let tag = attributes(file).map_or(0, |a| a.ReparseTag);
+    let tag = attributes(file).map_or(0, |(_, tag)| tag);
     let id = id(file).ok().map(|(_, id)| id);
     Ok(Facts {
         attributes: basic.u32(offset_of!(Basic, FileAttributes)),

@@ -6,7 +6,7 @@ use std::{
     io::{Read, Write},
     ops::{ControlFlow, Range},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
     },
     time::Duration,
@@ -15,7 +15,7 @@ use std::{
 use bex_core::{
     backend::{Backend, Backends, Caps, Sink, VolumeKey, WriteOpts},
     entry::{Attrs, Entry, Time},
-    error::{Error, ErrorKind, Result},
+    error::{Error, ErrorKind, Reason, Result},
     job::{Cancel, JobCtl},
     location::{Location, Scheme},
     path::LocalPath,
@@ -35,9 +35,14 @@ pub struct Crowd {
     small: [AtomicUsize; 2],
     large: [AtomicUsize; 2],
     all: [AtomicUsize; 2],
+    renames: [AtomicUsize; 2],
     /// How often somebody was asked to allow something as an administrator.
     pub prompts: AtomicUsize,
+    /// Called with the original when a copy of it is about to be made.
+    pub before_copy: Mutex<Option<Box<Meanwhile>>>,
 }
+
+pub type Meanwhile = dyn FnMut(&Location) + Send;
 
 /// Only administrators may delete what is in here.
 pub const LOCKED: &str = r"C:\locked";
@@ -47,6 +52,11 @@ impl Crowd {
     pub fn most(&self) -> (usize, usize, usize) {
         let most = |of: &[AtomicUsize; 2]| of[1].load(Relaxed);
         (most(&self.small), most(&self.large), most(&self.all))
+    }
+
+    /// How many renames ran at the same time.
+    pub fn most_renames(&self) -> usize {
+        self.renames[1].load(Relaxed)
     }
 
     fn during<T>(&self, size: u64, run: impl FnOnce() -> T) -> T {
@@ -100,9 +110,26 @@ impl MemFast {
     }
 }
 
+impl MemFast {
+    fn real_path(&self, path: &LocalPath) -> Result<LocalPath> {
+        self.0.stat(&local(path))?;
+        // `X:\...` is what `subst X: C:\` makes.
+        let text = path.display().into_owned();
+        let real = text
+            .strip_prefix(r"X:\")
+            .map_or(text.clone(), |rest| format!(r"C:\{rest}"));
+        LocalPath::parse(&real).ok_or_else(Error::unsupported)
+    }
+}
+
 impl FastOps for MemFast {
     fn rename(&self, from: &LocalPath, to: &LocalPath, replace: bool) -> Result<()> {
-        self.0.rename(&local(from), &local(to), replace)
+        let [now, most] = &self.1.renames;
+        most.fetch_max(now.fetch_add(1, Relaxed) + 1, Relaxed);
+        std::thread::sleep(Duration::from_micros(100)); // or none would meet another
+        let renamed = self.0.rename(&local(from), &local(to), replace);
+        now.fetch_sub(1, Relaxed);
+        renamed
     }
 
     fn copy(
@@ -114,6 +141,9 @@ impl FastOps for MemFast {
         progress: &mut dyn FnMut(u64) -> ControlFlow<()>,
     ) -> Result<()> {
         let (from, to) = (local(from), local(to));
+        if let Some(meanwhile) = &mut *self.1.before_copy.lock().unwrap() {
+            meanwhile(&from);
+        }
         let entry = self.0.stat(&from)?;
         self.1.during(entry.size, || {
             self.write(&from, &to, &entry, replace, job, progress)
@@ -135,13 +165,6 @@ impl FastOps for MemFast {
 
     fn is_link(&self, path: &LocalPath) -> Result<bool> {
         Ok(self.0.stat(&local(path))?.attrs.is_link())
-    }
-
-    fn finish_folder(&self, folder: &LocalPath, modified: Time, attrs: Attrs) -> Result<()> {
-        self.0.edit(&local(folder), |entry| {
-            (entry.modified, entry.attrs) = (modified, attrs);
-        });
-        Ok(())
     }
 
     fn may_delete(&self, path: &LocalPath) -> Result<()> {
@@ -175,20 +198,22 @@ impl FastOps for MemFast {
         self.0.delete(&local(path))
     }
 
-    fn set_read_only(&self, path: &LocalPath, on: bool) -> Result<()> {
-        self.0
-            .edit(&local(path), |entry| entry.attrs.set(Attrs::READ_ONLY, on));
-        Ok(())
+    fn delete_original(&self, path: &LocalPath, known: &Entry, copy: &LocalPath) -> Result<()> {
+        let now = self.0.stat(&local(path))?;
+        let is = |entry: &Entry| (entry.size, entry.modified);
+        let copied = self.0.stat(&local(copy)).ok();
+        if copied.is_none_or(|copied| is(&copied) != is(&now)) || is(&now) != is(known) {
+            return Err(ErrorKind::Changed.into());
+        }
+        self.delete(path)
     }
 
-    fn real_path(&self, path: &LocalPath) -> Result<LocalPath> {
-        self.0.stat(&local(path))?;
-        // `X:\...` is what `subst X: C:\` makes.
-        let text = path.display().into_owned();
-        let real = text
-            .strip_prefix(r"X:\")
-            .map_or(text.clone(), |rest| format!(r"C:\{rest}"));
-        LocalPath::parse(&real).ok_or_else(Error::unsupported)
+    fn is_same(&self, a: &LocalPath, b: &LocalPath) -> Result<bool> {
+        Ok(self.real_path(a)?.is_same(&self.real_path(b)?))
+    }
+
+    fn is_inside(&self, place: &LocalPath, folder: &LocalPath) -> Result<bool> {
+        Ok(self.real_path(place)?.is_inside(&self.real_path(folder)?))
     }
 
     fn used_by(&self, _: &LocalPath) -> Vec<String> {
@@ -197,7 +222,7 @@ impl FastOps for MemFast {
 }
 
 /// S3: folders exist by having something in them, so nothing needs a parent.
-struct Cloud(MemBackend);
+struct Cloud(MemBackend, Arc<Crowd>);
 
 impl Cloud {
     fn above(&self, at: &Location) {
@@ -228,6 +253,9 @@ impl Backend for Cloud {
     }
     fn open_write(&self, at: &Location, options: &WriteOpts) -> Result<Box<dyn Sink + '_>> {
         self.above(at);
+        if let Some(meanwhile) = &mut *self.1.before_copy.lock().unwrap() {
+            meanwhile(at);
+        }
         self.0.open_write(at, options)
     }
     fn create_dir(&self, at: &Location) -> Result<()> {
@@ -258,15 +286,21 @@ impl Backend for Cloud {
     }
 }
 
+/// What fits in the bin.
+pub const BIN: u64 = 10_000_000;
+
 /// A bin on `C:` only.
 pub struct MemBin(pub MemBackend, pub AtomicU64);
 
 impl RecycleBin for MemBin {
     fn can_recycle(&self, path: &LocalPath) -> Result<Recyclable> {
-        Ok(if path.drive_letter() == Some('C') {
-            Recyclable::Yes
-        } else {
-            Recyclable::NoBin
+        if path.drive_letter() != Some('C') {
+            return Ok(Recyclable::NoBin);
+        }
+        let size = self.0.stat(&local(path))?.size;
+        Ok(match size > BIN {
+            true => Recyclable::TooLarge,
+            false => Recyclable::Yes,
         })
     }
 
@@ -279,10 +313,11 @@ impl RecycleBin for MemBin {
             let number = self.1.fetch_add(1, Relaxed);
             let bin = format!(r"C:\$Recycle.Bin\$R{number}");
             let bin = LocalPath::parse(&bin).unwrap();
-            let result = if self.can_recycle(item)? == Recyclable::Yes {
-                self.0.rename(&local(item), &local(&bin), false)
-            } else {
-                Err(Error::unsupported())
+            let result = match self.can_recycle(item) {
+                Ok(Recyclable::Yes) => self.0.rename(&local(item), &local(&bin), false),
+                Ok(Recyclable::TooLarge) => Err(Error::because(Reason::TooLarge)),
+                Ok(Recyclable::NoBin) => Err(Error::unsupported()),
+                Err(e) => Err(e),
             };
             job.stats.add_items(u64::from(result.is_ok()));
             done.push(Recycled {
@@ -341,10 +376,13 @@ impl Lab {
         disk.add_dir(&at(r"D:\out"));
         cloud.add_dir(&at("s3://bucket/"));
         let backends = Backends::new();
-        let (a, b) = (Arc::new(disk.clone()), Arc::new(Cloud(cloud.clone())));
+        let crowd = Arc::<Crowd>::default();
+        let (a, b) = (
+            Arc::new(disk.clone()),
+            Arc::new(Cloud(cloud.clone(), crowd.clone())),
+        );
         backends.register(Scheme::Local, move |_, _| Ok(a.clone()));
         backends.register(Scheme::S3, move |_, _| Ok(b.clone()));
-        let crowd = Arc::<Crowd>::default();
         let mut setup = Setup {
             backends,
             fast_ops: Arc::new(MemFast(disk.clone(), crowd.clone())),

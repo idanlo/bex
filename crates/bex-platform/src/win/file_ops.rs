@@ -14,10 +14,10 @@ use std::{
 };
 
 use bex_core::{
-    backend::{Sink, WriteOpts},
+    backend::{Meta, Sink, WriteOpts},
     entry::{Attrs, Entry, Time},
-    error::{Error, ErrorKind, Result},
-    job::{Cancel, JobCtl},
+    error::{Error, ErrorKind, Reason, Result},
+    job::JobCtl,
     name::NameRef,
     path::LocalPath,
 };
@@ -35,7 +35,7 @@ use windows::{
 };
 
 use super::{
-    disk::{attributes, open},
+    disk::{about, attributes, change, id, open},
     error, file_operation, pcwstr, places, text,
 };
 use crate::{AdminTask, DriveKind, FastOps, Owner, fast_ops::PARTIAL_SUFFIX};
@@ -90,36 +90,8 @@ impl FastOps for WindowsFileOps {
 
     fn is_link(&self, path: &LocalPath) -> Result<bool> {
         let file = open(path, FILE_READ_ATTRIBUTES.0, FILE_FLAG_OPEN_REPARSE_POINT)?;
-        let about = attributes(&file)?;
-        Ok(Attrs::from_windows(about.FileAttributes, about.ReparseTag).is_link())
-    }
-
-    fn finish_folder(&self, folder: &LocalPath, modified: Time, attrs: Attrs) -> Result<()> {
-        let file = open(
-            folder,
-            FILE_WRITE_ATTRIBUTES.0,
-            FILE_FLAG_OPEN_REPARSE_POINT,
-        )?;
-        // Those a program may set. The others say how the folder is stored, and belong to the old one.
-        const LOOK: Attrs = Attrs::READ_ONLY
-            .union(Attrs::HIDDEN)
-            .union(Attrs::SYSTEM)
-            .union(Attrs::ARCHIVE)
-            .union(Attrs::NOT_INDEXED);
-        let look = (attrs & LOOK).windows_bits();
-        set_basic(
-            &file,
-            FILE_BASIC_INFO {
-                LastWriteTime: modified.filetime(),
-                // 0 means "leave it".
-                FileAttributes: if look == 0 {
-                    0
-                } else {
-                    look | FILE_ATTRIBUTE_DIRECTORY.0
-                },
-                ..Default::default()
-            },
-        )
+        let (attributes, tag) = attributes(&file)?;
+        Ok(Attrs::from_windows(attributes, tag).is_link())
     }
 
     fn may_delete(&self, path: &LocalPath) -> Result<()> {
@@ -130,50 +102,57 @@ impl FastOps for WindowsFileOps {
         delete(path, true)
     }
 
-    fn set_read_only(&self, path: &LocalPath, on: bool) -> Result<()> {
+    fn delete_original(&self, path: &LocalPath, known: &Entry, copy: &LocalPath) -> Result<()> {
         let file = open(
             path,
-            FILE_READ_ATTRIBUTES.0 | FILE_WRITE_ATTRIBUTES.0,
+            DELETE.0 | FILE_READ_ATTRIBUTES.0,
             FILE_FLAG_OPEN_REPARSE_POINT,
         )?;
-        let old = attributes(&file)?.FileAttributes;
-        let new = if on {
-            old | FILE_ATTRIBUTE_READONLY.0
-        } else {
-            old & !FILE_ATTRIBUTE_READONLY.0
-        };
-        let info = FILE_BASIC_INFO {
-            FileAttributes: if new == 0 {
-                FILE_ATTRIBUTE_NORMAL.0
-            } else {
-                new
+        // Not `NotFound`, which would read as if the file itself had gone.
+        let copy = open(copy, FILE_READ_ATTRIBUTES.0, FILE_FLAG_OPEN_REPARSE_POINT).map_err(
+            |e| match e.kind() {
+                ErrorKind::NotFound => ErrorKind::Changed.into(),
+                _ => e,
             },
-            ..Default::default()
-        };
-        set_basic(&file, info)
+        )?;
+        if same_file(&file, &copy) {
+            return Err(ErrorKind::AlreadyExists.into());
+        }
+        let (now, copied) = (about(&file)?, about(&copy)?);
+        // The date of the copy tells that it was made of what is there now. FAT and some servers round it, so the
+        // listing counts as well.
+        let is = |entry: &Entry| (entry.size, entry.modified);
+        if now.size != copied.size || is(&now) != is(&copied) && is(&now) != is(known) {
+            return Err(ErrorKind::Changed.into());
+        }
+        // By the same handle, so there is no moment in between.
+        delete_open(&file, path, true)
     }
 
-    fn real_path(&self, path: &LocalPath) -> Result<LocalPath> {
-        let file = open(path, FILE_READ_ATTRIBUTES.0, FILE_FLAGS_AND_ATTRIBUTES(0))?;
-        let mut buffer = vec![0u16; 1024];
-        loop {
-            // SAFETY: the handle is open, and Windows is told the size of the buffer.
-            let length = unsafe {
-                GetFinalPathNameByHandleW(
-                    HANDLE(file.as_raw_handle()),
-                    &mut buffer,
-                    GETFINALPATHNAMEBYHANDLE_FLAGS(0),
-                )
-            } as usize;
-            if length == 0 {
-                return Err(error(windows::core::Error::from_thread()));
-            }
-            if let Some(found) = buffer.get(..length) {
-                return LocalPath::from_utf16(found)
-                    .ok_or_else(|| Error::other("Windows gave a path that isn't one"));
-            }
-            buffer.resize(length + 1, 0); // the length that is needed
+    fn is_same(&self, a: &LocalPath, b: &LocalPath) -> Result<bool> {
+        let (a, b) = (follow(a)?, follow(b)?);
+        let (a_path, b_path) = (real_path(&a)?, real_path(&b)?);
+        Ok(a_path.is_same(&b_path) || has_two_names(&a_path, &b_path) && same_file(&a, &b))
+    }
+
+    fn is_inside(&self, place: &LocalPath, folder: &LocalPath) -> Result<bool> {
+        let (at, folder) = (follow(place)?, follow(folder)?);
+        let (place, folder_path) = (real_path(&at)?, real_path(&folder)?);
+        if place.is_inside(&folder_path) {
+            return Ok(true);
         }
+        // Mostly they are on different disks, and one question to each has settled it.
+        if !has_two_names(&place, &folder_path) || !same_volume(&at, &folder) {
+            return Ok(false);
+        }
+        let mut above = Some(place);
+        while let Some(at) = above {
+            if same_file(&follow(&at)?, &folder) {
+                return Ok(true);
+            }
+            above = at.parent();
+        }
+        Ok(false)
     }
 
     fn used_by(&self, path: &LocalPath) -> Vec<String> {
@@ -206,23 +185,6 @@ impl WindowsFileOps {
         };
         copy(from, size, attrs, to, replace, &mut step)
     }
-}
-
-/// Copies a file for `Backend::copy_native`, which has a flag and no pause.
-pub fn copy_native(
-    from: &LocalPath,
-    to: &LocalPath,
-    replace: bool,
-    cancel: &Cancel,
-    progress: OnProgress<'_>,
-) -> Result<()> {
-    let (size, attrs) = size_and_attributes(from)?;
-    copy(from, size, attrs, to, replace, &mut |bytes| {
-        if cancel.is_cancelled() {
-            return ControlFlow::Break(());
-        }
-        progress(bytes)
-    })
 }
 
 fn size_and_attributes(path: &LocalPath) -> Result<(u64, Attrs)> {
@@ -421,7 +383,7 @@ pub fn rename(from: &LocalPath, to: &LocalPath, replace: bool) -> Result<()> {
     }
     let is_folder = source
         .and_then(|file| attributes(&file))
-        .is_ok_and(|a| a.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0);
+        .is_ok_and(|a| a.0 & FILE_ATTRIBUTE_DIRECTORY.0 != 0);
     if is_folder && may_create_in(to) {
         return Err(Error::from_windows(ERROR_SHARING_VIOLATION.0));
     }
@@ -454,15 +416,15 @@ fn can_replace(path: &LocalPath) -> Result<()> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()), // gone meanwhile, so nothing is in the way
         Err(e) => return Err(e),
     };
-    let about = attributes(&file)?.FileAttributes;
-    if about & (FILE_ATTRIBUTE_READONLY.0 | FILE_ATTRIBUTE_DIRECTORY.0) != 0 {
-        return Err(Error::from_windows(ERROR_ACCESS_DENIED.0));
+    let about = attributes(&file)?.0;
+    let refused = Error::from_windows(ERROR_ACCESS_DENIED.0);
+    if about & FILE_ATTRIBUTE_DIRECTORY.0 != 0 {
+        return Err(refused);
+    }
+    if about & FILE_ATTRIBUTE_READONLY.0 != 0 {
+        return Err(refused.with_reason(Reason::ReadOnly));
     }
     Ok(())
-}
-
-fn set_basic(file: &OwnedHandle, info: FILE_BASIC_INFO) -> Result<()> {
-    set(file, FileBasicInfo, &info)
 }
 
 /// Sets one of the fixed-size information classes. `T` has to be its structure, which the callers in this file see to.
@@ -487,6 +449,11 @@ pub fn delete(path: &LocalPath, also_read_only: bool) -> Result<()> {
         DELETE.0 | FILE_READ_ATTRIBUTES.0,
         FILE_FLAG_OPEN_REPARSE_POINT,
     )?;
+    delete_open(&file, path, also_read_only)
+}
+
+/// Deletes what is open. `path` is where it is.
+fn delete_open(file: &OwnedHandle, path: &LocalPath, also_read_only: bool) -> Result<()> {
     // POSIX: the name is gone at once, even if somebody still reads the file. Without it, the folder around it could
     // not be deleted until they stop.
     let mut flags = FILE_DISPOSITION_FLAG_DELETE.0 | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS.0;
@@ -496,22 +463,22 @@ pub fn delete(path: &LocalPath, also_read_only: bool) -> Result<()> {
     let info = FILE_DISPOSITION_INFO_EX {
         Flags: FILE_DISPOSITION_INFO_EX_FLAGS(flags),
     };
-    let modern = set(&file, FileDispositionInfoEx, &info);
+    let modern = set(file, FileDispositionInfoEx, &info);
     let refused = match modern {
         Ok(()) => return Ok(()),
         // FAT, and servers that don't know the call.
         Err(e) if matches!(e.code(), Some(1 | 50 | 87 | 124)) => {
-            let about = attributes(&file)?.FileAttributes;
+            let about = attributes(file)?.0;
             let read_only = about & FILE_ATTRIBUTE_READONLY.0 != 0;
             if read_only && also_read_only {
-                WindowsFileOps.set_read_only(path, false)?;
+                set_read_only(path, false)?;
             }
             let info = FILE_DISPOSITION_INFO { DeleteFile: true };
-            match set(&file, FileDispositionInfo, &info) {
+            match set(file, FileDispositionInfo, &info) {
                 Ok(()) => return Ok(()),
                 Err(e) => {
                     if read_only && also_read_only {
-                        let _ = WindowsFileOps.set_read_only(path, true);
+                        let _ = set_read_only(path, true);
                     }
                     e
                 }
@@ -519,14 +486,34 @@ pub fn delete(path: &LocalPath, also_read_only: bool) -> Result<()> {
         }
         Err(e) => e,
     };
-    // We have the right to delete it, or it would not have been opened like this. So it is a program that runs.
-    let about = attributes(&file).map_or(0, |a| a.FileAttributes);
-    if refused.kind() == ErrorKind::AccessDenied
-        && about & (FILE_ATTRIBUTE_READONLY.0 | FILE_ATTRIBUTE_DIRECTORY.0) == 0
-    {
+    if refused.kind() != ErrorKind::AccessDenied {
+        return Err(refused);
+    }
+    // We have the right to delete it, or it would not have been opened like this. So it is read-only, or a program that
+    // runs.
+    let about = attributes(file).map_or(0, |a| a.0);
+    if about & FILE_ATTRIBUTE_READONLY.0 != 0 && !also_read_only {
+        return Err(refused.with_reason(Reason::ReadOnly));
+    }
+    if about & (FILE_ATTRIBUTE_READONLY.0 | FILE_ATTRIBUTE_DIRECTORY.0) == 0 {
         return Err(Error::from_windows(ERROR_SHARING_VIOLATION.0));
     }
     Err(refused)
+}
+
+fn set_read_only(path: &LocalPath, on: bool) -> Result<()> {
+    let (attributes, tag) = attributes(&open(
+        path,
+        FILE_READ_ATTRIBUTES.0,
+        FILE_FLAG_OPEN_REPARSE_POINT,
+    )?)?;
+    let mut attrs = Attrs::from_windows(attributes, tag);
+    attrs.set(Attrs::READ_ONLY, on);
+    let meta = Meta {
+        attrs: Some(attrs),
+        ..Meta::default()
+    };
+    change(path, &meta)
 }
 
 const MOUNT_POINT: u32 = 0xA000_0003;
@@ -534,7 +521,7 @@ const SYMLINK: u32 = 0xA000_000C;
 
 fn copy_link(from: &LocalPath, to: &LocalPath) -> Result<()> {
     let source = open(from, FILE_READ_ATTRIBUTES.0, FILE_FLAG_OPEN_REPARSE_POINT)?;
-    let is_folder = attributes(&source)?.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+    let is_folder = attributes(&source)?.0 & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
     let mut data = vec![0u8; MAXIMUM_REPARSE_DATA_BUFFER_SIZE as usize];
     let mut length = 0;
     // SAFETY: Windows writes at most as many bytes as the buffer has.
@@ -632,6 +619,68 @@ fn symlink_target(data: &[u8]) -> Option<Vec<u16>> {
     }
     units.push(0);
     Some(units)
+}
+
+/// Opens what a path leads to, for questions about it.
+fn follow(path: &LocalPath) -> Result<OwnedHandle> {
+    open(path, FILE_READ_ATTRIBUTES.0, FILE_FLAGS_AND_ATTRIBUTES(0))
+}
+
+/// The path of an open file with links, mapped letters and substituted drives resolved.
+fn real_path(file: &OwnedHandle) -> Result<LocalPath> {
+    let mut buffer = vec![0u16; 1024];
+    loop {
+        // SAFETY: the handle is open, and Windows is told the size of the buffer.
+        let length = unsafe {
+            GetFinalPathNameByHandleW(
+                HANDLE(file.as_raw_handle()),
+                &mut buffer,
+                GETFINALPATHNAMEBYHANDLE_FLAGS(0),
+            )
+        } as usize;
+        if length == 0 {
+            return Err(error(windows::core::Error::from_thread()));
+        }
+        if let Some(found) = buffer.get(..length) {
+            return LocalPath::from_utf16(found)
+                .ok_or_else(|| Error::other("Windows gave a path that isn't one"));
+        }
+        buffer.resize(length + 1, 0); // the length that is needed
+    }
+}
+
+/// Whether two real paths could still lead to one place: `\\server\x`, `\\server.company.com\x` and `\\10.0.0.7\x` do,
+/// and so does the drive behind a share of this PC. On one root, the paths have settled it.
+fn has_two_names(a: &LocalPath, b: &LocalPath) -> bool {
+    (a.is_unc() || b.is_unc()) && !a.root().is_same(&b.root())
+}
+
+fn same_volume(a: &OwnedHandle, b: &OwnedHandle) -> bool {
+    match (id(a), id(b)) {
+        (Ok(a), Ok(b)) => a.0 == b.0,
+        _ => old_id(a).zip(old_id(b)).is_some_and(|(a, b)| a.0 == b.0),
+    }
+}
+
+/// Whether two open files are the same one. Servers pass on the numbers of their disk. A cloned disk has the same ones,
+/// but then only a file that nobody has touched since would be mistaken for the other.
+fn same_file(a: &OwnedHandle, b: &OwnedHandle) -> bool {
+    let same_id = match (id(a), id(b)) {
+        (Ok(a), Ok(b)) => a == b && a.1.get() != 0,
+        // Older servers know only the shorter ones.
+        _ => old_id(a).is_some_and(|a| a.1 != 0 && Some(a) == old_id(b)),
+    };
+    let is = |file| about(file).map(|e| (e.kind, e.size, e.modified, e.created));
+    same_id && matches!((is(a), is(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Serial number of the volume, and the file's index on it.
+fn old_id(file: &OwnedHandle) -> Option<(u32, u64)> {
+    let mut answer = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open, and the structure is the one this call fills.
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut answer) }.ok()?;
+    let index = (answer.nFileIndexHigh as u64) << 32 | answer.nFileIndexLow as u64;
+    Some((answer.dwVolumeSerialNumber, index))
 }
 
 fn used_by(path: &LocalPath) -> Vec<String> {
@@ -755,5 +804,175 @@ impl Drop for FileSink {
         if self.partial != self.to {
             let _ = delete(&self.partial, true);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    struct Temp(tempfile::TempDir);
+
+    impl Temp {
+        fn new() -> Self {
+            Self(tempfile::tempdir().unwrap())
+        }
+
+        fn at(&self, name: &str) -> LocalPath {
+            LocalPath::from_path(&self.0.path().join(name)).unwrap()
+        }
+
+        fn file(&self, name: &str, content: &str) -> LocalPath {
+            let at = self.at(name);
+            fs::write(at.to_path_buf(), content).unwrap();
+            at
+        }
+    }
+
+    fn entry(path: &LocalPath) -> Entry {
+        about(&follow(path).unwrap()).unwrap()
+    }
+
+    fn text(path: &LocalPath) -> Option<String> {
+        fs::read_to_string(path.to_path_buf()).ok()
+    }
+
+    fn copy_of(from: &LocalPath, to: &LocalPath, replace: bool) -> Result<()> {
+        WindowsFileOps.copy(from, to, replace, &JobCtl::new(), &mut |_| {
+            ControlFlow::Continue(())
+        })
+    }
+
+    #[test]
+    fn an_original_goes_only_if_the_copy_is_complete() {
+        let t = Temp::new();
+        let (from, to) = (t.file("a.txt", "one"), t.at("b.txt"));
+        let known = entry(&from);
+        let delete = || WindowsFileOps.delete_original(&from, &known, &to);
+        assert_eq!(delete().unwrap_err().kind(), ErrorKind::Changed, "no copy");
+        t.file("b.txt", "on");
+        assert_eq!(delete().unwrap_err().kind(), ErrorKind::Changed, "a part");
+        copy_of(&from, &to, true).unwrap();
+        fs::write(from.to_path_buf(), "two").unwrap();
+        assert_eq!(delete().unwrap_err().kind(), ErrorKind::Changed, "saved");
+        assert_eq!(text(&from).as_deref(), Some("two"));
+        // The date of a copy of what is there now is that of the original, whatever the listing said.
+        copy_of(&from, &to, true).unwrap();
+        delete().unwrap();
+        assert_eq!((text(&from), text(&to)), (None, Some("two".into())));
+        // One file with two paths.
+        let itself = WindowsFileOps.delete_original(&to, &entry(&to), &to);
+        assert_eq!(itself.unwrap_err().kind(), ErrorKind::AlreadyExists);
+        assert!(text(&to).is_some());
+    }
+
+    #[test]
+    fn one_item_with_two_paths() {
+        let t = Temp::new();
+        let file = t.file("a.txt", "x");
+        fs::hard_link(file.to_path_buf(), t.at("hard.txt").to_path_buf()).unwrap();
+        let is_same = |a: &LocalPath, b: &LocalPath| WindowsFileOps.is_same(a, b).unwrap();
+        assert!(is_same(&file, &t.at("A.TXT")));
+        assert!(!is_same(&file, &t.at("hard.txt")), "they are two names");
+        fs::create_dir_all(t.at(r"in\deep").to_path_buf()).unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([t.0.path().join("link"), t.0.path().join("in")])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let is_inside = |a: &str, b: &str| WindowsFileOps.is_inside(&t.at(a), &t.at(b)).unwrap();
+        assert!(is_same(&t.at("in"), &t.at("link")));
+        assert!(is_inside(r"link\deep", "in") && is_inside("in", "link"));
+        assert!(!is_inside("in", r"link\deep"));
+        assert!(WindowsFileOps.is_same(&file, &t.at("nope")).is_err());
+    }
+
+    /// The administrative share is this disk under another name. Where it can't be reached there is nothing to test.
+    #[test]
+    fn a_share_of_this_pc_is_this_disk() {
+        let t = Temp::new();
+        let file = t.file("a.txt", "x");
+        let other = t.file("b.txt", "x");
+        fs::create_dir_all(t.at(r"in\deep").to_path_buf()).unwrap();
+        let share = |path: &LocalPath, server: &str| {
+            let text = path.display().into_owned();
+            LocalPath::parse(&format!(r"\\{server}\{}${}", &text[..1], &text[2..])).unwrap()
+        };
+        let there = share(&file, "localhost");
+        if let Err(e) = follow(&there) {
+            eprintln!("skipped, there is no {there}: {e}");
+            return;
+        }
+        let is_same = |a: &LocalPath, b: &LocalPath| WindowsFileOps.is_same(a, b).unwrap();
+        assert!(is_same(&file, &there));
+        assert!(is_same(&there, &share(&file, "127.0.0.1")));
+        assert!(!is_same(&other, &there));
+        let inside = |place: LocalPath| WindowsFileOps.is_inside(&place, &t.at("in")).unwrap();
+        assert!(inside(share(&t.at(r"in\deep"), "localhost")));
+        assert!(!inside(share(&t.at(""), "localhost")));
+        // Moving it "to the share" would delete the only one.
+        let refused = WindowsFileOps.delete_original(&file, &entry(&file), &there);
+        assert_eq!(refused.unwrap_err().kind(), ErrorKind::AlreadyExists);
+        assert!(text(&file).is_some());
+    }
+
+    #[test]
+    fn a_read_only_file_is_not_replaced_and_not_deleted() {
+        let t = Temp::new();
+        let (new, old) = (t.file("new.txt", "new"), t.file("old.txt", "old"));
+        set_read_only(&old, true).unwrap();
+        let options = WriteOpts {
+            replace: true,
+            ..WriteOpts::default()
+        };
+        for refused in [
+            copy_of(&new, &old, true),
+            rename(&new, &old, true),
+            FileSink::create(&old, &options).map(drop),
+            delete(&old, false),
+        ] {
+            let e = refused.unwrap_err();
+            assert_eq!(
+                (e.kind(), e.reason()),
+                (ErrorKind::AccessDenied, Some(Reason::ReadOnly))
+            );
+        }
+        assert_eq!(text(&old).as_deref(), Some("old"));
+        set_read_only(&old, false).unwrap();
+        rename(&new, &old, true).unwrap();
+        assert_eq!(text(&old).as_deref(), Some("new"));
+        set_read_only(&old, true).unwrap();
+        delete(&old, true).unwrap();
+        assert_eq!(fs::read_dir(t.0.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_file_appears_when_it_is_complete() {
+        let t = Temp::new();
+        let at = t.at("a.txt");
+        let options = WriteOpts {
+            size_hint: Some(2 << 20),
+            modified: Some(Time::from_unix(1_000_000_000, 0)),
+            ..WriteOpts::default()
+        };
+        let names = || fs::read_dir(t.0.path()).unwrap().count();
+        let mut sink = Box::new(FileSink::create(&at, &options).unwrap());
+        sink.write_all(b"less than was said").unwrap();
+        assert_eq!((text(&at), names()), (None, 1));
+        sink.commit().unwrap();
+        assert_eq!(text(&at).as_deref(), Some("less than was said"));
+        assert_eq!(entry(&at).modified, Time::from_unix(1_000_000_000, 0));
+        assert_eq!(
+            FileSink::create(&at, &options)
+                .map(drop)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::AlreadyExists
+        );
+        drop(FileSink::create(&t.at("b.txt"), &options).unwrap());
+        assert_eq!(names(), 1, "one that is given up leaves nothing");
     }
 }
