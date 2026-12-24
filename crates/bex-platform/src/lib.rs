@@ -36,12 +36,13 @@ mod format;
 #[cfg(any(windows, test))]
 mod hdrop;
 mod images;
+pub mod legacy;
 mod listing;
 #[cfg(any(windows, test))]
 mod manifest;
-mod pixels;
 #[cfg(any(windows, test))]
 mod notices;
+mod pixels;
 mod places;
 #[cfg(any(windows, test))]
 mod pool;

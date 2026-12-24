@@ -321,7 +321,9 @@ mod tests {
             .unwrap();
         assert!(disk.delete(&at("d")).is_err());
         let failed = disk
-            .delete_many(&[at("d"), at("nope")], &Cancel::new(), &mut |_, _| ControlFlow::Continue(()))
+            .delete_many(&[at("d"), at("nope")], &Cancel::new(), &mut |_, _| {
+                ControlFlow::Continue(())
+            })
             .unwrap();
         assert_eq!((failed.len(), failed[0].1.kind()), (1, ErrorKind::NotFound));
         assert!(names().is_empty());

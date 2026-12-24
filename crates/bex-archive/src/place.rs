@@ -1,0 +1,340 @@
+//! The last step of an extraction: from a hidden folder to where the files belong.
+//!
+//! Until then nothing is visible, so cancelling or failing means deleting one folder.
+
+use std::{
+    collections::HashMap,
+    fs::{self, File, Metadata, TryLockError},
+    io,
+    path::Path,
+    thread,
+    time::Duration,
+};
+
+use bex_core::{
+    entry::{Attrs, Entry, Time},
+    error::{Error, ErrorKind, Result},
+    name::Name,
+    path::LocalPath,
+};
+use bex_platform::legacy::{move_new, set_hidden};
+
+use crate::{
+    names::numbered,
+    options::{Ask, Conflict, Resolution},
+    problem::{Problems, Why},
+};
+
+/// A hidden folder next to where the files will go, so that moving them is one step. Deleted when this is dropped.
+pub(crate) struct Staging {
+    outer: LocalPath,
+    files: LocalPath,
+    /// Says that somebody is still using it. The folder of a Bex that crashed has none, and can go.
+    lock: Option<File>,
+}
+
+const LOCK: &str = "in use";
+
+impl Staging {
+    /// Creates `.<name>.bex-partial` in a folder.
+    pub fn create(folder: &LocalPath, name: &str) -> Result<Self> {
+        for number in 1..100 {
+            let name = match number {
+                1 => format!(".{name}.bex-partial"),
+                _ => format!(".{name} ({number}).bex-partial"),
+            };
+            let outer = join(folder, &name)?;
+            match fs::create_dir(outer.to_path_buf()) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    if !is_abandoned(&outer) {
+                        continue;
+                    }
+                    remove(&outer);
+                    if fs::create_dir(outer.to_path_buf()).is_err() {
+                        continue;
+                    }
+                }
+                Err(e) => return Err(Error::from(e).at(&folder.clone().into())),
+            }
+            let mut staging = Self {
+                files: join(&outer, "files")?,
+                outer,
+                lock: None,
+            };
+            let lock = File::create(join(&staging.outer, LOCK)?.to_path_buf())?;
+            // Shares without locks exist. There, a folder left by a crash stays.
+            let _ = lock.try_lock();
+            staging.lock = Some(lock);
+            fs::create_dir(staging.files.to_path_buf())?;
+            if let Err(e) = set_hidden(&staging.outer, true) {
+                log::debug!("the folder for a running extraction stays visible: {e}");
+            }
+            return Ok(staging);
+        }
+        Err(ErrorKind::AlreadyExists.into())
+    }
+
+    /// Where the files go.
+    pub fn files(&self) -> &LocalPath {
+        &self.files
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        self.lock = None;
+        remove(&self.outer);
+    }
+}
+
+fn is_abandoned(staging: &LocalPath) -> bool {
+    let Ok(lock) = join(staging, LOCK) else {
+        return false;
+    };
+    match File::open(lock.to_path_buf()) {
+        Ok(lock) => !matches!(lock.try_lock(), Err(TryLockError::WouldBlock)),
+        // Made this very moment by somebody else, or left between two steps. Only time tells.
+        Err(_) => fs::metadata(staging.to_path_buf())
+            .and_then(|metadata| metadata.modified())
+            .is_ok_and(|made| {
+                made.elapsed()
+                    .is_ok_and(|age| age > Duration::from_secs(60))
+            }),
+    }
+}
+
+/// Deletes a folder with everything in it. Defender or the search indexer may still be looking at files that were just
+/// written.
+fn remove(folder: &LocalPath) {
+    let path = folder.to_path_buf();
+    let removed = patiently(|| match fs::remove_dir_all(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => Ok(other?),
+    });
+    if let Err(e) = removed {
+        log::warn!("the folder of an unfinished extraction could not be deleted: {e}");
+    }
+}
+
+fn join(folder: &LocalPath, name: &str) -> Result<LocalPath> {
+    folder.join(name).ok_or_else(|| ErrorKind::TooLong.into())
+}
+
+/// Tries for about two seconds while somebody else has the file open.
+fn patiently<T>(mut step: impl FnMut() -> Result<T>) -> Result<T> {
+    let mut wait = Duration::from_millis(10);
+    loop {
+        match step() {
+            Err(e) if is_busy(&e) && wait < Duration::from_secs(1) => {
+                thread::sleep(wait);
+                wait *= 2;
+            }
+            done => return done,
+        }
+    }
+}
+
+/// Windows says "access denied" for a folder in which somebody has a file open.
+fn is_busy(e: &Error) -> bool {
+    // ERROR_DIR_NOT_EMPTY: files that are being deleted are still there until the last one closes them.
+    matches!(e.kind(), ErrorKind::AccessDenied | ErrorKind::InUse) || e.code() == Some(145)
+}
+
+/// What the disk says about a file, for showing it next to another one.
+pub(crate) fn entry_of(name: &str, metadata: &Metadata) -> Entry {
+    let modified = metadata.modified().map_or(Time::UNKNOWN, Time::from);
+    #[cfg(windows)]
+    let attrs = {
+        use std::os::windows::fs::MetadataExt;
+        Attrs::from_windows(metadata.file_attributes(), 0)
+    };
+    #[cfg(not(windows))]
+    let attrs = Attrs::empty();
+    let entry = if metadata.is_dir() {
+        Entry::folder(Name::from(name))
+    } else {
+        Entry::file(Name::from(name), metadata.len())
+    };
+    Entry {
+        modified,
+        attrs: entry.attrs | attrs,
+        ..entry
+    }
+}
+
+/// What the person wants for things that are in the way, by the path that is taken.
+#[derive(Default)]
+pub(crate) struct Decisions(HashMap<LocalPath, Resolution>);
+
+impl Decisions {
+    /// Asks about everything that hasn't been decided yet, at once. `Cancelled` if the answer is "never mind".
+    pub fn ask(&mut self, conflicts: Vec<Conflict>, ask: &dyn Ask) -> Result<()> {
+        if conflicts.is_empty() {
+            return Ok(());
+        }
+        let answers = ask.conflicts(&conflicts).ok_or_else(Error::cancelled)?;
+        // Skipping is what loses nothing, if there are too few answers.
+        let answers = answers
+            .into_iter()
+            .chain(std::iter::repeat(Resolution::Skip));
+        for (conflict, answer) in conflicts.into_iter().zip(answers) {
+            let both_files =
+                !conflict.new.kind.is_container() && !conflict.existing.kind.is_container();
+            // A file can't take the place of a folder without deleting what is in the folder.
+            let answer = match answer {
+                Resolution::Replace if !both_files => Resolution::KeepBoth,
+                answer => answer,
+            };
+            self.0.insert(conflict.path, answer);
+        }
+        Ok(())
+    }
+
+    pub fn get(&self, path: &LocalPath) -> Option<Resolution> {
+        self.0.get(path).copied()
+    }
+}
+
+/// What came of it.
+#[derive(Default)]
+pub(crate) struct Placed {
+    pub created: Vec<LocalPath>,
+    pub replaced: Vec<LocalPath>,
+    pub problems: Problems,
+}
+
+/// Moves a folder to a place where nothing is yet.
+pub(crate) fn place_folder(from: &LocalPath, to: LocalPath, placed: &mut Placed) -> Result<()> {
+    match patiently(|| move_new(from, &to)) {
+        Ok(()) => {
+            placed.created.push(to);
+            Ok(())
+        }
+        Err(e) if is_busy(&e) => {
+            // Somebody has a file in it open, which holds the folder but not the other files.
+            fs::create_dir(to.to_path_buf()).map_err(|e| Error::from(e).at(&to.clone().into()))?;
+            placed.created.push(to.clone());
+            let mut inside = Placed::default();
+            merge(from, &to, &Decisions::default(), &mut inside)?;
+            placed.problems.extend(inside.problems);
+            Ok(())
+        }
+        Err(e) => Err(e.at(&to.into())),
+    }
+}
+
+/// Finds what is in the way of the files in `from` when they go to `to`. Folders on both sides are merged.
+pub(crate) fn find_conflicts(
+    from: &LocalPath,
+    to: &LocalPath,
+    known: &Decisions,
+    found: &mut Vec<Conflict>,
+) -> Result<()> {
+    for (name, metadata) in children(from)? {
+        let target = join(to, &name)?;
+        let Ok(existing) = fs::symlink_metadata(target.to_path_buf()) else {
+            continue; // nothing there, or nothing we can see; moving will tell
+        };
+        if metadata.is_dir() && existing.is_dir() {
+            find_conflicts(&join(from, &name)?, &target, known, found)?;
+        } else if known.get(&target).is_none() {
+            found.push(Conflict {
+                path: target,
+                new: entry_of(&name, &metadata),
+                existing: entry_of(&name, &existing),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The names come from us, so they are text.
+fn children(folder: &LocalPath) -> Result<Vec<(String, Metadata)>> {
+    let mut all = Vec::new();
+    for child in fs::read_dir(folder.to_path_buf())? {
+        let child = child?;
+        all.push((
+            child.file_name().to_string_lossy().into_owned(),
+            child.metadata()?,
+        ));
+    }
+    // The order in which things are created is the one in which they are reported.
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(all)
+}
+
+/// Moves the contents of a folder into another one that exists. What can't be moved becomes a problem, because the
+/// rest is there already.
+pub(crate) fn merge(
+    from: &LocalPath,
+    to: &LocalPath,
+    decisions: &Decisions,
+    placed: &mut Placed,
+) -> Result<()> {
+    for (name, metadata) in children(from)? {
+        let source = join(from, &name)?;
+        let target = join(to, &name)?;
+        if let Err(e) = move_one(&source, &metadata, &target, &name, decisions, placed) {
+            let path = target.display().into_owned();
+            placed.problems.add(path, Why::Failed(e));
+        }
+    }
+    Ok(())
+}
+
+fn move_one(
+    source: &LocalPath,
+    metadata: &Metadata,
+    target: &LocalPath,
+    name: &str,
+    decisions: &Decisions,
+    placed: &mut Placed,
+) -> Result<()> {
+    if metadata.is_dir() && is_folder(&target.to_path_buf()) {
+        return merge(source, target, decisions, placed);
+    }
+    if metadata.is_dir() {
+        match place_folder(source, target.clone(), placed) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            other => return other,
+        }
+    } else {
+        match patiently(|| move_new(source, target)) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Ok(()) => {
+                placed.created.push(target.clone());
+                return Ok(());
+            }
+            other => return other,
+        }
+    }
+    // Something came there after the last question. Then nothing is lost by keeping both.
+    match decisions.get(target).unwrap_or(Resolution::KeepBoth) {
+        Resolution::Skip => Ok(()),
+        Resolution::Replace => {
+            patiently(|| Ok(fs::rename(source.to_path_buf(), target.to_path_buf())?))?;
+            placed.replaced.push(target.clone());
+            Ok(())
+        }
+        Resolution::KeepBoth => {
+            let folder = target.parent().ok_or(ErrorKind::NotFound)?;
+            for number in 2..10_000 {
+                let other = join(&folder, &numbered(name, number))?;
+                match patiently(|| move_new(source, &other)) {
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                    Ok(()) => {
+                        placed.created.push(other);
+                        return Ok(());
+                    }
+                    other => return other,
+                }
+            }
+            Err(ErrorKind::AlreadyExists.into())
+        }
+    }
+}
+
+fn is_folder(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
+}

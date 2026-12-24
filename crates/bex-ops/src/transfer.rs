@@ -68,13 +68,10 @@ fn copy_elsewhere(
     let to = sides.to.as_ref().ok_or_else(Error::unsupported)?;
     // Within S3 the content doesn't have to come here.
     if item.from.scheme() == target.scheme() {
-        let copied = sides.from.copy_native(
-            &item.from,
-            target,
-            item.replace,
-            job.cancel_flag(),
-            count,
-        );
+        let copied =
+            sides
+                .from
+                .copy_native(&item.from, target, item.replace, job.cancel_flag(), count);
         match copied {
             Err(e) if e.kind() == ErrorKind::Unsupported => {}
             other => return other,

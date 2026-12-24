@@ -22,7 +22,7 @@ use bex_core::{
     testing::{MemBackend, at},
 };
 use bex_ops::*;
-use bex_platform::{FastOps, RecycleBin, Recyclable, Recycled};
+use bex_platform::{FastOps, Recyclable, RecycleBin, Recycled};
 
 pub const LONG: Duration = Duration::from_secs(20);
 

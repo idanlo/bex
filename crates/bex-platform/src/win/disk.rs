@@ -369,9 +369,9 @@ impl Backend for LocalBackend {
                     {
                         // Either it is a file, which can be opened like a folder but not listed, or this file system
                         // doesn't know the class.
-                        if attributes(&handle).is_ok_and(|a| {
-                            a.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0
-                        }) {
+                        if attributes(&handle)
+                            .is_ok_and(|a| a.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0)
+                        {
                             return Err(Error::from_windows(ERROR_DIRECTORY.0).at(at));
                         }
                         if class == Class::Extended {
@@ -491,7 +491,8 @@ impl Backend for LocalBackend {
         cancel: &Cancel,
         progress: &mut dyn FnMut(u64) -> ControlFlow<()>,
     ) -> Result<()> {
-        file_ops::copy_native(path(from)?, path(to)?, replace, cancel, progress).map_err(|e| e.at(from))
+        file_ops::copy_native(path(from)?, path(to)?, replace, cancel, progress)
+            .map_err(|e| e.at(from))
     }
 }
 
@@ -522,7 +523,9 @@ impl LocalBackend {
                 })?;
                 for entry in &all {
                     match at.child(&entry.name, entry.kind) {
-                        Some(child) => self.delete_tree(&child, Some(entry), cancel, progress, failed)?,
+                        Some(child) => {
+                            self.delete_tree(&child, Some(entry), cancel, progress, failed)?
+                        }
                         None => failed.push((at.clone(), Error::from(ErrorKind::Other))),
                     }
                 }

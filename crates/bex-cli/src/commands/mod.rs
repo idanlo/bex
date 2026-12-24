@@ -3,13 +3,16 @@
 mod clip;
 mod drag;
 mod events;
+mod extract;
 mod files;
 mod format;
 mod icon;
 mod list;
+mod ls;
 mod menu;
 mod open;
 mod places;
+mod read;
 mod secret;
 mod sortcheck;
 mod stat;
@@ -17,6 +20,7 @@ mod sys;
 mod thumb;
 mod typename;
 mod watch;
+mod zip;
 
 use crate::Command;
 
@@ -49,6 +53,10 @@ pub const COMMANDS: &[Command] = &[
     files::NEWFILE,
     files::UNDO,
     files::REDO,
+    ls::COMMAND,
+    read::COMMAND,
+    extract::COMMAND,
+    zip::COMMAND,
 ];
 
 /// Milliseconds with one decimal more than anyone needs.

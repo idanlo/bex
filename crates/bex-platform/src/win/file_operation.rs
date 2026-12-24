@@ -30,7 +30,7 @@ use windows::{
 };
 
 use super::{error, file_ops, pcwstr, places, text};
-use crate::{AdminTask, DriveKind, Owner, RecycleBin, Recyclable, Recycled, fast_ops::FastOps};
+use crate::{AdminTask, DriveKind, Owner, Recyclable, RecycleBin, Recycled, fast_ops::FastOps};
 
 /// The recycle bins of the drives of this computer.
 pub struct WindowsRecycleBin;
