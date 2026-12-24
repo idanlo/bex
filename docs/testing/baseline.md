@@ -1,0 +1,79 @@
+# Baseline: the foundation without its engines
+
+What Bex costs before the Files tab, the operations, previews and the other engines are in it. Measure again after every
+large merge and add a column, so that a slower start or a frame that never ends is found on the day it arrives.
+
+Measured on 2026-12-24, commit `1f3f743`, release builds, in the VM "Bex Lane 4" (Windows 11 ARM64 build 26100, 4 vCPU,
+6 GB, on a Mac with an M4 Pro). **The Mac was busy**: other builds kept its load at 19 to 23 on 12 cores the whole time. The
+times are upper bounds and spread by a factor of three; idle, memory and sizes are not affected. They say nothing about
+an Intel PC.
+
+| | ARM64 | x86-64, emulated | Target (architecture.md, section 1) |
+| --- | --- | --- | --- |
+| Process start to first frame, median | **181 ms** of 13 starts (111 to 673) | 176 ms of 3 (119 to 554) | 150 ms, with a folder's first rows |
+| Processor time while idle | **0.0 ms in 20 s**, twice | 0.0 ms in 10 s | 0 |
+| Working set, window on Home | **46.9 MB** | 51.9 MB | 60 MB with 1,000 items |
+| of it private / committed | 6.0 / 31.5 MB | 12.3 / 39.2 MB | |
+| Threads / handles when idle | 12 / 365 | 12 / 401 | |
+| Working set with 100,000 items open, scrolled to the end | 67.1 MB (49.7 MB committed) | not measured | 120 MB |
+| `bex.exe` | **14,106,624 bytes** (13.5 MB) | 16,174,592 bytes (15.4 MB) | |
+| `bex-cli.exe` | 876,544 bytes | 954,880 bytes | |
+
+## Where the start goes
+
+Medians of the 13 ARM64 starts. The first frame already shows the real folders and drives; the free space follows with the
+"drive answered" marks, 25 to 250 ms later.
+
+| Part | Time | |
+| --- | --- | --- |
+| Windows creates the process, until `main` | 25 ms | 16 to 46 |
+| Until GPUI is ready | 106 ms | 45 to 562. GPUI creates its Direct3D device here, and every start over 300 ms lost its time here |
+| Window created and first frame drawn | 47 ms | 33 to 76 |
+
+Four more starts of commit `57509f1` on "Windows" (lane 1), with the Mac at a load of 30 to 50, took 225, 246, 710 and
+878 ms. The last two were 596 and 815 ms from `main` to GPUI ready, and as quick as the others after that. Idle and memory
+were the same as in the table.
+
+Settings cost nothing: a thread has read them 0.2 to 2.3 ms after `main`, long before GPUI asks.
+
+The target of 150 ms was met by 3 of 13 starts, and the first rows of a folder are not in it yet. The part that is ours is
+the smaller one. Measure on a quiet Mac, and on a PC, before working on it.
+
+## Listing a folder
+
+`C:\BexTest\many-100k`, 100,000 files with mixed names, in natural order, through `DirEngine`, without a window. The folder
+had been listed before, so Windows had it in memory.
+
+| | First rows ready (454 files) | Listed | Sorted and complete | Target |
+| --- | --- | --- | --- | --- |
+| ARM64, 10 times | median 1.5 ms (0.9 to 6.7) | 35 to 85 ms | median **69 ms** (52 to 95) | 50 ms / 300 ms |
+| ARM64, 5 times in the busiest minutes | 1.3 to 3.7 ms | 42 to 296 ms | 67 to 327 ms | |
+| x86-64, emulated, 3 times | 1.6 to 12.6 ms | 77 to 94 ms | 81 to 103 ms | |
+
+The process that lists it peaks at 31.6 MB. In the window, the placeholder tab had the whole folder 122 ms after its first
+rows. The time from the key press to the pixels was not measured.
+
+## The commands
+
+On the Mac:
+
+```text
+tools/build-win --release --stage bex-release
+tools/build-win --release --x64 --stage foundation-x64
+tools/vm/lane acquire --owner <task>
+```
+
+In the VM. [`tools/vm/measure.ps1`](../../tools/vm/measure.ps1) starts the build several times with `BEX_PERF=1`, an empty
+data folder and `-NoFocus`, prints the marks of each start, then leaves the last process alone and prints what it used.
+
+```text
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File Z:\bex\tools\vm\measure.ps1 -Stage bex-release -Runs 5
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File Z:\bex\tools\vm\measure.ps1 -Stage bex-release -Runs 8
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File Z:\bex\tools\vm\measure.ps1 -Stage foundation-x64 -Runs 3 -IdleSeconds 10 -Env "BEX_THEME=dark"
+
+cd C:\dev\run\bex-release
+.\bex-cli.exe list --time --repeat 10 C:\BexTest\many-100k | Select-String '^time'
+```
+
+Nothing may read the window meanwhile: no `vmpal_tree`, and `vmpal_act` only with `"observe": "none"`. The first read turns
+accessibility on until the process ends, and Bex then builds that tree with every frame.
