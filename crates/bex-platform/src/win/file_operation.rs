@@ -22,6 +22,7 @@ use bex_core::{
     name::{Name, NameRef},
     path::LocalPath,
 };
+use parking_lot::Mutex;
 use windows::{
     Win32::{
         Foundation::*,
@@ -37,7 +38,7 @@ use windows::{
         },
         UI::Shell::*,
     },
-    core::{HRESULT, Interface, PCWSTR, Ref, implement, w},
+    core::{ComObject, HRESULT, Interface, PCWSTR, Ref, implement, w},
 };
 
 use super::{bin_folder::BinFolder, error, file_ops, pcwstr, places, text};
@@ -603,6 +604,10 @@ fn shell_error(e: windows::core::Error) -> Error {
 }
 
 /// Lets the shell do what needs an administrator. It asks with Windows' own prompt, once for all tasks.
+///
+/// If nobody answers for two minutes, the prompt goes away. Windows then leaves out the task it was at, asks again for
+/// the next one, and says of the whole that it went well. The same is true of a file in use or a full disk. So only what
+/// Windows says about each task counts, and whatever it says nothing about has not been done.
 pub fn as_administrator(owner: Owner, tasks: &[AdminTask]) -> Result<Vec<Result<()>>> {
     in_apartment(|| {
         // SAFETY: COM is ready on this thread, and all objects stay on it.
@@ -622,31 +627,235 @@ pub fn as_administrator(owner: Owner, tasks: &[AdminTask]) -> Result<Vec<Result<
                 let _ = operation.SetOwnerWindow(HWND(owner.0 as *mut _));
             }
         }
-        let mut results: Vec<Result<()>> =
+        let queued: Vec<Result<ComObject<TaskSink>>> =
             tasks.iter().map(|task| queue(&operation, task)).collect();
         // SAFETY: as above.
         let performed = unsafe { operation.PerformOperations() };
         // SAFETY: as above.
         let aborted = unsafe { operation.GetAnyOperationsAborted() }.is_ok_and(|a| a.as_bool());
-        match performed {
-            Err(e) => {
-                let e = shell_error(e);
-                if e.is_cancelled() {
-                    return Err(e);
-                }
-                results
-                    .iter_mut()
-                    .filter(|r| r.is_ok())
-                    .for_each(|r| *r = Err(e.clone()));
+        log::debug!("as administrator: {performed:?}, aborted: {aborted}");
+        let whole = match performed {
+            Err(e) => Some(shell_error(e)),
+            Ok(()) if aborted => Some(Error::cancelled()),
+            Ok(()) => None,
+        };
+        let mut results: Vec<Result<()>> = tasks
+            .iter()
+            .zip(queued)
+            .map(|(task, sink)| {
+                TaskSink::outcome(&*sink?, whole.as_ref())?;
+                is_done(task)
+            })
+            .collect();
+        for (task, result) in tasks.iter().zip(&results) {
+            if let Err(e) = result {
+                log::info!("not done as administrator: {task:?}: {e}");
             }
-            Ok(()) if aborted => return Err(Error::cancelled()),
-            Ok(()) => {}
+        }
+        let refused = |result: &Result<()>| result.as_ref().is_err_and(Error::is_cancelled);
+        if results.iter().any(refused) {
+            if results.iter().all(Result::is_err) {
+                return Err(Error::cancelled());
+            }
+            // The prompt ran out, or somebody said no to a second one. What was done before that is done.
+            for result in results.iter_mut().filter(|result| refused(result)) {
+                *result = Err(ErrorKind::AccessDenied.into());
+            }
         }
         Ok(results)
     })
 }
 
-fn queue(operation: &IFileOperation, task: &AdminTask) -> Result<()> {
+/// Looks whether it is there, or gone. `None` if that can't be seen, for example without the rights for the folder.
+fn is_there(path: &LocalPath) -> Option<bool> {
+    match fs::symlink_metadata(path.to_path_buf()).map_err(Error::from) {
+        Ok(_) => Some(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
+}
+
+/// A look at the disk after Windows has said that it did a task. People delete their originals because we say so.
+fn is_done(task: &AdminTask) -> Result<()> {
+    let (gone, made) = match task {
+        AdminTask::Copy { into, name, .. }
+        | AdminTask::NewFolder { into, name }
+        | AdminTask::NewFile { into, name } => (None, into.join(name)),
+        AdminTask::Move {
+            from, into, name, ..
+        } => {
+            let to = into.join(name);
+            // `a.txt` renamed to `A.txt` is still there under its old name.
+            let same = to.as_ref().is_some_and(|to| folded(to) == folded(from));
+            ((!same).then_some(from), to)
+        }
+        AdminTask::Delete(path) => (Some(path), None),
+    };
+    let missing = made.is_some_and(|made| is_there(&made) == Some(false));
+    if missing || gone.is_some_and(|gone| is_there(gone) == Some(true)) {
+        log::warn!("Windows says it is done, and it is not: {task:?}");
+        return Err(ErrorKind::AccessDenied.into());
+    }
+    Ok(())
+}
+
+/// Hears from Windows what becomes of one task.
+#[implement(IFileOperationProgressSink)]
+struct TaskSink {
+    /// The item, or for a new one the folder it is made in. As the shell writes it, [`folded`].
+    item: String,
+    told: Mutex<Told>,
+}
+
+/// What Windows has said so far.
+#[derive(Default)]
+struct Told {
+    /// The item itself was done. That is also said of a folder with something in it that was not.
+    done: bool,
+    /// What failed, by its path: the item, or things in it. It can still work in a second try.
+    failed: HashMap<String, Error>,
+}
+
+impl TaskSink {
+    fn hear(&self, what: &str, item: Ref<IShellItem>, result: HRESULT) {
+        let path = item.as_ref().and_then(path_of);
+        let path = path.as_ref().map(folded).unwrap_or_default();
+        log::debug!("as administrator: {what} {path}: {:#010x}", result.0);
+        let mut told = self.told.lock();
+        match verdict(result) {
+            Ok(()) => {
+                told.done |= path == self.item;
+                told.failed.remove(&path);
+            }
+            Err(e) => _ = told.failed.insert(path, e),
+        }
+    }
+
+    /// `whole` is what is wrong with the operation as a whole. That is no news for a task that was done before.
+    fn outcome(&self, whole: Option<&Error>) -> Result<()> {
+        let told = self.told.lock();
+        // Said no in the middle of a folder: that is not what is wrong with the folder.
+        let failed = told.failed.values();
+        if let Some(e) = failed.max_by_key(|e| !e.is_cancelled()) {
+            return Err(e.clone());
+        }
+        match whole {
+            _ if told.done => Ok(()),
+            Some(e) => Err(e.clone()),
+            None => Err(ErrorKind::AccessDenied.into()),
+        }
+    }
+}
+
+/// Some of the codes for success say that nothing was done.
+fn verdict(result: HRESULT) -> Result<()> {
+    match result {
+        COPYENGINE_S_USER_IGNORED
+        | COPYENGINE_S_NOT_HANDLED
+        | COPYENGINE_S_USER_RETRY
+        | COPYENGINE_S_PENDING => {
+            Err(Error::new(ErrorKind::AccessDenied).with_code(result.0 as u32))
+        }
+        _ => result.ok().map_err(shell_error),
+    }
+}
+
+#[allow(non_snake_case)]
+impl IFileOperationProgressSink_Impl for TaskSink_Impl {
+    fn StartOperations(&self) -> Answer {
+        Ok(())
+    }
+    fn FinishOperations(&self, _: HRESULT) -> Answer {
+        Ok(())
+    }
+    fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Answer {
+        Ok(())
+    }
+    fn PostRenameItem(
+        &self,
+        _: u32,
+        item: Ref<IShellItem>,
+        _: &PCWSTR,
+        result: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> Answer {
+        self.hear("rename", item, result);
+        Ok(())
+    }
+    fn PreMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Answer {
+        Ok(())
+    }
+    fn PostMoveItem(
+        &self,
+        _: u32,
+        item: Ref<IShellItem>,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        result: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> Answer {
+        self.hear("move", item, result);
+        Ok(())
+    }
+    fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Answer {
+        Ok(())
+    }
+    fn PostCopyItem(
+        &self,
+        _: u32,
+        item: Ref<IShellItem>,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        result: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> Answer {
+        self.hear("copy", item, result);
+        Ok(())
+    }
+    fn PreDeleteItem(&self, _: u32, _: Ref<IShellItem>) -> Answer {
+        Ok(())
+    }
+    fn PostDeleteItem(
+        &self,
+        _: u32,
+        item: Ref<IShellItem>,
+        result: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> Answer {
+        self.hear("delete", item, result);
+        Ok(())
+    }
+    fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Answer {
+        Ok(())
+    }
+    fn PostNewItem(
+        &self,
+        _: u32,
+        folder: Ref<IShellItem>,
+        _: &PCWSTR,
+        _: &PCWSTR,
+        _: u32,
+        result: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> Answer {
+        self.hear("new in", folder, result);
+        Ok(())
+    }
+    fn UpdateProgress(&self, _: u32, _: u32) -> Answer {
+        Ok(())
+    }
+    fn ResetTimer(&self) -> Answer {
+        Ok(())
+    }
+    fn PauseTimer(&self) -> Answer {
+        Ok(())
+    }
+    fn ResumeTimer(&self) -> Answer {
+        Ok(())
+    }
+}
+
+fn queue(operation: &IFileOperation, task: &AdminTask) -> Result<ComObject<TaskSink>> {
     let wide = |name: &Name| {
         let mut units = name.as_ref().to_utf16();
         units.push(0);
@@ -673,43 +882,45 @@ fn queue(operation: &IFileOperation, task: &AdminTask) -> Result<()> {
     if !replace && target.is_some_and(|target| fs::symlink_metadata(target.to_path_buf()).is_ok()) {
         return Err(ErrorKind::AlreadyExists.into());
     }
+    let (AdminTask::Copy { from: at, .. }
+    | AdminTask::Move { from: at, .. }
+    | AdminTask::Delete(at)
+    | AdminTask::NewFolder { into: at, .. }
+    | AdminTask::NewFile { into: at, .. }) = task;
+    let item = shell_item(at)?;
+    let sink = ComObject::new(TaskSink {
+        item: folded(&path_of(&item).unwrap_or_else(|| at.clone())),
+        told: Mutex::default(),
+    });
+    let hears: IFileOperationProgressSink = sink.to_interface();
     // SAFETY: the texts end with a zero and are copied during the call, and all objects belong to this thread.
     unsafe {
         match task {
-            AdminTask::Copy {
-                from, into, name, ..
-            } => operation.CopyItem(
-                &shell_item(from)?,
-                &shell_item(into)?,
-                pcwstr(&wide(name)),
-                None,
-            ),
-            AdminTask::Move {
-                from, into, name, ..
-            } => operation.MoveItem(
-                &shell_item(from)?,
-                &shell_item(into)?,
-                pcwstr(&wide(name)),
-                None,
-            ),
-            AdminTask::Delete(path) => operation.DeleteItem(&shell_item(path)?, None),
-            AdminTask::NewFolder { into, name } => operation.NewItem(
-                &shell_item(into)?,
+            AdminTask::Copy { into, name, .. } => {
+                operation.CopyItem(&item, &shell_item(into)?, pcwstr(&wide(name)), &hears)
+            }
+            AdminTask::Move { into, name, .. } => {
+                operation.MoveItem(&item, &shell_item(into)?, pcwstr(&wide(name)), &hears)
+            }
+            AdminTask::Delete(_) => operation.DeleteItem(&item, &hears),
+            AdminTask::NewFolder { name, .. } => operation.NewItem(
+                &item,
                 FILE_ATTRIBUTE_DIRECTORY.0,
                 pcwstr(&wide(name)),
                 PCWSTR::null(),
-                None,
+                &hears,
             ),
-            AdminTask::NewFile { into, name } => operation.NewItem(
-                &shell_item(into)?,
+            AdminTask::NewFile { name, .. } => operation.NewItem(
+                &item,
                 FILE_ATTRIBUTE_NORMAL.0,
                 pcwstr(&wide(name)),
                 PCWSTR::null(),
-                None,
+                &hears,
             ),
         }
     }
-    .map_err(shell_error)
+    .map_err(shell_error)?;
+    Ok(sink)
 }
 
 #[cfg(test)]
@@ -940,6 +1151,70 @@ mod tests {
         // Explorer couldn't open these, not even in the bin.
         let odd = LocalPath::parse(r"\\?\C:\Windows\notes.").unwrap();
         assert_eq!(bin.can_recycle(&odd).unwrap(), Recyclable::NoBin);
+    }
+
+    #[test]
+    fn only_what_windows_says_was_done_is_done() {
+        let told = |done, failed: &[HRESULT]| {
+            let failed = failed.iter().map(|code| shell_error((*code).into()));
+            let failed = failed.enumerate().map(|(at, e)| (at.to_string(), e));
+            let told = Told {
+                done,
+                failed: failed.collect(),
+            };
+            TaskSink {
+                item: String::new(),
+                told: Mutex::new(told),
+            }
+        };
+        let (taken, no) = (
+            COPYENGINE_E_SHARING_VIOLATION_SRC,
+            COPYENGINE_E_USER_CANCELLED,
+        );
+        let kind = |sink: TaskSink, whole| sink.outcome(whole).map_err(|e| e.kind());
+        let stopped = Error::cancelled();
+        assert_eq!(kind(told(true, &[]), None), Ok(()));
+        // A later task was refused.
+        assert_eq!(kind(told(true, &[]), Some(&stopped)), Ok(()));
+        // Windows has said nothing about it, and that the whole went well.
+        let silent = kind(told(false, &[]), None);
+        assert_eq!(silent, Err(ErrorKind::AccessDenied));
+        let refused = kind(told(false, &[]), Some(&stopped));
+        assert_eq!(refused, Err(ErrorKind::Cancelled));
+        // A folder that is there, without one of its files.
+        let partly = kind(told(true, &[no, taken]), None);
+        assert_eq!(partly, Err(ErrorKind::InUse));
+        assert!(verdict(S_OK).is_ok() && verdict(COPYENGINE_S_DONT_PROCESS_CHILDREN).is_ok());
+        assert!(verdict(COPYENGINE_S_USER_IGNORED).is_err() && verdict(taken).is_err());
+    }
+
+    #[test]
+    fn a_look_at_the_disk_afterwards() {
+        let folder = tempfile::tempdir().unwrap();
+        let into = LocalPath::from_path(folder.path()).unwrap();
+        fs::write(folder.path().join("a.txt"), "a").unwrap();
+        fs::write(folder.path().join("b.txt"), "b").unwrap();
+        let at = |file: &str| into.join(file).unwrap();
+        let copy = |to: &str| AdminTask::Copy {
+            from: at("a.txt"),
+            into: into.clone(),
+            name: name(to),
+            replace: false,
+        };
+        let move_to = |from: &str, to: &str| AdminTask::Move {
+            from: at(from),
+            into: into.clone(),
+            name: name(to),
+            replace: false,
+        };
+        assert!(is_done(&copy("b.txt")).is_ok());
+        assert!(is_done(&copy("c.txt")).is_err());
+        assert!(is_done(&move_to("gone.txt", "b.txt")).is_ok());
+        assert!(is_done(&move_to("a.txt", "A.TXT")).is_ok(), "renamed");
+        assert!(is_done(&move_to("a.txt", "b.txt")).is_err(), "still there");
+        assert!(is_done(&move_to("gone.txt", "c.txt")).is_err());
+        assert!(is_done(&AdminTask::Delete(at("gone.txt"))).is_ok());
+        assert!(is_done(&AdminTask::Delete(at("a.txt"))).is_err());
     }
 
     #[test]
