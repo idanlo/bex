@@ -5,7 +5,9 @@
 #   tools/vm/lane release <n> [--owner NAME]   refuses a lane that NAME does not hold, and without --owner a lane
 #                                              that was acquired from another checkout
 #   tools/vm/lane touch <n> [--owner NAME]     keep a lock alive past 15 minutes; refuses a lane that
-#                                              has meanwhile gone to somebody else
+#                                              has meanwhile gone to somebody else. While others wait,
+#                                              a lane is yours for 20 minutes: the touch after that
+#                                              gives a last 5 minutes, and then it must be released
 #   tools/vm/lane status
 #
 # --lane N waits for that one VM: for work that needs something installed on only one of them.
@@ -15,11 +17,19 @@
 # A lane is a VM that nobody else is clicking in or changing files on. Take one for the minutes you
 # need it (stage, launch, drive, screenshot), then release it. Do not hold one while you think or build.
 # A lock older than 15 minutes without `touch` is treated as abandoned and can be taken over.
+#
+# Time on a lane is shared out while others wait. On 24 Dec five testers kept five of six lanes for
+# 35 minutes by touching them, and ten engineers with finished builds got none. So after MAX_HOLD
+# seconds a touch gives LAST_CALL more and says so, the next one is refused, and whoever gave a
+# lane back waits BACK_OFF seconds before taking one again, so that those who waited go first.
 set -euo pipefail
 
 ROOT="${BEX_LANES_DIR:-$HOME/.cache/bex/lanes}"
 FILE="${BEX_LANES_FILE:-$ROOT/lanes.tsv}"
 STALE_SECONDS=900
+MAX_HOLD=1200
+LAST_CALL=300
+BACK_OFF=60
 
 die() { echo "lane: $*" >&2; exit 1; }
 # Where the caller works. Engineers each work in their own git worktree, so this tells them apart
@@ -28,6 +38,38 @@ whereami() { git rev-parse --show-toplevel 2>/dev/null || pwd -P; }
 [ -f "$FILE" ] || die "no lanes file at $FILE"
 
 age() { echo $(( $(date +%s) - $(stat -f %m "$1") )); }
+
+# The owners that sit in `acquire` right now, other than the one named, one per line. Read from the
+# running commands: a waiting list in a file would outlive the waiters that were killed.
+others_waiting() {
+  { ps -axo command= 2>/dev/null || true; } | awk -v me="$1" '
+    /vm\/lane acquire/ && !/awk/ {
+      o = ""
+      for (i = 1; i < NF; i++) if ($i == "--owner") o = $(i + 1)
+      gsub(/[^A-Za-z0-9._-]/, "", o)
+      if (o != "" && o != me) seen[o] = 1
+    }
+    END { for (k in seen) print k }' | sort
+}
+
+# Seconds since the lane was acquired, 0 when that is not known.
+held_seconds() {
+  local s t
+  s="$(cat "$1/since" 2>/dev/null || true)"
+  t="$(date -j -f '%Y-%m-%d %H:%M:%S' "$s" +%s 2>/dev/null || true)"
+  if [[ "$t" =~ ^[0-9]+$ ]]; then echo $(( $(date +%s) - t )); else echo 0; fi
+}
+
+recent_file() { echo "$ROOT/recent/${1//[^A-Za-z0-9._-]/_}"; }
+
+# True while the owner gave a lane back less than BACK_OFF seconds ago and somebody else waits.
+backing_off() {
+  local t
+  t="$(cat "$(recent_file "$1")" 2>/dev/null || true)"
+  [[ "$t" =~ ^[0-9]+$ ]] || return 1
+  [ $(( $(date +%s) - t )) -lt "$BACK_OFF" ] || return 1
+  [ -n "$(others_waiting "$1")" ]
+}
 
 # One lane can be kept back for the work everything else waits on. The file `reserve` next to the
 # lanes file holds an extended regular expression of owner names. While it exists, any other owner
@@ -86,7 +128,7 @@ case "$cmd" in
     done
     deadline=$(( $(date +%s) + wait ))
     [ -z "$only" ] || grep -q "^$only	" "$FILE" || die "no lane $only"
-    until try_acquire "$owner" "$only"; do
+    until { ! backing_off "$owner" && try_acquire "$owner" "$only"; }; do
       [ "$(date +%s)" -lt "$deadline" ] || die "no free lane after ${wait}s. You hold NO lane: do not use a VM and do not run 'lane release' (see: tools/vm/lane status)"
       sleep 5
     done
@@ -111,6 +153,7 @@ case "$cmd" in
       die "lane $n is held by $holder, who took it from $(cat "$lock/where"). Not released. If that is you, run: tools/vm/lane release $n --owner $holder"
     fi
     rm -rf "$lock"
+    mkdir -p "$ROOT/recent" && date +%s > "$(recent_file "$holder")"
     echo "released $n (was held by $holder)"
     ;;
   touch)
@@ -132,6 +175,30 @@ case "$cmd" in
     elif [ -f "$lock/where" ] && [ "$(cat "$lock/where")" != "$(whereami)" ]; then
       die "lane $n is held by $holder, who took it from $(cat "$lock/where"). Your lock ran out and was taken over: stop using the VM now and acquire again."
     fi
+    waiting="$(others_waiting "$holder" | tr '\n' ' ')"
+    held="$(held_seconds "$lock")"
+    now="$(date +%s)"
+    if [ -n "$waiting" ] && [ -f "$lock/last_call" ]; then
+      end="$(cat "$lock/last_call" 2>/dev/null || echo 0)"
+      [[ "$end" =~ ^[0-9]+$ ]] || end=0
+      if [ "$now" -lt "$end" ]; then
+        echo "lane $n: yours until $(date -r "$end" '+%H:%M:%S') and not longer. Others wait: $waiting"
+        echo "Finish the step you are in, close what you started in the VM, then: tools/vm/lane release $n --owner $holder"
+        exit 0
+      fi
+      die "lane $n: your time on it ended at $(date -r "$end" '+%H:%M:%S') and others wait ($waiting). Stop using the VM and run now: tools/vm/lane release $n --owner $holder. Then acquire again when you need a VM: you get the next one after those who waited."
+    fi
+    if [ -n "$waiting" ] && [ "$held" -gt "$MAX_HOLD" ]; then
+      end=$(( now + LAST_CALL ))
+      echo "$end" > "$lock/last_call"
+      # Every copy of this script, older ones too, takes the lock for abandoned at that moment.
+      touch -t "$(date -r $(( end - STALE_SECONDS )) '+%Y%m%d%H%M.%S')" "$lock"
+      echo "lane $n: LAST $((LAST_CALL / 60)) MINUTES. You have held it for $((held / 60)) minutes and others wait: $waiting"
+      echo "It is yours until $(date -r "$end" '+%H:%M:%S'). Finish the step you are in, close what you started in the VM (your Bex, your test files if that is quick), then run: tools/vm/lane release $n --owner $holder"
+      echo "After that moment the lane goes to the next in line and touch refuses. Acquire again for the rest of your work: note what is left, you will wait your turn."
+      exit 0
+    fi
+    rm -f "$lock/last_call"
     touch "$lock"
     echo "lane $n kept for another $((STALE_SECONDS / 60)) minutes (held by $holder)"
     ;;
@@ -145,6 +212,8 @@ case "$cmd" in
         echo "$n  $id  free  ($name)"
       fi
     done < "$FILE"
+    waiting="$(others_waiting '' | tr '\n' ' ')"
+    [ -z "$waiting" ] || echo "waiting: $waiting"
     ;;
   *) die "usage: lane acquire|release|touch|status" ;;
 esac

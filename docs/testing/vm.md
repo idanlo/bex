@@ -101,6 +101,9 @@ The exe cannot be relinked while it runs, so kill it before building.
   something to clean up. With it on, a copy in one VM reaches the Mac, where somebody works, and from there the other
   VMs. Lane 1 is the person's own VM and does share its clipboard: run tests that copy, cut or read the clipboard on
   lanes 2 to 6 (`tools/vm/lane acquire --lane <n>`), and do not change lane 1's settings.
+- **While others wait, a lane is yours for 20 minutes.** The `touch` after that gives a last 5 minutes and says so:
+  finish the step, close what you started, release, and acquire again for the rest. The touch after those 5 minutes
+  is refused, and the lane goes to the next in line. `tools/vm/lane status` lists who waits.
 - A lane's lock counts as abandoned after 15 minutes, and somebody else takes it. During a longer run call
   `tools/vm/lane touch <n>` every few minutes, and look at `tools/vm/lane status` before you clean up: by then the VM can
   be somebody else's. Stop only the processes you started, by id, not every `bex-cli.exe`.
