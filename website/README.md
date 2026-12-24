@@ -47,7 +47,7 @@ it and has the whole address of the page. `public/.nojekyll` tells GitHub to ser
   changed file has another name.
 - `img/icon.svg`: `assets/icon.svg`. `favicon.svg` and `favicon-32.png`: the same icon as drawn for 32 pixels.
   `apple-touch-icon.png`: the icon on the ground colour of the page, for the home screen of a phone.
-- `img/*.webp`: without loss (`cwebp -lossless -z 9`). `folder`, `storage` and `terminal` are `main-window`, `storage`
+- `img/*.webp`: packed with `cwebp -lossless -z 9`. `folder`, `storage` and `terminal` are `main-window`, `storage`
   and `terminal` of `docs/screenshots`. `s3` is a bucket on a server without a certificate, so that the line about
   certificates of `docs/screenshots/s3-location.png` is not in it, cut at 1280 by 496. `quick-look` is the Quick Look
   window of a Bex window of 914 by 738, cut to 826 by 567, so that the file's name is in its title bar.
@@ -58,8 +58,9 @@ it and has the whole address of the page. `public/.nojekyll` tells GitHub to ser
   at 15 in Bex's own settings, so that it can be read. `storage` is the same test folder as the wide picture with a
   folder of large made-up files added (videos, archives, tables, photos; their names are invented and they are empty
   inside), so that all colours are there; its "0.9 seconds" is what that one scan took, not a careful measurement.
-  `folder` has its 24 most used and most distant colours only, all large areas exact, because it is on the first screen
-  and may weigh no more than the picture before it; the others are without loss.
+  `folder` is cut from 802 colours to 44, because it is on the first screen and a phone may load no more for that than
+  before: every ground and every thin line inside the window has its exact colour, and only the edges of letters and
+  icons are rounded to the nearest one left (without loss it is 19.7 KB instead of 14.6). The others are without loss.
 - In the pictures "This PC" and the Drives section of Home are closed: the test PCs have a drive that is named after the
   virtual machine software, and Windows does not let that name be changed.
 - `card.png`: the picture for links shared in chats, 1200 by 630. It is `card.html` in this folder, photographed by Chrome

@@ -101,10 +101,11 @@ measurement.
   itself. Without JavaScript, with reduced motion and in print they are simply there.
 - **End folder.** The icon's three tabs in their order, plum shortest and highest. Once on the page, not more.
 - **Button.** Ink with white text. One wording everywhere: "Download for Windows".
-- **Send the link to my PC.** Only on touch screens under 1,024 pixels, because bex.exe is of no use there: a bold
-  underlined line, not a second button, under the download at the top (where it takes the place of the Edge link) and at
-  the end. It opens the phone's share sheet with the address of the page, or copies it and says "Link copied". It needs
-  no other host.
+- **Send the link to my PC.** Only on touch screens under 1,024 pixels that are not Windows, because bex.exe is of no use
+  there, and only where the browser can share or copy: a bold underlined line, not a second button, under the download at
+  the top (where it takes the place of the Edge link) and at the end. It opens the phone's share sheet with the address
+  of the page, or copies it and says "Link copied". If the browser refuses both, the address itself takes its place, as
+  text that can be selected. It needs no other host.
 - **Under a finger.** Buttons shrink to 97 percent in 0.16 seconds and change colour, text controls fade to 60 percent.
   The browser's own tap flash is off for them, and hover colours exist only where a pointer hovers, so that none sticks
   after a tap. What stands alone is at least 44 pixels high.
