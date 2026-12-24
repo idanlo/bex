@@ -21,23 +21,29 @@ new and has faults: read [Known problems](#known-problems) before you use it for
 
 ## How fast it is
 
-Measured on 24 December 2026:
+The same folder of 100,000 files, on the same Windows 11 virtual machine, measured on 24 December 2026:
+
+| | Bex | File Explorer |
+| --- | --- | --- |
+| From Enter to the first rows | 30 to 76 ms | 200 to 244 ms |
+| From Enter to the whole list, sorted | 80 to 134 ms | 617 to 720 ms |
+| Sort it by size | 74 to 116 ms | 704 to 1,082 ms |
+
+The rest was measured for Bex alone, on the same day:
 
 | | Measured |
 | --- | --- |
-| Open a folder of 100,000 files | First rows on screen after 41 ms, the whole list sorted and on screen after 155 ms |
-| Next file in the preview pane, going down a folder about one file a second | 3 to 15 ms for most files |
-| Jump to a file that was not loaded ahead | 17 ms for a PDF of 300 pages, 36 ms for a deck of 30 slides, 156 ms for a photo of 48 megapixels |
+| Next file in the preview pane | 11 to 35 ms for text, a large photo, a PDF of 300 pages and a screenshot |
+| A file that was not loaded ahead | 17 ms for a PDF of 300 pages, 36 ms for a deck of 30 slides, 156 ms for a photo of 48 megapixels. Web pages take 0.3 to 0.7 seconds, the first one sometimes more than a second |
 | Copy 20,000 small files (66 MB) to another folder on the same drive | 4.8 seconds in one run |
-| Map what fills a folder | 1.5 seconds for 260,545 files in one run, 3.4 seconds for 295,551 files in another |
-| Start, until the window shows its first picture | 96 to 201 ms in five starts, 772 and 914 ms in two others |
-| Memory (working set) with Home open | 56 MB. After long use 88 to 94 MB, and up to 223 MB while previewing about 85 files |
+| Map a whole drive in a Storage tab | 3.1 seconds for 477,850 files |
+| Start with a folder of 4,483 files | Half of 31 starts within 158 ms, the slowest 421 ms. With nothing in Windows' memory yet, as after a restart, 0.7 to 0.8 seconds. While the Mac was busiest, up to 1.5 seconds |
+| Memory (working set) | 56 MB with Home open, 76 MB with ten tabs, 85 MB with the 100,000 files, up to 223 MB while previewing about 85 files |
 | Processor time with the window open and nobody touching it | 141 ms in 10 minutes |
 
-These come from ARM64 release builds in Windows 11 virtual machines (4 cores, 6 GB) on a Mac that was busy with other
-work. They are single measurements, not a benchmark, and nobody has compared them with File Explorer. Web pages take
-longer to preview: 0.3 to 0.7 seconds, and the first one sometimes more than a second. **Bex has not been measured on an
-Intel PC yet.** How the measuring is done is in [docs/testing/baseline.md](docs/testing/baseline.md).
+These come from ARM64 release builds in virtual machines (4 cores, 6 GB) on a Mac that was busy with other work. **Bex has
+not been measured on an Intel PC yet.** Not everything is faster: archives with thousands of small files take as long to
+extract as in File Explorer. How the measuring is done is in [docs/testing/baseline.md](docs/testing/baseline.md).
 
 ## What you can do with it
 
@@ -88,7 +94,8 @@ file that you chose to replace.
 ### Open an archive like a folder
 
 Press Enter on a ZIP, 7z or TAR file (also `.tar.gz`, `.tar.xz` and `.tar.zst`) and look around in it without unpacking
-it first. Files inside have previews too. The Extract button unpacks it into a folder of its own.
+it first. Files inside have previews too. **Extract** unpacks it into a folder of its own, into this folder, or to a
+place you choose.
 
 ![A zip file opened as if it were a folder. The address bar ends in invoices-november.zip, the list shows the invoices inside, and the preview pane shows one of them.](docs/screenshots/archive-as-folder.png)
 *Inside a zip file. The invoice on the right was not unpacked first.*
@@ -116,7 +123,7 @@ Type `\\server` in the address bar to see its shares, or `\\server\share\folder`
 network drives are listed with the others. When a server does not answer, Bex says so and offers to stop or to try
 again, and the rest of the window stays usable.
 
-Not everything works on network drives yet: see [Known problems](#known-problems).
+Not everything works on network drives and in S3 yet: see [Known problems](#known-problems).
 
 S3 locations are added with a name, an address and a key, and then look like folders: browse, preview, upload and
 download. The secret key goes to Windows Credential Manager, not into Bex's settings.
@@ -127,11 +134,14 @@ download. The secret key goes to Windows Credential Manager, not into Bex's sett
 ## Getting it
 
 Bex runs on Windows 11. There are two builds of the same program: **x86-64** for PCs with an Intel or AMD processor,
-which is the one for the company PCs, and **ARM64**.
+which is the one for the company PCs, and **ARM64**. On a PC with an ARM processor use the ARM64 build.
 
 Everything Bex needs is inside `bex.exe` or already part of Windows 11, and it writes nothing next to itself. It also
-starts from a network share or from a folder where you have no write permission. The very first start can take a few
-seconds, most likely because Windows checks the new file for viruses.
+starts from a network share or from a folder where you have no write permission.
+
+**The very first start can take 5 to 12 seconds with nothing on the screen,** above all on a PC without internet. Windows
+holds up a program file that it has never seen, most likely to check it for viruses. Wait, and do not click again. Later
+starts are much quicker.
 
 **If Windows stops it.** Bex is not signed yet. If the file came by download, mail or chat, Windows shows "Windows
 protected your PC", with "Unknown publisher". Choose **More info**, then **Run anyway**. Or avoid the message beforehand:
@@ -165,8 +175,9 @@ This was checked on 24 December 2026, on the ARM64 release build of commit `a5f2
   icons. Listing and previewing them contacted none.
 - **With every network adapter switched off:** Bex started and brought back its tabs, and previews worked.
 
-Not part of that check: the x86-64 build, a network with IPv6, and a terminal tab with PowerShell 7, which looks for
-updates and sends usage data to Microsoft unless it is told not to.
+The x86-64 build had a shorter check: ten minutes of folders, previews, an archive and a terminal while Windows logged
+all connections. Bex made none. Not checked at all: a network with IPv6, and a terminal tab with PowerShell 7, which looks
+for updates and sends usage data to Microsoft unless it is told not to.
 
 Two things that a company's network team may see: the browser component of Windows opens a UDP port for a moment when
 Bex previews a web page, and nothing was sent through it in this check. And Windows itself goes online for its own
@@ -201,18 +212,31 @@ The full list is in [the UX spec, section 2](docs/design/ux-spec.md#2-keyboard).
 ## Known problems
 
 Found by testing on 24 December 2026, in the build of commit `a5f2068`. They are being fixed. Until you have a newer
-build, these matter most:
+build, be careful with these, because they can cost you a file or give you a wrong answer:
 
-- **Search looks only in the open folder,** not in the folders below it. "No items match" does not mean that the file is
-  not there.
+- **Files opened from S3 are copies.** What you change and save in one does not go back to S3, and Bex deletes the copy
+  later. Download the file, change it, and upload it.
+- **Extracting an archive again** over the folder from the first time: Enter replaces files that you have changed since,
+  for good. Choose "Keep both".
+- **Delete in the Storage map** also deletes a selected file that the filter has just hidden. Ctrl+Z brings it back.
 - **Delete does not work on network drives.** It says "Couldn't delete" and offers to delete for good, one file at a
   time. Shift+Delete works there, also for several files, and deletes for good.
-- **Network drives that Windows has not connected are missing.** File Explorer shows them with a red cross. After
-  you open the drive there once, it should appear in Bex too.
+- **Search looks only in the open folder,** not in the folders below it. "No items match" does not mean that the file is
+  not there.
 - **Tables are cut short in previews.** Of an Excel file only the first sheet shows, the others stay empty. A long CSV
   file ends after 255 rows. Neither says so: open the file before you conclude that something is not in it.
+- **The x86-64 build closed by itself twice** while going quickly through files, PDF files among them, with the preview
+  pane open. That was on a test machine that imitates an Intel processor. The imitation seems to be the cause, but that
+  is not proven. If it happens on a real PC, turn the preview pane off with Alt+P, and tell us.
+
+These are only in the way:
+
+- **Network drives that Windows has not connected are missing.** File Explorer shows them with a red cross. After you
+  open the drive there once, it should appear in Bex too.
 - **Hebrew and Arabic file names** are shown with their ending on the left. The name on the disk is right.
-- **Folders are shown only as a list with details,** without thumbnails, and the columns cannot be resized.
+- **Folders are shown only as a list with details,** without thumbnails. The columns cannot be resized, and in a small
+  window with the preview pane open the size is cut off.
+- **Folders in S3** cannot be renamed, and a new one is always called "New folder".
 - **Web pages in previews** lack the styles and pictures that are in files of their own. After a click on a link in one,
   the keyboard does nothing until you click in the file list.
 - **With several Bex windows open,** closing one of them forgets its tabs.
@@ -225,11 +249,13 @@ Bex is young. These parts do not exist yet:
 - **Sound and video** in previews, and the old Word and PowerPoint formats `.doc` and `.ppt`.
 - **Office files exactly as Office shows them.** Text, tables, pictures and charts are there, but line and page breaks
   can differ.
-- **RAR, CAB and ISO files** cannot be opened as folders.
+- **RAR, CAB and ISO files** do not open in Bex. Open them in File Explorer.
+- **Archives with a password** cannot be opened as folders. Extract asks for the password and unpacks them.
 - **Dragging or copying files out of an open archive.** Extract unpacks them into a folder instead.
 - **A signature** on `bex.exe`, so that Windows does not ask, and **an installer** for those who want one.
-- **Experience on real hardware.** Until now Bex has run in virtual machines only: not on an Intel PC, and with network
-  drives only from shares on the same machine. Try it on copies before you trust it with the only version of something.
+- **Experience on real hardware.** Until now Bex has run in virtual machines only: not on an Intel PC, with network
+  drives only from shares on the same machine, and with S3 only on a small test server. Try it on copies before you trust
+  it with the only version of something.
 
 ## For developers
 
