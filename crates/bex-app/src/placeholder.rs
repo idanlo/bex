@@ -278,8 +278,8 @@ impl FolderTab {
         let last = snapshot.len().saturating_sub(1);
         let page = (self.list_area().size.height / cx.theme().sizes.row_height) as usize;
         let row = match (self.selection.focused_row(&snapshot), action.to) {
-            (_, ListStep::First) | (None, _) => 0,
             (_, ListStep::Last) => last,
+            (_, ListStep::First) | (None, _) => 0,
             (Some(row), ListStep::Up) => row.saturating_sub(1),
             (Some(row), ListStep::Down) => (row + 1).min(last),
             (Some(row), ListStep::PageUp) => row.saturating_sub(page),
