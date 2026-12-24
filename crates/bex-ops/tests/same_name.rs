@@ -5,7 +5,11 @@
 
 mod lab;
 
-use bex_core::{error::ErrorKind, testing::at};
+use bex_core::{
+    backend::Backend as _,
+    error::ErrorKind,
+    testing::{Op, at},
+};
 use bex_ops::*;
 use lab::*;
 
@@ -418,4 +422,92 @@ fn another_connection_loss_is_still_a_question() {
     let outcome = lab.ends(&job);
     assert_eq!((outcome.items, outcome.skipped), (1, 0));
     assert_eq!(texts(&lab, r"D:\out"), [("a.txt".into(), "a".into())]);
+}
+
+/// Where thousands of names are taken, the folder is listed once, and nobody asks about each file. The answers, and what
+/// becomes of the files, are the same.
+#[test]
+fn many_taken_names_are_found_in_one_listing() {
+    const FILES: usize = 600;
+    for moves in [false, true] {
+        for into in [r"D:\out", r"C:\out"] {
+            let lab = Lab::new(true);
+            for n in 0..FILES {
+                lab.file(&format!(r"C:\in\{n}.TXT"), "new");
+                lab.file(&format!(r"{into}\{n}.txt"), &format!("old {n}"));
+            }
+            lab.file(r"C:\in\only.txt", "new");
+            lab.disk.add_dir(&at(&format!(r"{into}\5.txt.d")));
+            let items: Vec<_> = (lab.below(r"C:\in").iter())
+                .map(|name| at(&format!(r"C:\in\{name}")))
+                .collect();
+            let (stats, lists) = (lab.disk.calls(Op::Stat), lab.disk.calls(Op::List));
+            let job = lab.engine.start(match moves {
+                true => Request::move_to(items, at(into)),
+                false => Request::copy(items, at(into)),
+            });
+            assert_eq!(job.wait_for(LONG), Phase::NeedsAnswer);
+            let questions = job.questions();
+            assert_eq!(questions.len(), FILES);
+            for question in &questions {
+                let Ask::Conflict(conflict) = &question.ask else {
+                    panic!("{question:?}")
+                };
+                let name = conflict.to.to_string().to_lowercase();
+                let there = lab.disk.stat(&conflict.to).unwrap();
+                assert_eq!(conflict.old.size, there.size);
+                assert_eq!(conflict.old.modified, there.modified);
+                assert!(name.ends_with(&conflict.old.name.as_ref().display().to_lowercase()));
+                assert!(!conflict.from_this_job);
+            }
+            let stats = lab.disk.calls(Op::Stat) - stats - FILES;
+            assert!(lab.disk.calls(Op::List) - lists <= 1);
+            // One for each item itself, and a few until the folder was listed.
+            assert!(stats < FILES + 150, "{stats} questions about files");
+
+            // One is changed before the person answers, and one is gone. The first is asked about again.
+            lab.file(&format!(r"{into}\7.txt"), "somebody's newer one");
+            lab.disk.delete(&at(&format!(r"{into}\8.txt"))).unwrap();
+            job.answer_many(questions.iter().map(|q| (q.id, Answer::Replace)));
+            assert_eq!(job.wait_for(LONG), Phase::NeedsAnswer);
+            assert_eq!(job.questions().len(), 1);
+            assert_eq!(
+                lab.text(&format!(r"{into}\7.txt")).unwrap(),
+                "somebody's newer one"
+            );
+            job.answer(job.questions()[0].id, Answer::Skip);
+            let outcome = job.wait();
+            assert_eq!((outcome.items, outcome.skipped), (FILES as u64, 1));
+            for n in (0..FILES).filter(|n| *n != 7) {
+                assert_eq!(lab.text(&format!(r"{into}\{n}.txt")).unwrap(), "new");
+            }
+            assert_eq!(lab.text(r"C:\in\7.TXT").unwrap(), "new");
+        }
+    }
+}
+
+/// A listing says that a name is taken, and not that the file is another one.
+#[test]
+fn a_folder_under_another_letter_is_still_the_same_folder() {
+    let lab = Lab::new(true);
+    for n in 0..50 {
+        lab.file(&format!(r"C:\in\{n}.txt"), "only one");
+        // `X:` is `C:`: the disk in memory needs the names there as well.
+        lab.file(&format!(r"X:\in\{n}.txt"), "only one");
+    }
+    for rule in [
+        OnConflict::Ask,
+        OnConflict::Replace,
+        OnConflict::ReplaceOlder,
+    ] {
+        let items = (0..50).map(|n| at(&format!(r"C:\in\{n}.txt")));
+        let request = Request::move_to(items, at(r"X:\in")).on_conflict(rule);
+        let outcome = lab.run(request.on_error(OnError::Skip));
+        assert_eq!((outcome.items, outcome.problem_count), (0, 50));
+        let itself = |problem: &Problem| problem.kind == ProblemKind::IntoItself;
+        assert!(outcome.problems.iter().all(itself));
+        for n in 0..50 {
+            assert_eq!(lab.text(&format!(r"C:\in\{n}.txt")).unwrap(), "only one");
+        }
+    }
 }

@@ -5,7 +5,7 @@ use std::{
     hash::{Hash, Hasher},
     ops::ControlFlow,
     sync::{Arc, OnceLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use bex_core::{
@@ -136,7 +136,7 @@ pub(crate) struct Item {
     /// It has its name in [`Placed`].
     claimed: bool,
     /// What has the name is from the same job. For a folder: it goes into one that this job has made.
-    twin: bool,
+    pub twin: bool,
     /// Change read-only files.
     pub force: bool,
     /// Move it although the target can't hold all of its data.
@@ -147,6 +147,8 @@ pub(crate) struct Item {
     pub copied: bool,
     /// How often the original changed while it was copied.
     pub changes: u8,
+    /// It was looked for in what is known of the folder it goes into, see [`there`](crate::there).
+    pub looked: bool,
     pub tries: u8,
 }
 
@@ -179,6 +181,7 @@ impl Item {
             merge: false,
             copied: false,
             changes: 0,
+            looked: false,
             tries: 0,
         }
     }
@@ -623,7 +626,7 @@ impl Inner {
         let same_volume = item.from.scheme() == into.scheme()
             && sides.from_caps.rename
             && sides.to_caps.rename
-            && sides.from.volume(&item.from) == sides.from.volume(&into);
+            && self.is_one_volume(item, &into, &*sides.from);
         item.sides = Some(Arc::new(sides));
         if item.goal == Goal::Copy {
             item.how = How::Copy;
@@ -639,6 +642,28 @@ impl Inner {
         };
         self.count_found(item);
         Ok(Next::Again)
+    }
+
+    /// Whether a move stays within a volume. Windows takes a millisecond to say on which one something is, and thousands
+    /// of files that are moved are mostly in one folder.
+    fn is_one_volume(&self, item: &Item, into: &Location, backend: &dyn Backend) -> bool {
+        let ask = |folder: &Location, at: &Location| {
+            let key = folder.folder_key();
+            let known = self.volumes.lock().get(&key).cloned();
+            known.unwrap_or_else(|| {
+                let volume = backend.volume(at);
+                self.volumes.lock().insert(key, volume.clone());
+                volume
+            })
+        };
+        let from = match item.from.parent() {
+            // Files are on the volume of their folder, all of them.
+            Some(folder) if !item.entry.kind.is_container() && !item.is_link() => {
+                ask(&folder, &item.from)
+            }
+            _ => backend.volume(&item.from),
+        };
+        from == ask(into, into)
     }
 
     fn count_found(&self, item: &Item) {
@@ -788,6 +813,12 @@ impl Inner {
 
     /// Something has the name. Follows the rule, or asks.
     fn taken(&self, item: &mut Item) -> Stepped {
+        self.taken_by(item, None)
+    }
+
+    /// The same when a listing has said what has the name.
+    fn taken_by(&self, item: &mut Item, listed: Option<Entry>) -> Stepped {
+        let is_listed = listed.is_some();
         match item.naming {
             Naming::AsIs => {}
             Naming::Copy(attempt) => return self.take_number(item, Naming::Copy(attempt + 1)),
@@ -807,7 +838,7 @@ impl Inner {
         if item.twin && numbers && !item.is_folder() {
             return self.take_number(item, Naming::Number(1));
         }
-        let old = match to.stat(&target) {
+        let old = match listed.map_or_else(|| to.stat(&target), Ok) {
             Err(_) if item.twin && self.is_busy(&target) => {
                 item.twin = false; // the next attempt finds out again
                 return Ok(Next::Wait);
@@ -848,6 +879,9 @@ impl Inner {
             item.act = Act::Walk;
             return Ok(Next::Again);
         }
+        if !making && !is_listed {
+            self.clashed(item);
+        }
         let is_leftover = match old.size {
             0 => item.begun || item.broke_off,
             size => item.begun && size == item.entry.size,
@@ -865,15 +899,18 @@ impl Inner {
             return self.take_number(item, Naming::Number(1));
         }
         if rule == OnConflict::Skip {
+            self.state.lock().compared();
             return Ok(Next::Skip);
         }
         // A link counts as what it leads to, or a folder of links could be replaced by a file.
         if folders.1 || item.entry.kind.is_container() {
             return fail(ProblemKind::FolderAndFile);
         }
-        if self.is_same_item(item, &target) {
+        // What is listed is in another folder than the item.
+        if !is_listed && self.is_same_item(item, &target) {
             return fail(ProblemKind::IntoItself);
         }
+        self.state.lock().compared();
         let conflict = Conflict {
             from: item.from.clone(),
             to: target.clone(),
@@ -893,7 +930,8 @@ impl Inner {
                 return Ok(Next::Ask(Box::new(conflict)));
             }
         }
-        (item.replace, item.fresh) = (true, true);
+        // What was listed can be another file by now.
+        (item.replace, item.fresh) = (true, !is_listed);
         Ok(Next::Again)
     }
 
@@ -935,6 +973,9 @@ impl Inner {
         self.check_streams(item, &sides, &target)?;
         self.check_old(item, &sides, &target)?;
         self.claim(item)?;
+        if let Some(old) = self.known_there(item, &target) {
+            return self.taken_by(item, Some(old));
+        }
         if item.force
             && let Some(to) = &sides.to
         {
@@ -988,8 +1029,18 @@ impl Inner {
             return Ok(());
         }
         let keeps = sides.keeps_streams.get_or_init(|| {
-            match target.parent().as_ref().and_then(Location::local) {
-                Some(folder) if sides.real => self.fast().keeps_streams(folder).unwrap_or(true),
+            let into = target.parent();
+            match into.as_ref().and_then(Location::local) {
+                Some(folder) if sides.real => {
+                    // Every chosen item has sides of its own, and thousands of them go into one folder.
+                    let key = into.as_ref().map(Location::folder_key).unwrap_or_default();
+                    let known = self.keeps_streams.lock().get(&key).copied();
+                    known.unwrap_or_else(|| {
+                        let keeps = self.fast().keeps_streams(folder).unwrap_or(true);
+                        self.keeps_streams.lock().insert(key, keeps);
+                        keeps
+                    })
+                }
                 _ => false,
             }
         });
@@ -1035,6 +1086,9 @@ impl Inner {
         let target = item.target()?.clone();
         self.check_old(item, &sides, &target)?;
         self.claim(item)?;
+        if let Some(old) = self.known_there(item, &target) {
+            return self.taken_by(item, Some(old));
+        }
         if item.force
             && let Some(to) = &sides.to
         {
@@ -1333,6 +1387,9 @@ impl Inner {
             (state.created, state.has_any, state.has)
         };
         let cancelled = self.ctl.is_cancelled();
+        if let Some(target) = &item.to {
+            self.forget_there(target);
+        }
         if created
             && !cancelled
             && let (Some(sides), Some(target)) = (&item.sides, &item.to)
@@ -1472,7 +1529,10 @@ impl Inner {
 
     fn count_end(&self, item: &Item, end: End) {
         match end {
-            End::Done => self.ctl.stats.add_items(1),
+            End::Done => {
+                self.ctl.stats.add_items(1);
+                self.state.lock().done_at = Some(Instant::now());
+            }
             End::Counted | End::Dropped => {}
             End::Skipped => {
                 let mut state = self.state.lock();

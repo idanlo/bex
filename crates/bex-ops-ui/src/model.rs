@@ -11,7 +11,7 @@ use std::{
 
 use bex_core::Location;
 use bex_ops::{
-    About, Direction, Engine, Job, JobId, NoUndo, Outcome, Phase, QuestionId, Request, Status,
+    About, Ask, Direction, Engine, Job, JobId, NoUndo, Outcome, Phase, QuestionId, Request, Status,
     Undoable,
 };
 use bex_platform::Services;
@@ -390,6 +390,13 @@ impl Operations {
             .sum()
     }
 
+    /// How many names are taken where things go, while the only operation finds that out.
+    pub(crate) fn comparing(&self) -> Option<u64> {
+        let mut running = self.rows().filter(|row| !row.is_over());
+        let only = running.next().filter(|_| running.next().is_none())?;
+        only.status.comparing
+    }
+
     /// How far all of them are together. `None` while one still counts.
     pub(crate) fn fraction(&self) -> Option<f32> {
         self.engine.overview().fraction
@@ -623,6 +630,7 @@ impl Operations {
             &outcome,
             &self.words,
         );
+        let done = text::what_was_stopped(&row.about, &outcome, &self.words);
         if let Some(text) = text {
             self.notice = Some(Notice {
                 window,
@@ -637,7 +645,9 @@ impl Operations {
             self.rows.retain(|row| row.id() != id);
             self.engine.dismiss(id);
         }
-        self.remember(id, subject);
+        // Undoing it is about what was done until then.
+        let what = done.map_or(subject.what, SharedString::from);
+        self.remember(id, Subject { what, ..subject });
         self.cut_was_pasted(id, &outcome);
         if self.closing.is_some() {
             self.close_when_done(failed, cx);
@@ -657,6 +667,13 @@ impl Operations {
             if row.status.questions > 0 {
                 unknown.extend(row.about.to.clone());
                 unknown.extend(row.about.first.clone());
+                // An undo says neither. The question whether to delete the copies for good names their disk.
+                if row.about.direction != Direction::Forward
+                    && let Some(asks) = row.job.questions().into_iter().next()
+                    && let Ask::Problem(problem) = asks.ask
+                {
+                    unknown.push(problem.at);
+                }
             }
         }
         for at in unknown {
