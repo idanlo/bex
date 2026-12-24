@@ -3,7 +3,7 @@
 //! Windows' clipboard is the only truth: what is cut is whatever it says, also when Explorer or another window of Bex
 //! did it. This module keeps a copy of the answer, because lists ask while they draw.
 
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use bex_core::{LocalPath, Location};
 use bex_ops::{Job, JobId, Outcome};
@@ -108,8 +108,11 @@ pub fn can_paste(cx: &App) -> bool {
 ///
 /// Subscribe to [`OperationsEvent::CutChanged`] to draw again when it changes.
 pub fn is_cut(at: &Location, cx: &App) -> bool {
-    model::get(cx)
-        .is_some_and(|operations| operations.read(cx).cut.iter().any(|cut| cut.is_same(at)))
+    let Some(operations) = model::get(cx) else {
+        return false;
+    };
+    let cut = &operations.read(cx).cut;
+    !cut.is_empty() && cut.contains(&at.folder_key())
 }
 
 /// Pastes the files on the clipboard into a folder: copies what was copied and moves what was cut, in Bex, in Explorer
@@ -236,10 +239,12 @@ impl Operations {
 
     fn on_clipboard(&mut self, files: Option<FilesOnClipboard>, cx: &mut Context<Self>) {
         self.can_paste = files.as_ref().is_some_and(|files| !files.paths.is_empty());
-        let cut: Vec<_> = files
+        let cut: HashSet<_> = files
             .filter(|files| files.intent == FileIntent::Cut)
-            .map(|files| files.paths.into_iter().map(Location::Local).collect())
-            .unwrap_or_default();
+            .into_iter()
+            .flat_map(|files| files.paths)
+            .map(|path| Location::Local(path).folder_key())
+            .collect();
         if cut != self.cut {
             self.cut = cut;
             cx.emit(OperationsEvent::CutChanged);

@@ -4,6 +4,8 @@
 //! The right one also decides for its window when the flyout opens by itself and when a question is asked. It is the only
 //! view of this crate that is always there.
 
+use std::{cell::Cell, time::Duration};
+
 use bex_ops::JobId;
 use bex_ui::{
     ActiveTheme as _, ControlExt as _, FocusExt as _, Icon, IconName, Label, Meter, TypeExt as _,
@@ -23,12 +25,16 @@ use gpui::{
 use crate::{
     flyout::{self, OpenedBy},
     link::Link,
-    model::{NoticeAction, Operations},
+    model::{self, NoticeAction, Operations},
     questions, text,
 };
 
 /// The small meter beside "2 operations".
 const METER_WIDTH: Pixels = px(64.);
+
+/// A dialog that came by itself hears no keys until the person has stopped typing for so long. By then they have seen
+/// it, and the next key is meant for it.
+const HAS_NOTICED: Duration = Duration::from_millis(500);
 
 /// Adds both to every window's status bar.
 pub(crate) fn init(cx: &mut App) {
@@ -94,7 +100,7 @@ impl Render for NoticeView {
         let notice = self
             .operations
             .as_ref()
-            .and_then(|operations| operations.read(cx).notice_in(id).cloned());
+            .and_then(|operations| operations.read(cx).notice_in(id));
         let Some((notice, operations)) = notice.zip(self.operations.clone()) else {
             return div();
         };
@@ -103,6 +109,7 @@ impl Render for NoticeView {
                 NoticeAction::Undo(_) => "Undo",
                 NoticeAction::Redo => "Redo",
                 NoticeAction::Show => "Show",
+                NoticeAction::KeepOpen => "Keep Bex open",
             };
             Link::new("status.notice.action", word, move |_, window, cx| {
                 let at = window.window_handle().window_id();
@@ -119,6 +126,12 @@ impl Render for NoticeView {
                     }
                     NoticeAction::Show => {
                         crate::show_operations(window, cx);
+                    }
+                    NoticeAction::KeepOpen => {
+                        operations.update(cx, |operations, cx| {
+                            operations.closing = None;
+                            cx.notify();
+                        });
                     }
                 }
             })
@@ -156,9 +169,17 @@ pub(crate) struct OperationsButton {
     flyout: Option<OverlayId>,
     /// It was opened with a key.
     flyout_has_keyboard: bool,
-    /// The question on the screen, and the job it is about.
-    question: Option<(JobId, OverlayId)>,
+    /// The question on the screen.
+    question: Option<Question>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// A dialog with questions.
+struct Question {
+    job: JobId,
+    dialog: OverlayId,
+    /// Keeps keys from it that were meant for something else.
+    _deaf: Option<Subscription>,
 }
 
 /// Whose flyout is whose.
@@ -181,11 +202,53 @@ pub(crate) fn show_flyout(opened_by: OpenedBy, window: &mut Window, cx: &mut App
     }
 }
 
-/// Remembers the question that was opened, so that no second one covers it.
-pub(crate) fn question_opened(job: JobId, id: OverlayId, window: &Window, cx: &mut App) {
+/// Remembers the question that was opened, so that no second one covers it. `by_itself`: nobody has asked for it, so it
+/// doesn't take the keys of somebody who is typing.
+pub(crate) fn question_opened(
+    job: JobId,
+    dialog: OverlayId,
+    by_itself: bool,
+    window: &Window,
+    cx: &mut App,
+) {
+    let deaf = by_itself.then(|| deaf_until_noticed(window, cx));
     if let Some(button) = button_of(window, cx) {
-        button.update(cx, |button, _| button.question = Some((job, id)));
+        button.update(cx, |button, _| {
+            button.question = Some(Question {
+                job,
+                dialog,
+                _deaf: deaf,
+            });
+        });
     }
+}
+
+/// Swallows the keys of this window until there was a pause of [`HAS_NOTICED`].
+fn deaf_until_noticed(window: &Window, cx: &mut App) -> Subscription {
+    let here = window.window_handle().window_id();
+    let last_key = Cell::new(Some(model::now()));
+    cx.intercept_keystrokes(move |_, window, cx| {
+        let Some(last) = last_key.get() else { return };
+        if window.window_handle().window_id() != here {
+            return;
+        }
+        let now = model::now();
+        if now.saturating_duration_since(last) >= HAS_NOTICED {
+            last_key.set(None);
+        } else {
+            last_key.set(Some(now));
+            cx.stop_propagation();
+        }
+    })
+}
+
+/// Whether the keyboard is in a text or in a program that runs in a terminal. A dialog there would swallow words, and
+/// nobody who types looks at the middle of the window.
+fn is_writing(window: &Window) -> bool {
+    window
+        .context_stack()
+        .iter()
+        .any(|at| at.contains(context::TEXT_FIELD) || at.contains(context::TERMINAL))
 }
 
 impl OperationsButton {
@@ -265,30 +328,34 @@ impl OperationsButton {
         let Some(operations) = self.operations.clone() else {
             return;
         };
-        if let Some((_, question)) = self.question
-            && !flyout::is_open(question, window, cx)
+        if let Some(Question { job, dialog, .. }) = self.question
+            && !flyout::is_open(dialog, window, cx)
         {
             self.question = None;
+            operations.update(cx, |operations, _| {
+                if let Some(row) = operations.row_mut(job) {
+                    row.questions_closed();
+                }
+            });
         }
         let here = window.window_handle().window_id();
         let asks = operations
             .read(cx)
             .rows()
-            .find(|row| row.window == Some(here) && row.needs_answer() && !row.asked)
+            .find(|row| row.window == Some(here) && row.has_new_question())
             .map(|row| (row.id(), row.is_fresh()));
         if let Some((job, fresh)) = asks
             && !self.is_busy(window, cx)
         {
             operations.update(cx, |operations, _| {
                 if let Some(row) = operations.row_mut(job) {
-                    row.asked = true;
-                    row.opened = true;
+                    row.questions_shown();
                 }
             });
-            if fresh {
+            if fresh && !is_writing(window) {
                 // The dialog looks at this view's window while it opens.
                 window.defer(cx, move |window, cx| {
-                    questions::show(&operations, job, window, cx);
+                    questions::show(&operations, job, true, window, cx);
                 });
             } else {
                 self.open(OpenedBy::Itself, window, cx);

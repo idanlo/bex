@@ -3,6 +3,8 @@
 //! Nothing is replaced before "Continue". The buttons above the table only set the choices in it, so a wrong press can be
 //! taken back. Esc never decides anything: the copy waits in the flyout.
 
+use std::collections::HashSet;
+
 use bex_ops::{Age, Answer, Ask, Conflict, JobId, JobKind, OnConflict, QuestionId};
 use bex_ui::{
     ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, Button, ControlExt as _, FocusExt as _,
@@ -156,8 +158,8 @@ impl ConflictDialog {
                 Ask::Problem(_) => None,
             })
             .collect();
-        let is_open = |id: QuestionId| open.iter().any(|(one, _)| *one == id);
-        if open.len() == self.rows.len() && self.rows.iter().all(|row| is_open(row.id)) {
+        let ids: HashSet<_> = open.iter().map(|(id, _)| *id).collect();
+        if ids.len() == self.rows.len() && self.rows.iter().all(|row| ids.contains(&row.id)) {
             return;
         }
         if open.is_empty() {
@@ -166,10 +168,11 @@ impl ConflictDialog {
         }
         // Files are copied side by side, so the questions come in any order. What is on the screen stays where it is,
         // because somebody may be about to press it. The rest comes after it, sorted.
-        self.rows.retain(|row| is_open(row.id));
+        self.rows.retain(|row| ids.contains(&row.id));
+        let shown: HashSet<_> = self.rows.iter().map(|row| row.id).collect();
         let mut new: Vec<_> = open
             .into_iter()
-            .filter(|(id, _)| self.rows.iter().all(|row| row.id != *id))
+            .filter(|(id, _)| !shown.contains(id))
             .map(|(id, conflict)| Row {
                 id,
                 choice: self.first_choice(&conflict),
@@ -235,6 +238,12 @@ impl ConflictDialog {
     /// "Decide later", and Esc.
     fn later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.emit(DismissEvent);
+        let job = self.job;
+        self.operations.update(cx, |operations, _| {
+            if let Some(row) = operations.row_mut(job) {
+                row.put_off();
+            }
+        });
         // So that it is clear where the question went. The keyboard goes back to the list.
         window.defer(cx, |window, cx| {
             status::show_flyout(OpenedBy::Answer, window, cx)
