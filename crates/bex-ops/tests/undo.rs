@@ -281,7 +281,7 @@ fn a_job_keeps_its_engine() {
             let disk = disk.clone();
             let local = bex_core::location::Scheme::Local;
             s.backends.register(local, move |_, _| Ok(disk.clone()));
-            s.fast_ops = std::sync::Arc::new(MemFast(first.disk.clone()));
+            s.fast_ops = std::sync::Arc::new(MemFast(first.disk.clone(), first.crowd.clone()));
             s.journal = Some(folder.path().to_owned());
             s.keep_history = true;
         });
@@ -329,7 +329,7 @@ fn a_later_run_can_undo() {
             .register(bex_core::location::Scheme::Local, move |_, _| {
                 Ok(disk.clone())
             });
-        s.fast_ops = std::sync::Arc::new(MemFast(old_disk.clone()));
+        s.fast_ops = std::sync::Arc::new(MemFast(old_disk.clone(), std::sync::Arc::default()));
     });
     later.disk = old_disk;
     later.engine.load_history();

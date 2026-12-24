@@ -377,6 +377,35 @@ fn a_large_file_goes_in_chunks() {
 }
 
 #[test]
+fn files_keep_to_their_lanes() {
+    // Whether the person chose the files or a folder with them.
+    for chosen in [true, false] {
+        for (lanes, most) in [((1, 0), (1, 1, 1)), ((8, 2), (9, 2, 11))] {
+            let lab = Lab::with(true, |setup| {
+                let (small, large) = lanes;
+                setup.lanes = Some(Lanes { small, large });
+            });
+            let names: Vec<_> = (0..40).map(|n| format!(r"C:\in\{n}")).collect();
+            for (n, name) in names.iter().enumerate() {
+                let size = if n % 3 == 0 { 1 << 20 } else { 10 };
+                lab.disk.add_file(&at(name), vec![0; size]);
+            }
+            let sources: Vec<_> = match chosen {
+                true => names.iter().map(|name| at(name)).collect(),
+                false => vec![at(r"C:\in")],
+            };
+            lab.run(Request::copy(sources, at(r"D:\out")));
+            let (small, large, all) = lab.crowd.most();
+            assert!(
+                small <= most.0 && large <= most.1 && all <= most.2,
+                "{chosen} {lanes:?}: {small} small, {large} large, {all} at once"
+            );
+            assert_eq!(large, most.1, "{chosen} {lanes:?}: the lane is used");
+        }
+    }
+}
+
+#[test]
 fn work_starts_with_the_first_item_found() {
     let lab = Lab::new(true);
     for n in 0..100 {

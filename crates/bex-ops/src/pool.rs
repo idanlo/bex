@@ -39,9 +39,11 @@ const PROBLEMS: usize = 1000;
 /// Two lanes, because a few large files keep a disk busy and small ones mostly wait for the file system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lanes {
-    /// Threads for files under 1 MiB, and for everything that only touches folders.
+    /// Threads for files under 1 MiB, and for everything that only touches folders. The thread that looks through the
+    /// folders helps them once it has seen everything.
     pub small: usize,
-    /// Threads for larger files. 0 means that one thread does both, for disks that have to seek.
+    /// Threads for larger files. 0 means that one thread at a time copies, whatever the size: for disks that have to
+    /// seek.
     pub large: usize,
 }
 
@@ -471,7 +473,9 @@ impl Inner {
                 }
             } else if let Some(work) = state.take(role) {
                 state.running += 1;
-                let hire = state.wanted();
+                // With one lane, whoever is hired would copy beside this thread.
+                let copies_alone = state.lanes.large == 0 && role == Role::Lead && !work.finds();
+                let hire = if copies_alone { None } else { state.wanted() };
                 state.threads += usize::from(hire.is_some());
                 let more = state.idle > 0 && state.queued() + state.find.len() > 0;
                 drop(state);

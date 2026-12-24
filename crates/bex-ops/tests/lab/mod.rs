@@ -7,7 +7,7 @@ use std::{
     ops::{ControlFlow, Range},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
     },
     time::Duration,
 };
@@ -27,10 +27,72 @@ use bex_platform::{FastOps, RecycleBin, Recycled};
 pub const LONG: Duration = Duration::from_secs(20);
 
 /// Windows' own file operations, on a disk in memory.
-pub struct MemFast(pub MemBackend);
+pub struct MemFast(pub MemBackend, pub Arc<Crowd>);
+
+/// How many copies of a kind ran at the same time, at most.
+#[derive(Default)]
+pub struct Crowd {
+    small: [AtomicUsize; 2],
+    large: [AtomicUsize; 2],
+    all: [AtomicUsize; 2],
+}
+
+impl Crowd {
+    /// Small files, those from 1 MiB, and both together.
+    pub fn most(&self) -> (usize, usize, usize) {
+        let most = |of: &[AtomicUsize; 2]| of[1].load(Relaxed);
+        (most(&self.small), most(&self.large), most(&self.all))
+    }
+
+    fn during<T>(&self, size: u64, run: impl FnOnce() -> T) -> T {
+        let is_large = size >= 1 << 20;
+        let of = [if is_large { &self.large } else { &self.small }, &self.all];
+        for [now, most] in of {
+            most.fetch_max(now.fetch_add(1, Relaxed) + 1, Relaxed);
+        }
+        if is_large {
+            std::thread::sleep(Duration::from_millis(3)); // or none would meet another
+        }
+        let result = run();
+        of.iter().for_each(|[now, _]| {
+            now.fetch_sub(1, Relaxed);
+        });
+        result
+    }
+}
 
 fn local(path: &LocalPath) -> Location {
     Location::Local(path.clone())
+}
+
+impl MemFast {
+    fn write(
+        &self,
+        from: &Location,
+        to: &Location,
+        entry: &Entry,
+        replace: bool,
+        job: &JobCtl,
+        progress: &mut dyn FnMut(u64) -> ControlFlow<()>,
+    ) -> Result<()> {
+        let options = WriteOpts {
+            replace,
+            size_hint: Some(entry.size),
+            modified: Some(entry.modified),
+        };
+        let mut sink = self.0.open_write(to, &options)?;
+        let mut source = self.0.open_read(from, None)?;
+        let mut content = Vec::new();
+        source.read_to_end(&mut content)?;
+        for (number, chunk) in content.chunks(1024).enumerate() {
+            job.checkpoint()?;
+            sink.write_all(chunk)?;
+            if progress((number * 1024 + chunk.len()) as u64).is_break() {
+                return Err(Error::cancelled());
+            }
+        }
+        sink.commit()
+    }
 }
 
 impl FastOps for MemFast {
@@ -48,23 +110,9 @@ impl FastOps for MemFast {
     ) -> Result<()> {
         let (from, to) = (local(from), local(to));
         let entry = self.0.stat(&from)?;
-        let options = WriteOpts {
-            replace,
-            size_hint: Some(entry.size),
-            modified: Some(entry.modified),
-        };
-        let mut sink = self.0.open_write(&to, &options)?;
-        let mut source = self.0.open_read(&from, None)?;
-        let mut content = Vec::new();
-        source.read_to_end(&mut content)?;
-        for (number, chunk) in content.chunks(1024).enumerate() {
-            job.checkpoint()?;
-            sink.write_all(chunk)?;
-            if progress((number * 1024 + chunk.len()) as u64).is_break() {
-                return Err(Error::cancelled());
-            }
-        }
-        sink.commit()
+        self.1.during(entry.size, || {
+            self.write(&from, &to, &entry, replace, job, progress)
+        })
     }
 
     fn copy_link(&self, from: &LocalPath, to: &LocalPath) -> Result<()> {
@@ -220,6 +268,7 @@ impl RecycleBin for MemBin {
 
 pub struct Lab {
     pub disk: MemBackend,
+    pub crowd: Arc<Crowd>,
     pub cloud: MemBackend,
     pub engine: Engine,
 }
@@ -257,9 +306,10 @@ impl Lab {
         let (a, b) = (Arc::new(disk.clone()), Arc::new(Cloud(cloud.clone())));
         backends.register(Scheme::Local, move |_, _| Ok(a.clone()));
         backends.register(Scheme::S3, move |_, _| Ok(b.clone()));
+        let crowd = Arc::<Crowd>::default();
         let mut setup = Setup {
             backends,
-            fast_ops: Arc::new(MemFast(disk.clone())),
+            fast_ops: Arc::new(MemFast(disk.clone(), crowd.clone())),
             recycle_bin: Arc::new(MemBin(disk.clone(), AtomicU64::new(0))),
             journal: None,
             keep_history: false,
@@ -269,6 +319,7 @@ impl Lab {
         let engine = Engine::new(setup);
         Self {
             disk,
+            crowd,
             cloud,
             engine,
         }
