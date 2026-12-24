@@ -4,7 +4,10 @@
 //! show what is directly in it, but what is worth knowing about: `repos` and not `source` with 98% of it, a disk image
 //! and not the five folders around it. So one look answers the question, without opening one folder after another.
 
-use std::{cmp::Reverse, collections::BinaryHeap};
+use std::{
+    cmp::{Ordering, Reverse},
+    collections::BinaryHeap,
+};
 
 use bex_core::entry::Time;
 use hashbrown::HashMap;
@@ -23,6 +26,9 @@ const CRUMB: u64 = 20_000;
 const VISIBLE: u64 = 1_000;
 /// A folder with less than this part of everything gets no label.
 const GROUP: u64 = 100;
+/// So many items are listed whatever their part is, if there are as many. A folder with a hundred thousand files of the
+/// same size has nothing but crumbs.
+const LEAST_ITEMS: usize = 100;
 
 /// Which files count, and how.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -96,6 +102,13 @@ pub struct Group {
     rest: Rest,
 }
 
+impl Group {
+    /// What is in it besides the items that [`Overview::largest`] has.
+    pub fn rest(&self) -> &Rest {
+        &self.rest
+    }
+}
+
 /// What matters in one folder of a [`Tree`]. Making one takes milliseconds, so do it on a worker thread whenever there
 /// is a new tree. After that everything is instant.
 #[derive(Clone, Debug)]
@@ -141,8 +154,16 @@ impl Overview {
     }
 
     /// The items that matter by themselves, largest first. There is never a folder and also something in it.
+    ///
+    /// Not all of them have a tile: that depends on the size of the map.
     pub fn largest(&self) -> &[Item] {
         &self.items
+    }
+
+    /// What is left besides [`largest`](Self::largest) and [`groups`](Self::groups): directly in the place that is shown,
+    /// and too small.
+    pub fn rest(&self) -> &Rest {
+        &self.rest
     }
 
     /// The folders with a label, largest first.
@@ -156,7 +177,11 @@ impl Overview {
         Some(&group.label)
     }
 
-    /// The tiles of the map. Microseconds: call it on every resize.
+    /// The tiles of the map. Microseconds.
+    ///
+    /// The same area always gives the same tiles, but one that is a pixel wider can give others: where a strip of tiles
+    /// ends jumps from one item to the next. So while a person drags the edge of the window, use
+    /// [`stretch`](crate::map::stretch) on the tiles that are there, and this when the size has settled.
     pub fn layout(&self, area: Rect, style: &MapStyle) -> Vec<Tile> {
         enum Top<'a> {
             Group(&'a Group),
@@ -171,13 +196,7 @@ impl Overview {
         };
         top.sort_by_key(|top| Reverse(size(top))); // stable, and both were in a fixed order
         let sizes: Vec<_> = top.iter().map(size).collect();
-        // Every tile has a gap on its right and below it. The last ones have theirs outside.
-        let area = Area {
-            x: area.x.into(),
-            y: area.y.into(),
-            w: f64::from(area.w) + f64::from(style.gap),
-            h: f64::from(area.h) + f64::from(style.gap),
-        };
+        let area = Area::around(area, style);
         let least = f64::from(style.least + style.gap);
         let (mut areas, mut inner) = (Vec::new(), Vec::new());
         let shown = fit(&sizes, self.rest.size, area, least, &mut areas);
@@ -223,11 +242,7 @@ impl Overview {
             tiles.push(Tile { kind, ..whole });
             return;
         }
-        let below = Area {
-            y: area.y + label,
-            h: area.h - label,
-            ..area
-        };
+        let below = area.below_label(style);
         let items = || group.items.iter().map(|i| &self.items[*i]);
         let sizes: Vec<_> = items().map(|item| item.size).collect();
         let shown = fit(&sizes, group.rest.size, below, least, areas);
@@ -277,6 +292,7 @@ impl Rest {
 
     fn tile(&self, node: NodeId, area: Option<&Area>, style: &MapStyle) -> Option<Tile> {
         let rect = area?.to_rect(style);
+        // Even if it is all there is, and the window is as low as that.
         let visible = self.size > 0 && rect.w >= 2.0 && rect.h >= 2.0;
         visible.then_some(Tile {
             rect,
@@ -361,9 +377,11 @@ impl<'a> Picker<'a> {
         if self.size == 0 {
             return;
         }
-        let mut children = self.children(self.at);
-        // In the order of their names, so that equal sizes always come out the same way.
-        self.sort(&mut children);
+        let children = self.children(self.at).into_iter();
+        let (mut children, mut crumbs): (Vec<_>, Vec<_>) =
+            children.partition(|(size, _)| !self.is_crumb(*size));
+        let (mut items, mut rest) = (Vec::new(), Rest::default());
+        self.keep_largest(&mut children, MOST_TILES, &mut rest);
         for (size, node) in children {
             if size.saturating_mul(GROUP) >= self.size
                 && self.tree.is_folder(node)
@@ -371,13 +389,20 @@ impl<'a> Picker<'a> {
             {
                 let pool = self.fill(node);
                 self.pools.push(pool);
-            } else if size.saturating_mul(CRUMB) >= self.size {
-                self.pools[0].items.push((size, node));
             } else {
-                self.pools[0].rest.take(1, size, &Shares::default());
+                items.push((size, node));
             }
         }
+        let listed = items.len() + self.pools.iter().map(|p| p.items.len()).sum::<usize>();
+        self.keep_largest(&mut crumbs, LEAST_ITEMS.saturating_sub(listed), &mut rest);
+        items.extend(crumbs);
+        (self.pools[0].items, self.pools[0].rest) = (items, rest);
         self.drop_smallest();
+    }
+
+    /// Whether something is so small that nobody would see it.
+    fn is_crumb(&self, size: u64) -> bool {
+        size.saturating_mul(CRUMB) < self.size
     }
 
     /// The items of a folder that has a label.
@@ -391,10 +416,10 @@ impl<'a> Picker<'a> {
         let mut next = Some(folder);
         while let Some(folder) = next.take() {
             for (size, node) in self.children(folder) {
-                if size.saturating_mul(CRUMB) >= self.size {
-                    open.push((size, node));
-                } else {
+                if self.is_crumb(size) {
                     pool.rest.take(1, size, &Shares::default());
+                } else {
+                    open.push((size, node));
                 }
             }
             while let Some((size, node)) = open.pop() {
@@ -405,7 +430,7 @@ impl<'a> Picker<'a> {
                 pool.items.push((size, node));
             }
         }
-        self.sort(&mut pool.items);
+        self.keep_largest(&mut pool.items, MOST_TILES, &mut pool.rest);
         pool
     }
 
@@ -479,12 +504,23 @@ impl<'a> Picker<'a> {
             .sum()
     }
 
-    /// Largest first, equal ones by their paths.
-    fn sort(&self, items: &mut [(u64, NodeId)]) {
-        items.sort_unstable_by(|a, b| {
-            b.0.cmp(&a.0)
-                .then_with(|| self.tree.compare_paths(a.1, b.1))
-        });
+    /// Largest first, equal ones by their paths, so that they always come out the same way.
+    fn compare(&self, a: &(u64, NodeId), b: &(u64, NodeId)) -> Ordering {
+        b.0.cmp(&a.0)
+            .then_with(|| self.tree.compare_paths(a.1, b.1))
+    }
+
+    /// Sorts items, and puts all but the first ones with the rest. There can be a million, so the others are not sorted.
+    fn keep_largest(&self, items: &mut Vec<(u64, NodeId)>, most: usize, rest: &mut Rest) {
+        if items.len() > most {
+            if most > 0 {
+                items.select_nth_unstable_by(most - 1, |a, b| self.compare(a, b));
+            }
+            for (size, _) in items.drain(most..) {
+                rest.take(1, size, &Shares::default());
+            }
+        }
+        items.sort_unstable_by(|a, b| self.compare(a, b));
     }
 
     /// Keeps the number of tiles below [`MOST_TILES`].
@@ -518,10 +554,7 @@ impl<'a> Picker<'a> {
             .enumerate()
             .flat_map(|(pool, p)| p.items.iter().map(move |(size, node)| (*size, *node, pool)))
             .collect();
-        all.sort_unstable_by(|a, b| {
-            b.0.cmp(&a.0)
-                .then_with(|| self.tree.compare_paths(a.1, b.1))
-        });
+        all.sort_unstable_by(|a, b| self.compare(&(a.0, a.1), &(b.0, b.1)));
         let shares = self.shares(&all, &pools);
         let (of_items, of_pools) = shares.split_at(all.len());
         let items = all
@@ -666,7 +699,10 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::testing::{DAY, tree};
+    use crate::{
+        map::stretch,
+        testing::{DAY, tree},
+    };
 
     const GB: u64 = 1 << 30;
     const MB: u64 = 1 << 20;
@@ -921,6 +957,64 @@ mod tests {
         assert_eq!(names(&second, &tree), sorted);
     }
 
+    /// A folder in which nothing stands out still has a list.
+    #[test]
+    fn nothing_but_crumbs() {
+        let count = 2 * CRUMB as usize;
+        let files: Vec<_> = (0..count)
+            .map(|i| (format!(r"C:\{:05}.txt", (i * 7) % count), 4096, 1))
+            .collect();
+        let (tree, overview) = overview_of(&files, &Show::default());
+        let expected: Vec<_> = (0..LEAST_ITEMS)
+            .map(|i| format!(r"C:\{i:05}.txt"))
+            .collect();
+        assert_eq!(names(&overview, &tree), expected);
+        assert_eq!(overview.rest().count as usize, count - LEAST_ITEMS);
+        let area = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let tiles = check_tiles(&overview, area, &MapStyle::default());
+        let count = count as u32;
+        assert_eq!((tiles.len(), tiles[0].kind), (1, TileKind::Rest { count }));
+
+        // Next to something large they come after it, and what is in groups counts.
+        let mut files = disk();
+        files.extend((0..200).map(|i| (format!(r"C:\{i:03}.log"), 5, 1)));
+        let (tree, overview) = overview_of(&files, &Show::default());
+        let names = names(&overview, &tree);
+        assert_eq!(names.len(), LEAST_ITEMS);
+        assert!(
+            names[LEAST_ITEMS - 2..]
+                .iter()
+                .all(|name| name.ends_with(".log"))
+        );
+    }
+
+    #[test]
+    fn paths_in_order() {
+        let files = [
+            r"C:\a",
+            r"C:\b\a\z",
+            r"C:\b\a.txt",
+            r"C:\b\b",
+            r"C:\ba\0",
+            r"C:\c\d\e\f",
+        ];
+        let tree = tree(r"C:\", &files.map(|path| (path, 1, 1)));
+        let mut nodes = vec![NodeId::ROOT];
+        tree.for_each_below(NodeId::ROOT, |node| nodes.push(node));
+        let path = |node| {
+            let mut names: Vec<_> = tree.ancestors(node).map(|up| tree.name(up)).collect();
+            names.reverse();
+            names.push(tree.name(node));
+            names
+        };
+        for a in &nodes {
+            for b in &nodes {
+                let expected = path(*a).cmp(&path(*b));
+                assert_eq!(tree.compare_paths(*a, *b), expected, "{a:?} {b:?}");
+            }
+        }
+    }
+
     #[test]
     fn a_bucket() {
         let files = [
@@ -944,6 +1038,7 @@ mod tests {
             w in 0.0f32..2000.0,
             h in 0.0f32..1200.0,
             scale in prop_oneof![Just(1.0f32), Just(1.25), Just(1.5), Just(2.0)],
+            stretched in (0.3f32..3.0, 0.3f32..3.0),
         ) {
             // Sizes of all magnitudes, and names that are a folder and not also a file.
             let files: Vec<_> = files
@@ -953,7 +1048,29 @@ mod tests {
             let show = Show { at_least, ..Show::default() };
             let (_, overview) = overview_of(&files, &show);
             let style = MapStyle { scale, ..MapStyle::default() };
-            check_tiles(&overview, Rect::new(3.0, 4.0, w.floor(), h.floor()), &style);
+            let area = Rect::new(3.0, 4.0, w.floor(), h.floor());
+            let tiles = check_tiles(&overview, area, &style);
+
+            // While the window is dragged: the same tiles in the same places, apart from each other, and exactly those
+            // that were there when it comes back to where it began.
+            prop_assert_eq!(&stretch(&tiles, area, area, &style), &tiles);
+            let other = Rect::new(5.0, 6.0, (w * stretched.0).floor(), (h * stretched.1).floor());
+            let moved = stretch(&tiles, area, other, &style);
+            prop_assert_eq!(moved.len(), tiles.len());
+            let pixel = 1.01 / scale;
+            for (i, tile) in moved.iter().enumerate() {
+                let r = tile.rect;
+                prop_assert_eq!(Tile { rect: r, ..tiles[i] }, *tile);
+                prop_assert!(r.x >= other.x - pixel && r.x + r.w <= other.x + other.w + pixel, "{:?}", r);
+                prop_assert!(r.y >= other.y - pixel && r.y + r.h <= other.y + other.h + pixel, "{:?}", r);
+                let shown = |tile: &&Tile| tile.kind != TileKind::Group;
+                for other in moved[..i].iter().filter(shown).filter(|_| shown(&tile)) {
+                    let o = other.rect;
+                    let apart = r.x >= o.x + o.w - 0.01 || o.x >= r.x + r.w - 0.01
+                        || r.y >= o.y + o.h - 0.01 || o.y >= r.y + r.h - 0.01;
+                    prop_assert!(apart, "{:?} covers {:?}", r, o);
+                }
+            }
         }
     }
 }
