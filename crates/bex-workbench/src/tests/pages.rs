@@ -122,6 +122,18 @@ fn a_command_changes_the_page_too(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_section_that_is_read_is_marked(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    fixture.cx.simulate_resize(size(px(1440.), px(500.)));
+    fixture.run("settings.open");
+    assert_eq!(fixture.selected("settings.nav:"), "settings.nav:appearance");
+    fixture.keys("end");
+    assert_eq!(fixture.selected("settings.nav:"), "settings.nav:about");
+    fixture.keys("home");
+    assert_eq!(fixture.selected("settings.nav:"), "settings.nav:appearance");
+}
+
+#[gpui::test]
 fn new_tabs_can_open_a_folder(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["a"], cx);
     fixture.run("settings.open");
@@ -129,8 +141,7 @@ fn new_tabs_can_open_a_folder(cx: &mut TestAppContext) {
     fixture.click("settings.newtab");
     fixture.click("menu.choice:2");
     assert!(matches!(fixture.settings().new_tab, NewTab::Folder(_)));
-    fixture.click("settings.newtabfolder");
-    fixture.keys("ctrl-a");
+    // The line for the folder has the keyboard, and what one types takes the place of the text in it.
     fixture.type_text(r"C:\work\now");
     fixture.keys("enter");
     assert_eq!(

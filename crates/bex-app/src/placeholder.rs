@@ -1,7 +1,8 @@
 //! Something to put in the window until the Files tab exists.
 //!
-//! Most places here are made up and nothing reads a disk. Other folders are taken as they come from the address bar. This file shows what a feature crate does with
-//! `bex-workbench`, and it goes away when `bex-files` registers the real `files` tab, its commands and its sections.
+//! Most places here are made up and nothing reads a disk. Other folders are taken as they come from the address bar.
+//! This file shows what a feature crate does with `bex-workbench`, and it goes away when `bex-files` registers the real
+//! `files` tab, its commands and its sections.
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -525,7 +526,8 @@ impl TabItem for PlaceholderTab {
         let folder = self
             .place()
             .location()
-            .or_else(|| PLACES.last()?.location());
+            .filter(|place| !matches!(place, Location::Home | Location::ThisPc))
+            .or_else(|| MADE_UP.last()?.location());
         let item = folder.and_then(|folder| {
             let mut entry = Entry::new(FILE, Kind::File);
             entry.size = FILE_SIZE;

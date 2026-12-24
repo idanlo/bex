@@ -116,6 +116,30 @@ fn several_windows_come_back(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_window_that_was_in_front_is_in_front_again(cx: &mut TestAppContext) {
+    let mut fixture = remembering(&["a"], Settings::default(), State::default(), cx);
+    written(&mut fixture);
+    let opening = fixture.cx.update(|_, cx| {
+        AppState::update(cx, |state| {
+            let window = state.windows[0].clone();
+            state.windows.clear();
+            for name in ["back", "middle", "front"] {
+                let mut window = window.clone();
+                window.tabs[0].location = Some(place(name).into());
+                state.windows.push(window);
+            }
+        });
+        open_session(LaunchRequest::default(), cx)
+    });
+    opening.detach();
+    fixture.cx.run_until_parked();
+    fixture.wait(Duration::from_secs(1));
+    // "a" is the window of this test. The next start has to find the same order.
+    let all = written(&mut fixture);
+    assert_eq!(all, [["back"], ["middle"], ["a"], ["front"]]);
+}
+
+#[gpui::test]
 fn without_reopening_there_is_one_new_tab(cx: &mut TestAppContext) {
     let settings = Settings {
         reopen_tabs: false,

@@ -7,6 +7,7 @@
 use std::{ffi::OsString, path::Path, time::Duration};
 
 use bex_core::Location;
+use bex_platform::Owner;
 use bex_settings::{Place, TabState, WindowState};
 use gpui::{
     AnyWindowHandle, App, AsyncApp, Bounds, Context, DisplayId, Entity, Global, Pixels,
@@ -16,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AppSettings, AppState, Destination, TabEvent, TabRequest, WindowRequest, Workbench,
-    WorkbenchEvent, addresses::Addresses, open_window,
+    WorkbenchEvent, addresses::Addresses, open_window, window::open,
 };
 
 /// Dragging a window or a splitter changes something with every frame. This long after the first change all is written.
@@ -357,25 +358,67 @@ pub fn open_session(
     })
 }
 
-/// The windows behind the first one, after it has been drawn.
+/// The windows behind the first one, after it has been drawn. They stay behind it, and it keeps the keyboard.
 fn open_others(windows: Vec<WindowState>, screens: Vec<Bounds<Pixels>>, cx: &mut App) {
     if windows.is_empty() {
         return;
     }
     cx.spawn(async move |cx| {
         cx.background_executor().timer(SETTLE).await;
-        for window in windows {
+        let front = cx.update(|cx| {
+            let session = cx.global::<Session>();
+            session.windows.last().map(|(_, window, _)| *window)
+        });
+        for (index, window) in windows.into_iter().enumerate() {
             let opening = cx.update(|cx| {
                 let session = cx.global_mut::<Session>();
                 session.waiting.retain(|other| *other != window);
-                open_window(to_request(&window, true, &screens), cx)
+                open(to_request(&window, true, &screens), false, cx)
             });
-            if let Err(error) = opening.await {
-                log::error!("could not open a window of last time: {error:#}");
+            let opened = match opening.await {
+                Ok(opened) => AnyWindowHandle::from(opened),
+                Err(error) => {
+                    log::error!("could not open a window of last time: {error:#}");
+                    continue;
+                }
+            };
+            let owners = cx.update(|cx| {
+                move_back(&mut cx.global_mut::<Session>().windows, opened, index);
+                Some((owner(opened, cx), owner(front?, cx)))
+            });
+            // Windows shows a new window above all others, also when it doesn't get the keyboard.
+            if let Some((opened, front)) = owners {
+                bex_platform::place_behind(opened, front);
             }
         }
     })
     .detach();
+}
+
+/// A window that was opened behind the others is not the one that was used last.
+fn move_back(
+    windows: &mut Vec<(WindowId, AnyWindowHandle, WindowState)>,
+    opened: AnyWindowHandle,
+    to: usize,
+) {
+    if let Some(from) = windows.iter().position(|(_, window, _)| *window == opened)
+        && to < from
+    {
+        windows[to..=from].rotate_right(1);
+    }
+}
+
+fn owner(window: AnyWindowHandle, cx: &mut App) -> Owner {
+    // Not for the whole file: `Window` has a method of its own with the same name.
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    window
+        .update(cx, |_, window, _| {
+            match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
+                Ok(RawWindowHandle::Win32(handle)) => Owner(handle.hwnd.get()),
+                _ => Owner::NONE,
+            }
+        })
+        .unwrap_or(Owner::NONE)
 }
 
 /// Opens a new window for another start of `bex.exe`, and brings it to the front. The task ends when it is there.

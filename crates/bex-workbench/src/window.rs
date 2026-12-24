@@ -28,6 +28,15 @@ pub fn open_window(
     request: WindowRequest,
     cx: &mut App,
 ) -> Task<anyhow::Result<WindowHandle<Workbench>>> {
+    open(request, true, cx)
+}
+
+/// `focus` gives it the keyboard.
+pub(crate) fn open(
+    request: WindowRequest,
+    focus: bool,
+    cx: &mut App,
+) -> Task<anyhow::Result<WindowHandle<Workbench>>> {
     let bounds = request.bounds.unwrap_or_else(|| {
         WindowBounds::Windowed(Bounds::centered(None, size(px(1180.), px(760.)), cx))
     });
@@ -40,6 +49,7 @@ pub fn open_window(
             appears_transparent: true,
             traffic_light_position: None,
         }),
+        focus,
         window_background: WindowBackgroundAppearance::MicaAltBackdrop,
         window_min_size: Some(size(metrics::WINDOW_MIN_WIDTH, metrics::WINDOW_MIN_HEIGHT)),
         ..WindowOptions::default()

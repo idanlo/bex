@@ -582,9 +582,29 @@ impl Fixture {
         self.cx.windows().len() == 1
     }
 
-    /// The accessibility tree as (automation id, role, name). `control` gives an element the same text as element id and
-    /// as automation id, and this dump shows only the first.
+    /// The accessibility tree as (automation id, role, name).
     fn accessibility(&mut self) -> Vec<(String, String, String)> {
+        let nodes = self.aria().into_iter();
+        nodes
+            .map(|(id, aria)| {
+                let text = |key: &str| aria[key].as_str().unwrap_or_default().to_owned();
+                (id, text("role"), text("label"))
+            })
+            .collect()
+    }
+
+    /// The id of the selected element among those whose id starts like this.
+    fn selected(&mut self, start: &str) -> String {
+        let mut nodes = self.aria().into_iter();
+        nodes
+            .find(|(id, aria)| id.starts_with(start) && aria["selected"] == Value::Bool(true))
+            .map(|(id, _)| id)
+            .unwrap_or_default()
+    }
+
+    /// What accessibility tools see of each element, by its automation id. `control` gives an element the same text as
+    /// element id and as automation id, and this dump shows only the first.
+    fn aria(&mut self) -> Vec<(String, Value)> {
         self.cx.simulate_accessibility_activation();
         self.cx.update(|window, _| window.refresh());
         self.settle();
@@ -600,8 +620,7 @@ impl Fixture {
             .filter_map(|node| {
                 let id = node["element_id"].as_str()?;
                 let id = id.strip_prefix("Name(\"")?.strip_suffix("\")")?;
-                let text = |key: &str| node["aria"][key].as_str().unwrap_or_default().to_owned();
-                Some((id.to_owned(), text("role"), text("label")))
+                Some((id.to_owned(), node["aria"].clone()))
             })
             .collect()
     }

@@ -9,6 +9,7 @@ use gpui::{
     App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Pixels, Render, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _,
+    relative,
 };
 
 use crate::TabRequest;
@@ -236,18 +237,26 @@ impl AddressList {
             .hover(|style| style.bg(colors.subtle_fill_color_secondary))
             .active(|style| style.bg(colors.subtle_fill_color_tertiary))
             .child(Icon::new(suggestion.icon.clone()).size(metrics::ICON_SIZE))
+            // A long path gives way to the name, which is what people look for.
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_none()
+                    .max_w(relative(if suggestion.detail.is_some() {
+                        0.5
+                    } else {
+                        0.9
+                    }))
                     .child(Label::new(suggestion.name.clone())),
             )
             .when_some(suggestion.detail.clone(), |row, detail| {
                 row.child(
                     div()
+                        .flex()
+                        .flex_1()
                         .min_w_0()
+                        .justify_end()
                         .text_color(colors.text_fill_color_secondary)
-                        .child(Label::new(detail)),
+                        .child(div().min_w_0().child(Label::new(detail))),
                 )
             })
             // The keyboard stays in the field.

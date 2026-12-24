@@ -455,11 +455,20 @@ impl Palette {
                 }
             })
             .child(
-                div().flex_none().size(metrics::ICON_SIZE).children(
-                    row.icon
-                        .clone()
-                        .map(|icon| Icon::new(icon).size(metrics::ICON_SIZE)),
-                ),
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(metrics::ICON_SIZE)
+                    .children(row.icon.clone().map(|icon| {
+                        // As in menus: its drawing fills the whole glyph.
+                        let size = match icon {
+                            IconSource::Glyph(IconName::Close) => metrics::DISMISS_GLYPH_SIZE,
+                            _ => metrics::ICON_SIZE,
+                        };
+                        Icon::new(icon).size(size)
+                    })),
             )
             .child(div().flex_none().max_w(px(380.)).truncate().child(name))
             .child(

@@ -46,6 +46,7 @@ mod unsupported;
 mod watcher;
 #[cfg(windows)]
 mod win;
+mod window;
 mod zone;
 
 pub use clipboard::{Clipboard, FileIntent, FilesOnClipboard};
@@ -63,6 +64,7 @@ pub use shell::{App, MenuChoice, MenuTarget, OpenAs, Shell};
 pub use system::{Accent, ContrastColors, Look, Rgb, System};
 pub use unsupported::Unsupported;
 pub use watcher::{WatchEvent, Watcher};
+pub use window::place_behind;
 pub use zone::ZoneMark;
 
 #[cfg(windows)]

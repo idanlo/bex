@@ -85,6 +85,8 @@ struct SettingsPage {
     chosen: Option<SettingsSection>,
     scroll: ScrollHandle,
     folder: Option<FolderField>,
+    /// The page was drawn while new tabs opened something else than a folder.
+    had_no_folder: bool,
     _subscriptions: [Subscription; 3],
 }
 
@@ -174,6 +176,7 @@ impl SettingsPage {
             chosen: None,
             scroll: ScrollHandle::new(),
             folder: None,
+            had_no_folder: false,
             _subscriptions: [
                 cx.observe_global::<AppSettings>(|_, cx| cx.notify()),
                 cx.observe_global::<ShellLayout>(|_, cx| cx.notify()),
@@ -198,12 +201,23 @@ impl SettingsPage {
             .collect()
     }
 
-    /// The section at the top of the page, or the one that was clicked.
+    /// The section that was clicked, or the one that is being read. Where on the page that is moves down with the
+    /// scrolling, from the top edge at the start to the bottom edge at the end, so that each section has its turn.
     fn current(&self, shown: &[Shown]) -> Option<SettingsSection> {
         let is_shown = |section: &SettingsSection| shown.iter().any(|(other, _)| other == section);
         self.chosen.filter(is_shown).or_else(|| {
-            let top = self.scroll.top_item();
-            Some(shown.get(top).or(shown.first())?.0)
+            let page = self.scroll.bounds();
+            let scrolled = -self.scroll.offset().y;
+            let end = self.scroll.max_offset().y.max(px(1.));
+            let line = page.top() + scrolled + page.size.height * (scrolled / end);
+            let begun = (0..shown.len())
+                .rev()
+                .find(|index| {
+                    let section = self.scroll.bounds_for_item(*index);
+                    section.is_some_and(|section| section.top() < line)
+                })
+                .unwrap_or(0);
+            Some(shown.get(begun).or(shown.first())?.0)
         })
     }
 
@@ -309,6 +323,14 @@ impl SettingsPage {
             checking: None,
             _events: events,
         });
+        // Whoever just chose "A folder…" wants to say which one.
+        if self.had_no_folder && self.focus_handle.contains_focused(window, cx) {
+            let field = field.clone();
+            window.defer(cx, move |window, cx| {
+                field.focus_handle(cx).focus(window, cx);
+                field.update(cx, |field, cx| field.select_all(cx));
+            });
+        }
         field
     }
 
@@ -666,6 +688,7 @@ impl Render for SettingsPage {
         self.follow_keyboard(window);
         if !matches!(AppSettings::get(cx).new_tab, NewTab::Folder(_)) {
             self.folder = None;
+            self.had_no_folder = true;
         }
         let shown = self.shown(cx);
         let theme = cx.theme();
