@@ -12,7 +12,7 @@ use gpui::{
     relative,
 };
 
-use crate::TabRequest;
+use crate::{TabRequest, registry::Registry};
 
 /// Turns what a person types into the address bar into places. Register one with
 /// [`crate::register_address_resolver`].
@@ -20,8 +20,8 @@ use crate::TabRequest;
 /// The window does everything that can be seen: the field, the list, the message. The resolver knows what `..\releases`,
 /// `%TEMP%`, `shell:downloads`, `s3://` and `pwsh` mean (`docs/design/ux-spec.md` section 5).
 ///
-/// All three are called on the main thread. Looking at a disk belongs into the task. A task that is not needed any more
-/// is dropped: after another letter, or when the person leaves the address.
+/// All are called on the main thread. Looking at a disk belongs into the task. A task that is not needed any more is
+/// dropped: after another letter, or when the person leaves the address.
 pub trait AddressResolver: 'static {
     /// Enter was pressed. `base` is where the current tab is, for relative paths.
     ///
@@ -32,6 +32,17 @@ pub trait AddressResolver: 'static {
         base: Option<&Location>,
         cx: &mut App,
     ) -> Task<Result<Destination, SharedString>>;
+
+    /// What the text means as a place and as nothing else, for [`find_folder`]. Unlike with
+    /// [`resolve`](Self::resolve), no program may start and nothing may open anywhere: the text can be half typed.
+    fn resolve_place(
+        &self,
+        text: &str,
+        _base: Option<&Location>,
+        _cx: &mut App,
+    ) -> Task<Result<Destination, SharedString>> {
+        Task::ready(plain_place(text))
+    }
 
     /// What could be meant, best first: folders below what has been typed, then places from the history. Asked after
     /// every letter.
@@ -98,14 +109,63 @@ impl AddressResolver for PlainAddresses {
         _: Option<&Location>,
         _: &mut App,
     ) -> Task<Result<Destination, SharedString>> {
-        Task::ready(match Location::parse(text) {
-            Ok(location) => Ok(Destination::Place {
-                location,
-                select: None,
-            }),
-            Err(_) => Err(not_found(text)),
-        })
+        Task::ready(plain_place(text))
     }
+}
+
+/// A whole path, without a look at the disk.
+fn plain_place(text: &str) -> Result<Destination, SharedString> {
+    match Location::parse(text) {
+        Ok(location) => Ok(Destination::Place {
+            location,
+            select: None,
+        }),
+        Err(_) => Err(not_found(text)),
+    }
+}
+
+/// The folder that a person typed into a field that asks for one: "Folder for new tabs", "Extract to". It understands what
+/// the address bar does (`%TEMP%`, `downloads`, `..\releases` from `base`), but starts no program and opens nothing. The
+/// path of a file means its folder.
+///
+/// The error is a whole sentence for the person. A server that does not answer is no error: the folder may well be there.
+pub fn find_folder(
+    text: &str,
+    base: Option<&Location>,
+    cx: &mut App,
+) -> Task<Result<Location, SharedString>> {
+    let text = bare(text).to_owned();
+    if text.is_empty() {
+        return Task::ready(Err("Type the path of a folder.".into()));
+    }
+    let addresses = Registry::get(cx).addresses.clone();
+    let place = addresses.resolve_place(&text, base, cx);
+    cx.spawn(async move |cx| {
+        let Destination::Place { location, .. } = place.await? else {
+            return Err(not_found(&text));
+        };
+        // A place that no crate can show does not exist for the person.
+        let is_shown = cx.update(|cx| TabRequest::for_location(&location, cx).is_some());
+        is_shown.then_some(location).ok_or_else(|| not_found(&text))
+    })
+}
+
+/// What was typed without the spaces and the quotes that come along when a path is copied from somewhere. Quotes around a
+/// part of the text belong to it: `notepad "my notes.txt"`.
+pub(crate) fn bare(text: &str) -> &str {
+    let text = text.trim();
+    let inside = text.strip_prefix('"').unwrap_or(text);
+    let inside = inside.strip_suffix('"').unwrap_or(inside);
+    if inside.contains('"') {
+        text
+    } else {
+        inside.trim()
+    }
+}
+
+/// Text as it is compared: `/` counts as `\`, and case does not.
+fn folded(text: &str) -> String {
+    text.replace('/', "\\").to_lowercase()
 }
 
 /// The sentence for text that leads nowhere.
@@ -115,6 +175,18 @@ pub fn not_found(text: &str) -> SharedString {
         text.trim()
     )
     .into()
+}
+
+fn fits(suggestion: &Suggestion, typed: &str) -> bool {
+    let typed = folded(typed);
+    let text = folded(&suggestion.text);
+    match text.strip_prefix(&typed) {
+        // What has no place beside its name is a folder in the one that has been typed, and no deeper one: not
+        // `C:\work\src` for `C:\work`.
+        Some(rest) => suggestion.detail.is_some() || !rest.contains('\\'),
+        // A place from the history is found by its name too.
+        None => folded(&suggestion.name).starts_with(&typed),
+    }
 }
 
 /// A line was clicked.
@@ -164,11 +236,34 @@ impl AddressList {
         }
     }
 
-    pub(crate) fn set_content(&mut self, content: ListContent, cx: &mut Context<Self>) {
-        self.content = content;
+    /// Shows something else. The line that the person has gone to stays the chosen one, and stays in the list even if the
+    /// new one is without it: a slow server may answer between Down and Enter.
+    pub(crate) fn set_content(&mut self, mut content: ListContent, cx: &mut Context<Self>) {
+        let chosen = self.highlighted().cloned();
         self.highlighted = None;
         self.scroll.set_offset(gpui::Point::default());
+        if let (Some(chosen), ListContent::Suggestions(new)) = (chosen, &mut content) {
+            let place = new.iter().position(|other| other.text == chosen.text);
+            if place.is_none() {
+                new.insert(0, chosen);
+            }
+            let place = place.unwrap_or(0);
+            self.highlighted = Some(place);
+            self.scroll.scroll_to_item(place);
+        }
+        self.content = content;
         cx.notify();
+    }
+
+    /// The text has changed, and the suggestions for it are still being looked up. Until then only those stay that fit it
+    /// too, so that what can be chosen is always a way to go on with what has been typed. Returns whether any do.
+    pub(crate) fn keep_fitting(&mut self, typed: &str, cx: &mut Context<Self>) -> bool {
+        self.highlighted = None;
+        if let ListContent::Suggestions(suggestions) = &mut self.content {
+            suggestions.retain(|suggestion| fits(suggestion, typed));
+        }
+        cx.notify();
+        self.has_suggestions()
     }
 
     /// Whether it lists something to choose, and not a sentence.
@@ -307,5 +402,45 @@ impl Render for AddressList {
             .bg(colors.solid_background_fill_color_quarternary)
             .border_1()
             .border_color(colors.surface_stroke_color_flyout)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quotes_around_a_path_do_not_count() {
+        for (typed, meant) in [
+            ("  \"C:\\Program Files\" ", "C:\\Program Files"),
+            ("releases", "releases"),
+            ("\"C:\\Program Fi", "C:\\Program Fi"),
+            (" \" ", ""),
+            // A program with a file, and one whose name is in quotes.
+            ("notepad \"my notes.txt\"", "notepad \"my notes.txt\""),
+            ("\"my tool\" /x", "\"my tool\" /x"),
+        ] {
+            assert_eq!(bare(typed), meant);
+        }
+    }
+
+    #[test]
+    fn suggestions_fit_or_go() {
+        let suggestion = |text: &str, name: &str, detail: Option<&'static str>| Suggestion {
+            text: text.to_owned().into(),
+            name: name.to_owned().into(),
+            icon: bex_ui::IconName::Folder.into(),
+            detail: detail.map(Into::into),
+        };
+        let folder = suggestion("c:/work/Release notes", "Release notes", None);
+        assert!(fits(&folder, "c:/work/"));
+        assert!(fits(&folder, r"C:\WORK\rel"));
+        assert!(!fits(&folder, "c:/work/rx"));
+        assert!(!fits(&folder, "c:/work"), "one step back");
+        assert!(!fits(&folder, "c:/work/release notes/"));
+        let visited = suggestion(r"D:\old\Reports", "Reports", Some(r"D:\old"));
+        assert!(fits(&visited, "rep"));
+        assert!(fits(&visited, r"D:\"));
+        assert!(!fits(&visited, r"C:\rep"));
     }
 }

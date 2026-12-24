@@ -408,7 +408,8 @@ fn move_back(
     }
 }
 
-fn owner(window: AnyWindowHandle, cx: &mut App) -> Owner {
+/// For Windows' own dialogs. It has none while something of the window is being updated.
+pub(crate) fn owner(window: AnyWindowHandle, cx: &mut App) -> Owner {
     // Not for the whole file: `Window` has a method of its own with the same name.
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     window
@@ -470,11 +471,14 @@ fn find_places(launch: LaunchRequest, patience: Duration, cx: &mut App) -> Task<
         return Task::ready(Vec::new());
     };
     cx.spawn(async move |cx| {
+        // All at once: several on servers that are off take no longer than one.
+        let looking = launch.open.iter().map(|text| {
+            let (addresses, base, mut cx) = (&addresses, base.as_ref(), cx.clone());
+            async move { addresses.find_place(text, base, patience, &mut cx).await }
+        });
+        let places = futures::future::join_all(looking).await;
         let mut tabs = Vec::new();
-        for text in launch.open {
-            let found = addresses
-                .find_place(&text, base.as_ref(), patience, cx)
-                .await;
+        for (text, found) in launch.open.iter().zip(places) {
             let Some(Destination::Place { location, select }) = found else {
                 log::warn!("there is no {text:?} to open");
                 continue;

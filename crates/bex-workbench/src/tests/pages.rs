@@ -153,6 +153,46 @@ fn new_tabs_can_open_a_folder(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_field_for_a_folder_only_looks_for_folders(cx: &mut TestAppContext) {
+    let (mut fixture, asked) = with_addresses(&["a"], cx);
+    fixture.run("settings.open");
+    fixture.click("settings.newtab");
+    fixture.click("menu.choice:2");
+    // "code ." is a program and "test" a kind of tab. In the address bar both would open.
+    for text in ["code .", "test"] {
+        fixture.click("settings.newtabfolder");
+        fixture.keys("ctrl-a");
+        fixture.type_text(text);
+        fixture.keys("enter");
+        fixture.click("settings.nav:about");
+    }
+    fixture.click("settings.newtabfolder");
+    fixture.keys("ctrl-a");
+    fixture.type_text(r"C:\work");
+    fixture.keys("tab");
+    assert_eq!(
+        fixture.settings().new_tab,
+        NewTab::Folder(place("work").into())
+    );
+    assert!(asked.borrow().is_empty(), "nothing was opened: {asked:?}");
+}
+
+#[gpui::test]
+fn the_palette_begins_with_something_harmless(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a", "b"], cx);
+    fixture.keys("ctrl-shift-p enter");
+    assert_eq!(fixture.titles(), ["a", "Settings", "b"]);
+    fixture.run("tab.close");
+    fixture.keys("ctrl-shift-p");
+    fixture.type_text("next tab");
+    fixture.keys("enter");
+    // From now on it is what was used last.
+    let before = fixture.active();
+    fixture.keys("ctrl-shift-p enter");
+    assert_ne!(fixture.active(), before);
+}
+
+#[gpui::test]
 fn the_search_box_filters_the_settings(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["a"], cx);
     fixture.run("settings.open");
