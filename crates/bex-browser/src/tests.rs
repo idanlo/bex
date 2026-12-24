@@ -6,7 +6,7 @@ use bex_archive::Archives;
 use bex_core::{
     Entry, Name,
     backend::{Backend as _, Backends},
-    dir::DirEngine,
+    dir::{DirEngine, LoadState},
     entry::{Attrs, Kind},
     error::ErrorKind,
     location::Scheme,
@@ -344,6 +344,114 @@ fn a_rectangle_selects_what_it_touches(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn ctrl_drags_a_selection(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    let drag = |f: &mut Fixture, row: usize| {
+        let at = f.row(row);
+        f.cx.simulate_mouse_down(at, MouseButton::Left, ctrl());
+        f.settle();
+        let held = f.selected();
+        f.cx.simulate_mouse_move(at + point(px(9.), px(3.)), MouseButton::Left, ctrl());
+        f.settle();
+        f.cx.simulate_mouse_up(at + point(px(9.), px(3.)), MouseButton::Left, ctrl());
+        f.settle();
+        held
+    };
+    f.click(3, Modifiers::none());
+    assert_eq!(drag(&mut f, 3), ["b.txt"], "nothing to drag otherwise");
+    assert_eq!(
+        f.selected(),
+        ["b.txt"],
+        "and it stays selected after the drag"
+    );
+    f.click(5, ctrl());
+    f.click(7, ctrl());
+    assert_eq!(drag(&mut f, 5), ["b.txt", "d.txt", "f.txt"]);
+    assert_eq!(f.selected(), ["b.txt", "d.txt", "f.txt"]);
+    // Without a drag it is a click, and takes the item out.
+    f.click(5, ctrl());
+    assert_eq!(f.selected(), ["b.txt", "f.txt"]);
+    f.click(5, ctrl());
+    assert_eq!(f.selected(), ["b.txt", "d.txt", "f.txt"], "and in again");
+}
+
+#[gpui::test]
+fn ctrl_draws_a_rectangle_from_a_row(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    f.click(2, Modifiers::none());
+    // From the empty part of a row: that row turns around once, and not twice.
+    let from = f.row(5) + point(px(300.), px(0.));
+    f.cx.simulate_mouse_down(from, MouseButton::Left, ctrl());
+    f.settle();
+    let to = f.row(6) + point(px(400.), px(0.));
+    f.cx.simulate_mouse_move(to, MouseButton::Left, ctrl());
+    f.settle();
+    f.cx.simulate_mouse_up(to, MouseButton::Left, ctrl());
+    f.settle();
+    assert_eq!(f.selected(), ["a.txt", "d.txt", "e.txt"]);
+}
+
+#[gpui::test]
+fn the_click_that_brings_the_window_only_does_that(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    let wait = |f: &mut Fixture, time: u64| {
+        f.cx.scheduler().advance_clock(Duration::from_millis(time));
+        f.settle();
+    };
+    f.click(3, Modifiers::none());
+    wait(&mut f, 1000);
+    f.cx.deactivate_window();
+    f.settle();
+    let edited = |f: &mut Fixture| f.tab.read_with(&f.cx, |tab, _| tab.renaming.is_some());
+    // Windows says that the window is in front just before the button, or just after it.
+    f.cx.update(|window, _| window.activate_window());
+    f.settle();
+    f.click(3, Modifiers::none());
+    wait(&mut f, 1000);
+    assert!(!edited(&mut f));
+    f.cx.deactivate_window();
+    f.settle();
+    let at = f.row(3);
+    f.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    f.cx.update(|window, _| window.activate_window());
+    f.settle();
+    f.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    wait(&mut f, 1000);
+    assert!(!edited(&mut f));
+    f.click(3, Modifiers::none());
+    wait(&mut f, 1000);
+    assert!(edited(&mut f), "the next click is the one that renames");
+}
+
+#[gpui::test]
+fn the_wheel_goes_by_rows(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", |disk| {
+        for index in 100..300 {
+            disk.add_file(&at(&format!(r"C:\work\{index}.txt")), vec![]);
+        }
+    });
+    let at = f.row(3);
+    let before = f.row(50);
+    let turn = |f: &mut Fixture, delta| {
+        f.cx.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta,
+            ..Default::default()
+        });
+        f.settle();
+    };
+    turn(&mut f, gpui::ScrollDelta::Lines(point(0., -3.)));
+    let rows = (before.y - f.row(50).y) / (f.row(1).y - f.row(0).y);
+    assert!(
+        (rows - 3.).abs() < 0.01,
+        "three lines are three rows: {rows}"
+    );
+    let before = f.row(50);
+    turn(&mut f, gpui::ScrollDelta::Pixels(point(px(0.), px(-10.))));
+    assert_eq!(before.y - f.row(50).y, px(10.), "a touchpad is exact");
+}
+
+#[gpui::test]
 fn typing_finds_names(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx, r"C:\work", |disk| {
         for name in [
@@ -382,6 +490,31 @@ fn typing_finds_names(cx: &mut TestAppContext) {
     wait(&mut f);
     f.keys("e");
     assert_eq!(f.selected(), ["Éclair"], "accents don't matter");
+}
+
+#[gpui::test]
+fn typing_doubled_letters(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", |disk| {
+        for name in [
+            "1.txt", "10.txt", "1100.txt", "aardvark", "abacus", "arc", "dad", "ddx",
+        ] {
+            disk.add_file(&at(&format!(r"C:\work\{name}")), vec![]);
+        }
+    });
+    for (typed, found) in [
+        ("1 1 0 0", "1100.txt"),
+        ("a a r", "aardvark"),
+        ("d d x", "ddx"),
+        ("a r c", "arc"),
+        ("a", "aardvark"),
+        ("a a a", "aardvark"),
+        ("a a", "arc"),
+    ] {
+        f.keys(typed);
+        assert_eq!(f.selected(), [found], "{typed}");
+        f.cx.scheduler().advance_clock(Duration::from_millis(1100));
+        f.settle();
+    }
 }
 
 #[gpui::test]
@@ -456,6 +589,92 @@ fn sorting_keeps_the_selection(cx: &mut TestAppContext) {
     let tab = f.tab.clone();
     let view = tab.read_with(&f.cx, |tab, _| tab.view());
     assert!(view.sort.descending);
+}
+
+#[gpui::test]
+fn another_order_starts_at_the_top(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", |disk| {
+        for index in 100..300 {
+            let size = if index == 200 { 0 } else { index };
+            disk.add_file(&at(&format!(r"C:\work\{index}.txt")), vec![0; size]);
+        }
+    });
+    let sort = |f: &mut Fixture, column: &str, first: &str| {
+        let header = f.cx.debug_bounds(match column {
+            "size" => "files.header.size",
+            _ => "files.header.name",
+        });
+        let header = header.expect("a header");
+        f.cx.simulate_click(header.center(), Modifiers::none());
+        f.until("the new order", |tab| {
+            let listing = tab.listing.as_ref().expect("a folder");
+            let row = listing.snapshot.row(0);
+            row.is_some_and(|item| item.name.display() == first)
+        });
+    };
+    f.keys("end home");
+    f.keys("ctrl-end ctrl-space ctrl-space"); // the last one has the focus, and nothing is selected
+    assert!(!f.is_visible(0));
+    f.tab.update(&mut f.cx, |tab, cx| tab.select_none(cx));
+    sort(&mut f, "size", "299.txt");
+    assert!(f.is_visible(0), "the largest are what was asked for");
+    // What is selected stays in sight.
+    f.keys("home");
+    sort(&mut f, "size", "200.txt");
+    assert!(f.is_visible(199) && !f.is_visible(0));
+}
+
+#[test]
+fn many_names_are_found_in_one_walk() {
+    const FILES: usize = 50_000;
+    let backends = Backends::new();
+    let disk = MemBackend::new();
+    disk.add_dir(&at(r"C:\work"));
+    let shared: Arc<dyn bex_core::backend::Backend> = Arc::new(disk);
+    backends.register(Scheme::Local, move |_, _| Ok(shared.clone()));
+    let engine = DirEngine::new(backends, Arc::new(NaturalKeyer));
+    let dir = engine.open(at(r"C:\work"), Default::default(), || {});
+    let name = |index: usize| Name::from(format!("File {index}.txt").as_str());
+    let filled = |rows: usize| {
+        for _ in 0..5000 {
+            let snapshot = dir.snapshot();
+            if *snapshot.state() == LoadState::Done && snapshot.len() == rows {
+                return snapshot;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("the folder never has {rows} rows");
+    };
+    filled(0);
+    let add = |from: usize, to: usize| {
+        let entries = (from..to).map(|index| Entry::file(name(index), 1));
+        dir.apply(entries.map(bex_core::dir::Change::Added).collect());
+    };
+    add(0, FILES);
+    let snapshot = filled(FILES);
+    let names: Vec<Name> = (0..FILES).map(name).collect();
+    let started = std::time::Instant::now();
+    let rows = crate::work::rows_of(&snapshot, &names, FILES - 1).expect("all are there");
+    assert!(rows.iter().copied().eq(0..FILES));
+    let slots: Vec<_> = snapshot.slots().to_vec();
+    assert!(crate::work::shows_any(&snapshot, &slots));
+    // The last one is still missing: it says so without looking for the others.
+    let mut more = names.clone();
+    more.push(Name::from("not yet.txt"));
+    assert_eq!(crate::work::rows_of(&snapshot, &more, FILES), Err(FILES));
+    more.swap(7, FILES);
+    more.truncate(FILES);
+    assert_eq!(crate::work::rows_of(&snapshot, &more, 3), Err(7));
+    // One was there before, in another spelling.
+    let mut other = names;
+    other[5] = Name::from("FILE 5.TXT");
+    let rows = crate::work::rows_of(&snapshot, &other, 0).expect("all are there");
+    assert_eq!(rows.len(), FILES);
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 #[gpui::test]

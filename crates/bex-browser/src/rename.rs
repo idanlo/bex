@@ -35,7 +35,7 @@ actions!(
 /// Where the keys of the name work.
 const IN_NAME: &str = "FileList > TextField";
 /// A second click later than this is not part of a double click. Windows' own value unless somebody changed it.
-const DOUBLE_CLICK: Duration = Duration::from_millis(500);
+pub(crate) const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 const REFUSED: &[char] = &['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
 const REFUSED_TEXT: &str = "A file name can't contain any of these characters: \\ / : * ? \" < > |";
 

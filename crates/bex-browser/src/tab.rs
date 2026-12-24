@@ -1,6 +1,9 @@
 //! The tab: where it is, where it was, and what the window shows about it.
 
-use std::{rc::Rc, time::Duration};
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use bex_core::{
     Location, Name,
@@ -73,6 +76,8 @@ pub struct FilesTab {
     /// Waits for the moments when a slow folder looks different.
     slowly: Option<Task<()>>,
     active: bool,
+    /// When the window came to the front. The click that did it starts no rename.
+    pub(crate) activated: Option<Instant>,
     pub(crate) page: home::Page,
     pub(crate) typed: TypeAhead,
     pub(crate) pointer: mouse::Pointer,
@@ -127,6 +132,10 @@ impl FilesTab {
             .detach();
         cx.observe_window_activation(window, |tab, window, cx| {
             if window.is_window_active() {
+                tab.activated = Some(cx.background_executor().now());
+                if let Some(press) = &mut tab.pointer.press {
+                    press.only_activates();
+                }
                 tab.look_again(cx);
             }
             cx.notify(); // the selection has another colour
@@ -145,6 +154,7 @@ impl FilesTab {
             slow: Slow::No,
             slowly: None,
             active: false,
+            activated: None,
             page: home::Page::default(),
             typed: TypeAhead::default(),
             pointer: mouse::Pointer::default(),

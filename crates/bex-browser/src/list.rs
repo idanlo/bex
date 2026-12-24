@@ -4,8 +4,8 @@ use std::{ops::Range, rc::Rc};
 
 use bex_core::dir::RowCache;
 use bex_ui::{
-    ActiveTheme as _, ControlExt as _, Icon, Label, ProgressBar, Scrollbar, Shorten, TypeExt as _,
-    metrics,
+    ActiveTheme as _, ControlExt as _, Icon, LIST, Label, ProgressBar, Scrollbar, Shorten,
+    TypeExt as _, metrics,
 };
 use bex_workbench::context;
 use gpui::{
@@ -70,6 +70,8 @@ impl FilesTab {
                 }),
             )
             .track_scroll(&scroll)
+            // One line of the wheel is one row. The rows set their own height of a line again.
+            .line_height(theme.sizes.row_height)
             .size_full()
             .pt(LIST_TOP)
         });
@@ -287,6 +289,7 @@ fn render_row(
         .flex()
         .items_center()
         .rounded(radius)
+        .line_height(LIST.scaled(theme.fonts.scale).line_height)
         .text_color(colors.text_fill_color_primary)
         .when(selected, |content| {
             content

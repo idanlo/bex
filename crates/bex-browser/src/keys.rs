@@ -46,17 +46,19 @@ impl TypeAhead {
             self.text.clear();
         }
         self.last = Some(now);
-        let typed = typed.to_lowercase();
-        // The same letter again goes on to the next item that starts with it.
-        let repeated = self.text == typed;
-        if !repeated {
-            self.text.push_str(&typed);
-        }
-        let next = repeated || self.text == typed;
-        let start = focus.map_or(0, |focus| focus + usize::from(next && !fresh));
-        let found = snapshot.find_prefix(&self.text, start);
+        self.text.push_str(&typed.to_lowercase());
+        // Only one letter so far, however often: it goes on to the next item that starts with it. As soon as another
+        // one follows, all of them are the start of a name, so that `11` cycles and `110` finds `1100.txt`.
+        let first = self.text.chars().next();
+        let one_letter = self.text.chars().all(|letter| Some(letter) == first);
+        let wanted = match first {
+            Some(letter) if one_letter => &self.text[..letter.len_utf8()],
+            _ => &self.text,
+        };
+        let start = focus.map_or(0, |focus| focus + usize::from(one_letter && !fresh));
+        let found = snapshot.find_prefix(wanted, start);
         if found.is_some() {
-            self.matched = self.text.chars().count();
+            self.matched = wanted.chars().count();
         }
         found
     }

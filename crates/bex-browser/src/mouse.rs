@@ -11,7 +11,7 @@ use gpui::{
     prelude::FluentBuilder as _, px, size,
 };
 
-use crate::{header::ROW_MARGIN, tab::FilesTab};
+use crate::{header::ROW_MARGIN, rename::DOUBLE_CLICK, tab::FilesTab};
 
 /// How far the pointer moves before a press becomes a drag: Windows' own distance.
 const DRAG_DISTANCE: Pixels = px(4.);
@@ -37,8 +37,26 @@ pub(crate) struct Press {
     pub on_item: bool,
     /// On the name of the only selected item, while the list had the keyboard: the second click of a rename.
     again: bool,
-    /// Several were selected, and this was one of them. Selecting only this one waits for the button to come up.
-    waits: bool,
+    /// What it does to the selection once the button comes up.
+    waits: Option<Waits>,
+    /// What was selected before it.
+    before: Rc<Selection>,
+}
+
+impl Press {
+    /// The window came to the front with it. That is all this click was for.
+    pub fn only_activates(&mut self) {
+        self.again = false;
+    }
+}
+
+/// What a press on a selected item does when no drag starts from it. Done at once, it would change what is dragged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Waits {
+    /// Selects only this one of several.
+    Select,
+    /// Ctrl: takes it out of the selection.
+    Toggle,
 }
 
 /// The selection rectangle.
@@ -161,6 +179,7 @@ impl FilesTab {
         let slot = row.and_then(|row| listing.snapshot.slot(row));
         let was_selected = slot.is_some_and(|slot| listing.selection.contains(slot));
         let several = listing.selection.len() > 1;
+        let before = listing.selection.clone();
         let modifiers = event.modifiers;
         let plain = !modifiers.control && !modifiers.shift;
         if let Some(row) = row
@@ -171,8 +190,18 @@ impl FilesTab {
             self.change_selection(cx, |selection, snapshot| selection.select(snapshot, row));
             return self.open_selected(OpenIn::Here, window, cx);
         }
-        let waits = plain && was_selected && several;
+        let waits = match (modifiers.control, modifiers.shift) {
+            (false, false) if was_selected && several => Some(Waits::Select),
+            (true, false) if was_selected => Some(Waits::Toggle),
+            _ => None,
+        };
+        let now = cx.background_executor().now();
+        let settled = window.is_window_active()
+            && self
+                .activated
+                .is_none_or(|since| now - since >= DOUBLE_CLICK);
         let again = plain
+            && settled
             && was_selected
             && !several
             && event.click_count == 1
@@ -187,16 +216,19 @@ impl FilesTab {
                 .is_some_and(|row| was_selected || self.on_name(row, event.position, window, cx)),
             again,
             waits,
+            before,
         });
         match row {
-            Some(row) if !waits => self.change_selection(cx, |selection, snapshot| {
-                match (modifiers.control, modifiers.shift) {
-                    (false, false) => selection.select(snapshot, row),
-                    (true, false) => selection.toggle(snapshot, row),
-                    (false, true) => selection.extend_to(snapshot, row),
-                    (true, true) => selection.add_range_to(snapshot, row),
-                }
-            }),
+            Some(row) if waits.is_none() => {
+                self.change_selection(cx, |selection, snapshot| {
+                    match (modifiers.control, modifiers.shift) {
+                        (false, false) => selection.select(snapshot, row),
+                        (true, false) => selection.toggle(snapshot, row),
+                        (false, true) => selection.extend_to(snapshot, row),
+                        (true, true) => selection.add_range_to(snapshot, row),
+                    }
+                })
+            }
             // The focus stays, also when it was on an item that is not selected any more.
             None if plain => self.change_selection(cx, |selection, _| selection.clear()),
             _ => {}
@@ -230,17 +262,14 @@ impl FilesTab {
             return self.drag_files(window, cx);
         }
         let (start, modifiers) = (press.at, press.modifiers);
-        let Some((listing, geometry)) = self.ready().zip(self.geometry()) else {
+        // Without what the press itself has done to the row it was on.
+        let mut before = press.before.clone();
+        let Some(geometry) = self.geometry() else {
             return;
         };
-        let before = if modifiers.control || modifiers.shift {
-            listing.selection.clone()
-        } else {
-            // The press on a row has selected it. The rectangle starts from nothing.
-            let mut nothing = Selection::clone(&listing.selection);
-            nothing.clear();
-            Rc::new(nothing)
-        };
+        if !modifiers.control && !modifiers.shift {
+            Rc::make_mut(&mut before).clear();
+        }
         self.pointer.marquee = Some(Marquee {
             start: geometry.inside(start),
             pointer: event.position,
@@ -331,12 +360,14 @@ impl FilesTab {
         }
         if pointer.marquee.is_none()
             && let Some(press) = pointer.press
-            && press.waits
+            && let Some(waits) = press.waits
             && let Some(slot) = press.slot
         {
             self.change_selection(cx, |selection, snapshot| {
-                if let Some(row) = snapshot.row_of(slot) {
-                    selection.select(snapshot, row);
+                match (snapshot.row_of(slot), waits) {
+                    (Some(row), Waits::Select) => selection.select(snapshot, row),
+                    (Some(row), Waits::Toggle) => selection.toggle(snapshot, row),
+                    (None, _) => {}
                 }
             });
         }

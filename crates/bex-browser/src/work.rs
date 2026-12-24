@@ -5,14 +5,15 @@
 //! the status bar and plain dialogs do.
 
 use std::{
+    collections::{HashMap, HashSet},
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use bex_core::{
-    Location, Name,
-    dir::{Change, Notice, Slot, Snapshot},
+    Location, Name, NameRef,
+    dir::{Change, LoadState, Notice, Slot, Snapshot},
 };
 use bex_ops::{Direction, Job, JobKind, OnConflict, Outcome, Phase, ProblemKind, Request, Source};
 use bex_platform::FilesOnClipboard;
@@ -295,6 +296,8 @@ fn show_everywhere(job: &Job, outcome: &Outcome, then: &Then, cx: &mut App) {
 /// New items that are to be selected as soon as the list has them.
 pub(crate) struct Expected {
     names: Vec<Name>,
+    /// One of the names that was not there the last time. Until it is, the others need not be looked for.
+    missing: usize,
     edit: bool,
     /// How often the person had chosen something by then. If they chose since, theirs counts.
     choices: usize,
@@ -306,6 +309,71 @@ pub(crate) struct Leaving {
     slots: Vec<Slot>,
     over: bool,
     choices: usize,
+}
+
+/// The rows that have these names, from the top down. Otherwise which of the names is not there; asked again, that one
+/// is looked for first.
+///
+/// The folder is walked once, however many names there are: an archive can bring tens of thousands.
+pub(crate) fn rows_of(
+    snapshot: &Snapshot,
+    names: &[Name],
+    missing: usize,
+) -> Result<Vec<usize>, usize> {
+    if names.len() <= 2 {
+        let rows = names.iter().enumerate().map(|(index, name)| {
+            let row = snapshot.find(name.as_ref());
+            row.ok_or(index)
+        });
+        let mut rows = rows.collect::<Result<Vec<usize>, usize>>()?;
+        rows.sort_unstable();
+        rows.dedup();
+        return Ok(rows);
+    }
+    if names.len() > snapshot.len() {
+        return Err(missing);
+    }
+    if let Some(name) = names.get(missing)
+        && snapshot.find(name.as_ref()).is_none()
+    {
+        return Err(missing);
+    }
+    let mut wanted: HashMap<&[u8], usize> = names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| (name.as_bytes(), index))
+        .collect();
+    let mut rows = Vec::with_capacity(names.len());
+    for (row, item) in snapshot.rows(0..snapshot.len()).enumerate() {
+        if wanted.remove(item.name.as_bytes()).is_some() {
+            rows.push(row);
+        }
+    }
+    if !wanted.is_empty() {
+        // What was there before keeps its own spelling when something is put over it.
+        let lower = |name: NameRef<'_>| name.display().to_lowercase();
+        let mut others: HashMap<String, usize> = wanted
+            .into_iter()
+            .map(|(_, index)| (lower(names[index].as_ref()), index))
+            .collect();
+        for (row, item) in snapshot.rows(0..snapshot.len()).enumerate() {
+            if others.remove(&lower(item.name)).is_some() {
+                rows.push(row);
+            }
+        }
+        if let Some(&index) = others.values().max() {
+            return Err(index);
+        }
+        rows.sort_unstable();
+        rows.dedup();
+    }
+    Ok(rows)
+}
+
+/// Whether one of these items is still in the list.
+pub(crate) fn shows_any(snapshot: &Snapshot, slots: &[Slot]) -> bool {
+    let slots: HashSet<Slot> = slots.iter().copied().collect();
+    snapshot.slots().iter().any(|slot| slots.contains(slot))
 }
 
 impl FilesTab {
@@ -398,6 +466,7 @@ impl FilesTab {
             return;
         }
         self.expected = Some(Expected {
+            missing: names.len() - 1, // most often the last one to arrive
             names,
             edit,
             choices,
@@ -417,24 +486,27 @@ impl FilesTab {
         let Some(listing) = self.ready() else {
             return;
         };
-        let snapshot = listing.snapshot.clone();
-        let mut rows: Vec<usize> = Vec::with_capacity(expected.names.len());
-        for name in &expected.names {
-            match snapshot.find(name.as_ref()) {
-                Some(row) => rows.push(row),
-                None => return, // not yet
+        let rows = match rows_of(&listing.snapshot, &expected.names, expected.missing) {
+            Ok(rows) => rows,
+            Err(missing) => {
+                if let Some(expected) = &mut self.expected {
+                    expected.missing = missing;
+                }
+                return; // not yet
             }
-        }
+        };
         let edit = expected.edit;
         self.expected = None;
-        rows.sort_unstable();
+        let Some(&first) = rows.first() else {
+            return;
+        };
         self.change_selection(cx, |selection, snapshot| {
-            selection.select(snapshot, rows[0]);
-            for row in rows.iter().skip(1) {
-                selection.set_rows(snapshot, *row..*row + 1, true);
+            selection.select(snapshot, first);
+            for &row in &rows[1..] {
+                selection.set_rows(snapshot, row..row + 1, true);
             }
         });
-        self.show_row(rows[0]);
+        self.show_row(first);
         if edit {
             self.in_window(cx, |tab, window, cx| tab.start_rename(window, cx));
         }
@@ -453,10 +525,7 @@ impl FilesTab {
             return;
         };
         let snapshot = &listing.snapshot;
-        let still_there = leaving
-            .slots
-            .iter()
-            .any(|slot| snapshot.row_of(*slot).is_some());
+        let still_there = shows_any(snapshot, &leaving.slots);
         if still_there && !leaving.over {
             return;
         }
@@ -497,7 +566,8 @@ impl FilesTab {
     /// The folder on the screen, if things can be put in it.
     pub(crate) fn writable(&self) -> Option<&Location> {
         let listing = self.ready()?;
-        matches!(listing.location(), Location::Local(_)).then(|| listing.location())
+        let there = !matches!(listing.snapshot.state(), LoadState::Failed(_));
+        (there && matches!(listing.location(), Location::Local(_))).then(|| listing.location())
     }
 
     pub(crate) fn new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
