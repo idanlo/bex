@@ -134,6 +134,7 @@ mod tests {
     fn answered_by(keys: &[(&'static str, u64)]) -> Option<usize> {
         let mut now = Instant::now();
         let mut state = State::default();
+        let asked = keys.iter().position(|(key, _)| *key == "^");
         for (index, (key, after)) in keys.iter().enumerate() {
             now += Duration::from_millis(*after);
             if *key == "^" {
@@ -142,15 +143,10 @@ mod tests {
             }
             let key = Keystroke::parse(key).expect("a key");
             let is_kept = state.hold_back(&key, now);
-            if !is_kept && state.unseen.is_none() && matches!(&*key.key, "enter" | "space") {
-                if index
-                    > keys
-                        .iter()
-                        .position(|(key, _)| *key == "^")
-                        .unwrap_or(index)
-                {
-                    return Some(index);
-                }
+            let is_asked = asked.is_some_and(|asked| index > asked);
+            let presses = matches!(&*key.key, "enter" | "space");
+            if is_asked && !is_kept && presses {
+                return Some(index);
             }
         }
         None
