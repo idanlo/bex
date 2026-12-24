@@ -988,3 +988,6 @@ impl Render for LocationDialog {
             .child(buttons)
     }
 }
+
+#[cfg(test)]
+mod tests;
