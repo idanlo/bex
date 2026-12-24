@@ -311,8 +311,11 @@ impl<P: Clone> Session<P> {
 
     /// These lines are visible. Loads the ones that are missing.
     pub fn show_lines(&mut self, lines: Range<u64>) {
-        let Some(Preview::Text(doc)) = self.shown() else {
-            return;
+        let doc = match self.shown() {
+            Some(Preview::Text(doc)) => doc,
+            // Its source, where there is no browser.
+            Some(Preview::Web(page)) => &page.source,
+            _ => return,
         };
         if doc.wants(lines.clone()) {
             let doc = Doc::Text(doc.clone());

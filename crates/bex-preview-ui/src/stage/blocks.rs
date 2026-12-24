@@ -8,10 +8,11 @@ use bex_preview::{
 };
 use bex_ui::{ActiveTheme as _, Scrollbar, Theme, ThemeMode, metrics};
 use gpui::{
-    AnyElement, App, Context, Font, FontStyle, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ListAlignment, ListState, ParentElement as _, Pixels, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, StyledText, TextRun,
-    UnderlineStyle, Window, canvas, div, list, prelude::FluentBuilder as _, px,
+    AnyElement, App, ClipboardItem, ClipboardKind, Context, Font, FontStyle, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ListAlignment, ListState, MouseButton,
+    ParentElement as _, Pixels, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    StrikethroughStyle, Styled as _, StyledText, TextRun, UnderlineStyle, Window, canvas, div,
+    list, prelude::FluentBuilder as _, px,
 };
 
 use super::Stage;
@@ -23,6 +24,8 @@ const WIDEST: Pixels = px(720.);
 pub(super) struct BlocksView {
     pub list: ListState,
     blocks: Option<Arc<[Block]>>,
+    /// All of the text is selected. It is that or nothing: what flows has no letters under the pointer yet.
+    pub all_selected: bool,
     zoom: f32,
     /// The pictures in the text, by the address of their pixels, which are kept so that no other gets it.
     pictures: HashMap<usize, (Arc<Bitmap>, Pic)>,
@@ -33,6 +36,7 @@ impl Default for BlocksView {
         Self {
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             blocks: None,
+            all_selected: false,
             zoom: 1.,
             pictures: HashMap::new(),
         }
@@ -48,10 +52,11 @@ impl BlocksView {
     }
 }
 
-pub(super) fn text_of(blocks: &[Block]) -> String {
-    fn add(blocks: &[Block], text: &mut String) {
+/// The text, until it is as long as `most`.
+pub(super) fn text_of(blocks: &[Block], most: usize) -> String {
+    fn add(blocks: &[Block], most: usize, text: &mut String) {
         for block in blocks {
-            if text.len() > 4_000 {
+            if text.len() > most {
                 return;
             }
             match block {
@@ -61,14 +66,21 @@ pub(super) fn text_of(blocks: &[Block]) -> String {
                     text.push_str(&rich.text);
                     text.push('\n');
                 }
-                Block::Quote(inside) => add(inside, text),
-                Block::InItem { block, .. } => add(std::slice::from_ref(block), text),
-                Block::Code(_, code) => text.push_str(code),
+                Block::Quote(inside) => add(inside, most, text),
+                Block::InItem { block, .. } => add(std::slice::from_ref(block), most, text),
+                Block::Code(_, code) => {
+                    text.push_str(code);
+                    if !code.ends_with('\n') {
+                        text.push('\n');
+                    }
+                }
                 Block::Table { rows, .. } => {
                     for row in rows {
-                        for cell in row {
+                        for (at, cell) in row.iter().enumerate() {
+                            if at > 0 {
+                                text.push('\t');
+                            }
                             text.push_str(&cell.text);
-                            text.push('\t');
                         }
                         text.push('\n');
                     }
@@ -78,8 +90,28 @@ pub(super) fn text_of(blocks: &[Block]) -> String {
         }
     }
     let mut text = String::new();
-    add(blocks, &mut text);
+    add(blocks, most, &mut text);
     text
+}
+
+/// Puts all of the text on the clipboard, if it is selected.
+pub(super) fn copy(stage: &mut Stage, cx: &mut Context<Stage>) {
+    let Some(blocks) = stage.blocks.blocks.clone() else {
+        return;
+    };
+    if !stage.blocks.all_selected {
+        return;
+    }
+    let text = cx
+        .background_executor()
+        .spawn(async move { text_of(&blocks, usize::MAX).replace('\n', "\r\n") });
+    cx.spawn(async move |_, cx| {
+        let text = text.await;
+        cx.update(|cx| {
+            cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(text))
+        });
+    })
+    .detach();
 }
 
 pub(super) fn render(
@@ -112,6 +144,8 @@ pub(super) fn render(
     let place = stage.place;
     let state = stage.blocks.list.clone();
     let count = blocks.len();
+    let selected = stage.blocks.all_selected;
+    let highlight = cx.theme().colors.system_accent_color.opacity(0.35);
     let flow = list(state.clone(), move |at, _, cx| {
         let (Some(block), Some(this)) = (blocks.get(at), this.upgrade()) else {
             return div().into_any_element();
@@ -134,13 +168,27 @@ pub(super) fn render(
                 })
                 .when(at == 0, |first| first.pt(px(16.)))
                 .when(at + 1 == count, |last| last.pb(px(24.)))
-                .child(div().w_full().max_w(WIDEST * zoom).child(content))
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(WIDEST * zoom)
+                        .when(selected, |block| block.bg(highlight))
+                        .child(content),
+                )
                 .into_any_element()
         })
     })
     .size_full();
     div()
         .size_full()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|stage, _, _, cx| {
+                if std::mem::take(&mut stage.blocks.all_selected) {
+                    cx.notify();
+                }
+            }),
+        )
         .child(flow)
         .child(ListBar::new(stage.id("scroll"), &state))
         .into_any_element()

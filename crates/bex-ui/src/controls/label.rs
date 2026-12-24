@@ -8,8 +8,21 @@ pub enum Shorten {
     /// "Quarterly repo…". For everything except file names.
     #[default]
     End,
-    /// "Quarterly…final.xlsx". For file names, so that the extension survives.
+    /// "Quarterly…final.xlsx". For file names, so that the extension survives. They run from left to right as a whole, as
+    /// in File Explorer, also when they begin with Hebrew or Arabic.
     Middle,
+}
+
+/// The mark that says "from left to right". It has no width.
+const LEFT_TO_RIGHT: char = '\u{200E}';
+
+/// A file name as it is drawn. Without this the first letter decides the direction, and a Hebrew name has its extension at
+/// the left. Only for drawing: what is copied or read aloud is the name itself.
+pub fn name_from_left(name: SharedString) -> SharedString {
+    if name.is_ascii() {
+        return name;
+    }
+    format!("{LEFT_TO_RIGHT}{name}").into()
 }
 
 /// One line of text that never wraps and never pushes its neighbours away.
@@ -43,9 +56,8 @@ impl RenderOnce for Label {
         // `min_w_0` lets a flex row make the label narrower than its text; without it nothing is shortened.
         let line = div().min_w_0().overflow_hidden().whitespace_nowrap();
         match self.shorten {
-            Shorten::End => line.text_ellipsis(),
-            Shorten::Middle => line.text_ellipsis_middle(),
+            Shorten::End => line.text_ellipsis().child(self.text),
+            Shorten::Middle => line.text_ellipsis_middle().child(name_from_left(self.text)),
         }
-        .child(self.text)
     }
 }

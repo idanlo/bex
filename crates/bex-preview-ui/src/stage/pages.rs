@@ -2,7 +2,7 @@
 
 use std::{ops::Range, sync::Arc};
 
-use bex_preview::{PagedDoc, api::fit, pipeline::Preview};
+use bex_preview::{FileKind, PagedDoc, api::fit, pipeline::Preview};
 use bex_ui::{ActiveTheme as _, Scrollbar, TypeExt as _};
 use gpui::{
     AnyElement, App, Bounds, Context, Corners, InteractiveElement as _, IntoElement,
@@ -22,7 +22,7 @@ pub(super) struct PagesView {
     pub scroll: ScrollHandle,
     pub count: usize,
     pub current: usize,
-    /// Wider than high.
+    /// The slides of a presentation, and not the pages of a document that is wider than high.
     pub slides: bool,
     pub strip: strip::Strip,
     /// Where each page starts and how high it is.
@@ -147,8 +147,8 @@ pub(super) fn render(
     let mut space = stage.previews.read(cx).box_of(stage.place);
     let landscape = doc.page_size(0).0 > doc.page_size(0).1;
     let in_front = stage.place == Place::QuickLook;
-    // A strip of small slides beside the large one, as in the program they are from.
-    let with_strip = in_front && landscape && count > 1;
+    // A strip of small pages beside the large one, as in the program they are from.
+    let with_strip = in_front && count > 1;
     if with_strip {
         space.0 = space.0.saturating_sub(device(strip::WIDTH, scale)).max(16);
     }
@@ -173,9 +173,10 @@ pub(super) fn render(
         true => measured,
         false => px(f32::from(space.1) / scale) + PADDING * 2.,
     };
+    let slides = stage.previews.read(cx).view().kind == Some(FileKind::Pptx);
     let view = &mut stage.pages;
-    view.slides = landscape;
-    view.lay_out(doc.as_ref(), px_box, height, with_strip, scale);
+    view.slides = slides;
+    view.lay_out(doc.as_ref(), px_box, height, with_strip && landscape, scale);
     let visible = view.visible(height);
     view.current = view.most_visible(visible.clone(), height);
     let tops: Vec<Pixels> = visible.clone().map(|page| view.pages[page].0).collect();

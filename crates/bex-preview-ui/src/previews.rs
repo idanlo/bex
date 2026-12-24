@@ -10,12 +10,13 @@ use std::{
 use bex_core::{Backends, Entry, Location};
 use bex_platform::{Format, IconOf, Services};
 use bex_preview::{
-    Bitmap,
-    pipeline::{Env, Item, Preview, Session, State, View},
+    Bitmap, FileKind,
+    pipeline::{Env, Item, Preview, Rules, Session, State, View},
 };
 use bex_ui::{ActiveTheme as _, ThemeMode};
 use bex_workbench::{
-    OverlayId, SelectedItem, TabEvent, TabHandle, TabSelection, Workbench, WorkbenchEvent,
+    OverlayId, OverlayStack, SelectedItem, TabEvent, TabHandle, TabSelection, Workbench,
+    WorkbenchEvent,
 };
 use futures::{StreamExt as _, channel::mpsc};
 use gpui::{
@@ -25,7 +26,7 @@ use gpui::{
 
 use crate::{
     stage::{Kind, Stage, kind_of_preview},
-    web::WebHost,
+    web::{Said, WebHost},
     words,
 };
 
@@ -190,7 +191,7 @@ pub struct Previews {
     release: Option<Task<()>>,
     _icons: Task<()>,
     _wake: Option<Task<()>>,
-    _follow: Subscription,
+    _follow: [Subscription; 2],
 }
 
 struct Icon {
@@ -200,18 +201,21 @@ struct Icon {
 
 impl Previews {
     /// The previews of the window that `window` is, if it has a workbench.
-    pub fn of_window(window: &Window, cx: &mut App) -> Option<Entity<Self>> {
+    pub fn of_window(window: &mut Window, cx: &mut App) -> Option<Entity<Self>> {
         let workbench = crate::workbench(window, cx)?;
         Some(Self::of(&workbench, window, cx))
     }
 
-    pub(crate) fn of(workbench: &Entity<Workbench>, window: &Window, cx: &mut App) -> Entity<Self> {
+    pub(crate) fn of(
+        workbench: &Entity<Workbench>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
         let id = workbench.entity_id();
         if let Some(previews) = cx.global::<Setup>().by_workbench.get(&id) {
             return previews.clone();
         }
-        let owner = crate::web::owner(window);
-        let previews = cx.new(|cx| Self::new(workbench, owner, cx));
+        let previews = cx.new(|cx| Self::new(workbench, window, cx));
         let setup = cx.global_mut::<Setup>();
         setup.by_workbench.insert(id, previews.clone());
         cx.observe_release(workbench, move |_, cx| {
@@ -221,7 +225,7 @@ impl Previews {
         previews
     }
 
-    fn new(workbench: &Entity<Workbench>, owner: isize, cx: &mut Context<Self>) -> Self {
+    fn new(workbench: &Entity<Workbench>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (icon_answers, mut icons) = mpsc::unbounded::<Icon>();
         let take_icons = cx.spawn(async move |this, cx| {
             while let Some(icon) = icons.next().await {
@@ -244,6 +248,12 @@ impl Previews {
                 this.follow(cx);
             }
         });
+        // The browser control would be over an open menu.
+        let overlays = OverlayStack::of(window, cx);
+        let cover = cx.observe_in(&overlays, window, |this, _, window, cx| {
+            let covered = OverlayStack::has_keyboard(window, cx);
+            this.web.set_covered(covered, cx);
+        });
         Self {
             workbench: workbench.downgrade(),
             session: None,
@@ -258,7 +268,7 @@ impl Previews {
             zoom: 1.,
             icons: HashMap::new(),
             icon_answers,
-            web: WebHost::new(owner),
+            web: WebHost::new(crate::web::owner(window)),
             clock: Clock {
                 since: Instant::now(),
                 first: true,
@@ -268,7 +278,7 @@ impl Previews {
             release: None,
             _icons: take_icons,
             _wake: None,
-            _follow: follow,
+            _follow: [follow, cover],
         }
     }
 
@@ -289,7 +299,6 @@ impl Previews {
         }
         *shown = visible;
         self.zoom = 1.;
-        self.web.hide(cx);
         if self.pane || self.quick_look {
             self.release = None;
             // Quick Look opens in another size, and whatever is there is stretched until it is sharp.
@@ -309,7 +318,7 @@ impl Previews {
         self.free_pictures(cx);
         self._wake = None;
         self.session = None;
-        self.web.close();
+        self.web.close(cx);
         for icon in std::mem::take(&mut self.icons).into_values().flatten() {
             cx.drop_image(icon, None);
         }
@@ -483,6 +492,7 @@ impl Previews {
             session.set_dark(cx.theme().mode == ThemeMode::Dark);
             session.set_size(self.box_of(self.leader()), true);
             self.session = Some(session);
+            self.browser_changed();
             self._wake = Some(cx.spawn(async move |this, cx| {
                 while wakes.next().await.is_some() {
                     while wakes.try_recv().is_ok() {}
@@ -491,6 +501,36 @@ impl Previews {
                     }
                 }
             }));
+        }
+    }
+
+    /// What the browser control says.
+    #[cfg_attr(not(windows), allow(dead_code, reason = "only the control speaks"))]
+    pub(crate) fn hear(&mut self, what: Said, cx: &mut Context<Self>) {
+        match &what {
+            Said::Shown(_) => log::debug!(
+                "the browser control shows a page after {:.1} ms",
+                self.clock.since.elapsed().as_secs_f64() * 1000.
+            ),
+            Said::Zoomed(zoom) => self.zoom = *zoom,
+            _ => {}
+        }
+        if self.web.hear(what, cx) {
+            self.browser_changed();
+            cx.notify();
+        }
+    }
+
+    /// A web page is quick once the browser runs, and then a held key need not wait for it.
+    pub(crate) fn browser_changed(&mut self) {
+        let warm = self.web.is_warm();
+        if let Some(session) = &mut self.session
+            && session.rules().warm_browser != warm
+        {
+            session.set_rules(Rules {
+                warm_browser: warm,
+                ..session.rules().clone()
+            });
         }
     }
 
@@ -533,10 +573,10 @@ impl Previews {
         log::debug!(
             "preview of {}: {} after {:.1} ms",
             item.entry.name.display(),
-            if self.clock.full {
-                "complete"
-            } else {
-                "something"
+            match self.kind() {
+                Kind::Card => "a card",
+                _ if self.clock.full => "complete",
+                _ => "something",
             },
             self.clock.since.elapsed().as_secs_f64() * 1000.
         );
@@ -575,6 +615,9 @@ impl Previews {
             None => View {
                 item: None,
                 preview: None,
+                kind: None,
+                preview_of: None,
+                outdated: None,
                 facts: &[],
                 state: State::Nothing,
             },
@@ -601,7 +644,11 @@ impl Previews {
             Some(Preview::Pages(pages)) => {
                 let count = format.number(pages.doc.page_count() as u64);
                 let first = pages.doc.page_size(0);
-                let name = if first.0 > first.1 { "Slides" } else { "Pages" };
+                let name = if view.kind == Some(FileKind::Pptx) {
+                    "Slides"
+                } else {
+                    "Pages"
+                };
                 match words::paper(first) {
                     Some(paper) => add(name, format!("{count}, {paper}")),
                     None => add(name, count),
@@ -627,14 +674,11 @@ impl Previews {
             }
             Some(Preview::Tree(doc)) => {
                 let all = doc.summary();
-                let more = if all.complete && !all.cut {
-                    ""
-                } else {
-                    " so far"
-                };
-                let contents = words::contents(all.files, all.folders, format);
-                add("Contents", format!("{contents}{more}"));
-                add("Size", format!("{}{more}", format.size(all.size)));
+                let (contents, size) = words::archive(&all, format);
+                add("Contents", contents);
+                if let Some(size) = size {
+                    add("Size", size);
+                }
                 if all.encrypted {
                     add("Protected", "With a password".into());
                 }

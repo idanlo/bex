@@ -2,8 +2,8 @@
 //! Space closes it again.
 
 use bex_ui::{
-    ActiveTheme as _, ControlExt as _, Divider, IconButton, IconName, Label, Shorten, TypeExt as _,
-    metrics,
+    ActiveTheme as _, ControlExt as _, Divider, IconButton, IconName, Label, Shorten,
+    TooltipPlacement, TypeExt as _, metrics,
 };
 use bex_workbench::{
     OverlayId, OverlayOptions, OverlayStack, Placement, Workbench,
@@ -237,37 +237,33 @@ impl QuickLook {
                     .child(Label::new(name.clone()).shorten(Shorten::Middle))
                     .control("quicklook.name", Role::Label, name),
             )
-            .child(div().flex_1())
+            // Beside the name, where the eye is while going through them.
             .children(place.map(|place| {
                 div()
                     .flex_none()
-                    .pr(px(4.))
                     .type_list(&theme.fonts)
                     .tabular_digits()
                     .text_color(theme.colors.text_fill_color_secondary)
                     .child(place.clone())
                     .control("quicklook.position", Role::Label, place)
             }))
+            .child(div().flex_1())
             .child(
                 div()
                     .flex_none()
                     .flex()
                     .items_center()
                     .child(
-                        IconButton::new(
-                            "quicklook.previous",
-                            IconName::ChevronLeft,
-                            "Previous item",
-                        )
-                        .on_press(move |_, window, cx| back(&(), window, cx)),
+                        header_button("quicklook.previous", IconName::ChevronLeft, "Previous item")
+                            .on_press(move |_, window, cx| back(&(), window, cx)),
                     )
                     .child(
-                        IconButton::new("quicklook.next", IconName::ChevronRight, "Next item")
+                        header_button("quicklook.next", IconName::ChevronRight, "Next item")
                             .on_press(move |_, window, cx| forth(&(), window, cx)),
                     )
                     .child(div().px(px(4.)).child(Divider::vertical().length(px(20.))))
                     .child(
-                        IconButton::new("quicklook.open", IconName::OpenNew, "Open")
+                        header_button("quicklook.open", IconName::OpenNew, "Open")
                             .shortcut(Some("Enter"))
                             .on_press(move |_, window, cx| {
                                 pane::open(&previews, window, cx);
@@ -275,7 +271,7 @@ impl QuickLook {
                             }),
                     )
                     .child(
-                        IconButton::new(
+                        header_button(
                             "quicklook.fullscreen",
                             if full {
                                 IconName::ExitFullScreen
@@ -292,12 +288,17 @@ impl QuickLook {
                         .on_press(move |_, window, cx| toggle(&(), window, cx)),
                     )
                     .child(
-                        IconButton::new("quicklook.close", IconName::Close, "Close")
+                        header_button("quicklook.close", IconName::Close, "Close")
                             .shortcut(Some("Space"))
                             .on_press(move |_, window, cx| close(&(), window, cx)),
                     ),
             )
     }
+}
+
+/// A button of the header. What it says is above it: below could be the browser control, which nothing of ours can cover.
+fn header_button(id: &'static str, icon: IconName, name: &'static str) -> IconButton {
+    IconButton::new(id, icon, name).tooltip_placement(TooltipPlacement::Above)
 }
 
 impl Render for QuickLook {
@@ -331,7 +332,7 @@ impl Render for QuickLook {
         });
         let kind = previews.kind();
         let stage = self.stage.read(cx);
-        let scrolls = stage.can_scroll();
+        let scrolls = stage.can_scroll(cx);
         let copies = stage.has_selection();
         let typing = stage.is_typing(window, cx);
         let place = stage
@@ -348,15 +349,24 @@ impl Render for QuickLook {
         let paged = place.is_some();
         let position = several.map(|(at, count)| format!("Item {} of {count}", at + 1).into());
         let framed = kind.is_framed();
-        let mut footer: Vec<(SharedString, String)> = Vec::new();
-        for (id, text) in [
-            ("quicklook.page", place),
-            ("quicklook.fact", if paged { None } else { fact }),
-            ("quicklook.size", file_size),
-            ("quicklook.date", date),
-        ] {
-            footer.extend(text.map(|text| (id.into(), text)));
-        }
+        // What comes with the content is at the left, and what is known at once at the right: nothing moves when the rest
+        // arrives.
+        let part = |id: &'static str, text: Option<String>| {
+            text.map(|text| {
+                div()
+                    .flex_none()
+                    .child(text.clone())
+                    .control(id, Role::Label, text)
+            })
+        };
+        let content = [
+            part("quicklook.page", place),
+            part("quicklook.fact", fact.filter(|_| !paged)),
+        ];
+        let file = [
+            part("quicklook.size", file_size),
+            part("quicklook.date", date),
+        ];
         let size = self.size(window);
         let label = format!("Quick Look, {name}");
         let header = self.header(name, position, window, cx).into_any_element();
@@ -462,12 +472,9 @@ impl Render for QuickLook {
                     .type_list(&theme.fonts)
                     .tabular_digits()
                     .text_color(colors.text_fill_color_secondary)
-                    .children(footer.into_iter().map(|(id, text)| {
-                        div()
-                            .flex_none()
-                            .child(text.clone())
-                            .control(id, Role::Label, text)
-                    })),
+                    .children(content.into_iter().flatten())
+                    .child(div().flex_1())
+                    .children(file.into_iter().flatten()),
             )
             .control("quicklook", Role::Dialog, label)
     }

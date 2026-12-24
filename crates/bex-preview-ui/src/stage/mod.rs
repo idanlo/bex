@@ -30,7 +30,10 @@ use gpui::{
 
 pub(crate) use card::item_icon;
 
-use crate::previews::{Pic, Place, Previews, Subject};
+use crate::{
+    previews::{Pic, Place, Previews, Subject},
+    web::Scroll,
+};
 
 /// The largest zoom, and what one step of the wheel or of Ctrl+plus does.
 const MOST_ZOOM: f32 = 8.;
@@ -192,10 +195,14 @@ impl Stage {
     }
 
     pub fn has_selection(&self) -> bool {
-        self.kind() == Kind::Text && self.text.has_selection()
+        match self.kind() {
+            Kind::Text => self.text.has_selection(),
+            Kind::Blocks => self.blocks.all_selected,
+            _ => false,
+        }
     }
 
-    /// Whether the pages are slides, as far as the words go.
+    /// Whether the pages are the slides of a presentation.
     pub fn shows_slides(&self) -> bool {
         self.pages.slides
     }
@@ -217,13 +224,20 @@ impl Stage {
     pub fn turn_page(&mut self, by: isize, cx: &mut Context<Self>) {
         match self.kind() {
             Kind::Pages => self.pages.turn(by),
+            Kind::Web => self.scroll_page(Scroll::Screens(by as f32 * 0.9), cx),
             _ => self.scroll_by(by as f32 * 0.9 * self.area.bounds().size.height),
         }
         cx.notify();
     }
 
+    fn scroll_page(&self, by: Scroll, cx: &App) {
+        if self.leads(cx) {
+            self.previews.read(cx).web.scroll(by);
+        }
+    }
+
     /// Whether there is more than fits, so that PageDown is for the content and not for the list.
-    pub fn can_scroll(&self) -> bool {
+    pub fn can_scroll(&self, cx: &App) -> bool {
         match self.kind() {
             Kind::Pages => self.pages.count > 1 || self.pages.scroll.max_offset().y > px(1.),
             Kind::Picture => self.picture.scroll.max_offset().y > px(1.),
@@ -231,12 +245,17 @@ impl Stage {
             Kind::Table => self.table.rows.handle.max_offset().y > px(1.),
             Kind::Blocks => self.blocks.list.max_offset_for_scrollbar().y > px(1.),
             Kind::Tree => self.tree.scroll.is_scrollable(),
-            Kind::Nothing | Kind::Card | Kind::Web => false,
+            Kind::Web => self.previews.read(cx).web.can_scroll(),
+            Kind::Nothing | Kind::Card => false,
         }
     }
 
     pub fn lines(&mut self, by: f32, cx: &mut Context<Self>) {
-        self.scroll_by(by * cx.theme().sizes.row_height);
+        let distance = by * cx.theme().sizes.row_height;
+        match self.kind() {
+            Kind::Web => self.scroll_page(Scroll::Pixels(distance.as_f32()), cx),
+            _ => self.scroll_by(distance),
+        }
         cx.notify();
     }
 
@@ -270,6 +289,8 @@ impl Stage {
             Kind::Table => self.table.rows.scroll_to(if end { f64::MAX } else { 0. }),
             Kind::Blocks if end => self.blocks.list.scroll_to_end(),
             Kind::Blocks => self.blocks.list.scroll_to(Default::default()),
+            Kind::Web if end => self.scroll_page(Scroll::End, cx),
+            Kind::Web => self.scroll_page(Scroll::Start, cx),
             _ => self.scroll_by(px(if end { 1e7 } else { -1e7 })),
         }
         cx.notify();
@@ -280,7 +301,7 @@ impl Stage {
     /// Makes it larger with a positive number of steps. Pictures, pages, and text.
     pub fn zoom(&mut self, steps: f32, cx: &mut Context<Self>) {
         let least = match self.kind() {
-            Kind::Text | Kind::Blocks | Kind::Table => 0.5,
+            Kind::Text | Kind::Blocks | Kind::Table | Kind::Web => 0.5,
             Kind::Picture | Kind::Pages => 1.,
             _ => return,
         };
@@ -328,16 +349,20 @@ impl Stage {
     // --- Text ---
 
     pub fn copy(&mut self, cx: &mut Context<Self>) {
-        if self.kind() == Kind::Text {
-            text::copy(self, cx);
+        match self.kind() {
+            Kind::Text => text::copy(self, cx),
+            Kind::Blocks => blocks::copy(self, cx),
+            _ => {}
         }
     }
 
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
-        if self.kind() == Kind::Text {
-            self.text.select_all();
-            cx.notify();
+        match self.kind() {
+            Kind::Text => self.text.select_all(),
+            Kind::Blocks => self.blocks.all_selected = true,
+            _ => return,
         }
+        cx.notify();
     }
 
     // --- Drawing ---
@@ -364,7 +389,7 @@ impl Stage {
                 let lines = lines.iter().flatten().map(|line| line.text.as_ref());
                 lines.collect::<Vec<_>>().join("\n").into()
             }
-            Shown::Blocks(blocks) => blocks::text_of(blocks).into(),
+            Shown::Blocks(blocks) => blocks::text_of(blocks, 4_000).into(),
             Shown::Table(_) => "Table".into(),
             Shown::Tree(_) => "Contents".into(),
             Shown::Web(_) => "Web page".into(),
@@ -383,7 +408,11 @@ impl Render for Stage {
             }
             let generation = previews.generation();
             let view = previews.view();
-            let shown = Shown::of(view.preview);
+            let shown = match Shown::of(view.preview) {
+                // Without a browser its source is all there is.
+                Shown::Web(doc) if previews.web.is_missing(&doc) => Shown::Text(doc.source),
+                shown => shown,
+            };
             let subject =
                 matches!(previews.subject(), Subject::One(_)) || self.place == Place::QuickLook;
             (shown, view.state, generation, subject)
@@ -423,10 +452,9 @@ impl Render for Stage {
             Shown::Table(doc) => table::render(self, doc, window, cx),
             Shown::Tree(doc) => tree::render(self, doc, window, cx),
             Shown::Web(doc) => {
-                // What was there until now: the source, which the quick look at the file gave.
-                let source = match self.text.doc() {
-                    Some(source) => text::render(self, source, window, cx),
-                    None => card::waiting(self, state, window, cx),
+                let text = doc.source.clone();
+                let source = |stage: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    text::render(stage, text, window, cx)
                 };
                 self.render_web(doc, source, window, cx)
             }

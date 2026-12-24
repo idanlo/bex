@@ -20,6 +20,8 @@ use crate::{syntax, words};
 
 const PADDING_X: Pixels = px(12.);
 const PADDING_Y: Pixels = px(8.);
+/// Between a line that goes on and the mark that says so.
+const MARK_GAP: Pixels = px(4.);
 /// Tab stops, in letters.
 const TAB: usize = 4;
 /// More than this is not put on the clipboard: other programs would hang on it.
@@ -42,11 +44,27 @@ struct Row {
     shape: ShapedLine,
     /// The distance from the left edge.
     left: Pixels,
+    /// The line is longer than what is drawn of it, and this says so.
+    more: Option<ShapedLine>,
+    rtl: bool,
 }
 
 impl Row {
     fn end(&self) -> usize {
         self.from + self.shape.text.len()
+    }
+
+    /// With the mark, if it has one.
+    fn width(&self) -> Pixels {
+        let more = self.more.as_ref();
+        self.shape.width() + more.map_or(px(0.), |more| more.width() + MARK_GAP)
+    }
+
+    fn mark_left(&self) -> Pixels {
+        match (&self.more, self.rtl) {
+            (Some(more), true) => self.left - MARK_GAP - more.width(),
+            _ => self.left + self.shape.width() + MARK_GAP,
+        }
     }
 }
 
@@ -78,11 +96,6 @@ impl TextView {
             let (lines, _) = doc.line_count();
             self.selection = Some(((0, 0), (lines, 0)));
         }
-    }
-
-    /// The text that was shown last.
-    pub fn doc(&self) -> Option<Arc<dyn TextDoc>> {
-        self.doc.clone()
     }
 
     pub fn has_selection(&self) -> bool {
@@ -334,13 +347,13 @@ pub(super) fn render(
     let lines = doc.lines(wanted);
     let view = &mut stage.text;
     view.drawn.clear();
-    let mut to_the_right = Vec::new();
     for (row, number, part) in parts {
         let Some(Some(line)) = lines.get((number - from) as usize) else {
             continue;
         };
         let (mut text, mut runs) = drawn(line);
         let part = part.unwrap_or(0..text.len());
+        let goes_on = line.cut && part.end == text.len();
         if part.len() < text.len() {
             // The text changed since it was broken.
             let Some(piece) = text.get(part.clone()) else {
@@ -363,24 +376,35 @@ pub(super) fn render(
         let shape = window
             .text_system()
             .shape_line(text, style.size, &runs, None);
-        view.widest = view.widest.max(shape.width());
-        to_the_right.push(line.rtl);
-        view.drawn.push(Row {
+        // Its own colour and ground: three dots of the file look different.
+        let more = goes_on.then(|| {
+            let run = TextRun {
+                len: "\u{2026}".len(),
+                font: font.clone(),
+                color: theme.colors.accent_text_fill_color_primary,
+                background_color: Some(theme.colors.subtle_fill_color_secondary),
+                underline: None,
+                strikethrough: None,
+            };
+            window
+                .text_system()
+                .shape_line("\u{2026}".into(), style.size, &[run], None)
+        });
+        let row = Row {
             row,
             line: number,
             from: part.start,
             shape,
             left: PADDING_X,
-        });
+            more,
+            rtl: line.rtl,
+        };
+        view.widest = view.widest.max(row.width());
+        view.drawn.push(row);
     }
     // Hebrew and Arabic start at the right, which is known when all of them are laid out.
     let edge = across.max(view.widest);
-    for (row, _) in view
-        .drawn
-        .iter_mut()
-        .zip(to_the_right)
-        .filter(|(_, rtl)| *rtl)
-    {
+    for row in view.drawn.iter_mut().filter(|row| row.rtl) {
         row.left += (edge - row.shape.width()).max(px(0.));
     }
     let selection = view.range();
@@ -426,6 +450,16 @@ pub(super) fn render(
                     shape
                         .paint(origin, line_height, TextAlign::Left, None, window, cx)
                         .ok();
+                    if let Some(more) = &row.more {
+                        let at = window.pixel_snap_point(point(
+                            bounds.left() + offset + row.mark_left(),
+                            origin.y,
+                        ));
+                        more.paint_background(at, line_height, TextAlign::Left, None, window, cx)
+                            .ok();
+                        more.paint(at, line_height, TextAlign::Left, None, window, cx)
+                            .ok();
+                    }
                 }
             });
         },
@@ -583,6 +617,17 @@ fn collect(doc: &dyn TextDoc, from: At, to: At) -> String {
                 drawn_text.get(start..stop.min(drawn_text.len()))
             };
             text.push_str(piece.unwrap_or_default());
+            // The selection goes past the end of a line that is longer than what is drawn of it.
+            if line.cut && number < to.0 {
+                let most = MOST_COPIED.saturating_sub(text.len());
+                if let Ok(Some(all)) = doc.whole_line(number, most, &cancel) {
+                    let known = line.text.chars().count();
+                    text.extend(all.chars().skip(known));
+                }
+            }
+            if text.len() >= MOST_COPIED {
+                break;
+            }
             if number < to.0 {
                 text.push_str("\r\n");
             }
@@ -594,6 +639,8 @@ fn collect(doc: &dyn TextDoc, from: At, to: At) -> String {
 
 #[cfg(test)]
 mod tests {
+    use bex_preview::Fail;
+
     use super::*;
 
     fn line(text: &str, spans: &[(std::ops::Range<u32>, Tone)]) -> TextLine {
@@ -612,6 +659,57 @@ mod tests {
         assert_eq!(runs[0], (4, Tone::Plain));
         assert_eq!(runs[1], (2, Tone::Keyword));
         assert_eq!(runs.iter().map(|run| run.0).sum::<usize>(), text.len());
+    }
+
+    /// Shows ten letters of each line.
+    struct Lines(Vec<&'static str>);
+
+    impl TextDoc for Lines {
+        fn line_count(&self) -> (u64, bool) {
+            (self.0.len() as u64, true)
+        }
+
+        fn lines(&self, range: Range<u64>) -> Vec<Option<TextLine>> {
+            let all = self.0[range.start as usize..range.end as usize].iter();
+            all.map(|all| {
+                let start: String = all.chars().take(10).collect();
+                let cut = start.len() < all.len();
+                Some(TextLine {
+                    cut,
+                    ..line(&start, &[])
+                })
+            })
+            .collect()
+        }
+
+        fn whole_line(&self, line: u64, _: usize, _: &Cancel) -> Result<Option<String>, Fail> {
+            Ok(Some(self.0[line as usize].to_owned()))
+        }
+
+        fn fetch(&self, _: Range<u64>, _: &Cancel) -> Result<(), Fail> {
+            Ok(())
+        }
+
+        fn encoding(&self) -> Arc<str> {
+            "UTF-8".into()
+        }
+
+        fn byte_len(&self) -> usize {
+            0
+        }
+    }
+
+    #[test]
+    fn a_long_line_is_copied_whole() {
+        let doc = Lines(vec!["first", "abcdef\tghijkl\tmnop", "last"]);
+        assert!(doc.lines(1..2)[0].as_ref().unwrap().cut);
+        let all = collect(&doc, (0, 0), (3, 0));
+        assert_eq!(all, "first\r\nabcdef\tghijkl\tmnop\r\nlast\r\n");
+        // From the middle of a line on. What is on the screen is as it is there, with a space for the tab.
+        let rest = collect(&doc, (1, 3), (2, 2));
+        assert_eq!(rest, "def  ghijkl\tmnop\r\nla");
+        // Up to somewhere in it: that and no more.
+        assert_eq!(collect(&doc, (1, 0), (1, 4)), "abcd");
     }
 
     #[test]

@@ -15,7 +15,7 @@ mod tooltip;
 pub use button::Button;
 pub use divider::Divider;
 pub use icon_button::IconButton;
-pub use label::{Label, Shorten};
+pub use label::{Label, Shorten, name_from_left};
 pub use meter::Meter;
 pub use progress_bar::ProgressBar;
 pub use scrollbar::Scrollbar;

@@ -2,7 +2,10 @@
 
 use bex_core::{Entry, entry::Time};
 use bex_platform::Format;
-use bex_preview::{FileKind, model::CardReason};
+use bex_preview::{
+    FileKind,
+    model::{CardReason, TreeSummary},
+};
 use gpui::SharedString;
 
 /// The extension in lower case, without the dot.
@@ -72,7 +75,11 @@ pub(crate) fn reason(
             format!("Windows needs the {codec} to show this file.").into()
         }
         CardReason::TookTooLong => "This file took too long to open.".into(),
-        CardReason::Blocked(by) => format!("{by} doesn't allow a preview of this file.").into(),
+        // The engine has names for its limits, which say nothing to anybody else.
+        CardReason::Blocked(rule) => match rule.as_ref() {
+            "limit" => "This file is too large or complex to preview.".into(),
+            _ => "This file can't be previewed.".into(),
+        },
         CardReason::ReadFailed(why) => format!("This file can't be read. {why}").into(),
         CardReason::Empty => "This file is empty.".into(),
         _ => entry.map_or("No preview for this file.".into(), no_preview),
@@ -101,6 +108,18 @@ pub(crate) fn contents(files: u64, folders: u64, format: &dyn Format) -> SharedS
         )
         .into(),
     }
+}
+
+/// What is in an archive, and its size if that is known.
+pub(crate) fn archive(all: &TreeSummary, format: &dyn Format) -> (String, Option<String>) {
+    let contents = contents(all.files, all.folders, format);
+    if all.cut {
+        // The rest is not counted, and won't be.
+        return (format!("More than {contents}"), None);
+    }
+    let more = if all.complete { "" } else { " so far" };
+    let size = (all.size > 0).then(|| format!("{}{more}", format.size(all.size)));
+    (format!("{contents}{more}"), size)
 }
 
 /// The size and the date below a preview. Folders have no size of their own.
@@ -139,4 +158,53 @@ pub(crate) fn paper(size: (f32, f32)) -> Option<&'static str> {
 /// Letters and digits that work in an automation id: "Date taken" is `date_taken`.
 pub(crate) fn id_part(name: &str) -> String {
     name.to_lowercase().replace([' ', ':'], "_")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use bex_platform::{Format, Services};
+
+    use super::*;
+
+    fn format() -> Arc<dyn Format> {
+        Services::new().format
+    }
+
+    #[test]
+    fn no_reason_shows_a_word_of_the_engine() {
+        let entry = Entry::file("a.pdf", 5);
+        for (rule, says) in [
+            ("limit", "This file is too large or complex to preview."),
+            ("placeholder", "This file can't be previewed."),
+            ("anything", "This file can't be previewed."),
+        ] {
+            let reason = reason(
+                &CardReason::Blocked(rule.into()),
+                Some(&entry),
+                format().as_ref(),
+            );
+            assert_eq!(reason.as_ref(), says);
+        }
+    }
+
+    #[test]
+    fn a_long_archive_is_not_counted_for_ever() {
+        let mut all = TreeSummary {
+            files: 3,
+            folders: 1,
+            size: 2048,
+            packed: None,
+            complete: false,
+            cut: false,
+            encrypted: false,
+        };
+        let say = |all: &TreeSummary| archive(all, format().as_ref());
+        assert!(say(&all).0.ends_with(" so far"));
+        all.complete = true;
+        assert_eq!(say(&all).0, "3 files, 1 folder");
+        all.cut = true;
+        assert_eq!(say(&all), ("More than 3 files, 1 folder".to_owned(), None));
+    }
 }

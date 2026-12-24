@@ -181,7 +181,7 @@ pub use control::{BoundsProbe, BoundsProbeExt, ControlExt, FocusExt, focus_ring_
 pub use controls::{
     Button, CaretStep, Checkbox, Divider, EditText, FieldLook, IconButton, Label, Meter, Press,
     ProgressBar, Scrollbar, Shorten, ShowAs, Splitter, Switch, TextField, TextFieldEvent,
-    TextMenuPlace, TooltipExt, TooltipLayer, TooltipPlacement,
+    TextMenuPlace, TooltipExt, TooltipLayer, TooltipPlacement, name_from_left,
 };
 pub use elevation::{Elevation, ElevationExt};
 pub use icons::{Icon, IconName, IconSource};
