@@ -33,8 +33,12 @@ mod drag_drop;
 mod fallback;
 mod fast_ops;
 mod format;
+#[cfg(any(windows, test))]
+mod hdrop;
 mod images;
 mod listing;
+#[cfg(any(windows, test))]
+mod notices;
 mod places;
 pub mod process;
 mod recycle_bin;
@@ -47,11 +51,12 @@ mod watcher;
 mod win;
 mod zone;
 
-pub use clipboard::{Clipboard, FileIntent, FilesOnClipboard};
+pub use clipboard::{Clipboard, FileIntent, FilesOnClipboard, paths_as_text};
 pub use drag_drop::{
-    DragDrop, DragImage, DragState, DropEffects, DropEvent, DropHandler, default_drop_effect,
+    Drag, DragDone, DragDrop, DragImage, DragItem, DragState, DropAnswer, DropEffects, DropEvent,
+    DropHandler, DropTag, default_drop_effect,
 };
-pub use fallback::{MemorySecrets, StdDisk};
+pub use fallback::{MemoryClipboard, MemorySecrets, StdDisk};
 pub use fast_ops::FastOps;
 pub use format::Format;
 pub use images::{IconOf, Icons, Image, ThumbnailRequest, Thumbnails};
@@ -65,7 +70,7 @@ pub use watcher::{WatchEvent, Watcher};
 pub use zone::ZoneMark;
 
 #[cfg(windows)]
-pub use crate::win::{disk::LocalBackend, sort::compare_like_explorer};
+pub use crate::win::{disk::LocalBackend, drag_window::DragWindow, sort::compare_like_explorer};
 
 /// The backend for disks and shares: the one for Windows, or the standard library's elsewhere.
 #[cfg(not(windows))]
@@ -144,14 +149,14 @@ impl Services {
             icons: Arc::new(Unsupported),
             thumbnails: Arc::new(Unsupported),
             shell: Arc::new(Unsupported),
-            clipboard: Arc::new(Unsupported),
-            drag_drop: Arc::new(Unsupported),
+            clipboard: Arc::new(win::clipboard::WindowsClipboard::default()),
+            drag_drop: Arc::new(win::drag_drop::WindowsDragDrop),
             recycle_bin: Arc::new(Unsupported),
             fast_ops: Arc::new(Unsupported),
-            watcher: Arc::new(Unsupported),
+            watcher: Arc::new(win::watcher::WindowsWatcher),
             format: Arc::new(win::format::WindowsFormat),
             system: Arc::new(win::system::WindowsSystem),
-            secrets: Arc::new(Unsupported),
+            secrets: Arc::new(win::secrets::WindowsSecrets),
         }
     }
 
@@ -169,7 +174,7 @@ impl Services {
             icons: Arc::new(Unsupported),
             thumbnails: Arc::new(Unsupported),
             shell: Arc::new(Unsupported),
-            clipboard: Arc::new(Unsupported),
+            clipboard: Arc::new(MemoryClipboard::default()),
             drag_drop: Arc::new(Unsupported),
             recycle_bin: Arc::new(Unsupported),
             fast_ops: Arc::new(Unsupported),

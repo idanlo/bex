@@ -1,11 +1,19 @@
 //! The services on Windows. See windows-shell.md for why each call is the one used.
 
+pub mod clipboard;
 pub mod disk;
+pub mod drag_drop;
+pub mod drag_window;
+mod events;
 pub mod format;
+mod item_list;
+mod ole;
 pub mod places;
 pub mod process;
+pub mod secrets;
 pub mod sort;
 pub mod system;
+pub mod watcher;
 
 use bex_core::error::Error;
 use windows::{Win32::Foundation::WIN32_ERROR, core::PCWSTR};

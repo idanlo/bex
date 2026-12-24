@@ -1,12 +1,17 @@
 //! The subcommands, one file each.
 
+mod clip;
+mod drag;
+mod events;
 mod format;
 mod list;
 mod places;
 mod s3;
+mod secret;
 mod sortcheck;
 mod stat;
 mod sys;
+mod watch;
 
 use crate::Command;
 
@@ -19,6 +24,11 @@ pub const COMMANDS: &[Command] = &[
     format::COMMAND,
     sys::COMMAND,
     s3::COMMAND,
+    watch::COMMAND,
+    events::COMMAND,
+    clip::COMMAND,
+    drag::COMMAND,
+    secret::COMMAND,
 ];
 
 /// Milliseconds with one decimal more than anyone needs.
