@@ -14,6 +14,7 @@ pub mod screen;
 /// is not at hand. The results say in their first lines that this was so.
 ///
 /// - `old memory`: Windows does not know the private part of the memory (Windows 10 before September 2023).
+/// - `keys taken`: another program has Ctrl+C for itself.
 /// - `slow list`: the screen counts as quiet after 30 ms, so a list that is put in order later is caught too early.
 pub fn pretends(what: &str) -> bool {
     pretended().split(',').any(|one| one.trim() == what)

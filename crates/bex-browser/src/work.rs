@@ -617,7 +617,11 @@ impl FilesTab {
         let listing = self.ready()?;
         let there = !matches!(listing.snapshot.state(), LoadState::Failed(_));
         let at = listing.location();
-        let takes = matches!(at, Location::Local(_)) || elsewhere::takes_files(at);
+        // The rows of a server are its shares. Deleting one would delete everything in it.
+        let takes = match at {
+            Location::Local(path) => !path.is_server(),
+            at => elsewhere::takes_files(at),
+        };
         (there && takes).then_some(at)
     }
 

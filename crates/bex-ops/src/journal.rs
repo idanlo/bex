@@ -5,6 +5,9 @@
 //!
 //! A folder that a job made is one line, whatever is in it: how many items, and a hash over their names, sizes and
 //! dates. That is enough to notice a change, and it keeps the journal small.
+//!
+//! A job that did something but can't be undone has a record as well, and takes its place among the others. Otherwise the
+//! next Ctrl+Z would reach past it, to something older in a folder that nobody is looking at.
 
 use std::{
     collections::{HashSet, VecDeque, hash_map::DefaultHasher},
@@ -13,7 +16,7 @@ use std::{
     io::{BufRead, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use bex_core::{
@@ -25,7 +28,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::{
     job::JobId,
-    request::{Direction, JobKind, Undoable, same_date},
+    request::{Direction, JobKind, NoUndo, Undoable, same_date},
 };
 
 /// How many jobs can be undone (ux-spec.md, section 13).
@@ -176,6 +179,9 @@ pub(crate) enum Step {
     /// Replaced or deleted for good. If the same job had put something there before, that is gone as well.
     #[serde(rename = "lost")]
     Lost { at: Key },
+    /// Something was done in S3 or taken out of it, and nothing there can be undone. One of these says it for all.
+    #[serde(rename = "s3")]
+    InS3,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -191,6 +197,7 @@ struct Open {
     store: Store,
     steps: usize,
     lost: usize,
+    in_s3: bool,
     broken: bool,
 }
 
@@ -214,15 +221,18 @@ impl Journal {
             }),
             steps: 0,
             lost: 0,
+            in_s3: false,
             broken: false,
         }))
     }
 
-    /// Adds what was just done. Only for places on disks: nothing in S3 can be undone.
+    /// Adds what was just done.
     pub fn add(&self, step: Step) {
         let mut open = self.0.lock();
         match step {
             Step::Lost { .. } => open.lost += 1,
+            Step::InS3 if open.in_s3 => return,
+            Step::InS3 => open.in_s3 = true,
             Step::Had { .. } => {} // nothing was done
             _ => open.steps += 1,
         }
@@ -246,29 +256,33 @@ impl Journal {
         self.0.lock().lost as u64
     }
 
-    /// Ends the journal. `None` if there is nothing to undo.
+    /// Ends the journal. `None` if nothing was done. With [`Undoable::No`] and a record, something was, and the record
+    /// only holds its place among the others.
     pub fn finish(self, job: JobId) -> (Undoable, Option<Record>) {
         let open = self.0.into_inner();
-        let (kind, lost) = (open.kind, open.lost > 0);
+        let (kind, final_ones) = (open.kind, open.lost > 0 || open.in_s3);
+        let nothing_done = open.steps == 0 && !final_ones;
         let steps = match open.store {
             Store::Memory(steps) => Steps::Memory(steps.into()),
             Store::File(path, mut file) => {
-                let good = file.flush().is_ok() && !open.broken && open.steps > 0;
+                let good = file.flush().is_ok() && !open.broken;
                 drop(file);
-                if !good {
+                if good && !nothing_done {
+                    Steps::File(path)
+                } else {
                     let _ = fs::remove_file(path);
-                    return (Undoable::No, None);
+                    Steps::Unwritten
                 }
-                Steps::File(path)
             }
         };
-        if open.steps == 0 {
+        if nothing_done {
             return (Undoable::No, None);
         }
-        let undoable = if lost {
-            Undoable::Partly
-        } else {
-            Undoable::Yes
+        let undoable = match steps {
+            Steps::Unwritten => Undoable::No,
+            _ if open.steps == 0 => Undoable::No,
+            _ if final_ones => Undoable::Partly,
+            _ => Undoable::Yes,
         };
         (undoable, Some(Record { job, kind, steps }))
     }
@@ -315,14 +329,39 @@ pub(crate) struct Record {
 enum Steps {
     Memory(Arc<[Step]>),
     File(PathBuf),
+    /// They could not be written down, for example because the disk is full.
+    Unwritten,
+    /// The job still runs.
+    Unfinished,
 }
 
 impl Record {
+    /// Stands for a job that still runs. Taking it back only says so.
+    pub fn unfinished(job: JobId, kind: JobKind) -> Self {
+        Self {
+            job,
+            kind,
+            steps: Steps::Unfinished,
+        }
+    }
+
+    /// Why there is nothing to read.
+    pub fn has_no_steps(&self) -> Option<NoUndo> {
+        match self.steps {
+            Steps::Unwritten => Some(NoUndo::NotWrittenDown),
+            Steps::Unfinished => Some(NoUndo::NotFinished),
+            Steps::Memory(_) | Steps::File(_) => None,
+        }
+    }
+
     /// Reads all steps, in the order in which they happened.
     pub fn read(&self) -> std::io::Result<Vec<Step>> {
         let path = match &self.steps {
             Steps::Memory(steps) => return Ok(steps.to_vec()),
             Steps::File(path) => path,
+            Steps::Unwritten | Steps::Unfinished => {
+                return Err(std::io::ErrorKind::NotFound.into());
+            }
         };
         BufReader::new(File::open(path)?)
             .lines()
@@ -388,12 +427,41 @@ pub(crate) struct History {
     pub busy: bool,
     /// What was asked for since.
     pub next: VecDeque<Take>,
+    /// When the person was last told that a step can't be taken back, and won't be tried again.
+    told: Option<Instant>,
+    /// The latest job of which they were told that it isn't finished. That is said once.
+    told_unfinished: Option<JobId>,
 }
 
 impl History {
-    /// Takes out what was asked for.
-    pub fn take(&mut self, what: Take) -> Option<(Record, Direction)> {
+    /// The job that Ctrl+Z is about although it still runs, because it is the last thing the person did. Not when they
+    /// were told so already: then they mean what was before.
+    pub fn not_finished(&self, running: Option<(JobId, JobKind)>) -> Option<(JobId, JobKind)> {
+        running.filter(|(job, _)| {
+            self.undo.last().is_none_or(|last| last.job < *job)
+                && self.told_unfinished.is_none_or(|told| told < *job)
+        })
+    }
+
+    /// Whether the person can't have read yet that a step can't be taken back. Then another Ctrl+Z, or a key that is
+    /// held down, isn't about the step before that one. Each of them starts the time again.
+    pub fn is_being_told(&mut self, takes: Duration) -> bool {
+        let early = self.told.is_some_and(|told| told.elapsed() < takes);
+        self.told = early.then(Instant::now);
+        early
+    }
+
+    /// Takes out what was asked for. `running` is the latest job that isn't over.
+    pub fn take(
+        &mut self,
+        what: Take,
+        running: Option<(JobId, JobKind)>,
+    ) -> Option<(Record, Direction)> {
         match what {
+            Take::Undo if let Some((job, kind)) = self.not_finished(running) => {
+                self.told_unfinished = Some(job);
+                Some((Record::unfinished(job, kind), Direction::Undo))
+            }
             Take::Undo => Some((self.undo.pop()?, Direction::Undo)),
             Take::Redo => Some((self.redo.pop()?, Direction::Redo)),
             Take::Job(id) => {
@@ -403,9 +471,13 @@ impl History {
         }
     }
 
-    /// An undo or a redo has ended. If it didn't work, what was to follow would work on the wrong files.
-    pub fn is_over(&mut self, it_worked: bool) {
+    /// An undo or a redo has ended. If it didn't work, what was to follow would work on the wrong files. `gave_up`: it
+    /// never will work, and what comes next is another step.
+    pub fn is_over(&mut self, it_worked: bool, gave_up: bool) {
         self.busy = false;
+        if gave_up {
+            self.told = Some(Instant::now());
+        }
         if !it_worked {
             self.next.clear();
         }
@@ -443,6 +515,7 @@ impl History {
     /// Returns the records that are not needed any longer, because removing them is I/O and this is under a lock.
     #[must_use]
     pub fn did(&mut self, record: Record) -> Vec<Record> {
+        self.told = None; // what comes next is this one
         let mut old = std::mem::take(&mut self.redo);
         old.extend(self.add(record, true));
         old
@@ -467,7 +540,8 @@ impl History {
         for step in now {
             match step {
                 Step::Moved { from, .. } | Step::Recycled { from, .. } => gone.insert(from.0),
-                Step::Restored { at, .. } => gone.insert(at.0),
+                // What an undo loses is what it had to delete for good.
+                Step::Restored { at, .. } | Step::Lost { at } => gone.insert(at.0),
                 Step::Tree {
                     from: Some(from),
                     whole: true,
@@ -487,7 +561,8 @@ impl History {
                 Step::Emptied { .. }
                 | Step::Refilled { .. }
                 | Step::Had { .. }
-                | Step::Lost { .. } => false,
+                | Step::Lost { .. }
+                | Step::InS3 => false,
             };
             if !undone {
                 journal.add(step);
@@ -495,7 +570,35 @@ impl History {
         }
         let job = record.job;
         record.remove();
-        journal.finish(job).1
+        match journal.finish(job) {
+            // What it replaced was said when the rest was undone.
+            (Undoable::No, rest) => {
+                rest.into_iter().for_each(Record::remove);
+                None
+            }
+            (_, rest) => rest,
+        }
+    }
+}
+
+/// Why nothing of these steps can be taken back. `None` when something can.
+pub(crate) fn no_undo(steps: &[Step], kind: JobKind, direction: Direction) -> Option<NoUndo> {
+    let (mut lost, mut in_s3) = (0, false);
+    for step in steps {
+        match step {
+            Step::Lost { .. } => lost += 1,
+            Step::InS3 => in_s3 = true,
+            Step::Had { .. } => {}
+            _ => return None,
+        }
+    }
+    let deletes = matches!(kind, JobKind::Recycle | JobKind::Delete);
+    match lost {
+        0 => in_s3.then_some(NoUndo::InS3),
+        // An undo replaces nothing. What it couldn't put into the bin it has deleted.
+        _ if deletes || direction == Direction::Redo => Some(NoUndo::Deleted),
+        _ if in_s3 => Some(NoUndo::InS3),
+        lost => Some(NoUndo::Replaced(lost)),
     }
 }
 
@@ -574,12 +677,69 @@ mod tests {
     #[test]
     fn nothing_done_leaves_nothing() {
         let folder = tempfile::tempdir().unwrap();
-        let journal = Journal::new(Some(folder.path()), JobKind::Delete);
-        journal.add(Step::Lost {
+        let files = || fs::read_dir(folder.path()).unwrap().count();
+        for place in [None, Some(folder.path())] {
+            let (undoable, record) = Journal::new(place, JobKind::Delete).finish(JobId(1));
+            assert!(undoable == Undoable::No && record.is_none());
+            assert_eq!(files(), 0);
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_undone_leaves_a_record() {
+        let folder = tempfile::tempdir().unwrap();
+        for place in [None, Some(folder.path())] {
+            let journal = Journal::new(place, JobKind::Copy);
+            let lost = |name| Step::Lost { at: Key(at(name)) };
+            let steps = [lost(r"C:\1"), Step::InS3, lost(r"C:\2")];
+            steps.iter().for_each(|step| journal.add(step.clone()));
+            journal.add(Step::InS3); // once is enough
+            let (undoable, record) = journal.finish(JobId(1));
+            assert_eq!(undoable, Undoable::No);
+            assert_eq!(record.unwrap().read().unwrap(), steps);
+        }
+
+        // The disk is full: what was done is known, and how to take it back isn't.
+        let journal = Journal::new(Some(folder.path()), JobKind::Copy);
+        journal.add(moved(r"C:\1", r"C:\2"));
+        journal.0.lock().broken = true;
+        let (undoable, record) = journal.finish(JobId(2));
+        assert_eq!(undoable, Undoable::No);
+        let why = record.and_then(|record| record.has_no_steps());
+        assert_eq!(why, Some(NoUndo::NotWrittenDown));
+    }
+
+    #[test]
+    fn why_nothing_can_be_undone() {
+        use Direction::{Redo, Undo};
+        let lost = || Step::Lost {
             at: Key(at(r"C:\l")),
-        });
-        assert_eq!(journal.finish(JobId(1)).0, Undoable::No);
-        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
+        };
+        for (steps, kind, direction, why) in [
+            (vec![], JobKind::Copy, Undo, None),
+            (
+                vec![lost(), moved("C:\\1", "C:\\2")],
+                JobKind::Move,
+                Undo,
+                None,
+            ),
+            (
+                vec![lost(), lost()],
+                JobKind::Copy,
+                Undo,
+                Some(NoUndo::Replaced(2)),
+            ),
+            (vec![lost()], JobKind::Recycle, Undo, Some(NoUndo::Deleted)),
+            (vec![lost()], JobKind::Copy, Redo, Some(NoUndo::Deleted)),
+            (
+                vec![Step::InS3, lost()],
+                JobKind::Copy,
+                Undo,
+                Some(NoUndo::InS3),
+            ),
+        ] {
+            assert_eq!(no_undo(&steps, kind, direction), why, "{steps:?}");
+        }
     }
 
     #[test]

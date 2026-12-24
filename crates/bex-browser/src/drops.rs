@@ -212,6 +212,11 @@ fn look(
         return (DropAnswer::NO, None);
     };
     let same_volume = first.root().is_same(&into.root());
+    // Dragged from anywhere: a whole drive or share can be copied, and never moved.
+    let mut allowed = dragging.allowed;
+    if dragging.paths.iter().any(LocalPath::is_root) {
+        allowed.remove(DropEffects::MOVE);
+    }
     let checked = match &dragging.checked {
         Some(checked) if checked.into == into => checked,
         _ => {
@@ -224,7 +229,7 @@ fn look(
             })
         }
     };
-    let effect = default_drop_effect(state, same_volume, dragging.allowed);
+    let effect = default_drop_effect(state, same_volume, allowed);
     let name = || into.name_or_root().display().into_owned();
     let answer = if checked.inside_itself {
         DropAnswer::new(DropEffects::empty(), "Can't move here", "")
@@ -430,9 +435,14 @@ impl FilesTab {
         if items.is_empty() {
             return;
         }
+        // Shares stay where they are, also when another program is what they are dropped on.
+        let allowed = match self.changeable() {
+            Some(_) => DropEffects::all(),
+            None => DropEffects::COPY | DropEffects::LINK,
+        };
         let drag = Drag {
             items,
-            allowed: DropEffects::all(),
+            allowed,
             image: None,
             right_button: false,
         };

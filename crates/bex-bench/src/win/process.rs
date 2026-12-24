@@ -10,7 +10,7 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
+        Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_OBJECT_0},
         System::{
             Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
             JobObjects::{
@@ -22,6 +22,7 @@ use windows::{
             ProcessStatus::{
                 GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX, PROCESS_MEMORY_COUNTERS_EX2,
             },
+            SystemInformation::GetSystemTimeAsFileTime,
             Threading::*,
             WindowsProgramming::{QueryProcessCycleTime, QueryThreadCycleTime},
         },
@@ -412,6 +413,21 @@ pub fn memory(ids: &[u32]) -> Option<Memory> {
         }
     }
     all
+}
+
+/// How long ago a process started.
+pub fn age(id: u32) -> Option<Duration> {
+    let process = open(id)?;
+    let (mut created, mut other) = (FILETIME::default(), [FILETIME::default(); 3]);
+    let [ended, kernel, user] = &mut other;
+    // SAFETY: writes four times into numbers that outlive the call; the second call takes nothing.
+    let now = unsafe {
+        GetProcessTimes(process.0, &mut created, ended, kernel, user).ok()?;
+        GetSystemTimeAsFileTime()
+    };
+    let ticks = |t: FILETIME| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime);
+    let passed = ticks(now).checked_sub(ticks(created))?;
+    Some(Duration::from_micros(passed / 10))
 }
 
 /// Processor cycles that some processes have used so far.

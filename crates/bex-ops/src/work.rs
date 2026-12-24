@@ -23,7 +23,9 @@ use crate::{
     journal::{self, Content, Facts, Key, Step},
     names,
     pool::{LARGE, Work},
-    request::{Ask, Conflict, OnConflict, OnError, Problem, ProblemKind, same_date},
+    request::{
+        Ask, Conflict, OnConflict, OnError, Problem, ProblemKind, is_whole_drive, same_date,
+    },
     transfer,
 };
 
@@ -196,6 +198,12 @@ impl Item {
 
     pub fn is_rename(&self) -> bool {
         self.act == Act::Rename
+    }
+
+    /// Whether this would delete, move or rename a whole drive or share.
+    fn takes_whole_drive(&self) -> bool {
+        !matches!(self.goal, Goal::Copy | Goal::NewFolder | Goal::NewFile)
+            && is_whole_drive(&self.from)
     }
 
     fn is_folder(&self) -> bool {
@@ -455,6 +463,18 @@ impl Inner {
 
     pub fn perform(self: &Arc<Self>, work: Work, is_lead: bool) {
         match work {
+            // `prepare` refuses these. Whatever else makes work, also an undo by an old journal, ends here.
+            Work::Item(item) if item.takes_whole_drive() => {
+                let error = Error::unsupported().at(&item.from);
+                let fault = Fault::of(ProblemKind::WholeDrive, error);
+                self.trouble(Work::Item(item), fault);
+            }
+            Work::Batch(items) if items.iter().any(Item::takes_whole_drive) => {
+                let fault = || Fault::of(ProblemKind::WholeDrive, Error::unsupported());
+                for item in items {
+                    self.trouble(Work::Batch(vec![item]), fault());
+                }
+            }
             Work::Item(item) => self.item(item, is_lead),
             Work::Batch(items) => self.batch(items),
             Work::List(folder) => self.list(folder, is_lead),
@@ -1354,7 +1374,7 @@ impl Inner {
             && local
         {
             self.record(if item.how == How::MoveByCopy && !from_disk {
-                Step::Lost { at: Key(target) } // taking it back would be an upload
+                Step::InS3 // taking it back would be an upload
             } else {
                 Step::Tree {
                     at: Key(target),
@@ -1364,6 +1384,8 @@ impl Inner {
                     has,
                 }
             });
+        } else if created && !local && !has_any && !cancelled {
+            self.record(Step::InS3); // what is in others says it itself
         } else if !created
             && !kept
             && matches!(item.how, How::MoveByCopy | How::Rename)
@@ -1371,7 +1393,11 @@ impl Inner {
             && from_disk
         {
             self.record(journal::emptied(item.from.clone(), &item.entry));
-        } else if item.how == How::Delete && item.folder.is_none() {
+        } else if item.how == How::Delete
+            && item.folder.is_none()
+            // Stopped before anything in it was deleted, or everything was left out: then nothing has happened.
+            && (!kept || self.ctl.stats.read().items_done > 0)
+        {
             self.record(Step::Lost {
                 at: Key(item.from.clone()),
             });
@@ -1474,7 +1500,9 @@ impl Inner {
             End::Done => self.goes_with_folder(item),
             _ => self.is_inside_new(item),
         };
-        if !with_folder {
+        // Nobody can tell whether a folder in S3 is new, so none is written down with what is in it.
+        let is_elsewhere = |to: &Location| to.local().is_none();
+        if !with_folder || item.to.as_ref().is_some_and(is_elsewhere) {
             self.record_end(item, end, arrived);
         }
         self.count_end(item, end);
@@ -1529,12 +1557,28 @@ impl Inner {
             });
         }
         match &item.to {
-            Some(to) if arrived && to.local().is_some() => {
+            Some(to) if arrived && to.local().is_none() => {
+                if item.from == *to {
+                    return; // it was there already
+                }
+                if item.replace {
+                    self.record(Step::Lost {
+                        at: Key(to.clone()),
+                    });
+                }
+                self.record(Step::InS3);
+            }
+            Some(to) if arrived => {
                 let at = Key(to.clone());
                 let made = matches!(item.goal, Goal::Copy | Goal::NewFolder | Goal::NewFile)
                     || end != End::Done;
-                self.record(if item.replace || !made && !from_disk {
+                if !made && !from_disk {
+                    self.record(Step::InS3); // it is gone there
+                }
+                self.record(if item.replace {
                     Step::Lost { at }
+                } else if !made && !from_disk {
+                    return;
                 } else if item.goal == Goal::NewFolder {
                     // Empty. If something was put in since, an undo must not take that along.
                     journal::tree(at, Content::default(), true)
@@ -1550,7 +1594,10 @@ impl Inner {
                     }
                 })
             }
-            _ if item.how == How::Delete && end == End::Done && item.folder.is_none() => {
+            _ if item.how == How::Delete
+                && matches!(end, End::Done | End::Counted)
+                && item.folder.is_none() =>
+            {
                 self.record(Step::Lost {
                     at: Key(item.from.clone()),
                 });
@@ -1621,6 +1668,10 @@ impl Inner {
             // An administrator gets a whole item. There is no task for the rest of a folder that was begun, so that
             // answer would only bring the same question again.
             problem.can_elevate &= !matches!(work, Work::List(_));
+            // A folder that is deleted is closed when nothing is left in it.
+            if let Work::Close(folder) = &work {
+                problem.emptied = item.how == How::Delete && folder.state.lock().has_any;
+            }
             deletes = item.goal == Goal::Delete || item.act == Act::Recycle;
             let delay = match problem.kind {
                 ProblemKind::InUse => [150, 350, 500].get(tries as usize),
@@ -1669,7 +1720,7 @@ impl Inner {
         let mut state = self.state.lock();
         let stops = problem.kind.stops_the_job();
         let quiet = match problem.kind {
-            ProblemKind::NameTaken | ProblemKind::Changed => true,
+            ProblemKind::NameTaken | ProblemKind::Changed | ProblemKind::WholeDrive => true,
             // Somebody else has deleted it. That is no reason to ask, but not something this job did either.
             ProblemKind::SourceGone => deletes,
             _ => false,
@@ -1925,6 +1976,11 @@ impl Inner {
         let failed = match deleted {
             Ok(failed) => failed,
             Err(_) if self.ctl.is_cancelled() => {
+                if gone > 0
+                    && let Some(at) = places.into_iter().next()
+                {
+                    self.record(Step::Lost { at: Key(at) }); // nobody knows which of them
+                }
                 return items
                     .into_iter()
                     .for_each(|mut item| self.end(&mut item, End::Dropped));
