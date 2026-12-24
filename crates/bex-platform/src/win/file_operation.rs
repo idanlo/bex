@@ -11,6 +11,7 @@ use std::{
     ops::ControlFlow,
     rc::Rc,
     thread,
+    time::Instant,
 };
 
 use bex_core::{
@@ -42,7 +43,10 @@ use windows::{
 };
 
 use super::{bin_folder::BinFolder, error, file_ops, pcwstr, places, text};
-use crate::{AdminTask, DriveKind, Owner, Recyclable, RecycleBin, Recycled, fast_ops::FastOps};
+use crate::{
+    AdminTask, DriveKind, Owner, Recyclable, RecycleBin, Recycled, fast_ops::FastOps,
+    refusal::Refusal,
+};
 
 /// The recycle bins of the drives of this computer.
 pub struct WindowsRecycleBin;
@@ -644,9 +648,12 @@ fn shell_error(e: windows::core::Error) -> Error {
 
 /// Lets the shell do what needs an administrator. It asks with Windows' own prompt, once for all tasks.
 ///
-/// If nobody answers for two minutes, the prompt goes away. Windows then leaves out the task it was at, asks again for
-/// the next one, and says of the whole that it went well. The same is true of a file in use or a full disk. So only what
-/// Windows says about each task counts, and whatever it says nothing about has not been done.
+/// One no is the answer for everything that isn't done yet: see [`Refusal`]. So is a prompt that nobody answers for two
+/// minutes.
+///
+/// Windows can leave out a task and say of the whole that it went well, after a prompt without an answer, with a file in
+/// use or on a full disk. So only what it says about each task counts, and whatever it says nothing about has not been
+/// done.
 pub fn as_administrator(owner: Owner, tasks: &[AdminTask]) -> Result<Vec<Result<()>>> {
     in_apartment(|| {
         // SAFETY: COM is ready on this thread, and all objects stay on it.
@@ -747,18 +754,37 @@ fn is_done(task: &AdminTask) -> Result<()> {
 /// [`folded`] makes it. The first word is often that an administrator is needed, before Windows asks for one.
 #[implement(IFileOperationProgressSink)]
 #[derive(Default)]
-struct TaskSink(Mutex<HashMap<String, Result<()>>>);
+struct TaskSink {
+    told: Mutex<HashMap<String, Result<()>>>,
+    refusal: Mutex<Refusal>,
+}
 
 impl TaskSink {
+    /// Windows begins with an item. An error calls off this one and all that are left.
+    fn begin(&self, item: Ref<IShellItem>) -> Answer {
+        let item = item.as_ref().and_then(path_of);
+        let item = item.as_ref().map(folded).unwrap_or_default();
+        if self.refusal.lock().begins(&item, Instant::now()) {
+            log::debug!("as administrator: somebody said no, before {item}");
+            return Err(COPYENGINE_E_USER_CANCELLED.into());
+        }
+        Ok(())
+    }
+
     fn hear(&self, what: &str, item: Option<LocalPath>, result: HRESULT) {
         let item = item.as_ref().map(folded).unwrap_or_default();
         log::debug!("as administrator: {what} {item}: {:#010x}", result.0);
-        self.0.lock().insert(item, verdict(what, result));
+        if result == COPYENGINE_E_REQUIRES_ELEVATION {
+            self.refusal.lock().is_locked(&item, Instant::now());
+        } else {
+            self.refusal.lock().is_over();
+        }
+        self.told.lock().insert(item, verdict(what, result));
     }
 
     /// `whole` is what is wrong with the operation as a whole. That is no news for a task that was done before.
     fn outcome(&self, item: &str, whole: Option<&Error>) -> Result<()> {
-        let told = self.0.lock();
+        let told = self.told.lock();
         // Windows says of a folder that it was done also if something in it was not.
         let is_part = |path: &str| {
             let rest = path.strip_prefix(item);
@@ -802,8 +828,8 @@ impl IFileOperationProgressSink_Impl for TaskSink_Impl {
     fn FinishOperations(&self, _: HRESULT) -> Answer {
         Ok(())
     }
-    fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Answer {
-        Ok(())
+    fn PreRenameItem(&self, _: u32, item: Ref<IShellItem>, _: &PCWSTR) -> Answer {
+        self.begin(item)
     }
     fn PostRenameItem(
         &self,
@@ -816,8 +842,8 @@ impl IFileOperationProgressSink_Impl for TaskSink_Impl {
         self.hear("rename", item.as_ref().and_then(path_of), result);
         Ok(())
     }
-    fn PreMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Answer {
-        Ok(())
+    fn PreMoveItem(&self, _: u32, item: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Answer {
+        self.begin(item)
     }
     fn PostMoveItem(
         &self,
@@ -831,8 +857,8 @@ impl IFileOperationProgressSink_Impl for TaskSink_Impl {
         self.hear("move", item.as_ref().and_then(path_of), result);
         Ok(())
     }
-    fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Answer {
-        Ok(())
+    fn PreCopyItem(&self, _: u32, item: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Answer {
+        self.begin(item)
     }
     fn PostCopyItem(
         &self,
@@ -846,8 +872,8 @@ impl IFileOperationProgressSink_Impl for TaskSink_Impl {
         self.hear("copy", item.as_ref().and_then(path_of), result);
         Ok(())
     }
-    fn PreDeleteItem(&self, _: u32, _: Ref<IShellItem>) -> Answer {
-        Ok(())
+    fn PreDeleteItem(&self, _: u32, item: Ref<IShellItem>) -> Answer {
+        self.begin(item)
     }
     fn PostDeleteItem(
         &self,
@@ -1202,7 +1228,10 @@ mod tests {
         let told = |words: &[(&str, HRESULT)]| {
             let words = words.iter();
             let words = words.map(|(path, code)| (path.to_string(), verdict("copy", *code)));
-            TaskSink(Mutex::new(words.collect()))
+            TaskSink {
+                told: Mutex::new(words.collect()),
+                ..TaskSink::default()
+            }
         };
         let (taken, no) = (
             COPYENGINE_E_SHARING_VIOLATION_SRC,
