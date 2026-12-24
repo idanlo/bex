@@ -1,9 +1,9 @@
 //! Something to put in the window until the Files tab exists.
 //!
-//! The places here are made up and nothing reads a disk. This file shows what a feature crate does with
+//! Most places here are made up and nothing reads a disk. Other folders are taken as they come from the address bar. This file shows what a feature crate does with
 //! `bex-workbench`, and it goes away when `bex-files` registers the real `files` tab, its commands and its sections.
 
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use bex_core::{Entry, Kind, Location};
 use bex_ui::{
@@ -11,14 +11,13 @@ use bex_ui::{
     focus_ring_shadows, metrics,
 };
 use bex_workbench::{
-    Address, AddressResolver, Availability, BarItem, BarMenu, Command, CommandBarLayout,
-    CommandScope, Crumb, Destination, Dialog, DialogAnswer, History, HistoryEntry, MenuEntry,
-    MenuItem, MenuItemKind, MenuOptions, NavNode, NavSection, NavigateTo, Navigation, NewTabEntry,
-    OpenIn, OverlayOptions, Placement, SelectedItem, StatusText, Suggestion, TabEvent, TabItem,
-    TabKind, TabRequest, TabSelection, Workbench,
+    Address, Availability, BarItem, BarMenu, Command, CommandBarLayout, CommandScope, Crumb,
+    Dialog, DialogAnswer, History, HistoryEntry, MenuEntry, MenuItem, MenuItemKind, MenuOptions,
+    NavNode, NavSection, NavigateTo, Navigation, NewTabEntry, OpenIn, OverlayOptions, Placement,
+    SelectedItem, StatusText, TabEvent, TabItem, TabKind, TabRequest, TabSelection, Workbench,
     actions::{MoveInList, ShowContextMenu},
-    context, nav_key, not_found, register_address_resolver, register_command, register_nav_section,
-    register_tab_kind, set_default_tab, show_dialog, show_menu, show_overlay,
+    context, nav_key, register_command, register_nav_section, register_tab_kind, set_default_tab,
+    show_dialog, show_menu, show_overlay,
 };
 use gpui::{
     App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
@@ -65,7 +64,7 @@ const fn place(
     }
 }
 
-const PLACES: &[Place] = &[
+const MADE_UP: &[Place] = &[
     place("home", "Home", IconName::Home, None, 0),
     place("thispc", "This PC", IconName::Pc, None, 2),
     place(r"C:\", "Local Disk (C:)", IconName::Storage, Some(1), 6),
@@ -95,11 +94,26 @@ const PLACES: &[Place] = &[
     place(r"D:\", "Data (D:)", IconName::Storage, Some(1), 12),
 ];
 
+thread_local! {
+    /// The made-up places, and the real ones that were opened since. They are never forgotten: this file goes away.
+    static KNOWN: RefCell<Vec<&'static Place>> = RefCell::new(MADE_UP.iter().collect());
+}
+
+fn known() -> Vec<&'static Place> {
+    KNOWN.with_borrow(Clone::clone)
+}
+
+fn at(index: usize) -> &'static Place {
+    KNOWN.with_borrow(|known| known[index])
+}
+
 impl Place {
-    /// Where it is. Home and This PC are no places on a disk.
     fn location(&self) -> Option<Location> {
-        self.parent.filter(|_| self.path != "thispc")?;
-        Location::parse(self.path).ok()
+        match self.path {
+            "home" => Some(Location::Home),
+            "thispc" => Some(Location::ThisPc),
+            path => Location::parse(path).ok(),
+        }
     }
 
     /// What the address says.
@@ -127,15 +141,29 @@ impl Place {
 }
 
 fn find(path: &str) -> Option<usize> {
-    PLACES.iter().position(|place| place.path == path)
+    known().iter().position(|place| place.path == path)
 }
 
 fn find_location(location: &Location) -> Option<usize> {
-    PLACES.iter().position(|place| {
+    let found = known().iter().position(|place| {
         place
             .location()
             .is_some_and(|place| place.is_same(location))
-    })
+    });
+    if found.is_some() {
+        return found;
+    }
+    location.local()?;
+    let parent = location.parent().and_then(|parent| find_location(&parent));
+    let place = Place {
+        path: location.to_string().leak(),
+        name: location.title().leak(),
+        icon: IconName::Folder,
+        parent,
+        items: 0,
+    };
+    KNOWN.with_borrow_mut(|known| known.push(Box::leak(Box::new(place))));
+    Some(known().len() - 1)
 }
 
 /// Which place a tab should show. Home when the request does not say.
@@ -147,66 +175,6 @@ fn place_of(request: &TabRequest) -> Option<usize> {
     }
 }
 
-/// What the address bar understands here: the made-up places, written in full or by their name.
-struct Addresses;
-
-impl AddressResolver for Addresses {
-    fn resolve(
-        &self,
-        text: &str,
-        _: Option<&Location>,
-        _: &mut App,
-    ) -> Task<Result<Destination, SharedString>> {
-        let place = PLACES.iter().find(|place| {
-            place.name.eq_ignore_ascii_case(text)
-                || Location::parse(text)
-                    .ok()
-                    .zip(place.location())
-                    .is_some_and(|(typed, place)| typed.is_same(&place))
-        });
-        Task::ready(match place {
-            None => Err(not_found(text)),
-            Some(place) => Ok(match place.location() {
-                Some(location) => Destination::Place {
-                    location,
-                    select: None,
-                },
-                None => Destination::Tab(place.request()),
-            }),
-        })
-    }
-
-    fn suggest(&self, text: &str, _: Option<&Location>, _: &mut App) -> Task<Vec<Suggestion>> {
-        let text = text.to_lowercase();
-        Task::ready(
-            PLACES
-                .iter()
-                .filter(|place| {
-                    let address = place.address().to_lowercase();
-                    address != text
-                        && (address.starts_with(&text)
-                            || place.name.to_lowercase().starts_with(&text))
-                })
-                .map(suggestion)
-                .collect(),
-        )
-    }
-
-    /// Always the same ones. The real resolver remembers.
-    fn recent(&self, _: &App) -> Vec<Suggestion> {
-        PLACES[3..7].iter().map(suggestion).collect()
-    }
-}
-
-fn suggestion(place: &Place) -> Suggestion {
-    Suggestion {
-        text: place.address().into(),
-        name: place.name.into(),
-        icon: place.icon.into(),
-        detail: place.parent.map(|parent| PLACES[parent].address().into()),
-    }
-}
-
 /// Registers the placeholder.
 pub fn init(cx: &mut App) {
     register_tab_kind(
@@ -215,7 +183,9 @@ pub fn init(cx: &mut App) {
                 place_of(request).ok_or_else(|| anyhow::anyhow!("no such place: {request:?}"))?;
             Ok(cx.new(|cx| PlaceholderTab::new(place, workbench, cx)))
         })
-        .serves(|location| location.local().is_some())
+        .serves(|location| {
+            location.local().is_some() || matches!(location, Location::Home | Location::ThisPc)
+        })
         .entries(|_| {
             vec![NewTabEntry {
                 id: "newfoldertab".into(),
@@ -227,7 +197,6 @@ pub fn init(cx: &mut App) {
         cx,
     );
     set_default_tab(TabRequest::new(KIND), cx);
-    register_address_resolver(Addresses, cx);
 
     let selected = |scope: &CommandScope, cx: &App| match scope.selection(cx).count {
         0 => Availability::DisabledBecause("Nothing is selected.".into()),
@@ -322,13 +291,13 @@ impl PlaceholderTab {
     }
 
     fn place(&self) -> &'static Place {
-        &PLACES[self.index()]
+        at(self.index())
     }
 
     /// The places from the outermost to the current one.
     fn trail(&self) -> Vec<usize> {
         let mut trail: Vec<usize> =
-            std::iter::successors(Some(self.index()), |place| PLACES[*place].parent).collect();
+            std::iter::successors(Some(self.index()), |place| at(*place).parent).collect();
         trail.reverse();
         trail
     }
@@ -532,7 +501,7 @@ impl TabItem for PlaceholderTab {
     // A drive has a name that its path does not tell, and so has what contains it.
     fn parent_title(&self, _: &App) -> Option<SharedString> {
         let parent = self.place().parent?;
-        Some(PLACES[parent].name.into())
+        Some(at(parent).name.into())
     }
 
     fn icon(&self, _: &App) -> bex_ui::IconSource {
@@ -569,9 +538,9 @@ impl TabItem for PlaceholderTab {
 
     fn address(&self, _: &App) -> Option<Address> {
         let crumb = |place: usize| Crumb {
-            name: PLACES[place].name.into(),
-            has_menu: PLACES.iter().any(|other| other.parent == Some(place)),
-            location: PLACES[place].location(),
+            name: at(place).name.into(),
+            has_menu: known().iter().any(|other| other.parent == Some(place)),
+            location: at(place).location(),
         };
         Some(Address {
             crumbs: self.trail().into_iter().map(crumb).collect(),
@@ -590,8 +559,8 @@ impl TabItem for PlaceholderTab {
 
     fn history(&self, _: &App) -> History {
         let entry = |place: &usize| HistoryEntry {
-            name: PLACES[*place].name.into(),
-            icon: PLACES[*place].icon.into(),
+            name: at(*place).name.into(),
+            icon: at(*place).icon.into(),
         };
         History {
             entries: self.history.iter().map(entry).collect(),
@@ -640,8 +609,8 @@ impl TabItem for PlaceholderTab {
         };
         let next = trail.get(crumb + 1).copied();
         let this = cx.weak_entity();
-        let entries = PLACES
-            .iter()
+        let entries = known()
+            .into_iter()
             .enumerate()
             .filter(|(_, other)| other.parent == Some(place))
             .map(|(index, other)| {
@@ -708,7 +677,7 @@ impl TabItem for PlaceholderTab {
         self.trail()
             .into_iter()
             .rev()
-            .map(|place| PLACES[place].key())
+            .map(|place| at(place).key())
             .collect()
     }
 
@@ -878,7 +847,7 @@ impl NavSection for Places {
         let items = self
             .items
             .iter()
-            .filter_map(|path| Some(&PLACES[find(path)?]))
+            .filter_map(|path| Some(at(find(path)?)))
             .map(|place| {
                 let mut node =
                     NavNode::new(self.item_id(place), place.name, place.icon).key(place.key());
@@ -925,7 +894,7 @@ impl NavSection for Places {
         let place = self
             .items
             .iter()
-            .filter_map(|path| Some(&PLACES[find(path)?]))
+            .filter_map(|path| Some(at(find(path)?)))
             .find(|place| self.item_id(place) == *id);
         if let Some(place) = place {
             workbench.update(cx, |workbench, cx| {
@@ -937,7 +906,7 @@ impl NavSection for Places {
     fn reveal(&mut self, keys: &[SharedString], _: &mut Window, cx: &mut Context<Self>) {
         if keys.iter().any(|key| {
             let mut items = self.items.iter().filter_map(|path| find(path));
-            items.any(|place| PLACES[place].key() == *key)
+            items.any(|place| at(place).key() == *key)
         }) {
             self.expanded = true;
             cx.notify();

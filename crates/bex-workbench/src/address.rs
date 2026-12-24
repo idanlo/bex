@@ -43,6 +43,12 @@ pub trait AddressResolver: 'static {
         Task::ready(Vec::new())
     }
 
+    /// Asked right after [`suggest`](Self::suggest) has answered: what it did not wait for, because a server was slow. The
+    /// answer replaces the first one. `None` when nothing is missing.
+    fn suggest_later(&self, _text: &str, _cx: &mut App) -> Option<Task<Vec<Suggestion>>> {
+        None
+    }
+
     /// The last places that were typed or visited, newest first, for F4 and the chevron at the end of the address. From
     /// memory.
     ///

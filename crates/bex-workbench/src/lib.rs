@@ -15,7 +15,7 @@
 //! | Lines in the menu beside "New tab" | [`NewTabEntry`]s | [`TabKind::entries`] or [`register_new_tab_entries`] |
 //! | Something in the status bar | any view | [`register_status_item`] |
 //! | The preview pane | a view that implements [`PreviewView`] | [`register_preview`] |
-//! | What text in the address bar means | an [`AddressResolver`] | [`register_address_resolver`] |
+//! | What text in the address bar means | nothing for paths and names: [`init_addresses`]. A function for words of your own | [`register_address_words`] |
 //! | A question before a window closes | a function | [`register_close_guard`] |
 //! | Files dropped on tabs, breadcrumbs and the navigation pane | a function | [`register_drop_targets`] |
 //! | An action for the whole window | a function | [`register_action`] |
@@ -156,6 +156,7 @@
 
 pub mod actions;
 mod address;
+mod addresses;
 mod caption;
 mod command;
 mod command_bar;
@@ -165,6 +166,7 @@ mod navigation_pane;
 mod navigation_row;
 mod overlay;
 mod registry;
+mod saved;
 mod status_bar;
 mod tab;
 mod tab_strip;
@@ -174,6 +176,7 @@ mod window;
 mod workbench;
 
 pub use address::{AddressResolver, Destination, Suggestion, not_found};
+pub use addresses::init_addresses;
 pub use command::{
     Availability, BarItem, BarMenu, Command, CommandBarLayout, CommandScope, MenuBuilder,
 };
@@ -187,10 +190,11 @@ pub use overlay::{
 };
 pub use registry::{
     DropPart, DropTarget, PreviewView, StatusItem, StatusSide, ViewFactory, register_action,
-    register_address_resolver, register_close_guard, register_command, register_drop_targets,
-    register_nav_section, register_new_tab_entries, register_preview, register_status_item,
-    register_tab_kind, set_default_tab,
+    register_address_resolver, register_address_words, register_close_guard, register_command,
+    register_drop_targets, register_nav_section, register_new_tab_entries, register_preview,
+    register_status_item, register_tab_kind, set_default_tab,
 };
+pub use saved::{AppSettings, AppState, SavedFiles, init_saved};
 pub use tab::{
     Address, CloseDecision, Crumb, History, HistoryEntry, NavigateTo, Navigation, NewTabEntry,
     SelectedItem, StatusText, TabEvent, TabHandle, TabItem, TabKind, TabRequest, TabSelection,
@@ -208,6 +212,7 @@ use crate::{actions::*, registry::Registry};
 pub fn init(cx: &mut App) {
     cx.set_global(Registry::default());
     cx.set_global(ShellLayout::default());
+    saved::init_defaults(cx);
     register_shell_commands(cx);
     register_text_commands(cx);
     TextField::set_menu(cx, show_text_menu);

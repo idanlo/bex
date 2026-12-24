@@ -21,8 +21,13 @@ mod system_look;
 
 use std::time::Instant;
 
+use bex_core::Backends;
+use bex_platform::Services;
+use bex_settings::DataFolder;
 use bex_ui::{Theme, ThemeChoice, gallery::Gallery};
-use bex_workbench::{ShellLayout, WindowRequest, open_window};
+use bex_workbench::{
+    SavedFiles, ShellLayout, WindowRequest, init_addresses, init_saved, open_window,
+};
 use gpui::{
     App, AppContext as _, Application, Bounds, QuitMode, TitlebarOptions, Window, WindowBounds,
     WindowOptions, px, size,
@@ -31,6 +36,10 @@ use gpui::{
 fn main() {
     let started = Instant::now();
     logging::init();
+    // Read while Windows and GPUI get ready, so that nobody waits for it.
+    let saved = std::thread::Builder::new()
+        .name("bex-saved".into())
+        .spawn(|| SavedFiles::read(&DataFolder::open()));
     log::info!("Bex {} starting", env!("CARGO_PKG_VERSION"));
     let gallery = std::env::args()
         .skip(1)
@@ -53,7 +62,8 @@ fn main() {
             if gallery {
                 open_gallery(cx);
             } else {
-                open_workbench(started, cx);
+                let saved = saved.ok().and_then(|reading| reading.join().ok());
+                open_workbench(started, saved, cx);
             }
         });
 }
@@ -65,8 +75,14 @@ fn theme_choice() -> ThemeChoice {
         .unwrap_or_default()
 }
 
-fn open_workbench(started: Instant, cx: &mut App) {
+fn open_workbench(started: Instant, saved: Option<SavedFiles>, cx: &mut App) {
     bex_workbench::init(cx);
+    if let Some(saved) = saved {
+        init_saved(saved, cx);
+    }
+    let backends = Backends::new();
+    bex_platform::register_disks(&backends);
+    init_addresses(backends, Services::new().places, cx);
     placeholder::init(cx);
     let layout = std::env::var("BEX_LAYOUT").unwrap_or_default();
     if !layout.is_empty() {

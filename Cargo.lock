@@ -448,6 +448,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bex-core",
+ "bex-platform",
+ "bex-settings",
  "bex-ui",
  "bex-workbench",
  "futures",
@@ -573,9 +575,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bex-core",
+ "bex-platform",
+ "bex-settings",
  "bex-ui",
+ "futures",
  "gpui",
  "log",
+ "parking_lot 0.12.5",
+ "serde",
  "serde_json",
 ]
 

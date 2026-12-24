@@ -23,7 +23,7 @@ use gpui::{
 use crate::{
     Address, Crumb, Destination, DropPart, MenuEntry, MenuItem, MenuItemKind, MenuOptions,
     NavigateTo, Navigation, OpenIn, OverlayId, OverlayMotion, OverlayOptions, OverlayStack, Pane,
-    Placement, ShellLayout, TabEvent, TabHandle, TabRequest,
+    Placement, ShellLayout, Suggestion, TabEvent, TabHandle, TabRequest,
     actions::{
         ClearSearch, CompleteAddress, EditAddress, EnterResults, GoBack, GoForward, GoToAddress,
         GoToAddressInNewTab, GoUp, LeaveAddress, MoveDown, MoveFirst, MoveLast, MoveLeft,
@@ -429,15 +429,32 @@ impl NavigationRow {
         // Until the answer is there the old list stays, so that it does not flicker with every letter.
         editing.suggesting = Some(cx.spawn_in(window, async move |row, cx| {
             let suggestions = suggestions.await;
-            row.update_in(cx, |row, window, cx| {
-                if suggestions.is_empty() {
-                    row.close_list(window, cx);
-                } else {
-                    row.show_list(ListContent::Suggestions(suggestions), window, cx);
-                }
-            })
-            .ok();
+            let later = row.update_in(cx, |row, window, cx| {
+                row.show_suggestions(suggestions, window, cx);
+                let addresses = Registry::get(cx).addresses.clone();
+                addresses.suggest_later(bare(&text), cx)
+            });
+            if let Ok(Some(later)) = later {
+                let suggestions = later.await;
+                row.update_in(cx, |row, window, cx| {
+                    row.show_suggestions(suggestions, window, cx);
+                })
+                .ok();
+            }
         }));
+    }
+
+    fn show_suggestions(
+        &mut self,
+        suggestions: Vec<Suggestion>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if suggestions.is_empty() {
+            self.close_list(window, cx);
+        } else {
+            self.show_list(ListContent::Suggestions(suggestions), window, cx);
+        }
     }
 
     /// Down and Up in the field.
