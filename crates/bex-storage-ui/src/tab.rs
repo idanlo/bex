@@ -89,6 +89,13 @@ struct Run {
     _follow: Task<()>,
 }
 
+/// What is selected as soon as it is known.
+enum Next {
+    Item(Location),
+    /// The folder that the person came out of, or what shows it.
+    CameFrom(Location),
+}
+
 /// A tab that shows what takes up space. See the [crate](crate).
 pub struct StorageTab {
     backends: Backends,
@@ -132,7 +139,7 @@ pub struct StorageTab {
 
     picked: Option<Picked>,
     /// What to select once the board is there.
-    pick_next: Option<Location>,
+    pick_next: Option<Next>,
     is_active: bool,
     is_wide: bool,
 }
@@ -218,7 +225,8 @@ impl StorageTab {
         let pick_next = place
             .as_ref()
             .zip(request.select.as_ref())
-            .and_then(|(place, name)| place.child(name, Kind::File));
+            .and_then(|(place, name)| place.child(name, Kind::File))
+            .map(Next::Item);
         Self {
             backends,
             places,
@@ -304,10 +312,11 @@ impl StorageTab {
         let zoom = self.zoom_from(from.as_ref(), window, cx);
         self.map.update(cx, |map, _| map.zoom_next(zoom));
         // Coming out of a folder leaves it selected, so the person sees where they were.
-        self.pick_next = from.filter(|from| {
+        let from = from.filter(|from| {
             self.place()
                 .is_some_and(|place| from.names_below(place).is_some())
         });
+        self.pick_next = from.map(Next::CameFrom);
         self.set_picked(None, cx);
         self.picture.update(cx, |picture, cx| {
             picture.show_all_categories(cx);
@@ -572,9 +581,16 @@ impl StorageTab {
     /// The selected item in a new tree.
     fn find_picked(&mut self, board: &Board) -> Option<NodeId> {
         if let Some(next) = &self.pick_next {
-            if let Some(node) = board.tree.find(next) {
+            let found = match next {
+                Next::Item(item) => board.tree.find(item),
+                Next::CameFrom(folder) => {
+                    let folder = board.tree.find(folder);
+                    folder.map(|folder| board.shown_for(folder))
+                }
+            };
+            if found.is_some() {
                 self.pick_next = None;
-                return Some(node);
+                return found;
             }
             if self.is_in(&Phase::Done) {
                 self.pick_next = None;
@@ -1241,7 +1257,7 @@ impl TabItem for StorageTab {
         let is_here = same_place(self.place(), place.as_ref());
         self.go(place, window, cx);
         if select.is_some() {
-            self.pick_next = select;
+            self.pick_next = select.map(Next::Item);
         }
         // No other board is on its way then.
         if is_here
