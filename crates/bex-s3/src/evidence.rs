@@ -252,7 +252,7 @@ impl Evidence {
         match self.chosen {
             Some(count) => writeln!(
                 out,
-                "Trusted in this location: only what the {count} certificates of its file have signed"
+                "Trusted in this location: only what was signed by a certificate of its file, which has {count}"
             ),
             None => writeln!(out, "Trusted in this location: what Windows trusts"),
         }
@@ -306,7 +306,9 @@ impl Found {
 /// Everything about a refusal as plain text, for the clipboard. `said` is the sentence that the person saw. Blocks: reads
 /// `bex.exe` and the registry.
 pub fn details(evidence: Option<&Evidence>, address: &str, said: &str) -> String {
-    let address = evidence.map_or(address, |evidence| &evidence.address);
+    // What somebody typed can have a name and a password in front of the server's.
+    let typed = address.rsplit('@').next().unwrap_or_default();
+    let address = evidence.map_or(typed, |evidence| &evidence.address);
     let mut out = format!(
         "Bex {} for {} on {}\n{}\nThis PC's clock: {} UTC\nServer: {address}\nBex said: {said}\n",
         env!("CARGO_PKG_VERSION"),
@@ -810,6 +812,16 @@ mod tests {
         assert_eq!(gone.cause(), Cause::NotEncrypted);
         assert!(gone.text().contains("It begins: HTTP/1.1 400"));
         assert!(gone.text().contains("No certificate was judged."));
+    }
+
+    #[test]
+    fn a_password_in_an_address_is_not_copied() {
+        let text = details(None, "https://dana:hunter2@nas:9000", "Can't.");
+        assert!(text.contains("Server: nas:9000"), "{text}");
+        assert!(
+            !text.contains("hunter2") && !text.contains("dana"),
+            "{text}"
+        );
     }
 
     #[test]
