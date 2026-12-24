@@ -224,6 +224,7 @@ pub fn init(cx: &mut App) {
     register_shell_commands(cx);
     register_text_commands(cx);
     TextField::set_menu(cx, show_text_menu);
+    Menu::set_presenter(cx, overlay::present_menu);
 
     // Any key puts the tooltip away. Esc does only that, if there is one.
     cx.intercept_keystrokes(|event, window, cx| {

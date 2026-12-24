@@ -29,7 +29,7 @@ use std::sync::{Arc, OnceLock};
 use bex_settings::{Connections, DataFolder, Store, logger, perf};
 use bex_ui::{Theme, ThemeChoice, gallery::Gallery};
 use bex_workbench::{
-    SavedFiles, ShellLayout, WindowRequest, for_this_run, init_saved, open_window,
+    OverlayStack, SavedFiles, ShellLayout, WindowRequest, for_this_run, init_saved, open_window,
 };
 use futures::channel::oneshot;
 use gpui::{
@@ -190,8 +190,12 @@ fn open_gallery(cx: &mut App) {
         }),
         ..WindowOptions::default()
     };
-    cx.open_window(options, |window, cx| cx.new(|cx| Gallery::new(window, cx)))
-        .detach();
+    cx.open_window(options, |window, cx| {
+        // Its menus open in there, as in the real window.
+        let overlays = OverlayStack::of(window, cx);
+        cx.new(|cx| Gallery::new(window, cx).overlays(overlays))
+    })
+    .detach();
 }
 
 #[cfg(windows)]

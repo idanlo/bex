@@ -605,13 +605,14 @@ Facts never repeat what the list already shows. No toolbar: zoom is Ctrl+wheel, 
 ### Menus
 
 - 2 px padding above and below, `solid-background-fill-color-quarternary`, 1 px `surface-stroke-color-flyout`, radius 8, `bex-elevation-flyout`. Width follows the content, 180 to 456.
-- Item: 28 px shape, radius 4, margin 2 above and below and 4 at the sides, 10 px side padding, 16 px icon slot, gap 12, label 14 / 20. The slot is always reserved, so labels align.
-- Shortcut: right-aligned, 12 px, `text-fill-color-secondary`, at least 24 px from the label. Submenu chevron: 12 px.
+- Item: 28 px shape, radius 4, margin 2 above and below and 4 at the sides, 10 px side padding, 16 px icon slot, gap 12, label 14 / 20. The slot is reserved in every item once one item of the menu has an icon or a mark, so labels align; a menu without any has no slot **[measured]**. A menu with marks and icons has a slot for each **[measured]**.
+- Shortcut: in a column of its own whose left edges align, as in File Explorer **[measured]**, 12 px, `text-fill-color-secondary`, at least 24 px from the label. Submenu chevron: 12 px.
 - Highlighted (pointer or keyboard): `subtle-fill-color-secondary`. Pressed `subtle-fill-color-tertiary`. Checked: `E73E` in the icon slot. One of a set: `E915` in the slot.
-- Separator: 1 px, full width, 3 px above and below.
+- Separator: 1 px, full width, 4 px above and below, so that the next item is 41 px down, as in the menus of File Explorer **[measured]**.
 - The file menu starts with a row of verbs: Cut, Copy, Rename, Share, Delete. Each is 48 high with a 16 px icon, 5 px, and a 12 px label. Left and Right move in it.
 - A submenu whose items are looked up when it opens says "Loading…" until they are there, and "Nothing here" when there are none.
-- Menus open at the pointer, or 2 px below their button, left edges aligned. They stay inside the window, 8 px from its edge, because GPUI can't draw outside it. A menu taller than the window scrolls.
+- Menus open at the pointer, or 2 px below their button, left edges aligned. They stay inside the window, 8 px from its edge, because GPUI can't draw outside it. Where there is no room they open to the other side of the pointer or the button, as in Windows. A menu taller than the window scrolls.
+- A submenu overlaps its parent by 5 px, and its top edge is level with its item **[measured]**.
 
 ### Tooltip
 
@@ -630,7 +631,7 @@ Facts never repeat what the list already shows. No toolbar: zoom is Ctrl+wheel, 
 | Button | 32 high, 11 px side padding, radius 4, 14 / 20. Fill `control-fill-color-default`, `-secondary`, `-tertiary`, `-disabled`. Border `control-stroke-color-default` with a bottom edge of `control-stroke-color-secondary` in light, a top edge in dark |
 | Accent button | Fill `accent-fill-color-default`, `-secondary`, `-tertiary`, `-disabled`. Text `text-on-accent-fill-color-primary`. Border `control-stroke-color-on-accent-default`, bottom edge `control-stroke-color-on-accent-secondary` |
 | Text box | 32 high, 10 px side padding. Border as a button, bottom edge `control-strong-stroke-color-default`. Focus: `control-fill-color-input-active` and a 2 px accent bottom edge |
-| Combo box | A button with 12 px left padding and a 12 px chevron 10 px from the right. Its list is a menu whose current item covers the box |
+| Combo box | A button with 12 px left padding and a 12 px chevron 14 px from the right **[measured]**. Its list is a menu whose current item covers the box: items 36 high, the current one with a fill and a 3 x 16 accent bar at its left |
 | Toggle | 40 x 20, knob 12. Off: `control-alt-fill-color-secondary`, border `control-strong-stroke-color-default`, knob `text-fill-color-secondary`. On: `accent-fill-color-default`, knob `text-on-accent-fill-color-primary` |
 | Check box | 20 x 20, radius 4, glyph 12. Off as the toggle. On: accent fill |
 | Info bar | Radius 4, 12 px padding, icon 16, gap 10. Success, caution and critical backgrounds with the matching icon color |
