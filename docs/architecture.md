@@ -360,6 +360,7 @@ tools/clippy --workspace                 lints, warnings as errors, on the Mac
 tools/clippy --workspace --target aarch64-pc-windows-msvc    the same for the Windows code, which it type-checks
 cargo test --workspace                   tests on the Mac (pure logic and GPUI's headless test window)
 tools/build-win [--release] [--x64]      build bex.exe and bex-cli.exe, staged to ~/.cache/bex/out/<stage>/
+tools/check-imports <exe>                whether Windows 10 has every function the exe needs to start. The build runs it
 tools/notices                            write the licences of what is in bex.exe again, after `Cargo.lock` changed
 tools/vm/lane acquire | release <n>      exclusive use of one test VM
 ```
@@ -367,7 +368,8 @@ tools/vm/lane acquire | release <n>      exclusive use of one test VM
 In the VM, `Z:\bex-out\<stage>\` is that staged folder and `Z:\bex\` is the repository (read-only). Start the app
 with `Z:\bex\tools\vm\run.ps1 -Stage <stage>`; details and pitfalls are in [`testing/vm.md`](testing/vm.md), and the
 test files on the VMs are described in [`testing/seed-corpus.md`](testing/seed-corpus.md). What the foundation measured,
-and how, is in [`testing/baseline.md`](testing/baseline.md).
+and how, is in [`testing/baseline.md`](testing/baseline.md). What is different on Windows 10, and what somebody with such a
+PC should look at, is in [`testing/windows-10.md`](testing/windows-10.md).
 
 **Compiling is not verification.** A task that changes what the user sees or what happens to files is done when it
 has been run in a VM and looked at: a screenshot for anything visible, the UI Automation tree for structure, real
