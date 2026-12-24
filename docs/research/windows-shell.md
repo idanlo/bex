@@ -739,7 +739,9 @@ pub fn thumbnail(p: &Path, edge: i32, flags: SIIGBF) -> Result<Bgra> {
 - **The alpha is straight, not premultiplied**, whatever is said about it elsewhere. **[ran]** at 48, 96 and 256 px, made and from the cache alike, with pictures of one colour (60, 40, 20):
   PNG, WebP, TIFF and ICO at an alpha of 64, 128 and 200 give back 59, 39, 19 and that alpha. A premultiplied one would be 15, 10, 5 at 64. GIF gives 0 or 255. HEIC, AVIF and BMP come
   opaque, also if the file has alpha. Where nothing is visible, all four bytes are 0, so an empty picture says nothing about a codec without alpha.
-- **The thumbnail of a `.lnk` is that of its target. [ran]** So look at the target first: it can be only in the cloud, or on a server that must not hear who is signed in here.
+- **The thumbnail of a `.lnk` is that of its target. [ran]** So look at the target first: it can be on a server that must not hear who is signed in here.
+- Windows makes no picture from a file with the attribute `OFFLINE` (`0x8004B200`), and leaves such files out of the picture of their folder. **[ran]** Not tried with a real cloud provider, so
+  Bex doesn't ask for those in the first place.
 - A share that is gone costs 5 s and more per call. Remember the server for 15 s, and keep its items off the threads that serve this computer.
 
 ## 5. Type names and default apps
