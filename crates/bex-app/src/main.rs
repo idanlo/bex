@@ -25,7 +25,10 @@ mod navigation;
 mod placeholder;
 mod services;
 
-use std::sync::{Arc, OnceLock};
+use std::{
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use bex_settings::{Connections, DataFolder, Store, logger, perf};
 use bex_ui::{Theme, ThemeChoice, gallery::Gallery};
@@ -91,6 +94,7 @@ fn main() {
         files.saved.flush();
         files.connections.flush();
     }
+    bex_terminal_ui::wait_for_shells(Duration::from_secs(2));
     log::info!("Bex is done");
     logger::flush();
 }
@@ -170,6 +174,7 @@ fn open_workbench(services: Services, s3_demo: bool, cx: &mut App) {
     } else {
         placeholder::init(services, places, cx);
     }
+    bex_terminal_ui::init(cx);
     let opening = open_window(WindowRequest::default(), cx);
     cx.spawn(async move |cx| {
         let window = match opening.await {

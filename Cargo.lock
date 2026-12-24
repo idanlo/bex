@@ -524,6 +524,7 @@ dependencies = [
  "bex-scan",
  "bex-settings",
  "bex-term",
+ "bex-terminal-ui",
  "bex-ui",
  "bex-workbench",
  "futures",
@@ -755,6 +756,17 @@ dependencies = [
 [[package]]
 name = "bex-terminal-ui"
 version = "0.1.0"
+dependencies = [
+ "bex-core",
+ "bex-term",
+ "bex-ui",
+ "bex-workbench",
+ "futures",
+ "gpui",
+ "log",
+ "serde_json",
+ "smallvec",
+]
 
 [[package]]
 name = "bex-ui"
