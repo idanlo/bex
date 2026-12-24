@@ -13,6 +13,8 @@ mod ls;
 mod menu;
 mod open;
 mod places;
+mod preview;
+mod preview_hold;
 mod read;
 mod s3;
 mod scan;
@@ -63,6 +65,8 @@ pub const COMMANDS: &[Command] = &[
     extract::COMMAND,
     zip::COMMAND,
     s3::COMMAND,
+    preview::COMMAND,
+    preview_hold::COMMAND,
 ];
 
 /// Milliseconds with one decimal more than anyone needs.

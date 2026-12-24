@@ -128,6 +128,15 @@ rustix = { version = "1.1", default-features = false, features = ["std", "event"
 hashbrown = { version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }
 
 # --- bex-preview ------------------------------------------------------------
+# The pipeline, pictures, text, trees, cards. `image`, `resvg` and `usvg` are the versions GPUI uses. The archive
+# readers and `encoding_rs` are declared under bex-archive.
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff", "ico"] }
+resvg = { version = "0.51", default-features = false, features = ["text", "raster-images"] }
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
+chardetng = "1.0"
+syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy"] }
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
+crossbeam-utils = "0.8"
 
 # --- bex-term ---------------------------------------------------------------
 
