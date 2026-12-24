@@ -886,29 +886,44 @@ fn profiles(session: &mut Session, args: Args) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Reads the bucket of `s3 add`. An address can say more than the bucket, or name only a server. What can't be a bucket's
+/// name is refused here, because nothing would say so before the location is opened. Servers allow more than Amazon does,
+/// so only what an address is made of counts.
+fn bucket_typed(text: &str) -> Result<Pasted, Failure> {
+    let pasted = Pasted::parse(text).unwrap_or_else(|| Pasted {
+        bucket: text.trim().into(),
+        ..Pasted::default()
+    });
+    let is_part_of_address =
+        |c: char| matches!(c, '/' | '\\' | ':') || c.is_whitespace() || c.is_control();
+    let is_blank = pasted.bucket.is_empty() && pasted.endpoint.is_none();
+    if is_blank || pasted.bucket.contains(is_part_of_address) {
+        return Err(Failure::Usage(format!(
+            "\"{text}\" doesn't name a bucket. The name of a bucket has 3 to 63 lower-case letters, digits, dots and \
+             hyphens: backups-prod, or s3://backups-prod/2026/ with a folder. Leave it out for all buckets."
+        )));
+    }
+    Ok(pasted)
+}
+
 fn add(session: &mut Session, mut args: Args) -> Result<(), Failure> {
     let name = args.word("a name")?;
     let at = if args.is_empty() {
         None
     } else {
-        Some(args.word("a bucket")?)
+        Some(bucket_typed(&args.word("a bucket")?)?)
     };
     args.done()?;
     let Some((mut connection, secret)) = session.typed.clone() else {
         return Err(Failure::Usage("--connection is for saved ones".into()));
     };
     connection.name = name;
-    if let Some(text) = at {
-        match Pasted::parse(&text) {
-            Some(pasted) => {
-                connection.bucket = pasted.bucket;
-                connection.prefix = pasted.prefix;
-                connection.endpoint = connection.endpoint.or(pasted.endpoint);
-                if connection.region.is_empty() {
-                    connection.region = pasted.region.unwrap_or_default();
-                }
-            }
-            None => connection.bucket = text,
+    if let Some(pasted) = at {
+        connection.bucket = pasted.bucket;
+        connection.prefix = pasted.prefix;
+        connection.endpoint = connection.endpoint.or(pasted.endpoint);
+        if connection.region.is_empty() {
+            connection.region = pasted.region.unwrap_or_default();
         }
     }
     session.s3.save(connection, secret.as_ref())?;
@@ -923,4 +938,45 @@ fn remove(session: &mut Session, mut args: Args) -> Result<(), Failure> {
     let result = session.s3.remove(&id);
     session.context.settle();
     Ok(result?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bucket_has_a_name() {
+        let named = |text| match bucket_typed(text) {
+            Ok(pasted) => Some((pasted.bucket, pasted.prefix)),
+            Err(Failure::Usage(problem)) => {
+                assert!(problem.contains("backups-prod"), "{problem}");
+                None
+            }
+            Err(_) => panic!("{text:?} is refused as something else"),
+        };
+        for (text, bucket, prefix) in [
+            ("reports", "reports", ""),
+            ("Old_Reports", "Old_Reports", ""),
+            ("s3://reports", "reports", ""),
+            ("s3://reports/2026/week 1/", "reports", "2026/week 1/"),
+            ("https://minio.local:9000/reports", "reports", ""),
+            // Only a server: all its buckets.
+            ("https://minio.local:9000", "", ""),
+        ] {
+            assert_eq!(named(text), Some((bucket.into(), prefix.into())), "{text}");
+        }
+        for text in [
+            "s3://",
+            "S3://",
+            "s3:///",
+            "s3:///2026/",
+            "s3:",
+            "s3://a b/",
+            "reports/2026",
+            "",
+            " ",
+        ] {
+            assert_eq!(named(text), None, "{text:?}");
+        }
+    }
 }
