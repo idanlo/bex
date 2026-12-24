@@ -136,7 +136,14 @@ pub(crate) enum Step {
     Moved { from: Key, to: Key, is: Facts },
     /// A folder that was empty after its content had moved into one that was there already.
     #[serde(rename = "emptied")]
-    Emptied { at: Key, modified: i64, attrs: u32 },
+    Emptied {
+        at: Key,
+        modified: i64,
+        /// Unknown in journals from before it was written down.
+        #[serde(default)]
+        created: i64,
+        attrs: u32,
+    },
     /// The opposite, by an undo: made again, so that things could move back into it.
     #[serde(rename = "refilled")]
     Refilled { at: Key },
@@ -439,15 +446,17 @@ pub(crate) fn emptied(at: Location, entry: &Entry) -> Step {
     Step::Emptied {
         at: Key(at),
         modified: entry.modified.filetime(),
+        created: entry.created.filetime(),
         attrs: entry.attrs.bits(),
     }
 }
 
 /// The folder a [`Step::Emptied`] was.
-pub(crate) fn emptied_entry(modified: i64, attrs: u32) -> Entry {
+pub(crate) fn emptied_entry(modified: i64, created: i64, attrs: u32) -> Entry {
     Entry {
         kind: Kind::Folder,
         modified: Time::from_filetime(modified),
+        created: Time::from_filetime(created),
         attrs: Attrs::from_bits_truncate(attrs),
         ..Entry::default()
     }

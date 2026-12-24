@@ -3,6 +3,7 @@
 #![allow(dead_code)] // each test program uses a part
 
 use std::{
+    collections::BTreeMap,
     io::{Read, Write},
     ops::{ControlFlow, Range},
     sync::{
@@ -205,6 +206,7 @@ impl FastOps for MemFast {
         if copied.is_none_or(|copied| is(&copied) != is(&now)) || is(&now) != is(known) {
             return Err(ErrorKind::Changed.into());
         }
+        self.0.edit(&local(copy), |new| new.created = now.created);
         self.delete(path)
     }
 
@@ -429,6 +431,22 @@ impl Lab {
         self.disk.add_file(&at(path), content);
         self.disk
             .edit(&at(path), |e| e.modified = Time::from_unix(day * 86_400, 0));
+    }
+
+    /// Makes everything as old as that, with a day more for each item.
+    pub fn created_long_ago(&self) {
+        for (day, path) in self.disk.tree().iter().enumerate() {
+            let created = Time::from_unix((1_000 + day as i64) * 86_400, 0);
+            self.disk.edit(&at(path), |e| e.created = created);
+        }
+    }
+
+    /// When every item outside the bin was created, by its path.
+    pub fn created(&self) -> BTreeMap<String, Time> {
+        let paths = self.everything().into_iter().map(|(path, _)| path);
+        paths
+            .map(|path| (path.clone(), self.disk.stat(&at(&path)).unwrap().created))
+            .collect()
     }
 
     pub fn text(&self, path: &str) -> Option<String> {

@@ -74,6 +74,39 @@ fn moves_to_another_volume() {
 }
 
 #[test]
+fn what_moves_to_another_volume_is_as_old_as_before() {
+    let lab = Lab::new(true);
+    lab.tree();
+    lab.file(r"D:\out\in\sub\own.txt", "own");
+    lab.file(r"D:\out\in\a.txt", "replaced");
+    lab.created_long_ago();
+    let before = lab.created();
+    let request = Request::move_to([at(r"C:\in")], at(r"D:\out"));
+    let outcome = lab.run(request.on_conflict(OnConflict::Replace));
+    assert_eq!(outcome.problem_count, 0, "{outcome:?}");
+    let now = lab.created();
+    for path in TREE {
+        let there = format!(r"D:\out\in\{path}");
+        // A folder that was there already is still that one.
+        let is_merged = path == "sub";
+        let was = if is_merged {
+            there.clone()
+        } else {
+            format!(r"C:\in\{path}")
+        };
+        assert_eq!(now[&there], before[&was], "{path}");
+    }
+
+    // A copy is new.
+    lab.run(Request::copy([at(r"D:\out\in")], at(r"C:\out")));
+    let copied = lab.created();
+    for path in TREE {
+        let there = &copied[&format!(r"C:\out\in\{path}")];
+        assert!(before.values().all(|old| old < there), "{path}");
+    }
+}
+
+#[test]
 fn moving_into_a_folder_that_exists_merges() {
     for real in BOTH {
         for to in [r"C:\out", r"D:\out"] {
