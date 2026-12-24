@@ -162,6 +162,13 @@ struct Server {
 const LISTING: &str = "<ListBucketResult><IsTruncated>false</IsTruncated>\
     <Contents><Key>a.txt</Key><Size>1</Size></Contents></ListBucketResult>";
 
+/// One at a time: macOS crashes now and then when two threads import their first key together.
+fn identity(pem: &[u8], key: &[u8]) -> native_tls::Result<Identity> {
+    static KEYS: Mutex<()> = Mutex::new(());
+    let _alone = KEYS.lock();
+    Identity::from_pkcs8(pem, key)
+}
+
 impl Server {
     /// One with a certificate of `data/chain`. On Windows it is running already: see the top.
     fn of(name: &str) -> Self {
@@ -184,7 +191,7 @@ impl Server {
     fn new(pem: &'static [u8], key: &'static [u8]) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let identity = Identity::from_pkcs8(pem, key).unwrap();
+        let identity = identity(pem, key).unwrap();
         let acceptor = Arc::new(TlsAcceptor::builder(identity).build().unwrap());
         let requests = Arc::new(AtomicUsize::new(0));
         let counted = requests.clone();

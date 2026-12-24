@@ -45,6 +45,13 @@ struct Server {
     connections: Arc<AtomicUsize>,
 }
 
+/// One at a time: macOS crashes now and then when two threads import their first key together.
+fn identity(pem: &[u8], key: &[u8]) -> native_tls::Result<Identity> {
+    static KEYS: Mutex<()> = Mutex::new(());
+    let _alone = KEYS.lock();
+    Identity::from_pkcs8(pem, key)
+}
+
 impl Server {
     fn new(shows: &'static str) -> Self {
         let all: HashMap<&str, (&[u8], &[u8])> = HashMap::from([
@@ -77,7 +84,7 @@ impl Server {
         let acceptors: HashMap<&str, Arc<TlsAcceptor>> = all
             .into_iter()
             .map(|(name, (pem, key))| {
-                let identity = Identity::from_pkcs8(pem, key).expect(name);
+                let identity = identity(pem, key).expect(name);
                 (name, Arc::new(TlsAcceptor::new(identity).unwrap()))
             })
             .collect();
