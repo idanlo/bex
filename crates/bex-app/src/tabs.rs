@@ -394,16 +394,20 @@ pub mod tests {
         });
     }
 
-    /// The list and the operations both have `files.delete`. The list's own is registered last, and still Storage can
-    /// delete what is selected in its map.
+    /// The list and the operations both have `files.delete`. The list's own is the one that counts: it asks its list, and
+    /// hands on to the operations' in every other tab.
     #[gpui::test]
     fn commands_for_files_work_in_every_tab(cx: &mut TestAppContext) {
         let _folder = start(cx);
         cx.update(|cx| {
-            for id in ["files.delete", "files.copy", "files.paste", "files.rename"] {
+            for (id, own) in [
+                ("files.delete", "files::Delete"),
+                ("files.copy", "files::Copy"),
+                ("files.paste", "files::Paste"),
+                ("files.rename", "rename::Rename"),
+            ] {
                 let command = Command::find(id, cx).expect(id);
-                let own = command.action().name();
-                assert!(own.starts_with("files::"), "{id} is {own}");
+                assert_eq!(command.action().name(), own, "{id}");
             }
         });
     }
