@@ -23,5 +23,6 @@ log.workspace = true
 parking_lot.workspace = true
 
 [dev-dependencies]
+native-tls = { workspace = true }
 gpui = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

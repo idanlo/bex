@@ -666,10 +666,34 @@ Files extracted from an archive that came from the internet keep that mark.
 | Clock is wrong | "This PC's clock is 9 minutes off, so S3 refuses to sign in. Set the time and try again." | Open time settings |
 | Can't reach it | "Can't reach s3.dc1.example.internal. Check the network or VPN." | Try again |
 | Refuses connections | "s3.dc1.example.internal refuses connections. Check the port in the endpoint, and whether the S3 server is running." | Try again, Edit location |
-| Untrusted certificate | "The certificate for s3.dc1.example.internal isn't trusted by Windows." | Edit location |
-| Issuer's certificate missing | "The certificate for s3.dc1.example.internal can't be checked: neither the server nor Windows has the certificate of whoever issued it." Bex doesn't fetch it from the internet | Edit location |
+| Untrusted certificate | "The certificate for s3.dc1.example.internal isn't trusted by Windows. It was issued by “Example Root CA”. If you know this server, look at its certificate and trust it." For one the server made itself, the second sentence is "The server made it itself: it is self-signed." | Show certificate…, Edit location |
+| Issuer's certificate missing | "The certificate for s3.dc1.example.internal was issued by “Example Issuing CA”. Neither the server nor Windows has the certificate of that issuer. If you know this server, look at its certificate and trust it." Bex doesn't fetch it from the internet | Show certificate…, Edit location |
+| Certificate for another name | "The certificate of this server is for s3.dc1.example.internal, not for 10.20.0.15. Use a name it is for in the endpoint, or look at the certificate and trust it." | Show certificate…, Edit location |
+| Expired certificate | "The certificate for s3.dc1.example.internal expired on 1 March 2026. Whoever runs the server has to renew it. If you know this server, you can look at the certificate and trust it until then." One that isn't valid yet: "… isn't valid before 1 March 2026. Check the clock of this PC." | Show certificate…, Edit location |
+| Another certificate than the trusted one | "The certificate of s3.dc1.example.internal isn't the one you trusted before. The server may have a new one, or somebody is between this PC and the server. Ask IT which it is before you trust it." | Show certificate…, Edit location |
 | Certificate file is none | "There's no certificate in notes.txt. Choose a .pem, .crt or .cer file." | Edit location |
 | Slow down | Retried with growing pauses. After 30 seconds: "S3 is busy. Still trying…" | Stop |
+
+### Certificates
+
+A server is trusted when Windows accepts its certificate. When Windows refuses it, nothing has been sent to the server yet but the greeting of the encrypted connection: no address, no key and no signature. Two things can be done about it, both for one saved location only. The same dialog offers both.
+
+| | Trust this certificate | Choose a certificate file |
+| --- | --- | --- |
+| For | Everybody who can compare a fingerprint with IT | Whoever got the certificate of the company's authority from IT |
+| Remembers | The SHA-256 of that one certificate, for that address (`https://`, host and port) | The file. What it signed is trusted, and nothing else, not even what Windows trusts |
+| Sets aside | Windows' whole verdict: who issued it, for which name, until when | Only that Windows doesn't know the authority. Name and dates still count |
+| After a renewal | Asks again | Goes on |
+
+- Both can be set. A connection is then accepted by whichever fits. IT's own remedy is better than either: the authority's certificate in every PC's Windows store, and Bex never asks.
+- "Show certificate…" opens the certificate that was refused, titled "Certificate of s3.dc1.example.internal": Shown by, Issued to, For, Issued by, Valid, Windows' reason, SHA-256 with a copy button. "Trust this certificate", "Choose file…" and "Cancel". The keyboard starts on "Cancel".
+- Below it: "Trust it only if it is your company's. If it isn't, somebody between this PC and the server can read and change everything you transfer. When unsure, ask IT for the SHA-256 fingerprint and compare the two." and "If IT gave you the certificate of whoever issued it, choose that file instead. Then every server with a certificate from there is trusted in this location, also after a renewal."
+- The trust button is only there, in front of the certificate, and not beside the error. What is trusted is the certificate on the screen: Bex doesn't connect again to fetch it.
+- If another one was trusted for that address, the dialog begins with "This isn't the certificate you trusted before. The server may have a new one, or somebody is between this PC and the server. Ask IT which it is before you trust it." The old one stays trusted until it is forgotten, because a server of several machines may show several.
+- Windows' reasons: "The server made it itself (self-signed), so nobody else vouches for it." · "It was issued by “Example Root CA”, which this PC doesn't trust." · "It was issued by “Example Issuing CA”, and neither the server nor Windows has the certificate of that issuer." · "It is for s3.dc1.example.internal, not for 10.20.0.15." · "It expired on 1 March 2026." · "It isn't valid before 1 March 2026. Check the clock of this PC." · "“Example Root CA” has withdrawn it. Somebody may have stolen its key." · "Windows is set to distrust it." · "Its signature is wrong: somebody may have changed it." · "It isn't made for servers." · "Windows refuses it." The first one ends with Windows' number for it: "(0x800B0109)".
+- What a location trusts is listed in its dialog and in the properties of its start and of its buckets, as "Trusted certificate": "s3.dc1.example.internal: 01:23:45:67:89:AB:CD:EF…, valid until 1 March 2027", with "Forget". The rest is in the tooltip. In the dialog, forgetting and trusting count when it is saved. In properties, at once.
+- With virtual-host addresses each bucket is a host of its own, and is asked about by itself.
+- There is no "don't ask for any server", and nothing that turns the check off. What was trusted and forgotten is in the log, with address, fingerprint and Windows' reason.
 
 ## 16. Terminal tab
 
@@ -907,6 +931,10 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `s3.name`, `.endpoint`, `.region`, `.bucket`, `.prefix`, `.profile`, `.keyid`, `.secret` | The field's label | `TextInput`, `PasswordInput` for the secret | Edit |
 | `s3.secret.show` | "Show secret access key" or "Hide secret access key" | `Button` | Button |
 | `s3.certificate`, `s3.certificate.clear` | The certificate this location trusts, "Trust what Windows trusts" | `Label`, `Button` | Text, Button |
+| `s3.accepted:0`, `s3.accepted:0.forget` | A trusted certificate, "Forget". Description: whose it is, and the whole fingerprint | `Label`, `Button` | Text, Button |
+| `s3.result.certificate`, `s3.result.action` | "Show certificate…", the other button beside the result | `Button` | Button |
+| `s3.certificate.address`, `.subject`, `.names`, `.issuer`, `.valid`, `.reason`, `.sha256`, `.changed`, `.meaning`, `.file` | What the refused certificate says. Description: its label | `Label`, `Alert` for `.changed` | Text |
+| `s3.certificate.copy` | "Copy fingerprint" | `Button` | Button |
 | `s3.signin`, `s3.pathstyle`, `s3.test`, `s3.result` | "Sign in with", "Use path-style addresses", "Test connection", the result | `ComboBox`, `CheckBox`, `Button`, `Alert` | ComboBox, CheckBox, Button, Text |
 | **Operations** | | | |
 | `status.operations` | "2 operations, 57%" | `Button`, expanded | Button |

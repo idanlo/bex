@@ -4,7 +4,10 @@ use bex_core::{Location, entry::Entry, job::Cancel};
 use bex_platform::Format;
 use bex_s3::{Action, Details, Restore, Totals};
 use bex_settings::AcceptedCertificate;
-use bex_ui::{ActiveTheme as _, Button, ControlExt as _, Label, TypeExt as _, metrics};
+use bex_ui::{
+    ActiveTheme as _, Button, ControlExt as _, Label, TooltipExt as _, TooltipPlacement,
+    TypeExt as _, metrics,
+};
 use bex_workbench::{Dialog, show_dialog};
 use futures::{StreamExt as _, channel::mpsc::unbounded};
 use gpui::{
@@ -158,7 +161,12 @@ impl Properties {
                         .aria_description(certificate::in_full(&accepted, &*format))
                         .flex_1()
                         .min_w_0()
-                        .child(Label::new(text)),
+                        .child(Label::new(text))
+                        .tooltip_text(
+                            format!("s3.accepted:{index}"),
+                            certificate::in_full(&accepted, &*format),
+                            TooltipPlacement::Below,
+                        ),
                 )
                 .child(
                     Button::new(format!("s3.accepted:{index}.forget"), "Forget")

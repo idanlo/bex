@@ -11,7 +11,8 @@ use bex_s3::{ServerCertificate, Tested};
 use bex_settings::{AcceptedCertificate, Connection, Trust};
 use bex_ui::{
     ActiveTheme as _, Button, Checkbox, ControlExt as _, Icon, IconButton, IconName, Label,
-    ProgressBar, Scrollbar, TextField, TextFieldEvent, Theme, TypeExt as _, metrics,
+    ProgressBar, Scrollbar, TextField, TextFieldEvent, Theme, TooltipExt as _, TooltipPlacement,
+    TypeExt as _, metrics,
 };
 use bex_workbench::{
     OverlayOptions,
@@ -865,7 +866,12 @@ impl LocationDialog {
                         .aria_description(certificate::in_full(accepted, &*format))
                         .flex_1()
                         .min_w_0()
-                        .child(Label::new(text)),
+                        .child(Label::new(text))
+                        .tooltip_text(
+                            format!("s3.accepted:{index}"),
+                            certificate::in_full(accepted, &*format),
+                            TooltipPlacement::Below,
+                        ),
                 )
                 .child(
                     Button::new(format!("s3.accepted:{index}.forget"), "Forget")

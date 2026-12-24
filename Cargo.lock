@@ -756,6 +756,7 @@ dependencies = [
  "futures",
  "gpui",
  "log",
+ "native-tls",
  "parking_lot 0.12.5",
  "tempfile",
 ]
