@@ -1,7 +1,10 @@
 //! The look of Windows (windows-shell.md, section 13).
 
-use bex_core::error::{Error, Result};
+use std::time::Duration;
+
+use bex_core::error::Result;
 use windows::{
+    Foundation::TypedEventHandler,
     UI::ViewManagement::{UIColorType, UISettings},
     Win32::{
         Graphics::Gdi::*,
@@ -9,7 +12,8 @@ use windows::{
         UI::{
             Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
             WindowsAndMessaging::{
-                SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+                GetCaretBlinkTime, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+                SystemParametersInfoW,
             },
         },
     },
@@ -40,9 +44,34 @@ impl System for WindowsSystem {
         unsafe { GetSystemPowerStatus(&mut status) }.is_ok() && status.SystemStatusFlag == 1
     }
 
-    fn on_change(&self, _: Changed) -> Result<Registration> {
-        Err(Error::unsupported()) // `UISettings` has the events: see windows-shell.md, section 13
+    fn on_change(&self, changed: Changed) -> Result<Registration> {
+        watch(changed).map_err(super::error)
     }
+}
+
+/// `UISettings` calls back on threads of Windows, one call for each part of a change, for as long as it lives.
+fn watch(changed: Changed) -> windows::core::Result<Registration> {
+    let settings = UISettings::new()?;
+    let handler = || {
+        let changed = changed.clone();
+        TypedEventHandler::new(move |_, _| {
+            changed();
+            Ok(())
+        })
+    };
+    let colors = settings.ColorValuesChanged(&handler())?;
+    let effects = settings.AdvancedEffectsEnabledChanged(&handler())?;
+    let text = settings.TextScaleFactorChanged(&handler())?;
+    let animations = settings.AnimationsEnabledChanged(&TypedEventHandler::new(move |_, _| {
+        changed();
+        Ok(())
+    }))?;
+    Ok(Registration::new(move || {
+        let _ = settings.RemoveColorValuesChanged(colors);
+        let _ = settings.RemoveAdvancedEffectsEnabledChanged(effects);
+        let _ = settings.RemoveTextScaleFactorChanged(text);
+        let _ = settings.RemoveAnimationsEnabledChanged(animations);
+    }))
 }
 
 fn settings() -> windows::core::Result<Look> {
@@ -65,7 +94,16 @@ fn settings() -> windows::core::Result<Look> {
         animations: settings.AnimationsEnabled()?,
         transparency: settings.AdvancedEffectsEnabled()?,
         text_scale: settings.TextScaleFactor()? as f32,
+        caret_blink: caret_blink(),
     })
+}
+
+fn caret_blink() -> Option<Duration> {
+    // SAFETY: takes nothing and only reads a setting of the session.
+    match unsafe { GetCaretBlinkTime() } {
+        0 | u32::MAX => None,
+        milliseconds => Some(Duration::from_millis(milliseconds.into())),
+    }
 }
 
 fn contrast() -> Option<ContrastColors> {
