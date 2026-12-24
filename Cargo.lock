@@ -501,6 +501,7 @@ dependencies = [
  "bex-ops",
  "bex-platform",
  "bex-s3",
+ "bex-scan",
  "bex-settings",
  "png",
 ]
@@ -592,6 +593,17 @@ version = "0.1.0"
 [[package]]
 name = "bex-scan"
 version = "0.1.0"
+dependencies = [
+ "bex-core",
+ "bex-platform",
+ "bitflags",
+ "crossbeam-channel",
+ "hashbrown 0.17.2",
+ "log",
+ "parking_lot 0.12.5",
+ "proptest",
+ "tempfile",
+]
 
 [[package]]
 name = "bex-settings"

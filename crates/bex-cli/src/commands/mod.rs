@@ -5,6 +5,7 @@ mod drag;
 mod events;
 mod extract;
 mod files;
+mod find;
 mod format;
 mod icon;
 mod list;
@@ -14,6 +15,7 @@ mod open;
 mod places;
 mod read;
 mod s3;
+mod scan;
 mod secret;
 mod sortcheck;
 mod stat;
@@ -30,6 +32,9 @@ pub const COMMANDS: &[Command] = &[
     list::COMMAND,
     stat::COMMAND,
     places::COMMAND,
+    scan::COMMAND,
+    scan::TREEMAP,
+    find::COMMAND,
     sortcheck::COMMAND,
     format::COMMAND,
     sys::COMMAND,

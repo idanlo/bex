@@ -125,6 +125,7 @@ percent-encoding = "2.3"
 rustix = { version = "1.1", default-features = false, features = ["std", "event", "net"] }
 
 # --- bex-scan ---------------------------------------------------------------
+hashbrown = { version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }
 
 # --- bex-preview ------------------------------------------------------------
 

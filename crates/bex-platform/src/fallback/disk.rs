@@ -9,7 +9,7 @@ use std::{
 
 use bex_core::{
     backend::{Backend, Caps, Sink, VolumeKey, WriteOpts},
-    entry::{Attrs, Entry, Kind, Time},
+    entry::{Attrs, Entry, FileId, Kind, Time},
     error::{Error, Result},
     job::Cancel,
     location::Location,
@@ -30,6 +30,34 @@ impl StdDisk {
     /// The disk with this root.
     pub fn new(root: LocalPath) -> Self {
         Self { root }
+    }
+
+    /// Lists a folder for adding up what takes up space: see the one for Windows. Here the entries have ids as well, for
+    /// telling hard links.
+    #[cfg_attr(windows, allow(dead_code))] // `LocalBackend` is another type there
+    pub fn list_usage(
+        &self,
+        at: &Location,
+        _: &mut Vec<u64>,
+        cancel: &Cancel,
+        found: &mut dyn FnMut(Entry),
+    ) -> Result<()> {
+        for item in fs::read_dir(path(at)?.to_path_buf()).map_err(|e| Error::from(e).at(at))? {
+            cancel.check()?;
+            let item = item.map_err(|e| Error::from(e).at(at))?;
+            let Ok(about) = item.metadata() else { continue };
+            found(Entry {
+                id: id(&about),
+                ..entry(Name::from_os(&item.file_name()), &about)
+            });
+        }
+        Ok(())
+    }
+
+    /// One item as [`list_usage`](Self::list_usage) gives it.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn stat_usage(&self, at: &Location) -> Result<Entry> {
+        self.stat(at)
     }
 }
 
@@ -55,6 +83,19 @@ fn allocated(about: &fs::Metadata) -> Option<u64> {
 #[cfg(not(unix))]
 fn allocated(_: &fs::Metadata) -> Option<u64> {
     None // the standard library doesn't say
+}
+
+#[cfg(unix)]
+fn id(about: &fs::Metadata) -> Option<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    Some(FileId::new(
+        (about.dev() as u128) << 64 | about.ino() as u128,
+    ))
+}
+
+#[cfg(not(unix))]
+fn id(_: &fs::Metadata) -> Option<FileId> {
+    None
 }
 
 /// `about` describes the item itself, not what a link leads to.
@@ -253,6 +294,24 @@ mod tests {
             .unwrap();
         assert_eq!(text, "345");
         assert_eq!(disk.volume(&at("a.txt")), disk.volume(&at("not there yet")));
+
+        let mut usage = Vec::new();
+        let mut add = |entry| usage.push(entry);
+        disk.list_usage(&folder, &mut Vec::new(), &Cancel::new(), &mut add)
+            .unwrap();
+        usage.sort_by(|a: &Entry, b| a.name.cmp(&b.name));
+        assert_eq!(usage.len(), all.len());
+        assert_eq!(usage[1].id.is_some(), cfg!(unix));
+        assert!(usage[1].allocated.unwrap() >= 10, "takes at least its size");
+        for (usage, listed) in usage.iter().zip(&all) {
+            assert_eq!(
+                &Entry {
+                    id: None,
+                    ..usage.clone()
+                },
+                listed
+            );
+        }
 
         let missing = disk
             .list(&at("nope"), &Cancel::new(), &mut |_| {

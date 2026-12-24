@@ -78,15 +78,6 @@ impl Args {
         Self::to_place(self.0.remove(at)).map(Some)
     }
 
-    /// The next argument as it is.
-    pub fn text(&mut self, missing: &str) -> Result<String, Failure> {
-        if self.0.is_empty() {
-            return Err(Failure::Usage(missing.into()));
-        }
-        let text = self.0.remove(0).into_string();
-        text.map_err(|text| Failure::Usage(format!("{text:?} is not text")))
-    }
-
     fn to_place(text: OsString) -> Result<Location, Failure> {
         if text.to_str().is_some_and(|text| text.starts_with("--")) {
             return Err(Failure::Usage(format!("unknown option {text:?}")));
