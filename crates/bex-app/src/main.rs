@@ -217,6 +217,7 @@ fn read_files(
             // Nobody waits any more when Bex could not start.
             let no_mica = services.platform.system.no_mica();
             sender.send((files, services, ahead, no_mica)).ok();
+            log::info!("{}", bex_platform::which_windows());
             bex_platform::process::wait_for_first_frame();
             find_places();
             perf::mark("drives known");

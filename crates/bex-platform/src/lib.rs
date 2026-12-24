@@ -80,7 +80,7 @@ pub use shell::{
     App, ChosenFolder, FolderQuestion, MenuChoice, MenuItem, MenuTarget, NewContent, NewItem,
     OpenAs, Shell,
 };
-pub use system::{Accent, BackdropFacts, ContrastColors, Look, Rgb, System};
+pub use system::{Accent, BackdropFacts, ContrastColors, Look, Rgb, System, which_windows};
 pub use unsupported::Unsupported;
 pub use watcher::{WatchEvent, Watcher};
 pub use window::{keeps_mica, place_behind};

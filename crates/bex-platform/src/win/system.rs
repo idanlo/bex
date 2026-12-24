@@ -63,7 +63,7 @@ impl System for WindowsSystem {
     }
 
     fn no_mica(&self) -> Option<&'static str> {
-        facts(transparency_effects(), contrast().is_some()).no_mica()
+        backdrop_facts().no_mica()
     }
 
     fn battery_saver(&self) -> bool {
@@ -108,6 +108,11 @@ fn caret_blink() -> Option<Duration> {
         0 | u32::MAX => None,
         milliseconds => Some(Duration::from_millis(milliseconds.into())),
     }
+}
+
+/// What can be said about the backdrop without COM.
+pub fn backdrop_facts() -> BackdropFacts {
+    facts(transparency_effects(), contrast().is_some())
 }
 
 fn facts(transparency: bool, contrast: bool) -> BackdropFacts {

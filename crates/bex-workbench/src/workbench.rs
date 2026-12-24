@@ -129,8 +129,15 @@ enum CloseStep {
     Guard(usize),
 }
 
-/// So long after a window opened, other programs have done to its frame what they do to every window.
-const FRAMES_SETTLE: Duration = Duration::from_secs(2);
+/// The waits between the looks at the frame of a new window. Programs that change the frames of others do it right after
+/// the window opens, while it is the active one: most at once, some after a moment. Nobody looks any more after two
+/// seconds.
+const FRAME_LOOKS: [Duration; 4] = [
+    Duration::from_millis(100),
+    Duration::from_millis(200),
+    Duration::from_millis(400),
+    Duration::from_millis(1300),
+];
 
 /// One window.
 ///
@@ -163,8 +170,6 @@ pub struct Workbench {
     nav_flyout: Option<OverlayId>,
     /// What Windows was told to draw behind the window: Mica, or nothing.
     on_mica: bool,
-    /// Something took the Mica away from this window, and it is painted from then on.
-    lost_mica: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -204,10 +209,13 @@ impl Workbench {
             }),
         ];
         subscriptions.extend(session);
-        // Programs that change the frames of others do it right after a window opens, while it is the active one.
         cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(FRAMES_SETTLE).await;
-            this.update_in(cx, Self::check_mica).ok();
+            for wait in FRAME_LOOKS {
+                cx.background_executor().timer(wait).await;
+                if this.update_in(cx, Self::check_mica).is_err() {
+                    return; // the window is closed
+                }
+            }
         })
         .detach();
         let weak = this.downgrade();
@@ -237,8 +245,7 @@ impl Workbench {
             tooltip: TooltipLayer::of(window, cx),
             nav_flyout: None,
             // As `open_window` has just asked.
-            on_mica: cx.theme().mica(),
-            lost_mica: false,
+            on_mica: crate::window::mica(cx),
             content_focus,
             preview_focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -1709,7 +1716,7 @@ impl Workbench {
 
     /// Whether Mica is behind the window. Asks Windows for it, or to stop drawing it, when that has changed.
     fn follow_mica(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let mica = cx.theme().mica() && !self.lost_mica;
+        let mica = crate::window::mica(cx);
         if mica != self.on_mica {
             self.on_mica = mica;
             if mica {
@@ -1729,13 +1736,11 @@ impl Workbench {
         self.on_mica
     }
 
-    /// A program that changes the frames of other windows can take the Mica away, and nobody is told. The window is painted
-    /// then until it is closed: asking again would only start a quarrel with that program.
+    /// A program that changes the frames of other windows can take the Mica away, and nobody is told.
     fn check_mica(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.on_mica && !bex_platform::keeps_mica(crate::window::owner(window)) {
-            log::warn!("something took the Mica of a window away: its background is solid now");
-            self.lost_mica = true;
-            cx.notify();
+            log::warn!("something took the Mica of a window away: all are solid from now on");
+            crate::window::mica_was_taken(cx);
         }
     }
 

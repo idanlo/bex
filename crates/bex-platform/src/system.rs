@@ -74,7 +74,7 @@ pub struct Look {
 /// Nothing says so directly: asking for Mica succeeds where it is never drawn, and the window is then see-through. So Mica
 /// counts as drawn only where every one of these is right, and what could not be found out counts as wrong. A grey bar is a
 /// detail; a see-through one looks broken.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BackdropFacts {
     /// The build number of Windows. 0 when it isn't known.
     pub build: u32,
@@ -115,6 +115,13 @@ impl BackdropFacts {
         reason.map(|(_, words)| words)
     }
 
+    /// Which Windows this is, in words.
+    fn windows(&self) -> String {
+        let kind = if self.server { ", Server" } else { "" };
+        let place = if self.remote { ", remote session" } else { "" };
+        format!("Windows build {}{kind}{place}", self.build)
+    }
+
     /// The same facts on another Windows, to see on a test PC what Bex does there: what `BEX_PRETEND` holds, such as
     /// `19045`, `server` or `remote`. It can only take Mica away, never promise it where there is none.
     pub fn pretend(mut self, words: &str) -> Self {
@@ -131,6 +138,15 @@ impl BackdropFacts {
         }
         self
     }
+}
+
+/// Which Windows this is, for the log and for "Copy diagnostic info": what goes wrong on one PC and not on another often
+/// depends on it. Quick.
+pub fn which_windows() -> String {
+    #[cfg(windows)]
+    return crate::win::system::backdrop_facts().windows();
+    #[cfg(not(windows))]
+    BackdropFacts::default().windows()
 }
 
 /// Settings of Windows (windows-shell.md, section 13).
@@ -204,6 +220,16 @@ mod tests {
         for facts in [server, remote, loose, contrast, plain, saving] {
             assert!(facts.no_mica().is_some(), "{facts:?}");
         }
+    }
+
+    #[test]
+    fn says_which_windows() {
+        assert_eq!(NEW.windows(), "Windows build 26100");
+        let there = NEW.pretend("17763, server, remote");
+        assert_eq!(
+            there.windows(),
+            "Windows build 17763, Server, remote session"
+        );
     }
 
     #[test]

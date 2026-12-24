@@ -3,7 +3,7 @@
 use bex_platform::Owner;
 use bex_ui::{ActiveTheme as _, metrics};
 use gpui::{
-    App, AppContext as _, Bounds, Pixels, Point, Task, TitlebarOptions, Window,
+    App, AppContext as _, Bounds, Global, Pixels, Point, Task, TitlebarOptions, Window,
     WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
 
@@ -55,7 +55,7 @@ pub(crate) fn open(
             traffic_light_position: None,
         }),
         focus,
-        window_background: background(cx.theme().mica()),
+        window_background: background(mica(cx)),
         window_min_size: Some(size(metrics::WINDOW_MIN_WIDTH, metrics::WINDOW_MIN_HEIGHT)),
         ..WindowOptions::default()
     };
@@ -64,6 +64,22 @@ pub(crate) fn open(
         Workbench::fill(&workbench, &request, window, cx);
         workbench
     })
+}
+
+/// Another program took the Mica away from one of the windows. It does so with every window, and the person would see
+/// through each new one until Bex notices. So all of them are painted from then on, until Bex is closed: asking again
+/// would only start a quarrel with that program.
+struct MicaTaken;
+impl Global for MicaTaken {}
+
+/// Whether windows are on Mica: Windows draws it, the person wants it and nobody has taken it away.
+pub(crate) fn mica(cx: &App) -> bool {
+    cx.theme().mica() && !cx.has_global::<MicaTaken>()
+}
+
+pub(crate) fn mica_was_taken(cx: &mut App) {
+    cx.set_global(MicaTaken);
+    cx.refresh_windows();
 }
 
 /// What Windows draws behind the window. Without Mica that is nothing at all, and asking for it all the same leaves a

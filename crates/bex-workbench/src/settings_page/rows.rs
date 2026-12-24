@@ -363,7 +363,7 @@ pub(super) fn rows_of(section: SettingsSection, cx: &App) -> Vec<SettingRow> {
             ),
             choices(
                 row("background", "Window background").explanation(
-                    "Automatic tints it with your wallpaper. Choose Solid if you can see through it.",
+                    "Automatic tints it with your wallpaper where Windows can. Choose Solid if you can see through it.",
                 ),
                 &WINDOW_BACKGROUNDS,
                 settings.window_background,
@@ -572,8 +572,9 @@ fn copy_diagnostics(window: &mut Window, cx: &mut App) {
     let settings = AppSettings::get(cx);
     let size = window.viewport_size();
     let mut text = format!(
-        "Bex {}\nWindow {} \u{D7} {} at {}%\nTheme {:?}, tabs {:?}\n",
+        "Bex {}\n{}\nWindow {} \u{D7} {} at {}%\nTheme {:?}, tabs {:?}\n",
         env!("CARGO_PKG_VERSION"),
+        bex_platform::which_windows(),
         f32::from(size.width),
         f32::from(size.height),
         window.scale_factor() * 100.,

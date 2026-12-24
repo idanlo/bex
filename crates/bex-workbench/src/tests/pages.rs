@@ -142,6 +142,37 @@ fn the_window_is_painted_where_windows_draws_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn once_mica_was_taken_every_window_is_painted(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    fixture.cx.update(|_, cx| {
+        let system = SystemLook {
+            no_mica: None,
+            ..cx.theme().system
+        };
+        Theme::set_system(system, cx);
+    });
+    let on_mica = |fixture: &mut Fixture| {
+        fixture.settle();
+        let on_mica = |_: &mut Window, cx: &mut App| {
+            let windows = Workbench::all(cx).into_iter();
+            windows
+                .map(|window| window.read(cx).on_mica())
+                .collect::<Vec<_>>()
+        };
+        fixture.cx.update(on_mica)
+    };
+    assert_eq!(on_mica(&mut fixture), [true]);
+    fixture.run("window.new");
+    assert_eq!(on_mica(&mut fixture), [true, true]);
+
+    // Not only the one where it was noticed, and not only those that are open.
+    fixture.cx.update(|_, cx| crate::window::mica_was_taken(cx));
+    assert_eq!(on_mica(&mut fixture), [false, false]);
+    fixture.run("window.new");
+    assert_eq!(on_mica(&mut fixture), [false, false, false]);
+}
+
+#[gpui::test]
 fn a_command_changes_the_page_too(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["a"], cx);
     fixture.cx.update(|_, cx| {
