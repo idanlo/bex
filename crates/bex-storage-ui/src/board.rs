@@ -124,6 +124,8 @@ pub struct Board {
     pub files_text: SharedString,
     /// Why it couldn't be read, if it couldn't.
     pub unreadable: Option<ErrorKind>,
+    /// Folders in it that couldn't be read.
+    pub unreadable_below: usize,
     words: HashMap<NodeId, Words>,
     /// What shares are parts of.
     whole: u64,
@@ -176,6 +178,7 @@ impl Board {
             total_text: size(total),
             files_text: text::files(tree.usage(at).files, format).into(),
             unreadable,
+            unreadable_below: unreadable_below(tree, at).len(),
             words,
             whole,
             whole_name,
@@ -397,6 +400,15 @@ impl Board {
                 .into_iter()
                 .any(|file| name.eq_ignore_case(NameRef::new(file)))
     }
+}
+
+/// The folders in a folder that couldn't be read, itself included.
+pub fn unreadable_below(tree: &Tree, folder: NodeId) -> Vec<(NodeId, ErrorKind)> {
+    let mut found = tree.unreadable();
+    if folder != NodeId::ROOT {
+        found.retain(|(node, _)| *node == folder || tree.ancestors(*node).any(|up| up == folder));
+    }
+    found
 }
 
 fn keep_largest(found: &mut Vec<(u64, NodeId)>) {

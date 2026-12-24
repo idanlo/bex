@@ -16,9 +16,9 @@ use bex_workbench::{
 };
 use futures::{StreamExt as _, channel::mpsc};
 use gpui::{
-    App, AppContext as _, ClipboardItem, ClipboardKind, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, Role,
-    SharedString, StyleRefinement, Styled as _, Task, WeakEntity, Window, canvas, div,
+    App, AppContext as _, ClipboardItem, ClipboardKind, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render,
+    Role, SharedString, StyleRefinement, Styled as _, Task, WeakEntity, Window, canvas, div,
     prelude::FluentBuilder as _, px,
 };
 use serde_json::{Value, json};
@@ -26,11 +26,11 @@ use serde_json::{Value, json};
 use crate::{
     CopyPath, Delete, DeletePermanently, KIND, OpenFolder, OpenLocation, Rescan, RescanFolder,
     Shared, StopScan,
-    board::{Board, ListOf, Order},
+    board::{Board, ListOf, Order, unreadable_below},
     can_show,
     drives::Drives,
     header::{Header, HeaderEvent, Words},
-    map::{MapEvent, MapView},
+    map::{MapEvent, MapView, Zoom},
     picture::{Picture, Target},
     saved_root,
     side::{self, SideEvent, SideList},
@@ -277,6 +277,8 @@ impl StorageTab {
             || self.side.read(cx).has_focus(window);
         let from = self.spots[from].clone();
         self.current = to;
+        let zoom = self.zoom_from(from.as_ref(), window, cx);
+        self.map.update(cx, |map, _| map.zoom_next(zoom));
         // Coming out of a folder leaves it selected, so the person sees where they were.
         self.pick_next = from.filter(|from| {
             self.place()
@@ -295,6 +297,21 @@ impl StorageTab {
         }
         cx.emit(TabEvent::Status);
         cx.notify();
+    }
+
+    /// The movement from the old place to the new one, when one is inside the other. The keyboard moves nothing.
+    fn zoom_from(&self, old: Option<&Location>, window: &Window, cx: &App) -> Option<Zoom> {
+        if window.last_input_was_keyboard() || cx.reduce_motion() {
+            return None;
+        }
+        let (old, new) = (old?, self.place()?);
+        let tree = &self.picture.read(cx).board()?.tree;
+        if new.names_below(old).is_some() {
+            tree.find(new).map(Zoom::Into)
+        } else {
+            old.names_below(new)?;
+            tree.find(old).map(Zoom::OutOf)
+        }
     }
 
     /// Makes the board of the place, after starting a scan if the one there is doesn't know it.
@@ -535,18 +552,20 @@ impl StorageTab {
             }
         };
         let is_over = matches!(status.phase, Phase::Done | Phase::Stopped);
+        let board = self.picture.read(cx).board();
+        let unreadable = board.map_or(0, |board| board.unreadable_below);
         let missing = match status.unaccounted(root).filter(|_| volume.is_some()) {
             Some(bytes) if status.phase == Phase::Done => {
-                text::unaccounted(bytes, status.unreadable, format)
+                text::unaccounted(bytes, unreadable, format)
             }
-            _ if is_over => text::unreadable(status.unreadable, format),
+            _ if is_over => text::unreadable(unreadable, format),
             _ => None,
         };
         let words = Words {
             headline: headline.into(),
             facts: text::facts(status, Time::now(), format).into(),
             missing: missing.map(Into::into),
-            missing_has_list: status.unreadable > 0,
+            missing_has_list: unreadable > 0,
             busy: matches!(status.phase, Phase::Scanning | Phase::Updating),
             volume,
         };
@@ -765,12 +784,13 @@ impl StorageTab {
     }
 
     fn show_unreadable(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(run) = &self.run else { return };
-        let tree = run.scan.tree();
+        let Some(board) = self.picture.read(cx).board().cloned() else {
+            return;
+        };
         // Finding them means looking at every folder there is.
         let folders = cx.background_spawn(async move {
-            let mut folders: Vec<_> = tree
-                .unreadable()
+            let tree = &board.tree;
+            let mut folders: Vec<_> = unreadable_below(tree, board.at)
                 .into_iter()
                 .filter_map(|(node, why)| Some((tree.location(node)?.to_string(), why)))
                 .collect();
@@ -1024,7 +1044,7 @@ fn filter_menu(tab: &StorageTab, this: WeakEntity<StorageTab>) -> Vec<MenuEntry>
             ),
             choice(
                 "filesize",
-                "Size",
+                "Size of the files",
                 by == SizeBy::Content,
                 filter,
                 SizeBy::Content,

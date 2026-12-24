@@ -16,7 +16,7 @@ use bex_platform::Services;
 use bex_scan::Phase;
 use bex_ui::{Theme, ThemeChoice};
 use bex_workbench::{
-    Command, NavigateTo, OpenIn, TabItem as _, TabRequest, Workbench, WindowRequest, open_window,
+    Command, NavigateTo, OpenIn, TabItem as _, TabRequest, WindowRequest, Workbench, open_window,
 };
 use gpui::{
     AnyWindowHandle, Entity, Modifiers, TestAppContext, TestBackgroundExecutorExt as _,
@@ -138,7 +138,8 @@ impl Fixture {
             .cx
             .debug_bounds(id)
             .unwrap_or_else(|| panic!("{id} is on screen"));
-        self.cx.simulate_click(bounds.center(), Modifiers::default());
+        self.cx
+            .simulate_click(bounds.center(), Modifiers::default());
         self.draw();
     }
 
@@ -232,11 +233,14 @@ fn the_keyboard_goes_everywhere(cx: &mut TestAppContext) {
 
     // Into a folder and out again: it is selected then.
     let users = at(r"C:\Users\sam\");
-    fixture.tab.clone().update_in(&mut fixture.cx, |tab, _, cx| {
-        let board = tab.board(cx).expect("a board").clone();
-        let node = board.tree.find(&users).expect("the folder");
-        tab.select(Some(Target::Item(node)), cx);
-    });
+    fixture
+        .tab
+        .clone()
+        .update_in(&mut fixture.cx, |tab, _, cx| {
+            let board = tab.board(cx).expect("a board").clone();
+            let node = board.tree.find(&users).expect("the folder");
+            tab.select(Some(Target::Item(node)), cx);
+        });
     fixture.press("enter");
     fixture.wait("the folder", |tab, _| tab.making.is_none());
     assert_eq!(fixture.place().as_deref(), Some(r"C:\Users\sam"));
@@ -261,7 +265,11 @@ fn the_history_works_and_scans_once(cx: &mut TestAppContext) {
     fixture.navigate(NavigateTo::Forward);
     fixture.navigate(NavigateTo::Back);
     assert!(fixture.has("storage.map"));
-    assert_eq!(fixture.disk.calls(Op::List), calls, "nothing was read again");
+    assert_eq!(
+        fixture.disk.calls(Op::List),
+        calls,
+        "nothing was read again"
+    );
 }
 
 #[gpui::test]
@@ -322,19 +330,20 @@ fn deleting_asks_the_one_who_can(cx: &mut TestAppContext) {
 
     // Windows needs its page file.
     let page_file = at(r"C:\pagefile.sys");
-    fixture.tab.clone().update_in(&mut fixture.cx, |tab, _, cx| {
-        let board = tab.board(cx).expect("a board").clone();
-        let node = board.tree.find(&page_file).expect("the file");
-        tab.select(Some(Target::Item(node)), cx);
-    });
+    fixture
+        .tab
+        .clone()
+        .update_in(&mut fixture.cx, |tab, _, cx| {
+            let board = tab.board(cx).expect("a board").clone();
+            let node = board.tree.find(&page_file).expect("the file");
+            tab.select(Some(Target::Item(node)), cx);
+        });
     fixture.press("delete");
     assert!(asked.borrow().is_empty());
 
     // Once something is gone, its tile is.
     let gone = at(r"C:\VMs\build.vhdx");
-    fixture
-        .cx
-        .update(|_, cx| crate::items_deleted(&[gone], cx));
+    fixture.cx.update(|_, cx| crate::items_deleted(&[gone], cx));
     fixture.wait("the tile goes", |tab, cx| {
         let board = tab.board(cx).expect("a board");
         !board.rows.iter().any(|row| row.name == "build.vhdx")
@@ -355,13 +364,16 @@ fn a_category_and_a_filter_leave_less(cx: &mut TestAppContext) {
     fixture.click("storage.category:media");
     assert_eq!(only(&mut fixture), None);
 
-    fixture.tab.clone().update_in(&mut fixture.cx, |tab, _, cx| {
-        let filter = super::Filter {
-            at_least: 1024 * MB,
-            years: 3,
-        };
-        tab.set_filter(filter, tab.by, cx);
-    });
+    fixture
+        .tab
+        .clone()
+        .update_in(&mut fixture.cx, |tab, _, cx| {
+            let filter = super::Filter {
+                at_least: 1024 * MB,
+                years: 3,
+            };
+            tab.set_filter(filter, tab.by, cx);
+        });
     fixture.wait("the filter", |tab, _| tab.making.is_none());
     assert_eq!(fixture.rows(), ["test.vhdx"]);
 }
@@ -392,7 +404,10 @@ fn the_pointer_finds_out_what_a_tile_is(cx: &mut TestAppContext) {
         .cx
         .simulate_mouse_move(inside, None, Modifiers::default());
     fixture.draw();
-    fixture.cx.executor().advance_clock(Duration::from_millis(150));
+    fixture
+        .cx
+        .executor()
+        .advance_clock(Duration::from_millis(150));
     fixture.draw();
     assert!(fixture.has("storage.details"));
     let outside = map.origin - gpui::point(px(0.), px(20.));
@@ -463,4 +478,30 @@ fn the_address_bar_knows_the_word() {
     assert_eq!(place("Storage room"), None);
     assert_eq!(place("Storage > Home"), None);
     assert_eq!(place("\u{E000}\u{E000}\u{E000}"), None);
+}
+
+#[gpui::test]
+fn the_mouse_zooms_and_comes_to_rest(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx, Some(r"C:\"));
+    fixture.finish();
+    let map = fixture.cx.debug_bounds("storage.map").expect("the map");
+    // The label of the largest folder.
+    let label = map.origin + gpui::point(px(20.), px(10.));
+    let click = gpui::MouseDownEvent {
+        position: label,
+        click_count: 2,
+        button: gpui::MouseButton::Left,
+        ..Default::default()
+    };
+    fixture.cx.simulate_event(click);
+    fixture.draw();
+    fixture.wait("the folder", |tab, _| tab.making.is_none());
+    fixture.draw();
+    assert_eq!(fixture.place().as_deref(), Some(r"C:\VMs"));
+    fixture.navigate(NavigateTo::Back);
+    assert_eq!(fixture.picked().as_deref(), Some(r"C:\VMs"));
+    // Nothing asks for frames any more.
+    fixture.cx.executor().advance_clock(Duration::from_secs(1));
+    fixture.draw();
+    assert!(!fixture.cx.platform_window().simulate_scheduled_frame());
 }

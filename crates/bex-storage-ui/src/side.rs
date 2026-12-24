@@ -371,7 +371,9 @@ impl SideList {
                 .flex()
                 .items_center()
                 .gap(metrics::SPACE_S)
-                .px(metrics::SPACE_S)
+                .pl(metrics::SPACE_S)
+                // Beside the scroll bar and not below it.
+                .pr(metrics::SPACE_M)
                 .rounded(metrics::CONTROL_CORNER_RADIUS)
                 .bg(fill)
                 .when(!selected && !hovered, |row| {

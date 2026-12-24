@@ -5,16 +5,22 @@
 //! moving the pointer never paints the tiles again. The width of a text is measured once. Making a window smaller cuts
 //! names off without shaping them anew, and a resize costs little more than the arithmetic of the layout.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use bex_platform::Format;
 use bex_scan::{
-    Category, Tree,
+    Category, NodeId, Tree,
     map::{self, Direction, MapStyle, Rect, Tile, TileKind},
 };
 use bex_ui::{
     ActiveTheme as _, Colors, ControlExt as _, Elevation, ElevationExt as _, GROUP_LABEL, LIST,
-    Theme, ThemeMode, TypeExt as _, TypeStyle, metrics,
+    Theme, ThemeMode, TypeExt as _, TypeStyle, metrics, motion,
 };
 use bex_workbench::{
     actions::{
@@ -76,6 +82,63 @@ pub struct Laid {
     lines_for: Option<(ThemeMode, u32)>,
     /// The tiles in the accessibility tree, while something reads it.
     nodes: Vec<(accesskit::NodeId, Target)>,
+    /// How to get to the next board.
+    next_zoom: Option<Zoom>,
+    zoom: Option<Zooming>,
+}
+
+/// The movement that shows how two maps belong together: design-language.md, section 9. Only for the mouse.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Zoom {
+    /// The folder at this place of the old map grows to fill the new one.
+    Into(NodeId),
+    /// The map becomes the tile of this folder.
+    OutOf(NodeId),
+}
+
+/// A movement that runs.
+struct Zooming {
+    /// The tiles of the map that is left.
+    old: Vec<Tile>,
+    /// Where the folder is on the map of what contains it.
+    folder: Rect,
+    into: bool,
+    since: Instant,
+}
+
+impl Zooming {
+    /// How far it is, from 0 to 1. `None` when it is over.
+    fn progress(&self, now: Instant) -> Option<f32> {
+        let whole = if self.into {
+            motion::DURATION_DRILL
+        } else {
+            motion::DURATION_DRILL_OUT
+        };
+        let gone = now.saturating_duration_since(self.since);
+        (gone < whole).then(|| motion::ease_in_out(gone.as_secs_f32() / whole.as_secs_f32()))
+    }
+}
+
+/// A rectangle of the way from one to another.
+fn between(from: Rect, to: Rect, t: f32) -> Rect {
+    let mix = |from: f32, to: f32| from + (to - from) * t;
+    Rect::new(
+        mix(from.x, to.x),
+        mix(from.y, to.y),
+        mix(from.w, to.w),
+        mix(from.h, to.h),
+    )
+}
+
+/// Where a tile of `whole` is when all of `whole` is drawn in `place`.
+fn moved(tile: Rect, whole: Rect, place: Rect) -> Rect {
+    let (x, y) = (place.w / whole.w, place.h / whole.h);
+    Rect::new(
+        place.x + (tile.x - whole.x) * x,
+        place.y + (tile.y - whole.y) * y,
+        (tile.w * x).max(0.),
+        (tile.h * y).max(0.),
+    )
 }
 
 type Lines = HashMap<(SharedString, bool, Ink), ShapedLine>;
@@ -89,39 +152,20 @@ enum Ink {
 }
 
 impl Laid {
-    pub fn target_of(tile: &Tile) -> Target {
+    fn target_of(tile: &Tile) -> Target {
         match tile.kind {
             TileKind::Rest { .. } => Target::Rest(tile.node),
             TileKind::Item | TileKind::Group => Target::Item(tile.node),
         }
     }
 
-    pub fn index_of(&self, target: Target) -> Option<usize> {
-        self.tiles
-            .iter()
-            .position(|tile| Self::target_of(tile) == target)
+    fn tile_of(&self, target: Target) -> Option<&Tile> {
+        self.tiles.get(index_of(&self.tiles, target)?)
     }
 
-    pub fn tile_of(&self, target: Target) -> Option<&Tile> {
-        self.tiles.get(self.index_of(target)?)
-    }
-
-    /// The tile that shows an item, also when the item has none of its own because it is part of something larger, or
-    /// because the map goes straight to what is in it.
+    /// See [`nearest`].
     fn nearest(&self, target: Target, tree: &Tree) -> Option<usize> {
-        let item = match (self.index_of(target), target) {
-            (Some(tile), _) => return Some(tile),
-            (None, Target::Item(item)) if tree.is_live(item) => item,
-            _ => return None,
-        };
-        let around = tree
-            .ancestors(item)
-            .find_map(|folder| self.index_of(Target::Item(folder)));
-        around.or_else(|| {
-            self.tiles.iter().position(|tile| {
-                tile.kind == TileKind::Group && tree.ancestors(tile.node).any(|up| up == item)
-            })
-        })
+        nearest(&self.tiles, target, tree)
     }
 
     fn tile_at(&self, position: Point<Pixels>) -> Option<&Tile> {
@@ -132,9 +176,37 @@ impl Laid {
 
     /// Where a tile is in the window.
     fn bounds_of(&self, tile: &Tile) -> Bounds<Pixels> {
-        let Rect { x, y, w, h } = tile.rect;
+        self.in_window(tile.rect)
+    }
+
+    fn in_window(&self, rect: Rect) -> Bounds<Pixels> {
+        let Rect { x, y, w, h } = rect;
         Bounds::new(self.bounds.origin + point(px(x), px(y)), size(px(w), px(h)))
     }
+}
+
+fn index_of(tiles: &[Tile], target: Target) -> Option<usize> {
+    tiles
+        .iter()
+        .position(|tile| Laid::target_of(tile) == target)
+}
+
+/// The tile that shows an item, also when the item has none of its own because it is part of something larger, or
+/// because the map goes straight to what is in it.
+fn nearest(tiles: &[Tile], target: Target, tree: &Tree) -> Option<usize> {
+    let item = match (index_of(tiles, target), target) {
+        (Some(tile), _) => return Some(tile),
+        (None, Target::Item(item)) if tree.is_live(item) => item,
+        _ => return None,
+    };
+    let around = tree
+        .ancestors(item)
+        .find_map(|folder| index_of(tiles, Target::Item(folder)));
+    around.or_else(|| {
+        tiles.iter().position(|tile| {
+            tile.kind == TileKind::Group && tree.ancestors(tile.node).any(|up| up == item)
+        })
+    })
 }
 
 /// Fill and ink of a category.
@@ -201,9 +273,21 @@ impl Render for Tiles {
                 let board = picture.board().cloned();
                 let only = picture.only();
                 let theme = cx.theme();
-                laid.borrow_mut()
-                    .lay_out(board.as_ref(), version, bounds, &theme, window);
+                let now = cx.background_executor().now();
+                let zoom = {
+                    let mut laid = laid.borrow_mut();
+                    laid.lay_out(board.as_ref(), version, bounds, &theme, window, now);
+                    let zoom = laid.zoom.as_ref().and_then(|zoom| zoom.progress(now));
+                    if zoom.is_none() {
+                        laid.zoom = None;
+                    }
+                    zoom
+                };
+                if zoom.is_some() {
+                    window.request_animation_frame();
+                }
                 Painting {
+                    zoom,
                     board,
                     only,
                     laid,
@@ -211,7 +295,13 @@ impl Render for Tiles {
                     format,
                 }
             },
-            |bounds, painting, window, cx| painting.paint(bounds, window, cx),
+            |bounds, painting, window, cx| {
+                let since = log::log_enabled!(log::Level::Trace).then(Instant::now);
+                painting.paint(bounds, window, cx);
+                if let Some(since) = since {
+                    log::trace!("painted the map in {} \u{b5}s", since.elapsed().as_micros());
+                }
+            },
         )
         .size_full()
     }
@@ -225,6 +315,7 @@ impl Laid {
         bounds: Bounds<Pixels>,
         theme: &Theme,
         window: &Window,
+        now: Instant,
     ) {
         let scale = window.scale_factor();
         let text_scale = theme.fonts.scale.to_bits();
@@ -238,8 +329,11 @@ impl Laid {
             return;
         }
         self.made_for = made_for;
+        let same_size = self.bounds.size == bounds.size;
         self.bounds = bounds;
-        self.tiles.clear();
+        let old = std::mem::take(&mut self.tiles);
+        let zoom = self.next_zoom.take();
+        self.zoom = None;
         let Some(board) = board else { return };
         let style = MapStyle {
             label: MapStyle::default().label * theme.fonts.scale,
@@ -248,11 +342,33 @@ impl Laid {
         };
         let area = Rect::new(0., 0., bounds.size.width.into(), bounds.size.height.into());
         self.tiles = board.overview.layout(area, &style);
+        let Some(zoom) = zoom.filter(|_| same_size && !old.is_empty()) else {
+            return;
+        };
+        let (into, folder) = match zoom {
+            Zoom::Into(folder) => (true, nearest(&old, Target::Item(folder), &board.tree)),
+            Zoom::OutOf(folder) => {
+                let tile = nearest(&self.tiles, Target::Item(folder), &board.tree);
+                (false, tile)
+            }
+        };
+        let tiles = if into { &old } else { &self.tiles };
+        let Some(folder) = folder.map(|tile| tiles[tile].rect) else {
+            return;
+        };
+        self.zoom = Some(Zooming {
+            old,
+            folder,
+            into,
+            since: now,
+        });
     }
 }
 
 /// One drawing of the tiles.
 struct Painting {
+    /// How far the movement from the last map is, if there is one.
+    zoom: Option<f32>,
     board: Option<Arc<Board>>,
     only: Option<Category>,
     laid: Rc<RefCell<Laid>>,
@@ -275,19 +391,37 @@ impl Painting {
             line: LIST.scaled(fonts.scale),
             label: GROUP_LABEL.scaled(fonts.scale),
         };
-        // All tiles before all texts: two layers for the graphics card instead of one for each tile.
-        for tile in &laid.tiles {
-            if tile.kind == TileKind::Group {
-                continue;
+        let colors = self.theme.colors;
+        let paint_tiles = |tiles: &[Tile], place: &dyn Fn(Rect) -> Rect, window: &mut Window| {
+            for tile in tiles {
+                if tile.kind == TileKind::Group {
+                    continue;
+                }
+                let lit = self.only.is_none_or(|only| only == tile.category);
+                let (color, _) = colors_of(tile.category, &colors);
+                let color = if lit { color } else { color.opacity(FADED) };
+                window.paint_quad(
+                    fill(laid.in_window(place(tile.rect)), color)
+                        .corner_radii(Corners::all(metrics::TILE_CORNER_RADIUS)),
+                );
             }
-            let lit = self.only.is_none_or(|only| only == tile.category);
-            let (color, _) = colors_of(tile.category, &pen.colors);
-            let color = if lit { color } else { color.opacity(FADED) };
-            window.paint_quad(
-                fill(laid.bounds_of(tile), color)
-                    .corner_radii(Corners::all(metrics::TILE_CORNER_RADIUS)),
-            );
+        };
+        if let (Some(t), Some(zoom)) = (self.zoom, &laid.zoom) {
+            let whole = Rect::new(0., 0., bounds.size.width.into(), bounds.size.height.into());
+            let (behind, front, t) = match zoom.into {
+                true => (&zoom.old, &laid.tiles, t),
+                false => (&laid.tiles, &zoom.old, 1. - t),
+            };
+            let place = between(zoom.folder, whole, t);
+            paint_tiles(behind, &|rect| rect, window);
+            window.paint_quad(fill(laid.in_window(place), colors.surface_content));
+            paint_tiles(front, &|rect| moved(rect, whole, place), window);
+            // The texts come at the end. They would only be a blur.
+            laid.lines = pen.old;
+            return;
         }
+        // All tiles before all texts: two layers for the graphics card instead of one for each tile.
+        paint_tiles(&laid.tiles, &|rect| rect, window);
         let line_height = pen.line.line_height;
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for tile in &laid.tiles {
@@ -497,6 +631,11 @@ impl MapView {
         }
     }
 
+    /// Makes the next board come out of the one that is shown now, or go back into it.
+    pub fn zoom_next(&mut self, zoom: Option<Zoom>) {
+        self.laid.borrow_mut().next_zoom = zoom;
+    }
+
     fn hide_details(&mut self) {
         self.details = None;
         self.waiting = None;
@@ -666,7 +805,9 @@ impl MapView {
                         this.update(cx, |_, cx| cx.emit(select)).ok();
                     });
                 }
-                let Some(board) = board else { return };
+                let Some(board) = board.filter(|_| laid.zoom.is_none()) else {
+                    return;
+                };
                 for (target, color) in rings {
                     let tile = laid.nearest(target, &board.tree);
                     let Some(tile) = tile.and_then(|tile| laid.tiles.get(tile)) else {

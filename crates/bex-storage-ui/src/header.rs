@@ -306,7 +306,9 @@ fn paint_bar(bounds: Bounds<Pixels>, parts: &[(u64, Hsla)], window: &mut Window)
     let last = parts.len() - 1;
     for (i, (bytes, color)) in parts.iter().enumerate() {
         let right = left + room * (*bytes as f64 / whole) as f32;
-        let (from, to) = (snap(left), snap(right).max(snap(left) + px(1.)));
+        // Something small is still to be seen, but nothing goes beyond the end.
+        let from = snap(left).min(bounds.right() - px(1.));
+        let to = snap(right).max(from + px(1.)).min(bounds.right());
         let part = Bounds::new(
             point(from, bounds.top()),
             size(to - from, bounds.size.height),

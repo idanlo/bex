@@ -121,7 +121,7 @@ impl Drives {
             let registration: Option<Registration> = match register.await {
                 Ok(registration) => Some(registration),
                 Err(error) => {
-                    log::warn!("drives that come and go stay unnoticed: {error}");
+                    log::info!("drives that come and go show up on the next visit: {error}");
                     None
                 }
             };
