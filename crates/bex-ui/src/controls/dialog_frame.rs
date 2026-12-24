@@ -4,7 +4,7 @@ use gpui::{
     prelude::FluentBuilder as _,
 };
 
-use super::{Button, Scrollbar, label::lines_from_left, name_from_left};
+use super::{Button, Scrollbar, lines::lines_from_left, name_from_left};
 use crate::{ActiveTheme as _, ControlExt as _, TypeExt as _, metrics};
 
 /// The look of a dialog: a title, a message, what the person fills in, and a row of buttons.

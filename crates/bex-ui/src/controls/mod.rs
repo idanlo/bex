@@ -10,6 +10,7 @@ mod dropdown;
 mod icon_button;
 mod info_bar;
 mod label;
+mod lines;
 mod menu;
 mod meter;
 mod progress_bar;

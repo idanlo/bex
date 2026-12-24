@@ -5,7 +5,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 
-use super::{IconButton, PressHandler, label::lines_from_left, name_from_left};
+use super::{IconButton, PressHandler, lines::lines_from_left, name_from_left};
 use crate::{ActiveTheme as _, ControlExt as _, Icon, IconName, TypeExt as _, metrics};
 
 /// How serious a message is.

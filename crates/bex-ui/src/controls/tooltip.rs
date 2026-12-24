@@ -7,7 +7,7 @@ use gpui::{
     anchored, canvas, div, point, prelude::FluentBuilder as _, px,
 };
 
-use super::label::lines_from_left;
+use super::lines::lines_from_left;
 use crate::{
     ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, ControlExt as _, Elevation,
     ElevationExt as _, Theme, TypeExt as _, metrics,
