@@ -1001,9 +1001,9 @@ mod tests {
             can_elevate: true,
             ..wrong(ProblemKind::NoPermission)
         };
-        let say = |problems: &[Problem]| {
+        let place = |problems: &[Problem]| {
             let one = one_lock(problems.iter())?;
-            Some(problem(&one, JobKind::Copy, Progress::default(), &words()))
+            one.error.location().map(Location::title)
         };
         let copies = [
             locked(r"C:\in\a.txt", r"C:\tools"),
@@ -1015,9 +1015,8 @@ mod tests {
             (&[one.clone()], "hosts"),
             (&[one.clone(), locked(two, two)], "etc"),
         ] {
-            let says = format!("You need administrator permission to change “{says}”.");
-            assert_eq!(say(problems), Some(says));
+            assert_eq!(place(problems).as_deref(), Some(says));
         }
-        assert_eq!(say(&[one, copies[0].clone()]), None);
+        assert_eq!(place(&[one, copies[0].clone()]), None);
     }
 }

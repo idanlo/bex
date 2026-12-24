@@ -1140,20 +1140,33 @@ impl Inner {
         }
         let is = Facts::of(&item.entry);
         let from_disk = item.from.local().is_some();
+        if let Some(to) = &item.to
+            && item.replace
+            && !matches!(item.goal, Goal::Copy | Goal::NewFolder | Goal::NewFile)
+            && (arrived, end) == (true, End::Done)
+            && from_disk
+            && to.local().is_some()
+            && item.from != *to
+        {
+            // What it replaced is gone. But what was moved can go back to where it came from. A copy stays, because without
+            // it nothing at all would have the name.
+            self.record(Step::Lost {
+                at: Key(to.clone()),
+            });
+            return self.record(Step::Moved {
+                from: Key(item.from.clone()),
+                to: Key(to.clone()),
+                is,
+            });
+        }
         match &item.to {
             Some(to) if arrived && to.local().is_some() => {
                 let at = Key(to.clone());
                 let made = matches!(item.goal, Goal::Copy | Goal::NewFolder | Goal::NewFile)
                     || end != End::Done;
-                if item.replace || !made && !from_disk {
-                    self.record(Step::Lost { at: at.clone() });
-                    // A copy stays, because without it nothing at all would have the name. What was moved can go back
-                    // to where it came from, also when what it replaced can't.
-                    if made || !from_disk {
-                        return;
-                    }
-                }
-                self.record(if made {
+                self.record(if item.replace || !made && !from_disk {
+                    Step::Lost { at }
+                } else if made {
                     Step::Made { at, is }
                 } else if item.from == *to {
                     return; // it was there already
