@@ -17,6 +17,14 @@ use windows::Win32::{
 use super::error;
 use crate::shells::{Start, cmd_prompt};
 
+/// PowerShell 7 asks Microsoft for a newer version when it starts, and reports how it is used. Bex's terminals are for
+/// computers without the internet, and nobody asked for either. Every shell gets these, because `pwsh` can also be typed
+/// in another one.
+const QUIET: [(&str, &str); 2] = [
+    ("POWERSHELL_UPDATECHECK", "Off"),
+    ("POWERSHELL_TELEMETRY_OPTOUT", "1"),
+];
+
 /// Names and values in UTF-16: values can hold anything.
 pub struct Environment(Vec<(Vec<u16>, Vec<u16>)>);
 
@@ -36,6 +44,12 @@ impl Environment {
                 )
             }
         };
+        for (name, value) in QUIET {
+            // Somebody who has set it wants it that way.
+            if environment.get(name).is_none() {
+                environment.set(name, Some(value));
+            }
+        }
         for (name, value) in &what.environment {
             environment.set(name, value.as_deref());
         }
