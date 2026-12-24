@@ -332,7 +332,9 @@ impl Render for QuickLook {
         });
         let kind = previews.kind();
         let stage = self.stage.read(cx);
-        let scrolls = stage.can_scroll(cx);
+        // The stage learns that there is a page when it is drawn, which is after this, and the browser says later how long it
+        // is. Until then PageDown must not take the list to another file.
+        let scrolls = kind == Kind::Web || stage.can_scroll(cx);
         let copies = stage.has_selection();
         let typing = stage.is_typing(window, cx);
         let place = stage
