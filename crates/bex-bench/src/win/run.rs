@@ -58,7 +58,7 @@ pub fn main(options: Options) -> ExitCode {
             3
         }
         Err(fail) => {
-            eprintln!("\nThe benchmark could not run: {}.", fail.why);
+            eprintln!("\nThe benchmark could not run to its end: {}.", fail.why);
             1
         }
     };
@@ -952,6 +952,12 @@ impl<'a> Bench<'a> {
                 }
             }
         }
+        scenario.notes.push(
+            "First rows are rows with real names, but not yet the right ones: of a large folder a program can show what the \
+             disk gives first, and put it in order when it has everything. Settled is the list in its order. The pictures \
+             beside these results show both moments."
+                .into(),
+        );
         scenario.notes.push(own_log_note());
         scenario.rows.sort_by_key(|row| folders_first(&row.what));
         self.report.scenarios.push(scenario);

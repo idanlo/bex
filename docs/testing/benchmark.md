@@ -41,8 +41,11 @@ dates and types in Explorer. It is the same rows of the same files in both.
 - **First rows** is the first copy with rows in it: at least one pixel in 200 differs clearly from its left neighbour. An
   empty list, a white window and a window that is still fading in have no such edges. Before an action the rectangle is
   empty, because the parent folder has only three rows, above it.
+  They are rows with real names, but in a large folder not yet the right ones: both Bex and Explorer were seen to show what the
+  disk gives first and to put the list in order when they have all of it. The ordered list is "settled".
 - **First change** (for sorting) is the first copy that differs from the one before the click.
 - **Settled** is the last copy that differed, after which nothing changed for 1,000 ms. These 1,000 ms are not in the number.
+  When a program starts, its window fades in, and the end of that is in the number, for all programs.
 - A time is taken when a copy is complete. So a number is never too small, and too large by at most one look. The table has
   the usual time between two looks and the longest one of the scenario ("looked every"). Windows itself shows a new
   picture only as often as the display refreshes; the refresh rate is among the facts about the computer. Differences
