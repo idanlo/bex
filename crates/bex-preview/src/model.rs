@@ -15,7 +15,7 @@
 //! not loaded; `fetch` blocks, runs on a worker, and makes a range available. The pipeline calls `fetch` and tells the
 //! UI to draw again.
 
-use std::{ops::Range, path::PathBuf, sync::Arc};
+use std::{ops::Range, sync::Arc};
 
 use bex_core::entry::Time;
 
@@ -34,6 +34,13 @@ pub trait TextDoc: Send + Sync {
     /// Past the lines found so far it goes on counting, so asking for the lines after the last known one is how a view
     /// over S3 finds out whether there are more.
     fn fetch(&self, range: Range<u64>, cancel: &Cancel) -> Result<(), Fail>;
+
+    /// All of a line that [`TextLine::cut`] says is longer, up to `most` bytes of it, for the clipboard. `None` where
+    /// lines are never cut. Blocks.
+    fn whole_line(&self, line: u64, most: usize, cancel: &Cancel) -> Result<Option<String>, Fail> {
+        let _ = (line, most, cancel);
+        Ok(None)
+    }
 
     /// Whether [`fetch`](Self::fetch) would bring something new for `range`: lines that are missing or not coloured yet.
     /// Quick. The pipeline asks before it wakes a worker.
@@ -418,14 +425,19 @@ pub enum CardAction {
 }
 
 /// A page for the WebView2 host. The provider only decides that it is one; drawing is the UI's.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct WebDoc {
-    /// The local file to show. Remote files are saved to a temporary file first.
-    pub file: PathBuf,
-    /// The file came from the internet (it carries the mark): scripts and network stay off.
-    pub from_internet: bool,
-    /// Deletes the temporary file when the last clone is gone. `None` for a file that was here before.
-    pub temporary: Option<Arc<dyn Send + Sync + std::fmt::Debug>>,
+    /// The file. The UI hands it to the browser, which never opens a file itself. Loading it again, after it has
+    /// changed, gives another `Arc`.
+    pub bytes: Arc<[u8]>,
+    /// The page's source with its first lines loaded, for as long as there is no browser to show the page.
+    pub source: Arc<dyn TextDoc>,
+}
+
+impl std::fmt::Debug for WebDoc {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WebDoc({} bytes)", self.bytes.len())
+    }
 }
 
 #[cfg(test)]

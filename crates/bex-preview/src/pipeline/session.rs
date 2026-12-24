@@ -346,11 +346,18 @@ impl<P: Clone> Session<P> {
             let there = shown.drawn.get(page).is_some_and(|d| d.px == px);
             *page < count && !there && !shown.failed.contains(page)
         };
-        let wanted = pages.chain(around.into_iter().flatten());
+        let wanted = pages.clone().chain(around.into_iter().flatten());
         let wanted: Vec<usize> = wanted.filter(missing).take(20).collect();
+        let doc = Doc::Pages(shown.doc.clone());
         if !wanted.is_empty() {
-            let doc = Doc::Pages(shown.doc.clone());
             self.want(Want::Pages(wanted, px), doc);
+        } else if self.viewing.is_none() {
+            let rough =
+                |page: &usize| shown.drawn.contains_key(page) && !shown.finished.contains(page);
+            let rough: Vec<usize> = pages.filter(rough).collect();
+            if !rough.is_empty() {
+                self.want(Want::Better(rough, px), doc);
+            }
         }
     }
 
@@ -423,6 +430,13 @@ impl<P: Clone> Session<P> {
         self.counters.shown += 1;
         self.ahead_due = Some(now + rules.prefetch_rest);
         self.set_near(near);
+        if !at_once {
+            // A key is held. The next item comes before it could be loaded, and the one after that doesn't.
+            self.ahead_due = None;
+            if self.near.len() > 1 {
+                self.near.swap(0, 1);
+            }
+        }
         self.leave(now);
 
         let slot = Slot { id, show_as: None };
@@ -470,6 +484,9 @@ impl<P: Clone> Session<P> {
             self.cancel_ahead();
         }
         self.limit_documents();
+        if !at_once {
+            self.load_ahead(now);
+        }
     }
 
     /// Whether the item in this slot is being loaded ahead, by a worker that has already begun.
@@ -913,10 +930,17 @@ impl<P: Clone> Session<P> {
                 self.dropped = dropped;
                 is_current
             }
+            Event::Grown { number } => self.is_current(number),
             Event::Viewed { ticket, ok } => {
                 let Some(viewing) = self.viewing.take_if(|v| v.ticket == ticket) else {
                     return false;
                 };
+                if let Want::Better(done, _) = &viewing.want
+                    && let Some(current) = &mut self.current
+                    && let Some(Preview::Pages(pages)) = &mut current.preview
+                {
+                    pages.finished.extend(done);
+                }
                 match &mut self.viewed {
                     Some((last, was_ok, _)) if *last == viewing.want => *was_ok = ok,
                     viewed => *viewed = Some((viewing.want, ok, 0)),
@@ -1282,16 +1306,16 @@ impl<P: Clone> Session<P> {
             let slot = Slot { id, show_as: None };
             let shown = [&self.current, &self.previous];
             let shown = shown.into_iter().flatten().any(|c| c.slot() == slot);
+            let kind = FileKind::from_name(&item.entry.name.display());
             // Quick to rule out: nothing is touched that isn't here or costs a download.
             let here = matches!(item.location, Location::Local(_))
                 && !item.entry.kind.is_container()
                 && !item.entry.attrs.intersects(Attrs::APP_ALIAS)
                 && !item.entry.attrs.is_dehydrated();
-            if shown || !here || self.store.has(&slot) {
+            if shown || !here || is_plain(kind) || self.store.has(&slot) {
                 continue;
             }
             // Few documents are open at once. The nearest may push out the one behind, but not the other way round.
-            let kind = FileKind::from_name(&item.entry.name.display());
             let documents = self.store.documents() + self.shown_documents();
             if is_document(kind) && !nearest && documents >= self.env.rules.documents {
                 continue;
@@ -1339,8 +1363,10 @@ impl<P: Clone> Session<P> {
         }
     }
 
+    /// How long the preview of the item before may stay.
     fn hold_until(&self) -> Instant {
-        self.could_begin() + self.env.rules.hold_previous
+        let left = self.previous.as_ref().and_then(|previous| previous.left);
+        left.unwrap_or_else(|| self.could_begin()) + self.env.rules.hold_previous
     }
 
     fn spinner_at(&self) -> Instant {
@@ -1351,6 +1377,7 @@ impl<P: Clone> Session<P> {
         let Some(current) = &self.current else {
             return View {
                 item: None,
+                kind: None,
                 preview: None,
                 preview_of: None,
                 outdated: None,
@@ -1358,8 +1385,10 @@ impl<P: Clone> Session<P> {
                 state: State::Nothing,
             };
         };
+        let kind = |c: &Current<P>| c.task.opened.get().map(|opened| opened.kind);
         let mut view = View {
             item: Some(&current.task.item),
+            kind: kind(current),
             preview: current.preview.as_ref(),
             preview_of: current.preview.as_ref().map(|_| &current.task.item),
             outdated: None,
@@ -1376,6 +1405,7 @@ impl<P: Clone> Session<P> {
             {
                 view.preview = previous.preview.as_ref();
                 view.preview_of = Some(&previous.task.item);
+                view.kind = kind(previous);
                 view.outdated = previous.left.map(|at| now.saturating_duration_since(at));
                 State::Previous
             } else if now < self.spinner_at() {
@@ -1510,6 +1540,12 @@ fn is_document(kind: FileKind) -> bool {
     matches!(kind, Pdf | Pptx | Xlsx | OtherSheet | Csv | Tsv)
 }
 
+/// Text is on the screen as soon as its file is open, so nothing is won by opening it before.
+fn is_plain(kind: FileKind) -> bool {
+    use FileKind::*;
+    matches!(kind, Text | Code | Json | Xml | Log)
+}
+
 fn nearest_first(near: Vec<Item>) -> VecDeque<(Item, bool)> {
     let near = near.into_iter().enumerate();
     near.map(|(at, item)| (item, at == 0)).collect()
@@ -1536,7 +1572,7 @@ fn explain(fail: Fail, task: &Task) -> InfoCard {
             CardReason::NotOnThisDevice(task.item.entry.size),
             &[LoadAnyway],
         ),
-        Fail::Blocked(TOO_LONG) => (CardReason::TookTooLong, &[]),
+        Fail::Blocked(TOO_LONG | "time") => (CardReason::TookTooLong, &[]),
         Fail::Blocked(rule) => (CardReason::Blocked(rule.into()), &[ShowAsHex]),
         Fail::Io(e) => (CardReason::ReadFailed(e.to_string().into()), &[]),
     };

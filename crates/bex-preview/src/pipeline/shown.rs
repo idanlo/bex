@@ -58,6 +58,8 @@ pub struct Pages<P> {
     pub doc: Arc<dyn PagedDoc>,
     pub(super) drawn: HashMap<usize, Drawn<P>>,
     pub(super) failed: HashSet<usize>,
+    /// Pages that can't get any better.
+    pub(super) finished: HashSet<usize>,
     /// Stands for the first page until that is drawn.
     pub(super) cover: Option<Picture<P>>,
 }
@@ -94,6 +96,7 @@ impl<P> Pages<P> {
             doc,
             drawn: HashMap::new(),
             failed: HashSet::new(),
+            finished: HashSet::new(),
             cover: None,
         }
     }
@@ -118,6 +121,7 @@ impl<P> Pages<P> {
         most: usize,
         dropped: &mut Vec<P>,
     ) {
+        self.finished.remove(&page);
         if let Some(old) = self.drawn.insert(page, new) {
             old.picture.let_go(dropped);
         }
@@ -180,7 +184,7 @@ impl<P> Preview<P> {
             Self::Text(doc) => doc.byte_len(),
             Self::Table(doc) => doc.byte_len(),
             Self::Tree(doc) => doc.byte_len(),
-            Self::Web(_) => 0,
+            Self::Web(doc) => doc.bytes.len() + doc.source.byte_len(),
             Self::Card(card) => card.picture.as_ref().map_or(0, Picture::bytes),
             Self::Blocks(blocks) => blocks.iter().map(Block::byte_len).sum(),
         }
