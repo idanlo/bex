@@ -112,12 +112,18 @@ impl Links {
         self.get().iter().any(|one| one.0 == der)
     }
 
+    /// Those that one judgement is made with. More can come at any moment, so what is said about it uses the same ones.
     fn get(&self) -> Arc<Vec<Link>> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
+}
+
+/// What the evidence says about the certificates that a judgement was made with.
+fn origins(links: &[Link]) -> Vec<Origin> {
+    links.iter().map(|one| one.1.clone()).collect()
 }
 
 /// Is told the address and the SHA-256 of a certificate that Windows accepted. It has no say in the matter.
@@ -157,6 +163,7 @@ impl Judge {
     /// ends the connection, and carries the certificate for the person to look at, with the `evidence`. What the connection
     /// rests on, if not on Windows, goes into `basis`.
     ///
+    /// `evidence` also says which fetched certificates the verdict was made with: [`Keeper::mend`] relies on it.
     /// `evidence(false)` leaves out where Windows found each certificate, which takes longer than all the rest.
     fn judge(
         &self,
@@ -189,7 +196,6 @@ impl Judge {
             let evidence = Evidence {
                 address: address.into(),
                 chosen: self.roots.as_ref().map(Vec::len),
-                fetched: self.links.get().iter().map(|one| one.1.clone()).collect(),
                 ..evidence
             };
             ServerCertificate::new(address, der, problem, code).with(evidence)
@@ -645,6 +651,7 @@ mod system {
             trust: judgement.trust,
             policy: Some(judgement.policy),
             flags: CHAIN_FLAGS,
+            fetched: super::origins(links),
             ..Evidence::default()
         }
     }
@@ -804,6 +811,7 @@ mod system {
                 greeting: listener.as_ref().map(|l| l.heard()).unwrap_or_default(),
                 chain: chain(&sent, judge.roots.as_deref().unwrap_or_default(), &links),
                 sent: sent.clone(),
+                fetched: super::origins(&links),
                 ..Evidence::default()
             };
             // The Mac remembers certificates it has met in other chains, also from one program to the next, and closes a

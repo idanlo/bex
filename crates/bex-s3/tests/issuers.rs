@@ -9,6 +9,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::{
+    fs::File,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     ops::ControlFlow,
@@ -43,6 +44,17 @@ const ROOT: &[u8] = chain!("root.cer");
 /// The address in the certificates belongs to one test at a time.
 static ADDRESS: Mutex<()> = Mutex::new(());
 
+/// The same for all programs of this PC. The port alone is not enough: a test that has left it, to see what happens when
+/// nobody is there, would ask the server of the same tests in another checkout, and that one would count it.
+///
+/// The port is in signed certificates, so a test can't take a free one. `bex-s3-ui` has the same lock.
+fn only_here() -> File {
+    let file = File::create(std::env::temp_dir().join("bex-test-port-47816.lock")).unwrap();
+    // The system gives it back when the program ends, however it does.
+    file.lock().unwrap();
+    file
+}
+
 type Answer = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
 
 /// The web server of an authority.
@@ -51,6 +63,8 @@ struct Pki {
     requests: Arc<Mutex<Vec<String>>>,
     connections: Arc<AtomicUsize>,
     ends: Arc<AtomicBool>,
+    // Given back in this order.
+    _here: File,
     _only: MutexGuard<'static, ()>,
 }
 
@@ -77,11 +91,12 @@ impl Pki {
     /// `answer` gets the path. `None`: it says nothing and waits.
     fn new(answer: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync + 'static) -> Self {
         let only = ADDRESS.lock().unwrap_or_else(|e| e.into_inner());
+        let here = only_here();
         let began = Instant::now();
         let listener = loop {
             match TcpListener::bind("127.0.0.1:47816") {
                 Ok(listener) => break listener,
-                // The test before is just leaving, or the same test runs in another checkout.
+                // The test before is just leaving.
                 Err(e) if began.elapsed() > Duration::from_secs(60) => panic!("47816: {e}"),
                 Err(_) => thread::sleep(Duration::from_millis(50)),
             }
@@ -90,6 +105,7 @@ impl Pki {
             requests: Arc::default(),
             connections: Arc::default(),
             ends: Arc::default(),
+            _here: here,
             _only: only,
         };
         let (requests, connections) = (pki.requests.clone(), pki.connections.clone());
@@ -157,6 +173,9 @@ fn head(stream: &mut impl Read) -> Option<String> {
 struct Server {
     port: u16,
     requests: Arc<AtomicUsize>,
+    connections: Arc<AtomicUsize>,
+    /// What it shows to the next connection.
+    shows: Arc<Mutex<Arc<TlsAcceptor>>>,
 }
 
 const LISTING: &str = "<ListBucketResult><IsTruncated>false</IsTruncated>\
@@ -167,6 +186,11 @@ fn identity(pem: &[u8], key: &[u8]) -> native_tls::Result<Identity> {
     static KEYS: Mutex<()> = Mutex::new(());
     let _alone = KEYS.lock();
     Identity::from_pkcs8(pem, key)
+}
+
+fn acceptor(pem: &[u8], key: &[u8]) -> Arc<TlsAcceptor> {
+    let identity = identity(pem, key).unwrap();
+    Arc::new(TlsAcceptor::builder(identity).build().unwrap())
 }
 
 impl Server {
@@ -180,24 +204,32 @@ impl Server {
             other => panic!("{other}"),
         };
         if cfg!(windows) {
-            return Self {
-                port: 47821 + at,
-                requests: Arc::default(),
-            };
+            let mut running = Self::new(pem, key);
+            running.port = 47821 + at;
+            return running;
         }
         Self::new(pem, key)
     }
 
+    /// From now on it shows another certificate, that names no address for its issuer's.
+    fn change(shows: &Mutex<Arc<TlsAcceptor>>) {
+        *shows.lock().unwrap() = acceptor(chain!("nowhere.pem"), chain!("nowhere.key"));
+    }
+
     fn new(pem: &'static [u8], key: &'static [u8]) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let identity = identity(pem, key).unwrap();
-        let acceptor = Arc::new(TlsAcceptor::builder(identity).build().unwrap());
-        let requests = Arc::new(AtomicUsize::new(0));
-        let counted = requests.clone();
+        let server = Self {
+            port: listener.local_addr().unwrap().port(),
+            requests: Arc::default(),
+            connections: Arc::default(),
+            shows: Arc::new(Mutex::new(acceptor(pem, key))),
+        };
+        let (requests, connections) = (server.requests.clone(), server.connections.clone());
+        let shows = server.shows.clone();
         thread::spawn(move || {
             for stream in listener.incoming() {
-                let (acceptor, counted) = (acceptor.clone(), counted.clone());
+                connections.fetch_add(1, SeqCst);
+                let (acceptor, counted) = (shows.lock().unwrap().clone(), requests.clone());
                 thread::spawn(move || {
                     // Whoever refuses the certificate hangs up here.
                     let Ok(mut stream) = acceptor.accept(stream.unwrap()) else {
@@ -212,7 +244,7 @@ impl Server {
                 });
             }
         });
-        Self { port, requests }
+        server
     }
 
     fn near() -> Self {
@@ -279,6 +311,20 @@ impl Bex {
             folder,
             secrets,
         }
+    }
+
+    /// "near" needs two certificates. With the first one in the file from IT, one is enough.
+    fn with_all_but_one(server: &Server) -> Self {
+        let bex = Self::new(server, true);
+        let both = [chain!("root.pem"), pem(POLICY).as_bytes()].concat();
+        let file = bex.folder.path().join("both.pem");
+        std::fs::write(&file, both).unwrap();
+        let with_both = Connection {
+            trust: Trust::File(file),
+            ..bex.saved()
+        };
+        bex.s3.save(with_both, None).unwrap();
+        bex
     }
 
     fn saved(&self) -> Connection {
@@ -421,17 +467,8 @@ fn decides(bex: &Bex, unknown: UnknownCertificate, fetch: bool) {
 #[cfg_attr(windows, ignore = "needs data/chain/servers.py")]
 fn what_is_missing_is_fetched_once_by_itself() {
     let pki = Pki::new(honest);
-    // "far" and "near" need two. With the first one in the file from IT, one is enough.
     let server = Server::near();
-    let bex = Bex::new(&server, true);
-    let both = [chain!("root.pem"), pem(POLICY).as_bytes()].concat();
-    let file = bex.folder.path().join("both.pem");
-    std::fs::write(&file, both).unwrap();
-    let with_both = Connection {
-        trust: Trust::File(file),
-        ..bex.saved()
-    };
-    bex.s3.save(with_both, None).unwrap();
+    let bex = Bex::with_all_but_one(&server);
     decides(&bex, UnknownCertificate::Remember, true);
     let checking: Arc<Mutex<Vec<bool>>> = Arc::default();
     let (seen, s3) = (checking.clone(), bex.s3.clone());
@@ -459,7 +496,170 @@ fn what_is_missing_is_fetched_once_by_itself() {
         .forget_fetched(&saved.conn_id(), &saved.fetched[0])
         .unwrap();
     bex.refused();
-    assert_eq!(pki.paths().len(), 1);
+    assert_eq!(pki.paths(), ["/issuing.cer"]);
+}
+
+fn wait_for(flag: &AtomicBool) {
+    let began = Instant::now();
+    while !flag.load(SeqCst) {
+        assert!(
+            began.elapsed() < Duration::from_secs(20),
+            "never came there"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Two first connections to one server, in the order that loses the race: Windows' verdict on the first one is there, and
+/// before Bex does something about it, the second one comes, and all that Bex does by itself is done for that. `held` says
+/// where the first one waits meanwhile: 1 is before Bex looks whether something can be fetched, 2 is after that, when the
+/// connection was refused. `between` happens after the second one. Returns what became of the first.
+fn overtaken(
+    bex: &Bex,
+    unknown: UnknownCertificate,
+    held: usize,
+    between: impl FnOnce(),
+) -> Result<(), Error> {
+    const LATE: &str = "late";
+    let looked = Arc::new(AtomicUsize::new(0));
+    let (waits, goes_on) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let flags = (waits.clone(), goes_on.clone());
+    // Bex asks for the settings whenever it is about to decide, and that is where a test can hold it.
+    bex.s3.decide_by(move || {
+        if thread::current().name() == Some(LATE) && looked.fetch_add(1, SeqCst) + 1 == held {
+            flags.0.store(true, SeqCst);
+            wait_for(&flags.1);
+        }
+        Rules {
+            unknown,
+            fetch: true,
+        }
+    });
+    thread::scope(|scope| {
+        let late = thread::Builder::new().name(LATE.into());
+        let late = late.spawn_scoped(scope, || bex.list()).unwrap();
+        wait_for(&waits);
+        // Opened anew, so that the first one can't go on with its connection. It may be refused too.
+        bex.s3.save(bex.saved(), None).unwrap();
+        _ = bex.list();
+        between();
+        goes_on.store(true, SeqCst);
+        late.join().unwrap()
+    })
+}
+
+/// The one that was judged before another one had fetched the certificate is judged again with it.
+#[test]
+#[cfg_attr(windows, ignore = "needs data/chain/servers.py")]
+fn overtaken_by_the_one_that_fetched() {
+    let pki = Pki::new(honest);
+    for held in [1, 2] {
+        let server = Server::near();
+        let bex = Bex::with_all_but_one(&server);
+        let before = pki.paths().len();
+        overtaken(&bex, UnknownCertificate::Remember, held, || ()).unwrap();
+        assert_eq!(pki.paths().len(), before + 1, "one request for both");
+        let saved = bex.saved();
+        // Trusted because of the file, as without the race. Nothing was remembered instead.
+        assert_eq!((saved.fetched.len(), saved.accepted.len()), (1, 0));
+    }
+}
+
+/// The same when nobody has the missing certificate: what was remembered then counts for the first one too.
+#[test]
+#[cfg_attr(windows, ignore = "needs data/chain/servers.py")]
+fn overtaken_by_the_one_that_was_remembered() {
+    let pki = Pki::new(|_| Some(b"HTTP/1.1 404 No\r\ncontent-length: 0\r\n\r\n".to_vec()));
+    let server = Server::near();
+    for held in [1, 2] {
+        let bex = Bex::new(&server, false);
+        let before = pki.paths().len();
+        overtaken(&bex, UnknownCertificate::Remember, held, || ()).unwrap();
+        assert_eq!(pki.paths().len(), before + 1, "one request for both");
+        assert_eq!(bex.saved().accepted.len(), 1);
+    }
+}
+
+/// Being overtaken trusts nothing. What Windows still refuses with the fetched certificate stays refused, after one more
+/// connection and no more.
+#[test]
+#[cfg_attr(
+    windows,
+    ignore = "the server is another program there, and counts nothing"
+)]
+fn overtaken_and_still_refused() {
+    let pki = Pki::new(honest);
+    let server = Server::near();
+    for held in [1, 2] {
+        // Nobody here knows the authority.
+        let bex = Bex::new(&server, false);
+        let (asked, before) = (pki.paths().len(), server.connections.load(SeqCst));
+        let mut second = 0;
+        let error = overtaken(&bex, UnknownCertificate::Ask, held, || {
+            second = server.connections.load(SeqCst);
+        })
+        .expect_err("a refusal");
+        let problem = Problem::of(&error).expect("one of S3");
+        assert_eq!(problem, Problem::CertificateIssuerMissing);
+        // The first attempt of the first one, and both of the second.
+        assert_eq!(second, before + 3);
+        assert_eq!(server.connections.load(SeqCst), second + 1, "once more");
+        assert_eq!(pki.paths().len(), asked + 1);
+        assert_eq!(bex.saved().accepted, []);
+        // And nobody comes back for a refusal that nothing has overtaken.
+        bex.refused();
+        assert_eq!(server.connections.load(SeqCst), second + 2);
+    }
+    assert_eq!(server.requests.load(SeqCst), 0, "nothing was sent");
+}
+
+/// The server shows another certificate when the first one comes back: that one has changed, and is not the first.
+#[test]
+#[cfg_attr(
+    windows,
+    ignore = "the server is another program there, and can't change"
+)]
+fn overtaken_and_changed_meanwhile() {
+    let _pki = Pki::new(|_| Some(b"HTTP/1.1 404 No\r\ncontent-length: 0\r\n\r\n".to_vec()));
+    let server = Server::near();
+    let bex = Bex::new(&server, false);
+    let mut before = (bex.saved(), 0);
+    let error = overtaken(&bex, UnknownCertificate::Remember, 2, || {
+        before = (bex.saved(), server.requests.load(SeqCst));
+        Server::change(&server.shows);
+    })
+    .expect_err("a refusal");
+    assert!(Problem::of(&error).unwrap().is_about_certificate());
+    assert_eq!(before.0.accepted.len(), 1);
+    assert_eq!(bex.saved(), before.0, "the first one is still the one");
+    assert_eq!(server.requests.load(SeqCst), before.1, "nothing was sent");
+    let text = format!("{error:?}");
+    let first = &before.0.accepted[0].sha256;
+    assert!(text.contains("SHA-256 ") && !text.contains(first), "{text}");
+}
+
+/// The same with nobody else there, so that nothing is remembered yet: Bex asked because of one certificate, and another
+/// one is there when it comes back.
+#[test]
+#[cfg_attr(
+    windows,
+    ignore = "the server is another program there, and can't change"
+)]
+fn changed_while_its_issuer_was_fetched() {
+    let server = Server::near();
+    let shows = server.shows.clone();
+    let _pki = Pki::new(move |_| {
+        Server::change(&shows);
+        Some(b"HTTP/1.1 404 No\r\ncontent-length: 0\r\n\r\n".to_vec())
+    });
+    let bex = Bex::new(&server, false);
+    decides(&bex, UnknownCertificate::Remember, true);
+    bex.refused();
+    assert_eq!(bex.saved().accepted, []);
+    assert_eq!(server.requests.load(SeqCst), 0, "nothing was sent");
 }
 
 /// Fetching doesn't help when nobody here knows the authority, or nobody answers. Then the certificate is remembered, or
@@ -573,7 +773,7 @@ fn nothing_is_fetched_when_that_is_off() {
         _ = again.place(&at).and_then(|place| place.stat(&at));
     }
     thread::sleep(Duration::from_millis(300));
-    assert_eq!(pki.connections.load(SeqCst), 0);
+    assert_eq!(pki.connections.load(SeqCst), 0, "{:?}", pki.requests);
 }
 
 /// Whoever makes a server's certificate can lead Bex to an authority of their own. That authority is worth nothing.
