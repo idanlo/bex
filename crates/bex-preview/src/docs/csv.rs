@@ -310,11 +310,9 @@ impl TableDoc for CsvDoc {
         cancel: &Cancel,
         grown: &mut dyn FnMut(),
     ) -> Result<(), Fail> {
-        let there = self.source.held_bytes() as u64 >= self.source.len();
         match sheet {
-            // Out of an archive it would all stay in memory, so it is read as far as somebody scrolls, unless it is
-            // there already.
-            0 if self.source.keeps_what_it_reads() && !there => Ok(()),
+            // Out of an archive it would all stay in memory, so a large one is read as far as somebody scrolls.
+            0 if !self.source.may_be_read_whole() => Ok(()),
             0 => self.index_to(u64::MAX, cancel, grown),
             _ => Err(Fail::Damaged),
         }
@@ -720,14 +718,19 @@ mod tests {
     }
 
     #[test]
-    fn in_an_archive_it_is_not_read_to_its_end() {
-        let text: String = (0..100_000).map(|i| format!("{i},x\n")).collect();
-        let source = Arc::new(Unpacked(MemSource::new(text.into_bytes())));
-        let cancel = Cancel::new();
-        let doc = CsvDoc::open(source, "a.csv", false, &cancel).unwrap();
-        doc.read_to_end(0, &cancel, &mut || {}).unwrap();
-        let sheet = &doc.sheets()[0];
-        assert_eq!((sheet.rows, sheet.complete), (256, false));
+    fn in_an_archive_only_a_small_one_is_read_to_its_end() {
+        let rows = |count: usize| {
+            let text = "0123456789,x\n".repeat(count);
+            let source = Arc::new(Unpacked(MemSource::new(text.into_bytes())));
+            let cancel = Cancel::new();
+            let doc = CsvDoc::open(source, "a.csv", false, &cancel).unwrap();
+            assert_eq!(doc.sheets()[0].rows, 256);
+            doc.read_to_end(0, &cancel, &mut || {}).unwrap();
+            let sheet = &doc.sheets()[0];
+            (sheet.rows, sheet.complete)
+        };
+        assert_eq!(rows(5_001), (5_001, true));
+        assert_eq!(rows(1_300_000), (256, false));
     }
 
     /// Says that it has more bytes than can be read, like a file that was cut after it was opened.

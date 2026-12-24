@@ -296,7 +296,7 @@ impl Stage {
     pub fn go_to_end(&mut self, end: bool, cx: &mut Context<Self>) {
         match self.kind() {
             Kind::Text => self.text.rows.scroll_to(if end { f64::MAX } else { 0. }),
-            Kind::Table => self.table.rows.scroll_to(if end { f64::MAX } else { 0. }),
+            Kind::Table => self.table.go_to_end(end),
             Kind::Blocks if end => self.blocks.list.scroll_to_end(),
             Kind::Blocks => self.blocks.list.scroll_to(Default::default()),
             Kind::Web if end => self.scroll_page(Scroll::End, cx),

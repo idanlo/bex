@@ -32,11 +32,32 @@ pub(super) struct TableView {
     sheet: usize,
     /// How much of a sheet that is saved right to left was out of sight sideways when it was drawn last.
     hidden: Option<Pixels>,
+    /// The first row on the screen when End was pressed before the last row was known: the view stays at the end until it
+    /// is, or until somebody scrolls up.
+    to_end: Option<f64>,
     /// The last rows that were there, so that the grid does not go blank while others are read.
     kept: Option<(usize, Range<u64>, Arc<[TableRow]>)>,
 }
 
 impl TableView {
+    /// Home and End.
+    pub fn go_to_end(&mut self, end: bool) {
+        self.rows.scroll_to(if end { f64::MAX } else { 0. });
+        self.to_end = end.then(|| self.rows.top());
+    }
+
+    /// The first row on the screen. `complete`: no more rows will come.
+    fn top(&mut self, complete: bool) -> f64 {
+        if self.to_end.is_some_and(|at| self.rows.top() < at - 1.) {
+            self.to_end = None;
+        }
+        if self.to_end.is_some() {
+            self.rows.scroll_to(f64::MAX);
+            self.to_end = (!complete).then(|| self.rows.top());
+        }
+        self.rows.top()
+    }
+
     /// How far a sheet that is saved right to left is scrolled away from its first column, which is at the right edge,
     /// with `hidden` of it out of sight. The handle counts from the left edge, so it is moved here for the sheet to stay
     /// where it is when the pane gets wider or more columns are found, and to start at the right.
@@ -163,16 +184,23 @@ fn grid(
     view.rows.height = row_height;
     view.rows.count = count;
     view.rows.view = (ScrollPane::view(room, wide).height - row_height).max(px(0.));
-    let top = view.rows.top();
+    let top = view.top(sheet.complete);
     let many = view.rows.rows_visible();
     let first = top.floor() as u64 + skipped;
     let visible = first..(first + many.ceil() as u64 + 1).min(sheet.rows);
     if stage.leads(cx) {
-        stage.previews.update(cx, |previews, _| {
-            if let Some(session) = previews.session() {
-                session.show_rows(at, visible.clone());
+        let to_end = stage.table.to_end.is_some();
+        let goes_on = stage.previews.update(cx, |previews, _| {
+            let session = previews.session()?;
+            if to_end {
+                return Some(session.show_last_row(at, visible.clone()));
             }
+            session.show_rows(at, visible.clone());
+            None
         });
+        if goes_on == Some(false) {
+            stage.table.to_end = None;
+        }
     }
     if let Some(rows) = doc.rows(at, visible.clone()) {
         stage.table.kept = Some((at, visible.clone(), rows));
@@ -501,6 +529,26 @@ mod tests {
     fn columns_are_named_as_in_excel() {
         let names: Vec<_> = [0, 25, 26, 51, 52, 701, 702, 16_383].map(letters).into();
         assert_eq!(names, ["A", "Z", "AA", "AZ", "BA", "ZZ", "AAA", "XFD"]);
+    }
+
+    #[test]
+    fn end_waits_for_the_last_row() {
+        let mut view = TableView::default();
+        (view.rows.count, view.rows.height, view.rows.view) = (100, px(20.), px(200.));
+        view.go_to_end(true);
+        assert_eq!(view.top(false), 90.);
+        view.rows.count = 5_000;
+        assert_eq!(view.top(false), 4_990.);
+        // Somebody scrolls up in between.
+        view.rows.scroll_by(-3.);
+        view.rows.count = 6_000;
+        assert_eq!(view.top(false), 4_987.);
+        view.go_to_end(true);
+        view.rows.count = 7_000;
+        assert_eq!(view.top(true), 6_990.);
+        // It has been there.
+        view.rows.count = 8_000;
+        assert_eq!(view.top(true), 6_990.);
     }
 
     #[test]
