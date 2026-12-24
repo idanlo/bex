@@ -16,6 +16,14 @@
   --rose: #d03772;
   --coral: #ff7b63;
   --on-ink-soft: #dcbdd2;
+  --edge: #c79dba;        /* the outline of a key and of a picture */
+  /* The app's own grey while a picture loads. It stays clear of the round corners. */
+  --loading: linear-gradient(#f3f3f3, #f3f3f3) center / calc(100% - 8px) calc(100% - 8px) no-repeat;
+
+  /* The bars. File Explorer is the icon's plum, made light enough for the dark ground. */
+  --orchid: #cf79b6;
+  --orchid-faint: #a44588;
+  --coral-faint: #b04a4c;
 
   --gutter: clamp(16px, 4vw, 56px);
   --room: clamp(72px, 9vw, 124px);
@@ -35,7 +43,7 @@ body {
 img { display: block; max-width: 100%; height: auto; }
 h1, h2, p, dl, dd, figure { margin: 0; }
 h2 {
-  font-size: clamp(2rem, 1.35rem + 2.3vw, 3.25rem);
+  font-size: min(11vw, clamp(2rem, 1.35rem + 2.3vw, 3.25rem));
   font-weight: 600;
   font-stretch: 112%;
   line-height: 1.08;
@@ -92,17 +100,25 @@ h1 img { width: .92em; }
   line-height: 1.2;
   letter-spacing: -.015em;
 }
-.get { max-width: 420px; padding-bottom: 4px; }
-.get p { margin-top: 16px; color: var(--ink-soft); font-size: .9375rem; line-height: 1.5; }
+.get { width: max-content; max-width: 100%; padding-bottom: 4px; }
+/* As wide as the button and the link above it, so that both lines end at the edge of the window. */
+.get p { width: 0; min-width: 100%; margin-top: 16px; color: var(--ink-soft); font-size: .9375rem; line-height: 1.5; }
+.whole { white-space: nowrap; }
 .links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 24px; }
 .links a:not(.button) { padding-block: 12px; }
 
 /* The folder that holds the window: the icon, at the size of the page.
    Depth 0 is the open tab (coral), its neighbours are one step behind (rose), the rest two steps (plum).
    Each depth has its tabs and a sheet as wide as the page, and each step back is a step up, as in the icon. */
-.folder {
+.folder, .last {
   --step: 12px;
-  --tab: 40px;
+  --tab: 2.5rem;
+  --corner: 18px;
+  /* The slope of the icon's tabs, with its own numbers. It grows with the tab when somebody enlarges the text. */
+  --slope: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' preserveAspectRatio='none' viewBox='0 0 41 41'%3E%3Cpath d='M0 0H1A18 18 0 0 1 17.7 11.3L24.7 28.7A18 18 0 0 0 41 40V41H0Z'/%3E%3C/svg%3E");
+  --slope-width: calc(var(--tab) + 1px);
+}
+.folder {
   --mat: 10px;
   position: relative;
   isolation: isolate;
@@ -116,49 +132,57 @@ h1 img { width: .92em; }
   position: absolute;
   inset-inline: 0;
   height: 60px;
-  border-radius: 18px 18px 0 0;
+  border-radius: var(--corner) var(--corner) 0 0;
 }
 .folder::before { top: var(--tab); z-index: 2; background: var(--plum); }
 .folder::after { top: calc(var(--tab) + var(--step)); z-index: 4; background: var(--rose); }
 
 .tabs { position: absolute; top: 0; left: 0; display: flex; }
 .tab {
+  --down: 0px;
+  --lift: 0px;
   position: relative;
   z-index: 1;
   height: calc(var(--tab) + 20px);
-  min-width: 124px;
-  margin-right: 20px;
-  padding: 0 0 0 24px;
-  border-radius: 18px 0 0 0;
+  min-width: 8.375rem;
+  margin-right: .625rem;
+  padding-left: 1.5rem;
+  border-radius: var(--corner) 0 0 0;
   background: var(--plum);
   color: #fff;
   font-weight: 600;
   line-height: calc(var(--tab) + 2px);
   cursor: pointer;
   user-select: none;
+  /* The icon's own shadow: it parts two tabs of one colour. */
+  filter: drop-shadow(2px 0 2px rgb(74 10 56 / .3));
+  transform: translateY(calc(var(--down) - var(--lift)));
   transition: transform .45s var(--ease), background-color .2s;
 }
-/* The slope of the icon's tabs, with its own numbers. */
 .tab::after {
   content: "";
   position: absolute;
   top: 0;
   left: calc(100% - 1px);
-  width: 41px;
-  height: 41px;
+  width: var(--slope-width);
+  height: calc(var(--tab) + 1px + var(--lift));
   background: inherit;
-  clip-path: path("M0 0H1A18 18 0 0 1 17.7 11.3L24.7 28.7A18 18 0 0 0 41 40V41H0Z");
+  mask: var(--slope) 0 0 / 100% 100% no-repeat;
+  transition: height .45s var(--ease);
 }
-.tab:has(:checked) + .tab, .tab:has(+ .tab :checked) { z-index: 3; background: var(--rose); transform: translateY(var(--step)); }
-.tab:has(:checked) { z-index: 5; background: var(--coral); color: var(--ink); transform: translateY(calc(2 * var(--step))); }
+.tab:nth-child(even) { z-index: 0; }
+.tab:has(:checked) + .tab, .tab:has(+ .tab :checked) { --down: var(--step); z-index: 3; background: var(--rose); }
+.tab:has(:checked) { --down: calc(2 * var(--step)); z-index: 5; background: var(--coral); color: var(--ink); }
 .tab input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: inherit; }
-.tab:hover span { text-decoration: underline; text-underline-offset: .3em; }
-.tab:has(:checked):hover span { text-decoration: none; }
 .tab:has(:focus-visible) span { outline: 3px solid currentColor; outline-offset: 4px; border-radius: 3px; }
+@media (hover: hover) {
+  /* The tab rises and its slope grows by as much, so that its foot stays on the folder. */
+  .tab:not(:has(:checked)):hover { --lift: 6px; }
+}
 
-.sheets { position: relative; z-index: 6; padding: var(--mat); border-radius: 18px; background: var(--coral); }
+.sheets { position: relative; z-index: 6; padding: var(--mat); border-radius: var(--corner); background: var(--coral); }
 .sheet { display: none; }
-.sheet img { width: 100%; }
+.sheet img { width: 100%; border-radius: 8px; background: var(--loading); }
 .sheet figcaption { padding: 14px 14px 6px; font-weight: 500; line-height: 1.4; }
 .folder:not(:has(:checked)) .sheet-folder,
 .folder:has(#tab-folder:checked) .sheet-folder,
@@ -166,13 +190,27 @@ h1 img { width: .92em; }
 .folder:has(#tab-storage:checked) .sheet-storage,
 .folder:has(#tab-terminal:checked) .sheet-terminal { display: block; }
 
+/* The widths in this file are in em, so that somebody with larger text gets the narrower page.
+   On a wide screen the caption stands beside the tabs, where the first screen shows it. */
+@media (min-width: 77.5em) {
+  .sheet figcaption {
+    position: absolute;
+    bottom: calc(100% + 2 * var(--step) + 10px);
+    right: 0;
+    max-width: calc(100% - 640px);
+    padding: 0;
+    font-size: 1rem;
+  }
+}
+
 /* Speed */
-.speed { --scale: 1100; margin-top: var(--room); padding-block: var(--room); background: var(--ink); color: #fff; }
+.speed { --scale: 1082; margin-top: var(--room); padding-block: var(--room); background: var(--ink); color: #fff; }
 .speed :focus-visible { outline-color: var(--coral); }
-.speed-grid { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 7fr); gap: 56px clamp(40px, 7vw, 104px); }
-.speed-words p { max-width: 34em; margin-top: 22px; color: var(--on-ink-soft); }
+.speed-words { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: end; gap: 24px 40px; }
+.speed-words p, .condition, .range { color: var(--on-ink-soft); }
+.speed-words p { max-width: 36em; }
 .play {
-  margin-top: 28px;
+  margin-top: 20px;
   padding: 11px 20px 12px;
   border: 1.5px solid var(--coral);
   border-radius: 12px;
@@ -187,82 +225,147 @@ h1 img { width: .92em; }
 .play:hover { background: var(--coral); color: var(--ink); }
 
 .speed table, .speed tbody { display: block; }
+.speed table { margin-top: 56px; }
 .speed tr { display: grid; }
-.speed tr + tr { margin-top: 30px; }
-.speed th { padding: 0 0 8px; font-weight: 600; font-size: 1.125rem; text-align: left; }
-.speed td { display: grid; grid-template-columns: 112px minmax(0, 1fr); align-items: center; padding: 0; line-height: 30px; }
-.speed td b { grid-column: 1; font-weight: 400; color: var(--on-ink-soft); }
-.speed td i, .speed td span { grid-area: 1 / 2; }
-.speed td { --room-for-value: 142px; --unit: calc((100% - var(--room-for-value)) / var(--scale)); }
+.speed tr + tr { margin-top: 32px; }
+.speed th { padding: 0 0 12px; font-weight: 600; font-size: 1.125rem; line-height: 1.4; text-align: left; }
+/* The longest bar leaves room for its words. */
+.speed td { --unit: calc((100% - 17rem) / var(--scale)); display: flex; align-items: center; gap: 14px; padding: 0; }
 .speed td i {
   --solid: calc(var(--from) / var(--to) * 100%);
+  flex: none;
   width: calc(var(--unit) * var(--to));
-  height: 18px;
-  border-radius: 0 5px 5px 0;
-  background: linear-gradient(90deg, #a87a9c var(--solid), #8a5e7f var(--solid));
+  height: 36px;
+  background: linear-gradient(90deg, var(--orchid) var(--solid), var(--orchid-faint) var(--solid));
 }
-.speed td span { margin-left: calc(var(--unit) * var(--to) + 12px); white-space: nowrap; }
-.speed .bex b, .speed .bex span { color: #fff; font-weight: 600; }
-.speed .bex i { background: linear-gradient(90deg, var(--coral) var(--solid), #b35653 var(--solid)); }
-.condition { max-width: 68ch; margin-top: 32px; color: var(--on-ink-soft); font-size: .9375rem; }
-.speed dl { margin-top: 40px; }
-.speed dl div { display: flex; justify-content: space-between; gap: 24px; padding-block: 12px; border-top: 1px solid #6d4463; }
+.speed .bex i { background: linear-gradient(90deg, var(--coral) var(--solid), var(--coral-faint) var(--solid)); }
+.speed td span { white-space: nowrap; }
+.speed b { margin-right: .3em; font-weight: 600; }
+
+.range { margin-top: 24px; font-size: .9375rem; }
+
+.speed-rest { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px clamp(40px, 7vw, 104px); margin-top: 64px; }
+.speed dl { border-bottom: 1px solid var(--ink-soft); }
+.speed dl div { display: flex; justify-content: space-between; gap: 24px; padding-block: 12px; border-top: 1px solid var(--ink-soft); line-height: 1.45; }
 .speed dd { font-weight: 600; white-space: nowrap; }
+.condition { max-width: 68ch; padding-top: 12px; font-size: .9375rem; }
 
 /* Quick Look and the keys */
 .look {
   display: grid;
-  grid-template-columns: minmax(0, 5fr) minmax(0, 8fr);
+  grid-template-columns: 350px minmax(0, 998px);
   align-items: center;
-  gap: 48px clamp(40px, 5vw, 72px);
+  justify-content: space-between;
+  gap: 48px;
   padding-block: var(--room);
 }
-.look > img { width: 100%; border-radius: 8px; box-shadow: 0 24px 56px -12px rgb(74 10 56 / .3), 0 2px 6px rgb(74 10 56 / .12); }
+.look > img { width: 100%; border-radius: 8px; background: var(--loading); box-shadow: 0 0 0 1px var(--edge); }
 .look-words p { margin-top: 20px; }
-.keys { margin-top: 20px; }
-.keys div { display: grid; grid-template-columns: 104px 1fr; align-items: center; padding-block: 7px; line-height: 1.4; }
+.keys { margin-top: 28px; }
+.keys div { display: grid; grid-template-columns: 96px 1fr; align-items: center; padding-block: 7px; line-height: 1.4; }
 .keys dt { display: flex; gap: 4px; }
 kbd {
   min-width: 30px;
   padding: 4px 8px 5px;
-  border: 1px solid #c79dba;
+  border: 1px solid var(--edge);
   border-radius: 6px;
   background: #fff;
   font: 500 .875rem/1.3 "Bex Page Sans", "Segoe UI", system-ui, sans-serif;
   text-align: center;
 }
 
-/* One file */
-.last { display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 6fr); gap: 32px clamp(40px, 7vw, 104px); padding-bottom: calc(var(--room) * .6); }
-.last h2 { font-size: clamp(2.25rem, 1.2rem + 4vw, 4.25rem); font-stretch: 118%; }
+/* One file. Three folders again, each with the tab of the icon: the further back, the higher and the shorter. */
+.last { --step: 20px; position: relative; isolation: isolate; padding-top: calc(var(--tab) + 2 * var(--step)); }
+.last > div { --width: 250px; border-radius: 0 var(--corner) var(--corner) var(--corner); }
+.last > div::before, .last > div::after { content: ""; position: absolute; bottom: 100%; height: var(--tab); background: inherit; }
+.last > div::before { left: 0; width: var(--width); border-radius: var(--corner) 0 0 0; }
+.last > div::after {
+  left: calc(var(--width) - 1px);
+  width: var(--slope-width);
+  height: calc(var(--tab) + 1px);
+  margin-bottom: -1px;
+  mask: var(--slope) 0 0 / 100% 100% no-repeat;
+}
+.last > .back { --width: 130px; position: absolute; inset: var(--tab) 0 auto; height: 100px; background: var(--plum); }
+.last > .middle { --width: 190px; position: absolute; inset: calc(var(--tab) + var(--step)) 0 auto; height: 100px; background: var(--rose); }
+.last > .front {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 32px clamp(32px, 5vw, 72px);
+  padding: clamp(28px, 4.5vw, 64px);
+  background: var(--coral);
+}
+.last h2 { font-size: min(11vw, clamp(2.25rem, 1.2rem + 4vw, 4.25rem)); font-stretch: 118%; }
+.last ::selection { background: var(--ink); color: #fff; }
+.last :focus-visible { outline-color: var(--ink); }
 .last-words > * + * { margin-top: 18px; }
-.last-words .button { margin-top: 30px; }
+.last-words .button { margin-top: 28px; }
+.last-words .needs { margin-top: 14px; font-size: .9375rem; }
 
-footer { display: flex; flex-wrap: wrap; gap: 0 32px; padding-block: 20px 36px; }
-footer a { padding-block: 12px; }
+footer { padding-block: 24px 40px; }
+footer a { display: inline-block; padding-block: 10px; }
 
-@media (max-width: 900px) {
-  .speed-grid, .look, .last { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 77.49em) {
+  .look { grid-template-columns: minmax(0, 1fr); }
+  .look-words { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 40px; }
+  .look-words h2 { grid-column: 1 / -1; }
+  .look-words .keys { margin-top: 14px; }
+}
+
+@media (max-width: 56.25em) {
+  .speed-words, .speed-rest, .last > .front { grid-template-columns: minmax(0, 1fr); }
   .top { flex-direction: column; align-items: flex-start; }
-  .get { max-width: 480px; }
 }
 
-@media (max-width: 640px) {
+@media (max-width: 40em) {
+  h1 { font-size: min(5rem, 21vw); }
   .top { padding-block: 28px 28px; gap: 22px; }
-  .folder { --step: 8px; --tab: 44px; --mat: 6px; }
-  .tab { min-width: 0; margin-right: 14px; padding: 0 2px 0 14px; border-top-left-radius: 14px; font-size: .9375rem; }
-  .tab::after { width: 25px; height: 45px; clip-path: path("M0 0H1A12 12 0 0 1 11 8L15 35A12 12 0 0 0 25 44V45H0Z"); }
-  .folder::before, .folder::after { border-radius: 14px 14px 0 0; }
-  .sheets { border-radius: 14px; }
-  .sheet img { border-radius: 8px; }
+  .wide { display: none; }
+  .folder, .last {
+    --step: 8px;
+    --tab: 2.75rem;
+    --corner: 14px;
+    --slope: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' preserveAspectRatio='none' viewBox='0 0 25 45'%3E%3Cpath d='M0 0H1A12 12 0 0 1 11 8L15 35A12 12 0 0 0 25 44V45H0Z'/%3E%3C/svg%3E");
+    --slope-width: calc((var(--tab) + 1px) * .5556);
+  }
+  .folder { --mat: 6px; }
+  .tab { min-width: 0; margin-right: 6px; padding: 0 10px 0 14px; font-size: .9375rem; }
   .sheet figcaption { padding: 12px 10px 8px; }
-  .speed td { grid-template-columns: 100px minmax(0, 1fr); --room-for-value: 124px; font-size: .9375rem; }
+  .look-words { display: block; }
+  .look-words .keys { margin-top: 24px; }
+  .last { --step: 14px; }
+  .last > div { --width: 150px; }
+  .last > .back { --width: 78px; }
+  .last > .middle { --width: 114px; }
+
+  /* The words stand over the bars, so that a bar can use the whole width. */
+  .speed table { margin-top: 40px; }
+  .speed td { --unit: calc(100% / var(--scale)); flex-direction: column-reverse; align-items: stretch; gap: 5px; }
+  .speed td + td { margin-top: 10px; }
+  .speed td i { height: 26px; }
+  .speed td span { display: flex; flex-wrap: wrap; justify-content: space-between; font-size: .9375rem; line-height: 1.4; }
+  .speed-rest { margin-top: 44px; }
 }
 
-@media (max-width: 350px) {
-  .tab { margin-right: 12px; padding: 0 0 0 9px; font-size: .875rem; }
+@media (max-width: 21.9em) {
+  .links { gap: 4px 10px; }
+  .folder, .last { --tab: min(2.75rem, 46px); }
+  .links .button { padding-inline: 16px; }
+  .speed dl div { flex-wrap: wrap; gap: 0 24px; }
+  .tab { padding: 0 6px 0 10px; font-size: min(.875rem, 4.4vw); }
 }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; }
+}
+
+/* Windows' contrast themes take the colours away. What a colour said is said with a border there. */
+@media (forced-colors: active) {
+  .button, .play, .tab, .sheets, .last > .front { border: 1px solid; }
+  .folder::before, .folder::after, .tab::after, .last > .back, .last > .middle, .last > div::before, .last > div::after { display: none; }
+  .tab { z-index: 7; margin-right: 0; padding-right: 14px; transform: none !important; }
+  .tab:has(:checked) { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+  .last { padding-top: 0; }
+  .speed td i { border: 1px solid CanvasText; forced-color-adjust: none; }
 }

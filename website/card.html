@@ -1,0 +1,32 @@
+<!doctype html>
+<!-- The picture for links shared in chats (public/card.png, 1200 by 630). README.md says how it is made. Not served. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Card</title>
+<link rel="stylesheet" href="public/css/site.css">
+<style>
+  body { width: 1200px; height: 630px; overflow: hidden; }
+  .top { width: auto; margin: 0 64px; padding: 52px 0 34px; align-items: flex-end; }
+  h1 { font-size: 136px; }
+  .subtitle { margin: 0 0 12px; font-size: 40px; }
+  .folder { width: 1300px; margin-left: 64px; }
+  .tab { filter: none; }
+</style>
+</head>
+<body>
+<div class="top wrap">
+  <h1><img src="public/img/icon.svg" width="256" height="256" alt=""><span>Bex</span></h1>
+  <p class="subtitle">File Explorer, but better</p>
+</div>
+<div class="folder">
+  <div class="tabs">
+    <label class="tab"><input type="radio" name="tab" checked><span>Folder</span></label>
+    <label class="tab"><input type="radio" name="tab"><span>S3</span></label>
+    <label class="tab"><input type="radio" name="tab"><span>Storage</span></label>
+    <label class="tab"><input type="radio" name="tab"><span>Terminal</span></label>
+  </div>
+  <div class="sheets"><div class="sheet sheet-folder" style="display: block"><img src="public/img/folder.webp" width="1280" height="760" alt=""></div></div>
+</div>
+</body>
+</html>
