@@ -344,6 +344,9 @@ impl FilesTab {
                         job.made(&at, &entry);
                     }
                 }
+                for path in &done.replaced {
+                    job.replaced(&Location::Local(path.clone()));
+                }
                 for problem in done.problems {
                     let error = match problem.why {
                         Why::Failed(error) => error,

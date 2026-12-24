@@ -1354,7 +1354,7 @@ impl Inner {
             && local
         {
             self.record(if item.how == How::MoveByCopy && !from_disk {
-                Step::Lost { at: Key(target) } // taking it back would be an upload
+                Step::InS3 // taking it back would be an upload
             } else {
                 Step::Tree {
                     at: Key(target),
@@ -1364,6 +1364,8 @@ impl Inner {
                     has,
                 }
             });
+        } else if created && !local && !has_any && !cancelled {
+            self.record(Step::InS3); // what is in others says it itself
         } else if !created
             && !kept
             && matches!(item.how, How::MoveByCopy | How::Rename)
@@ -1371,7 +1373,11 @@ impl Inner {
             && from_disk
         {
             self.record(journal::emptied(item.from.clone(), &item.entry));
-        } else if item.how == How::Delete && item.folder.is_none() {
+        } else if item.how == How::Delete
+            && item.folder.is_none()
+            // Stopped before anything in it was deleted, or everything was left out: then nothing has happened.
+            && (!kept || self.ctl.stats.read().items_done > 0)
+        {
             self.record(Step::Lost {
                 at: Key(item.from.clone()),
             });
@@ -1474,7 +1480,9 @@ impl Inner {
             End::Done => self.goes_with_folder(item),
             _ => self.is_inside_new(item),
         };
-        if !with_folder {
+        // Nobody can tell whether a folder in S3 is new, so none is written down with what is in it.
+        let is_elsewhere = |to: &Location| to.local().is_none();
+        if !with_folder || item.to.as_ref().is_some_and(is_elsewhere) {
             self.record_end(item, end, arrived);
         }
         self.count_end(item, end);
@@ -1529,12 +1537,28 @@ impl Inner {
             });
         }
         match &item.to {
-            Some(to) if arrived && to.local().is_some() => {
+            Some(to) if arrived && to.local().is_none() => {
+                if item.from == *to {
+                    return; // it was there already
+                }
+                if item.replace {
+                    self.record(Step::Lost {
+                        at: Key(to.clone()),
+                    });
+                }
+                self.record(Step::InS3);
+            }
+            Some(to) if arrived => {
                 let at = Key(to.clone());
                 let made = matches!(item.goal, Goal::Copy | Goal::NewFolder | Goal::NewFile)
                     || end != End::Done;
-                self.record(if item.replace || !made && !from_disk {
+                if !made && !from_disk {
+                    self.record(Step::InS3); // it is gone there
+                }
+                self.record(if item.replace {
                     Step::Lost { at }
+                } else if !made && !from_disk {
+                    return;
                 } else if item.goal == Goal::NewFolder {
                     // Empty. If something was put in since, an undo must not take that along.
                     journal::tree(at, Content::default(), true)
@@ -1550,7 +1574,10 @@ impl Inner {
                     }
                 })
             }
-            _ if item.how == How::Delete && end == End::Done && item.folder.is_none() => {
+            _ if item.how == How::Delete
+                && matches!(end, End::Done | End::Counted)
+                && item.folder.is_none() =>
+            {
                 self.record(Step::Lost {
                     at: Key(item.from.clone()),
                 });
@@ -1925,6 +1952,11 @@ impl Inner {
         let failed = match deleted {
             Ok(failed) => failed,
             Err(_) if self.ctl.is_cancelled() => {
+                if gone > 0
+                    && let Some(at) = places.into_iter().next()
+                {
+                    self.record(Step::Lost { at: Key(at) }); // nobody knows which of them
+                }
                 return items
                     .into_iter()
                     .for_each(|mut item| self.end(&mut item, End::Dropped));
