@@ -31,6 +31,8 @@ use windows::{
     core::HSTRING,
 };
 
+use super::desktop;
+
 /// The first argument that says that the process is one of these.
 pub const FLAG: &str = "--engine";
 
@@ -237,7 +239,7 @@ fn explorer_zip(from: &Path, zip: &Path) -> Outcome {
             .CopyHere(&text(from), &VARIANT::from(4 | 16 | 1024))
             .map_err(failed)?;
     }
-    let (start, mut last) = (Instant::now(), 0);
+    let (start, mut last, mut looked) = (Instant::now(), 0, Instant::now());
     while start.elapsed() < Duration::from_secs(300) {
         let mut message = MSG::default();
         // SAFETY: messages of this thread. The copy is prepared through them.
@@ -255,9 +257,31 @@ fn explorer_zip(from: &Path, zip: &Path) -> Outcome {
         {
             return Ok(());
         }
+        if looked.elapsed() > Duration::from_secs(1) {
+            looked = Instant::now();
+            if shows_an_error() {
+                // Not its text: it can have the name of the person's folder in it.
+                return Err(
+                    "Explorer's zip folder showed a message with an error instead of making the zip. It does that when \
+                     the path of the test data has letters that are not in the code page of this Windows"
+                        .into(),
+                );
+            }
+        }
         std::thread::sleep(Duration::from_millis(5));
     }
     Err("Explorer's zip folder did not finish in five minutes".into())
+}
+
+/// Whether a message box of this process waits for somebody. The zip folder shows them although it was asked not to. The
+/// window with its progress is a dialog too, but has a bar in it.
+fn shows_an_error() -> bool {
+    desktop::all().into_iter().any(|window| {
+        window.process() == std::process::id()
+            && window.class() == "#32770"
+            && window.child("Button").is_some()
+            && window.child("msctls_progress32").is_none()
+    })
 }
 
 /// How many entries a zip has, if it is whole.
