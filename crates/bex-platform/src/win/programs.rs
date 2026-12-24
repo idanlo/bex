@@ -11,7 +11,10 @@ use bex_core::{
 };
 use windows::{
     Win32::{
-        Foundation::{ERROR_SUCCESS, HWND},
+        Foundation::{
+            ERROR_BAD_EXE_FORMAT, ERROR_EXE_MACHINE_TYPE_MISMATCH, ERROR_INVALID_EXE_SIGNATURE,
+            ERROR_SUCCESS, HWND, WIN32_ERROR,
+        },
         System::{
             Com::{
                 COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
@@ -91,7 +94,22 @@ pub fn start(
         ..Default::default()
     };
     // SAFETY: all texts end with a zero and outlive the call.
-    unsafe { ShellExecuteExW(&mut info) }.map_err(error)
+    unsafe { ShellExecuteExW(&mut info) }.map_err(why_not)
+}
+
+/// Why something did not start. For a file that is no program, or one for another processor, Windows' sentence has a
+/// `%1` in it and speaks of versions.
+pub fn why_not(e: windows::core::Error) -> Error {
+    const NO_PROGRAM: [WIN32_ERROR; 3] = [
+        ERROR_BAD_EXE_FORMAT,
+        ERROR_EXE_MACHINE_TYPE_MISMATCH,
+        ERROR_INVALID_EXE_SIGNATURE,
+    ];
+    if NO_PROGRAM.iter().any(|code| code.to_hresult() == e.code()) {
+        log::info!("not a program for this PC: {:#010x}", e.code().0);
+        return Error::other("It isn't a program for this PC.");
+    }
+    error(e)
 }
 
 /// COM on this thread, which extensions of the shell expect.
@@ -136,6 +154,16 @@ mod tests {
         let missing = Path::new(r"C:\Windows\no-such-program.exe");
         let error = start(Owner::NONE, missing, "", None).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn what_is_no_program_is_said_in_words() {
+        let folder = tempfile::tempdir().unwrap();
+        let broken = folder.path().join("broken.exe");
+        std::fs::write(&broken, "just text").unwrap();
+        let error = start(Owner::NONE, &broken, "", None).unwrap_err();
+        let said = (error.text(), error.code());
+        assert_eq!(said, (Some("It isn't a program for this PC."), None));
     }
 
     #[test]

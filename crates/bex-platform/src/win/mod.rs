@@ -5,6 +5,7 @@ pub mod clipboard;
 pub mod disk;
 mod drag_data;
 pub mod drag_drop;
+mod drag_picture;
 pub mod drag_window;
 mod events;
 pub mod file_operation;

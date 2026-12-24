@@ -158,7 +158,7 @@ pub struct Drag {
     pub items: Vec<DragItem>,
     /// What targets may do with them. All three for ordinary files, `COPY` for what Bex put in a temporary folder.
     pub allowed: DropEffects,
-    /// What to show under the pointer. Without it Windows shows a sheet of paper and the number of files.
+    /// What to show under the pointer. Without it that is an icon and the number of files, as Explorer has it.
     pub image: Option<DragImage>,
     /// The right button is the one held down: targets ask what to do.
     pub right_button: bool,
