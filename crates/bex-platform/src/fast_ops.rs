@@ -3,7 +3,7 @@
 use std::ops::ControlFlow;
 
 use bex_core::{
-    entry::{Attrs, Entry, Time},
+    entry::Entry,
     error::{Error, Result},
     job::JobCtl,
     name::Name,
@@ -19,8 +19,8 @@ pub const PARTIAL_SUFFIX: &str = ".bex-partial";
 
 /// The quick ways to rename and copy files on disks and shares (windows-shell.md, section 8).
 ///
-/// `LocalBackend` is built on it. The operations engine uses it directly for its pause and progress, and for what the
-/// `Backend` interface has no words for: links, the dates of folders, who has a file open.
+/// The operations engine uses it for what the `Backend` interface has no words for: Windows' own copy, links, whether
+/// two paths are one file, who has a file open.
 ///
 /// Everything here blocks. Nothing here follows a link that is the item itself.
 pub trait FastOps: Send + Sync {
@@ -73,12 +73,6 @@ pub trait FastOps: Send + Sync {
         Err(Error::unsupported())
     }
 
-    /// Gives a folder its date and attributes. After its content has arrived, because that changes the date.
-    fn finish_folder(&self, folder: &LocalPath, modified: Time, attrs: Attrs) -> Result<()> {
-        let _ = (folder, modified, attrs);
-        Err(Error::unsupported())
-    }
-
     /// Fails like [`delete`](Self::delete) would for want of permission, and deletes nothing. For a folder, before what
     /// is in it goes one by one.
     fn may_delete(&self, path: &LocalPath) -> Result<()> {
@@ -92,15 +86,25 @@ pub trait FastOps: Send + Sync {
         Err(Error::unsupported())
     }
 
-    /// Takes away or sets the read-only attribute.
-    fn set_read_only(&self, path: &LocalPath, on: bool) -> Result<()> {
-        let _ = (path, on);
+    /// Deletes a file of which `copy` was just made: the last step of a move to another volume.
+    ///
+    /// `Changed` if the file isn't the `known` one any more, or if the copy isn't there in full, and `AlreadyExists` if
+    /// the two are one file with two paths. Then nothing is deleted.
+    fn delete_original(&self, path: &LocalPath, known: &Entry, copy: &LocalPath) -> Result<()> {
+        let _ = (path, known, copy);
         Err(Error::unsupported())
     }
 
-    /// Where a path really leads, with links, mapped letters and substituted drives resolved. The item has to exist.
-    fn real_path(&self, path: &LocalPath) -> Result<LocalPath> {
-        let _ = path;
+    /// Whether two paths lead to one item: through links, a mapped letter, a substituted drive, or because one server
+    /// has two names. Both have to exist. Two hard links to one file are two items.
+    fn is_same(&self, a: &LocalPath, b: &LocalPath) -> Result<bool> {
+        let _ = (a, b);
+        Err(Error::unsupported())
+    }
+
+    /// Whether `place` is `folder` or anywhere below it, found out as in [`is_same`](Self::is_same).
+    fn is_inside(&self, place: &LocalPath, folder: &LocalPath) -> Result<bool> {
+        let _ = (place, folder);
         Err(Error::unsupported())
     }
 

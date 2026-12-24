@@ -7,9 +7,9 @@ use std::{
 };
 
 use bex_core::{
-    backend::{Sink, WriteOpts},
-    entry::{Attrs, Time},
-    error::{Error, ErrorKind, Result},
+    backend::{Meta, Sink, WriteOpts},
+    entry::{Attrs, Entry, Time},
+    error::{Error, ErrorKind, Reason, Result},
     job::JobCtl,
     path::LocalPath,
 };
@@ -37,10 +37,22 @@ pub fn partial_of(to: &LocalPath) -> Result<LocalPath> {
         .ok_or_else(|| ErrorKind::Other.into())
 }
 
+/// Refuses a read-only item, which only Windows does by itself.
+pub fn check_writable(path: &LocalPath) -> Result<()> {
+    let about = fs::symlink_metadata(path.to_path_buf());
+    if about.is_ok_and(|about| !about.is_symlink() && about.permissions().readonly()) {
+        return Err(Error::because(Reason::ReadOnly));
+    }
+    Ok(())
+}
+
 pub fn rename(from: &LocalPath, to: &LocalPath, replace: bool) -> Result<()> {
     // Not one step, unlike on Windows. Good enough for tests. Changing only the case of a name is not a collision.
     if !replace && exists(to) && !from.is_same(to) {
         return Err(taken());
+    }
+    if replace {
+        check_writable(to)?;
     }
     Ok(fs::rename(from.to_path_buf(), to.to_path_buf())?)
 }
@@ -60,6 +72,29 @@ fn set_times(file: &File, modified: Time) -> io::Result<()> {
         Some(time) => file.set_times(FileTimes::new().set_modified(time)),
         None => Ok(()),
     }
+}
+
+/// Everything but the creation time and what only Windows has.
+pub fn set_meta(path: &LocalPath, meta: &Meta) -> Result<()> {
+    let path = path.to_path_buf();
+    let about = fs::symlink_metadata(&path)?;
+    if about.is_symlink() {
+        return Ok(()); // opening it would change what it leads to
+    }
+    // Before the attributes: afterwards it may not be opened for writing. A folder can be opened for reading only.
+    if let Some(time) = meta.modified {
+        let mut open = OpenOptions::new();
+        open.read(about.is_dir()).write(!about.is_dir());
+        set_times(&open.open(&path)?, time)?;
+    }
+    // On a folder this would mean that nothing can be put in or taken out.
+    if let Some(attrs) = meta.attrs.filter(|_| !about.is_dir()) {
+        let mut permissions = about.permissions();
+        #[allow(clippy::permissions_set_readonly_false)] // what the caller wants
+        permissions.set_readonly(attrs.contains(Attrs::READ_ONLY));
+        fs::set_permissions(&path, permissions)?;
+    }
+    Ok(())
 }
 
 impl FastOps for StdFileOps {
@@ -118,25 +153,33 @@ impl FastOps for StdFileOps {
         Ok(fs::symlink_metadata(path.to_path_buf())?.is_symlink())
     }
 
-    fn finish_folder(&self, folder: &LocalPath, modified: Time, _: Attrs) -> Result<()> {
-        Ok(set_times(&File::open(folder.to_path_buf())?, modified)?)
-    }
-
     fn delete(&self, path: &LocalPath) -> Result<()> {
         delete(path)
     }
 
-    fn set_read_only(&self, path: &LocalPath, on: bool) -> Result<()> {
-        let path = path.to_path_buf();
-        let mut permissions = fs::metadata(&path)?.permissions();
-        #[allow(clippy::permissions_set_readonly_false)] // what the caller wants
-        permissions.set_readonly(on);
-        Ok(fs::set_permissions(path, permissions)?)
+    fn delete_original(&self, path: &LocalPath, known: &Entry, copy: &LocalPath) -> Result<()> {
+        let about = |path: &LocalPath| fs::symlink_metadata(path.to_path_buf());
+        let now = about(path)?;
+        // Not `NotFound`, which would read as if the file itself had gone.
+        let copied = about(copy).map_err(|_| Error::from(ErrorKind::Changed))?;
+        if self.is_same(path, copy)? {
+            return Err(taken());
+        }
+        let modified = |about: &fs::Metadata| about.modified().ok().map(Time::from);
+        let is_known = modified(&now) == Some(known.modified) && now.len() == known.size;
+        if now.len() != copied.len() || modified(&now) != modified(&copied) && !is_known {
+            return Err(ErrorKind::Changed.into());
+        }
+        delete(path)
     }
 
-    fn real_path(&self, path: &LocalPath) -> Result<LocalPath> {
-        let found = fs::canonicalize(path.to_path_buf())?;
-        LocalPath::from_path(&found).ok_or_else(|| ErrorKind::Other.into())
+    fn is_same(&self, a: &LocalPath, b: &LocalPath) -> Result<bool> {
+        Ok(fs::canonicalize(a.to_path_buf())? == fs::canonicalize(b.to_path_buf())?)
+    }
+
+    fn is_inside(&self, place: &LocalPath, folder: &LocalPath) -> Result<bool> {
+        let folder = fs::canonicalize(folder.to_path_buf())?;
+        Ok(fs::canonicalize(place.to_path_buf())?.starts_with(folder))
     }
 }
 
@@ -153,6 +196,7 @@ impl FileSink {
         if !options.replace && exists(to) {
             return Err(taken());
         }
+        check_writable(to)?;
         let partial = partial_of(to)?;
         let file = OpenOptions::new()
             .write(true)

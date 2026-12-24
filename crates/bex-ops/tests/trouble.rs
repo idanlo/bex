@@ -7,8 +7,8 @@ mod lab;
 use std::{collections::BTreeMap, thread, time::Duration};
 
 use bex_core::{
-    entry::Attrs,
-    error::ErrorKind,
+    entry::{Attrs, Time},
+    error::{ErrorKind, Reason},
     testing::{Op, at},
 };
 use bex_ops::*;
@@ -372,6 +372,60 @@ fn without_a_bin_nothing_is_deleted() {
     assert_eq!(outcome.undo, Undoable::Partly);
     assert!(lab.text(r"D:\old.bak").is_none());
     assert!(lab.cloud.content(&at("s3://bucket/k")).is_none());
+}
+
+#[test]
+fn what_does_not_fit_in_the_bin_is_asked_about() {
+    let lab = Lab::new(true);
+    lab.disk
+        .add_file(&at(r"C:\in\big.iso"), vec![0; BIN as usize + 1]);
+    lab.file(r"C:\in\small.txt", "x");
+    let items = [at(r"C:\in\big.iso"), at(r"C:\in\small.txt")];
+    let job = lab.engine.start(Request::recycle(items));
+    let questions = lab.asks(&job);
+    let problem = problem(&questions[0]);
+    assert_eq!(
+        (problem.kind, problem.error.reason()),
+        (ProblemKind::NoRecycleBin, Some(Reason::TooLarge))
+    );
+    assert_eq!(lab.below(r"C:\in"), ["big.iso"]);
+    job.answer(questions[0].id, Answer::Skip);
+    assert_eq!(lab.ends(&job).skipped, 1);
+    assert_eq!(lab.below(r"C:\in"), ["big.iso"]);
+}
+
+/// Somebody saves a file while it is moved to another place. What they saved has to arrive.
+#[test]
+fn a_file_that_changes_while_it_is_moved() {
+    for (cloud, changes) in [(false, 1), (false, 9), (true, 1), (true, 9)] {
+        let lab = Lab::new(true);
+        lab.file(r"C:\in\a.txt", "old");
+        let (disk, mut left) = (lab.disk.clone(), changes);
+        *lab.crowd.before_copy.lock().unwrap() = Some(Box::new(move |_| {
+            if left > 0 {
+                left -= 1;
+                disk.add_file(&at(r"C:\in\a.txt"), format!("saved, {left} to go"));
+                disk.edit(&at(r"C:\in\a.txt"), |e| {
+                    e.modified = Time::from_unix(1_700_000_000 - left * 60, 0)
+                });
+            }
+        }));
+        let to = if cloud { "s3://bucket/x/" } else { r"D:\out" };
+        let outcome = lab.run(Request::move_to([at(r"C:\in\a.txt")], at(to)));
+        let copy = outcome.results[0].clone();
+        let copy = if cloud { &lab.cloud } else { &lab.disk }.content(&copy);
+        let what = format!("cloud {cloud}, {changes} changes");
+        if changes == 1 {
+            assert_eq!(copy.unwrap(), b"saved, 0 to go", "{what}");
+            assert!(lab.text(r"C:\in\a.txt").is_none(), "{what}");
+            assert_eq!((outcome.items, outcome.problem_count), (1, 0), "{what}");
+        } else {
+            // It never stands still. So it stays where it is, and that is said.
+            assert_eq!(outcome.problems[0].kind, ProblemKind::Changed, "{what}");
+            assert!(lab.text(r"C:\in\a.txt").is_some(), "{what}");
+            assert_eq!((outcome.items, outcome.skipped), (0, 1), "{what}");
+        }
+    }
 }
 
 #[test]

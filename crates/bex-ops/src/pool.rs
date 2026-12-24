@@ -40,7 +40,8 @@ const PROBLEMS: usize = 1000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lanes {
     /// Threads for files under 1 MiB, and for everything that only touches folders. The thread that looks through the
-    /// folders helps them once it has seen everything.
+    /// folders helps them once it has seen everything. Of moves within a volume one at a time is done, whatever this
+    /// says.
     pub small: usize,
     /// Threads for larger files. 0 means that one thread at a time copies, whatever the size: for disks that have to
     /// seek.
@@ -86,6 +87,10 @@ impl Work {
 
     fn is_large(&self) -> bool {
         matches!(self, Self::Item(item) if item.is_large_copy())
+    }
+
+    fn is_rename(&self) -> bool {
+        matches!(self, Self::Item(item) if item.is_rename())
     }
 
     /// The same with a clean slate for automatic attempts.
@@ -161,6 +166,10 @@ pub(crate) struct State {
     find: Vec<Work>,
     small: VecDeque<Work>,
     large: VecDeque<Work>,
+    /// One at a time: renames in one folder wait for each other in NTFS, and the more there are, the longer. Others have
+    /// measured 43 seconds with four threads where one takes 0.6.
+    renames: VecDeque<Work>,
+    renaming: bool,
     later: BinaryHeap<Reverse<Later>>,
     pub stages: VecDeque<Stage>,
     in_order: bool,
@@ -203,6 +212,8 @@ impl State {
             find: Vec::new(),
             small: VecDeque::new(),
             large: VecDeque::new(),
+            renames: VecDeque::new(),
+            renaming: false,
             later: BinaryHeap::new(),
             stages: VecDeque::new(),
             in_order: false,
@@ -276,10 +287,19 @@ impl State {
         if work.finds() {
             self.finding += 1;
             self.find.push(work);
-        } else if work.is_large() {
-            self.large.push_back(work);
         } else {
-            self.small.push_back(work);
+            self.queue(&work).push_back(work);
+        }
+    }
+
+    /// Where work waits that finds nothing.
+    fn queue(&mut self, work: &Work) -> &mut VecDeque<Work> {
+        if work.is_large() {
+            &mut self.large
+        } else if work.is_rename() {
+            &mut self.renames
+        } else {
+            &mut self.small
         }
     }
 
@@ -321,7 +341,16 @@ impl State {
     }
 
     fn queued(&self) -> usize {
-        self.small.len() + self.large.len()
+        self.small.len() + self.large.len() + self.renames.len()
+    }
+
+    fn can_rename(&self) -> bool {
+        !self.renaming && !self.renames.is_empty()
+    }
+
+    /// Whether there may be something for a thread that waits.
+    fn is_waiting(&self) -> bool {
+        self.can_rename() || self.small.len() + self.large.len() + self.find.len() > 0
     }
 
     /// The next piece of work for a thread, if there is one it may do.
@@ -335,8 +364,9 @@ impl State {
             .is_some_and(|later| later.0.due <= Instant::now())
             && let Some(Reverse(later)) = self.later.pop()
         {
-            // Counted already.
+            // Counted already. A second rename at the same time, now and then, does no harm.
             self.running_large += usize::from(later.work.is_large());
+            self.renaming |= later.work.is_rename();
             return Some(later.work);
         }
         let one_lane = self.lanes.large == 0;
@@ -352,6 +382,13 @@ impl State {
         if role != Role::Large
             && let Some(work) = self.small.pop_front()
         {
+            return Some(work);
+        }
+        if role != Role::Large
+            && self.can_rename()
+            && let Some(work) = self.renames.pop_front()
+        {
+            self.renaming = true;
             return Some(work);
         }
         if (role != Role::Small || one_lane)
@@ -372,8 +409,8 @@ impl State {
         if self.idle > 0 || self.halted || self.in_order {
             return None;
         }
-        let small = self.small.len() + self.find.len();
-        if small > 0 && self.small_threads < self.lanes.small {
+        let small = self.can_rename() || self.small.len() + self.find.len() > 0;
+        if small && self.small_threads < self.lanes.small {
             self.small_threads += 1;
             return Some(Role::Small);
         }
@@ -392,6 +429,7 @@ impl State {
     fn take_all(&mut self) -> Vec<Work> {
         let mut works: Vec<_> = std::mem::take(&mut self.find);
         works.extend(self.small.drain(..).chain(self.large.drain(..)));
+        works.extend(self.renames.drain(..));
         works.extend(self.later.drain().map(|later| later.0.work));
         for question in self.questions.drain(..) {
             works.extend(question.work);
@@ -442,7 +480,7 @@ impl Inner {
                 Turn::Finish => return self.finish(),
                 Turn::Leave => return,
             };
-            let (large, finds) = (work.is_large(), work.finds());
+            let (large, finds, rename) = (work.is_large(), work.finds(), work.is_rename());
             if catch_unwind(AssertUnwindSafe(|| self.perform(work, role == Role::Lead))).is_err() {
                 // The hook has logged the details. The item is lost to the counters, the others are not.
                 log::error!("a step of a file operation panicked");
@@ -451,11 +489,13 @@ impl Inner {
             let mut state = self.state.lock();
             state.running -= 1;
             state.running_large -= usize::from(large);
+            state.renaming &= !rename;
             state.finding -= usize::from(finds);
             if state.finding == 0 && state.stages.is_empty() {
                 self.ctl.stats.finish_total();
             }
-            if state.idle > 0 {
+            // After a rename, this thread does the next one.
+            if state.idle > 0 && (!rename || state.nothing_left()) {
                 self.wake.notify_all();
             }
         }
@@ -477,7 +517,7 @@ impl Inner {
                 let copies_alone = state.lanes.large == 0 && role == Role::Lead && !work.finds();
                 let hire = if copies_alone { None } else { state.wanted() };
                 state.threads += usize::from(hire.is_some());
-                let more = state.idle > 0 && state.queued() + state.find.len() > 0;
+                let more = state.idle > 0 && state.is_waiting();
                 drop(state);
                 if let Some(role) = hire {
                     self.spawn(role);
@@ -512,7 +552,7 @@ impl Inner {
                             if work.finds() {
                                 state.push(work);
                             } else {
-                                state.small.push_front(work);
+                                state.queue(&work).push_front(work);
                             }
                         }
                         continue;

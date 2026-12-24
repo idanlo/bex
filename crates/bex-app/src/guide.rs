@@ -9,7 +9,7 @@ use std::{
 use bex_archive::ExtractOptions;
 use bex_core::{
     Entry, LocalPath, Location,
-    dir::{Dir, LoadState, ViewOptions},
+    dir::{Dir, ViewOptions},
     error::{Error, Result},
     job::Cancel,
 };
@@ -99,9 +99,9 @@ fn extract(
 }
 
 /// Blocks: on a worker.
-fn share(services: &Services, typed: &str, cancel: &Cancel) -> Result<String> {
-    // Which saved connection "s3://backups/nightly/db.gz" means.
-    let at = services.s3.resolve(&Location::parse(typed)?);
+fn share(services: &Services, typed: &Location, cancel: &Cancel) -> Result<String> {
+    // Which saved connection has the bucket of "s3://backups/nightly/db.gz".
+    let at = services.s3.resolve(typed);
     let day = Duration::from_secs(24 * 60 * 60);
     Ok(services.s3.place(&at)?.share_link(&at, day, cancel)?.url)
 }
@@ -275,7 +275,8 @@ fn the_examples_work() {
     let (_session, screen) = terminal();
     assert!(screen.rows()[0].text().starts_with(r"C:\Users\me> dir"));
 
-    assert!(share(&services, "s3://nobody-has-this/x", &Cancel::new()).is_err());
+    let nowhere = Location::parse("s3://nobody-has-this/x").unwrap();
+    assert!(share(&services, &nowhere, &Cancel::new()).is_err());
 }
 
 #[gpui::test]
