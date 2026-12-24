@@ -38,6 +38,11 @@ pub enum IconOf {
     /// only in the cloud, shortcuts to such files, and whatever is on a server that doesn't answer. Finding out about the
     /// server takes five seconds the first time. Icons of other items don't wait for it.
     Item(LocalPath),
+    /// A letter for a share, whichever it is. Asks no server, so that every drive can have its picture at once.
+    NetworkDrive {
+        /// Otherwise with the mark of one that is not connected.
+        connected: bool,
+    },
     /// The arrow in the corner that marks a link, alone on a transparent picture. Draw it over the icon of symbolic
     /// links and junctions. Shortcuts have it already.
     LinkArrow,

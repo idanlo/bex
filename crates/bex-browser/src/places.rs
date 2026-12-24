@@ -299,17 +299,7 @@ impl Places {
                 free_of: free_of.into(),
             }
         });
-        let (icon, icon_large) = match drive.kind {
-            // Asking for the icon of a share goes to its server, which may be off.
-            DriveKind::Network => {
-                let glyph = IconHandle::new(match drive.connected {
-                    true => IconName::MapDrive,
-                    false => IconName::Disconnect,
-                });
-                (glyph.clone(), glyph)
-            }
-            _ => self.icon_pair(IconOf::Item(drive.root.clone()), DRIVE_ICON, cx),
-        };
+        let (icon, icon_large) = self.drive_icons(&drive, cx);
         DriveInfo {
             location: Location::Local(drive.root.clone()),
             name: drive.display_name(info).into(),
@@ -324,6 +314,17 @@ impl Places {
             space,
             drive,
         }
+    }
+
+    fn drive_icons(&self, drive: &Drive, cx: &mut Context<Self>) -> (IconHandle, IconHandle) {
+        let of = match drive.kind {
+            // Asking for the icon of a share goes to its server, which may be off.
+            DriveKind::Network => IconOf::NetworkDrive {
+                connected: drive.connected,
+            },
+            _ => IconOf::Item(drive.root.clone()),
+        };
+        self.icon_pair(of, DRIVE_ICON, cx)
     }
 
     /// In the size of a list, and in the size of a tile on Home.
@@ -367,10 +368,7 @@ impl Places {
             self.drives = drives
                 .into_iter()
                 .map(|mut drive| {
-                    if drive.drive.kind != DriveKind::Network {
-                        (drive.icon, drive.icon_large) =
-                            self.icon_pair(IconOf::Item(drive.drive.root.clone()), DRIVE_ICON, cx);
-                    }
+                    (drive.icon, drive.icon_large) = self.drive_icons(&drive.drive, cx);
                     drive
                 })
                 .collect();

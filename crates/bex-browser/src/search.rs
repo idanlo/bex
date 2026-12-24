@@ -2,7 +2,7 @@
 //! the folder waits behind it as the person left it.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     ops::ControlFlow,
     sync::{
         Arc,
@@ -22,7 +22,7 @@ use bex_core::{
 use bex_settings::FolderView;
 use bex_workbench::{SearchScope, SearchState, TabEvent};
 use futures::channel::mpsc;
-use gpui::{Context, SharedString};
+use gpui::{App, AppContext as _, Context, SharedString, Window};
 use parking_lot::{Condvar, Mutex};
 
 use crate::{
@@ -99,7 +99,119 @@ impl FilesTab {
             return;
         }
         self.search = query.map(|query| query.to_owned().into());
+        self.enters_results = false;
         self.search_again(false, cx);
+    }
+
+    /// Down or Enter in the search box, which is about to give the keyboard to the list.
+    pub(crate) fn enter_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.is_none() {
+            return;
+        }
+        let tab = cx.weak_entity();
+        // The box does it when this event is over, so this has to look after that. F3 comes here too and stays in the box.
+        window.defer(cx, move |window, cx| {
+            window.defer(cx, move |window, cx| {
+                tab.update(cx, |tab, cx| {
+                    if tab.focus_handle.is_focused(window) {
+                        tab.enters_results = true;
+                        tab.select_first_result(cx);
+                    }
+                })
+                .ok();
+            });
+        });
+    }
+
+    /// Selects the first result when the keyboard has come from the search box, so that Enter opens it, and Delete, Copy
+    /// and the menu key are about it. If nothing has been found so far, as soon as something is.
+    pub(crate) fn select_first_result(&mut self, cx: &mut Context<Self>) {
+        if !self.enters_results {
+            return;
+        }
+        if self.listing.is_none() {
+            self.enters_results = false;
+            return self.choose_first_thing(cx);
+        }
+        let Some(listing) = self.ready() else {
+            return;
+        };
+        let snapshot = &listing.snapshot;
+        // Rows from before the last letter are no results.
+        let filtered = Some(snapshot.view().filter.as_str()) == self.search.as_deref();
+        if snapshot.is_empty() || !(filtered || listing.tally.is_some()) {
+            return;
+        }
+        self.enters_results = false;
+        self.change_selection(cx, |selection, snapshot| selection.select(snapshot, 0));
+        self.show_row(0);
+    }
+
+    /// The open folder, also while results are shown. A search that began before the folder had answered knows nothing of
+    /// what can be done there.
+    pub(crate) fn folder(&self) -> Option<&Listing> {
+        let behind = self.results.as_ref().map(|search| &search.folder);
+        behind.or(self.listing.as_ref())
+    }
+
+    /// An undo has changed something in these folders. What it has put back is a result again, if it was one: nobody
+    /// watches all the folders that results are in.
+    pub(crate) fn find_again(&self, folders: &[Location], cx: &App) {
+        let (Some(search), Some(listing)) = (&self.results, &self.listing) else {
+            return;
+        };
+        let matcher = self.search.as_deref().and_then(Matcher::new);
+        let done = listing.is_finished() && !listing.has_failed();
+        let Some(matcher) = matcher.filter(|_| done) else {
+            return;
+        };
+        let top = search.folder.location();
+        let mut folders = folders.to_vec();
+        folders.retain(|folder| folder.names_below(top).is_some());
+        if folders.is_empty() {
+            return;
+        }
+        let options = listing.snapshot.view().clone();
+        let (dir, cancel) = (listing.dir.downgrade(), search.walk.0.clone());
+        let backends = Shared::of(cx).services.backends.clone();
+        cx.background_spawn(async move {
+            let (mut found, mut plain) = (Vec::new(), Vec::new());
+            for folder in folders {
+                let mut here = Vec::new();
+                let listed = backends.for_location(&folder).and_then(|backend| {
+                    backend.list(&folder, &cancel, &mut |mut entries| {
+                        entries.retain(|entry| {
+                            let fits = matcher.fit(entry.name.as_ref(), &mut plain).is_some();
+                            fits && !options.hides(entry.attrs)
+                        });
+                        here.append(&mut entries);
+                        ControlFlow::Continue(())
+                    })
+                });
+                if let Err(error) = listed {
+                    log::debug!("not looked through again: {error}");
+                }
+                found.push((folder, here));
+            }
+            let Some(dir) = dir.upgrade().filter(|_| !cancel.is_cancelled()) else {
+                return;
+            };
+            let shown = dir.snapshot();
+            let slots = shown.slots().iter();
+            let there: HashSet<String> = slots
+                .filter_map(|&slot| Some(shown.location_of(slot)?.to_key()))
+                .collect();
+            for (folder, mut here) in found {
+                here.retain(|entry| {
+                    let at = folder.child(&entry.name, entry.kind);
+                    at.is_some_and(|at| !there.contains(&at.to_key()))
+                });
+                if !here.is_empty() {
+                    dir.push(Arc::new(folder), here);
+                }
+            }
+        })
+        .detach();
     }
 
     /// Shows what the search box asks for, or the folder. `read_again`: also what is in the folder itself is read again.

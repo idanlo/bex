@@ -299,7 +299,8 @@ Placeholder: "Search Downloads". In S3 it is "Filter by prefix", in a terminal "
 - Matching is on names: every word must be in the name, in any order. `*` and `?` work as usual. `.pdf` finds an extension.
 - Results replace the list, in Details, with Name, Folder, Date modified, Type and Size. Matches are highlighted. Sort is by relevance (starts with, then contains) until a header is clicked.
 - The status bar says "214 results", and while running "214 results, searching…".
-- Down or Enter goes to the first result. "Open file location" is first in a result's menu after Open.
+- Down or Enter goes to the first result and selects it, so that the next Enter opens it. "Open file location" is first in a result's menu after Open.
+- Back from a place that was opened out of the results, or from "Open file location", searches again and shows the results.
 - The chevron in the box chooses "This folder and subfolders" (default), "This folder only" or "This PC".
 - Searching inside files: later.
 

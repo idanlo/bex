@@ -315,6 +315,13 @@ impl FilesTab {
         self.page_changed(cx);
     }
 
+    pub(crate) fn choose_first_thing(&mut self, cx: &mut Context<Self>) {
+        if let Some(first) = self.things(cx).first() {
+            self.choose(first, cx);
+            self.show_thing(0);
+        }
+    }
+
     fn page_changed(&mut self, cx: &mut Context<Self>) {
         cx.emit(TabEvent::Selection);
         cx.emit(TabEvent::Status);
