@@ -218,3 +218,61 @@ impl Shell for WindowsShell {
         Ok(registration)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+
+    fn answer<T: Send + 'static>(ask: impl FnOnce(Reply<T>)) -> Result<T> {
+        let (tx, rx) = channel();
+        ask(Box::new(move |result| {
+            let _ = tx.send(result);
+        }));
+        rx.recv_timeout(Duration::from_secs(30)).expect("no answer")
+    }
+
+    #[test]
+    fn icons_have_the_size_that_was_asked_for() {
+        for size in [16, 20, 24, 32, 48, 256] {
+            for of in [
+                IconOf::Extension("txt".into()),
+                IconOf::Folder,
+                IconOf::Item(LocalPath::parse(r"C:\Windows\explorer.exe").unwrap()),
+            ] {
+                let icon = answer(|reply| WindowsIcons.icon(of.clone(), size, reply)).unwrap();
+                assert_eq!((icon.width, icon.height), (size, size), "{of:?}");
+                assert_eq!(icon.pixels.len() as u32, size * size * 4);
+                assert!(icon.pixels.as_chunks::<4>().0.iter().any(|p| p[3] == 255));
+                let again = answer(|reply| WindowsIcons.icon(of.clone(), size, reply)).unwrap();
+                assert!(Arc::ptr_eq(&icon, &again), "{of:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_item_that_is_gone_gets_the_icon_of_its_type() {
+        let gone = IconOf::Item(LocalPath::parse(r"C:\no such folder\a.exe").unwrap());
+        let gone = answer(|reply| WindowsIcons.icon(gone, 16, reply)).unwrap();
+        let class = IconOf::Extension("exe".into());
+        let class = answer(|reply| WindowsIcons.icon(class, 16, reply)).unwrap();
+        assert!(Arc::ptr_eq(&gone, &class));
+    }
+
+    #[test]
+    fn the_menu_of_a_file_and_what_can_be_made() {
+        let shell = WindowsShell::new();
+        let file = LocalPath::parse(r"C:\Windows\win.ini").unwrap();
+        let target = MenuTarget::Items(vec![file]);
+        let items = answer(|reply| shell.menu_items(target, false, reply)).unwrap();
+        for verb in ["copy", "properties"] {
+            assert!(
+                items.iter().any(|item| item.verb.as_deref() == Some(verb)),
+                "{verb}"
+            );
+        }
+        let new = answer(|reply| shell.new_items(reply)).unwrap();
+        assert!(new.iter().any(|item| &*item.extension == "zip"));
+        assert!(new.iter().all(|item| &*item.extension != "lnk"));
+    }
+}
