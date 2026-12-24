@@ -47,6 +47,7 @@ impl Provider for Folders {
         let (backend, at) = req.source.folder().ok_or(Fail::Unsupported)?;
         let mut tree = Builder::default();
         let deep = tier == Tier::Full && req.source.reach() == Reach::Local;
+        tree.totals.shallow = tier == Tier::Full && !deep;
         let mut told = Instant::now();
         let mut waiting = list(&**backend, at, None, &mut tree, &req.cancel, &mut |tree| {
             if !deep && told.elapsed() > PROGRESS {
@@ -132,9 +133,12 @@ fn list(
                 && !entry.attrs.is_link()
                 && entry.attrs.can_read_unasked()
                 && let Some(below) = at.child(entry.name.as_ref(), entry.kind)
-                && let Some(id) = id.or(parent)
             {
-                folders.push((below, id));
+                match id.or(parent) {
+                    Some(id) => folders.push((below, id)),
+                    // Too many at the top to list, so nothing would say how much is in this one.
+                    None => tree.totals.cut |= !tree.totals.shallow,
+                }
             }
         }
         batch(tree);
@@ -210,7 +214,7 @@ mod tests {
         );
         let summary = last.summary();
         assert_eq!((summary.files, summary.folders, summary.size), (3, 4, 60));
-        assert!(summary.complete && !summary.cut);
+        assert!(summary.complete && !summary.cut && !summary.shallow);
     }
 
     #[test]
@@ -218,7 +222,7 @@ mod tests {
         let far = load(&sample(), Tier::Full, Reach::Remote);
         assert_eq!(far.len(), 1);
         assert_eq!(far[0].summary().files, 1);
-        assert!(far[0].summary().complete);
+        assert!(far[0].summary().complete && far[0].summary().shallow);
         let quick = load(&sample(), Tier::Quick, Reach::Local);
         assert_eq!(quick[0].children(None).len(), 4);
         assert!(!quick[0].summary().complete);
@@ -234,6 +238,7 @@ mod tests {
         let summary = docs.last().unwrap().summary();
         assert_eq!(summary.files, 3 + MOST_BELOW as u64 + 100);
         assert_eq!(summary.size, 60 + 2 * (MOST_BELOW as u64 + 100));
+        assert!(summary.complete && !summary.cut);
         let a = &docs.last().unwrap().children(None)[0];
         assert_eq!((&*a.name, a.size), ("a", summary.size - 10));
     }

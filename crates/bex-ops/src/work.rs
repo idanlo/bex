@@ -378,6 +378,27 @@ fn mark_of(from: &Location) -> Option<ZoneMark> {
     }
 }
 
+/// Which of the two places of an item can't be reached. Windows says nothing about that, but a drive in this PC isn't it.
+fn failed_side<'a>(item: &'a Item, error: &'a Error) -> &'a Location {
+    let to = item.to.as_ref().or(item.into.as_ref());
+    let sides = item.sides.as_ref();
+    let is_remote = |at: &Location, caps: Option<Caps>| {
+        let is_share = at.local().is_some_and(|path| path.is_unc());
+        at.scheme() == Scheme::S3 || is_share || caps.is_some_and(|caps| caps.remote)
+    };
+    let from_is = is_remote(&item.from, sides.map(|sides| sides.from_caps));
+    let to = to.map(|to| (to, is_remote(to, sides.map(|sides| sides.to_caps))));
+    match (from_is, to) {
+        (true, None | Some((_, false))) => &item.from,
+        (false, Some((to, true))) => to,
+        // Both or none.
+        (_, to) => {
+            let known = error.location();
+            known.unwrap_or_else(|| to.map_or(&item.from, |(to, _)| to))
+        }
+    }
+}
+
 /// Two saved connections can lead to one server, and nothing says whether they do. Then a copy that replaces the object
 /// at the same place replaces the original: with the same content, so that only its date tells.
 fn is_one_object_perhaps(a: &Location, b: &Location) -> bool {
@@ -488,7 +509,7 @@ impl Inner {
         }
     }
 
-    fn step(&self, item: &mut Item) -> Stepped {
+    fn step(self: &Arc<Self>, item: &mut Item) -> Stepped {
         match item.act {
             Act::Start => self.start(item),
             Act::Walk => self.make_target(item),
@@ -526,6 +547,7 @@ impl Inner {
             } else {
                 Act::Remove
             };
+            self.state.lock().use_server(&item.from, &from);
             item.sides = Some(Arc::new(Sides {
                 real: from_caps.real_paths && item.from.local().is_some(),
                 from,
@@ -556,6 +578,11 @@ impl Inner {
         if is_folder && !in_place && self.is_inside(&into, &item.from) {
             let error = Error::unsupported().at(&item.from);
             return Err(Fault::of(ProblemKind::IntoItself, error));
+        }
+        {
+            let mut state = self.state.lock();
+            state.use_server(&item.from, &from);
+            state.use_server(&into, &to);
         }
         let both_local = item.from.local().is_some() && into.local().is_some();
         let sides = Sides {
@@ -877,7 +904,7 @@ impl Inner {
         }
     }
 
-    fn copy(&self, item: &mut Item) -> Stepped {
+    fn copy(self: &Arc<Self>, item: &mut Item) -> Stepped {
         let sides = item.sides()?.clone();
         let target = item.target()?.clone();
         self.check_streams(item, &sides, &target)?;
@@ -899,6 +926,20 @@ impl Inner {
                 && copied
                     .as_ref()
                     .is_err_and(|e| e.kind() != ErrorKind::AlreadyExists);
+            if copied
+                .as_ref()
+                .is_err_and(|e| e.kind() == ErrorKind::Changed)
+                && !sides.real
+                && item.changes < 2
+            {
+                // Replaced while it was read. Half of each would be neither.
+                item.changes += 1;
+                let before = item.entry.size;
+                item.entry = sides.from.stat(&item.from)?;
+                let more = item.entry.size.saturating_sub(before);
+                self.ctl.stats.add_total(0, more);
+                return Ok(Next::Again);
+            }
             copied?;
         }
         item.copied = true;
@@ -1584,8 +1625,17 @@ impl Inner {
             };
             if let Some(delay) = delay {
                 let delay = std::time::Duration::from_millis(*delay);
+                let lost = match problem.kind {
+                    ProblemKind::ConnectionLost => problem.error.location().cloned(),
+                    _ => None,
+                };
                 let work = self.tried(work);
-                return self.state.lock().push_later(work, delay);
+                let mut state = self.state.lock();
+                if let Some(lost) = lost {
+                    log::debug!("lost the connection to {lost}: {}", problem.error);
+                    state.lose(lost, self.progress());
+                }
+                return state.push_later(work, delay);
             }
             problem
         };
@@ -1657,6 +1707,10 @@ impl Inner {
                 Some(place) => error.at(&place),
                 None => error,
             },
+            ProblemKind::ConnectionLost | ProblemKind::SignIn => {
+                let place = failed_side(item, &error).clone();
+                error.at(&place)
+            }
             _ => error,
         };
         let can_elevate = kind == ProblemKind::NoPermission

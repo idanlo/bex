@@ -146,7 +146,13 @@ pub(super) fn render(
     let services = &Previews::environment(cx).services;
     let format = services.format.clone();
     let reason = info.reason.as_ref();
-    let text = reason.map(|reason| words::reason(reason, entry.as_ref(), format.as_ref()));
+    let text = reason.map(|reason| match reason {
+        // The engine does not know about the setting: to it, nobody could read the file.
+        CardReason::NoPreview | CardReason::Damaged if stage.previews.read(cx).is_turned_off() => {
+            words::OFFICE_IS_OFF.into()
+        }
+        _ => words::reason(reason, entry.as_ref(), format.as_ref()),
+    });
     let bare = picture.is_none() && stage.previews.read(cx).view().facts.is_empty();
     let picture = match picture {
         Some(picture) => poster(stage, picture, window, cx),

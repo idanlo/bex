@@ -649,7 +649,7 @@ impl ProblemsDialog {
                     .flex_1()
                     .min_w_0()
                     .type_body(&theme.fonts)
-                    .child(bex_ui::name_from_left(sentence)),
+                    .child(bex_ui::Sentence::new(sentence)),
             )
             .children(buttons)
     }
@@ -762,7 +762,7 @@ impl Render for ProblemsDialog {
                         div()
                             .pb(metrics::SPACE_XS)
                             .type_subtitle(&theme.fonts)
-                            .child(title),
+                            .child(bex_ui::Sentence::new(title)),
                     )
                     .child(
                         div()

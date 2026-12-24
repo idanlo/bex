@@ -644,6 +644,7 @@ impl Operations {
             if let Phase::Waiting { at, .. } = &row.status.phase {
                 unknown.push(at.clone());
             }
+            unknown.extend(row.status.lost.clone());
             if row.status.questions > 0 {
                 unknown.extend(row.about.to.clone());
                 unknown.extend(row.about.first.clone());

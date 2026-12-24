@@ -425,7 +425,7 @@ fn name_tip(problem: SharedString, cx: &Context<FilesTab>) -> impl IntoElement {
                     .border_color(colors.surface_stroke_color_flyout)
                     .type_list(&theme.fonts)
                     .text_color(colors.text_fill_color_primary)
-                    .child(bex_ui::name_from_left(problem)),
+                    .child(bex_ui::Sentence::new(problem)),
             ),
     )
 }

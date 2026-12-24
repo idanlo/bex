@@ -33,7 +33,7 @@ mod wtf8;
 pub use backend::{Backend, Backends, Caps, ListPlace, Meta, Sink, VolumeKey, WriteOpts};
 pub use entry::{Attrs, Entry, Extra, FileId, Kind, Time};
 pub use error::{Error, ErrorKind, Reason, Result};
-pub use job::{Cancel, JobCtl, Progress, Stats};
+pub use job::{Cancel, JobCtl, Progress, Stats, Transit};
 pub use location::{ConnId, Location, Scheme};
 pub use name::{Name, NameRef};
 pub use path::LocalPath;

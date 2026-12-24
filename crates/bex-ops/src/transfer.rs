@@ -3,7 +3,7 @@
 use std::{
     io::{Read, Write},
     ops::ControlFlow,
-    sync::mpsc,
+    sync::{Arc, mpsc},
     thread,
 };
 
@@ -31,7 +31,7 @@ const AHEAD: usize = 4;
 /// `begun` becomes true once something was written: a connection can break after the last byte, and then the file is
 /// complete at the target although this fails.
 pub(crate) fn copy(
-    job: &Inner,
+    job: &Arc<Inner>,
     item: &Item,
     sides: &Sides,
     target: &Location,
@@ -61,9 +61,10 @@ pub(crate) fn copy(
             })
         }
         // Watched, so that a request to S3 that is under way ends with the job.
-        _ => job
-            .cancel_flag()
-            .watch(|| copy_elsewhere(job, item, sides, target, &mut count)),
+        _ => job.transit.watch(|| {
+            job.cancel_flag()
+                .watch(|| copy_elsewhere(job, item, sides, target, &mut count))
+        }),
     };
     match &copied {
         // The size in the listing is what the totals were made of, also if the file has grown since.
@@ -75,7 +76,7 @@ pub(crate) fn copy(
 }
 
 fn copy_elsewhere(
-    job: &Inner,
+    job: &Arc<Inner>,
     item: &Item,
     sides: &Sides,
     target: &Location,
@@ -113,7 +114,7 @@ fn copy_elsewhere(
             return Err(Error::cancelled());
         }
     } else {
-        stream(&*sides.from, &item.from, &mut *sink, count)?;
+        stream(job, item, &*sides.from, &mut *sink, count)?;
     }
     sink.commit()?;
     finish(item, sides, target, &**to);
@@ -147,14 +148,58 @@ fn finish(item: &Item, sides: &Sides, target: &Location, to: &dyn Backend) {
     }
 }
 
-/// Reads on another thread, so that a slow reader and a slow writer don't add up.
+/// Copies the content. When the server is lost on the way, it goes on from there once the server is back, if the file is
+/// still the same one.
 fn stream(
+    job: &Arc<Inner>,
+    item: &Item,
     backend: &dyn Backend,
-    from: &Location,
     sink: &mut dyn Write,
     count: &mut dyn FnMut(u64) -> ControlFlow<()>,
 ) -> Result<()> {
-    let mut source = backend.open_read(from, None)?;
+    let from = &item.from;
+    let extra = item.entry.extra.as_ref();
+    let mut version = extra.and_then(|extra| extra.version.as_deref());
+    let listed = version.map(|version| backend.open_version(from, version, None));
+    let mut source = match listed {
+        // It was replaced since it was listed. It is copied as it is now, and nobody knows what that version is called.
+        Some(Err(e)) if e.kind() == ErrorKind::Changed => {
+            version = None;
+            backend.open_read(from, None)?
+        }
+        Some(source) => source?,
+        None => backend.open_read(from, None)?,
+    };
+    let mut done = 0;
+    loop {
+        let lost = match pass_on(source, sink, &mut done, count) {
+            Ok(()) => return Ok(()),
+            Err(Broken::Target(e)) => return Err(e),
+            Err(Broken::Source(e)) => e.or_at(from),
+        };
+        source = match version {
+            Some(version) if lost.kind() == ErrorKind::Offline && done > 0 => {
+                let rest = || backend.open_version(from, version, Some(done..u64::MAX));
+                job.reach_again(from, lost, rest)?
+            }
+            _ => return Err(lost),
+        };
+    }
+}
+
+/// Which end of a copy failed.
+enum Broken {
+    Source(Error),
+    Target(Error),
+}
+
+/// Reads on another thread, so that a slow reader and a slow writer don't add up. `done` counts what was written.
+fn pass_on(
+    mut source: Box<dyn Read + Send>,
+    sink: &mut dyn Write,
+    done: &mut u64,
+    count: &mut dyn FnMut(u64) -> ControlFlow<()>,
+) -> std::result::Result<(), Broken> {
     let (full, chunks) = mpsc::sync_channel::<Result<Vec<u8>>>(AHEAD);
     let (empty, spare) = mpsc::channel::<Vec<u8>>();
     let cancel = Cancel::current().unwrap_or_default();
@@ -175,20 +220,21 @@ fn stream(
     thread::Builder::new()
         .name("bex-fileop-read".into())
         .spawn(move || cancel.watch(read))
-        .map_err(Error::from)?;
-    let mut done = 0;
+        .map_err(|e| Broken::Target(e.into()))?;
     loop {
         // The reader ends with an empty chunk or an error. If it just vanishes, it panicked.
         let chunk = chunks
             .recv()
-            .map_err(|_| Error::other("reading stopped"))??;
+            .map_err(|_| Broken::Target(Error::other("reading stopped")))?
+            .map_err(Broken::Source)?;
         if chunk.is_empty() {
             return Ok(());
         }
-        sink.write_all(&chunk)?;
-        done += chunk.len() as u64;
-        if count(done).is_break() {
-            return Err(Error::cancelled());
+        sink.write_all(&chunk)
+            .map_err(|e| Broken::Target(e.into()))?;
+        *done += chunk.len() as u64;
+        if count(*done).is_break() {
+            return Err(Broken::Target(Error::cancelled()));
         }
         let _ = empty.send(chunk);
     }

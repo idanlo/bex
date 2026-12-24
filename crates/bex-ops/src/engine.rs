@@ -15,7 +15,7 @@ use bex_core::{
     backend::{Backends, Caps, VolumeKey},
     entry::Entry,
     error::{Error, Result},
-    job::JobCtl,
+    job::{JobCtl, Transit},
     location::Location,
 };
 use bex_platform::{FastOps, RecycleBin, Services};
@@ -404,6 +404,7 @@ impl Shared {
             keeps: Mutex::new(Some(self.clone())),
             tools: self.tools.clone(),
             ctl: JobCtl::new(),
+            transit: Transit::default(),
             state: Mutex::new(state),
             wake: Condvar::new(),
             over: Condvar::new(),
@@ -1007,6 +1008,12 @@ impl External {
     /// `Err` only when the job was cancelled.
     pub fn ask(&self, questions: Vec<Ask>) -> Result<Vec<Answer>> {
         self.job.ask_and_wait(questions)
+    }
+
+    /// Notes items that the person chose to leave out. They must not be in the totals yet.
+    pub fn skipped(&self, items: u64) {
+        self.job.ctl.stats.add_total(items, 0);
+        self.job.state.lock().skipped += items;
     }
 
     /// Notes an item that could not be done.

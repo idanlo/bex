@@ -8,7 +8,7 @@ use std::{
 };
 
 use bex_core::{
-    job::{JobCtl, Progress},
+    job::{JobCtl, Progress, Transit},
     location::Location,
     name::Name,
 };
@@ -91,8 +91,12 @@ pub struct Status {
     pub fraction: Option<f32>,
     /// Bytes per second during the last seconds. 0 for jobs that copy nothing.
     pub speed: u64,
-    /// The time left. `None` until enough is known, which takes at least a second.
+    /// The time left. `None` until enough is known, which takes at least a second, and while nothing arrives.
     pub remaining: Option<Duration>,
+    /// Something on the share or the server that can't be reached right now, while the job tries again by itself. After
+    /// some attempts it asks: [`ProblemKind::ConnectionLost`](crate::ProblemKind::ConnectionLost). A file that has arrived
+    /// in part is worth waiting for, and there it goes on trying.
+    pub lost: Option<Location>,
     /// How long it has worked, without pauses and waiting.
     pub active: Duration,
     /// Open questions.
@@ -118,6 +122,8 @@ pub(crate) struct Inner {
     pub keeps: Mutex<Option<Arc<Shared>>>,
     pub tools: Arc<Tools>,
     pub ctl: JobCtl,
+    /// What S3 has fetched ahead or not sent yet.
+    pub transit: Transit,
     pub state: Mutex<State>,
     /// Wakes the job's own threads.
     pub wake: Condvar,
@@ -156,11 +162,13 @@ impl Job {
     /// Where it is right now.
     pub fn status(&self) -> Status {
         let job = &self.0;
-        let progress = job.ctl.stats.read();
-        let (phase, active, skipped, skipped_bytes, questions, problems) = {
-            let state = job.state.lock();
+        let progress = job.progress();
+        let (phase, lost, silent, active, skipped, skipped_bytes, questions, problems) = {
+            let mut state = job.state.lock();
             (
                 state.public_phase(&job.ctl),
+                state.lost(progress),
+                state.out_of_reach(),
                 state.active(),
                 state.skipped,
                 state.skipped_bytes,
@@ -175,7 +183,12 @@ impl Job {
             items_total: progress.items_total.saturating_sub(skipped),
             ..progress
         };
-        if phase == Phase::Running {
+        // One of several connections can be lost while the others go on.
+        let lost = lost
+            .or_else(|| silent.filter(|_| eta.is_silent()))
+            .filter(|_| phase == Phase::Running);
+        let is_moving = phase == Phase::Running && lost.is_none();
+        if is_moving {
             eta.sample(Instant::now(), left);
         } else {
             eta.interrupt();
@@ -188,20 +201,19 @@ impl Job {
                 let done = weight(left.bytes_done, left.items_done);
                 Some(if total > 0.0 {
                     (done / total).min(1.0) as f32
+                } else if progress.items_total > 0 {
+                    1.0 // the rest was skipped
                 } else {
-                    1.0
+                    0.0 // not even the first item could be looked at yet
                 })
             }
             _ => None,
         };
         Status {
-            remaining: (phase == Phase::Running).then(|| eta.remaining()).flatten(),
-            speed: if phase == Phase::Running {
-                eta.bytes_per_second()
-            } else {
-                0
-            },
+            remaining: is_moving.then(|| eta.remaining()).flatten(),
+            speed: if is_moving { eta.bytes_per_second() } else { 0 },
             phase,
+            lost,
             progress,
             skipped,
             fraction,
@@ -432,6 +444,16 @@ impl fmt::Debug for Job {
 }
 
 impl Inner {
+    /// How far it is, for whoever looks.
+    pub fn progress(&self) -> Progress {
+        let read = self.ctl.stats.read();
+        let done = read.bytes_done.saturating_add_signed(self.transit.get());
+        Progress {
+            bytes_done: done.min(read.bytes_total.max(read.bytes_done)),
+            ..read
+        }
+    }
+
     /// Tells whoever listens that something other than the counters has changed.
     pub fn changed(self: &Arc<Self>) {
         self.over.notify_all();

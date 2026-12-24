@@ -6,17 +6,18 @@ use bex_core::{Error, ErrorKind, Kind, Location, Time, backend::Backends};
 use bex_platform::{Format, Places, VolumeInfo};
 use bex_scan::{NodeId, Phase, Saved, Scan, Show, SizeBy, Status};
 use bex_ui::{
-    ActiveTheme as _, Button, ControlExt as _, IconName, IconSource, TypeExt as _, metrics,
-    name_from_left,
+    ActiveTheme as _, Button, ControlExt as _, IconName, IconSource, Sentence, TypeExt as _,
+    metrics,
 };
 use bex_workbench::{
-    Address, BarItem, BarMenu, CommandBarLayout, CommandScope, Crumb, History, HistoryEntry,
-    MenuEntry, MenuItem, MenuItemKind, MenuOptions, NavigateTo, Navigation, OpenIn, Placement,
-    SelectedItem, StatusText, TabEvent, TabItem, TabRequest, TabSelection, Workbench, show_menu,
+    Address, BarItem, BarMenu, Command, CommandBarLayout, CommandScope, Crumb, Dialog,
+    DialogAnswer, History, HistoryEntry, MenuEntry, MenuItem, MenuItemKind, MenuOptions,
+    NavigateTo, Navigation, OpenIn, Placement, SelectedItem, StatusText, TabEvent, TabItem,
+    TabRequest, TabSelection, Workbench, show_dialog, show_menu,
 };
 use futures::{StreamExt as _, channel::mpsc};
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    Action, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, Role,
     SharedString, StyleRefinement, Styled as _, Task, WeakEntity, Window, canvas, div,
     prelude::FluentBuilder as _, px,
@@ -139,6 +140,10 @@ pub struct StorageTab {
     is_gone: bool,
 
     picked: Option<Picked>,
+    /// Finds out whether deleting the selected item needs a question.
+    asking: Option<Task<()>>,
+    /// The item that the person said to delete although not all of it is on the screen.
+    agreed: Option<Location>,
     /// What to select once the board is there.
     pick_next: Option<Next>,
     is_active: bool,
@@ -255,6 +260,8 @@ impl StorageTab {
             is_stale: false,
             is_gone: false,
             picked: None,
+            asking: None,
+            agreed: None,
             pick_next,
             is_active: false,
             is_wide: true,
@@ -579,7 +586,7 @@ impl StorageTab {
         cx.notify();
     }
 
-    /// The selected item in a new tree.
+    /// The selected item on a new board, if it is still shown there.
     fn find_picked(&mut self, board: &Board) -> Option<NodeId> {
         if let Some(next) = &self.pick_next {
             let found = match next {
@@ -589,19 +596,23 @@ impl StorageTab {
                     folder.map(|folder| board.shown_for(folder))
                 }
             };
-            if found.is_some() {
+            if let Some(found) = found {
                 self.pick_next = None;
-                return found;
+                return Some(found).filter(|found| board.shows(*found));
             }
             if self.is_in(&Phase::Done) {
                 self.pick_next = None;
             }
         }
         let picked = self.picked.as_ref()?;
-        if picked.generation == board.tree.generation() && board.tree.is_live(picked.node) {
-            return Some(picked.node);
-        }
-        board.tree.find(&picked.item.location)
+        let is_same_tree = picked.generation == board.tree.generation();
+        let found = if is_same_tree && board.tree.is_live(picked.node) {
+            Some(picked.node)
+        } else {
+            board.tree.find(&picked.item.location)
+        };
+        // A filter, another list or a new tree can hide what was selected.
+        found.filter(|found| board.shows(*found))
     }
 
     /// Room on the drive, when all of it is shown.
@@ -707,6 +718,8 @@ impl StorageTab {
         }
         self.picked = picked;
         if !same {
+            self.asking = None;
+            self.agreed = None;
             cx.emit(TabEvent::Selection);
         }
     }
@@ -824,6 +837,86 @@ impl StorageTab {
         }
     }
 
+    /// "Delete" goes to whoever has the files, after a question if it takes what the person can't see: the files that the
+    /// filter hides in a folder, or an item without a tile or a row on the screen.
+    fn on_delete(
+        &mut self,
+        action: &dyn Action,
+        for_good: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let board = self.picture.read(cx).board().cloned();
+        let (Some(picked), Some(board)) = (&self.picked, board) else {
+            return cx.propagate();
+        };
+        let (node, item) = (picked.node, picked.item.location.clone());
+        let agreed = self.agreed.take();
+        let has_hidden = board.is_filtered() && board.tree.is_folder(node);
+        // For good is only after a question that has the name in it.
+        let is_unseen = !for_good && !self.is_on_screen(node, &board, cx);
+        if !has_hidden && !is_unseen || agreed.is_some_and(|agreed| agreed.is_same(&item)) {
+            return cx.propagate();
+        }
+        let (action, format) = (action.boxed_clone(), self.format.clone());
+        let question = cx.background_spawn(async move {
+            let name = board.tree.display(node);
+            let hidden = has_hidden.then(|| board.hidden_in(node));
+            match hidden.filter(|hidden| hidden.files > 0) {
+                Some(hidden) => Some(text::delete_all_of(&name, hidden, &*format)),
+                None if is_unseen => {
+                    let folder = board.tree.parent(node).unwrap_or(NodeId::ROOT);
+                    Some(text::delete_unseen(&name, &board.path_of(folder)))
+                }
+                None => None,
+            }
+        });
+        self.asking = Some(cx.spawn_in(window, async move |this, cx| {
+            let question = question.await;
+            this.update_in(cx, |this, window, cx| {
+                let Some((title, message)) = question else {
+                    return this.delete(item, &*action, window, cx);
+                };
+                let this = cx.weak_entity();
+                let dialog = Dialog::new("delete", title, "Delete")
+                    .message(message)
+                    .start_on_cancel()
+                    .for_tab(cx.entity_id())
+                    .on_answer(move |answer, window, cx| {
+                        if answer == DialogAnswer::Primary {
+                            this.update(cx, |this, cx| this.delete(item, &*action, window, cx))
+                                .ok();
+                        }
+                    });
+                show_dialog(dialog, window, cx);
+            })
+            .ok();
+        }));
+    }
+
+    /// Lets a deletion go on, unless something else was selected in the meantime.
+    fn delete(
+        &mut self,
+        item: Location,
+        action: &dyn Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .picked()
+            .is_some_and(|picked| picked.location.is_same(&item))
+        {
+            self.agreed = Some(item);
+            Workbench::run(action, window, cx);
+        }
+    }
+
+    /// Whether an item has a tile or a row that is there now. A narrow window has no room for the list, and a small map
+    /// has none for the smallest tiles.
+    fn is_on_screen(&self, node: NodeId, board: &Board, cx: &App) -> bool {
+        self.map.read(cx).has_tile(node, &board.tree) || self.is_wide && board.has_row(node)
+    }
+
     pub(crate) fn items_deleted(&self, items: Arc<[Location]>) {
         if let Some(run) = &self.run {
             run.scan.remove_places(items);
@@ -924,7 +1017,7 @@ impl StorageTab {
                     .control("storage.message", Role::Label, first.clone())
                     .text_center()
                     .text_color(colors.text_fill_color_primary)
-                    .child(name_from_left(first.into())),
+                    .child(Sentence::new(first)),
             )
             .children(second.map(|second| {
                 div()
@@ -1194,6 +1287,11 @@ impl TabItem for StorageTab {
             crumbs,
             text: place.to_string().into(),
         })
+    }
+
+    /// The map and the list of the largest items need the width, and Quick Look shows what is in a tile.
+    fn has_preview_pane(&self) -> bool {
+        false
     }
 
     fn navigation(&self, _: &App) -> Navigation {
@@ -1482,6 +1580,24 @@ impl Render for StorageTab {
             .on_action(cx.listener(Self::on_rescan_folder))
             .on_action(cx.listener(Self::on_open_folder))
             .on_action(cx.listener(Self::on_open_location))
+            .map(|page| {
+                let commands = [("files.delete", false), ("files.delete_permanently", true)];
+                commands.into_iter().fold(page, |page, (id, for_good)| {
+                    // Another crate has them, so their types aren't known here.
+                    let Some(command) = Command::find(id, cx) else {
+                        return page;
+                    };
+                    let this = cx.weak_entity();
+                    page.on_boxed_action(command.action(), move |action, window, cx| {
+                        let asked = this.update(cx, |this, cx| {
+                            this.on_delete(action, for_good, window, cx);
+                        });
+                        if asked.is_err() {
+                            cx.propagate();
+                        }
+                    })
+                })
+            })
             .p(metrics::SPACE_L)
             .pt(metrics::SPACE_M)
             .flex()

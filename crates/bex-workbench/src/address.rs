@@ -374,7 +374,7 @@ impl Render for AddressList {
                 .control(id, role, text.clone())
                 .py(metrics::SPACE_S)
                 .px(metrics::SPACE_M)
-                .child(text.clone())
+                .child(bex_ui::Sentence::new(text.clone()))
         };
         let content = match &self.content {
             ListContent::Suggestions(suggestions) => div()

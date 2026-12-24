@@ -8,10 +8,16 @@ use std::rc::Rc;
 use bex_core::{Location, dir::LoadState, error::Error};
 use bex_ops::{OnConflict, Request};
 use bex_platform::{KnownFolder, OpenAs};
-use bex_workbench::{Address, CommandScope, MenuEntry, TabItem as _};
+use bex_workbench::{Address, CommandScope, MenuEntry, TabEvent, TabItem as _};
 use gpui::{App, AppContext as _, Context, Entity, PathPromptOptions, SharedString, Window};
 
-use crate::{shared::Shared, tab::FilesTab, work::Then};
+use crate::{
+    listing::Listing,
+    objects::{Stands, what_is_at},
+    shared::Shared,
+    tab::FilesTab,
+    work::Then,
+};
 
 /// What a crate says about its own places. Everything is asked on the main thread, and `None` means: not mine.
 pub trait Elsewhere {
@@ -187,13 +193,79 @@ impl FilesTab {
                     this.update(cx, |tab, cx| match made {
                         Ok(folder) => {
                             let request = Request::copy([at], Location::Local(folder));
-                            tab.start(request, Then::Open(how), window, cx);
+                            tab.start(request, Then::OpenCopy(how), window, cx);
                         }
                         Err(error) => tab.could_not_open(&at, &error, window, cx),
                     })
                     .ok();
                 })
                 .ok();
+        })
+        .detach();
+    }
+
+    /// S3 lists the address of an object as an empty folder, and one that leads to nothing as well. So the server is
+    /// asked what is there: an object is shown in its folder, and nothing is called that.
+    pub(crate) fn look_at_address(&mut self, cx: &mut Context<Self>) {
+        let at = self.place().clone();
+        let is_address = matches!(&at, Location::S3 { key, .. } if !key.is_empty());
+        let listed = |listing: &Listing| {
+            let failed = matches!(listing.snapshot.state(), LoadState::Failed(_));
+            !failed && listing.snapshot.is_empty() && listing.location() == &at
+        };
+        if !is_address || !self.ready().is_some_and(listed) || self.results.is_some() {
+            return;
+        }
+        let backends = Shared::of(cx).services.backends.clone();
+        let asked = at.clone();
+        let found = cx.background_spawn(async move { what_is_at(&backends, &asked) });
+        cx.spawn(async move |this, cx| {
+            let found = found.await;
+            this.update(cx, |tab, cx| {
+                if tab.place() != &at || tab.results.is_some() {
+                    return; // the person has gone on
+                }
+                match found {
+                    Ok(Stands::Object) => {
+                        if let (Some(folder), Some(name)) = (at.parent(), at.file_name()) {
+                            tab.go_instead(folder, name, cx);
+                        }
+                    }
+                    Ok(Stands::Nothing) => {
+                        if let Some(listing) = &mut tab.listing {
+                            listing.nothing_there = true;
+                            cx.notify();
+                        }
+                    }
+                    Ok(Stands::Folder) => {}
+                    Err(error) => log::debug!("can't tell what is at an address: {error}"),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Opens the copy of an object that was downloaded for it. A program says that it saved a file, and not where: so
+    /// this one can't be changed, the program has to say so, and the status bar says what it is.
+    pub(crate) fn open_copy(&mut self, copy: Location, how: OpenAs, cx: &mut Context<Self>) {
+        let Some(path) = copy.local().map(bex_core::LocalPath::to_path_buf) else {
+            return;
+        };
+        let locked = cx.background_spawn(async move { crate::extract::make_read_only(&path) });
+        cx.spawn(async move |this, cx| {
+            let locked = locked.await;
+            this.update(cx, |tab, cx| {
+                tab.in_window(cx, move |tab, window, cx| match locked {
+                    Ok(()) => {
+                        tab.opened_copy = Some(crate::words::opened_copy(&copy.title()));
+                        cx.emit(TabEvent::Status);
+                        tab.open_file(copy, how, window, cx);
+                    }
+                    Err(error) => tab.could_not_open(&copy, &error, window, cx),
+                });
+            })
+            .ok();
         })
         .detach();
     }
