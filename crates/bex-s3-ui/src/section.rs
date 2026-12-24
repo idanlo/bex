@@ -76,7 +76,7 @@ impl S3Section {
             match event {
                 PlacesEvent::Saved(saved) => section.forget(&saved.conn, &places, cx),
                 PlacesEvent::Removed(conn) => section.forget(conn, &places, cx),
-                PlacesEvent::Reach => {}
+                PlacesEvent::Reach | PlacesEvent::Fetching(_) => {}
             }
             cx.notify();
         });

@@ -62,25 +62,31 @@ impl Elsewhere for S3Words {
         let trouble = bex_s3_ui::trouble(error, at, Action::List, cx)?;
         Some(Trouble {
             text: trouble.text.to_string(),
-            buttons: trouble.remedies.iter().map(|r| r.label()).collect(),
+            buttons: trouble.remedies.iter().map(|r| trouble.label(*r)).collect(),
         })
     }
 
     fn answer(
         &self,
         button: usize,
+        name: &str,
         error: &Error,
         at: &Location,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        let trouble = bex_s3_ui::trouble(error, at, Action::List, cx);
-        match trouble.and_then(|trouble| trouble.remedies.get(button).copied()) {
+        let Some(trouble) = bex_s3_ui::trouble(error, at, Action::List, cx) else {
+            return false;
+        };
+        match trouble.remedies.get(button).copied() {
+            // Another copy may have met another certificate just now. The name of the server that Bex would ask is on the
+            // button, and nobody has agreed to another one.
+            Some(remedy) if trouble.label(remedy) != name => true,
             Some(Remedy::OpenTerminal) => {
                 bex_terminal_ui::open(None, None, OpenIn::NewTab, window, cx);
                 true
             }
-            Some(remedy) => bex_s3_ui::follow(remedy, at, window, cx),
+            Some(remedy) => bex_s3_ui::follow(&trouble, remedy, at, window, cx),
             None => false,
         }
     }
@@ -116,7 +122,10 @@ fn follow_s3(cx: &mut App) {
                         tab.update(cx, |tab, cx| tab.refresh(cx));
                     }
                 }
-                PlacesEvent::Removed(_) => {}
+                PlacesEvent::Fetching(about) if about == conn => {
+                    tab.update(cx, |_, cx| cx.notify());
+                }
+                PlacesEvent::Removed(_) | PlacesEvent::Fetching(_) => {}
             }
         }
     })

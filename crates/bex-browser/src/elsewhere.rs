@@ -30,10 +30,12 @@ pub trait Elsewhere {
     /// Why the place can't be listed.
     fn trouble(&self, error: &Error, at: &Location, cx: &App) -> Option<Trouble>;
 
-    /// A button of [`Trouble::buttons`] was pressed. False when all that helps is to try again.
+    /// The button of [`Trouble::buttons`] with this number and this name was pressed. False when all that helps is to try
+    /// again. If the button has another name by now, nobody pressed that one.
     fn answer(
         &self,
         button: usize,
+        name: &str,
         error: &Error,
         at: &Location,
         window: &mut Window,
@@ -48,7 +50,7 @@ pub trait Elsewhere {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Trouble {
     pub text: String,
-    pub buttons: Vec<&'static str>,
+    pub buttons: Vec<SharedString>,
 }
 
 /// Puts in what the lists ask about places that are neither on a disk nor in an archive.

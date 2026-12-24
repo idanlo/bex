@@ -3,23 +3,26 @@
 //! Trusting is only possible here, in front of the certificate. What is remembered is the value that is drawn: no
 //! connection is made in between, in which a server could show another one.
 
-use std::sync::Arc;
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use bex_core::entry::Time;
 use bex_platform::Format;
-use bex_s3::{CertificateFault, Found, ServerCertificate, Step};
-use bex_settings::{AcceptedCertificate, Connection, Connections};
+use bex_s3::{CertificateFault, Found, Offer, Origin, ServerCertificate, Step};
+use bex_settings::{AcceptedCertificate, Connection, Connections, FetchedCertificate};
 use bex_ui::{
     ActiveTheme as _, Button, ControlExt as _, IconButton, IconName, TypeExt as _, metrics,
 };
-use bex_workbench::{Dialog, DialogAnswer, show_dialog};
+use bex_workbench::{Dialog, DialogAnswer, actions::Dismiss, show_dialog};
 use gpui::{
     App, AppContext as _, ClipboardItem, ClipboardKind, Context, Div, FocusHandle, IntoElement,
     ParentElement as _, Pixels, Render, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 
-use crate::{details, explain::list};
+use crate::{
+    details,
+    explain::{self, Remedy, list},
+};
 
 const LABEL_WIDTH: Pixels = px(112.);
 /// So many bytes of a fingerprint are in a line: half of it.
@@ -36,13 +39,17 @@ const FILE: &str = "If IT gave you a file with the certificates above this one, 
 const MOST_STEPS: usize = 6;
 
 /// What somebody decided in front of a certificate. Nothing, if they only closed it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Decision {
     /// To trust this one.
     Trust,
     /// To trust whoever issued it, from a file.
     ChooseFile,
+    /// To ask the server that this names for the certificate that is missing above it. That trusts nobody.
+    Fetch(Offer),
 }
+
+type Decide = Box<dyn FnOnce(Decision, &mut Window, &mut App)>;
 
 /// What this PC knows about an address that now shows a certificate which is refused.
 #[derive(Clone, Debug, PartialEq)]
@@ -133,8 +140,12 @@ pub(crate) fn show(
     lines.extend(known.before().map(|before| before_line(before, format)));
     let view = cx.new(|_| Details { lines, changed });
     let fingerprint = certificate.fingerprint();
+    let decide: Rc<RefCell<Option<Decide>>> = Rc::new(RefCell::new(Some(Box::new(on_decision))));
     let decisive = cx.new(|cx| Decisive {
         fingerprint,
+        offer: explain::offer(&certificate),
+        fetch: cx.focus_handle().tab_index(0).tab_stop(true),
+        decide: decide.clone(),
         copy: cx.focus_handle().tab_index(0).tab_stop(true),
         certificate,
         said,
@@ -150,10 +161,16 @@ pub(crate) fn show(
         .secondary("Choose file\u{2026}")
         // Enter alone must not trust anybody.
         .start_on_cancel()
-        .on_answer(move |answer, window, cx| match answer {
-            DialogAnswer::Primary => on_decision(Decision::Trust, window, cx),
-            DialogAnswer::Secondary => on_decision(Decision::ChooseFile, window, cx),
-            DialogAnswer::Cancel => {}
+        .on_answer(move |answer, window, cx| {
+            let decision = match answer {
+                DialogAnswer::Primary => Decision::Trust,
+                DialogAnswer::Secondary => Decision::ChooseFile,
+                DialogAnswer::Cancel => return,
+            };
+            let decide = decide.take();
+            if let Some(decide) = decide {
+                decide(decision, window, cx);
+            }
         });
     show_dialog(dialog, window, cx);
 }
@@ -200,20 +217,21 @@ fn lines(certificate: &ServerCertificate, now: Time, format: &dyn Format) -> Vec
     lines.push(("reason", "Windows' reason", reasons.join(" ").into()));
     let steps = certificate.evidence.steps();
     if steps.len() > 1 {
-        lines.push(("chain", "Issued through", way_up(&steps).into()));
+        lines.push(("chain", "Issued through", way_up(&steps, format).into()));
     }
     lines
 }
 
 /// Who vouches for whom, from the server up, and where each certificate came from. What IT has to install is in the last
 /// line. In quotation marks like the other names.
-fn way_up(steps: &[Step]) -> String {
+fn way_up(steps: &[Step], format: &dyn Format) -> String {
     let line = |step: &Step| {
         let place = match step.found {
-            Found::Sent => "sent by the server",
-            Found::Chosen => "from the chosen file",
-            Found::Store(_) | Found::Windows => "found in Windows",
-            Found::Nowhere => "missing on this PC",
+            Found::Sent => "sent by the server".into(),
+            Found::Chosen => "from the chosen file".into(),
+            Found::Store(_) | Found::Windows => "found in Windows".into(),
+            Found::Fetched => fetched_from(&step.origin.clone().unwrap_or_default(), format),
+            Found::Nowhere => String::from("missing on this PC"),
         };
         match &*step.name {
             "" => format!("One without a name: {place}"),
@@ -285,9 +303,90 @@ pub(crate) fn in_words(
     }
 }
 
+/// "fetched from pki.company.local on 24 Dec 2026".
+fn fetched_from(origin: &Origin, format: &dyn Format) -> String {
+    let from = match &*origin.host {
+        "" => "the network",
+        host => host,
+    };
+    match origin.on {
+        Some(on) => format!(
+            "fetched from {from} on {}",
+            format.date(Time::from_unix(on, 0))
+        ),
+        None => format!("fetched from {from}"),
+    }
+}
+
+/// A certificate that is saved with a location, each with a row and "Forget" in its settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Kept {
+    /// One of a server, which somebody trusts.
+    Accepted(AcceptedCertificate),
+    /// One of an issuer, which nobody trusts for being here.
+    Fetched(FetchedCertificate),
+}
+
+/// Those of a location, each with its number among those of its kind.
+pub(crate) fn kept(
+    accepted: &[AcceptedCertificate],
+    fetched: &[FetchedCertificate],
+) -> Vec<(usize, Kept)> {
+    let accepted = accepted.iter().cloned().map(Kept::Accepted).enumerate();
+    let fetched = fetched.iter().cloned().map(Kept::Fetched).enumerate();
+    accepted.chain(fetched).collect()
+}
+
+impl Kept {
+    /// The automation id of its row. "Forget" has `.forget` behind it.
+    pub fn id(&self, index: usize) -> String {
+        match self {
+            Self::Accepted(_) => format!("s3.accepted:{index}"),
+            Self::Fetched(_) => format!("s3.fetched:{index}"),
+        }
+    }
+
+    /// The name of its row.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Accepted(_) => "Trusted certificate",
+            Self::Fetched(_) => "Fetched certificate",
+        }
+    }
+
+    pub fn in_short(&self, format: &dyn Format) -> String {
+        match self {
+            Self::Accepted(accepted) => in_short(accepted, format),
+            Self::Fetched(fetched) => {
+                let origin = Origin::of(fetched);
+                let from = fetched_from(&origin, format);
+                match &*origin.name {
+                    "" => format!("One without a name, {from}"),
+                    name => format!("\u{201C}{name}\u{201D}, {from}"),
+                }
+            }
+        }
+    }
+
+    pub fn in_full(&self, format: &dyn Format) -> String {
+        match self {
+            Self::Accepted(accepted) => in_full(accepted, format),
+            Self::Fetched(fetched) => {
+                let origin = Origin::of(fetched);
+                let from = fetched_from(&origin, format);
+                format!(
+                    "Bex {from}, because somebody asked for it. It helps Windows to check the server, and nobody is trusted because of it. Address: {}. SHA-256 {}",
+                    origin.from,
+                    bex_s3::fingerprint(&origin.sha256)
+                )
+            }
+        }
+    }
+}
+
 /// How a trusted certificate is called in the location's settings: whose it is, and enough of the fingerprint to tell it
 /// from another.
-pub(crate) fn in_short(accepted: &AcceptedCertificate, format: &dyn Format) -> String {
+fn in_short(accepted: &AcceptedCertificate, format: &dyn Format) -> String {
     let address = accepted.address.trim_start_matches("https://");
     let address = address.strip_suffix(":443").unwrap_or(address);
     let print = bex_s3::fingerprint(accepted.sha256.get(..16).unwrap_or(&accepted.sha256));
@@ -298,7 +397,7 @@ pub(crate) fn in_short(accepted: &AcceptedCertificate, format: &dyn Format) -> S
 }
 
 /// The same with everything that is known, for a tooltip or a screen reader.
-pub(crate) fn in_full(accepted: &AcceptedCertificate, format: &dyn Format) -> String {
+fn in_full(accepted: &AcceptedCertificate, format: &dyn Format) -> String {
     let on = accepted.accepted_on.map_or_else(String::new, |on| {
         format!(" on {}", format.date(Time::from_unix(on, 0)))
     });
@@ -327,6 +426,23 @@ struct Decisive {
     said: String,
     copied: bool,
     copy_details: FocusHandle,
+    /// Whom Bex could ask for the certificate that is missing above this one.
+    offer: Option<Offer>,
+    fetch: FocusHandle,
+    decide: Rc<RefCell<Option<Decide>>>,
+}
+
+impl Decisive {
+    /// Closes the certificate, and asks the server whose name is on the button.
+    fn press_fetch(&mut self, offer: Offer, window: &mut Window, cx: &mut Context<Self>) {
+        let decide = self.decide.take();
+        window.dispatch_action(Box::new(Dismiss), cx);
+        window.defer(cx, move |window, cx| {
+            if let Some(decide) = decide {
+                decide(Decision::Fetch(offer), window, cx);
+            }
+        });
+    }
 }
 
 /// In two lines, broken between bytes.
@@ -429,24 +545,36 @@ impl Render for Decisive {
                     .child(MEANING),
             )
             .child(
-                div().flex().child(
-                    Button::new(
-                        "s3.certificate.details",
-                        if self.copied {
-                            "Details copied"
-                        } else {
-                            "Copy details"
-                        },
-                    )
-                    .track_focus(&self.copy_details)
-                    .on_press(cx.listener(|this, _, _, cx| {
-                        let shown = &this.certificate;
-                        let evidence = Some(shown.evidence.clone());
-                        details::copy(evidence, shown.address.clone(), this.said.clone(), cx);
-                        this.copied = true;
-                        cx.notify();
-                    })),
-                ),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(metrics::SPACE_S)
+                    .children(self.offer.clone().map(|offer| {
+                        let label = Remedy::FetchCertificate.label(Some(&offer));
+                        Button::new("s3.certificate.fetch", label)
+                            .track_focus(&self.fetch)
+                            .on_press(cx.listener(move |this, _, window, cx| {
+                                this.press_fetch(offer.clone(), window, cx);
+                            }))
+                    }))
+                    .child(
+                        Button::new(
+                            "s3.certificate.details",
+                            if self.copied {
+                                "Details copied"
+                            } else {
+                                "Copy details"
+                            },
+                        )
+                        .track_focus(&self.copy_details)
+                        .on_press(cx.listener(|this, _, _, cx| {
+                            let shown = &this.certificate;
+                            let evidence = Some(shown.evidence.clone());
+                            details::copy(evidence, shown.address.clone(), this.said.clone(), cx);
+                            this.copied = true;
+                            cx.notify();
+                        })),
+                    ),
             )
     }
 }

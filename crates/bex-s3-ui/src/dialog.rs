@@ -7,8 +7,8 @@ use std::{
 
 use bex_core::job::Cancel;
 use bex_platform::Secret;
-use bex_s3::{Evidence, ServerCertificate, Tested};
-use bex_settings::{AcceptedCertificate, Connection, Trust};
+use bex_s3::{Evidence, Fetched, Offer, ServerCertificate, Tested, Verdict};
+use bex_settings::{AcceptedCertificate, Connection, FetchedCertificate, Trust};
 use bex_ui::{
     ActiveTheme as _, Button, Checkbox, ControlExt as _, Icon, IconButton, IconName, Label,
     ProgressBar, Scrollbar, TextField, TextFieldEvent, Theme, TooltipExt as _, TooltipPlacement,
@@ -28,7 +28,7 @@ use gpui::{
 };
 
 use crate::{
-    certificate::{self, Decision},
+    certificate::{self, Decision, Kept},
     combo::{Chosen, ComboBox},
     details,
     explain::{self, Diagnosis, Remedy},
@@ -63,9 +63,9 @@ enum Outcome {
     Works(SharedString),
     Fails {
         text: SharedString,
-        /// The main one first, and two at most.
+        /// The main one first, and three at most.
         remedies: Vec<Remedy>,
-        /// For [`Remedy::ShowCertificate`].
+        /// For [`Remedy::ShowCertificate`] and [`Remedy::FetchCertificate`].
         certificate: Option<Arc<ServerCertificate>>,
         /// For [`Remedy::CopyDetails`].
         evidence: Option<Arc<Evidence>>,
@@ -102,8 +102,8 @@ struct Stops {
     reveal: FocusHandle,
     path_style: FocusHandle,
     forget_certificate: FocusHandle,
-    remedies: [FocusHandle; 2],
-    /// "Forget", one for each trusted certificate.
+    remedies: [FocusHandle; 3],
+    /// "Forget", one for each certificate that is kept.
     forget: Vec<FocusHandle>,
     primary: FocusHandle,
     test: FocusHandle,
@@ -121,6 +121,9 @@ pub(crate) struct LocationDialog {
     path_style: bool,
     trust: Trust,
     accepted: Vec<AcceptedCertificate>,
+    fetched: Vec<FetchedCertificate>,
+    /// What to say in front of the next test that goes well: that a certificate was fetched for it.
+    completed: Option<String>,
     secret_shown: bool,
     /// The person gave it a name, which stays whatever the bucket is called.
     name_typed: bool,
@@ -234,6 +237,8 @@ impl LocationDialog {
             path_style: form.path_style,
             trust: form.trust.clone(),
             accepted: form.accepted.clone(),
+            fetched: form.fetched.clone(),
+            completed: None,
             endpoint_before: form.endpoint.clone().into(),
             bucket_before: form.bucket.clone().into(),
             start: form,
@@ -248,7 +253,7 @@ impl LocationDialog {
                 reveal: stop(cx),
                 path_style: stop(cx),
                 forget_certificate: stop(cx),
-                remedies: [stop(cx), stop(cx)],
+                remedies: [stop(cx), stop(cx), stop(cx)],
                 forget: Vec::new(),
                 primary: stop(cx),
                 test: stop(cx),
@@ -314,6 +319,7 @@ impl LocationDialog {
             path_style: self.path_style,
             trust: self.trust.clone(),
             accepted: self.accepted.clone(),
+            fetched: self.fetched.clone(),
             ..self.start.clone()
         }
     }
@@ -579,6 +585,11 @@ impl LocationDialog {
         let then_save = self.working.take().is_some_and(|working| working.then_save);
         // The answer takes room from the fields, and must not cover the one with the keyboard.
         self.focused_row = None;
+        let completed = self.completed.take();
+        let after = |text: String| match completed {
+            Some(completed) => format!("{completed} {text}").into(),
+            None => text.into(),
+        };
         match result {
             Ok(found) => {
                 // Asking the server for it again at each start would be a detour.
@@ -588,7 +599,7 @@ impl LocationDialog {
                         field.set_text(found.region, cx);
                     });
                 }
-                self.outcome = Some(Outcome::Works(found.text.into()));
+                self.outcome = Some(Outcome::Works(after(found.text)));
                 self.tried = Some(form.clone());
                 if then_save {
                     self.save(form, window, cx);
@@ -596,7 +607,7 @@ impl LocationDialog {
             }
             Err(diagnosis) => {
                 self.outcome = Some(Outcome::Fails {
-                    text: diagnosis.text.into(),
+                    text: after(diagnosis.text),
                     remedies: diagnosis.remedies,
                     certificate: diagnosis.certificate,
                     evidence: diagnosis.evidence,
@@ -647,6 +658,11 @@ impl LocationDialog {
         // The button may be gone soon, and the keyboard with it. What opens now gives it back to this one.
         window.focus(&self.stops.test, cx);
         match remedy {
+            Remedy::FetchCertificate => {
+                if let Some(offer) = self.offer() {
+                    self.fetch(offer, window, cx);
+                }
+            }
             Remedy::ShowCertificate => self.show_certificate(window, cx),
             Remedy::UsePlainHttp => {
                 let endpoint = self.fields.endpoint.read(cx).text().clone();
@@ -669,6 +685,93 @@ impl LocationDialog {
             Remedy::OpenTimeSettings => cx.open_url("ms-settings:dateandtime"),
             Remedy::TryAgain | Remedy::Stop | Remedy::EditLocation | Remedy::OpenTerminal => {}
         }
+    }
+
+    /// Whom the test that failed has led to: what the button says, and whom it asks.
+    fn offer(&self) -> Option<Offer> {
+        match &self.outcome {
+            Some(Outcome::Fails {
+                certificate: Some(shown),
+                ..
+            }) => explain::offer(shown),
+            _ => None,
+        }
+    }
+
+    /// Asks the server that `offer` names for the certificate that is missing. What comes counts from the next test on,
+    /// which begins at once, and is saved with the location. Changing a field stops it, and so does closing the dialog.
+    fn fetch(&mut self, offer: Offer, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Outcome::Fails {
+            certificate: Some(shown),
+            ..
+        }) = self.outcome.take()
+        else {
+            return;
+        };
+        self.tried = None;
+        let form = self.form(cx);
+        let (cancel, from) = (Cancel::new(), offer.host());
+        let (s3, connection, stop) = (
+            self.places.read(cx).s3.clone(),
+            form.connection(),
+            cancel.clone(),
+        );
+        let says = explain::fetching(&from);
+        let asking = on_thread(move || Ok(s3.fetch(&connection, &offer, &stop)));
+        let task = cx.spawn_in(window, async move |dialog, cx| {
+            let result = asking.await;
+            dialog
+                .update_in(cx, |dialog, window, cx| match result {
+                    Ok(fetched) => dialog.fetched(&from, shown, fetched, window, cx),
+                    Err(error) => {
+                        log::error!("can't fetch a certificate: {error}");
+                        dialog.changed(cx);
+                    }
+                })
+                .ok();
+        });
+        self.work(cancel, false, says, task, cx);
+    }
+
+    fn fetched(
+        &mut self,
+        from: &str,
+        shown: Arc<ServerCertificate>,
+        fetched: Fetched,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let then_save = self.working.take().is_some_and(|working| working.then_save);
+        for one in fetched.certificates {
+            // The one that was there says the same.
+            self.fetched
+                .retain(|old| old.certificate != one.certificate);
+            self.fetched.push(one);
+        }
+        self.focused_row = None;
+        let form = self.form(cx);
+        if let Some(why) = fetched.failed {
+            // The first of two may have come, and then it is about the second.
+            let shown = match fetched.verdict {
+                Some(Verdict::Refused(now)) => now,
+                _ => shown,
+            };
+            let fetch = explain::offer(&shown).map(|_| Remedy::FetchCertificate);
+            let others = [Remedy::ShowCertificate, Remedy::ChooseCertificate];
+            self.outcome = Some(Outcome::Fails {
+                text: explain::unfetched(from, why, shown.host()).into(),
+                remedies: fetch.into_iter().chain(others).collect(),
+                certificate: Some(shown),
+                evidence: None,
+            });
+            self.tried = Some(form);
+            cx.notify();
+            return;
+        }
+        let by_windows = form.trust == Trust::System;
+        self.completed = (fetched.verdict == Some(Verdict::Trusted))
+            .then(|| explain::completed(from, by_windows));
+        self.test(form, then_save, window, cx);
     }
 
     /// What the test has just met. Trusting it counts from the next test on, and is saved with the location.
@@ -695,15 +798,17 @@ impl LocationDialog {
                     dialog.press_test(window, cx);
                 }
                 Decision::ChooseFile => dialog.choose_certificate(window, cx),
+                Decision::Fetch(offer) => dialog.fetch(offer, window, cx),
             })
             .ok();
         };
         certificate::show(shown, &known, said, &*format, decide, window, cx);
     }
 
-    fn forget_accepted(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index < self.accepted.len() {
-            self.accepted.remove(index);
+    fn forget(&mut self, kept: &Kept, window: &mut Window, cx: &mut Context<Self>) {
+        match kept {
+            Kept::Accepted(one) => self.accepted.retain(|old| old != one),
+            Kept::Fetched(one) => self.fetched.retain(|old| old != one),
         }
         self.changed(cx);
         window.focus(&self.stops.test, cx);
@@ -869,37 +974,35 @@ impl LocationDialog {
         )
     }
 
-    /// Certificates that Windows refuses and somebody trusts, each with "Forget".
-    fn render_accepted(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<Div> {
+    /// Certificates that Windows refuses and somebody trusts, and those that were fetched, each with "Forget".
+    fn render_kept(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<Div> {
         let format = self.places.read(cx).format.clone();
-        let rows = self.accepted.iter().zip(&self.stops.forget).enumerate();
-        rows.map(|(index, (accepted, stop))| {
-            let text = SharedString::from(certificate::in_short(accepted, &*format));
+        let kept = certificate::kept(&self.accepted, &self.fetched);
+        let rows = kept.into_iter().zip(&self.stops.forget);
+        rows.map(|((index, kept), stop)| {
+            let text = SharedString::from(kept.in_short(&*format));
+            let (id, full, name) = (kept.id(index), kept.in_full(&*format), kept.label());
             let what = div()
                 .flex()
                 .items_center()
                 .gap(metrics::SPACE_S)
                 .child(
                     div()
-                        .control(format!("s3.accepted:{index}"), Role::Label, text.clone())
-                        .aria_description(certificate::in_full(accepted, &*format))
+                        .control(id.clone(), Role::Label, text.clone())
+                        .aria_description(full.clone())
                         .flex_1()
                         .min_w_0()
                         .child(Label::new(text))
-                        .tooltip_text(
-                            format!("s3.accepted:{index}"),
-                            certificate::in_full(accepted, &*format),
-                            TooltipPlacement::Below,
-                        ),
+                        .tooltip_text(id.clone(), full, TooltipPlacement::Below),
                 )
                 .child(
-                    Button::new(format!("s3.accepted:{index}.forget"), "Forget")
+                    Button::new(format!("{id}.forget"), "Forget")
                         .track_focus(stop)
                         .on_press(cx.listener(move |dialog, _, window, cx| {
-                            dialog.forget_accepted(index, window, cx);
+                            dialog.forget(&kept, window, cx);
                         })),
                 );
-            row(theme, "Trusted certificate", what)
+            row(theme, name, what)
         })
         .collect()
     }
@@ -931,17 +1034,19 @@ impl LocationDialog {
                 colors.system_fill_color_success_background,
             ),
             Outcome::Fails { text, remedies, .. } => {
+                let offer = self.offer();
                 let buttons: Vec<_> = remedies
                     .iter()
                     .zip(&self.stops.remedies)
                     .map(|(remedy, stop)| {
                         let remedy = *remedy;
                         let id = match remedy {
+                            Remedy::FetchCertificate => "s3.result.fetch",
                             Remedy::ShowCertificate => "s3.result.certificate",
                             Remedy::CopyDetails => "s3.result.details",
                             _ => "s3.result.action",
                         };
-                        Button::new(id, remedy.label())
+                        Button::new(id, remedy.label(offer.as_ref()))
                             .track_focus(stop)
                             .on_press(cx.listener(move |dialog, _, window, cx| {
                                 dialog.apply(remedy, window, cx);
@@ -958,6 +1063,7 @@ impl LocationDialog {
                     bar.child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .gap(metrics::SPACE_S)
                             .pl(metrics::ICON_SIZE + metrics::SPACE_M)
                             .children(buttons),
@@ -1047,7 +1153,7 @@ impl Render for LocationDialog {
             (false, true) => "Save anyway",
         };
         let busy = self.working.is_some();
-        while self.stops.forget.len() < self.accepted.len() {
+        while self.stops.forget.len() < self.accepted.len() + self.fetched.len() {
             let stop = cx.focus_handle().tab_index(0).tab_stop(true);
             self.stops.forget.push(stop);
         }
@@ -1098,7 +1204,7 @@ impl Render for LocationDialog {
             );
         }
         for (line, stop) in self
-            .render_accepted(&theme, cx)
+            .render_kept(&theme, cx)
             .into_iter()
             .zip(&self.stops.forget)
         {
@@ -1228,6 +1334,47 @@ impl Render for LocationDialog {
                     }),
             )
             .child(buttons)
+    }
+}
+
+/// What tests in other files do with the dialog.
+#[cfg(test)]
+pub(crate) mod tests_only {
+    use super::*;
+
+    pub fn open(form: Form, cx: &mut gpui::VisualTestContext) -> Entity<LocationDialog> {
+        cx.update(|window, cx| {
+            cx.new(|cx| LocationDialog::new(form, Box::new(|_, _, _| {}), window, cx))
+        })
+    }
+
+    pub fn press_test(view: &Entity<LocationDialog>, window: &mut Window, cx: &mut App) {
+        view.update(cx, |dialog, cx| dialog.press_test(window, cx));
+    }
+
+    pub fn press(view: &Entity<LocationDialog>, remedy: Remedy, window: &mut Window, cx: &mut App) {
+        view.update(cx, |dialog, cx| dialog.apply(remedy, window, cx));
+    }
+
+    /// The sentence and the buttons.
+    pub fn outcome(
+        view: &Entity<LocationDialog>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Option<(String, Vec<String>)> {
+        view.read_with(cx, |dialog, _| {
+            let offer = dialog.offer();
+            match dialog.outcome.as_ref()? {
+                Outcome::Works(text) => Some((text.to_string(), Vec::new())),
+                Outcome::Fails { text, remedies, .. } => {
+                    let labels = remedies.iter().map(|r| r.label(offer.as_ref()).to_string());
+                    Some((text.to_string(), labels.collect()))
+                }
+            }
+        })
+    }
+
+    pub fn connection(view: &Entity<LocationDialog>, cx: &App) -> Connection {
+        view.read(cx).form(cx).connection()
     }
 }
 

@@ -4,8 +4,13 @@ use std::{fmt::Write as _, sync::Arc};
 
 use bex_core::{entry::Time, error::Error};
 use bex_platform::Format;
-use bex_s3::{Action, Cause, CertificateFault, Evidence, Problem, Refused, ServerCertificate};
+use bex_s3::{
+    Action, Cause, CertificateFault, Evidence, Missing, Offer, Problem, Refused, ServerCertificate,
+    Unfetched,
+};
 use bex_settings::{Connection, Connections, Trust};
+
+use gpui::SharedString;
 
 use crate::{certificate, form};
 
@@ -25,6 +30,9 @@ pub enum Remedy {
     OpenTimeSettings,
     /// "Open terminal", for `aws sso login`.
     OpenTerminal,
+    /// "Fetch certificate from …": the one of an issuer that the server leaves out, from the address in the certificate
+    /// below it.
+    FetchCertificate,
     /// "Show certificate…": what the server has shown, and the button that trusts it.
     ShowCertificate,
     /// "Choose certificate…": whom this location should trust.
@@ -36,20 +44,56 @@ pub enum Remedy {
 }
 
 impl Remedy {
-    /// The text of its button.
-    pub fn label(self) -> &'static str {
-        match self {
+    /// The text of its button. `offer` is whom [`Self::FetchCertificate`] would ask: nobody may press that without having
+    /// read it, so the name is on the button itself.
+    pub(crate) fn label(self, offer: Option<&Offer>) -> SharedString {
+        let label = match self {
             Self::TryAgain => "Try again",
             Self::Stop => "Stop",
             Self::EditLocation => "Edit location",
             Self::OpenTimeSettings => "Open time settings",
             Self::OpenTerminal => "Open terminal",
+            Self::FetchCertificate => match offer {
+                Some(offer) => return format!("Fetch certificate from {}", offer.host()).into(),
+                None => "Fetch certificate",
+            },
             Self::ShowCertificate => "Show certificate\u{2026}",
             Self::ChooseCertificate => "Choose certificate\u{2026}",
             Self::CopyDetails => "Copy details",
             Self::UsePlainHttp => "Use http://",
-        }
+        };
+        label.into()
     }
+}
+
+/// Whom Bex could ask for the certificate that is missing above this one.
+pub(crate) fn offer(shown: &ServerCertificate) -> Option<Offer> {
+    match shown.missing()? {
+        Missing::At(offer) => Some(offer),
+        Missing::Nowhere | Missing::OtherKind => None,
+    }
+}
+
+/// While Bex asks for a certificate.
+pub(crate) fn fetching(from: &str) -> String {
+    format!("Asking {from} for the missing certificate\u{2026}")
+}
+
+/// That it didn't work, and what is left. `host` is the S3 server.
+pub(crate) fn unfetched(from: &str, why: Unfetched, host: &str) -> String {
+    format!(
+        "Bex asked {from} for the missing certificate, but {why}. The certificate for {host} still can't be checked. Ask IT for a file with the certificates above it."
+    )
+}
+
+/// That it worked, and the PC trusts the server for it.
+pub(crate) fn completed(from: &str, by_windows: bool) -> String {
+    let trusts = if by_windows {
+        "Windows trusts the server now."
+    } else {
+        "The server is trusted now."
+    };
+    format!("Bex fetched the missing certificate from {from}. {trusts}")
 }
 
 /// The sentence for a folder that can't be shown, and its buttons (the table in ux-spec.md, section 15). `shown` is the
@@ -73,11 +117,15 @@ pub(crate) fn browsing(
     };
     let remedies = match problem {
         // The one that a file from IT solves for good.
-        Problem::CertificateIssuerMissing if shown.is_some() => vec![
-            Remedy::ShowCertificate,
-            Remedy::ChooseCertificate,
-            Remedy::EditLocation,
-        ],
+        Problem::CertificateIssuerMissing if let Some(shown) = shown => {
+            let fetch = offer(shown).map(|_| Remedy::FetchCertificate);
+            let others = [
+                Remedy::ShowCertificate,
+                Remedy::ChooseCertificate,
+                Remedy::EditLocation,
+            ];
+            fetch.into_iter().chain(others).collect()
+        }
         problem if problem.is_about_certificate() && shown.is_some() => {
             vec![Remedy::ShowCertificate, Remedy::EditLocation]
         }
@@ -129,7 +177,7 @@ pub(crate) struct Diagnosis {
     pub text: String,
     /// The main one first.
     pub remedies: Vec<Remedy>,
-    /// For [`Remedy::ShowCertificate`].
+    /// For [`Remedy::ShowCertificate`] and [`Remedy::FetchCertificate`].
     pub certificate: Option<Arc<ServerCertificate>>,
     /// For [`Remedy::CopyDetails`].
     pub evidence: Option<Arc<Evidence>>,
@@ -153,6 +201,7 @@ pub(crate) fn diagnose(
     let mut remedies = Vec::new();
     let text = match refused.problem {
         problem if let Some(shown) = &refused.certificate => {
+            remedies.extend(offer(shown).map(|_| Remedy::FetchCertificate));
             remedies.push(Remedy::ShowCertificate);
             // Whoever issued it isn't the problem of one that is for another name, or too old.
             if matches!(
@@ -322,20 +371,45 @@ fn refused_certificate(
         (_, Some(CertificateFault::SelfSigned)) => {
             format!("{text} The server made it itself: it is self-signed.{ASK}")
         }
+        (_, Some(CertificateFault::UnknownAuthority))
+            if let Some(origin) = shown.evidence.fetched() =>
+        {
+            format!(
+                "{text} Bex fetched the missing certificate from {}. The chain is complete now, but it ends at an authority this PC doesn't know.{ASK}",
+                origin.host
+            )
+        }
         (_, Some(CertificateFault::UnknownAuthority)) if by_windows => {
             format!("{text} This PC doesn't know whoever issued it.{ASK}")
         }
-        (_, Some(CertificateFault::IssuerMissing)) if by_windows => {
-            if shown.evidence.steps().is_empty() {
-                text + ASK
+        (_, Some(CertificateFault::IssuerMissing)) if let Some(missing) = shown.missing() => {
+            let what = if !by_windows {
+                // Which file it doesn't go together with.
+                text
+            } else if shown.evidence.fetched().is_some() {
+                format!(
+                    "The certificate for {host} can't be checked yet: Bex fetched a certificate that was missing, and the one above it is missing too."
+                )
             } else if shown.evidence.has_issuer() {
                 format!(
-                    "The certificate for {host} can't be checked: this PC doesn't know the authority above whoever issued it. IT can install that authority's certificate.{ASK}"
+                    "The certificate for {host} can't be checked: this PC doesn't know the authority above whoever issued it, and the server doesn't send its certificate."
                 )
             } else {
                 format!(
-                    "The certificate for {host} can't be checked: this PC doesn't have the certificate of whoever issued it, and the server doesn't send it. Other programs on this PC may accept the server, because they fetch that certificate from the network. Bex fetches nothing.{ASK}"
+                    "The certificate for {host} can't be checked: this PC doesn't have the certificate of whoever issued it, and the server doesn't send it."
                 )
+            };
+            match missing {
+                Missing::At(offer) => format!(
+                    "{what} Other programs fetch such a certificate from the network by themselves. Bex does it only when you ask, and would ask {}.",
+                    offer.host()
+                ),
+                Missing::Nowhere => format!(
+                    "{what} Bex can't fetch it, because the certificate doesn't say where it is.{ASK}"
+                ),
+                Missing::OtherKind => format!(
+                    "{what} Bex can't fetch it: the certificate names an address for it, but none that starts with http://.{ASK}"
+                ),
             }
         }
         // The sentence says already what is missing.

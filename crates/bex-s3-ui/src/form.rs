@@ -3,7 +3,8 @@
 use bex_platform::Secret;
 use bex_s3::Pasted;
 use bex_settings::{
-    AcceptedCertificate, Addressing, Connection, Connections, Proxy, SignIn, Trust,
+    AcceptedCertificate, Addressing, Connection, Connections, FetchedCertificate, Proxy, SignIn,
+    Trust,
 };
 
 /// What most servers that are not Amazon's want to hear.
@@ -70,6 +71,8 @@ pub(crate) struct Form {
     pub trust: Trust,
     /// Certificates that were accepted in front of [`crate::certificate`].
     pub accepted: Vec<AcceptedCertificate>,
+    /// Certificates of issuers that were fetched, because the server leaves them out.
+    pub fetched: Vec<FetchedCertificate>,
     pub proxy: Proxy,
 }
 
@@ -91,6 +94,7 @@ impl Default for Form {
             path_style: true,
             trust: Trust::System,
             accepted: Vec::new(),
+            fetched: Vec::new(),
             proxy: Proxy::Automatic,
         }
     }
@@ -114,6 +118,7 @@ impl Form {
             prefix: c.prefix,
             trust: c.trust,
             accepted: c.accepted,
+            fetched: c.fetched,
             proxy: c.proxy,
             ..Self::default()
         };
@@ -158,6 +163,7 @@ impl Form {
             },
             trust: self.trust.clone(),
             accepted: self.accepted.clone(),
+            fetched: self.fetched.clone(),
             proxy: self.proxy.clone(),
         }
     }

@@ -5479,7 +5479,7 @@ dependencies = [
 
 [[package]]
 name = "schannel"
-version = "0.1.31+bex.6"
+version = "0.1.31+bex.7"
 
 [[package]]
 name = "schemars"

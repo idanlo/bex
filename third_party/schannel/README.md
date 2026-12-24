@@ -24,6 +24,12 @@ stay hidden, for every program.
 A certificate is trusted when the server sent the certificates between it and a root, or Windows has them, and the root
 is installed in Windows or is the file the person chose. `bex-s3` and `bex-s3-ui` say in words what is missing.
 
+**It can be given an issuer's certificate without trusting it.** `Builder::links` in `src/tls_stream.rs` takes a store with
+certificates that Windows may use to build the chain, beside those the server sent. They go into `hAdditionalStore` of
+`CertGetCertificateChain`, which is for "supporting certificates": a root in there is not a trusted one, and a chain that
+ends in it is refused like any other with an unknown authority. `cert_store` is the other thing, for a file that the
+person chose, and what is in there is trusted. `bex-s3` puts in `links` what "Fetch certificate" brought.
+
 **It says when an issuer is missing.** For a chain that ends before a root, because neither the server nor Windows has
 the certificate of an issuer, `CertVerifyCertificateChainPolicy` gives `CERT_E_UNTRUSTEDROOT`. Without downloads that is
 an everyday case with a remedy of its own, so `validate` returns `CERT_E_CHAINING` for it, as Windows' basic policy does.
@@ -41,7 +47,7 @@ of quietly going online again.
 
 Left out: `src/test.rs`, which connects to sites on the internet.
 
-**Its version ends in `+bex.6`.** Raise that number with every change here. All checkouts share one target folder, and
+**Its version ends in `+bex.7`.** Raise that number with every change here. All checkouts share one target folder, and
 Cargo tells apart what they build from a crate outside of the workspace by nothing but its name and version: with the
 same number, a build can silently link the copy of another checkout.
 
