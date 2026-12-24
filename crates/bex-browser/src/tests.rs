@@ -1,0 +1,654 @@
+//! The list in a simulated window, on a disk in memory.
+
+use std::{sync::Arc, time::Duration};
+
+use bex_archive::Archives;
+use bex_core::{
+    Entry, Name,
+    backend::Backends,
+    dir::DirEngine,
+    entry::{Attrs, Kind},
+    error::ErrorKind,
+    location::Scheme,
+    sort::NaturalKeyer,
+    testing::{MemBackend, Op, at},
+};
+use bex_platform::Services;
+use bex_settings::DataFolder;
+use bex_ui::{Theme, ThemeChoice};
+use bex_workbench::{NavigateTo, TabItem as _, TabRequest, WindowRequest, Workbench, open_window};
+use gpui::{
+    AnyWindowHandle, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext,
+    TestBackgroundExecutorExt as _, VisualTestContext, point, px, size,
+};
+
+use crate::{BrowserServices, FilesTab, listing::Listing};
+
+struct Fixture {
+    cx: VisualTestContext,
+    workbench: Entity<Workbench>,
+    tab: Entity<FilesTab>,
+    disk: MemBackend,
+    _data: tempfile::TempDir,
+}
+
+impl Fixture {
+    /// A window at a folder of a disk that `fill` puts things on.
+    fn new(cx: &mut TestAppContext, folder: &str, fill: impl FnOnce(&MemBackend)) -> Self {
+        // Listings come from real threads.
+        cx.executor().allow_parking();
+        let disk = MemBackend::new();
+        fill(&disk);
+        let data = tempfile::tempdir().expect("a folder for settings");
+        let store = DataFolder::at(data.path());
+        let platform = Services::fallback();
+        let backends = Backends::new();
+        let shared: Arc<dyn bex_core::backend::Backend> = Arc::new(disk.clone());
+        backends.register(Scheme::Local, move |_, _| Ok(shared.clone()));
+        let archives = Archives::new(platform.places.clone());
+        let ops = bex_ops::Engine::new(bex_ops::Setup::new(backends.clone(), &platform, None));
+        let services = BrowserServices {
+            dirs: DirEngine::new(backends.clone(), Arc::new(NaturalKeyer)),
+            settings: store.store(),
+            state: store.store(),
+            views: store.store(),
+            platform,
+            backends,
+            ops,
+            archives,
+        };
+        cx.update(|cx| {
+            Theme::init(ThemeChoice::Dark, cx);
+            bex_workbench::init(cx);
+            crate::init(services, cx);
+        });
+        let request = WindowRequest {
+            tabs: vec![TabRequest::new(crate::KIND).location(at(folder))],
+            ..WindowRequest::default()
+        };
+        let opening = cx.update(|cx| open_window(request, cx));
+        cx.run_until_parked();
+        let window = cx
+            .foreground_executor()
+            .block_on(opening)
+            .expect("the window opens");
+        let workbench = window.root(cx).expect("it has a workbench");
+        let tab = workbench.read_with(cx, |workbench, _| {
+            let view = workbench.active_tab().expect("a tab").view();
+            view.downcast::<FilesTab>().expect("a files tab")
+        });
+        let handle: AnyWindowHandle = window.into();
+        let mut cx = VisualTestContext::from_window(handle, cx);
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_resize(size(px(1200.), px(800.)));
+        let mut fixture = Self {
+            cx,
+            workbench,
+            tab,
+            disk,
+            _data: data,
+        };
+        fixture.loaded();
+        fixture
+    }
+
+    /// Draws what is waiting.
+    fn settle(&mut self) {
+        for _ in 0..200 {
+            self.cx.run_until_parked();
+            if !self.cx.platform_window().simulate_scheduled_frame() {
+                return;
+            }
+            self.cx.scheduler().advance_clock(Duration::from_millis(16));
+        }
+        panic!("the window never comes to rest");
+    }
+
+    /// Waits for threads until something is true.
+    fn until(&mut self, what: &str, mut is: impl FnMut(&FilesTab) -> bool) {
+        for _ in 0..4000 {
+            self.settle();
+            if self.tab.read_with(&self.cx, |tab, _| is(tab)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("never happens: {what}");
+    }
+
+    /// Waits until the folder is complete.
+    fn loaded(&mut self) {
+        self.until("the folder is loaded", |tab| {
+            tab.listing.as_ref().is_none_or(|listing| {
+                tab.old.is_none() && listing.is_finished() && listing.snapshot.sequence() > 0
+            })
+        });
+    }
+
+    fn keys(&mut self, keys: &str) {
+        self.cx.simulate_keystrokes(keys);
+        self.settle();
+    }
+
+    fn listing<T>(&mut self, read: impl FnOnce(&Listing) -> T) -> T {
+        self.tab.read_with(&self.cx, |tab, _| {
+            read(tab.listing.as_ref().expect("a folder"))
+        })
+    }
+
+    fn names(&mut self) -> Vec<String> {
+        self.listing(|listing| {
+            let rows = listing.snapshot.rows(0..listing.snapshot.len());
+            rows.map(|item| item.name.display().into_owned()).collect()
+        })
+    }
+
+    fn selected(&mut self) -> Vec<String> {
+        self.listing(|listing| {
+            let rows = listing.selection.selected_rows(&listing.snapshot);
+            rows.map(|item| item.name.display().into_owned()).collect()
+        })
+    }
+
+    fn focused(&mut self) -> String {
+        self.listing(|listing| {
+            let slot = listing.selection.focus().expect("something is focused");
+            let item = listing.snapshot.item(slot).expect("it is there");
+            item.name.display().into_owned()
+        })
+    }
+
+    fn place(&mut self) -> String {
+        self.tab
+            .read_with(&self.cx, |tab, _| tab.place().to_string())
+    }
+
+    fn row(&mut self, row: usize) -> Point<Pixels> {
+        let bounds = self
+            .tab
+            .read_with(&self.cx, |tab, _| tab.row_bounds(row))
+            .expect("the list is there");
+        point(bounds.left() + px(20.), bounds.center().y)
+    }
+
+    fn click(&mut self, row: usize, modifiers: Modifiers) {
+        let at = self.row(row);
+        self.cx.simulate_click(at, modifiers);
+        self.settle();
+    }
+
+    fn navigate(&mut self, to: NavigateTo) {
+        let tab = self.tab.clone();
+        self.cx
+            .update(|window, cx| tab.update(cx, |tab, cx| tab.navigate(to, window, cx)));
+        self.loaded();
+    }
+
+    fn status(&mut self) -> Vec<String> {
+        let texts = self.tab.read_with(&self.cx, |tab, cx| tab.status(cx));
+        texts
+            .into_iter()
+            .map(|text| text.text.to_string())
+            .collect()
+    }
+
+    /// Whether a row is completely on the screen.
+    fn is_visible(&mut self, row: usize) -> bool {
+        self.tab.read_with(&self.cx, |tab, _| {
+            let listing = tab.listing.as_ref().expect("a folder");
+            let (first, last) = crate::keys::visible_rows(listing, tab.row_height);
+            (first..=last).contains(&row)
+        })
+    }
+}
+
+/// Folders `sub` and `Zoo`, and files `a.txt` to `j.txt`.
+fn small(disk: &MemBackend) {
+    disk.add_dir(&at(r"C:\work\sub"));
+    disk.add_dir(&at(r"C:\work\Zoo"));
+    for letter in 'a'..='j' {
+        disk.add_file(&at(&format!(r"C:\work\{letter}.txt")), vec![0; 1000]);
+    }
+}
+
+fn ctrl() -> Modifiers {
+    Modifiers::control()
+}
+
+fn shift() -> Modifiers {
+    Modifiers::shift()
+}
+
+#[gpui::test]
+fn a_new_folder_has_focus_but_no_selection(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    assert_eq!(f.names()[..3], ["sub", "Zoo", "a.txt"]);
+    assert_eq!(f.status(), ["12 items"]);
+    assert!(f.selected().is_empty());
+    assert_eq!(f.focused(), "sub");
+    f.keys("down");
+    assert_eq!(
+        f.selected(),
+        ["sub"],
+        "the first Down selects the first item"
+    );
+    f.keys("down");
+    assert_eq!(f.selected(), ["Zoo"]);
+    assert_eq!(f.status(), ["12 items", "1 item selected"]);
+}
+
+#[gpui::test]
+fn arrows_with_every_modifier(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    f.keys("down down down"); // a.txt
+    f.keys("shift-down shift-down");
+    assert_eq!(f.selected(), ["a.txt", "b.txt", "c.txt"]);
+    f.keys("shift-up");
+    assert_eq!(f.selected(), ["a.txt", "b.txt"], "the range shrinks again");
+    assert_eq!(f.status()[1], "2 items selected, 1.95 KB");
+    f.keys("ctrl-down ctrl-down");
+    assert_eq!(
+        f.selected(),
+        ["a.txt", "b.txt"],
+        "Ctrl moves only the keyboard"
+    );
+    assert_eq!(f.focused(), "d.txt");
+    f.keys("ctrl-space");
+    assert_eq!(f.selected(), ["a.txt", "b.txt", "d.txt"]);
+    f.keys("ctrl-shift-down");
+    assert_eq!(f.selected(), ["a.txt", "b.txt", "d.txt", "e.txt"]);
+    f.keys("ctrl-space");
+    assert_eq!(f.selected(), ["a.txt", "b.txt", "d.txt"]);
+    f.keys("space");
+    assert_eq!(
+        f.selected(),
+        ["a.txt", "b.txt", "d.txt", "e.txt"],
+        "Space adds"
+    );
+    f.keys("home");
+    assert_eq!(f.selected(), ["sub"]);
+    f.keys("shift-end");
+    assert_eq!(f.selected().len(), 12);
+    f.keys("end up");
+    assert_eq!(f.selected(), ["i.txt"]);
+    f.keys("ctrl-a");
+    assert_eq!(f.selected().len(), 12);
+    assert_eq!(f.focused(), "i.txt", "Ctrl+A leaves the focus");
+    assert_eq!(f.status()[1], "12 items selected, 9.76 KB+");
+}
+
+#[gpui::test]
+fn the_mouse_selects(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    f.click(3, Modifiers::none());
+    assert_eq!(f.selected(), ["b.txt"]);
+    f.click(5, ctrl());
+    assert_eq!(f.selected(), ["b.txt", "d.txt"]);
+    f.click(7, shift());
+    assert_eq!(f.selected(), ["d.txt", "e.txt", "f.txt"], "from the anchor");
+    f.click(3, ctrl());
+    f.click(
+        4,
+        Modifiers {
+            shift: true,
+            ..ctrl()
+        },
+    );
+    assert_eq!(f.selected(), ["b.txt", "c.txt", "d.txt", "e.txt", "f.txt"]);
+
+    // Pressing one of several waits for the button to come up: it could be a drag.
+    let at = f.row(5);
+    f.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    f.settle();
+    assert_eq!(f.selected().len(), 5);
+    f.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    f.settle();
+    assert_eq!(f.selected(), ["d.txt"]);
+
+    let empty = f.row(20);
+    f.cx.simulate_click(empty, ctrl());
+    f.settle();
+    assert_eq!(
+        f.selected(),
+        ["d.txt"],
+        "Ctrl on empty space changes nothing"
+    );
+    f.cx.simulate_click(empty, Modifiers::none());
+    f.settle();
+    assert!(f.selected().is_empty());
+    assert_eq!(f.focused(), "d.txt", "the focus stays");
+}
+
+#[gpui::test]
+fn a_rectangle_selects_what_it_touches(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    let from = f.row(20) + point(px(300.), px(0.));
+    let to = f.row(9) + point(px(500.), px(0.));
+    f.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    f.settle();
+    f.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    f.settle();
+    assert_eq!(f.selected(), ["h.txt", "i.txt", "j.txt"]);
+    let back = f.row(11) + point(px(500.), px(0.));
+    f.cx.simulate_mouse_move(back, MouseButton::Left, Modifiers::none());
+    f.settle();
+    assert_eq!(f.selected(), ["j.txt"]);
+    f.keys("escape");
+    assert!(
+        f.selected().is_empty(),
+        "Esc brings the earlier selection back"
+    );
+}
+
+#[gpui::test]
+fn typing_finds_names(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", |disk| {
+        for name in [
+            "apple",
+            "apricot",
+            "Banana",
+            "new folder",
+            "new file",
+            "Éclair",
+        ] {
+            disk.add_file(&at(&format!(r"C:\work\{name}")), vec![]);
+        }
+    });
+    let wait = |f: &mut Fixture| {
+        f.cx.scheduler().advance_clock(Duration::from_millis(1100));
+        f.settle();
+    };
+    f.keys("a");
+    assert_eq!(f.selected(), ["apple"]);
+    f.keys("a");
+    assert_eq!(f.selected(), ["apricot"], "the same letter goes on");
+    f.keys("a");
+    assert_eq!(f.selected(), ["apple"], "and around");
+    wait(&mut f);
+    f.keys("a p r");
+    assert_eq!(f.selected(), ["apricot"]);
+    f.keys("x");
+    assert_eq!(f.selected(), ["apricot"], "no match, nothing moves");
+    wait(&mut f);
+    f.keys("n e w space f o");
+    assert_eq!(
+        f.selected(),
+        ["new folder"],
+        "a space is a letter in between"
+    );
+    wait(&mut f);
+    f.keys("e");
+    assert_eq!(f.selected(), ["Éclair"], "accents don't matter");
+}
+
+#[gpui::test]
+fn going_places_and_back(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", |disk| {
+        small(disk);
+        disk.add_file(&at(r"C:\work\Zoo\lion.txt"), vec![]);
+        disk.add_file(&at(r"C:\work\Zoo\tiger.txt"), vec![]);
+    });
+    f.keys("down down enter");
+    f.loaded();
+    assert_eq!(f.place(), r"C:\work\Zoo");
+    assert_eq!(f.names(), ["lion.txt", "tiger.txt"]);
+    assert!(f.selected().is_empty());
+    f.keys("end");
+    f.keys("backspace");
+    f.loaded();
+    assert_eq!(f.place(), r"C:\work");
+    assert_eq!(f.selected(), ["Zoo"], "what was selected is selected again");
+    f.keys("alt-right");
+    f.loaded();
+    assert_eq!(f.selected(), ["tiger.txt"]);
+    f.keys("alt-up");
+    f.loaded();
+    assert_eq!(
+        (f.place(), f.selected()),
+        (r"C:\work".into(), vec!["Zoo".into()])
+    );
+    f.keys("alt-up");
+    f.loaded();
+    assert_eq!(
+        (f.place(), f.selected()),
+        (r"C:\".into(), vec!["work".into()])
+    );
+    f.navigate(NavigateTo::Up);
+    assert_eq!(f.place(), "This PC");
+    f.navigate(NavigateTo::Up);
+    assert_eq!(f.place(), "Home");
+    f.navigate(NavigateTo::Back);
+    f.navigate(NavigateTo::Back);
+    assert_eq!(f.place(), r"C:\");
+    let at = f.row(0);
+    f.cx.simulate_event(gpui::MouseDownEvent {
+        position: at,
+        button: MouseButton::Left,
+        click_count: 2,
+        ..Default::default()
+    });
+    f.loaded();
+    assert_eq!(f.place(), r"C:\work", "a double click opens");
+}
+
+#[gpui::test]
+fn sorting_keeps_the_selection(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", |disk| {
+        for (name, size) in [("a", 1), ("b", 30), ("c", 20)] {
+            disk.add_file(&at(&format!(r"C:\work\{name}")), vec![0; size]);
+        }
+    });
+    f.click(0, Modifiers::none());
+    let header = f.cx.debug_bounds("files.header.size").expect("a header");
+    f.cx.simulate_click(header.center(), Modifiers::none());
+    f.until("largest first", |tab| {
+        let listing = tab.listing.as_ref().expect("a folder");
+        listing
+            .snapshot
+            .row(0)
+            .is_some_and(|item| item.name.display() == "b")
+    });
+    assert_eq!(f.names(), ["b", "c", "a"]);
+    assert_eq!(f.selected(), ["a"]);
+    let tab = f.tab.clone();
+    let view = tab.read_with(&f.cx, |tab, _| tab.view());
+    assert!(view.sort.descending);
+}
+
+#[gpui::test]
+fn changes_keep_selection_and_place(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", |disk| {
+        for index in 100..300 {
+            disk.add_file(&at(&format!(r"C:\work\{index}.txt")), vec![]);
+        }
+    });
+    f.keys("end");
+    assert_eq!(f.selected(), ["299.txt"]);
+    let before = f.row(199);
+    f.disk.add_file(&at(r"C:\work\000.txt"), vec![]);
+    f.keys("f5");
+    f.until("the new file is there", |tab| {
+        tab.listing
+            .as_ref()
+            .is_some_and(|listing| listing.snapshot.len() == 201)
+    });
+    assert_eq!(f.selected(), ["299.txt"]);
+    let after = f.row(200);
+    assert!((before.y - after.y).abs() < px(0.5), "{before:?} {after:?}");
+}
+
+#[gpui::test]
+fn pages_go_to_the_edge_first(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", |disk| {
+        for index in 0..500 {
+            disk.add_file(&at(&format!(r"C:\work\{index:04}.txt")), vec![]);
+        }
+    });
+    f.keys("down pagedown");
+    let first: usize = f.focused()[..4].parse().expect("a number");
+    assert!(
+        first > 10 && f.is_visible(0),
+        "the edge of what is visible: {first}"
+    );
+    f.keys("pagedown");
+    let second: usize = f.focused()[..4].parse().expect("a number");
+    assert_eq!(second, first * 2, "one screen less one row");
+    assert!(f.is_visible(second));
+    f.keys("pageup");
+    let third: usize = f.focused()[..4].parse().expect("a number");
+    assert_eq!(third, second - first);
+    f.keys("end");
+    assert!(f.is_visible(499));
+}
+
+#[gpui::test]
+fn what_an_empty_list_says(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work\sub", |disk| {
+        small(disk);
+        disk.add_dir(&at(r"C:\locked"));
+        disk.refuse(&at(r"C:\locked"), Some(ErrorKind::AccessDenied));
+        disk.add_file(&at(r"C:\work\Zoo\one"), vec![]);
+        disk.edit(&at(r"C:\work\Zoo\one"), |entry| entry.attrs = Attrs::HIDDEN);
+    });
+    let message = |f: &mut Fixture| {
+        f.tab.read_with(&f.cx, |tab, _| {
+            let listing = tab.listing.as_ref().expect("a folder");
+            crate::messages::message(listing, tab.slow, None).map(|message| message.text)
+        })
+    };
+    assert_eq!(message(&mut f).as_deref(), Some("This folder is empty."));
+    let go = |f: &mut Fixture, place: &str| {
+        let (tab, place) = (f.tab.clone(), at(place));
+        f.cx.update(|_, cx| tab.update(cx, |tab, cx| tab.go(place, None, cx)));
+        f.loaded();
+    };
+    go(&mut f, r"C:\work\Zoo");
+    assert_eq!(
+        message(&mut f).as_deref(),
+        Some("This folder has 1 hidden item.")
+    );
+    assert_eq!(f.status(), ["0 items, 1 hidden"]);
+    let button =
+        f.cx.debug_bounds("files.message.action:0")
+            .expect("a button");
+    f.cx.simulate_click(button.center(), Modifiers::none());
+    f.until("the hidden item is there", |tab| {
+        tab.listing
+            .as_ref()
+            .is_some_and(|listing| listing.snapshot.len() == 1)
+    });
+    go(&mut f, r"C:\locked");
+    assert_eq!(
+        message(&mut f).as_deref(),
+        Some("You don't have permission to open this folder.")
+    );
+    go(&mut f, r"C:\gone");
+    assert_eq!(
+        message(&mut f).as_deref(),
+        Some("\u{201C}gone\u{201D} isn't here any more.")
+    );
+}
+
+#[gpui::test]
+fn a_folder_that_never_answers_can_be_left(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", |disk| {
+        small(disk);
+        disk.add_dir(&at(r"C:\slow"));
+    });
+    let gate = f.disk.stall(Op::List, 1);
+    let tab = f.tab.clone();
+    f.cx.update(|_, cx| tab.update(cx, |tab, cx| tab.go(at(r"C:\slow"), None, cx)));
+    f.settle();
+    assert_eq!(f.place(), r"C:\slow", "address and title change at once");
+    let wait = |f: &mut Fixture, time: u64| {
+        f.cx.scheduler().advance_clock(Duration::from_millis(time));
+        // The bar moves for as long as it is there, so the window does not come to rest.
+        f.cx.run_until_parked();
+        f.cx.platform_window().simulate_scheduled_frame();
+        f.cx.run_until_parked();
+    };
+    wait(&mut f, 101);
+    assert!(f.tab.read_with(&f.cx, |tab, _| tab.old.is_none()));
+    wait(&mut f, 201);
+    assert!(f.cx.debug_bounds("files.loading").is_some());
+    f.keys("escape");
+    f.until("it is stopped", |tab| {
+        tab.listing
+            .as_ref()
+            .is_some_and(|listing| listing.is_finished())
+    });
+    assert!(f.cx.debug_bounds("files.loading").is_none());
+    f.navigate(NavigateTo::Back);
+    assert_eq!(f.names().len(), 12);
+    gate.release();
+}
+
+#[gpui::test]
+fn half_a_million_files(cx: &mut TestAppContext) {
+    const FILES: usize = 500_000;
+    let mut f = Fixture::new(cx, r"C:\work", |disk| {
+        disk.add_dir(&at(r"C:\work"));
+    });
+    // Straight into the model: a disk in memory would take longer to fill than all the rest.
+    let entries: Vec<Entry> = (0..FILES)
+        .map(|index| Entry::file(Name::from(format!("file-{index:06}.txt").as_str()), 10))
+        .collect();
+    let dir = f.listing(|listing| listing.dir.clone());
+    dir.apply(
+        entries
+            .into_iter()
+            .map(bex_core::dir::Change::Added)
+            .collect(),
+    );
+    f.until("all are there", |tab| {
+        tab.listing
+            .as_ref()
+            .is_some_and(|listing| listing.snapshot.len() == FILES)
+    });
+    f.keys("end");
+    assert_eq!(f.focused(), "file-499999.txt");
+    assert!(f.is_visible(FILES - 1));
+    f.keys("home");
+    assert!(f.is_visible(0));
+    let started = std::time::Instant::now();
+    f.keys("ctrl-a");
+    assert_eq!(f.listing(|listing| listing.selection.len()), FILES);
+    assert_eq!(
+        f.status()[1],
+        format!("500,000 items selected, {}", "4.76 MB")
+    );
+    f.keys("f i l e - 4 0 0 0 0 0");
+    assert_eq!(f.selected(), ["file-400000.txt"]);
+    assert!(f.is_visible(400_000));
+    f.keys("shift-end");
+    assert_eq!(f.listing(|listing| listing.selection.len()), 100_000);
+    f.keys("ctrl-home");
+    assert!(f.is_visible(0));
+    // A generous bound for a busy Mac: each of these draws a frame, and none may depend on the number of files much.
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[gpui::test]
+fn the_tree_says_what_is_on_the_screen(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    f.keys("down");
+    for id in [
+        "files",
+        "files.header.name",
+        "files.header.modified",
+        "files.header.type",
+        "files.header.size",
+        "files.row:0",
+        "files.row:0.name",
+        "files.row:2.modified",
+        "files.row:2.type",
+        "files.row:2.size",
+    ] {
+        assert!(f.cx.debug_bounds(id).is_some(), "{id}");
+    }
+    let _ = (Kind::File, &f.workbench);
+}

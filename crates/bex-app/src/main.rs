@@ -5,6 +5,7 @@
 //! | Argument | |
 //! | --- | --- |
 //! | `--gallery` | Opens the control gallery of `bex-ui` instead of a window |
+//! | a path | Opens this folder instead of Home. Several make several tabs |
 //!
 //! | Variable | |
 //! | --- | --- |
@@ -15,14 +16,16 @@
 #![windows_subsystem = "windows"]
 
 mod logging;
-mod placeholder;
+mod services;
 #[cfg(windows)]
 mod system_look;
 
 use std::time::Instant;
 
+use bex_core::Location;
+use bex_settings::perf;
 use bex_ui::{Theme, ThemeChoice, gallery::Gallery};
-use bex_workbench::{ShellLayout, WindowRequest, open_window};
+use bex_workbench::{ShellLayout, TabRequest, WindowRequest, open_window};
 use gpui::{
     App, AppContext as _, Application, Bounds, QuitMode, TitlebarOptions, Window, WindowBounds,
     WindowOptions, px, size,
@@ -30,7 +33,9 @@ use gpui::{
 
 fn main() {
     let started = Instant::now();
+    bex_platform::process::init();
     logging::init();
+    perf::init(bex_platform::process::age());
     log::info!("Bex {} starting", env!("CARGO_PKG_VERSION"));
     let gallery = std::env::args()
         .skip(1)
@@ -67,7 +72,7 @@ fn theme_choice() -> ThemeChoice {
 
 fn open_workbench(started: Instant, cx: &mut App) {
     bex_workbench::init(cx);
-    placeholder::init(cx);
+    bex_browser::init(services::start(cx), cx);
     let layout = std::env::var("BEX_LAYOUT").unwrap_or_default();
     if !layout.is_empty() {
         ShellLayout::update(cx, |shell| {
@@ -81,7 +86,11 @@ fn open_workbench(started: Instant, cx: &mut App) {
             }
         });
     }
-    let opening = open_window(WindowRequest::default(), cx);
+    let request = WindowRequest {
+        tabs: folders_to_open(cx),
+        ..WindowRequest::default()
+    };
+    let opening = open_window(request, cx);
     cx.spawn(async move |cx| {
         let window = match opening.await {
             Ok(window) => window,
@@ -98,9 +107,25 @@ fn open_workbench(started: Instant, cx: &mut App) {
     .detach();
 }
 
+/// The folders named on the command line. None: the window opens with the default tab.
+fn folders_to_open(cx: &App) -> Vec<TabRequest> {
+    std::env::args()
+        .skip(1)
+        .filter(|argument| !argument.starts_with("--"))
+        .filter_map(|argument| match Location::parse(&argument) {
+            Ok(location) => TabRequest::for_location(&location, cx),
+            Err(error) => {
+                log::warn!("{argument:?} is not a place: {error:?}");
+                None
+            }
+        })
+        .collect()
+}
+
 /// Writes how long the start took. GPUI shows a window only after its first frame, so this is when the person sees it.
 fn log_first_frame(started: Instant, window: &Window) {
     window.on_next_frame(move |_, _| {
+        perf::mark("first frame");
         log::info!(
             "first frame {} ms after main",
             started.elapsed().as_millis()

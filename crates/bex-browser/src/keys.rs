@@ -1,0 +1,228 @@
+//! The keyboard in the list: moving, selecting, and finding a name by typing it.
+
+use std::time::{Duration, Instant};
+
+use bex_core::dir::{Selection, Snapshot};
+use bex_workbench::actions::{ListMove, ListStep, MoveInList};
+use gpui::{Context, KeyDownEvent, Pixels, ScrollStrategy, Task, Window, px};
+
+use crate::{listing::Listing, tab::FilesTab};
+
+/// After this long without a letter, typing starts over.
+const TYPING_ENDS: Duration = Duration::from_millis(1000);
+
+/// What was typed to find a name.
+#[derive(Default)]
+pub(crate) struct TypeAhead {
+    text: String,
+    last: Option<Instant>,
+    /// The letters of the focused name that are marked.
+    pub matched: usize,
+    /// Takes the mark away.
+    ends: Option<Task<()>>,
+}
+
+impl TypeAhead {
+    pub fn forget(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Whether typing goes on, so that a space belongs to it.
+    pub fn is_live(&self, now: Instant) -> bool {
+        !self.text.is_empty() && self.last.is_some_and(|last| now - last < TYPING_ENDS)
+    }
+
+    /// Takes one more letter and finds the row it leads to. `focus` is where the keyboard is; `fresh` when that item
+    /// has not been chosen by anybody.
+    fn add(
+        &mut self,
+        typed: &str,
+        now: Instant,
+        focus: Option<usize>,
+        fresh: bool,
+        snapshot: &Snapshot,
+    ) -> Option<usize> {
+        if !self.is_live(now) {
+            self.text.clear();
+        }
+        self.last = Some(now);
+        let typed = typed.to_lowercase();
+        // The same letter again goes on to the next item that starts with it.
+        let repeated = self.text == typed;
+        if !repeated {
+            self.text.push_str(&typed);
+        }
+        let next = repeated || self.text == typed;
+        let start = focus.map_or(0, |focus| focus + usize::from(next && !fresh));
+        let found = snapshot.find_prefix(&self.text, start);
+        if found.is_some() {
+            self.matched = self.text.chars().count();
+        }
+        found
+    }
+}
+
+/// The rows that are completely visible, the last one included.
+pub(crate) fn visible_rows(listing: &Listing, row_height: Pixels) -> (usize, usize) {
+    let state = listing.scroll.0.borrow();
+    let scrolled = -state.base_handle.offset().y;
+    let height = state.last_item_size.map_or(px(0.), |size| size.item.height);
+    let first = ((scrolled / row_height) - 0.01).ceil().max(0.) as usize;
+    let end = (((scrolled + height) / row_height) + 0.01).floor().max(0.) as usize;
+    (first, end.saturating_sub(1).max(first))
+}
+
+/// The row a key leads to. `None` when it leads nowhere.
+fn target(step: ListStep, listing: &Listing, row_height: Pixels) -> Option<usize> {
+    let last = listing.snapshot.len().checked_sub(1)?;
+    let Some(focus) = listing.selection.focused_row(&listing.snapshot) else {
+        return Some(if step == ListStep::Last { last } else { 0 });
+    };
+    let (first_visible, last_visible) = visible_rows(listing, row_height);
+    let page = (last_visible - first_visible).max(1);
+    Some(match step {
+        // The first press chooses what the keyboard is on already.
+        ListStep::Up | ListStep::Down if listing.fresh => focus,
+        ListStep::Up => focus.saturating_sub(1),
+        ListStep::Down => (focus + 1).min(last),
+        // Every column fits, so there is nothing to scroll sideways to.
+        ListStep::Left | ListStep::Right => return None,
+        ListStep::First => 0,
+        ListStep::Last => last,
+        ListStep::PageDown if focus >= first_visible && focus < last_visible => {
+            last_visible.min(last)
+        }
+        ListStep::PageDown => (focus + page).min(last),
+        ListStep::PageUp if focus > first_visible && focus <= last_visible => first_visible,
+        ListStep::PageUp => focus.saturating_sub(page),
+    })
+}
+
+impl FilesTab {
+    pub(crate) fn move_in_list(
+        &mut self,
+        action: &MoveInList,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.listing.is_none() {
+            return self.page_move(action, window, cx);
+        }
+        self.typed.forget();
+        let row_height = self.row_height;
+        let Some(listing) = self.ready() else {
+            return;
+        };
+        let Some(row) = target(action.to, listing, row_height) else {
+            return;
+        };
+        self.change_selection(cx, |selection, snapshot| match action.how {
+            ListMove::Select => selection.select(snapshot, row),
+            ListMove::Extend => selection.extend_to(snapshot, row),
+            ListMove::FocusOnly => selection.focus_row(snapshot, row),
+            ListMove::AddRange => selection.add_range_to(snapshot, row),
+        });
+        self.show_row(row);
+    }
+
+    /// Scrolls just as far as it takes to see a row.
+    pub(crate) fn show_row(&self, row: usize) {
+        if let Some(listing) = &self.listing {
+            listing.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+    }
+
+    /// Ctrl+Space.
+    pub(crate) fn toggle_focused(&mut self, cx: &mut Context<Self>) {
+        self.typed.forget();
+        self.on_focused(cx, Selection::toggle);
+    }
+
+    fn on_focused(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Selection, &Snapshot, usize),
+    ) {
+        self.change_selection(cx, |selection, snapshot| {
+            if let Some(row) = selection.focused_row(snapshot) {
+                change(selection, snapshot, row);
+            }
+        });
+    }
+
+    /// Space. Returns whether that was all: the item it was pressed on is selected now, or it was a letter of a name.
+    /// Otherwise it asks for Quick Look.
+    pub(crate) fn space(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.typed.is_live(cx.background_executor().now()) {
+            self.type_letter(" ", cx);
+            return true;
+        }
+        let Some(listing) = self.ready() else {
+            return self.listing.is_some(); // the page decides for itself
+        };
+        match listing.selection.focus() {
+            Some(focus) if !listing.selection.contains(focus) => {
+                self.on_focused(cx, Selection::add);
+                true
+            }
+            Some(_) => false,
+            None => true,
+        }
+    }
+
+    pub(crate) fn on_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        if modifiers.control || modifiers.alt || modifiers.platform {
+            return;
+        }
+        let Some(typed) = keystroke.key_char.as_deref() else {
+            return;
+        };
+        if typed.is_empty() || typed.chars().any(char::is_control) || self.listing.is_none() {
+            return;
+        }
+        cx.stop_propagation();
+        self.type_letter(typed, cx);
+    }
+
+    fn type_letter(&mut self, typed: &str, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let Some(listing) = self.listing.as_ref().filter(|_| self.old.is_none()) else {
+            return;
+        };
+        let focus = listing.selection.focused_row(&listing.snapshot);
+        let (snapshot, fresh) = (listing.snapshot.clone(), listing.fresh);
+        let found = self.typed.add(typed, now, focus, fresh, &snapshot);
+        self.typed.ends = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TYPING_ENDS).await;
+            this.update(cx, |tab, cx| {
+                tab.typed.forget();
+                cx.notify();
+            })
+            .ok();
+        }));
+        if let Some(row) = found {
+            self.change_selection(cx, |selection, snapshot| selection.select(snapshot, row));
+            self.show_row(row);
+        }
+    }
+
+    /// Ctrl+A.
+    pub(crate) fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.change_selection(cx, |selection, snapshot| selection.select_all(snapshot));
+    }
+
+    pub(crate) fn select_none(&mut self, cx: &mut Context<Self>) {
+        self.change_selection(cx, |selection, _| selection.clear());
+    }
+
+    pub(crate) fn invert_selection(&mut self, cx: &mut Context<Self>) {
+        self.change_selection(cx, |selection, snapshot| selection.invert(snapshot));
+    }
+}

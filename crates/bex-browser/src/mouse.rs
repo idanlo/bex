@@ -1,0 +1,429 @@
+//! The pointer in the list: pressing rows, and the selection rectangle.
+
+use std::{ops::Range, rc::Rc};
+
+use bex_core::dir::{Selection, Slot};
+use bex_ui::{ActiveTheme as _, list_text_width, metrics};
+use bex_workbench::OpenIn;
+use gpui::{
+    Bounds, Context, Entity, IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, Pixels, Point, Styled as _, Window, canvas, div, point,
+    prelude::FluentBuilder as _, px, size,
+};
+
+use crate::{header::ROW_MARGIN, tab::FilesTab};
+
+/// How far the pointer moves before a press becomes a drag: Windows' own distance.
+const DRAG_DISTANCE: Pixels = px(4.);
+/// This close to the edge the list scrolls by itself while a rectangle is drawn.
+const SCROLL_EDGE: Pixels = px(24.);
+/// The space above the first row.
+pub(crate) const LIST_TOP: Pixels = px(2.);
+
+/// What the button that is down has done so far.
+#[derive(Default)]
+pub(crate) struct Pointer {
+    pub press: Option<Press>,
+    pub marquee: Option<Marquee>,
+}
+
+/// The left button went down in the list.
+pub(crate) struct Press {
+    at: Point<Pixels>,
+    modifiers: Modifiers,
+    /// The item it went down on.
+    pub slot: Option<Slot>,
+    /// On the icon, the name, or an item that was selected already: moving drags files.
+    pub on_item: bool,
+    /// Several were selected, and this was one of them. Selecting only this one waits for the button to come up.
+    waits: bool,
+}
+
+/// The selection rectangle.
+pub(crate) struct Marquee {
+    /// Where it started, from the top of the first row.
+    start: Point<Pixels>,
+    /// Where the pointer is, in the window.
+    pointer: Point<Pixels>,
+    before: Rc<Selection>,
+    modifiers: Modifiers,
+    /// The list is scrolling by itself.
+    scrolling: bool,
+}
+
+/// Where things are in the list on the screen.
+#[derive(Clone, Copy)]
+struct Geometry {
+    bounds: Bounds<Pixels>,
+    offset: Pixels,
+    row_height: Pixels,
+    rows: usize,
+}
+
+impl Geometry {
+    /// A point of the window, from the top left of the first row.
+    fn inside(&self, at: Point<Pixels>) -> Point<Pixels> {
+        point(
+            at.x - self.bounds.left(),
+            at.y - self.bounds.top() - LIST_TOP - self.offset,
+        )
+    }
+
+    /// The row at a point of the window.
+    fn row_at(&self, at: Point<Pixels>) -> Option<usize> {
+        let inside = self.inside(at);
+        let right = self.bounds.size.width - metrics::SCROLLBAR_LANE;
+        if inside.y < px(0.) || inside.x < ROW_MARGIN || inside.x >= right {
+            return None;
+        }
+        let row = (inside.y / self.row_height).floor() as usize;
+        (row < self.rows).then_some(row)
+    }
+
+    /// The rows between two heights.
+    fn rows_between(&self, a: Pixels, b: Pixels) -> Range<usize> {
+        let first = (a.min(b) / self.row_height).floor().max(0.) as usize;
+        let end = (a.max(b) / self.row_height).ceil().max(0.) as usize;
+        first.min(self.rows)..end.min(self.rows)
+    }
+}
+
+impl FilesTab {
+    fn geometry(&self) -> Option<Geometry> {
+        let listing = self.ready()?;
+        let handle = listing.scroll.0.borrow().base_handle.clone();
+        Some(Geometry {
+            bounds: handle.bounds(),
+            offset: handle.offset().y,
+            row_height: self.row_height,
+            rows: listing.snapshot.len(),
+        })
+    }
+
+    /// The row at a point of the window.
+    pub(crate) fn row_at(&self, at: Point<Pixels>) -> Option<usize> {
+        self.geometry()?.row_at(at)
+    }
+
+    /// Where a row is in the window, for a menu that opens at it.
+    pub(crate) fn row_bounds(&self, row: usize) -> Option<Bounds<Pixels>> {
+        let geometry = self.geometry()?;
+        let top =
+            geometry.bounds.top() + LIST_TOP + geometry.offset + geometry.row_height * row as f32;
+        Some(Bounds::new(
+            point(geometry.bounds.left() + ROW_MARGIN, top),
+            size(px(200.), geometry.row_height),
+        ))
+    }
+
+    /// Whether a point is on the icon or the text of the name, and not in the empty part of the column.
+    fn on_name(&self, row: usize, at: Point<Pixels>, window: &Window, cx: &Context<Self>) -> bool {
+        let Some((listing, geometry)) = self.ready().zip(self.geometry()) else {
+            return false;
+        };
+        let Some(item) = listing.snapshot.row(row) else {
+            return false;
+        };
+        let text = item.name.display().into_owned().into();
+        let start = ROW_MARGIN + metrics::SPACE_S;
+        let width = metrics::ICON_SIZE
+            + metrics::SPACE_S
+            + list_text_width(&text, &cx.theme().fonts, window);
+        let x = geometry.inside(at).x;
+        // The name's column ends where the others begin, and a long name is cut there.
+        let others: Pixels = self
+            .columns()
+            .iter()
+            .filter_map(|column| column.width)
+            .fold(px(0.), |sum, width| sum + width);
+        let end = geometry.bounds.size.width - metrics::SCROLLBAR_LANE - others;
+        x >= start && x < (start + width).min(end)
+    }
+
+    pub(crate) fn left_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.typed.forget();
+        let Some(listing) = self.ready() else {
+            return;
+        };
+        let row = self.row_at(event.position);
+        let slot = row.and_then(|row| listing.snapshot.slot(row));
+        let was_selected = slot.is_some_and(|slot| listing.selection.contains(slot));
+        let several = listing.selection.len() > 1;
+        let modifiers = event.modifiers;
+        let plain = !modifiers.control && !modifiers.shift;
+        if let Some(row) = row
+            && event.click_count == 2
+            && plain
+        {
+            self.pointer.press = None;
+            self.change_selection(cx, |selection, snapshot| selection.select(snapshot, row));
+            return self.open_selected(OpenIn::Here, window, cx);
+        }
+        let waits = plain && was_selected && several;
+        self.pointer.press = Some(Press {
+            at: event.position,
+            modifiers,
+            slot,
+            on_item: row
+                .is_some_and(|row| was_selected || self.on_name(row, event.position, window, cx)),
+            waits,
+        });
+        match row {
+            Some(row) if !waits => self.change_selection(cx, |selection, snapshot| {
+                match (modifiers.control, modifiers.shift) {
+                    (false, false) => selection.select(snapshot, row),
+                    (true, false) => selection.toggle(snapshot, row),
+                    (false, true) => selection.extend_to(snapshot, row),
+                    (true, true) => selection.add_range_to(snapshot, row),
+                }
+            }),
+            // The focus stays, also when it was on an item that is not selected any more.
+            None if plain => self.change_selection(cx, |selection, _| selection.clear()),
+            _ => {}
+        }
+        cx.notify(); // the button is followed outside of the list too
+    }
+
+    fn pointer_moved(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            // It came up where nobody told us.
+            self.pointer = Pointer::default();
+            return cx.notify();
+        }
+        if let Some(marquee) = &mut self.pointer.marquee {
+            marquee.pointer = event.position;
+            return self.marquee_moved(window, cx);
+        }
+        let Some(press) = &self.pointer.press else {
+            return;
+        };
+        let moved = event.position - press.at;
+        if moved.x.abs().max(moved.y.abs()) < DRAG_DISTANCE {
+            return;
+        }
+        if press.on_item {
+            return;
+        }
+        let (start, modifiers) = (press.at, press.modifiers);
+        let Some((listing, geometry)) = self.ready().zip(self.geometry()) else {
+            return;
+        };
+        let before = if modifiers.control || modifiers.shift {
+            listing.selection.clone()
+        } else {
+            // The press on a row has selected it. The rectangle starts from nothing.
+            let mut nothing = Selection::clone(&listing.selection);
+            nothing.clear();
+            Rc::new(nothing)
+        };
+        self.pointer.marquee = Some(Marquee {
+            start: geometry.inside(start),
+            pointer: event.position,
+            before,
+            modifiers,
+            scrolling: false,
+        });
+        self.marquee_moved(window, cx);
+    }
+
+    /// Selects what the rectangle touches now.
+    fn marquee_moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(geometry) = self.geometry() else {
+            return;
+        };
+        let Some(marquee) = &mut self.pointer.marquee else {
+            return;
+        };
+        let end = geometry.inside(marquee.pointer);
+        let touched = geometry.rows_between(marquee.start.y, end.y);
+        let toggles = marquee.modifiers.control;
+        let before = marquee.before.clone();
+        let near = scroll_speed(marquee.pointer.y, geometry.bounds) != px(0.);
+        if near && !marquee.scrolling {
+            marquee.scrolling = true;
+            Self::scroll_with_marquee(window, cx);
+        }
+        let Some(listing) = self.ready_mut() else {
+            return;
+        };
+        let mut selection = Selection::clone(&before);
+        if toggles {
+            for row in touched.clone() {
+                let slot = listing.snapshot.slot(row);
+                let was = slot.is_some_and(|slot| before.contains(slot));
+                selection.set_rows(&listing.snapshot, row..row + 1, !was);
+            }
+        } else {
+            selection.set_rows(&listing.snapshot, touched.clone(), true);
+        }
+        let to_row = if end.y >= marquee_start(&self.pointer) {
+            touched.end.checked_sub(1)
+        } else {
+            Some(touched.start)
+        };
+        let Some(listing) = self.ready_mut() else {
+            return;
+        };
+        if let Some(row) = to_row.filter(|_| !touched.is_empty()) {
+            selection.focus_row(&listing.snapshot, row);
+        }
+        listing.selection = Rc::new(selection);
+        self.selection_changed(cx);
+    }
+
+    /// Goes on for as long as the pointer is near the edge, once per frame.
+    fn scroll_with_marquee(window: &mut Window, cx: &mut Context<Self>) {
+        cx.on_next_frame(window, |tab, window, cx| {
+            let Some(geometry) = tab.geometry() else {
+                return;
+            };
+            let Some(marquee) = &mut tab.pointer.marquee else {
+                return;
+            };
+            let speed = scroll_speed(marquee.pointer.y, geometry.bounds);
+            if speed == px(0.) {
+                marquee.scrolling = false;
+                return;
+            }
+            if let Some(listing) = &tab.listing {
+                let handle = listing.scroll.0.borrow().base_handle.clone();
+                let hidden = handle.max_offset().y;
+                let offset = (handle.offset().y - speed).clamp(-hidden.abs(), px(0.));
+                handle.set_offset(point(handle.offset().x, offset));
+            }
+            Self::scroll_with_marquee(window, cx);
+            tab.marquee_moved(window, cx);
+        });
+    }
+
+    fn left_up(&mut self, _: &MouseUpEvent, cx: &mut Context<Self>) {
+        let pointer = std::mem::take(&mut self.pointer);
+        if pointer.marquee.is_none()
+            && let Some(press) = pointer.press
+            && press.waits
+            && let Some(slot) = press.slot
+        {
+            self.change_selection(cx, |selection, snapshot| {
+                if let Some(row) = snapshot.row_of(slot) {
+                    selection.select(snapshot, row);
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    /// Esc while a rectangle is drawn: the selection is what it was. Returns whether there was one.
+    pub(crate) fn cancel_marquee(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(marquee) = std::mem::take(&mut self.pointer).marquee else {
+            return false;
+        };
+        if let Some(listing) = self.ready_mut() {
+            listing.selection = marquee.before;
+        }
+        self.selection_changed(cx);
+        true
+    }
+
+    pub(crate) fn middle_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let folder = self.row_at(event.position).and_then(|row| {
+            let listing = self.ready()?;
+            let item = listing.snapshot.row(row)?;
+            item.kind.is_container().then_some(item.slot)
+        });
+        let location = folder.and_then(|slot| self.ready()?.snapshot.location_of(slot));
+        if let Some(location) = location {
+            self.open_place(location, OpenIn::Background, window, cx);
+        }
+    }
+
+    /// Follows the button that is down, wherever the pointer goes, and draws the rectangle.
+    pub(crate) fn render_pointer(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        self.pointer.press.as_ref()?;
+        let tab = cx.entity();
+        let follow = canvas(|_, _, _| {}, move |_, (), window, _| follow(&tab, window))
+            .absolute()
+            .size_0();
+        let rectangle =
+            self.pointer
+                .marquee
+                .as_ref()
+                .zip(self.geometry())
+                .map(|(marquee, geometry)| {
+                    let to = geometry.inside(marquee.pointer);
+                    let shown = Bounds::from_corners(
+                        point(marquee.start.x.min(to.x), marquee.start.y.min(to.y)),
+                        point(marquee.start.x.max(to.x), marquee.start.y.max(to.y)),
+                    );
+                    let top = shown.top() + LIST_TOP + geometry.offset;
+                    let colors = cx.theme().colors;
+                    div()
+                        .absolute()
+                        .left(shown.left())
+                        .top(top)
+                        .w(shown.size.width)
+                        .h(shown.size.height)
+                        .bg(colors.bex_marquee_fill)
+                        .border_1()
+                        .border_color(colors.bex_marquee_stroke)
+                });
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .overflow_hidden()
+                .child(follow)
+                .when_some(rectangle, |layer, rectangle| layer.child(rectangle)),
+        )
+    }
+}
+
+fn marquee_start(pointer: &Pointer) -> Pixels {
+    pointer
+        .marquee
+        .as_ref()
+        .map_or(px(0.), |marquee| marquee.start.y)
+}
+
+/// How far the list goes in one frame, down or up: the closer to the edge, the faster.
+fn scroll_speed(y: Pixels, bounds: Bounds<Pixels>) -> Pixels {
+    let below = y - (bounds.bottom() - SCROLL_EDGE);
+    let above = bounds.top() + SCROLL_EDGE - y;
+    let speed = |inside: Pixels| (inside / 2.).clamp(px(1.), px(40.));
+    if below > px(0.) {
+        speed(below)
+    } else if above > px(0.) {
+        -speed(above)
+    } else {
+        px(0.)
+    }
+}
+
+fn follow(tab: &Entity<FilesTab>, window: &mut Window) {
+    let moved = tab.clone();
+    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+        if phase.bubble() {
+            moved.update(cx, |tab, cx| tab.pointer_moved(event, window, cx));
+        }
+    });
+    let up = tab.clone();
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+        if phase.bubble() && event.button == MouseButton::Left {
+            up.update(cx, |tab, cx| tab.left_up(event, cx));
+        }
+    });
+}
