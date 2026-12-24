@@ -5,7 +5,9 @@ use windows::{
     Win32::{
         Foundation::MAX_PATH,
         NetworkManagement::WNet::WNetGetConnectionW,
-        Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationW},
+        Storage::FileSystem::{
+            GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationW, QueryDosDeviceW,
+        },
         System::{
             Com::CoTaskMemFree,
             SystemServices::FILE_READ_ONLY_VOLUME,
@@ -149,6 +151,22 @@ pub fn drive_kind(root: &LocalPath) -> DriveKind {
         DRIVE_NO_ROOT_DIR if remote_of(root).is_some() => DriveKind::Network,
         _ => DriveKind::Unknown,
     }
+}
+
+/// Whether a letter stands for a folder, as `subst` makes them. Windows calls such a drive by the kind of the disk that
+/// the folder is on. Quick: asks no drive.
+pub fn is_substituted(root: &LocalPath) -> bool {
+    let Some(letter) = root.drive_letter() else {
+        return false;
+    };
+    let name = [letter as u16, b':' as u16, 0];
+    // Only how it begins matters, but Windows says nothing at all when there is no room for the rest.
+    let mut target = vec![0u16; 32_768];
+    // SAFETY: `name` ends with a zero, and Windows is told the size of the buffer.
+    let length = unsafe { QueryDosDeviceW(pcwstr(&name), Some(&mut target)) };
+    // A disk is `\Device\HarddiskVolume3`, a folder `\??\C:\work`.
+    let folder: Vec<u16> = r"\??\".encode_utf16().collect();
+    length > 0 && target.starts_with(&folder)
 }
 
 /// The share behind a letter, or the folder in it, also if the drive isn't connected. Quick: Windows remembers it. `None`

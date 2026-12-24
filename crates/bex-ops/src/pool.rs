@@ -35,6 +35,10 @@ pub(crate) const LARGE: u64 = 1 << 20;
 const ENOUGH: usize = 50_000;
 /// Problems that are kept for the list. All of them are counted.
 const PROBLEMS: usize = 1000;
+/// A job that has found a name to be taken this long ago is still comparing names,
+const COMPARES: Duration = Duration::from_secs(2);
+/// unless something was done since this long ago. Then its progress says more.
+const COPIES: Duration = Duration::from_secs(1);
 /// Seconds between attempts to reach a server that was lost in the middle of a file.
 const PAUSES: &[u64] = &[1, 2, 4, 8];
 /// The same once these are used up.
@@ -220,6 +224,15 @@ pub(crate) struct State {
     /// See [`Outcome::no_undo`].
     pub no_undo: Option<NoUndo>,
 
+    /// How many names were found to be taken.
+    compared: u64,
+    /// When the last one was.
+    compared_at: Option<Instant>,
+    /// Somebody lists the folder that things go into, to compare names with it.
+    pub lists_names: bool,
+    /// When the last item was done.
+    pub done_at: Option<Instant>,
+
     pub waiting: Option<(JobId, Location)>,
     active: Duration,
     since: Option<Instant>,
@@ -262,6 +275,10 @@ impl State {
             results: vec![None; results],
             folders: Vec::new(),
             no_undo: None,
+            compared: 0,
+            compared_at: None,
+            lists_names: false,
+            done_at: None,
             waiting: None,
             active: Duration::ZERO,
             since: Some(Instant::now()),
@@ -367,6 +384,19 @@ impl State {
                 || now.items_total > then.items_total
         });
         self.lost.as_ref().map(|(at, _)| at.clone())
+    }
+
+    /// Notes that a file with the name of an item was found.
+    pub fn compared(&mut self) {
+        self.compared += 1;
+        self.compared_at = Some(Instant::now());
+    }
+
+    /// How many names were found to be taken, while that is all that happens.
+    pub fn comparing(&self) -> Option<u64> {
+        let within = |at: Option<Instant>, time| at.is_some_and(|at| at.elapsed() < time);
+        let compares = self.lists_names || within(self.compared_at, COMPARES);
+        (compares && self.compared > 0 && !within(self.done_at, COPIES)).then_some(self.compared)
     }
 
     /// Remembers a server that this job works with.
@@ -614,6 +644,8 @@ impl Inner {
                         self.leave(&mut state, role);
                         state.stop_clock();
                         drop(state);
+                        // It can take hours until somebody answers.
+                        self.there.lock().clear();
                         if let Some(engine) = self.engine.upgrade() {
                             engine.release(self);
                         }
