@@ -12,7 +12,8 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{
-            CloseHandle, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
+            CloseHandle, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY,
+            ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
         },
         Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
         Storage::FileSystem::{
@@ -87,12 +88,42 @@ impl Starting {
     }
 }
 
+/// How long the last Bex may take to end, once its last window is closed: it lets its shells and its uploads finish.
+const LEAVING: Duration = Duration::from_secs(6);
+
 pub fn claim(key: &str, message: &[u8], patience: Duration) -> Instance {
     let name = name(key);
+    let begun = Instant::now();
+    loop {
+        if let Some(pipe) = first(&name) {
+            let starting = Starting::of(&name).begin();
+            return Instance::First(listener(Pipe { pipe, starting }));
+        }
+        match forward(&name, message, patience) {
+            Ok(true) => return Instance::Forwarded,
+            Ok(false) => {
+                log::warn!("another Bex runs but does not answer");
+                return Instance::Alone;
+            }
+            // Whoever closes the last window and presses Win+E at once gets here while that Bex is ending. This one takes
+            // its place. Without that it would run beside the next one, which writes the same files.
+            Err(error) if is_leaving(&error) && begun.elapsed() < LEAVING => {
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => {
+                log::warn!("another Bex runs but cannot be reached: {error}");
+                return Instance::Alone;
+            }
+        }
+    }
+}
+
+/// The pipe, when nobody else has it.
+fn first(name: &HSTRING) -> Option<OwnedHandle> {
     // SAFETY: the name lives as long as the call, and nothing else is pointed to.
     let pipe = unsafe {
         CreateNamedPipeW(
-            &name,
+            name,
             // The first one gets the name; for everybody after it this fails. That is what decides.
             PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
@@ -103,23 +134,21 @@ pub fn claim(key: &str, message: &[u8], patience: Duration) -> Instance {
             None,
         )
     };
-    if pipe != INVALID_HANDLE_VALUE {
+    (pipe != INVALID_HANDLE_VALUE)
         // SAFETY: it was just made, and only this owns it.
-        let pipe = unsafe { OwnedHandle::from_raw_handle(pipe.0) };
-        let starting = Starting::of(&name).begin();
-        return Instance::First(listener(Pipe { pipe, starting }));
-    }
-    match forward(&name, message, patience) {
-        Ok(true) => Instance::Forwarded,
-        Ok(false) => {
-            log::warn!("another Bex runs but does not answer");
-            Instance::Alone
-        }
-        Err(error) => {
-            log::warn!("another Bex runs but cannot be reached: {error}");
-            Instance::Alone
-        }
-    }
+        .then(|| unsafe { OwnedHandle::from_raw_handle(pipe.0) })
+}
+
+/// Whether the other end was there a moment ago and went away without a word.
+fn is_leaving(error: &windows::core::Error) -> bool {
+    [
+        ERROR_FILE_NOT_FOUND,
+        ERROR_BROKEN_PIPE,
+        ERROR_NO_DATA,
+        ERROR_PIPE_NOT_CONNECTED,
+    ]
+    .iter()
+    .any(|code| code.to_hresult() == error.code())
 }
 
 /// Sends the message and waits until a window is there, or until it is certain that there will be one.
