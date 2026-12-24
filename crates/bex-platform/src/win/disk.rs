@@ -15,8 +15,8 @@ use std::{
 };
 
 use bex_core::{
-    backend::{Backend, Caps, Sink, VolumeKey, WriteOpts},
-    entry::{Entry, FileId, Kind},
+    backend::{Backend, Caps, Meta, Sink, VolumeKey, WriteOpts},
+    entry::{Entry, FileId, Kind, Time},
     error::{Error, ErrorKind, Result},
     job::Cancel,
     location::Location,
@@ -39,7 +39,7 @@ use windows::Win32::{
 use super::{error, file_ops, pcwstr, places};
 use crate::{
     DriveKind,
-    listing::{self, Class},
+    listing::{self, Class, Facts},
 };
 
 /// Disks and shares through Windows' own calls, with paths of any length and names of any shape.
@@ -48,7 +48,7 @@ use crate::{
 /// [`register_disks`](crate::register_disks).
 pub struct LocalBackend {
     root: LocalPath,
-    /// This file system refused to give file ids once, and is not asked again.
+    /// This share refused to give file ids once, and is not asked again.
     no_ids: AtomicBool,
 }
 
@@ -64,6 +64,7 @@ const _: () = {
     assert!(offset_of!(FILE_ID_EXTD_DIR_INFO, CreationTime) == listing::CREATED);
     assert!(offset_of!(FILE_ID_EXTD_DIR_INFO, LastWriteTime) == listing::MODIFIED);
     assert!(offset_of!(FILE_ID_EXTD_DIR_INFO, EndOfFile) == listing::SIZE);
+    assert!(offset_of!(FILE_ID_EXTD_DIR_INFO, AllocationSize) == listing::ALLOCATED);
     assert!(offset_of!(FILE_ID_EXTD_DIR_INFO, FileAttributes) == listing::ATTRIBUTES);
     assert!(offset_of!(FILE_ID_EXTD_DIR_INFO, FileNameLength) == listing::NAME_LENGTH);
     assert!(offset_of!(FILE_ID_EXTD_DIR_INFO, ReparsePointTag) == listing::EXTENDED_TAG);
@@ -73,6 +74,7 @@ const _: () = {
     assert!(offset_of!(FILE_FULL_DIR_INFO, CreationTime) == listing::CREATED);
     assert!(offset_of!(FILE_FULL_DIR_INFO, LastWriteTime) == listing::MODIFIED);
     assert!(offset_of!(FILE_FULL_DIR_INFO, EndOfFile) == listing::SIZE);
+    assert!(offset_of!(FILE_FULL_DIR_INFO, AllocationSize) == listing::ALLOCATED);
     assert!(offset_of!(FILE_FULL_DIR_INFO, FileAttributes) == listing::ATTRIBUTES);
     assert!(offset_of!(FILE_FULL_DIR_INFO, FileNameLength) == listing::NAME_LENGTH);
     assert!(offset_of!(FILE_FULL_DIR_INFO, EaSize) == listing::EA_SIZE);
@@ -86,11 +88,6 @@ impl LocalBackend {
             root,
             no_ids: AtomicBool::new(false),
         }
-    }
-
-    /// Whether listings here carry file ids, as far as is known.
-    pub fn has_ids(&self) -> bool {
-        !self.no_ids.load(Relaxed)
     }
 }
 
@@ -125,46 +122,130 @@ pub fn open(
         .map_err(error)
 }
 
-/// Asks about an open file. `T` has to be the structure that belongs to the class.
-///
-/// # Safety
-/// `T` must be the structure that `GetFileInformationByHandleEx` documents for `class`, of fixed size, and valid for
-/// every bit pattern.
-unsafe fn ask<T: Default>(file: &OwnedHandle, class: FILE_INFO_BY_HANDLE_CLASS) -> Result<T> {
-    let mut info = T::default();
-    // SAFETY: the buffer is as large as we say, and by the caller's promise any content is a valid `T`.
+/// What Windows filled in, as plain bytes at the alignment of its structures. Taken as the structure itself, a byte that
+/// is no `BOOLEAN` would be undefined behaviour, and drivers and servers have a say in these.
+#[repr(C, align(8))]
+struct Answer<const N: usize>([u8; N]);
+
+impl<const N: usize> Answer<N> {
+    fn u32(&self, at: usize) -> u32 {
+        listing::u32_at(&self.0, at).unwrap_or(0)
+    }
+
+    fn i64(&self, at: usize) -> i64 {
+        listing::i64_at(&self.0, at).unwrap_or(0)
+    }
+}
+
+/// Asks about an open file. `N` is the size of the structure for the class.
+fn ask<const N: usize>(file: &OwnedHandle, class: FILE_INFO_BY_HANDLE_CLASS) -> Result<Answer<N>> {
+    let mut answer = Answer([0; N]);
+    // SAFETY: the buffer is as large as we say and aligned for every one of these structures, and any byte is valid
+    // in it.
     unsafe {
         GetFileInformationByHandleEx(
             HANDLE(file.as_raw_handle()),
             class,
-            (&raw mut info).cast(),
-            size_of::<T>() as u32,
+            (&raw mut answer).cast(),
+            N as u32,
         )
     }
     .map_err(error)?;
-    Ok(info)
+    Ok(answer)
 }
 
-pub fn attributes(file: &OwnedHandle) -> Result<FILE_ATTRIBUTE_TAG_INFO> {
-    // SAFETY: the structure of this class, made of integers.
-    let asked = unsafe { ask(file, FileAttributeTagInfo) };
-    match asked {
+/// Attributes and reparse tag.
+pub fn attributes(file: &OwnedHandle) -> Result<(u32, u32)> {
+    type Info = FILE_ATTRIBUTE_TAG_INFO;
+    match ask::<{ size_of::<Info>() }>(file, FileAttributeTagInfo) {
+        Ok(answer) => Ok((
+            answer.u32(offset_of!(Info, FileAttributes)),
+            answer.u32(offset_of!(Info, ReparseTag)),
+        )),
         // FAT has no links, and calls a question about them invalid.
         Err(e) if e.code() == Some(ERROR_INVALID_PARAMETER.0) => {
-            // SAFETY: as above.
-            let basic: FILE_BASIC_INFO = unsafe { ask(file, FileBasicInfo) }?;
-            Ok(FILE_ATTRIBUTE_TAG_INFO {
-                FileAttributes: basic.FileAttributes,
-                ReparseTag: 0,
-            })
+            type Basic = FILE_BASIC_INFO;
+            let basic = ask::<{ size_of::<Basic>() }>(file, FileBasicInfo)?;
+            Ok((basic.u32(offset_of!(Basic, FileAttributes)), 0))
         }
-        other => other,
+        Err(e) => Err(e),
     }
 }
 
-fn id(file: &OwnedHandle) -> Result<FILE_ID_INFO> {
-    // SAFETY: the structure of this class, made of integers.
-    unsafe { ask(file, FileIdInfo) }
+/// Serial number of the volume, and the id of the file on it.
+pub fn id(file: &OwnedHandle) -> Result<(u64, FileId)> {
+    type Info = FILE_ID_INFO;
+    let answer = ask::<{ size_of::<Info>() }>(file, FileIdInfo)?;
+    let mut id = [0; 16];
+    let at = offset_of!(Info, FileId);
+    id.copy_from_slice(&answer.0[at..at + 16]);
+    Ok((
+        answer.i64(offset_of!(Info, VolumeSerialNumber)) as u64,
+        FileId::new(u128::from_le_bytes(id)),
+    ))
+}
+
+/// The path of an open file as Windows knows it, all links followed. `begin` says how it begins.
+fn final_path(file: &OwnedHandle, begin: GETFINALPATHNAMEBYHANDLE_FLAGS) -> Option<Vec<u16>> {
+    // As it was opened, because finding the true spelling needs rights to every folder above.
+    let kind = GETFINALPATHNAMEBYHANDLE_FLAGS(begin.0 | FILE_NAME_OPENED.0);
+    let mut path = vec![0u16; 512];
+    loop {
+        // SAFETY: Windows is told the size of the buffer.
+        let length = unsafe {
+            GetFinalPathNameByHandleW(HANDLE(file.as_raw_handle()), &mut path, kind) as usize
+        };
+        match length {
+            0 => return None,
+            _ if length < path.len() => {
+                path.truncate(length);
+                return Some(path);
+            }
+            _ => path.resize(length + 1, 0), // it said how much it needs
+        }
+    }
+}
+
+/// The key of a share. By its name and not by serial number: servers give the same number to several shares, and
+/// moving from one to the other fails.
+fn share_key(root: LocalPath) -> VolumeKey {
+    VolumeKey::new(Location::Local(root).folder_key())
+}
+
+/// The key of the volume an open file is on. `None` if Windows can't tell.
+fn volume_of(file: &OwnedHandle) -> Option<VolumeKey> {
+    // `\\?\Volume{…}\` is what Windows itself tells volumes apart by. A serial number can be there twice, after a
+    // disk was cloned.
+    if let Some(path) = final_path(file, VOLUME_NAME_GUID) {
+        let end = path.iter().position(|&unit| unit == b'}' as u16)?;
+        let volume = String::from_utf16_lossy(&path[..=end]);
+        return Some(VolumeKey::new(format!("disk:{}", volume.to_lowercase())));
+    }
+    // A link on a disk can lead to a share.
+    let path = final_path(file, VOLUME_NAME_DOS);
+    if let Some(path) = path.and_then(|path| LocalPath::from_utf16(&path))
+        && path.is_unc()
+    {
+        return Some(share_key(path.root()));
+    }
+    // Disks in memory whose driver doesn't tell Windows about them have no name of that sort.
+    if let Ok((serial, _)) = id(file) {
+        return Some(VolumeKey::new(format!("disk:{serial:016x}")));
+    }
+    let mut serial = 0;
+    // SAFETY: `serial` is a number of ours, and nothing else is asked for.
+    unsafe {
+        GetVolumeInformationByHandleW(
+            HANDLE(file.as_raw_handle()),
+            None,
+            Some(&mut serial),
+            None,
+            None,
+            None,
+        )
+    }
+    .ok()?;
+    Some(VolumeKey::new(format!("disk:{serial:08x}")))
 }
 
 impl Backend for LocalBackend {
@@ -201,21 +282,32 @@ impl Backend for LocalBackend {
         };
         let root = path.root();
         if places::drive_kind(&root) == DriveKind::Network {
-            // By share and not by serial number: servers give the same number to several shares, and moving from one to
-            // the other fails. The letter of a mapped drive is the same place as its share.
-            let share = places::remote_of(&root).unwrap_or(root);
-            return VolumeKey::new(Location::Local(share).folder_key());
+            // The letter of a mapped drive is the same place as its share.
+            return share_key(places::remote_of(&root).unwrap_or(root));
         }
-        // A link is on the volume it lies on. For something that isn't there yet, it is the folder it goes into, and
-        // links to that are followed: things are created on the other side.
+        // An item is on the volume of the folder it is in, and so is a link, wherever it leads. For something that
+        // isn't there yet that is the folder it would go into, and links to that are followed: things are created on
+        // the other side.
         let mut flags = FILE_FLAG_OPEN_REPARSE_POINT;
-        let mut at = Some(path.clone());
-        while let Some(path) = at {
-            if let Ok(id) = open(&path, FILE_READ_ATTRIBUTES.0, flags).and_then(|file| id(&file)) {
-                return VolumeKey::new(format!("disk:{:016x}", id.VolumeSerialNumber));
+        let mut next = Some(path.clone());
+        while let Some(path) = next {
+            match open(&path, FILE_READ_ATTRIBUTES.0, flags) {
+                // Never the folder above: another volume can be mounted here.
+                Ok(file) => {
+                    if let Some(key) = volume_of(&file) {
+                        return key;
+                    }
+                    return VolumeKey::new(format!("unknown:{}", at.folder_key()));
+                }
+                // It is there and can't be opened. The one above knows only about the item itself.
+                Err(e) if e.kind() != ErrorKind::NotFound && flags.0 == 0 => {
+                    log::debug!("can't tell which volume {path} is on: {e}");
+                    return VolumeKey::new(format!("unknown:{}", at.folder_key()));
+                }
+                Err(_) => {}
             }
             flags = FILE_FLAGS_AND_ATTRIBUTES(0);
-            at = path.parent();
+            next = path.parent();
         }
         VolumeKey::new(Location::Local(root).folder_key())
     }
@@ -241,10 +333,10 @@ impl Backend for LocalBackend {
         )
         .map_err(|e| e.at(at))?;
         let mut buffer = vec![0u64; BUFFER / size_of::<u64>()]; // `u64` for the alignment Windows wants
-        let mut class = if self.has_ids() {
-            Class::Extended
-        } else {
+        let mut class = if self.no_ids.load(Relaxed) {
             Class::Full
+        } else {
+            Class::Extended
         };
         let mut first = true;
         loop {
@@ -274,14 +366,18 @@ impl Backend for LocalBackend {
                     {
                         // Either it is a file, which can be opened like a folder but not listed, or this file system
                         // doesn't know the class.
-                        if attributes(&handle)
-                            .is_ok_and(|a| a.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0)
-                        {
+                        if attributes(&handle).is_ok_and(|(attributes, _)| {
+                            attributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0
+                        }) {
                             return Err(Error::from_windows(ERROR_DIRECTORY.0).at(at));
                         }
                         if class == Class::Extended {
-                            log::debug!("{} lists without file ids: {}", self.root, error(e));
-                            self.no_ids.store(true, Relaxed);
+                            log::debug!("{folder} lists without file ids: {}", error(e));
+                            // Asking costs a trip to the server. Below a drive it costs next to nothing, and there
+                            // can be other file systems mounted in its folders.
+                            if places::drive_kind(&self.root) == DriveKind::Network {
+                                self.no_ids.store(true, Relaxed);
+                            }
                             class = Class::Full;
                             continue;
                         }
@@ -359,30 +455,29 @@ impl Backend for LocalBackend {
         fs::create_dir(path(at)?.to_path_buf()).map_err(|e| Error::from(e).at(at))
     }
 
+    fn set_meta(&self, at: &Location, meta: &Meta) -> Result<()> {
+        change(path(at)?, meta).map_err(|e| e.at(at))
+    }
+
     fn delete(&self, at: &Location) -> Result<()> {
         file_ops::delete(path(at)?, false).map_err(|e| e.at(at))
     }
 
-    fn delete_many(&self, items: &[Location], cancel: &Cancel) -> Result<Vec<(Location, Error)>> {
+    fn delete_many(
+        &self,
+        items: &[Location],
+        cancel: &Cancel,
+        progress: &mut dyn FnMut(u64, &Location) -> ControlFlow<()>,
+    ) -> Result<Vec<(Location, Error)>> {
         let mut failed = Vec::new();
         for item in items {
-            self.delete_tree(item, None, cancel, &mut failed)?;
+            self.delete_tree(item, None, cancel, progress, &mut failed)?;
         }
         Ok(failed)
     }
 
     fn rename(&self, from: &Location, to: &Location, replace: bool) -> Result<()> {
         file_ops::rename(path(from)?, path(to)?, replace).map_err(|e| e.at(from))
-    }
-
-    fn copy_native(
-        &self,
-        from: &Location,
-        to: &Location,
-        cancel: &Cancel,
-        progress: &mut dyn FnMut(u64) -> ControlFlow<()>,
-    ) -> Result<()> {
-        file_ops::copy_native(path(from)?, path(to)?, cancel, progress).map_err(|e| e.at(from))
     }
 }
 
@@ -393,6 +488,7 @@ impl LocalBackend {
         at: &Location,
         known: Option<&Entry>,
         cancel: &Cancel,
+        progress: &mut dyn FnMut(u64, &Location) -> ControlFlow<()>,
         failed: &mut Vec<(Location, Error)>,
     ) -> Result<()> {
         cancel.check()?;
@@ -412,7 +508,9 @@ impl LocalBackend {
                 })?;
                 for entry in &all {
                     match at.child(&entry.name, entry.kind) {
-                        Some(child) => self.delete_tree(&child, Some(entry), cancel, failed)?,
+                        Some(child) => {
+                            self.delete_tree(&child, Some(entry), cancel, progress, failed)?;
+                        }
                         None => failed.push((at.clone(), Error::from(ErrorKind::Other))),
                     }
                 }
@@ -421,7 +519,11 @@ impl LocalBackend {
             if failed.len() > before {
                 return Ok(());
             }
-            file_ops::delete(path(at)?, true).map_err(|e| e.at(at))
+            file_ops::delete(path(at)?, false).map_err(|e| e.at(at))?;
+            match progress(1, at) {
+                ControlFlow::Continue(()) => Ok(()),
+                ControlFlow::Break(()) => Err(Error::cancelled()),
+            }
         });
         match result {
             Err(e) if e.is_cancelled() => Err(e),
@@ -434,25 +536,58 @@ impl LocalBackend {
     }
 }
 
+/// Sets times and attributes in one step, of the item itself if it is a link.
+pub fn change(path: &LocalPath, meta: &Meta) -> Result<()> {
+    let access = FILE_READ_ATTRIBUTES.0 | FILE_WRITE_ATTRIBUTES.0;
+    let file = open(path, access, FILE_FLAG_OPEN_REPARSE_POINT)?;
+    // 0 leaves a value as it is, and less than that has meanings of its own.
+    let time = |time: Option<Time>| time.map_or(0, |time| time.filetime().max(0));
+    let mut info = FILE_BASIC_INFO {
+        CreationTime: time(meta.created),
+        LastWriteTime: time(meta.modified),
+        ..Default::default()
+    };
+    if let Some(attrs) = meta.attrs {
+        let settable = Meta::SETTABLE.bits();
+        let (now, _) = attributes(&file)?;
+        let wanted = (now & !settable) | (attrs.bits() & settable);
+        info.FileAttributes = if wanted == 0 {
+            FILE_ATTRIBUTE_NORMAL.0 // none of all
+        } else {
+            wanted
+        };
+    }
+    // SAFETY: the structure belongs to the class, and its size is passed along.
+    unsafe {
+        SetFileInformationByHandle(
+            HANDLE(file.as_raw_handle()),
+            FileBasicInfo,
+            (&raw const info).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    }
+    .map_err(error)
+}
+
 /// Everything but the name, from the file itself.
-fn about(file: &OwnedHandle) -> Result<Entry> {
-    // SAFETY: the structures of these classes, made of integers and flags of one byte that Windows sets to 0 or 1.
-    let (basic, standard): (FILE_BASIC_INFO, FILE_STANDARD_INFO) =
-        unsafe { (ask(file, FileBasicInfo)?, ask(file, FileStandardInfo)?) };
+pub fn about(file: &OwnedHandle) -> Result<Entry> {
+    type Basic = FILE_BASIC_INFO;
+    type Standard = FILE_STANDARD_INFO;
+    let basic = ask::<{ size_of::<Basic>() }>(file, FileBasicInfo)?;
+    let standard = ask::<{ size_of::<Standard>() }>(file, FileStandardInfo)?;
     // Some shares don't answer these two. Without them it is a file without a link and without an id.
-    let tag = attributes(file).map_or(0, |a| a.ReparseTag);
-    let id = id(file)
-        .ok()
-        .map(|i| FileId::new(u128::from_le_bytes(i.FileId.Identifier)));
-    let (modified, created) = (basic.LastWriteTime, basic.CreationTime);
-    Ok(listing::entry(
-        basic.FileAttributes,
+    let tag = attributes(file).map_or(0, |(_, tag)| tag);
+    let id = id(file).ok().map(|(_, id)| id);
+    Ok(Facts {
+        attributes: basic.u32(offset_of!(Basic, FileAttributes)),
         tag,
-        standard.EndOfFile,
-        modified,
-        created,
-        id,
-    ))
+        size: standard.i64(offset_of!(Standard, EndOfFile)),
+        allocated: Some(standard.i64(offset_of!(Standard, AllocationSize))),
+        modified: basic.i64(offset_of!(Basic, LastWriteTime)),
+        created: basic.i64(offset_of!(Basic, CreationTime)),
+        id: id.filter(|id| id.get() != 0),
+    }
+    .entry())
 }
 
 /// The item as its folder describes it, without an id.
@@ -487,15 +622,16 @@ fn find(path: &LocalPath, name: NameRef<'_>) -> Result<Entry> {
         .unwrap_or(data.cFileName.len());
     Ok(Entry {
         name: Name::from_utf16(&data.cFileName[..length]),
-        // The tag is in `dwReserved0` for items that have one.
-        ..listing::entry(
-            data.dwFileAttributes,
-            data.dwReserved0,
+        ..Facts {
+            attributes: data.dwFileAttributes,
+            tag: data.dwReserved0, // for items that have one
             size,
-            time(data.ftLastWriteTime),
-            time(data.ftCreationTime),
-            None,
-        )
+            allocated: None,
+            modified: time(data.ftLastWriteTime),
+            created: time(data.ftCreationTime),
+            id: None,
+        }
+        .entry()
     })
 }
 
@@ -513,7 +649,7 @@ fn seek_penalty(root: &LocalPath) -> bool {
         QueryType: PropertyStandardQuery,
         AdditionalParameters: [0],
     };
-    let mut answer = DEVICE_SEEK_PENALTY_DESCRIPTOR::default();
+    let mut answer = Answer([0; size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>()]);
     let mut length = 0;
     // SAFETY: `device` ends with a zero. No access is asked for, which is enough for this question and needs no rights.
     let handle = unsafe {
@@ -530,7 +666,7 @@ fn seek_penalty(root: &LocalPath) -> bool {
     let Ok(handle) = handle else { return false };
     // SAFETY: the handle was just opened and nobody else has it.
     let handle = unsafe { OwnedHandle::from_raw_handle(handle.0) };
-    // SAFETY: both structures belong to this question, and their sizes are passed along.
+    // SAFETY: the question is the structure for this code, and the sizes of both buffers are passed along.
     let asked = unsafe {
         DeviceIoControl(
             HANDLE(handle.as_raw_handle()),
@@ -543,9 +679,8 @@ fn seek_penalty(root: &LocalPath) -> bool {
             None,
         )
     };
-    asked.is_ok()
-        && length as usize == size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>()
-        && answer.IncursSeekPenalty
+    let penalty = offset_of!(DEVICE_SEEK_PENALTY_DESCRIPTOR, IncursSeekPenalty);
+    asked.is_ok() && length as usize > penalty && answer.0[penalty] != 0
 }
 
 /// The shares of a server that people are meant to see: not `C$` and not printers.
@@ -594,7 +729,8 @@ fn shares(server: NameRef<'_>) -> Result<Vec<Entry>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bex_core::entry::{Attrs, Time};
+    use bex_core::entry::Attrs;
+    use windows::Win32::System::Ioctl::FSCTL_SET_SPARSE;
 
     /// A folder that goes away with everything in it.
     struct Temp {
@@ -656,6 +792,7 @@ mod tests {
         assert_eq!(folder.kind, Kind::Folder);
         assert!(Time::now().since(file.modified).as_secs() < 60);
         assert!(file.id.is_some());
+        assert_eq!(folder.allocated, None);
         for entry in &all {
             assert_eq!(&t.disk.stat(&t.at(entry.name.as_ref())).unwrap(), entry);
         }
@@ -724,6 +861,101 @@ mod tests {
             .unwrap();
         assert_eq!(read(&file).kind(), ErrorKind::InUse);
         assert_eq!(t.disk.stat(&file).unwrap().size, 1);
+    }
+
+    /// What storage analysis adds up is not the size: a file with a hole in it takes up next to nothing.
+    #[test]
+    fn bytes_on_the_disk() {
+        let t = Temp::new();
+        fs::write(real(&t.at("full")), vec![7; 300_000]).unwrap();
+        let sparse = File::create(real(&t.at("sparse"))).unwrap();
+        // SAFETY: this code takes and gives nothing.
+        unsafe {
+            let handle = HANDLE(sparse.as_raw_handle());
+            DeviceIoControl(handle, FSCTL_SET_SPARSE, None, 0, None, 0, None, None).unwrap();
+        }
+        sparse.set_len(50_000_000).unwrap();
+        drop(sparse);
+        let (all, _) = t.list(&t.folder).unwrap();
+        let numbers: Vec<_> = all.iter().map(|e| (e.size, e.allocated)).collect();
+        let (full, full_size) = (numbers[0].1.unwrap(), numbers[0].0);
+        assert_eq!((full_size, numbers[1].0), (300_000, 50_000_000));
+        assert!((300_000..400_000).contains(&full), "{full}");
+        assert!(numbers[1].1.unwrap() < 100_000, "{numbers:?}");
+        for entry in &all {
+            assert_eq!(&t.disk.stat(&t.at(entry.name.as_ref())).unwrap(), entry);
+        }
+    }
+
+    #[test]
+    fn times_and_attributes() {
+        let t = Temp::new();
+        let (file, folder) = (t.at("a.txt"), t.at("new"));
+        fs::write(real(&file), "x").unwrap();
+        t.disk.create_dir(&folder).unwrap();
+        let (old, older) = (
+            Time::from_unix(1_000_000_000, 0),
+            Time::from_unix(900_000_000, 0),
+        );
+        for at in [&file, &folder] {
+            let before = t.disk.stat(at).unwrap();
+            let set = |meta: Meta| {
+                t.disk.set_meta(at, &meta).unwrap();
+                t.disk.stat(at).unwrap()
+            };
+            let times = Meta {
+                modified: Some(old),
+                created: Some(older),
+                attrs: None,
+            };
+            let now = set(times);
+            assert_eq!((now.modified, now.created), (old, older));
+            assert_eq!(now.attrs, before.attrs);
+            // Everything else that is passed along is left as it is.
+            let attrs = Attrs::READ_ONLY | Attrs::HIDDEN | Attrs::COMPRESSED | Attrs::LINK;
+            let now = set(Meta {
+                attrs: Some(attrs),
+                ..Default::default()
+            });
+            assert_eq!(now.attrs & Meta::SETTABLE, Attrs::READ_ONLY | Attrs::HIDDEN);
+            assert_eq!(now.attrs - Meta::SETTABLE, before.attrs - Meta::SETTABLE);
+            assert_eq!(now.modified, old);
+            // "Change it anyway" on a read-only file, and all a copy takes over.
+            let now = set(Meta::of(&before));
+            assert_eq!(now, before);
+            let none = set(Meta {
+                attrs: Some(Attrs::empty()),
+                ..Default::default()
+            });
+            assert_eq!(none.attrs & Meta::SETTABLE, Attrs::empty());
+        }
+        let missing = t.disk.set_meta(&t.at("nope"), &Meta::default());
+        assert_eq!(missing.unwrap_err().kind(), ErrorKind::NotFound);
+    }
+
+    /// Which names are the same file is up to the tables in NTFS, and `bex-core` has a copy of them.
+    #[test]
+    fn letters_are_compared_as_windows_does() {
+        use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
+        // Every character that any of the two, or the standard library, has another case for.
+        let odd = |c: &char| c.to_lowercase().ne([*c]) || c.to_uppercase().ne([*c]);
+        let letters: Vec<[u16; 1]> = ('\u{1}'..'\u{FFFF}')
+            .filter(odd)
+            .map(|c| [c as u32 as u16])
+            .collect();
+        assert!(letters.len() > 2000);
+        let names: Vec<Name> = letters.iter().map(|c| Name::from_utf16(c)).collect();
+        let mut equal = 0;
+        for (a, a_name) in letters.iter().zip(&names) {
+            for (b, b_name) in letters.iter().zip(&names) {
+                // SAFETY: two slices.
+                let windows = unsafe { CompareStringOrdinal(a, b, true) } == CSTR_EQUAL;
+                let ours = a_name.as_ref().eq_ignore_case(b_name.as_ref());
+                assert_eq!(ours, windows, "{a_name:?} and {b_name:?}");
+                equal += windows as usize;
+            }
+        }
+        assert!(equal > letters.len() + 1500, "{equal}");
     }
 
     #[test]

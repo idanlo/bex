@@ -8,7 +8,7 @@ use std::{
 };
 
 use bex_core::{
-    backend::{Backend, Caps, Sink, VolumeKey, WriteOpts},
+    backend::{Backend, Caps, Meta, Sink, VolumeKey, WriteOpts},
     entry::{Attrs, Entry, Kind, Time},
     error::{Error, Result},
     job::Cancel,
@@ -47,6 +47,16 @@ fn time(result: io::Result<SystemTime>) -> Time {
     }
 }
 
+#[cfg(unix)]
+fn allocated(about: &fs::Metadata) -> Option<u64> {
+    Some(std::os::unix::fs::MetadataExt::blocks(about) * 512)
+}
+
+#[cfg(not(unix))]
+fn allocated(_: &fs::Metadata) -> Option<u64> {
+    None // the standard library doesn't say
+}
+
 /// `about` describes the item itself, not what a link leads to.
 fn entry(name: Name, about: &fs::Metadata) -> Entry {
     let mut attrs = Attrs::empty();
@@ -60,6 +70,7 @@ fn entry(name: Name, about: &fs::Metadata) -> Entry {
         modified: time(about.modified()),
         created: time(about.created()),
         attrs,
+        allocated: allocated(about).filter(|_| !folder),
         ..Entry::new(name, Kind::File)
     }
 }
@@ -150,25 +161,26 @@ impl Backend for StdDisk {
         fs::create_dir(path(at)?.to_path_buf()).map_err(|e| Error::from(e).at(at))
     }
 
-    fn delete(&self, at: &Location) -> Result<()> {
-        file_ops::delete(path(at)?).map_err(|e| e.at(at))
+    fn set_meta(&self, at: &Location, meta: &Meta) -> Result<()> {
+        file_ops::set_meta(path(at)?, meta).map_err(|e| e.at(at))
     }
 
-    fn delete_many(&self, items: &[Location], cancel: &Cancel) -> Result<Vec<(Location, Error)>> {
+    fn delete(&self, at: &Location) -> Result<()> {
+        let path = path(at)?;
+        file_ops::check_writable(path)
+            .and_then(|()| file_ops::delete(path))
+            .map_err(|e| e.at(at))
+    }
+
+    fn delete_many(
+        &self,
+        items: &[Location],
+        cancel: &Cancel,
+        progress: &mut dyn FnMut(u64, &Location) -> ControlFlow<()>,
+    ) -> Result<Vec<(Location, Error)>> {
         let mut failed = Vec::new();
         for item in items {
-            cancel.check()?;
-            let path = path(item)?.to_path_buf();
-            let deleted = fs::symlink_metadata(&path).and_then(|about| {
-                if about.is_dir() {
-                    fs::remove_dir_all(&path) // doesn't follow links
-                } else {
-                    fs::remove_file(&path)
-                }
-            });
-            if let Err(e) = deleted {
-                failed.push((item.clone(), Error::from(e).at(item)));
-            }
+            self.delete_tree(item, cancel, progress, &mut failed)?;
         }
         Ok(failed)
     }
@@ -178,10 +190,51 @@ impl Backend for StdDisk {
     }
 }
 
+impl StdDisk {
+    /// Deletes an item with everything in it, but not what links in it lead to.
+    fn delete_tree(
+        &self,
+        at: &Location,
+        cancel: &Cancel,
+        progress: &mut dyn FnMut(u64, &Location) -> ControlFlow<()>,
+        failed: &mut Vec<(Location, Error)>,
+    ) -> Result<()> {
+        cancel.check()?;
+        let before = failed.len();
+        let is_folder = |entry: &Entry| entry.kind.is_container() && !entry.attrs.is_link();
+        if self.stat(at).is_ok_and(|entry| is_folder(&entry)) {
+            let mut inside = Vec::new();
+            let listed = self.list(at, cancel, &mut |batch| {
+                inside.extend(batch);
+                ControlFlow::Continue(())
+            });
+            match listed {
+                Err(e) if e.is_cancelled() => return Err(e),
+                Err(e) => failed.push((at.clone(), e)),
+                Ok(()) => {}
+            }
+            for entry in inside {
+                if let Some(child) = at.child(&entry.name, entry.kind) {
+                    self.delete_tree(&child, cancel, progress, failed)?;
+                }
+            }
+        }
+        if failed.len() > before {
+            return Ok(()); // it is not empty, and the reason is known
+        }
+        match self.delete(at) {
+            Ok(()) if progress(1, at).is_break() => return Err(Error::cancelled()),
+            Ok(()) => {}
+            Err(e) => failed.push((at.clone(), e)),
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bex_core::error::ErrorKind;
+    use bex_core::error::{ErrorKind, Reason};
 
     #[test]
     fn lists_reads_and_creates() {
@@ -302,10 +355,27 @@ mod tests {
         disk.rename(&at("b"), &at("d").child("b", Kind::File).unwrap(), false)
             .unwrap();
         assert!(disk.delete(&at("d")).is_err());
+        let mut gone = 0;
         let failed = disk
-            .delete_many(&[at("d"), at("nope")], &Cancel::new())
+            .delete_many(&[at("d"), at("nope")], &Cancel::new(), &mut |count, _| {
+                gone += count;
+                ControlFlow::Continue(())
+            })
             .unwrap();
         assert_eq!((failed.len(), failed[0].1.kind()), (1, ErrorKind::NotFound));
-        assert!(names().is_empty());
+        assert_eq!((gone, names().len()), (2, 0));
+
+        write("r", "old", false).unwrap();
+        let read_only = |on| Meta {
+            attrs: Some(if on { Attrs::READ_ONLY } else { Attrs::empty() }),
+            ..Meta::default()
+        };
+        disk.set_meta(&at("r"), &read_only(true)).unwrap();
+        for refused in [write("r", "new", true), disk.delete(&at("r"))] {
+            assert_eq!(refused.unwrap_err().reason(), Some(Reason::ReadOnly));
+        }
+        disk.set_meta(&at("r"), &read_only(false)).unwrap();
+        write("r", "new", true).unwrap();
+        disk.delete(&at("r")).unwrap();
     }
 }

@@ -8,7 +8,8 @@ use std::{
 };
 
 use bex_core::{
-    backend::{Backend, WriteOpts},
+    backend::{Backend, Meta, WriteOpts},
+    entry::Attrs,
     error::{Error, ErrorKind, Result},
     location::Location,
 };
@@ -43,7 +44,8 @@ pub(crate) fn copy(job: &Inner, item: &Item, sides: &Sides, target: &Location) -
     let copied = match (item.from.local(), target.local()) {
         (Some(from), Some(to)) if sides.real => {
             let fast = &job.tools.fast;
-            fast.copy_known(from, &item.entry, to, item.replace, &job.ctl, &mut |done| {
+            let replace = item.may_replace();
+            fast.copy_known(from, &item.entry, to, replace, &job.ctl, &mut |done| {
                 count(done)
             })
         }
@@ -66,16 +68,19 @@ fn copy_elsewhere(
     count: &mut dyn FnMut(u64) -> ControlFlow<()>,
 ) -> Result<()> {
     let to = sides.to.as_ref().ok_or_else(Error::unsupported)?;
-    // Within S3 the content doesn't have to come here. It can't replace anything, though: the old object would be
-    // gone before the new one is complete.
-    if item.from.scheme() == target.scheme() && !item.replace {
-        match to.copy_native(&item.from, target, job.cancel_flag(), count) {
+    let replace = item.may_replace();
+    // Within S3 the content doesn't have to come here.
+    if item.from.scheme() == target.scheme() {
+        let copied = sides
+            .from
+            .copy_native(&item.from, target, replace, job.cancel_flag(), count);
+        match copied {
             Err(e) if e.kind() == ErrorKind::Unsupported => {}
             other => return other,
         }
     }
     let options = WriteOpts {
-        replace: item.replace,
+        replace,
         size_hint: Some(item.entry.size),
         modified: item
             .entry
@@ -96,7 +101,36 @@ fn copy_elsewhere(
     } else {
         stream(&*sides.from, &item.from, &mut *sink, count)?;
     }
-    sink.commit()
+    sink.commit()?;
+    finish(item, sides, target, &**to);
+    Ok(())
+}
+
+/// What a file on a disk has besides its content.
+fn finish(item: &Item, sides: &Sides, target: &Location, to: &dyn Backend) {
+    const LOOK: Attrs = Meta::SETTABLE.difference(Attrs::ARCHIVE);
+    let entry = &item.entry;
+    let mut late = false;
+    if let (Some(mark), Some(path)) = (&sides.mark, target.local()) {
+        match mark.write(path) {
+            Ok(()) => late = true, // the date is that of the last write, and this was one
+            // On a disk that can't keep marks there are none.
+            Err(e) if e.kind() == ErrorKind::Unsupported => {}
+            Err(e) => log::warn!("a file has no mark that it is from elsewhere: {e}"),
+        }
+    }
+    let look = entry.attrs.intersects(LOOK);
+    if !sides.to_caps.set_times || !(look || late && entry.modified.is_known()) {
+        return;
+    }
+    let meta = Meta {
+        created: None, // it was created now
+        attrs: look.then_some(entry.attrs),
+        ..Meta::of(entry)
+    };
+    if let Err(e) = to.set_meta(target, &meta) {
+        log::debug!("a file keeps today's date: {e}");
+    }
 }
 
 /// Reads on another thread, so that a slow reader and a slow writer don't add up.

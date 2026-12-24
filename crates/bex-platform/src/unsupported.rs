@@ -51,6 +51,9 @@ impl Shell for Unsupported {
     fn reveal_in_explorer(&self, _: LocalPath, reply: Reply<()>) {
         reply(no());
     }
+    fn who_uses(&self, _: Vec<LocalPath>, reply: Reply<Vec<String>>) {
+        reply(no());
+    }
     fn prepare_menu(&self, _: MenuTarget) {}
     fn show_menu(&self, _: MenuTarget, _: i32, _: i32, _: bool, reply: Reply<MenuChoice>) {
         reply(no());
@@ -94,8 +97,8 @@ impl DragDrop for Unsupported {
 }
 
 impl RecycleBin for Unsupported {
-    fn can_recycle(&self, _: &LocalPath) -> Result<bool> {
-        no() // not `Ok(false)`, which would make the UI offer to delete for good
+    fn can_recycle(&self, _: &LocalPath) -> Result<Recyclable> {
+        no() // not `NoBin`, which would make the UI offer to delete for good
     }
     fn recycle(&self, _: &[LocalPath], _: &JobCtl) -> Result<Vec<Recycled>> {
         no()
