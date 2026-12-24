@@ -11,7 +11,8 @@ disk, or a terminal.
 PowerShell.*
 
 Bex is one program file, `bex.exe`. It needs no installer, no administrator rights and no internet. What it does on the
-network is under [No internet](#no-internet), and how to remove it completely is under [Getting it](#getting-it).
+network is under [No internet](#no-internet), and how to remove it completely is under [Getting it](#getting-it). It is
+new and has faults: read [Known problems](#known-problems) before you use it for real work.
 
 1. Copy `bex.exe` to any folder on the PC.
 2. Double-click it. It opens on Home, with your drives and pinned folders.
@@ -20,32 +21,34 @@ network is under [No internet](#no-internet), and how to remove it completely is
 
 ## How fast it is
 
-This is what was measured on 24 December 2026:
+Measured on 24 December 2026:
 
 | | Measured |
 | --- | --- |
 | Open a folder of 100,000 files | First rows on screen after 41 ms, the whole list sorted and on screen after 155 ms |
 | Next file in the preview pane, going down a folder about one file a second | 3 to 15 ms for most files |
 | Jump to a file that was not loaded ahead | 17 ms for a PDF of 300 pages, 36 ms for a deck of 30 slides, 156 ms for a photo of 48 megapixels |
-| Copy 20,000 small files (66 MB) to another folder on the same drive | 4.8 seconds |
-| Map what fills a folder | 1.5 seconds for 260,545 files. At a busier moment, 3.4 seconds for 295,551 files |
+| Copy 20,000 small files (66 MB) to another folder on the same drive | 4.8 seconds in one run |
+| Map what fills a folder | 1.5 seconds for 260,545 files in one run, 3.4 seconds for 295,551 files in another |
 | Start, until the window shows its first picture | 96 to 201 ms in five starts, 772 and 914 ms in two others |
-| Memory with Home open | 56 MB. After long use 88 to 94 MB, and up to 223 MB while previewing large files |
+| Memory (working set) with Home open | 56 MB. After long use 88 to 94 MB, and up to 223 MB while previewing about 85 files |
 | Processor time with the window open and nobody touching it | 141 ms in 10 minutes |
 
-These come from release builds in a Windows 11 ARM virtual machine (4 cores, 6 GB) on a Mac that was busy with other
-work. They are single measurements by testers, not a benchmark, and not a race against File Explorer. **Bex has not been
-measured on an Intel PC yet.** How the measuring is done is in [docs/testing/baseline.md](docs/testing/baseline.md).
+These come from ARM64 release builds in Windows 11 virtual machines (4 cores, 6 GB) on a Mac that was busy with other
+work. They are single measurements, not a benchmark, and nobody has compared them with File Explorer. Web pages take
+longer to preview: 0.3 to 0.7 seconds, and the first one sometimes more than a second. **Bex has not been measured on an
+Intel PC yet.** How the measuring is done is in [docs/testing/baseline.md](docs/testing/baseline.md).
 
 ## What you can do with it
 
 ### Folders in tabs
 
 Tabs work as in a browser: Ctrl+T opens one, Ctrl+Shift+T brings back the one you closed, and you can drag them into
-another order. They sit along the top or down the side. When you start Bex again, the tabs from last time are back.
+another order. They sit along the top or down the side. When you start Bex again, the tabs that were open when you
+closed it are back.
 
-Everything else is where File Explorer has it: the address bar with its path, the search box, Home, pinned folders and
-drives on the left, and Windows' own menu behind "Show more options".
+The rest is where File Explorer has it: the address bar with its path, the search box, Home, pinned folders and drives
+on the left, and Windows' own menu behind "Show more options".
 
 ![Bex in dark colours with its tabs in a column down the left side: three folders, a storage map and PowerShell. The preview pane shows a source file with coloured code.](docs/screenshots/side-tabs-dark.png)
 *Tabs down the side, in the dark theme. Bex follows Windows' light or dark setting, or keeps the one you choose.*
@@ -58,9 +61,11 @@ drives on the left, and Windows' own menu behind "Show more options".
 Select a file and press **Space** for Quick Look, or press **Alt+P** to keep a preview pane open beside the list. The
 arrow keys go on to the next file while either is open.
 
-- **Documents:** PDF, Word, PowerPoint and Excel files. Bex draws them itself, so Office does not have to be installed.
-- **Pictures:** JPEG, PNG, GIF, WebP, AVIF, HEIC, BMP, TIFF, ICO and SVG.
-- **Text and code** with colours, also log files of more than 100 MB.
+- **Documents:** PDF, Word (`.docx`), PowerPoint (`.pptx`) and Excel files. Bex draws them itself, so Office does not
+  have to be installed.
+- **Pictures:** JPEG, PNG, GIF (the first picture), WebP, BMP, TIFF, ICO and SVG. HEIC and AVIF only if Windows has the
+  codec for them, "HEVC Video Extensions" or "AV1 Video Extension" from the Microsoft Store. Not every PC has them.
+- **Text and code** with colours, also a log file of 143 MB.
 - **Web pages,** as a page. Scripts do not run and nothing is loaded from the network.
 - **Archives,** as a tree of what is inside.
 
@@ -71,9 +76,11 @@ arrow keys go on to the next file while either is open.
 
 A copy that takes longer than two seconds shows its progress, speed and time left, and you can pause or cancel it. If
 names clash, Bex first copies everything that does not clash, then asks once about the rest: replace, skip, or keep
-both. If a file is open in another program, Bex names the program, and the other files go on. Ctrl+Z takes back a
-copy, a move, a rename or a delete to the Recycle Bin. Copy and paste, and drag and drop, work between Bex and File
-Explorer in both directions.
+both. If a file is open in another program, Bex names the program, and the other files go on. Copy and paste, and drag
+and drop, work between Bex and File Explorer in both directions.
+
+Ctrl+Z takes back a copy, a move, a rename or a delete to the Recycle Bin, until you close Bex. It does not bring back a
+file that you chose to replace.
 
 ![A folder window with the File operations panel in the lower right corner: a copy of a folder of sensor logs, its progress bar, amount, speed, time left, and buttons to pause and cancel.](docs/screenshots/copy-progress.png)
 *A copy of 20,000 small files, a third of the way through.*
@@ -101,7 +108,7 @@ you no longer need.
 You can also type `cmd` or `powershell` in the address bar.
 
 ![A PowerShell tab beside two folder tabs, listing the largest files of the folder.](docs/screenshots/terminal.png)
-*PowerShell in a tab of its own, started in the folder of the tab before it.*
+*PowerShell in a tab of its own, in the folder that the first tab shows.*
 
 ### Work on network drives and S3
 
@@ -109,21 +116,22 @@ Type `\\server` in the address bar to see its shares, or `\\server\share\folder`
 network drives are listed with the others. When a server does not answer, Bex says so and offers to stop or to try
 again, and the rest of the window stays usable.
 
+Not everything works on network drives yet: see [Known problems](#known-problems).
+
 S3 locations are added with a name, an address and a key, and then look like folders: browse, preview, upload and
 download. The secret key goes to Windows Credential Manager, not into Bex's settings.
 
 ![An S3 location opened in a tab: folders and release files with date, type and size. The preview pane shows a PDF from the bucket, and the status bar shows the server's address.](docs/screenshots/s3-location.png)
-*A bucket on an S3 server, in the same list as any folder, with a PDF from the bucket in the preview pane.*
+*A bucket on a small test server, in the same list as any folder, with a PDF from the bucket in the preview pane.*
 
 ## Getting it
 
 Bex runs on Windows 11. There are two builds of the same program: **x86-64** for PCs with an Intel or AMD processor,
 which is the one for the company PCs, and **ARM64**.
 
-Copy `bex.exe` to a folder of your choice and double-click it. Everything it needs is inside that one file or already
-part of Windows 11, and it writes nothing next to itself. It also starts from a network share or from a folder where
-you have no write permission. The very first start can take a few seconds, most likely because Windows checks the new
-file for viruses.
+Everything Bex needs is inside `bex.exe` or already part of Windows 11, and it writes nothing next to itself. It also
+starts from a network share or from a folder where you have no write permission. The very first start can take a few
+seconds, most likely because Windows checks the new file for viruses.
 
 **If Windows stops it.** Bex is not signed yet. If the file came by download, mail or chat, Windows shows "Windows
 protected your PC", with "Unknown publisher". Choose **More info**, then **Run anyway**. Or avoid the message beforehand:
@@ -136,7 +144,7 @@ only the IT department can allow it.
 **Removing it.** Close Bex, then delete `bex.exe` and these:
 
 - the folder `%LOCALAPPDATA%\Bex`
-- the folder `%TEMP%\Bex`, with copies of files you opened from inside archives and of web pages you previewed
+- the folder `%TEMP%\Bex`, with copies of files you opened from inside an archive or from S3
 - if you added S3 locations: the entries that begin with `Bex/` in Windows' Credential Manager, under Windows
   Credentials
 
@@ -151,15 +159,18 @@ This was checked on 24 December 2026, on the ARM64 release build of commit `a5f2
 - **With the firewall shut** for Bex and the browser component it uses for web pages, and every blocked attempt logged:
   about seven minutes of folders, previews, an archive, Storage, a terminal and Settings. No attempt came from that use.
   Two connections to an S3 server were started on purpose, and the log showed both, so the logging worked.
-- **With the firewall open** and all connections and name lookups watched: five minutes idle and a tour of the same
-  parts. Bex opened no connection and looked up no name.
+- **With the firewall open,** Bex's connections looked at about twice a second and all name lookups logged: five minutes
+  idle and a tour of the same parts except the archive. Bex opened no connection and looked up no name.
 - **With bait:** 21 files that point to servers, such as web pages, documents and shortcuts with remote pictures and
   icons. Listing and previewing them contacted none.
 - **With every network adapter switched off:** Bex started and brought back its tabs, and previews worked.
 
-Not part of that check: the x86-64 build, a PC with PowerShell 7 (which has an update check of its own), and a network
-with IPv6. Windows itself goes online for its own reasons, for example to report a program that crashed, and Bex does
-not change that.
+Not part of that check: the x86-64 build, a network with IPv6, and a terminal tab with PowerShell 7, which looks for
+updates and sends usage data to Microsoft unless it is told not to.
+
+Two things that a company's network team may see: the browser component of Windows opens a UDP port for a moment when
+Bex previews a web page, and nothing was sent through it in this check. And Windows itself goes online for its own
+reasons, for example to report a program that crashed. Bex does not change that.
 
 ## Keys
 
@@ -187,13 +198,31 @@ They are File Explorer's where File Explorer has one. The ones you need all day:
 
 The full list is in [the UX spec, section 2](docs/design/ux-spec.md#2-keyboard).
 
+## Known problems
+
+Found by testing on 24 December 2026, in the build of commit `a5f2068`. They are being fixed. Until you have a newer
+build, these matter most:
+
+- **Search looks only in the open folder,** not in the folders below it. "No items match" does not mean that the file is
+  not there.
+- **Delete does not work on network drives.** It says "Couldn't delete" and offers to delete for good, one file at a
+  time. Shift+Delete works there, also for several files, and deletes for good.
+- **Network drives that Windows has not connected are missing.** File Explorer shows them with a red cross. After
+  you open the drive there once, it should appear in Bex too.
+- **Tables are cut short in previews.** Of an Excel file only the first sheet shows, the others stay empty. A long CSV
+  file ends after 255 rows. Neither says so: open the file before you conclude that something is not in it.
+- **Hebrew and Arabic file names** are shown with their ending on the left. The name on the disk is right.
+- **Folders are shown only as a list with details,** without thumbnails, and the columns cannot be resized.
+- **Web pages in previews** lack the styles and pictures that are in files of their own. After a click on a link in one,
+  the keyboard does nothing until you click in the file list.
+- **With several Bex windows open,** closing one of them forgets its tabs.
+- **Moving files to another drive** gives them today as their creation date. The date of the last change stays right.
+
 ## Not there yet
 
-Bex is young. These parts are missing as of 24 December 2026:
+Bex is young. These parts do not exist yet:
 
-- **Views with icons and thumbnails.** Folders are shown as a list with details.
-- **Search below the open folder.** The search box filters the folder you are in.
-- **Sound and video** in previews.
+- **Sound and video** in previews, and the old Word and PowerPoint formats `.doc` and `.ppt`.
 - **Office files exactly as Office shows them.** Text, tables, pictures and charts are there, but line and page breaks
   can differ.
 - **RAR, CAB and ISO files** cannot be opened as folders.
@@ -214,10 +243,11 @@ tools/check                         format, lints for the Mac and for Windows, a
 cargo test -p bex-core              the tests of one crate
 ```
 
-You need the toolchain from [rust-toolchain.toml](rust-toolchain.toml), Homebrew's LLVM and `cargo-xwin`. The programs
-end up in `~/.cache/bex/out/<name of your checkout>/`. GPUI is pinned to one commit in [Cargo.toml](Cargo.toml). Its
-Windows shaders are in [third_party/gpui-shaders](third_party/gpui-shaders) already compiled, because their compiler
-runs only on Windows.
+You need the toolchain from [rust-toolchain.toml](rust-toolchain.toml), Homebrew's LLVM, and `cargo-xwin`, which
+downloads Microsoft's libraries for Windows the first time. `tools/build-win` ends by printing the folder with the
+finished programs. It refuses to start with less than 20 GB free on the disk. GPUI is pinned to one commit in
+[Cargo.toml](Cargo.toml). Its Windows shaders are in [third_party/gpui-shaders](third_party/gpui-shaders) already
+compiled, because their compiler runs only on Windows.
 
 | Crates | Own |
 | --- | --- |
@@ -252,7 +282,7 @@ Where to read on:
 - The outlines of PowerPoint's shapes come from Apache POI (Apache-2.0).
 - [rustyfiles](docs/research/rustyfiles-comparison.md) (MIT) was the source of several findings about Windows.
 
-All other libraries are listed in [Cargo.toml](Cargo.toml).
+The other libraries are listed in [Cargo.toml](Cargo.toml), and everything they use in [Cargo.lock](Cargo.lock).
 
 ---
 
