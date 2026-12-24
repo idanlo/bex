@@ -1,25 +1,27 @@
 //! The tabs, along the top of the window or down its side.
 
+use bex_core::Location;
 use bex_ui::{
-    ActiveTheme as _, ControlExt as _, FocusExt as _, Icon, IconButton, IconName, IconSource,
-    Label, Press, Roving, TooltipExt as _, TooltipPlacement, TypeExt as _, metrics,
+    ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, ControlExt as _, FocusExt as _, Icon,
+    IconButton, IconName, IconSource, Label, Press, Roving, TooltipExt as _, TooltipPlacement,
+    TypeExt as _, metrics,
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, InteractiveElement as _,
+    AnyElement, App, ClickEvent, Context, Entity, EntityId, FocusHandle, InteractiveElement as _,
     IntoElement, MouseButton, Orientation, ParentElement as _, Pixels, Point, Render, Role,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     WeakEntity, Window, WindowControlArea, canvas, div, point, prelude::FluentBuilder as _, px,
 };
 
 use crate::{
-    MenuEntry, MenuItem, MenuOptions, Placement, ShellLayout, TabPosition, TabRequest,
+    DropPart, MenuEntry, MenuItem, MenuOptions, OpenIn, Placement, ShellLayout, TabPosition,
     actions::{
         MoveFirst, MoveLast, MoveLeft, MoveRight, MoveTabBackward, MoveTabForward, NewTab,
-        ReopenTab, ToggleSideTabs, ToggleTabsCollapsed,
+        ReopenTab, ShowContextMenu, ToggleTabsCollapsed,
     },
     caption, context, keymap,
     overlay::OpenMenu,
-    registry::Registry,
+    registry::{Registry, accept_drops},
     show_menu,
     workbench::{Workbench, WorkbenchEvent},
 };
@@ -61,8 +63,12 @@ pub(crate) struct TabStrip {
     /// The width tabs had when one was closed with the mouse. It stays until the pointer leaves, so that the next close
     /// button is where the last one was.
     frozen_width: Option<Pixels>,
+    /// The room the tabs had when the strip was last drawn. With less of it the current tab can be out of sight.
+    drawn_room: (Pixels, Pixels),
+    /// Where the tab with the keyboard was drawn, for its menu.
+    focused_bounds: BoundsProbe,
     menu: OpenMenu,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 /// What is drawn of one tab.
@@ -73,6 +79,10 @@ struct TabLook {
     description: SharedString,
     icon: IconSource,
     selected: bool,
+    /// It has the keyboard.
+    focused: bool,
+    entity: EntityId,
+    location: Option<Location>,
 }
 
 impl TabLook {
@@ -81,8 +91,8 @@ impl TabLook {
     }
 }
 
-/// What an item of a tab's menu does to the window.
-type TabMenuAct = dyn Fn(&mut Workbench, &mut Window, &mut Context<Workbench>);
+/// What an item of a tab's menu does to the window. It gets the place that the tab has by then.
+type TabMenuAct = dyn Fn(&mut Workbench, usize, &mut Window, &mut Context<Workbench>);
 
 /// The automation id of a tab. It counts from 1, like the keys Ctrl+1 to Ctrl+8.
 fn tab_id(index: usize) -> SharedString {
@@ -125,6 +135,8 @@ impl TabStrip {
             scroll: ScrollHandle::new(),
             scroll_ends: ScrollEnds::default(),
             frozen_width: None,
+            drawn_room: Default::default(),
+            focused_bounds: BoundsProbe::new(),
             menu: OpenMenu::new(|strip: &mut Self| &mut strip.menu, window, cx),
             _subscriptions: [
                 cx.subscribe(workbench, |strip, workbench, event, cx| match event {
@@ -136,6 +148,8 @@ impl TabStrip {
                     }
                     WorkbenchEvent::ActiveTabUpdated(_) => {}
                 }),
+                // The current tab is quieter while another window is in front.
+                cx.observe_window_activation(window, |_, _, cx| cx.notify()),
                 cx.observe_global::<ShellLayout>(|strip, cx| {
                     strip.scroll.set_offset(Point::default());
                     cx.notify();
@@ -154,6 +168,12 @@ impl TabStrip {
         cx.notify();
     }
 
+    /// Brings a tab into sight.
+    pub(crate) fn reveal(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.scroll.scroll_to_item(index);
+        cx.notify();
+    }
+
     fn update_workbench(
         &self,
         cx: &mut App,
@@ -163,7 +183,7 @@ impl TabStrip {
     }
 
     /// The tab that has the keyboard.
-    fn focused_tab(&self, window: &Window) -> Option<usize> {
+    pub(crate) fn focused_tab(&self, window: &Window) -> Option<usize> {
         let id = self.roving.focused_id(window)?;
         let number: usize = id.strip_prefix("tabs.tab:")?.parse().ok()?;
         number.checked_sub(1)
@@ -207,32 +227,25 @@ impl TabStrip {
     }
 
     fn open_new_tab_menu(&mut self, press: &Press, window: &mut Window, cx: &mut Context<Self>) {
-        let workbench = self.workbench.clone();
-        let kinds = Registry::get(cx).tab_kinds.clone();
-        let mut entries: Vec<MenuEntry> = Vec::new();
-        for kind in kinds {
-            for entry in (kind.entries)(cx) {
-                let (workbench, request) = (workbench.clone(), entry.request.clone());
-                entries.push(
-                    MenuItem::new(entry.id, entry.name)
-                        .icon(entry.icon)
-                        .on_choose(move |window, cx| {
-                            workbench
-                                .update(cx, |workbench, cx| {
-                                    workbench.open_tab(
-                                        request.clone(),
-                                        TabPosition::End,
-                                        true,
-                                        window,
-                                        cx,
-                                    );
-                                })
-                                .ok();
-                        })
-                        .into(),
-                );
-            }
-        }
+        let lists = Registry::get(cx).new_tab_entries.clone();
+        let entries: Vec<MenuEntry> = lists
+            .into_iter()
+            .flat_map(|entries| (entries.list)(cx))
+            .map(|entry| {
+                let (workbench, request) = (self.workbench.clone(), entry.request);
+                MenuItem::new(entry.id, entry.name)
+                    .icon(entry.icon)
+                    .on_choose(move |window, cx| {
+                        workbench
+                            .update(cx, |workbench, cx| {
+                                let request = request.clone();
+                                workbench.open_tab(request, TabPosition::End, true, window, cx);
+                            })
+                            .ok();
+                    })
+                    .into()
+            })
+            .collect();
         let menu = show_menu(
             entries,
             MenuOptions {
@@ -247,73 +260,87 @@ impl TabStrip {
         cx.notify();
     }
 
+    /// Shift+F10 and the Menu key on a tab.
+    fn show_context_menu(
+        &mut self,
+        _: &ShowContextMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = self.focused_tab(window) {
+            let placement = Placement::Below(self.focused_bounds.bounds());
+            self.open_tab_menu(index, placement, true, window, cx);
+        }
+    }
+
     /// The menu of a tab.
     fn open_tab_menu(
         &mut self,
         index: usize,
-        position: Point<Pixels>,
+        placement: Placement,
+        by_keyboard: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(workbench) = self.workbench.upgrade() else {
             return;
         };
-        let side = ShellLayout::get(cx).side_tabs;
-        let (count, has_closed, request) = {
-            let workbench = workbench.read(cx);
-            let request = workbench
-                .tabs()
-                .nth(index)
-                .and_then(|tab| Some(TabRequest::with_state(tab.kind(cx), tab.save_state(cx)?)));
-            (workbench.tabs().len(), workbench.has_closed_tabs(), request)
+        let workbench = workbench.read(cx);
+        let Some(tab) = workbench.tabs().nth(index) else {
+            return;
         };
-        let can_copy = request.is_some();
-        // What the item does, with the workbench at hand.
+        let count = workbench.tabs().len();
+        let request = tab.to_request(cx);
+        let scope = workbench.command_scope(window, cx);
+        // A tab can close or move while the menu is open, so the items name this one by its id.
+        let id = tab.entity_id();
         let act = |act: Box<TabMenuAct>| {
             let workbench = self.workbench.clone();
             move |window: &mut Window, cx: &mut App| {
                 workbench
-                    .update(cx, |workbench, cx| act(workbench, window, cx))
+                    .update(cx, |workbench, cx| {
+                        let index = workbench.tabs().position(|tab| tab.entity_id() == id);
+                        if let Some(index) = index {
+                            act(workbench, index, window, cx);
+                        }
+                    })
                     .ok();
             }
         };
-        let entries = vec![
+        let side = ShellLayout::get(cx).side_tabs;
+        let entries: Vec<MenuEntry> = vec![
             MenuItem::new("newtab", "New tab")
+                .shortcut(keymap::shortcut("tab.new", cx))
                 .icon(IconName::Add)
-                .shortcut(keymap::shortcut("tab.new").unwrap_or_default())
                 .on_choose(|window, cx| Workbench::run(&NewTab, window, cx))
                 .into(),
             MenuItem::new("duplicatetab", "Duplicate tab")
-                .disabled(!can_copy)
-                .on_choose(act(Box::new(move |workbench, window, cx| {
+                .disabled(request.is_none())
+                .on_choose(act(Box::new(|workbench, index, window, cx| {
                     workbench.duplicate_tab(index, window, cx);
                 })))
                 .into(),
             MenuItem::new("openinnewwindow", "Open in new window")
                 .icon(IconName::NewWindow)
-                .disabled(!can_copy)
-                .on_choose(move |_, cx| {
-                    crate::window::open_and_forget(
-                        crate::WindowRequest {
-                            tabs: request.clone().into_iter().collect(),
-                            ..Default::default()
-                        },
-                        cx,
-                    );
-                })
+                .disabled(request.is_none())
+                .on_choose(act(Box::new(move |workbench, _, window, cx| {
+                    if let Some(request) = request.clone() {
+                        workbench.open(request, OpenIn::NewWindow, window, cx);
+                    }
+                })))
                 .into(),
             MenuEntry::Separator,
             MenuItem::new("closetab", "Close tab")
+                .shortcut(keymap::shortcut("tab.close", cx))
                 .icon(IconName::Close)
-                .shortcut(keymap::shortcut("tab.close").unwrap_or_default())
-                .on_choose(act(Box::new(move |workbench, window, cx| {
+                .on_choose(act(Box::new(|workbench, index, window, cx| {
                     workbench.close_tab(index, window, cx);
                 })))
                 .into(),
             MenuItem::new("closeothertabs", "Close other tabs")
                 .disabled(count < 2)
-                .on_choose(act(Box::new(move |workbench, window, cx| {
-                    close_all(workbench, |other| other != index, window, cx);
+                .on_choose(act(Box::new(|workbench, index, window, cx| {
+                    close_where(workbench, |other| other != index, window, cx);
                 })))
                 .into(),
             MenuItem::new(
@@ -325,49 +352,41 @@ impl TabStrip {
                 },
             )
             .disabled(index + 1 >= count)
-            .on_choose(act(Box::new(move |workbench, window, cx| {
-                close_all(workbench, |other| other > index, window, cx);
+            .on_choose(act(Box::new(|workbench, index, window, cx| {
+                close_where(workbench, |other| other > index, window, cx);
             })))
             .into(),
             MenuEntry::Separator,
             MenuItem::new("reopenclosedtab", "Reopen closed tab")
+                .shortcut(keymap::shortcut("tab.reopen", cx))
                 .icon(IconName::History)
-                .shortcut(keymap::shortcut("tab.reopen").unwrap_or_default())
-                .disabled(!has_closed)
+                .disabled(!workbench.has_closed_tabs())
                 .on_choose(|window, cx| Workbench::run(&ReopenTab, window, cx))
                 .into(),
             MenuEntry::Separator,
-            MenuItem::new(
-                "tabsside",
-                if side {
-                    "Put tabs on top"
-                } else {
-                    "Put tabs on the side"
-                },
-            )
-            .icon(IconName::PaneLeft)
-            .shortcut(keymap::shortcut("tabs.side").unwrap_or_default())
-            .on_choose(|window, cx| Workbench::run(&ToggleSideTabs, window, cx))
-            .into(),
-        ];
+        ]
+        .into_iter()
+        .chain(MenuItem::command("tabs.side", &scope, cx).map(MenuEntry::from))
+        .collect();
         show_menu(
             entries,
             MenuOptions {
                 name: "Context menu".into(),
-                placement: Placement::At(position),
-                by_keyboard: false,
+                placement,
+                by_keyboard,
             },
             window,
             cx,
         );
     }
 
-    fn looks(&self, cx: &App) -> Vec<TabLook> {
+    fn looks(&self, window: &Window, cx: &App) -> Vec<TabLook> {
         let Some(workbench) = self.workbench.upgrade() else {
             return Vec::new();
         };
         let workbench = workbench.read(cx);
         let titles = workbench.tab_titles(cx);
+        let focused = self.focused_tab(window);
         workbench
             .tabs()
             .zip(titles)
@@ -379,6 +398,9 @@ impl TabStrip {
                 description: tab.description(cx),
                 icon: tab.icon(cx),
                 selected: index == workbench.active_index(),
+                focused: focused == Some(index),
+                entity: tab.entity_id(),
+                location: tab.location(cx),
             })
             .collect()
     }
@@ -398,6 +420,7 @@ impl TabStrip {
         look: &TabLook,
         width: Option<Pixels>,
         collapsed: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let theme = cx.theme();
@@ -409,7 +432,7 @@ impl TabStrip {
             && (selected || width.is_none_or(|width| width >= metrics::TAB_CLOSE_MIN_WIDTH));
         let group = id.clone();
 
-        div()
+        let tab = div()
             .control(id.clone(), Role::Tab, look.title.clone())
             .aria_selected(selected)
             .aria_description(look.description.clone())
@@ -424,7 +447,7 @@ impl TabStrip {
             .when(!collapsed, |tab| {
                 tab.pl(px(10.)).pr(metrics::SPACE_XS).gap(metrics::SPACE_S)
             })
-            .text_color(if selected {
+            .text_color(if selected && window.is_window_active() {
                 colors.text_fill_color_primary
             } else {
                 colors.text_fill_color_secondary
@@ -440,6 +463,7 @@ impl TabStrip {
                 tab.track_focus(&handle)
             })
             .focus_ring(&theme)
+            .when(look.focused, |tab| tab.probe_bounds(&self.focused_bounds))
             .child(Icon::new(look.icon.clone()).size(metrics::ICON_SIZE))
             .when(!collapsed, |tab| {
                 tab.child(
@@ -485,9 +509,17 @@ impl TabStrip {
                 if event.is_middle_click() {
                     strip.close(index, true, window, cx);
                 } else if event.is_right_click() {
-                    strip.open_tab_menu(index, event.position(), window, cx);
+                    let placement = Placement::At(event.position());
+                    strip.open_tab_menu(index, placement, false, window, cx);
                 }
-            }))
+            }));
+        accept_drops(
+            tab,
+            look.location.clone(),
+            DropPart::Tab(look.entity),
+            &self.workbench,
+            cx,
+        )
     }
 
     /// The close button. On other tabs than the current one it appears with the pointer. Until then it is there, only
@@ -526,7 +558,14 @@ impl TabStrip {
             .hover(|style| style.bg(colors.subtle_fill_color_secondary))
             .active(|style| style.bg(colors.subtle_fill_color_tertiary))
             .child(Icon::new(IconName::Close))
-            .tooltip_text(id, "Close tab (Ctrl+W)", TooltipPlacement::Below)
+            .tooltip_text(
+                id,
+                match keymap::shortcut("tab.close", cx) {
+                    Some(keys) => format!("Close tab ({keys})"),
+                    None => "Close tab".to_owned(),
+                },
+                TooltipPlacement::Below,
+            )
             // Pressing it is not pressing the tab.
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
@@ -556,7 +595,7 @@ impl TabStrip {
         [
             button("tabs.new", IconName::Add, "New tab")
                 .icon_size(metrics::NEW_TAB_GLYPH_SIZE)
-                .shortcut(keymap::shortcut("tab.new"))
+                .shortcut(keymap::shortcut("tab.new", cx))
                 .on_press(|_, window, cx| Workbench::run(&NewTab, window, cx))
                 .into_any_element(),
             button("tabs.newmenu", IconName::ChevronDown, "New tab options")
@@ -628,8 +667,9 @@ impl TabStrip {
 
     fn render_top(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let looks = self.looks(cx);
+        let looks = self.looks(window, cx);
         let fit = self.top_fit(looks.len(), window);
+        self.keep_current_in_sight((window.viewport_size().width, fit.tab), &looks);
         self.scroll_ends = ScrollEnds::new(&self.scroll);
         let selected = looks.iter().position(|look| look.selected);
         let tabs: Vec<_> = looks
@@ -639,7 +679,7 @@ impl TabStrip {
                 let divider = look.index > 0
                     && !look.selected
                     && selected.is_none_or(|selected| selected + 1 != look.index);
-                self.render_tab(look, Some(fit.tab), false, cx)
+                self.render_tab(look, Some(fit.tab), false, window, cx)
                     .w(fit.tab)
                     .rounded_t(metrics::OVERLAY_CORNER_RADIUS)
                     .when(divider, |tab| {
@@ -711,12 +751,28 @@ impl TabStrip {
             .into_any_element()
     }
 
-    fn render_side(&mut self, collapsed: bool, cx: &mut Context<Self>) -> AnyElement {
-        let looks = self.looks(cx);
+    /// A window that got smaller can have pushed the current tab out of the strip.
+    fn keep_current_in_sight(&mut self, room: (Pixels, Pixels), looks: &[TabLook]) {
+        if self.drawn_room != room {
+            self.drawn_room = room;
+            if let Some(current) = looks.iter().position(|look| look.selected) {
+                self.scroll.scroll_to_item(current);
+            }
+        }
+    }
+
+    fn render_side(
+        &mut self,
+        collapsed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let looks = self.looks(window, cx);
+        self.keep_current_in_sight((window.viewport_size().height, Pixels::ZERO), &looks);
         let tabs: Vec<_> = looks
             .iter()
             .map(|look| {
-                self.render_tab(look, None, collapsed, cx)
+                self.render_tab(look, None, collapsed, window, cx)
                     .w_full()
                     .rounded(metrics::CONTROL_CORNER_RADIUS)
             })
@@ -769,7 +825,6 @@ impl TabStrip {
             .child(
                 div()
                     .id("tabs.scroll")
-                    .flex_1()
                     .min_h_0()
                     .w_full()
                     .flex()
@@ -779,36 +834,41 @@ impl TabStrip {
                     .track_scroll(&self.scroll)
                     .children(tabs),
             )
+            // The column is part of the title bar, as in Edge: the window can be moved by what the tabs leave free.
+            .child(
+                div()
+                    .flex_1()
+                    .w_full()
+                    .window_control_area(WindowControlArea::Drag),
+            )
             .into_any_element()
     }
 }
 
 /// Closes every tab whose place `closes` picks. Busy ones ask, one after the other.
-fn close_all(
+fn close_where(
     workbench: &mut Workbench,
     closes: impl Fn(usize) -> bool,
     window: &mut Window,
     cx: &mut Context<Workbench>,
 ) {
-    let ids: Vec<_> = workbench
+    let ids = workbench
         .tabs()
         .enumerate()
         .filter(|(index, _)| closes(*index))
         .map(|(_, tab)| tab.entity_id())
         .collect();
-    for id in ids {
-        workbench.close_tab_by_id(id, window, cx);
-    }
+    workbench.close_tabs(ids, window, cx);
 }
 
 impl Render for TabStrip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let layout = ShellLayout::get(cx);
-        let count = self
-            .workbench
-            .upgrade()
-            .map_or(0, |workbench| workbench.read(cx).tabs().len());
+        let (count, active) = self.workbench.upgrade().map_or((0, 0), |workbench| {
+            let workbench = workbench.read(cx);
+            (workbench.tabs().len(), workbench.active_index())
+        });
         let mut stops: Vec<SharedString> = Vec::with_capacity(count + 3);
         if layout.side_tabs {
             stops.push("tabs.collapse".into());
@@ -823,9 +883,11 @@ impl Render for TabStrip {
             stops.push("tabs.newmenu".into());
         }
         self.roving.set_items(stops, window, cx);
+        // The Tab key lands on the current tab, wherever the keyboard was in the strip the last time.
+        self.roving.rest_on(&tab_id(active), window);
 
         let strip = if layout.side_tabs {
-            self.render_side(layout.tabs_collapsed, cx)
+            self.render_side(layout.tabs_collapsed, window, cx)
         } else {
             self.render_top(window, cx)
         };
@@ -849,6 +911,7 @@ impl Render for TabStrip {
             .on_action(cx.listener(|strip, _: &MoveLast, window, cx| {
                 strip.step(isize::MAX, window, cx);
             }))
+            .on_action(cx.listener(Self::show_context_menu))
             .on_action(cx.listener(|strip, _: &MoveTabBackward, window, cx| {
                 strip.move_focused_tab(-1, window, cx);
             }))

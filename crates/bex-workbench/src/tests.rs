@@ -1,33 +1,56 @@
 //! The window as a whole: tabs, keys, focus, and what accessibility tools see.
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
-use bex_ui::{IconName, IconSource, Theme, ThemeChoice};
+use bex_core::{Entry, Kind, Location, NameRef};
+use bex_ui::{ControlExt as _, IconName, IconSource, Theme, ThemeChoice};
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, Modifiers, MouseButton, ParentElement as _, Render,
-    SharedString, Styled as _, Task, TestAppContext, VisualTestContext, Window, actions, div,
-    point, px, size,
+    AnyWindowHandle, App, AppContext as _, ClipboardKind, Context, DismissEvent, Entity, EntityId,
+    EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, Modifiers,
+    MouseButton, ParentElement as _, Render, Role, SharedString, Styled as _, Task, TestAppContext,
+    VisualTestContext, WeakEntity, Window, actions, div, point, px, size,
 };
 use serde_json::{Value, json};
 
 use super::*;
 
-actions!(test_tab, [Rename]);
+actions!(test_tab, [Rename, Delete, QuickLook, NextItem]);
 
 const KIND: &str = "test";
 
-/// A tab with a name, a history of names, and a list that can have the keyboard.
+/// The folder with this path below `C:\`: "users/sam".
+fn place(path: &str) -> Location {
+    Location::parse(&format!(r"C:\{}", path.replace('/', r"\"))).expect("a path")
+}
+
+/// The other way around.
+fn path_of(location: &Location) -> String {
+    let text = location.to_string();
+    text.trim_start_matches(r"C:\")
+        .trim_end_matches('\\')
+        .replace('\\', "/")
+}
+
+/// A tab with a folder's path, a history, and a list that can have the keyboard. In the list is a field, as when a name
+/// is edited.
 struct TestTab {
     name: String,
     back: Vec<String>,
     loaded: bool,
     busy: bool,
+    selected: Option<String>,
+    searched: Option<String>,
     renamed: usize,
-    typed: usize,
+    deleted: usize,
+    looked: usize,
+    menus: usize,
+    moves: Vec<MoveInList>,
     renders: Rc<Cell<usize>>,
     list: FocusHandle,
-    second: FocusHandle,
+    field: Entity<TextField>,
 }
 
 impl EventEmitter<TabEvent> for TestTab {}
@@ -38,26 +61,38 @@ impl Focusable for TestTab {
 }
 
 impl TestTab {
-    fn new(name: &str, cx: &mut Context<Self>) -> Self {
+    fn new(name: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             name: name.into(),
             back: Vec::new(),
             loaded: false,
-            busy: name == "busy",
+            busy: name.starts_with("busy"),
+            selected: None,
+            searched: None,
             renamed: 0,
-            typed: 0,
+            deleted: 0,
+            looked: 0,
+            menus: 0,
+            moves: Vec::new(),
             renders: Rc::default(),
             list: cx.focus_handle().tab_index(0).tab_stop(true),
-            second: cx.focus_handle().tab_index(0).tab_stop(true),
+            field: cx.new(|cx| TextField::new("test.name", "Name", window, cx)),
         }
     }
 
     fn go(&mut self, name: &str, cx: &mut Context<Self>) {
         let old = std::mem::replace(&mut self.name, name.into());
         self.back.push(old);
+        self.selected = None;
+        self.searched = None;
         cx.emit(TabEvent::Title);
         cx.emit(TabEvent::Location);
         cx.notify();
+    }
+
+    fn select(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.selected = Some(name.into());
+        cx.emit(TabEvent::Selection);
     }
 }
 
@@ -73,25 +108,39 @@ impl TabItem for TestTab {
             .to_owned()
             .into()
     }
-    fn parent_title(&self, _: &App) -> Option<SharedString> {
-        Some(self.name.rsplit('/').nth(1)?.to_owned().into())
-    }
     fn icon(&self, _: &App) -> IconSource {
         IconName::Folder.into()
     }
-    fn full_title(&self, _: &App) -> SharedString {
-        self.name.clone().into()
+    fn location(&self, _: &App) -> Option<Location> {
+        Some(place(&self.name))
+    }
+    fn selection(&self, _: &App) -> TabSelection {
+        let Some(name) = &self.selected else {
+            return TabSelection::default();
+        };
+        let item = SelectedItem {
+            location: place(&self.name)
+                .child(name.as_str(), Kind::File)
+                .expect("a file"),
+            entry: Entry::new(name.as_str(), Kind::File),
+        };
+        TabSelection::new(Some(item.clone()), true, 1, move || vec![item.clone()])
     }
     fn address(&self, _: &App) -> Option<Address> {
+        let mut path = String::new();
+        let crumbs = self.name.split('/').map(|name| {
+            if !path.is_empty() {
+                path.push('/');
+            }
+            path.push_str(name);
+            Crumb {
+                name: name.to_owned().into(),
+                has_menu: true,
+                location: Some(place(&path)),
+            }
+        });
         Some(Address {
-            crumbs: self
-                .name
-                .split('/')
-                .map(|name| Crumb {
-                    name: name.to_owned().into(),
-                    has_menu: true,
-                })
-                .collect(),
+            crumbs: crumbs.collect(),
             text: self.name.clone().into(),
         })
     }
@@ -103,6 +152,21 @@ impl TabItem for TestTab {
             refresh: true,
         }
     }
+    fn history(&self, _: &App) -> History {
+        let entries: Vec<_> = self
+            .back
+            .iter()
+            .chain([&self.name])
+            .map(|name| HistoryEntry {
+                name: name.clone().into(),
+                icon: IconName::Folder.into(),
+            })
+            .collect();
+        History {
+            current: entries.len() - 1,
+            entries,
+        }
+    }
     fn navigate(&mut self, to: NavigateTo, _: &mut Window, cx: &mut Context<Self>) {
         match to {
             NavigateTo::Back => {
@@ -111,17 +175,29 @@ impl TabItem for TestTab {
                     self.back.pop();
                 }
             }
+            NavigateTo::History(index) => {
+                let name = self.back[index].clone();
+                self.go(&name, cx);
+                self.back.truncate(index);
+            }
             NavigateTo::Up => {
                 if let Some((parent, _)) = self.name.clone().rsplit_once('/') {
                     self.go(parent, cx);
                 }
             }
-            _ => {}
+            NavigateTo::Crumb(index) => {
+                let parts: Vec<_> = self.name.split('/').take(index + 1).collect();
+                self.go(&parts.join("/"), cx);
+            }
+            NavigateTo::Forward | NavigateTo::Refresh => {}
         }
     }
-    fn open_here(&mut self, state: Option<&Value>, _: &mut Window, cx: &mut Context<Self>) -> bool {
-        let name = state.and_then(Value::as_str).unwrap_or("home").to_owned();
-        self.go(&name, cx);
+    fn open_here(&mut self, request: &TabRequest, _: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.go(&name_in(request), cx);
+        self.selected = request
+            .select
+            .as_ref()
+            .map(|name| name.display().into_owned());
         true
     }
     fn crumb_menu(
@@ -149,7 +225,13 @@ impl TabItem for TestTab {
                     }),
                 }),
                 BarItem::Divider,
-                BarItem::icon("test.rename"),
+                BarItem::icon("files.rename"),
+                BarItem::icon("files.delete"),
+                BarItem::Split {
+                    id: "test.terminal",
+                    show_name: true,
+                    menu: Rc::new(|_, _| vec![MenuItem::new("wsl", "Ubuntu").into()]),
+                },
             ],
             more: Some(Rc::new(|_, _| {
                 vec![MenuItem::new("properties", "Properties").into()]
@@ -163,11 +245,15 @@ impl TabItem for TestTab {
             text: "3 items".into(),
         }]
     }
-    fn nav_keys(&self, _: &App) -> Vec<SharedString> {
-        vec![self.name.clone().into()]
-    }
     fn search_hint(&self, cx: &App) -> Option<SharedString> {
         Some(format!("Search {}", self.title(cx)).into())
+    }
+    fn search_text(&self, _: &App) -> Option<SharedString> {
+        self.searched.clone().map(Into::into)
+    }
+    fn search(&mut self, query: Option<&str>, _: &mut Window, cx: &mut Context<Self>) {
+        self.searched = query.map(ToOwned::to_owned);
+        cx.emit(TabEvent::Location);
     }
     fn before_close(&mut self, _: &mut Window, _: &mut Context<Self>) -> CloseDecision {
         if self.busy {
@@ -180,33 +266,34 @@ impl TabItem for TestTab {
             CloseDecision::Close
         }
     }
-    fn save_state(&self, _: &App) -> Option<Value> {
-        Some(json!(self.name))
-    }
     fn set_active(&mut self, active: bool, _: &mut Window, _: &mut Context<Self>) {
         self.loaded |= active;
+    }
+}
+
+fn name_in(request: &TabRequest) -> String {
+    match (&request.location, &request.state) {
+        (Some(location), _) => path_of(location),
+        (None, Some(state)) => state.as_str().expect("a name").to_owned(),
+        (None, None) => "home".to_owned(),
     }
 }
 
 impl Render for TestTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders.set(self.renders.get() + 1);
-        div()
-            .size_full()
-            .child(
-                div()
-                    .key_context(context::FILE_LIST)
-                    .track_focus(&self.list)
-                    .on_action(cx.listener(|tab, _: &Rename, _, _| tab.renamed += 1))
-                    .size_20(),
-            )
-            .child(
-                div()
-                    .key_context(context::TEXT_FIELD)
-                    .track_focus(&self.second)
-                    .on_key_down(cx.listener(|tab, _, _, _| tab.typed += 1))
-                    .size_20(),
-            )
+        div().size_full().child(
+            div()
+                .key_context(context::FILE_LIST)
+                .track_focus(&self.list)
+                .on_action(cx.listener(|tab, _: &Rename, _, _| tab.renamed += 1))
+                .on_action(cx.listener(|tab, _: &Delete, _, _| tab.deleted += 1))
+                .on_action(cx.listener(|tab, _: &QuickLook, _, _| tab.looked += 1))
+                .on_action(cx.listener(|tab, _: &ShowContextMenu, _, _| tab.menus += 1))
+                .on_action(cx.listener(|tab, action: &MoveInList, _, _| tab.moves.push(*action)))
+                .size_80()
+                .child(self.field.clone()),
+        )
     }
 }
 
@@ -215,14 +302,14 @@ struct TestSection;
 impl NavSection for TestSection {
     fn nodes(&self, _: &App) -> Vec<NavNode> {
         vec![
-            NavNode::new("nav.home", "Home", IconName::Home).key("home"),
+            NavNode::new("nav.home", "Home", IconName::Home).location(place("home")),
             NavNode::header(
                 "nav.pinned",
                 "Pinned",
                 true,
                 vec![
                     NavNode::new("nav.pinned:Downloads", "Downloads", IconName::Folder)
-                        .key("downloads"),
+                        .location(place("downloads")),
                 ],
             ),
         ]
@@ -242,13 +329,17 @@ impl NavSection for TestSection {
             "downloads"
         };
         workbench.update(cx, |workbench, cx| {
-            workbench.open(
-                TabRequest::with_state(KIND, json!(name)),
-                open_in,
-                window,
-                cx,
-            );
+            workbench.open_location(place(name), None, open_in, window, cx);
         });
+    }
+    fn menu(
+        &mut self,
+        id: &SharedString,
+        _: &Entity<Workbench>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Vec<MenuEntry> {
+        vec![MenuItem::new("of", format!("Of {id}")).into()]
     }
 }
 
@@ -260,14 +351,20 @@ struct Fixture {
 
 impl Fixture {
     fn new(tabs: &[&str], cx: &mut TestAppContext) -> Self {
+        Self::with(tabs, cx, |_| {})
+    }
+
+    /// The same, after `register` has added something of its own.
+    fn with(tabs: &[&str], cx: &mut TestAppContext, register: impl FnOnce(&mut App)) -> Self {
         cx.update(|cx| {
             Theme::init(ThemeChoice::Dark, cx);
             init(cx);
             register_tab_kind(
-                TabKind::new(KIND, 0, |state, _, _, cx| {
-                    let name = state.and_then(Value::as_str).unwrap_or("home").to_owned();
-                    Ok(cx.new(|cx| TestTab::new(&name, cx)))
+                TabKind::new(KIND, 0, |request, _, window, cx| {
+                    let name = name_in(request);
+                    Ok(cx.new(|cx| TestTab::new(&name, window, cx)))
                 })
+                .serves(|location| location.local().is_some())
                 .entries(|_| {
                     vec![NewTabEntry {
                         id: "newfoldertab".into(),
@@ -285,13 +382,22 @@ impl Fixture {
                 cx,
             );
             register_command(
-                Command::new("test.rename", "Rename", Rename)
-                    .icon(IconName::Rename)
-                    .automation_id("commands.rename"),
+                Command::new("files.delete", "Delete", Delete)
+                    .icon(IconName::Delete)
+                    .enabled(|scope, cx| match scope.selection(cx).count {
+                        0 => Availability::DisabledBecause("Nothing is selected.".into()),
+                        _ => Availability::Enabled,
+                    }),
                 cx,
             );
+            register_command(
+                Command::new("files.quick_look", "Quick Look", QuickLook),
+                cx,
+            );
+            register_command(Command::new("test.terminal", "New terminal", Rename), cx);
             let section = cx.new(|_| TestSection);
             register_nav_section(0, section, cx);
+            register(cx);
         });
         let request = WindowRequest {
             tabs: tabs
@@ -357,6 +463,52 @@ impl Fixture {
         })
     }
 
+    /// Reads something of the current tab.
+    fn current<T>(&mut self, read: impl FnOnce(&TestTab) -> T) -> T {
+        let index = self.active();
+        let tab = self.tab(index);
+        tab.read_with(&self.cx, |tab, _| read(tab))
+    }
+
+    /// Lets the workbench do something.
+    fn act(&mut self, act: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>)) {
+        let workbench = self.workbench.clone();
+        self.cx
+            .update(|window, cx| workbench.update(cx, |workbench, cx| act(workbench, window, cx)));
+        self.settle();
+    }
+
+    fn ids(&mut self) -> Vec<EntityId> {
+        self.workbench.read_with(&self.cx, |workbench, _| {
+            workbench.tabs().map(|tab| tab.entity_id()).collect()
+        })
+    }
+
+    fn overlays_drawn(&mut self) -> usize {
+        self.cx
+            .update(|window, cx| OverlayStack::of(window, cx).read(cx).drawn())
+    }
+
+    fn shown(&mut self, id: &'static str) -> bool {
+        self.cx.debug_bounds(id).is_some()
+    }
+
+    fn type_text(&mut self, text: &str) {
+        self.cx.simulate_input(text);
+        self.settle();
+    }
+
+    /// Presses F6 until the keyboard is there.
+    fn go_to(&mut self, pane: Pane) {
+        for _ in 0..8 {
+            if self.pane() == Some(pane) {
+                return;
+            }
+            self.keys("f6");
+        }
+        panic!("F6 does not reach {pane:?}");
+    }
+
     fn pane(&mut self) -> Option<Pane> {
         let workbench = self.workbench.clone();
         self.cx
@@ -388,6 +540,15 @@ impl Fixture {
             .simulate_mouse_down(position, MouseButton::Middle, Modifiers::none());
         self.cx
             .simulate_mouse_up(position, MouseButton::Middle, Modifiers::none());
+        self.settle();
+    }
+
+    fn right_click(&mut self, id: &'static str) {
+        let position = self.center(id);
+        self.cx
+            .simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+        self.cx
+            .simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
         self.settle();
     }
 
@@ -533,7 +694,7 @@ fn scroll_buttons_follow_the_tab_brought_into_view(cx: &mut TestAppContext) {
     let mut ends = |keys: &str| {
         fixture.keys(keys);
         fixture.workbench.read_with(&fixture.cx, |workbench, cx| {
-            let ends = workbench.tab_strip.read(cx).scroll_ends;
+            let ends = workbench.parts().0.read(cx).scroll_ends;
             (ends.start, ends.end)
         })
     };
@@ -546,7 +707,7 @@ fn scroll_buttons_follow_the_tab_brought_into_view(cx: &mut TestAppContext) {
 #[gpui::test]
 fn tabs_move_with_the_keyboard(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["a", "b", "c"], cx);
-    fixture.keys("f6 f6");
+    fixture.keys("f6");
     assert_eq!(fixture.pane(), Some(Pane::Tabs));
     fixture.keys("ctrl-shift-right");
     assert_eq!(fixture.titles(), ["b", "a", "c"]);
@@ -571,6 +732,7 @@ fn tabs_move_with_the_keyboard(cx: &mut TestAppContext) {
 fn f6_goes_through_the_panes(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["a"], cx);
     assert_eq!(fixture.pane(), Some(Pane::Content));
+    fixture.keys("alt-p");
     let mut seen = Vec::new();
     for _ in 0..6 {
         fixture.keys("f6");
@@ -607,7 +769,7 @@ fn f6_goes_through_the_panes(cx: &mut TestAppContext) {
 fn each_tab_remembers_where_the_keyboard_was(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["a", "b"], cx);
     let first = fixture.tab(0);
-    let second_part = first.read_with(&fixture.cx, |tab, _| tab.second.clone());
+    let second_part = first.read_with(&fixture.cx, |tab, cx| tab.field.focus_handle(cx));
     fixture
         .cx
         .update(|window, cx| window.focus(&second_part, cx));
@@ -658,10 +820,24 @@ fn the_nearest_part_gets_the_key(cx: &mut TestAppContext) {
 fn letters_reach_a_text_field(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["a"], cx);
     let tab = fixture.tab(0);
-    let field = tab.read_with(&fixture.cx, |tab, _| tab.second.clone());
-    fixture.cx.update(|window, cx| window.focus(&field, cx));
-    fixture.keys("d x space");
-    assert_eq!(tab.read_with(&fixture.cx, |tab, _| tab.typed), 3);
+    let field = tab.read_with(&fixture.cx, |tab, _| tab.field.clone());
+    tab.update(&mut fixture.cx, |tab, cx| tab.select("report.pdf", cx));
+    fixture.cx.update(|window, cx| {
+        let handle = field.focus_handle(cx);
+        window.focus(&handle, cx);
+    });
+    fixture.settle();
+    // The field is inside the list, whose keys these are otherwise. A space or Delete at the end of the text leaves
+    // nothing for the field to do, and still they are not for the list.
+    fixture.type_text("a b");
+    fixture.keys("space delete home delete f2 down shift-down enter backspace");
+    let text = field.read_with(&fixture.cx, |field, _| field.text().clone());
+    assert_eq!(text, " b ");
+    tab.read_with(&fixture.cx, |tab, _| {
+        assert_eq!((tab.deleted, tab.looked, tab.renamed), (0, 0, 0));
+        assert!(tab.moves.is_empty());
+    });
+    assert_eq!(fixture.titles(), ["a"], "Backspace is not Back");
 }
 
 #[gpui::test]
@@ -773,13 +949,14 @@ fn the_navigation_pane_works_from_the_keyboard(cx: &mut TestAppContext) {
     assert_eq!(fixture.active(), 0, "a new tab from here opens behind");
     // Several in a row keep their order.
     fixture.keys("ctrl-enter");
-    assert_eq!(fixture.titles(), ["downloads", "home", "home", "b"]);
+    let homes = ["home (C:)", "home (C:)"];
+    assert_eq!(fixture.titles(), ["downloads", homes[0], homes[1], "b"]);
 
     // Coming back starts at the place the tab shows, not where the keyboard was before.
     fixture.keys("f6 shift-f6 up enter");
     assert_eq!(
         fixture.titles(),
-        ["downloads", "home", "home", "b"],
+        ["downloads", homes[0], homes[1], "b"],
         "the row above Downloads is the header"
     );
 }
@@ -813,6 +990,7 @@ fn tabs_go_to_the_side_and_back(cx: &mut TestAppContext) {
 #[gpui::test]
 fn bars_have_the_heights_of_the_design(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["a"], cx);
+    fixture.keys("alt-p");
     let mut bounds = |id: &'static str| fixture.cx.debug_bounds(id).expect(id);
     assert_eq!(bounds("tabs").size.height, px(40.));
     assert_eq!(bounds("tabs.tab:1").top(), px(8.));
@@ -833,6 +1011,7 @@ fn bars_have_the_heights_of_the_design(cx: &mut TestAppContext) {
 #[gpui::test]
 fn automation_ids_are_in_the_accessibility_tree(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["users/sam", "b"], cx);
+    fixture.keys("alt-p");
     let nodes = fixture.accessibility();
     let expected = [
         ("caption.minimize", "Button", "Minimize"),
@@ -858,6 +1037,9 @@ fn automation_ids_are_in_the_accessibility_tree(cx: &mut TestAppContext) {
         ("commands", "Toolbar", "Commands"),
         ("commands.sort", "Button", "Sort"),
         ("commands.rename", "Button", "Rename"),
+        ("commands.delete", "Button", "Delete"),
+        ("commands.terminal", "Button", "New terminal"),
+        ("commands.terminal.menu", "Button", "New terminal options"),
         ("commands.more", "Button", "See more"),
         ("commands.preview", "Button", "Preview pane"),
         ("nav", "Tree", "Navigation pane"),
@@ -895,7 +1077,7 @@ fn a_change_in_the_tab_does_not_draw_the_other_panes(cx: &mut TestAppContext) {
     // Something happens in another pane.
     let row = fixture
         .workbench
-        .read_with(&fixture.cx, |workbench, _| workbench.navigation_row_id());
+        .read_with(&fixture.cx, |workbench, _| workbench.parts().1.entity_id());
     fixture.cx.update(|_, cx| cx.notify(row));
     fixture.settle();
     assert_eq!(renders.get(), before);
@@ -926,4 +1108,927 @@ fn an_idle_window_asks_for_no_frames(cx: &mut TestAppContext) {
     }
     fixture.wait(std::time::Duration::from_secs(20));
     assert!(!fixture.cx.platform_window().frame_scheduled());
+}
+
+// What the parts of Bex know of each other
+
+#[gpui::test]
+fn places_open_in_the_kind_of_tab_that_serves_them(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a", "z"], cx);
+    let mut open = |path: &str, select: Option<&str>, open_in| {
+        let (location, select) = (place(path), select.map(|name| NameRef::new(name).to_name()));
+        fixture.act(|workbench, window, cx| {
+            workbench.open_location(location, select, open_in, window, cx);
+        });
+        let selected = fixture.current(|tab| tab.selected.clone());
+        (fixture.titles(), fixture.active(), selected)
+    };
+    assert_eq!(
+        open("b", Some("report.pdf"), OpenIn::Here),
+        (vec!["b".into(), "z".into()], 0, Some("report.pdf".into()))
+    );
+    let (titles, active, _) = open("c", None, OpenIn::Background);
+    assert_eq!(
+        (titles, active),
+        (vec!["b".into(), "c".into(), "z".into()], 0)
+    );
+    let (titles, active, _) = open("d", None, OpenIn::NewTab);
+    assert_eq!(
+        titles,
+        ["b", "c", "d", "z"],
+        "the second one goes behind the first"
+    );
+    assert_eq!(active, 2);
+    // Nobody shows buckets here.
+    fixture.act(|workbench, window, cx| {
+        let bucket = Location::parse("s3://bucket/logs/").expect("a place");
+        workbench.open_location(bucket, None, OpenIn::Here, window, cx);
+    });
+    assert_eq!(fixture.titles(), ["b", "c", "d", "z"]);
+}
+
+#[gpui::test]
+fn a_disabled_command_does_nothing_until_something_is_selected(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    fixture.keys("delete");
+    fixture.click("commands.delete");
+    assert_eq!(fixture.current(|tab| tab.deleted), 0);
+    // The bar hears of it through the event alone.
+    fixture
+        .tab(0)
+        .update(&mut fixture.cx, |tab, cx| tab.select("report.pdf", cx));
+    fixture.settle();
+    fixture.click("commands.delete");
+    fixture.keys("delete");
+    assert_eq!(fixture.current(|tab| tab.deleted), 2);
+}
+
+struct Noted {
+    /// What was selected when it was made.
+    text: SharedString,
+    focus_handle: FocusHandle,
+}
+impl Noted {
+    fn new(workbench: &Entity<Workbench>, cx: &mut Context<Self>) -> Self {
+        let tab = workbench.read(cx).active_tab().map(|tab| tab.title(cx));
+        Self {
+            text: tab.unwrap_or_else(|| "no tab".into()),
+            focus_handle: cx.focus_handle(),
+        }
+    }
+}
+impl Focusable for Noted {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+impl PreviewView for Noted {
+    fn name(&self, _: &App) -> SharedString {
+        format!("Preview of {}", self.text).into()
+    }
+}
+impl Render for Noted {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .track_focus(&self.focus_handle)
+            .control("noted", Role::Label, self.text.clone())
+            .size_full()
+    }
+}
+
+#[gpui::test]
+fn what_is_registered_can_look_at_the_window_it_is_made_for(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::with(&["a", "b"], cx, |cx| {
+        register_status_item(
+            StatusItem {
+                side: StatusSide::Right,
+                order: 0,
+                create: Rc::new(|workbench, _, cx| {
+                    workbench.update(cx, |_, cx| cx.notify());
+                    cx.new(|cx| Noted::new(workbench, cx)).into()
+                }),
+            },
+            cx,
+        );
+        register_preview(|workbench, _, cx| Noted::new(workbench, cx), cx);
+    });
+    fixture.keys("ctrl-2 alt-p");
+    let nodes = fixture.accessibility();
+    let preview = nodes.iter().find(|node| node.0 == "preview");
+    assert_eq!(preview.expect("the pane").2, "Preview of b");
+    fixture.keys("f6");
+    assert_eq!(fixture.pane(), Some(Pane::Preview));
+}
+
+// Panels that leave the keyboard in the list
+
+struct TestPanel {
+    items: usize,
+    index: usize,
+    focus_handle: FocusHandle,
+}
+impl EventEmitter<DismissEvent> for TestPanel {}
+impl Focusable for TestPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+impl Render for TestPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let panel = div()
+            .key_context(context::QUICK_LOOK)
+            .track_focus(&self.focus_handle)
+            .control("quicklook", Role::Region, "Quick Look")
+            .size_64();
+        if self.items > 1 {
+            panel.on_action(cx.listener(|panel, _: &NextItem, _, _| panel.index += 1))
+        } else {
+            panel
+        }
+    }
+}
+
+fn open_panel(fixture: &mut Fixture, items: usize) -> Entity<TestPanel> {
+    let index = fixture.active();
+    let tab = fixture.ids()[index];
+    let panel = fixture.cx.update(|window, cx| {
+        register_command(
+            Command::new("quicklook.next", "Next item", NextItem).internal(),
+            cx,
+        );
+        let panel = cx.new(|cx| TestPanel {
+            items,
+            index: 0,
+            focus_handle: cx.focus_handle(),
+        });
+        let options = OverlayOptions::panel(Placement::Center)
+            .without_focus()
+            .for_tab(tab);
+        show_overlay(panel.clone(), options, window, cx);
+        panel
+    });
+    fixture.settle();
+    panel
+}
+
+#[gpui::test]
+fn quick_look_leaves_the_keyboard_in_the_list(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a", "b"], cx);
+    let panel = open_panel(&mut fixture, 1);
+    assert_eq!(fixture.pane(), Some(Pane::Content));
+    fixture.keys("down f2 right");
+    fixture.current(|tab| {
+        assert_eq!(tab.renamed, 1);
+        let to: Vec<_> = tab.moves.iter().map(|action| action.to).collect();
+        assert_eq!(to, [ListStep::Down, ListStep::Right]);
+    });
+    assert_eq!(panel.read_with(&fixture.cx, |panel, _| panel.index), 0);
+    // Space belongs to the panel now, and to the list again when it is gone.
+    fixture.keys("space");
+    assert!(!fixture.shown("quicklook"));
+    assert_eq!(fixture.current(|tab| tab.looked), 0);
+    fixture.keys("space");
+    assert_eq!(fixture.current(|tab| tab.looked), 1);
+
+    // With several items the arrows go through them.
+    let panel = open_panel(&mut fixture, 2);
+    fixture.keys("right");
+    assert_eq!(panel.read_with(&fixture.cx, |panel, _| panel.index), 1);
+    assert_eq!(fixture.current(|tab| tab.moves.len()), 2);
+    fixture.keys("escape");
+    assert!(!fixture.shown("quicklook"));
+    assert_eq!(fixture.pane(), Some(Pane::Content));
+
+    // It goes with its tab.
+    open_panel(&mut fixture, 1);
+    fixture.keys("ctrl-tab");
+    assert!(!fixture.shown("quicklook"));
+}
+
+#[gpui::test]
+fn a_name_that_is_edited_gets_the_keys_of_quick_look(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    open_panel(&mut fixture, 2);
+    let field = fixture.current(|tab| tab.field.clone());
+    fixture.cx.update(|window, cx| {
+        let handle = field.focus_handle(cx);
+        window.focus(&handle, cx);
+    });
+    fixture.settle();
+    fixture.type_text("a b");
+    assert!(fixture.shown("quicklook"));
+    assert_eq!(
+        field.read_with(&fixture.cx, |field, _| field.text().clone()),
+        "a b"
+    );
+}
+
+#[gpui::test]
+fn alt_p_in_a_narrow_window_is_quick_look(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    fixture.cx.simulate_resize(size(px(900.), px(600.)));
+    fixture.settle();
+    fixture.keys("alt-p");
+    assert_eq!(fixture.current(|tab| tab.looked), 1);
+    let layout = fixture.cx.update(|_, cx| ShellLayout::get(cx));
+    assert!(!layout.preview, "the next wide window looks as before");
+}
+
+// Dialogs and closing
+
+/// A field that can go away while it has the keyboard, as in a dialog with several pages.
+struct Vanishing {
+    focus_handle: Option<FocusHandle>,
+}
+impl Render for Vanishing {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_8()
+            .children(self.focus_handle.as_ref().map(|handle| {
+                div()
+                    .track_focus(handle)
+                    .key_context(context::TEXT_FIELD)
+                    .size_4()
+            }))
+    }
+}
+
+#[gpui::test]
+fn the_keyboard_never_falls_through_a_dialog(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    fixture
+        .tab(0)
+        .update(&mut fixture.cx, |tab, cx| tab.select("report.pdf", cx));
+    let page = fixture.cx.update(|window, cx| {
+        let page = cx.new(|cx| Vanishing {
+            focus_handle: Some(cx.focus_handle()),
+        });
+        show_dialog(
+            Dialog::new("test", "Two pages", "Next").content(page.clone()),
+            window,
+            cx,
+        );
+        page
+    });
+    fixture.settle();
+    fixture.cx.update(|window, cx| {
+        let handle = page.read(cx).focus_handle.clone().expect("it is there");
+        window.focus(&handle, cx);
+    });
+    fixture.settle();
+    page.update(&mut fixture.cx, |page, cx| {
+        page.focus_handle = None;
+        cx.notify();
+    });
+    fixture.settle();
+    assert_eq!(fixture.pane(), None);
+    fixture.keys("delete f2");
+    assert_eq!(fixture.current(|tab| (tab.deleted, tab.renamed)), (0, 0));
+    fixture.keys("escape");
+    assert!(!fixture.shown("dialog.test"));
+    assert_eq!(fixture.pane(), Some(Pane::Content));
+}
+
+#[gpui::test]
+fn a_dialog_fades_for_the_mouse_and_not_for_the_keyboard(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a", "busy"], cx);
+    fixture.keys("ctrl-2 ctrl-w");
+    assert_eq!(fixture.overlays_drawn(), 1);
+    fixture.cx.simulate_keystrokes("escape");
+    fixture.cx.run_until_parked();
+    assert_eq!(fixture.overlays_drawn(), 0, "at once");
+    fixture.settle();
+
+    fixture.keys("ctrl-w");
+    let cancel = fixture.center("dialog.cancel");
+    fixture.cx.simulate_click(cancel, Modifiers::none());
+    fixture.cx.run_until_parked();
+    assert_eq!(fixture.overlays_drawn(), 1, "it fades out");
+    fixture.wait(bex_ui::motion::DURATION_DIALOG_OUT);
+    assert_eq!(fixture.overlays_drawn(), 0);
+}
+
+#[gpui::test]
+fn several_busy_tabs_ask_one_after_the_other(cx: &mut TestAppContext) {
+    let tabs = ["a", "busy1", "b", "busy2", "busy3"];
+    let mut fixture = Fixture::new(&tabs, cx);
+    let others = fixture.ids()[1..].to_vec();
+    fixture.act(|workbench, window, cx| workbench.close_tabs(others, window, cx));
+    assert_eq!(fixture.titles(), ["a", "busy1", "busy2", "busy3"]);
+    assert_eq!(fixture.overlays_drawn(), 1, "one question at a time");
+    assert_eq!(fixture.active(), 1, "the tab in question is in front");
+    fixture.keys("enter");
+    assert_eq!(fixture.titles(), ["a", "busy2", "busy3"]);
+    assert!(fixture.shown("dialog.closetab"));
+    fixture.keys("escape");
+    assert_eq!(fixture.titles(), ["a", "busy2", "busy3"]);
+    assert_eq!(fixture.overlays_drawn(), 0, "Cancel stops the rest");
+
+    // The program of a tab ends while its question is open: the question has no meaning any more.
+    let others = fixture.ids()[1..].to_vec();
+    fixture.act(|workbench, window, cx| workbench.close_tabs(others, window, cx));
+    fixture
+        .tab(1)
+        .update(&mut fixture.cx, |_, cx| cx.emit(TabEvent::CloseRequested));
+    fixture.settle();
+    assert_eq!(fixture.titles(), ["a", "busy3"]);
+    assert_eq!(fixture.overlays_drawn(), 1, "the next one asks");
+    fixture.keys("enter");
+    assert_eq!(fixture.titles(), ["a"]);
+}
+
+#[gpui::test]
+fn a_window_asks_its_tabs_and_then_the_other_crates(cx: &mut TestAppContext) {
+    let running = Rc::new(Cell::new(true));
+    let guard = running.clone();
+    let mut fixture = Fixture::with(&["busy"], cx, |cx| {
+        register_close_guard(
+            0,
+            move |_, _, _| {
+                if guard.get() {
+                    CloseDecision::Ask {
+                        title: "Close Bex?".into(),
+                        message: "2 file operations are still running.".into(),
+                        confirm: "Close anyway".into(),
+                    }
+                } else {
+                    CloseDecision::Close
+                }
+            },
+            cx,
+        );
+    });
+    // Ctrl+W on the last tab is closing the window.
+    fixture.keys("ctrl-w");
+    assert!(fixture.shown("dialog.closetab"));
+    fixture.keys("enter");
+    assert!(fixture.shown("dialog.closewindow"));
+    fixture.keys("escape");
+    assert_eq!(fixture.titles(), ["busy"], "nothing was closed on the way");
+
+    assert!(!fixture.cx.simulate_close());
+    fixture.settle();
+    fixture.keys("enter");
+    assert!(fixture.shown("dialog.closewindow"));
+    // The title bar works above a dialog. A second press on Close is not a second question.
+    assert!(!fixture.cx.simulate_close());
+    fixture.settle();
+    assert_eq!(fixture.overlays_drawn(), 1);
+    fixture.keys("enter");
+    assert!(!fixture.window_exists());
+}
+
+#[gpui::test]
+fn a_program_that_ends_in_the_last_tab_closes_the_window(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["busy"], cx);
+    fixture
+        .tab(0)
+        .update(&mut fixture.cx, |_, cx| cx.emit(TabEvent::CloseRequested));
+    fixture.settle();
+    assert!(!fixture.window_exists(), "the tab is not asked again");
+}
+
+#[gpui::test]
+fn a_window_that_goes_while_it_asks_leaves_nothing_behind(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["busy"], cx);
+    fixture.keys("ctrl-w");
+    assert!(fixture.shown("dialog.closetab"));
+    let workbench: WeakEntity<Workbench> = fixture.workbench.downgrade();
+    let tab = fixture.tab(0).downgrade();
+    fixture.cx.update(|window, _| window.remove_window());
+    let app: TestAppContext = (*fixture.cx).clone();
+    drop(fixture);
+    app.run_until_parked();
+    app.update(|cx| cx.refresh_windows());
+    app.run_until_parked();
+    assert!(tab.upgrade().is_none());
+    assert!(workbench.upgrade().is_none());
+}
+
+// Menus
+
+#[gpui::test]
+fn the_menu_key_opens_the_menu_of_what_has_the_keyboard(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a/b", "c", "d"], cx);
+    fixture.keys("shift-f10 menu");
+    assert_eq!(fixture.current(|tab| tab.menus), 2, "the list has its own");
+
+    // In the address it is the crumb's.
+    fixture.go_to(Pane::Address);
+    fixture.keys("left left menu enter");
+    let copied = fixture
+        .cx
+        .update(|_, cx| cx.read_clipboard(ClipboardKind::Standard));
+    assert_eq!(
+        copied.and_then(|item| item.text()).as_deref(),
+        Some(r"C:\a")
+    );
+
+    fixture.go_to(Pane::Tabs);
+    fixture.keys("right menu");
+    let tab = fixture.cx.debug_bounds("tabs.tab:2").expect("tab");
+    let menu = fixture.cx.debug_bounds("menu").expect("the menu of a tab");
+    assert_eq!(menu.left(), tab.left());
+    // It is about the tab that has the keyboard and not about the current one.
+    fixture.keys("escape");
+    assert_eq!(
+        fixture.pane(),
+        Some(Pane::Tabs),
+        "and the keyboard comes back"
+    );
+    fixture.keys("menu down down down down enter");
+    assert_eq!(fixture.titles(), ["c"], "Close other tabs");
+
+    fixture.go_to(Pane::Navigation);
+    fixture.keys("shift-f10");
+    let nodes = fixture.accessibility();
+    let item = nodes.iter().find(|node| node.0 == "menu.of");
+    assert_eq!(item.expect("a row's menu").2, "Of nav.home");
+    fixture.keys("escape");
+}
+
+#[gpui::test]
+fn verbs_stand_side_by_side_and_items_can_come_later(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    let chosen: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+    let asked = Rc::new(Cell::new(0));
+    let open = |fixture: &mut Fixture| {
+        let item = |id: &'static str| {
+            let chosen = chosen.clone();
+            MenuItem::new(id, id)
+                .icon(IconName::Copy)
+                .on_choose(move |_, _| chosen.borrow_mut().push(id))
+        };
+        let asked = asked.clone();
+        let later = item("later");
+        let entries = vec![
+            MenuEntry::IconRow(vec![item("cut"), item("copy"), item("rename")]),
+            MenuEntry::Separator,
+            item("open").into(),
+            MenuItem::new("with", "With")
+                .kind(MenuItemKind::LazySubmenu(Rc::new(move |_, cx| {
+                    asked.set(asked.get() + 1);
+                    let later = later.clone();
+                    let time = cx
+                        .background_executor()
+                        .timer(std::time::Duration::from_secs(1));
+                    cx.spawn(async move |_| {
+                        time.await;
+                        vec![later.into()]
+                    })
+                })))
+                .into(),
+        ];
+        fixture.cx.update(|window, cx| {
+            let options = MenuOptions {
+                name: "Test".into(),
+                placement: Placement::At(point(px(400.), px(300.))),
+                by_keyboard: true,
+            };
+            show_menu(entries, options, window, cx);
+        });
+        fixture.settle();
+    };
+    open(&mut fixture);
+    let (cut, copy) = (fixture.center("menu.cut"), fixture.center("menu.copy"));
+    assert_eq!(cut.y, copy.y);
+    fixture.keys("right right right left enter");
+    assert_eq!(*chosen.borrow(), ["copy"]);
+    open(&mut fixture);
+    fixture.keys("down enter");
+    assert_eq!(*chosen.borrow(), ["copy", "open"]);
+
+    open(&mut fixture);
+    assert_eq!(
+        asked.get(),
+        0,
+        "nothing is looked up before the submenu opens"
+    );
+    fixture.keys("up right");
+    assert_eq!(asked.get(), 1);
+    assert!(fixture.shown("menu.loading"));
+    fixture.wait(std::time::Duration::from_secs(1));
+    assert!(!fixture.shown("menu.loading"));
+    fixture.keys("enter");
+    assert_eq!(*chosen.borrow(), ["copy", "open", "later"]);
+}
+
+#[gpui::test]
+fn a_command_and_its_variants(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    fixture.click("commands.terminal");
+    assert_eq!(fixture.current(|tab| tab.renamed), 1);
+    fixture.click("commands.terminal.menu");
+    assert!(fixture.shown("menu.wsl"));
+}
+
+// Where the keyboard lands
+
+#[gpui::test]
+fn the_tab_key_lands_on_what_is_current(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a", "downloads", "c"], cx);
+    // The keyboard was on the first tab, and on the first row.
+    fixture.keys("f6 left f6 f6 f6 home f6 ctrl-2");
+    let (strip, pane) = fixture.workbench.read_with(&fixture.cx, |workbench, _| {
+        let (strip, _, pane) = workbench.parts();
+        (strip.clone(), pane.clone())
+    });
+    let mut reached = None;
+    for _ in 0..40 {
+        fixture.keys("tab");
+        if fixture.pane() == Some(Pane::Tabs) {
+            reached = fixture
+                .cx
+                .update(|window, cx| strip.read(cx).focused_tab(window));
+            break;
+        }
+    }
+    assert_eq!(reached, Some(1));
+    let row = pane.read_with(&fixture.cx, |pane, _| pane.focused_id().map(str::to_owned));
+    assert_eq!(row.as_deref(), Some("nav.pinned:Downloads"));
+}
+
+#[gpui::test]
+fn the_current_tab_stays_in_sight(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..9).map(|index| format!("tab{index}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut fixture = Fixture::new(&names, cx);
+    fixture.keys("ctrl-9");
+    fixture.cx.simulate_resize(size(px(700.), px(600.)));
+    fixture.settle();
+    let in_sight = |fixture: &mut Fixture| {
+        let tab = fixture.cx.debug_bounds("tabs.tab:9").expect("tab");
+        let end = fixture.cx.debug_bounds("tabs.scrollright").expect("button");
+        tab.right() <= end.left()
+    };
+    assert!(in_sight(&mut fixture));
+    // Scrolled away with the wheel, the same key brings it back.
+    for _ in 0..3 {
+        fixture.click("tabs.scrollleft");
+    }
+    assert!(!in_sight(&mut fixture));
+    fixture.keys("ctrl-9");
+    assert!(in_sight(&mut fixture));
+}
+
+#[gpui::test]
+fn the_number_pad_opens_and_closes_rows(cx: &mut TestAppContext) {
+    let changes: Rc<RefCell<Vec<(String, bool)>>> = Rc::default();
+    struct Tree(Rc<RefCell<Vec<(String, bool)>>>);
+    impl NavSection for Tree {
+        fn nodes(&self, _: &App) -> Vec<NavNode> {
+            let mut row = NavNode::new("nav.tree", "Tree", IconName::Folder);
+            row.expanded = Some(self.0.borrow().last().is_some_and(|(_, open)| *open));
+            vec![row]
+        }
+        fn set_expanded(
+            &mut self,
+            id: &SharedString,
+            expanded: bool,
+            _: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            self.0.borrow_mut().push((id.to_string(), expanded));
+            cx.notify();
+        }
+        fn activate(
+            &mut self,
+            _: &SharedString,
+            _: OpenIn,
+            _: &Entity<Workbench>,
+            _: &mut Window,
+            _: &mut Context<Self>,
+        ) {
+        }
+    }
+    let log = changes.clone();
+    let mut fixture = Fixture::with(&["a"], cx, move |cx| {
+        let tree = cx.new(|_| Tree(log));
+        register_nav_section(10, tree, cx);
+    });
+    fixture.keys("shift-f6 end + + - - *");
+    let expected = [true, false, true].map(|open| ("nav.tree".to_owned(), open));
+    assert_eq!(*changes.borrow(), expected);
+}
+
+// The address and the search box
+
+/// Knows two places and one program.
+struct TestAddresses {
+    asked: Asked,
+}
+
+impl AddressResolver for TestAddresses {
+    fn resolve(
+        &self,
+        text: &str,
+        base: Option<&Location>,
+        _: &mut App,
+    ) -> Task<Result<Destination, SharedString>> {
+        self.asked
+            .borrow_mut()
+            .push((text.to_owned(), base.map(path_of)));
+        Task::ready(match text {
+            "home" | "downloads" | "downloads/new" => Ok(Destination::Place {
+                location: place(text),
+                select: None,
+            }),
+            "code ." => Ok(Destination::Elsewhere),
+            "test" => Ok(Destination::Tab(TabRequest::new(KIND))),
+            "s3://bucket/" => Ok(Destination::Place {
+                location: Location::parse(text).expect("a place"),
+                select: None,
+            }),
+            _ => Err(not_found(text)),
+        })
+    }
+    fn suggest(&self, text: &str, _: Option<&Location>, _: &mut App) -> Task<Vec<Suggestion>> {
+        let all = ["downloads", "downloads/new"];
+        Task::ready(
+            all.into_iter()
+                .filter(|path| path.starts_with(text) && *path != text)
+                .map(suggestion)
+                .collect(),
+        )
+    }
+    fn recent(&self, _: &App) -> Vec<Suggestion> {
+        vec![suggestion("home")]
+    }
+}
+
+fn suggestion(path: &str) -> Suggestion {
+    Suggestion {
+        text: path.to_owned().into(),
+        name: path.to_owned().into(),
+        icon: IconName::Folder.into(),
+        detail: None,
+    }
+}
+
+type Asked = Rc<RefCell<Vec<(String, Option<String>)>>>;
+
+fn with_addresses(tabs: &[&str], cx: &mut TestAppContext) -> (Fixture, Asked) {
+    let asked = Asked::default();
+    let log = asked.clone();
+    let fixture = Fixture::with(tabs, cx, move |cx| {
+        register_address_resolver(TestAddresses { asked: log }, cx);
+    });
+    (fixture, asked)
+}
+
+impl Fixture {
+    /// What the address says while it is edited.
+    fn address(&mut self) -> Option<String> {
+        self.workbench.read_with(&self.cx, |workbench, cx| {
+            let field = workbench.parts().1.read(cx).address_field()?;
+            Some(field.read(cx).text().to_string())
+        })
+    }
+
+    fn searched(&mut self) -> String {
+        self.workbench.read_with(&self.cx, |workbench, cx| {
+            let search = &workbench.parts().1.read(cx).search;
+            search.read(cx).text().to_string()
+        })
+    }
+}
+
+#[gpui::test]
+fn the_address_is_edited_in_place(cx: &mut TestAppContext) {
+    let (mut fixture, asked) = with_addresses(&["users/sam"], cx);
+    let before = fixture.cx.debug_bounds("address").expect("address");
+    fixture.keys("ctrl-l");
+    assert_eq!(fixture.address().as_deref(), Some("users/sam"));
+    assert_eq!(fixture.cx.debug_bounds("address"), Some(before));
+    assert!(!fixture.shown("address.crumb:0"));
+    // All of it is selected, so typing replaces it.
+    fixture.type_text(" \"home\" ");
+    fixture.keys("enter");
+    assert_eq!(asked.borrow()[0], ("home".into(), Some("users/sam".into())));
+    assert_eq!(fixture.titles(), ["home"]);
+    assert_eq!(fixture.address(), None);
+    assert_eq!(fixture.pane(), Some(Pane::Content));
+
+    fixture.keys("alt-d");
+    fixture.type_text("downloads/new");
+    fixture.keys("ctrl-enter");
+    assert_eq!(fixture.titles(), ["home", "new"]);
+    assert_eq!(fixture.active(), 1);
+
+    // Esc puts everything back, and so does a click somewhere else.
+    fixture.keys("alt-d x escape");
+    assert_eq!(fixture.address(), None);
+    assert_eq!(fixture.pane(), Some(Pane::Content));
+    fixture.keys("alt-d");
+    fixture.click("status");
+    assert_eq!(fixture.address(), None);
+    assert_eq!(fixture.titles(), ["home", "new"]);
+    assert_eq!(fixture.pane(), Some(Pane::Content));
+
+    // Programs start and the address stays; a kind of tab opens as a tab.
+    fixture.keys("alt-d");
+    fixture.type_text("code .");
+    fixture.keys("enter");
+    assert_eq!((fixture.address(), fixture.titles().len()), (None, 2));
+    fixture.keys("alt-d");
+    fixture.type_text("test");
+    fixture.keys("enter");
+    assert_eq!(fixture.titles(), ["home (C:)", "new", "home (C:)"]);
+}
+
+#[gpui::test]
+fn an_address_that_leads_nowhere_stays_to_be_corrected(cx: &mut TestAppContext) {
+    let (mut fixture, _) = with_addresses(&["a"], cx);
+    for wrong in ["dowloads", "s3://bucket/"] {
+        fixture.keys("ctrl-l");
+        fixture.type_text(wrong);
+        fixture.keys("enter");
+        assert_eq!(fixture.address().as_deref(), Some(wrong));
+        let nodes = fixture.accessibility();
+        let error = nodes.iter().find(|node| node.0 == "address.error");
+        assert_eq!(
+            error.expect("the reason").2,
+            format!("Bex can't find \u{201C}{wrong}\u{201D}. Check the spelling and try again.")
+        );
+        fixture.keys("backspace");
+        assert!(!fixture.shown("address.error"), "it is being corrected");
+        fixture.keys("escape");
+        assert_eq!(fixture.titles(), ["a"]);
+    }
+}
+
+#[gpui::test]
+fn suggestions_never_take_the_keyboard(cx: &mut TestAppContext) {
+    let (mut fixture, _) = with_addresses(&["a"], cx);
+    fixture.keys("ctrl-l");
+    fixture.type_text("dow");
+    assert!(fixture.shown("address.suggestion:0"));
+    assert!(fixture.shown("address.suggestion:1"));
+    let (field, list) = (
+        fixture.cx.debug_bounds("address").expect("field"),
+        fixture
+            .cx
+            .debug_bounds("address.suggestions")
+            .expect("list"),
+    );
+    assert_eq!(
+        list.top() - field.bottom(),
+        px(5.),
+        "4 and the line around the list"
+    );
+    assert_eq!(fixture.address().as_deref(), Some("dow"));
+    // Tab takes the first one and stays in the field.
+    fixture.keys("tab");
+    assert_eq!(fixture.address().as_deref(), Some("downloads"));
+    assert!(!fixture.shown("address.suggestions"));
+    fixture.type_text("/");
+    fixture.keys("down enter");
+    assert_eq!(fixture.titles(), ["new"]);
+
+    // With the mouse.
+    fixture.keys("ctrl-l");
+    fixture.type_text("dow");
+    fixture.click("address.suggestion:0");
+    assert_eq!(fixture.titles(), ["downloads"]);
+
+    // F4 lists what was visited, and a second time puts the list away.
+    fixture.keys("f4");
+    assert_eq!(fixture.address().as_deref(), Some("downloads"));
+    assert!(fixture.shown("address.suggestion:0"));
+    fixture.keys("f4");
+    assert!(!fixture.shown("address.suggestions"));
+    fixture.keys("f4 down enter");
+    assert_eq!(fixture.titles(), ["home"]);
+    fixture.click("address.recent");
+    assert!(fixture.shown("address.suggestion:0"));
+    fixture.keys("ctrl-t");
+    assert_eq!(fixture.address(), None, "another tab has its own address");
+    assert_eq!(fixture.overlays_drawn(), 0);
+}
+
+#[gpui::test]
+fn the_menu_of_the_address_field_does_not_end_editing(cx: &mut TestAppContext) {
+    let (mut fixture, _) = with_addresses(&["a"], cx);
+    fixture.keys("ctrl-l");
+    fixture.type_text("dow");
+    fixture.keys("ctrl-a menu");
+    assert!(fixture.shown("menu.selectall"));
+    assert_eq!(fixture.address().as_deref(), Some("dow"));
+    fixture.click("menu.cut");
+    assert_eq!(fixture.address().as_deref(), Some(""));
+    let copied = fixture
+        .cx
+        .update(|_, cx| cx.read_clipboard(ClipboardKind::Standard));
+    assert_eq!(copied.and_then(|item| item.text()).as_deref(), Some("dow"));
+    fixture.type_text("home");
+    fixture.keys("enter");
+    assert_eq!(fixture.titles(), ["home"]);
+}
+
+#[gpui::test]
+fn the_search_box_belongs_to_the_tab(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a", "b"], cx);
+    fixture.keys("ctrl-f");
+    fixture.type_text("in");
+    assert_eq!(
+        fixture.current(|tab| tab.searched.clone()).as_deref(),
+        Some("in")
+    );
+    fixture.type_text("v oi");
+    assert_eq!(
+        fixture.current(|tab| tab.searched.clone()).as_deref(),
+        Some("inv oi")
+    );
+    fixture.keys("enter");
+    assert_eq!(fixture.pane(), Some(Pane::Content));
+    fixture.keys("ctrl-tab");
+    assert_eq!(fixture.searched(), "");
+    fixture.keys("ctrl-tab");
+    assert_eq!(fixture.searched(), "inv oi");
+    fixture.keys("ctrl-f escape");
+    assert_eq!(fixture.searched(), "");
+    assert_eq!(fixture.current(|tab| tab.searched.clone()), None);
+    assert_eq!(fixture.pane(), Some(Pane::Content));
+
+    // Going somewhere else ends the search.
+    fixture.keys("ctrl-e");
+    fixture.type_text("x");
+    fixture.click("nav.home");
+    assert_eq!(fixture.searched(), "");
+}
+
+#[gpui::test]
+fn a_narrow_window_searches_in_place_of_the_address(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    fixture.cx.simulate_resize(size(px(740.), px(600.)));
+    fixture.settle();
+    let button = fixture.cx.debug_bounds("search").expect("search");
+    assert_eq!(button.size.width, px(32.));
+    fixture.click("search");
+    let field = fixture.cx.debug_bounds("search").expect("search");
+    assert!(field.size.width > px(400.));
+    assert!(!fixture.shown("address"));
+    fixture.type_text("x");
+    assert_eq!(
+        fixture.current(|tab| tab.searched.clone()).as_deref(),
+        Some("x")
+    );
+    fixture.keys("escape");
+    assert!(fixture.shown("address"));
+    assert_eq!(fixture.cx.debug_bounds("search"), Some(button));
+}
+
+#[gpui::test]
+fn back_shows_where_it_leads(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a/b/c"], cx);
+    fixture.right_click("toolbar.back");
+    assert!(!fixture.shown("menu"), "there is only one place");
+    fixture.keys("alt-up alt-up");
+    assert_eq!(fixture.titles(), ["a"]);
+    fixture.right_click("toolbar.back");
+    let nodes = fixture.accessibility();
+    let names: Vec<_> = ["menu.history:2", "menu.history:1", "menu.history:0"]
+        .iter()
+        .map(|id| {
+            nodes
+                .iter()
+                .find(|node| node.0 == *id)
+                .expect("a place")
+                .2
+                .clone()
+        })
+        .collect();
+    assert_eq!(names, ["a", "a/b", "a/b/c"]);
+    fixture.click("menu.history:0");
+    assert_eq!(fixture.titles(), ["c"]);
+
+    // The same after a long press, which is no click.
+    fixture.keys("alt-up");
+    let back = fixture.center("toolbar.back");
+    fixture
+        .cx
+        .simulate_mouse_down(back, MouseButton::Left, Modifiers::none());
+    fixture.settle();
+    fixture.wait(std::time::Duration::from_millis(400));
+    assert!(fixture.shown("menu"));
+    fixture
+        .cx
+        .simulate_mouse_up(back, MouseButton::Left, Modifiers::none());
+    fixture.settle();
+    assert!(fixture.shown("menu"));
+    assert_eq!(fixture.titles(), ["b"]);
+}
+
+#[gpui::test]
+fn crumbs_go_there_and_open_tabs(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a/b/c"], cx);
+    fixture.middle_click("address.crumb:0");
+    assert_eq!(fixture.titles(), ["c", "a"]);
+    assert_eq!(fixture.active(), 0);
+    let crumb = fixture.center("address.crumb:1");
+    fixture.cx.simulate_click(crumb, Modifiers::control());
+    fixture.settle();
+    assert_eq!(fixture.titles(), ["c", "a", "b"]);
+    fixture.click("address.crumb:1");
+    assert_eq!(fixture.titles(), ["b (a)", "a", "b (a)"]);
 }

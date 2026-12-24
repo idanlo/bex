@@ -6,10 +6,7 @@ use gpui::{
     WindowHandle, WindowOptions, px, size,
 };
 
-use crate::{
-    TabRequest,
-    workbench::{Workbench, default_tab},
-};
+use crate::{TabRequest, workbench::Workbench};
 
 /// A window that should exist: its tabs and its place on the screen. [`Workbench::session`] makes one from a window.
 #[derive(Clone, Debug, Default)]
@@ -48,13 +45,7 @@ pub fn open_window(
     };
     cx.open_window(options, move |window, cx| {
         let workbench = cx.new(|cx| Workbench::new(window, cx));
-        workbench.update(cx, |workbench, cx| {
-            let mut tabs = request.tabs;
-            if tabs.is_empty() {
-                tabs.extend(default_tab(cx));
-            }
-            workbench.restore_tabs(tabs, request.active, window, cx);
-        });
+        Workbench::fill(&workbench, &request, window, cx);
         workbench
     })
 }

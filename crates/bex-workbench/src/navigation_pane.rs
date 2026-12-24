@@ -2,24 +2,27 @@
 
 use std::{ops::Range, rc::Rc, time::Instant};
 
+use bex_core::Location;
 use bex_ui::{
-    ActiveTheme as _, ControlExt as _, Elevation, ElevationExt as _, FocusExt as _, Icon, IconName,
-    IconSource, Label, Meter, TooltipExt as _, TooltipPlacement, TypeExt as _, metrics,
+    ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, ControlExt as _, Elevation,
+    ElevationExt as _, FocusExt as _, Icon, IconName, IconSource, Label, Meter, Scrollbar,
+    TooltipExt as _, TooltipPlacement, TypeExt as _, metrics,
 };
 use gpui::{
     App, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
-    Point, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, WeakEntity, Window, div, point, prelude::FluentBuilder as _, px,
+    Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, WeakEntity, Window, canvas, div, point, prelude::FluentBuilder as _, px,
 };
 
 use crate::{
-    MenuEntry, MenuOptions, Placement, TabEvent,
+    DropPart, MenuEntry, MenuOptions, OpenIn, OverlayStack, Placement, TabEvent,
     actions::{
-        Activate, ActivateInNewTab, MoveDown, MoveFirst, MoveLast, MoveLeft, MoveRight, MoveUp,
+        Activate, ActivateInNewTab, Collapse, Expand, ExpandAll, MoveDown, MoveFirst, MoveLast,
+        MoveLeft, MoveRight, MoveUp, ShowContextMenu,
     },
-    context,
-    registry::Registry,
+    context, nav_key,
+    registry::{Registry, accept_drops},
     show_menu,
     workbench::{Workbench, WorkbenchEvent},
 };
@@ -44,6 +47,8 @@ pub struct NavNode {
     pub name: SharedString,
     /// Matched against [`crate::TabItem::nav_keys`] to highlight where the current tab is.
     pub key: Option<SharedString>,
+    /// The place it stands for. Files can be dropped on it, see [`crate::register_drop_targets`].
+    pub location: Option<Location>,
     /// The icon. Section headers have none.
     pub icon: Option<IconSource>,
     /// Text at the right end: "71 GB free".
@@ -71,6 +76,7 @@ impl NavNode {
             id: id.into(),
             name: name.into(),
             key: None,
+            location: None,
             icon: Some(icon.into()),
             detail: None,
             description: None,
@@ -96,7 +102,14 @@ impl NavNode {
         }
     }
 
-    /// Sets the key.
+    /// Sets the place it stands for, and with it the key.
+    pub fn location(mut self, location: Location) -> Self {
+        self.key = Some(nav_key(&location));
+        self.location = Some(location);
+        self
+    }
+
+    /// Sets the key of a row that stands for no [`Location`].
     pub fn key(mut self, key: impl Into<SharedString>) -> Self {
         self.key = Some(key.into());
         self
@@ -105,23 +118,6 @@ impl NavNode {
     fn is_header(&self) -> bool {
         self.icon.is_none()
     }
-
-    fn height(&self) -> Pixels {
-        if self.meter.is_some() {
-            metrics::NAVPANE_ROW_HEIGHT + metrics::NAVPANE_DRIVE_EXTRA_HEIGHT
-        } else {
-            metrics::NAVPANE_ROW_HEIGHT
-        }
-    }
-}
-
-/// Where an item of the navigation pane opens.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OpenIn {
-    /// In the current tab, if that can go there, or else in a new one.
-    CurrentTab,
-    /// In a new tab in the background: middle click, Ctrl and click, Ctrl+Enter.
-    NewTab,
 }
 
 /// A part of the navigation pane: Pinned, This PC, S3. Register it with [`crate::register_nav_section`].
@@ -143,7 +139,13 @@ pub trait NavSection: Sized + 'static {
         cx: &mut Context<Self>,
     );
 
-    /// A row was chosen. Open what it stands for in `workbench`.
+    /// `*` on the number pad: open the row and what is inside it, as far as that is cheap. Reading a whole disk is not.
+    /// Opens only the row by default.
+    fn expand_all(&mut self, id: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_expanded(id, true, window, cx);
+    }
+
+    /// A row was chosen. Open what it stands for in `workbench`, with [`Workbench::open_location`] for a place.
     fn activate(
         &mut self,
         id: &SharedString,
@@ -173,6 +175,7 @@ pub trait NavSection: Sized + 'static {
 pub(crate) trait NavSectionHandle {
     fn nodes(&self, cx: &App) -> Vec<NavNode>;
     fn set_expanded(&self, id: &SharedString, expanded: bool, window: &mut Window, cx: &mut App);
+    fn expand_all(&self, id: &SharedString, window: &mut Window, cx: &mut App);
     fn activate(
         &self,
         id: &SharedString,
@@ -201,6 +204,10 @@ impl<S: NavSection> NavSectionHandle for Entity<S> {
         self.update(cx, |section, cx| {
             section.set_expanded(id, expanded, window, cx)
         });
+    }
+
+    fn expand_all(&self, id: &SharedString, window: &mut Window, cx: &mut App) {
+        self.update(cx, |section, cx| section.expand_all(id, window, cx));
     }
 
     fn activate(
@@ -246,6 +253,7 @@ struct Row {
     level: usize,
     /// Distance of its top from the top of the pane's content.
     top: Pixels,
+    height: Pixels,
 }
 
 impl Row {
@@ -266,7 +274,13 @@ pub(crate) struct NavigationPane {
     focused: Option<SharedString>,
     /// Rows from the last time a section or a tab changed. Building them asks every section.
     rows: Option<Rc<Vec<Row>>>,
+    /// The row height those were made with. It is a setting, and it follows the text size of Windows.
+    row_height: Pixels,
     scroll: ScrollHandle,
+    /// Whether the rows were drawn with room for the scroll bar.
+    scrolls: bool,
+    /// Where the row with the keyboard was drawn, for its menu.
+    focused_bounds: BoundsProbe,
     section_count: usize,
     section_subscriptions: Vec<Subscription>,
     /// The current place was asked for and has no row yet, because its parents are still being read.
@@ -283,7 +297,10 @@ impl NavigationPane {
             row_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             focused: None,
             rows: None,
+            row_height: Pixels::ZERO,
             scroll: ScrollHandle::new(),
+            scrolls: false,
+            focused_bounds: BoundsProbe::new(),
             section_count: 0,
             section_subscriptions: Vec::new(),
             revealing: false,
@@ -341,14 +358,18 @@ impl NavigationPane {
                 .map(|(_, section)| section.observe(cx))
                 .collect();
         }
-        if let Some(rows) = &self.rows {
+        let row_height = cx.theme().sizes.navpane_row_height;
+        if let Some(rows) = &self.rows
+            && self.row_height == row_height
+        {
             return rows.clone();
         }
+        self.row_height = row_height;
         let mut rows = Vec::new();
         let mut top = Pixels::ZERO;
         for (index, (_, section)) in sections.iter().enumerate() {
             let nodes = section.nodes(cx);
-            flatten(nodes, index, 0, &mut top, &mut rows);
+            flatten(nodes, index, 0, row_height, &mut top, &mut rows);
         }
         let rows = Rc::new(rows);
         self.rows = Some(rows.clone());
@@ -373,6 +394,12 @@ impl NavigationPane {
     fn focused_index(&self, rows: &[Row]) -> Option<usize> {
         let id = self.focused.as_ref()?;
         rows.iter().position(|row| row.node.id == *id)
+    }
+
+    /// The row the keyboard is on, or will be when it comes back.
+    #[cfg(test)]
+    pub(crate) fn focused_id(&self) -> Option<&str> {
+        self.focused.as_deref()
     }
 
     fn move_to(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -449,6 +476,33 @@ impl NavigationPane {
         cx.notify();
     }
 
+    /// The number pad: `+`, `-` and `*`.
+    fn set_focused_expanded(
+        &mut self,
+        expanded: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rows = self.rows(cx);
+        if let Some(index) = self.focused_index(&rows)
+            && rows[index].node.expanded == Some(!expanded)
+        {
+            self.set_expanded(index, expanded, window, cx);
+        }
+    }
+
+    fn expand_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.rows(cx);
+        if let Some(row) = self.focused_index(&rows).map(|index| &rows[index])
+            && row.node.expanded.is_some()
+        {
+            let section = Registry::get(cx).nav_sections[row.section].1.clone();
+            section.expand_all(&row.node.id, window, cx);
+            self.rows = None;
+            cx.notify();
+        }
+    }
+
     fn activate(
         &mut self,
         index: usize,
@@ -472,7 +526,8 @@ impl NavigationPane {
     fn open_menu(
         &mut self,
         index: usize,
-        position: Point<Pixels>,
+        placement: Placement,
+        by_keyboard: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -486,8 +541,8 @@ impl NavigationPane {
             entries,
             MenuOptions {
                 name: "Context menu".into(),
-                placement: Placement::At(position),
-                by_keyboard: false,
+                placement,
+                by_keyboard,
             },
             window,
             cx,
@@ -505,7 +560,7 @@ impl NavigationPane {
         if viewport == Pixels::ZERO {
             return;
         }
-        let (top, bottom) = (rows[index].top, rows[index].top + rows[index].node.height());
+        let (top, bottom) = (rows[index].top, rows[index].top + rows[index].height);
         let offset = self.scroll.offset();
         let y = if top < -offset.y {
             -top
@@ -517,7 +572,7 @@ impl NavigationPane {
         self.scroll.set_offset(point(offset.x, y));
     }
 
-    /// Letters look for a name; `+` and `-` open and close, as on the number pad.
+    /// Letters look for a name.
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         if keystroke.modifiers.control || keystroke.modifiers.alt || keystroke.modifiers.platform {
@@ -531,17 +586,10 @@ impl NavigationPane {
             return;
         };
         cx.stop_propagation();
-        match (text, rows[index].node.expanded) {
-            ("+", Some(false)) => self.set_expanded(index, true, window, cx),
-            ("-", Some(true)) => self.set_expanded(index, false, window, cx),
-            ("+" | "-", _) => {}
-            _ => {
-                let now = cx.background_executor().now();
-                let names = rows.iter().map(|row| row.node.name.as_ref());
-                if let Some(found) = self.typed.find(text, now, index, names) {
-                    self.move_to(found, window, cx);
-                }
-            }
+        let now = cx.background_executor().now();
+        let names = rows.iter().map(|row| row.node.name.as_ref());
+        if let Some(found) = self.typed.find(text, now, index, names) {
+            self.move_to(found, window, cx);
         }
     }
 
@@ -553,7 +601,7 @@ impl NavigationPane {
             height
         };
         let top = -self.scroll.offset().y;
-        let first = rows.partition_point(|row| row.top + row.node.height() < top);
+        let first = rows.partition_point(|row| row.top + row.height < top);
         let last = rows.partition_point(|row| row.top < top + height);
         first.saturating_sub(OVERSCAN)..(last + OVERSCAN).min(rows.len())
     }
@@ -576,13 +624,18 @@ impl NavigationPane {
         };
         let expanded = node.expanded;
 
+        // The glyph has the room of an icon, and what can be hit reaches 4 px further on both sides and as high as the row.
+        let reach = (metrics::TREE_CHEVRON_WIDTH - metrics::ICON_SIZE) / 2.;
         let chevron = div()
             .id("chevron")
             .flex_none()
-            .size(metrics::ICON_SIZE)
+            .w(metrics::TREE_CHEVRON_WIDTH)
+            .h_full()
+            .mx(-reach)
             .flex()
             .items_center()
             .justify_center()
+            .rounded(metrics::CONTROL_CORNER_RADIUS)
             .text_color(colors.text_fill_color_secondary)
             .when_some(expanded, |slot, open| {
                 slot.child(Icon::new(if open {
@@ -590,6 +643,7 @@ impl NavigationPane {
                 } else {
                     IconName::ChevronRight
                 }))
+                .hover(|style| style.bg(colors.subtle_fill_color_secondary))
                 .on_click(cx.listener(
                     move |pane, _: &ClickEvent, window, cx| {
                         cx.stop_propagation();
@@ -618,81 +672,117 @@ impl NavigationPane {
                 )
             });
 
+        let item = div()
+            .control(node.id.clone(), Role::TreeItem, node.name.clone())
+            .aria_selected(selected)
+            .aria_level(row.level + 1)
+            .when_some(expanded, |item, open| item.aria_expanded(open))
+            .when_some(node.description.clone(), |item, text| {
+                item.aria_description(text)
+            })
+            .relative()
+            .flex()
+            .items_center()
+            .h(row.height)
+            .pl(metrics::SPACE_XS + row.indent())
+            .pr(metrics::SPACE_S)
+            .gap(metrics::SPACE_S)
+            .rounded(metrics::CONTROL_CORNER_RADIUS)
+            .text_color(text)
+            .when(selected, |item| item.bg(colors.subtle_fill_color_secondary))
+            .hover(|style| style.bg(colors.subtle_fill_color_secondary))
+            .active(|style| style.bg(colors.subtle_fill_color_tertiary))
+            .when(focused, |item| {
+                item.track_focus(&self.row_focus)
+                    .probe_bounds(&self.focused_bounds)
+            })
+            .focus_ring(&theme)
+            .keep_focus_on_click()
+            .when(selected, |item| {
+                item.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top((row.height - px(16.)) / 2.)
+                        .w(px(3.))
+                        .h(px(16.))
+                        .rounded(metrics::TILE_CORNER_RADIUS)
+                        .bg(colors.accent_fill_color_default),
+                )
+            })
+            .child(chevron)
+            .when_some(node.icon.clone(), |item, icon| item.child(Icon::new(icon)))
+            .child(match node.meter {
+                None => name.flex_1().min_w_0().into_any_element(),
+                Some(fraction) => div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .child(name)
+                    .child(Meter::new(fraction).critical(fraction >= 0.9))
+                    .into_any_element(),
+            })
+            .when_some(node.description.clone(), |item, text| {
+                item.tooltip_text(node.id.clone(), text, TooltipPlacement::Right)
+            })
+            .on_click(cx.listener(move |pane, event: &ClickEvent, window, cx| {
+                let open_in = if event.modifiers().control {
+                    OpenIn::Background
+                } else {
+                    OpenIn::Here
+                };
+                pane.activate(index, open_in, window, cx);
+            }))
+            .on_aux_click(cx.listener(move |pane, event: &ClickEvent, window, cx| {
+                if event.is_middle_click() {
+                    pane.activate(index, OpenIn::Background, window, cx);
+                } else if event.is_right_click() {
+                    let placement = Placement::At(event.position());
+                    pane.open_menu(index, placement, false, window, cx);
+                }
+            }))
+            .on_mouse_down(MouseButton::Right, |_, window, _| window.prevent_default());
         div()
             .absolute()
             .top(row.top)
             .left(metrics::SPACE_XS)
-            .right(metrics::SPACE_XS)
-            .child(
-                div()
-                    .control(node.id.clone(), Role::TreeItem, node.name.clone())
-                    .aria_selected(selected)
-                    .aria_level(row.level + 1)
-                    .when_some(expanded, |item, open| item.aria_expanded(open))
-                    .when_some(node.description.clone(), |item, text| {
-                        item.aria_description(text)
-                    })
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .h(node.height())
-                    .pl(metrics::SPACE_XS + row.indent())
-                    .pr(metrics::SPACE_S)
-                    .gap(metrics::SPACE_S)
-                    .rounded(metrics::CONTROL_CORNER_RADIUS)
-                    .text_color(text)
-                    .when(selected, |item| item.bg(colors.subtle_fill_color_secondary))
-                    .hover(|style| style.bg(colors.subtle_fill_color_secondary))
-                    .active(|style| style.bg(colors.subtle_fill_color_tertiary))
-                    .when(focused, |item| item.track_focus(&self.row_focus))
-                    .focus_ring(&theme)
-                    .keep_focus_on_click()
-                    .when(selected, |item| {
-                        item.child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .top((node.height() - px(16.)) / 2.)
-                                .w(px(3.))
-                                .h(px(16.))
-                                .rounded(metrics::TILE_CORNER_RADIUS)
-                                .bg(colors.accent_fill_color_default),
-                        )
-                    })
-                    .child(chevron)
-                    .when_some(node.icon.clone(), |item, icon| item.child(Icon::new(icon)))
-                    .child(match node.meter {
-                        None => name.flex_1().min_w_0().into_any_element(),
-                        Some(fraction) => div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.))
-                            .child(name)
-                            .child(Meter::new(fraction).critical(fraction >= 0.9))
-                            .into_any_element(),
-                    })
-                    .when_some(node.description.clone(), |item, text| {
-                        item.tooltip_text(node.id.clone(), text, TooltipPlacement::Right)
-                    })
-                    .on_click(cx.listener(move |pane, event: &ClickEvent, window, cx| {
-                        let open_in = if event.modifiers().control {
-                            OpenIn::NewTab
-                        } else {
-                            OpenIn::CurrentTab
-                        };
-                        pane.activate(index, open_in, window, cx);
-                    }))
-                    .on_aux_click(cx.listener(move |pane, event: &ClickEvent, window, cx| {
-                        if event.is_middle_click() {
-                            pane.activate(index, OpenIn::NewTab, window, cx);
-                        } else if event.is_right_click() {
-                            pane.open_menu(index, event.position(), window, cx);
-                        }
-                    }))
-                    .on_mouse_down(MouseButton::Right, |_, window, _| window.prevent_default()),
-            )
+            .right(if self.scrolls {
+                metrics::SCROLLBAR_LANE
+            } else {
+                metrics::SPACE_XS
+            })
+            .child(accept_drops(
+                item,
+                node.location.clone(),
+                DropPart::NavPane,
+                &self.workbench,
+                cx,
+            ))
+    }
+
+    /// Whether there are more rows than fit.
+    fn overflows(scroll: &ScrollHandle) -> bool {
+        scroll.max_offset().y > Pixels::ZERO
+    }
+
+    /// Draws the rows once more when this frame showed that they need the scroll bar, or no longer do. That is known only
+    /// after the layout.
+    fn watch_overflow(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (pane, scroll, drawn) = (cx.weak_entity(), self.scroll.clone(), self.scrolls);
+        canvas(
+            move |_, window, cx| {
+                if Self::overflows(&scroll) != drawn {
+                    window.defer(cx, move |_, cx| {
+                        pane.update(cx, |_, cx| cx.notify()).ok();
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_0()
     }
 }
 
@@ -700,6 +790,7 @@ fn flatten(
     nodes: Vec<NavNode>,
     section: usize,
     level: usize,
+    row_height: Pixels,
     top: &mut Pixels,
     rows: &mut Vec<Row>,
 ) {
@@ -708,28 +799,39 @@ fn flatten(
         if node.is_header() {
             *top += HEADER_SPACE;
         }
-        let height = node.height();
+        let height = if node.meter.is_some() {
+            row_height + metrics::NAVPANE_DRIVE_EXTRA_HEIGHT
+        } else {
+            row_height
+        };
         let open = node.expanded == Some(true);
         rows.push(Row {
             node,
             section,
             level,
             top: *top,
+            height,
         });
         *top += height;
         if open {
-            flatten(children, section, level + 1, top, rows);
+            flatten(children, section, level + 1, row_height, top, rows);
         }
     }
 }
 
 impl Render for NavigationPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let rows = self.rows(cx);
+        self.scrolls = Self::overflows(&self.scroll);
         let current = self.current_row(&rows, cx);
+        // The Tab key lands on the current place, wherever the keyboard was in the tree the last time. While a menu of a
+        // row is open, the keyboard is about to come back to that row.
+        let at_rest = !self.focus_handle.contains_focused(window, cx)
+            && OverlayStack::of(window, cx).read(cx).is_empty()
+            && current.is_some();
         // The row with the keyboard can vanish when its parent closes. Something must stay reachable with Tab.
-        if self.focused_index(&rows).is_none() {
+        if at_rest || self.focused_index(&rows).is_none() {
             self.focused = current
                 .or((!rows.is_empty()).then_some(0))
                 .map(|index| rows[index].node.id.clone());
@@ -740,9 +842,7 @@ impl Render for NavigationPane {
             self.revealing = false;
             self.scroll_to(index, &rows);
         }
-        let height = rows
-            .last()
-            .map_or(Pixels::ZERO, |row| row.top + row.node.height());
+        let height = rows.last().map_or(Pixels::ZERO, |row| row.top + row.height);
         let visible = self.visible(&rows);
         // The focused row is always drawn, or the keyboard would lose its place while it is scrolled away.
         let focused = self
@@ -774,15 +874,30 @@ impl Render for NavigationPane {
             .on_action(cx.listener(|pane, _: &Activate, window, cx| {
                 let rows = pane.rows(cx);
                 if let Some(index) = pane.focused_index(&rows) {
-                    pane.activate(index, OpenIn::CurrentTab, window, cx);
+                    pane.activate(index, OpenIn::Here, window, cx);
                 }
             }))
             .on_action(cx.listener(|pane, _: &ActivateInNewTab, window, cx| {
                 let rows = pane.rows(cx);
                 if let Some(index) = pane.focused_index(&rows) {
-                    pane.activate(index, OpenIn::NewTab, window, cx);
+                    pane.activate(index, OpenIn::Background, window, cx);
                 }
             }))
+            .on_action(cx.listener(|pane, _: &Expand, window, cx| {
+                pane.set_focused_expanded(true, window, cx);
+            }))
+            .on_action(cx.listener(|pane, _: &Collapse, window, cx| {
+                pane.set_focused_expanded(false, window, cx);
+            }))
+            .on_action(cx.listener(|pane, _: &ExpandAll, window, cx| pane.expand_all(window, cx)))
+            .on_action(cx.listener(|pane, _: &ShowContextMenu, window, cx| {
+                let rows = pane.rows(cx);
+                if let Some(index) = pane.focused_index(&rows) {
+                    let placement = Placement::Below(pane.focused_bounds.bounds());
+                    pane.open_menu(index, placement, true, window, cx);
+                }
+            }))
+            .relative()
             .size_full()
             .type_list(&theme.fonts)
             .child(
@@ -799,6 +914,8 @@ impl Render for NavigationPane {
                             .children(drawn),
                     ),
             )
+            .child(self.watch_overflow(cx))
+            .child(Scrollbar::vertical("nav.scrollbar", &self.scroll))
     }
 }
 

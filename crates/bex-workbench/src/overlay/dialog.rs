@@ -1,12 +1,9 @@
-use std::rc::Rc;
-
-use bex_ui::{
-    ActiveTheme as _, Button, ControlExt as _, Elevation, ElevationExt as _, TypeExt as _, metrics,
-};
+use bex_ui::{ActiveTheme as _, Button, ControlExt as _, TypeExt as _, metrics};
 use gpui::{
-    AnyView, App, AppContext as _, Context, DismissEvent, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
+    AnyView, App, AppContext as _, Context, DismissEvent, EntityId, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _,
 };
 
 use super::{OverlayId, OverlayOptions, show_overlay};
@@ -26,7 +23,7 @@ pub enum DialogAnswer {
     Cancel,
 }
 
-type OnAnswer = Rc<dyn Fn(DialogAnswer, &mut Window, &mut App)>;
+type OnAnswer = Box<dyn FnOnce(DialogAnswer, &mut Window, &mut App)>;
 
 /// A question that has to be answered before anything else in the window.
 ///
@@ -41,6 +38,7 @@ pub struct Dialog {
     secondary: Option<SharedString>,
     cancel: Option<SharedString>,
     start_on_cancel: bool,
+    tab: Option<EntityId>,
     on_answer: Option<OnAnswer>,
 }
 
@@ -60,6 +58,7 @@ impl Dialog {
             secondary: None,
             cancel: Some("Cancel".into()),
             start_on_cancel: false,
+            tab: None,
             on_answer: None,
         }
     }
@@ -94,23 +93,34 @@ impl Dialog {
         self
     }
 
-    /// Called once with the answer, after the dialog is gone.
+    /// Asks about something in one tab. When that tab goes away, so does the question.
+    pub fn for_tab(mut self, tab: EntityId) -> Self {
+        self.tab = Some(tab);
+        self
+    }
+
+    /// Called with the answer, after the dialog is gone.
+    ///
+    /// It is dropped without being called when the dialog goes away unanswered, with its window or its tab. Hold views
+    /// weakly in it: a question can stay open for a long time.
     pub fn on_answer(
         mut self,
-        on_answer: impl Fn(DialogAnswer, &mut Window, &mut App) + 'static,
+        on_answer: impl FnOnce(DialogAnswer, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_answer = Some(Rc::new(on_answer));
+        self.on_answer = Some(Box::new(on_answer));
         self
     }
 }
 
 /// Opens a dialog. The main button has the keyboard, unless [`Dialog::start_on_cancel`] says otherwise.
 pub fn show_dialog(dialog: Dialog, window: &mut Window, cx: &mut App) -> OverlayId {
+    let mut options = OverlayOptions::dialog();
+    options.tab = dialog.tab;
     let view = cx.new(|cx| DialogView {
         dialog,
         stops: [(); 3].map(|()| cx.focus_handle().tab_index(0).tab_stop(true)),
     });
-    show_overlay(view, OverlayOptions::dialog(), window, cx)
+    show_overlay(view, options, window, cx)
 }
 
 struct DialogView {
@@ -195,7 +205,6 @@ impl Render for DialogView {
             .bg(colors.solid_background_fill_color_base)
             .border_1()
             .border_color(colors.surface_stroke_color_default)
-            .elevation(Elevation::Dialog, &theme)
             .text_color(colors.text_fill_color_primary)
             .child(
                 div()

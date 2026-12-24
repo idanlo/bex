@@ -11,8 +11,8 @@ use gpui::{
 };
 
 use crate::{
-    BarItem, BarMenu, Command, CommandBarLayout, CommandScope, MenuBuilder, MenuEntry, MenuItem,
-    MenuItemKind, MenuOptions, Placement, ShellLayout, TabEvent,
+    Availability, BarItem, BarMenu, Command, CommandBarLayout, CommandScope, MenuBuilder,
+    MenuEntry, MenuItem, MenuItemKind, MenuOptions, Placement, ShellLayout, TabEvent,
     actions::{MoveFirst, MoveLast, MoveLeft, MoveRight},
     context,
     overlay::OpenMenu,
@@ -22,6 +22,8 @@ use crate::{
 
 const GAP: Pixels = px(2.);
 const DIVIDER_LENGTH: Pixels = px(20.);
+/// The half of a [`BarItem::Split`] that opens its menu.
+const SPLIT_WIDTH: Pixels = px(20.);
 const MORE: &str = "commands.more";
 
 /// The view.
@@ -38,9 +40,13 @@ pub(crate) struct CommandBar {
 enum Part {
     Command {
         command: Command,
-        enabled: bool,
+        /// What it is called now.
+        title: SharedString,
+        availability: Availability,
         toggled: Option<bool>,
         name: bool,
+        /// Its variants, behind a chevron.
+        menu: Option<MenuBuilder>,
     },
     Menu {
         menu: BarMenu,
@@ -52,19 +58,27 @@ enum Part {
 impl Part {
     /// `None` for a command that nobody registered.
     fn new(item: &BarItem, names: bool, scope: &CommandScope, cx: &App) -> Option<Self> {
+        let command = |id: &str, show_name: bool, menu: Option<MenuBuilder>| {
+            let Some(command) = Command::find(id, cx) else {
+                log::warn!("the command bar names {id:?}, which nobody registered");
+                return None;
+            };
+            Some(Self::Command {
+                title: command.name_now(scope, cx),
+                availability: command.availability(scope, cx),
+                toggled: command.is_toggled(scope, cx),
+                name: show_name && names,
+                command,
+                menu,
+            })
+        };
         Some(match item {
-            BarItem::Command { id, show_name } => {
-                let Some(command) = Command::find(id, cx) else {
-                    log::warn!("the command bar names {id:?}, which nobody registered");
-                    return None;
-                };
-                Self::Command {
-                    enabled: command.is_enabled(scope, cx),
-                    toggled: command.is_toggled(scope, cx),
-                    name: *show_name && names,
-                    command,
-                }
-            }
+            BarItem::Command { id, show_name } => return command(id, *show_name, None),
+            BarItem::Split {
+                id,
+                show_name,
+                menu,
+            } => return command(id, *show_name, Some(menu.clone())),
             BarItem::Menu(menu) => Self::Menu {
                 menu: menu.clone(),
                 name: names,
@@ -80,14 +94,23 @@ impl Part {
         match self {
             Self::Command {
                 command,
-                name: true,
+                title,
+                name,
+                menu,
                 ..
             } => {
-                padding
-                    + metrics::ICON_SIZE
-                    + text(command.short_name.as_ref().unwrap_or(&command.name))
+                let button = if *name {
+                    padding
+                        + metrics::ICON_SIZE
+                        + text(command.short_name.as_ref().unwrap_or(title))
+                } else {
+                    metrics::ICON_BUTTON_SIZE
+                };
+                match menu {
+                    Some(_) => button + SPLIT_WIDTH,
+                    None => button,
+                }
             }
-            Self::Command { .. } => metrics::ICON_BUTTON_SIZE,
             Self::Menu { menu, name } => {
                 let chevron = metrics::SPACE_S - px(2.) + metrics::CHEVRON_SIZE;
                 let text = if *name {
@@ -101,21 +124,44 @@ impl Part {
         }
     }
 
-    /// The automation id, if the keyboard can get there.
-    fn stop(&self) -> Option<SharedString> {
-        match self {
+    /// The automation ids of its buttons, as far as the keyboard can get there.
+    fn stops(&self) -> impl Iterator<Item = SharedString> {
+        let stops = match self {
             Self::Command {
-                command, enabled, ..
-            } => enabled.then(|| command.automation_id.clone()),
-            Self::Menu { menu, .. } => menu.enabled.then(|| menu.automation_id.clone()),
-            Self::Divider => None,
-        }
+                command,
+                availability,
+                menu,
+                ..
+            } => [
+                availability
+                    .is_enabled()
+                    .then(|| command.automation_id.clone()),
+                menu.as_ref().map(|_| split_id(command)),
+            ],
+            Self::Menu { menu, .. } => [menu.enabled.then(|| menu.automation_id.clone()), None],
+            Self::Divider => [None, None],
+        };
+        stops.into_iter().flatten()
     }
 
     /// What it becomes when it moves into "See more".
     fn into_entry(self, scope: &CommandScope, cx: &App) -> Option<MenuEntry> {
         Some(match self {
-            Self::Command { command, .. } => MenuItem::command(command.id, scope, cx)?.into(),
+            Self::Command { command, menu, .. } => {
+                let item = MenuItem::command(command.id, scope, cx)?;
+                let Some(menu) = menu else {
+                    return Some(item.into());
+                };
+                // The command and its variants, under the name of the command.
+                let mut entries = vec![item.clone().into(), MenuEntry::Separator];
+                entries.extend(menu(scope, cx));
+                let variants = MenuItem::new(format!("{}.menu", item.id()), item.name().clone())
+                    .kind(MenuItemKind::Submenu(entries));
+                match command.icon {
+                    Some(icon) => variants.icon(icon).into(),
+                    None => variants.into(),
+                }
+            }
             Self::Menu { menu, .. } => {
                 let id = menu.automation_id.rsplit('.').next().unwrap_or_default();
                 MenuItem::new(id.to_owned(), menu.name.clone())
@@ -127,6 +173,11 @@ impl Part {
             Self::Divider => MenuEntry::Separator,
         })
     }
+}
+
+/// The automation id of the chevron beside a command.
+fn split_id(command: &Command) -> SharedString {
+    format!("{}.menu", command.automation_id).into()
 }
 
 /// How many of the parts fit. Zero or more parts at the end go into "See more".
@@ -163,9 +214,9 @@ impl CommandBar {
             _subscriptions: [
                 cx.subscribe(workbench, |_, _, event, cx| match event {
                     WorkbenchEvent::ActiveTabChanged
-                    | WorkbenchEvent::ActiveTabUpdated(TabEvent::Commands | TabEvent::Location) => {
-                        cx.notify();
-                    }
+                    | WorkbenchEvent::ActiveTabUpdated(
+                        TabEvent::Commands | TabEvent::Location | TabEvent::Selection,
+                    ) => cx.notify(),
                     _ => {}
                 }),
                 cx.observe_global::<ShellLayout>(|_, cx| cx.notify()),
@@ -179,12 +230,11 @@ impl CommandBar {
         cx.notify();
     }
 
-    fn scope(&self, cx: &App) -> CommandScope {
+    fn scope(&self, window: &Window, cx: &App) -> CommandScope {
         self.workbench
             .upgrade()
-            .map_or(CommandScope { tab: None }, |workbench| {
-                workbench.read(cx).command_scope()
-            })
+            .map(|workbench| workbench.read(cx).command_scope(window, cx))
+            .unwrap_or_default()
     }
 
     fn open_menu(
@@ -196,7 +246,7 @@ impl CommandBar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let scope = self.scope(cx);
+        let scope = self.scope(window, cx);
         let menu = show_menu(
             entries(&scope, cx),
             MenuOptions {
@@ -215,27 +265,47 @@ impl CommandBar {
         match part {
             Part::Command {
                 command,
-                enabled,
+                title,
+                availability,
                 toggled,
                 name,
+                menu,
             } => {
                 let id = command.automation_id.clone();
                 let action = command.action.clone();
-                IconButton::new(
+                let button = IconButton::new(
                     id.clone(),
                     command.icon.unwrap_or(IconName::More),
-                    command.name.clone(),
+                    title.clone(),
                 )
                 .show_name(*name)
                 .short_name(command.short_name.clone())
-                .disabled(!enabled)
+                .disabled(!availability.is_enabled())
+                .disabled_reason(availability.reason())
                 .shortcut(command.shortcut())
                 .when_some(*toggled, |button, on| button.toggled(on))
                 .when_some(self.roving.handle(&id), |button, handle| {
                     button.track_focus(&handle)
                 })
-                .on_press(move |_, window, cx| Workbench::run(&*action, window, cx))
-                .into_any_element()
+                .on_press(move |_, window, cx| Workbench::run(&*action, window, cx));
+                let Some(entries) = menu.clone() else {
+                    return button.into_any_element();
+                };
+                let id = split_id(command);
+                let title = SharedString::from(format!("{title} options"));
+                let chevron = self
+                    .menu_button(&id, IconName::ChevronDown, &title)
+                    .size(SPLIT_WIDTH, metrics::ICON_BUTTON_SIZE)
+                    .expanded(self.menu.is(&id))
+                    .on_press(cx.listener(move |bar, press: &Press, window, cx| {
+                        bar.open_menu(id.clone(), title.clone(), &entries, press, window, cx);
+                    }));
+                div()
+                    .flex()
+                    .flex_none()
+                    .child(button)
+                    .child(chevron)
+                    .into_any_element()
             }
             Part::Menu { menu, name } => {
                 let (id, title) = (menu.automation_id.clone(), menu.name.clone());
@@ -275,7 +345,7 @@ impl Render for CommandBar {
         let theme = cx.theme();
         let shell = ShellLayout::get(cx);
         let names = shell.fit(window).command_names;
-        let scope = self.scope(cx);
+        let scope = self.scope(window, cx);
         let layout = scope
             .tab
             .as_ref()
@@ -311,9 +381,9 @@ impl Render for CommandBar {
 
         let stops: Vec<SharedString> = parts
             .iter()
-            .filter_map(Part::stop)
+            .flat_map(Part::stops)
             .chain(has_more.then(|| MORE.into()))
-            .chain(end.iter().filter_map(Part::stop))
+            .chain(end.iter().flat_map(Part::stops))
             .collect();
         self.roving.set_items(stops, window, cx);
 

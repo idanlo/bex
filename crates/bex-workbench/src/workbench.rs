@@ -2,27 +2,28 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use bex_core::{Location, Name};
 use bex_ui::{
     ActiveTheme as _, ControlExt as _, FocusExt as _, Splitter, Theme, TooltipLayer, TypeExt as _,
     metrics,
 };
 use gpui::{
-    Action, AnyView, App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle,
-    Global, InteractiveElement as _, IntoElement, MouseButton, NavigationDirection,
-    ParentElement as _, Pixels, Render, Role, SharedString, StyleRefinement, Styled as _,
-    Subscription, WeakEntity, Window, WindowId, div, prelude::FluentBuilder as _, px,
+    Action, App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle, Global,
+    InteractiveElement as _, IntoElement, MouseButton, NavigationDirection, ParentElement as _,
+    Pixels, Render, Role, SharedString, StyleRefinement, Styled as _, Subscription, WeakEntity,
+    Window, WindowControlArea, WindowId, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::{
-    CloseDecision, CommandScope, Dialog, DialogAnswer, NavigateTo, OverlayId, OverlayStack,
-    ShellLayout, TabEvent, TabHandle, TabRequest, WindowRequest,
+    CloseDecision, Command, CommandScope, Dialog, DialogAnswer, NavigateTo, OverlayId,
+    OverlayStack, ShellLayout, TabEvent, TabHandle, TabRequest, WindowRequest,
     actions::*,
     caption::CaptionButtons,
     command_bar::CommandBar,
     context,
-    navigation_pane::{NavFlyout, NavigationPane, OpenIn},
+    navigation_pane::{NavFlyout, NavigationPane},
     navigation_row::NavigationRow,
-    registry::Registry,
+    registry::{PreviewHandle, Registry},
     show_dialog,
     status_bar::StatusBar,
     tab_strip::TabStrip,
@@ -51,6 +52,21 @@ pub enum TabPosition {
     End,
     /// Right after the current tab: made from a link or a folder. Several in a row keep their order.
     AfterCurrent,
+}
+
+/// Where a place is opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenIn {
+    /// In the current tab, as another step of its history. When the tab is of another kind or cannot go there, this is
+    /// [`OpenIn::NewTab`]. A plain click and Enter.
+    Here,
+    /// In a new tab beside the current one, which comes to the front. Ctrl+Enter in the address.
+    NewTab,
+    /// In a new tab beside the current one, which stays in front. "Open in new tab", Ctrl+Enter on an item, and a click
+    /// with the middle button or with Ctrl.
+    Background,
+    /// In a new window. Shift+Enter.
+    NewWindow,
 }
 
 /// The parts of the window that F6 goes through, in that order.
@@ -89,6 +105,24 @@ struct Tab {
     _events: Subscription,
 }
 
+/// What is being closed, while there are questions about it.
+struct Closing {
+    /// What has not been asked yet.
+    steps: VecDeque<CloseStep>,
+    /// Everything goes. Then nothing is closed before the last question is answered, because Cancel means that the person
+    /// wants to keep working in this window. When only some of its tabs go, each goes with its own answer.
+    window: bool,
+    /// The question on the screen, and the tab it is about.
+    question: Option<(OverlayId, Option<EntityId>)>,
+}
+
+/// Something that may have a question before it closes.
+enum CloseStep {
+    Tab(EntityId),
+    /// One of [`crate::register_close_guard`].
+    Guard(usize),
+}
+
 /// One window.
 ///
 /// Get the one of a window with [`Workbench::of`]. Everything that changes tabs can be called at any time, also from
@@ -99,19 +133,20 @@ pub struct Workbench {
     /// How many tabs were opened next to the current one since it came to the front.
     opened_after_active: usize,
     closed: VecDeque<TabRequest>,
-    /// Tabs whose question was answered with "close" while the window is closing.
-    may_close: Vec<EntityId>,
+    closing: Option<Closing>,
     title: SharedString,
 
     content_focus: FocusHandle,
     preview_focus: FocusHandle,
-    pub(crate) tab_strip: Entity<TabStrip>,
+    tab_strip: Entity<TabStrip>,
     navigation_row: Entity<NavigationRow>,
     command_bar: Entity<CommandBar>,
     navigation_pane: Entity<NavigationPane>,
     status_bar: Entity<StatusBar>,
     caption: Entity<CaptionButtons>,
-    preview: Option<(AnyView, FocusHandle)>,
+    preview: Option<PreviewHandle>,
+    /// Its view is on its way.
+    making_preview: bool,
     nav_splitter: FocusHandle,
     tabs_splitter: FocusHandle,
     preview_splitter: FocusHandle,
@@ -123,19 +158,18 @@ pub struct Workbench {
 
 impl EventEmitter<WorkbenchEvent> for Workbench {}
 
+/// The workbenches in the order in which their windows were opened.
 #[derive(Default)]
-struct Windows {
-    by_window: HashMap<WindowId, WeakEntity<Workbench>>,
-}
+struct Windows(Vec<(WindowId, WeakEntity<Workbench>)>);
 impl Global for Windows {}
 
 impl Workbench {
     /// Builds the contents of a window. [`crate::open_window`] does this.
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let this = cx.entity();
-        cx.default_global::<Windows>()
-            .by_window
-            .insert(window.window_handle().window_id(), this.downgrade());
+        let windows = &mut cx.default_global::<Windows>().0;
+        windows.retain(|(_, workbench)| workbench.upgrade().is_some());
+        windows.push((window.window_handle().window_id(), this.downgrade()));
 
         let content_focus = cx.focus_handle();
         let subscriptions = vec![
@@ -148,13 +182,17 @@ impl Workbench {
             }),
             // What had the keyboard is gone. Without this no key would do anything.
             cx.on_focus_lost(window, |workbench, window, cx| {
-                workbench.focus_pane(Pane::Content, window, cx);
+                // Behind a dialog that is still open is the wrong place for it.
+                let overlays = workbench.overlays.clone();
+                if !overlays.update(cx, |overlays, cx| overlays.catch_focus(window, cx)) {
+                    workbench.focus_pane(Pane::Content, window, cx);
+                }
             }),
         ];
         let weak = this.downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             weak.upgrade()
-                .is_none_or(|this| Self::may_close_window(&this, window, cx))
+                .is_none_or(|this| Self::should_close(&this, window, cx))
         });
 
         Self {
@@ -162,15 +200,16 @@ impl Workbench {
             active: 0,
             opened_after_active: 0,
             closed: VecDeque::new(),
-            may_close: Vec::new(),
+            closing: None,
             title: SharedString::default(),
             tab_strip: cx.new(|cx| TabStrip::new(&this, window, cx)),
             navigation_row: cx.new(|cx| NavigationRow::new(&this, window, cx)),
             command_bar: cx.new(|cx| CommandBar::new(&this, window, cx)),
             navigation_pane: cx.new(|cx| NavigationPane::new(&this, cx)),
-            status_bar: cx.new(|cx| StatusBar::new(&this, window, cx)),
+            status_bar: cx.new(|cx| StatusBar::new(&this, cx)),
             caption: cx.new(|cx| CaptionButtons::new(window, cx)),
             preview: None,
+            making_preview: false,
             nav_splitter: cx.focus_handle().tab_index(0).tab_stop(true),
             tabs_splitter: cx.focus_handle().tab_index(0).tab_stop(true),
             preview_splitter: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -185,23 +224,20 @@ impl Workbench {
 
     /// The workbench of a window. `None` for windows that have none, such as the control gallery.
     pub fn of(window: &Window, cx: &App) -> Option<Entity<Self>> {
-        cx.try_global::<Windows>()?
-            .by_window
-            .get(&window.window_handle().window_id())?
-            .upgrade()
+        let id = window.window_handle().window_id();
+        let windows = &cx.try_global::<Windows>()?.0;
+        let (_, workbench) = windows.iter().find(|(window, _)| *window == id)?;
+        workbench.upgrade()
     }
 
-    /// The workbenches of all open windows.
+    /// The workbenches of all open windows, the oldest first.
     pub fn all(cx: &App) -> Vec<Entity<Self>> {
-        cx.try_global::<Windows>()
-            .map(|windows| {
-                windows
-                    .by_window
-                    .values()
-                    .filter_map(WeakEntity::upgrade)
-                    .collect()
-            })
-            .unwrap_or_default()
+        let windows = cx.try_global::<Windows>();
+        windows
+            .iter()
+            .flat_map(|windows| &windows.0)
+            .filter_map(|(_, workbench)| workbench.upgrade())
+            .collect()
     }
 
     /// Dispatches an action as if its key had been pressed in the current tab.
@@ -247,9 +283,10 @@ impl Workbench {
     }
 
     /// What commands look at to say whether they are possible.
-    pub fn command_scope(&self) -> CommandScope {
+    pub fn command_scope(&self, window: &Window, cx: &App) -> CommandScope {
         CommandScope {
             tab: self.active_tab().map(TabHandle::boxed_clone),
+            preview_shown: ShellLayout::get(cx).fit(window).preview.is_some(),
         }
     }
 
@@ -289,7 +326,7 @@ impl Workbench {
             if index == self.active {
                 request.active = request.tabs.len();
             }
-            if let Some(tab) = request_for(tab, cx) {
+            if let Some(tab) = tab.to_request(cx) {
                 request.tabs.push(tab);
             }
         }
@@ -322,35 +359,39 @@ impl Workbench {
     }
 
     /// Fills a new window. The tabs are all there at once, and only the one in front is told to load.
-    pub(crate) fn restore_tabs(
-        &mut self,
-        requests: Vec<TabRequest>,
-        active: usize,
+    ///
+    /// This is no method of a borrowed workbench: tabs and status bar items may look at the window they are made for. It
+    /// is not put off either, because the first frame is drawn before anything that is.
+    pub(crate) fn fill(
+        this: &Entity<Self>,
+        request: &WindowRequest,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut App,
     ) {
-        let this = cx.weak_entity();
-        window.defer(cx, move |window, cx| {
-            let mut front = 0;
-            for (index, request) in requests.iter().enumerate() {
-                // A tab whose crate is gone or whose state is damaged is left out.
-                let Some(handle) = Self::create_tab(&this, request, window, cx) else {
-                    continue;
-                };
-                let place = Self::insert_tab(&this, handle, TabPosition::End, window, cx);
-                if index <= active {
-                    front = place.unwrap_or(front);
-                }
-            }
-            let Some(this) = this.upgrade() else {
-                return;
+        let status_bar = this.read(cx).status_bar.clone();
+        StatusBar::add_items(&status_bar, this, window, cx);
+        let weak = this.downgrade();
+        let mut front = 0;
+        for (index, tab) in request.tabs.iter().enumerate() {
+            // A tab whose crate is gone or whose state is damaged is left out.
+            let Some(handle) = Self::create_tab(&weak, tab, window, cx) else {
+                continue;
             };
-            if this.read(cx).tabs.is_empty() {
-                this.update(cx, |workbench, cx| workbench.open_default_tab(window, cx));
-            } else {
-                Self::show_tab(&this, front, None, window, cx);
+            let place = Self::insert_tab(&weak, handle, TabPosition::End, window, cx);
+            if index <= request.active {
+                front = place.unwrap_or(front);
             }
-        });
+        }
+        if this.read(cx).tabs.is_empty() {
+            let tab = default_tab(cx).and_then(|tab| Self::create_tab(&weak, &tab, window, cx));
+            match tab {
+                Some(handle) => {
+                    Self::insert_tab(&weak, handle, TabPosition::End, window, cx);
+                }
+                None => log::error!("there is no tab to open the window with"),
+            }
+        }
+        Self::show_tab(this, front, None, window, cx);
     }
 
     fn create_tab(
@@ -368,7 +409,7 @@ impl Workbench {
             log::error!("no crate registered the tab kind {:?}", request.kind);
             return None;
         };
-        (kind.create)(request.state.as_ref(), this.clone(), window, cx)
+        (kind.create)(request, this.clone(), window, cx)
             .inspect_err(|error| log::error!("could not open a {:?} tab: {error:#}", request.kind))
             .ok()
     }
@@ -381,10 +422,26 @@ impl Workbench {
         }
     }
 
-    /// Goes to a place: in the current tab when it is of the same kind and can go there, and in a new tab otherwise.
+    /// Shows a place: a click in the navigation pane, a recent folder, "Open file location".
     ///
-    /// This is what a click on a navigation pane item, a recent place or a drive on Home does. With [`OpenIn::NewTab`]
-    /// it always opens a tab, in the background.
+    /// The kind of tab is found by [`crate::TabKind::serves`]. `select` is the item to select there, once it is loaded.
+    /// Nothing happens for a place that no kind serves.
+    pub fn open_location(
+        &mut self,
+        location: Location,
+        select: Option<Name>,
+        open_in: OpenIn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match TabRequest::for_location(&location, cx) {
+            Some(request) => self.open(request.select(select), open_in, window, cx),
+            None => log::error!("no tab kind serves {location}"),
+        }
+    }
+
+    /// Opens what a request describes. For a tab that is more than a place: a terminal with a certain shell, the storage
+    /// map of a drive. For places there is [`Workbench::open_location`].
     pub fn open(
         &mut self,
         request: TabRequest,
@@ -392,9 +449,17 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if open_in == OpenIn::NewTab {
-            self.open_tab(request, TabPosition::AfterCurrent, false, window, cx);
-            return;
+        match open_in {
+            OpenIn::Here => {}
+            OpenIn::NewTab | OpenIn::Background => {
+                let show = open_in == OpenIn::NewTab;
+                self.open_tab(request, TabPosition::AfterCurrent, show, window, cx);
+                return;
+            }
+            OpenIn::NewWindow => {
+                Self::open_beside(Some(request), window, cx);
+                return;
+            }
         }
         let this = cx.weak_entity();
         window.defer(cx, move |window, cx| {
@@ -403,15 +468,41 @@ impl Workbench {
             };
             let tab = this.read(cx).active_tab().map(TabHandle::boxed_clone);
             let went = tab.is_some_and(|tab| {
-                tab.kind(cx) == request.kind.as_ref()
-                    && tab.open_here(request.state.as_ref(), window, cx)
+                tab.kind(cx) == request.kind.as_ref() && tab.open_here(&request, window, cx)
             });
             if !went {
                 this.update(cx, |workbench, cx| {
-                    workbench.open_tab(request, TabPosition::AfterCurrent, true, window, cx);
+                    workbench.open(request, OpenIn::NewTab, window, cx);
                 });
             }
         });
+    }
+
+    /// Opens a folder that the current tab is inside of. It stays in the same kind of tab if that can show it: a crumb of
+    /// a storage map opens another map.
+    pub(crate) fn open_outer(
+        &mut self,
+        location: Location,
+        open_in: OpenIn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let same_kind = self
+            .active_tab()
+            .map(|tab| tab.kind(cx))
+            .and_then(|id| {
+                let kinds = &Registry::get(cx).tab_kinds;
+                kinds.iter().find(|kind| kind.id == id)
+            })
+            .filter(|kind| (kind.serves)(&location))
+            .map(|kind| kind.id);
+        match same_kind {
+            Some(kind) => {
+                let request = TabRequest::new(kind).location(location);
+                self.open(request, open_in, window, cx);
+            }
+            None => self.open_location(location, None, open_in, window, cx),
+        }
     }
 
     /// Puts a tab into the strip, behind the current one, and returns its place.
@@ -462,7 +553,11 @@ impl Workbench {
         let this = cx.entity();
         window.defer(cx, move |window, cx| {
             let previous = this.read(cx).active;
-            if index != previous && index < this.read(cx).tabs.len() {
+            if index == previous {
+                // It can have been scrolled out of the strip.
+                let strip = this.read(cx).tab_strip.clone();
+                strip.update(cx, |strip, cx| strip.reveal(index, cx));
+            } else if index < this.read(cx).tabs.len() {
                 Self::show_tab(&this, index, Some(previous), window, cx);
             }
         });
@@ -499,6 +594,10 @@ impl Workbench {
         });
         if let Some(old) = old {
             old.set_active(false, window, cx);
+            let overlays = this.read(cx).overlays.clone();
+            overlays.update(cx, |overlays, cx| {
+                overlays.tab_hidden(old.entity_id(), window, cx);
+            });
         }
         let Some(new) = new else {
             return;
@@ -515,30 +614,18 @@ impl Workbench {
 
     /// Closes a tab, after asking when it is busy. Closing the last one closes the window.
     pub fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get(index) else {
-            return;
-        };
-        let tab = tab.handle.boxed_clone();
+        if let Some(tab) = self.tabs.get(index) {
+            let id = tab.handle.entity_id();
+            self.close_tabs(vec![id], window, cx);
+        }
+    }
+
+    /// Closes several tabs: "Close other tabs". Those that are not busy go at once. The others are asked about one after
+    /// the other, until the person cancels.
+    pub fn close_tabs(&mut self, ids: Vec<EntityId>, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         window.defer(cx, move |window, cx| {
-            let id = tab.entity_id();
-            match tab.before_close(window, cx) {
-                CloseDecision::Close => Self::remove_tab(&this, id, window, cx),
-                CloseDecision::Ask {
-                    title,
-                    message,
-                    confirm,
-                } => {
-                    let dialog = Dialog::new("closetab", title, confirm)
-                        .message(message)
-                        .on_answer(move |answer, window, cx| {
-                            if answer == DialogAnswer::Primary {
-                                Self::remove_tab(&this, id, window, cx);
-                            }
-                        });
-                    show_dialog(dialog, window, cx);
-                }
-            }
+            Self::begin_close(&this, &ids, window, cx);
         });
     }
 
@@ -556,7 +643,7 @@ impl Workbench {
         let Some(index) = this.read(cx).index_of(id) else {
             return;
         };
-        let request = request_for(&*this.read(cx).tabs[index].handle, cx);
+        let request = this.read(cx).tabs[index].handle.to_request(cx);
         let (was_active, next) = this.update(cx, |workbench, cx| {
             workbench.tabs.remove(index);
             if let Some(request) = request {
@@ -578,15 +665,256 @@ impl Workbench {
                 index.min(workbench.tabs.len().saturating_sub(1)),
             )
         });
-        if this.read(cx).tabs.is_empty() {
-            window.remove_window();
-        } else if was_active {
+        if was_active {
             this.update(cx, |workbench, _| workbench.active = next);
             Self::show_tab(&this, next, None, window, cx);
         } else {
             // Another tab with the same name may be gone, so this one's title may be shorter now.
             this.update(cx, |workbench, cx| workbench.update_title(window, cx));
         }
+        let overlays = this.read(cx).overlays.clone();
+        overlays.update(cx, |overlays, cx| overlays.tab_closed(id, window, cx));
+        // Its program ended while the person was asked about it. That question is gone; the next one can come.
+        let answered = this.update(cx, |workbench, _| {
+            let closing = workbench.closing.as_mut();
+            closing.is_some_and(|closing| {
+                closing
+                    .question
+                    .take_if(|(_, tab)| *tab == Some(id))
+                    .is_some()
+            })
+        });
+        if answered {
+            Self::continue_close(&this.downgrade(), window, cx);
+        }
+    }
+
+    // Closing, with questions
+
+    fn begin_close(this: &WeakEntity<Self>, ids: &[EntityId], window: &mut Window, cx: &mut App) {
+        let Some(workbench) = this.upgrade() else {
+            return;
+        };
+        if workbench.read(cx).is_asking(cx) {
+            // One question at a time. It is in front of everything, so this was the close button of the window.
+            return;
+        }
+        let tabs: Vec<_> = workbench
+            .read(cx)
+            .tabs()
+            .filter(|tab| ids.contains(&tab.entity_id()))
+            .map(TabHandle::boxed_clone)
+            .collect();
+        if tabs.is_empty() {
+            return;
+        }
+        let whole_window = tabs.len() == workbench.read(cx).tabs.len();
+        let mut steps = VecDeque::new();
+        for tab in tabs {
+            let id = tab.entity_id();
+            if whole_window || tab.before_close(window, cx) != CloseDecision::Close {
+                steps.push_back(CloseStep::Tab(id));
+            } else {
+                Self::remove_tab(this, id, window, cx);
+            }
+        }
+        if whole_window {
+            steps.extend(guard_steps(cx));
+        }
+        Self::close_in_steps(this, steps, whole_window, window, cx);
+    }
+
+    fn close_in_steps(
+        this: &WeakEntity<Self>,
+        steps: VecDeque<CloseStep>,
+        whole_window: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        this.update(cx, |workbench, _| {
+            workbench.closing = Some(Closing {
+                steps,
+                window: whole_window,
+                question: None,
+            });
+        })
+        .ok();
+        Self::continue_close(this, window, cx);
+    }
+
+    /// Goes on to the next question. After the last one it does what was asked for.
+    fn continue_close(this: &WeakEntity<Self>, window: &mut Window, cx: &mut App) {
+        loop {
+            let Some(workbench) = this.upgrade() else {
+                return;
+            };
+            let next = workbench.update(cx, |workbench, _| {
+                let closing = workbench.closing.as_mut()?;
+                closing
+                    .question
+                    .is_none()
+                    .then(|| (closing.steps.pop_front(), closing.window))
+            });
+            let Some((step, whole_window)) = next else {
+                return;
+            };
+            let Some(step) = step else {
+                workbench.update(cx, |workbench, _| workbench.closing = None);
+                if whole_window {
+                    window.remove_window();
+                }
+                return;
+            };
+            let (tab, decision) = match step {
+                CloseStep::Tab(id) => {
+                    let tab = workbench
+                        .read(cx)
+                        .index_of(id)
+                        .map(|index| workbench.read(cx).tabs[index].handle.boxed_clone());
+                    // It can be gone since it was its turn.
+                    let Some(tab) = tab else {
+                        continue;
+                    };
+                    (Some(id), tab.before_close(window, cx))
+                }
+                CloseStep::Guard(index) => {
+                    let guard = Registry::get(cx).close_guards.get(index).cloned();
+                    let Some((_, guard)) = guard else {
+                        continue;
+                    };
+                    (None, guard(&workbench, window, cx))
+                }
+            };
+            match (decision, tab) {
+                (
+                    CloseDecision::Ask {
+                        title,
+                        message,
+                        confirm,
+                    },
+                    _,
+                ) => {
+                    // The person should see what they are asked about.
+                    if let Some(index) = tab.and_then(|id| workbench.read(cx).index_of(id)) {
+                        let previous = workbench.read(cx).active;
+                        if index != previous {
+                            Self::show_tab(&workbench, index, Some(previous), window, cx);
+                        }
+                    }
+                    let id = if tab.is_some() {
+                        "closetab"
+                    } else {
+                        "closewindow"
+                    };
+                    let this = this.clone();
+                    let mut dialog = Dialog::new(id, title, confirm).message(message).on_answer(
+                        move |answer, window, cx| {
+                            let close = answer == DialogAnswer::Primary;
+                            Self::close_answered(&this, tab, close, window, cx);
+                        },
+                    );
+                    if let Some(tab) = tab {
+                        dialog = dialog.for_tab(tab);
+                    }
+                    let question = show_dialog(dialog, window, cx);
+                    workbench.update(cx, |workbench, _| {
+                        if let Some(closing) = &mut workbench.closing {
+                            closing.question = Some((question, tab));
+                        }
+                    });
+                }
+                (CloseDecision::Close, Some(tab)) if !whole_window => {
+                    Self::let_tab_go(this, tab, window, cx);
+                }
+                (CloseDecision::Close, _) => {}
+            }
+        }
+    }
+
+    fn close_answered(
+        this: &WeakEntity<Self>,
+        tab: Option<EntityId>,
+        close: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let whole_window = this.update(cx, |workbench, _| {
+            if !close {
+                workbench.closing = None;
+            }
+            let closing = workbench.closing.as_mut()?;
+            closing.question = None;
+            Some(closing.window)
+        });
+        let Ok(Some(whole_window)) = whole_window else {
+            return;
+        };
+        if let Some(tab) = tab.filter(|_| !whole_window) {
+            Self::let_tab_go(this, tab, window, cx);
+        }
+        Self::continue_close(this, window, cx);
+    }
+
+    /// Closes a tab that has nothing more to ask. The last one takes the window with it, and that can have questions of its
+    /// own: file operations are still running.
+    fn let_tab_go(this: &WeakEntity<Self>, id: EntityId, window: &mut Window, cx: &mut App) {
+        let Some(workbench) = this.upgrade() else {
+            return;
+        };
+        let is_last = {
+            let workbench = workbench.read(cx);
+            workbench.tabs.len() == 1 && workbench.index_of(id).is_some()
+        };
+        if !is_last {
+            Self::remove_tab(this, id, window, cx);
+            return;
+        }
+        let overlays = workbench.read(cx).overlays.clone();
+        overlays.update(cx, |overlays, cx| overlays.tab_closed(id, window, cx));
+        Self::close_in_steps(this, guard_steps(cx).collect(), true, window, cx);
+    }
+
+    /// Whether a question about closing is on the screen.
+    fn is_asking(&self, cx: &App) -> bool {
+        self.closing
+            .as_ref()
+            .and_then(|closing| closing.question)
+            .is_some_and(|(question, _)| self.overlays.read(cx).is_open(question))
+    }
+
+    /// Closes the window the way its close button does: busy tabs and running operations are asked about first.
+    pub fn close_window(window: &mut Window, cx: &mut App) {
+        // It is called from inside all kinds of views, and the questions may look at any of them.
+        window.defer(cx, |window, cx| match Self::of(window, cx) {
+            Some(this) => Self::begin_close_window(&this, window, cx),
+            None => window.remove_window(),
+        });
+    }
+
+    fn begin_close_window(this: &Entity<Self>, window: &mut Window, cx: &mut App) {
+        let ids: Vec<_> = this.read(cx).tabs().map(|tab| tab.entity_id()).collect();
+        if ids.is_empty() {
+            window.remove_window();
+        } else {
+            Self::begin_close(&this.downgrade(), &ids, window, cx);
+        }
+    }
+
+    /// Windows wants to know at once whether it can close the window. When somebody has a question, the answer is no; the
+    /// window closes itself after the questions.
+    fn should_close(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> bool {
+        let tabs: Vec<_> = this.read(cx).tabs().map(TabHandle::boxed_clone).collect();
+        let guards = Registry::get(cx).close_guards.clone();
+        let nobody_asks = tabs
+            .iter()
+            .all(|tab| tab.before_close(window, cx) == CloseDecision::Close)
+            && guards
+                .iter()
+                .all(|(_, guard)| guard(this, window, cx) == CloseDecision::Close);
+        if !nobody_asks {
+            Self::close_window(window, cx);
+        }
+        nobody_asks
     }
 
     /// Moves a tab to another place in the strip.
@@ -612,7 +940,7 @@ impl Workbench {
     /// Opens a copy of a tab right after the current one.
     pub fn duplicate_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.get(index)
-            && let Some(request) = request_for(&*tab.handle, cx)
+            && let Some(request) = tab.handle.to_request(cx)
         {
             self.open_tab(request, TabPosition::AfterCurrent, true, window, cx);
         }
@@ -630,7 +958,7 @@ impl Workbench {
                 NavigateTo::Forward => navigation.forward,
                 NavigateTo::Up => navigation.up,
                 NavigateTo::Refresh => navigation.refresh,
-                NavigateTo::Crumb { .. } | NavigateTo::Text(_) => true,
+                NavigateTo::Crumb(_) | NavigateTo::History(_) => true,
             };
             if possible {
                 tab.navigate(to, window, cx);
@@ -639,8 +967,14 @@ impl Workbench {
     }
 
     #[cfg(test)]
-    pub(crate) fn navigation_row_id(&self) -> EntityId {
-        self.navigation_row.entity_id()
+    pub(crate) fn parts(
+        &self,
+    ) -> (
+        &Entity<TabStrip>,
+        &Entity<NavigationRow>,
+        &Entity<NavigationPane>,
+    ) {
+        (&self.tab_strip, &self.navigation_row, &self.navigation_pane)
     }
 
     fn index_of(&self, id: EntityId) -> Option<usize> {
@@ -659,7 +993,7 @@ impl Workbench {
             TabEvent::CloseRequested => {
                 let this = cx.weak_entity();
                 window.defer(cx, move |window, cx| {
-                    Self::remove_tab(&this, id, window, cx);
+                    Self::let_tab_go(&this, id, window, cx);
                 });
                 return;
             }
@@ -683,56 +1017,6 @@ impl Workbench {
             window.set_window_title(&title);
             self.title = title;
         }
-    }
-
-    /// Closes the window the way its close button does: busy tabs are asked first.
-    pub fn close_window(window: &mut Window, cx: &mut App) {
-        let may_close =
-            Self::of(window, cx).is_none_or(|this| Self::may_close_window(&this, window, cx));
-        if may_close {
-            window.remove_window();
-        }
-    }
-
-    /// Windows asks before it closes the window. Every busy tab gets to ask its question first.
-    fn may_close_window(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> bool {
-        let tabs: Vec<_> = this.read(cx).tabs().map(TabHandle::boxed_clone).collect();
-        for (index, tab) in tabs.iter().enumerate() {
-            let id = tab.entity_id();
-            if this.read(cx).may_close.contains(&id) {
-                continue;
-            }
-            let CloseDecision::Ask {
-                title,
-                message,
-                confirm,
-            } = tab.before_close(window, cx)
-            else {
-                continue;
-            };
-            this.update(cx, |workbench, cx| {
-                workbench.activate_tab(index, window, cx)
-            });
-            let this = this.clone();
-            let dialog = Dialog::new("closetab", title, confirm)
-                .message(message)
-                .on_answer(move |answer, window, cx| {
-                    if answer != DialogAnswer::Primary {
-                        this.update(cx, |workbench, _| workbench.may_close.clear());
-                        return;
-                    }
-                    this.update(cx, |workbench, _| workbench.may_close.push(id));
-                    if Self::may_close_window(&this, window, cx) {
-                        window.remove_window();
-                    }
-                });
-            // Not from inside the question that Windows is asking.
-            window.defer(cx, move |window, cx| {
-                show_dialog(dialog, window, cx);
-            });
-            return false;
-        }
-        true
     }
 
     // The keyboard
@@ -786,7 +1070,10 @@ impl Workbench {
                         })
                     };
                     if let Some(target) = target {
-                        window.focus(&target, cx);
+                        let overlays = this.read(cx).overlays.clone();
+                        overlays.update(cx, |overlays, cx| {
+                            overlays.focus_below(target, window, cx);
+                        });
                     }
                     // Used once. If it is not on the screen any more, the focus is lost and comes back here.
                     this.update(cx, |workbench, _| {
@@ -801,7 +1088,7 @@ impl Workbench {
                     let handle = workbench
                         .preview
                         .as_ref()
-                        .map_or(&workbench.preview_focus, |(_, handle)| handle)
+                        .map_or(&workbench.preview_focus, |preview| &preview.focus)
                         .clone();
                     window.focus(&handle, cx);
                 }
@@ -855,21 +1142,19 @@ impl Workbench {
             origin: gpui::point(layout.side_width(), top),
             size: gpui::size(
                 layout.nav_width,
-                window.viewport_size().height - top - metrics::STATUSBAR_HEIGHT,
+                window.viewport_size().height - top - cx.theme().sizes.statusbar_height,
             ),
         };
         let pane = self.navigation_pane.clone();
         window.defer(cx, move |window, cx| {
             let flyout = cx.new(|cx| NavFlyout::new(pane.clone(), cx));
-            let id = crate::show_overlay(
-                flyout,
-                crate::OverlayOptions::flyout(
-                    crate::Placement::Fixed(bounds),
-                    crate::OverlayMotion::None,
-                ),
-                window,
-                cx,
+            let mut options = crate::OverlayOptions::flyout(
+                crate::Placement::Fixed(bounds),
+                crate::OverlayMotion::None,
             );
+            // It stands against the edge of the window, so it has its own corners and its own shadow.
+            options.elevation = None;
+            let id = crate::show_overlay(flyout, options, window, cx);
             pane.update(cx, |pane, cx| pane.focus(window, cx));
             if let Some(workbench) = Self::of(window, cx) {
                 workbench.update(cx, |workbench, _| workbench.nav_flyout = Some(id));
@@ -914,14 +1199,27 @@ impl Workbench {
 
     // Drawing
 
-    /// The view of the preview pane, made when it is first shown.
-    fn preview_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyView> {
-        if self.preview.is_none()
-            && let Some(create) = Registry::get(cx).preview.clone()
-        {
-            self.preview = Some(create(cx.weak_entity(), window, cx));
+    /// Makes the view of the preview pane when it is first shown. It may look at the window it is for, so this waits until
+    /// the window is not being drawn.
+    fn make_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview.is_some() || self.making_preview {
+            return;
         }
-        self.preview.as_ref().map(|(view, _)| view.clone())
+        let Some(create) = Registry::get(cx).preview.clone() else {
+            return;
+        };
+        self.making_preview = true;
+        let this = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            let preview = create(&this, window, cx);
+            this.update(cx, |workbench, cx| {
+                workbench.preview = Some(preview);
+                cx.notify();
+            });
+        });
     }
 
     fn render_preview(
@@ -930,28 +1228,36 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        self.make_preview(window, cx);
         let theme = cx.theme();
-        let view = self.preview_view(window, cx);
-        div()
-            .control("preview", Role::Region, "Preview")
+        let name = match &self.preview {
+            Some(preview) => (preview.name)(cx),
+            None => "Preview".into(),
+        };
+        let slot = div()
+            .control("preview", Role::Region, name)
             .track_focus(&self.preview_focus)
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .flex_none()
             .h_full()
             .w(width)
             .border_l_1()
-            .border_color(theme.colors.divider_stroke_color_default)
-            .map(|slot| match view {
-                Some(view) => slot.child(view.cached(StyleRefinement::default().size_full())),
-                // A real preview shows by itself where the keyboard is. This text has nothing to show it with.
-                None => slot
-                    .focus_ring(&theme)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(theme.colors.text_fill_color_secondary)
-                    .child("Select a file to preview it."),
-            })
+            .border_color(theme.colors.divider_stroke_color_default);
+        match &self.preview {
+            Some(preview) => {
+                let fill = StyleRefinement::default().size_full();
+                slot.child(preview.view.clone().cached(fill))
+            }
+            None if self.making_preview => slot,
+            // A real preview shows by itself where the keyboard is. This text has nothing to show it with.
+            None => slot
+                .focus_ring(&theme)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(theme.colors.text_fill_color_secondary)
+                .child("Select a file to preview it."),
+        }
     }
 
     fn render_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -974,9 +1280,7 @@ impl Workbench {
             .min_w_0()
             .h_full()
             .flex()
-            // Opaque, as in File Explorer: names are read here all day, and the wallpaper must not tint them. This is
-            // the colour `layer-fill-color-default` gives on Windows 11's own grey instead of on Mica.
-            .bg(colors.solid_background_fill_color_tertiary)
+            .bg(colors.surface_content)
             .border_t_1()
             .border_b_1()
             .border_color(colors.card_stroke_color_default)
@@ -1008,20 +1312,15 @@ impl Workbench {
                 .child(splitter)
         };
 
-        div()
+        // Everything below the navigation row is opaque, as in File Explorer. Names are read here all day, and the
+        // wallpaper must not tint them.
+        let below = div()
             .flex_1()
-            .min_w_0()
-            .h_full()
+            .min_h_0()
+            .w_full()
             .flex()
             .flex_col()
-            .bg(colors.layer_on_mica_base_alt_fill_color_default)
-            .child(
-                div()
-                    .flex_none()
-                    .w_full()
-                    .h(metrics::NAVROW_HEIGHT)
-                    .child(self.navigation_row.clone().cached(fill())),
-            )
+            .bg(colors.surface_chrome)
             .when(self.has_command_bar(cx), |body| {
                 body.child(
                     div()
@@ -1101,9 +1400,25 @@ impl Workbench {
                 div()
                     .flex_none()
                     .w_full()
-                    .h(metrics::STATUSBAR_HEIGHT)
+                    .h(theme.sizes.statusbar_height)
                     .child(self.status_bar.clone().cached(fill())),
+            );
+
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .h(metrics::NAVROW_HEIGHT)
+                    .bg(colors.layer_on_mica_base_alt_fill_color_default)
+                    .child(self.navigation_row.clone().cached(fill())),
             )
+            .child(below)
     }
 
     /// Every action the window itself answers, on the element around all panes.
@@ -1154,14 +1469,16 @@ impl Workbench {
         let element = element
             .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrevious, window, cx| window.focus_prev(cx)))
-            // Until the address can be edited, its keys lead to the breadcrumbs.
             .on_action(cx.listener(|this, _: &EditAddress, window, cx| {
-                this.focus_pane(Pane::Address, window, cx);
+                let row = this.navigation_row.clone();
+                window.defer(cx, move |window, cx| {
+                    row.update(cx, |row, cx| row.edit_address(window, cx));
+                });
             }))
             .on_action(cx.listener(|this, _: &ShowRecentLocations, window, cx| {
                 let row = this.navigation_row.clone();
                 window.defer(cx, move |window, cx| {
-                    row.update(cx, |row, cx| row.show_recent_locations(true, window, cx));
+                    row.update(cx, |row, cx| row.show_recent_locations(window, cx));
                 });
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
@@ -1170,8 +1487,13 @@ impl Workbench {
                     row.update(cx, |row, cx| row.focus_search(window, cx));
                 });
             }))
-            .on_action(cx.listener(|_, _: &TogglePreview, _, cx| {
-                ShellLayout::update(cx, |layout| layout.preview = !layout.preview);
+            .on_action(cx.listener(|_, _: &TogglePreview, window, cx| {
+                if ShellLayout::get(cx).has_room_for_preview(window) {
+                    ShellLayout::update(cx, |layout| layout.preview = !layout.preview);
+                } else if let Some(quick_look) = Command::find("files.quick_look", cx) {
+                    // Switching the pane on would change nothing here and surprise in the next wide window.
+                    Self::run(quick_look.action(), window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &GoBack, window, cx| {
                 this.navigate(NavigateTo::Back, window, cx);
@@ -1196,19 +1518,26 @@ impl Workbench {
                 }
             }));
         let weak = cx.weak_entity();
-        Registry::get(cx)
+        let registry = Registry::get(cx);
+        let element = registry
             .actions
-            .clone()
             .iter()
-            .fold(element, |element, add| add(element, weak.clone()))
+            .fold(element, |element, add| add(element, weak.clone()));
+        registry
+            .guards
+            .iter()
+            .fold(element, |element, (_, guard)| guard(element, weak.clone()))
     }
 
     /// Ctrl+N: another window at this location.
     fn new_window_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let tab = self.active_tab().and_then(|tab| request_for(tab, cx));
-        let bounds = window.window_bounds();
-        // One step down and to the right, as Windows places a second window, so that both can be seen.
-        let bounds = match bounds {
+        let tab = self.active_tab().and_then(|tab| tab.to_request(cx));
+        Self::open_beside(tab, window, cx);
+    }
+
+    /// Opens another window, one step down and to the right, as Windows places a second one, so that both can be seen.
+    fn open_beside(tab: Option<TabRequest>, window: &mut Window, cx: &mut App) {
+        let bounds = match window.window_bounds() {
             gpui::WindowBounds::Windowed(mut bounds) => {
                 bounds.origin += gpui::point(px(26.), px(26.));
                 Some(gpui::WindowBounds::Windowed(bounds))
@@ -1226,9 +1555,9 @@ impl Workbench {
     }
 }
 
-/// The tab as something that can be opened again.
-fn request_for(tab: &dyn TabHandle, cx: &App) -> Option<TabRequest> {
-    Some(TabRequest::with_state(tab.kind(cx), tab.save_state(cx)?))
+/// The questions of other crates, in their order.
+fn guard_steps(cx: &App) -> impl Iterator<Item = CloseStep> + use<> {
+    (0..Registry::get(cx).close_guards.len()).map(CloseStep::Guard)
 }
 
 /// What a new tab shows.
@@ -1324,6 +1653,20 @@ impl Render for Workbench {
                         .top_0()
                         .right_0()
                         .child(self.caption.clone()),
+                )
+            })
+            // Windows resizes the window by its top edge, over whatever is drawn there, and keeps the end of that press for
+            // itself. A button below it would stay pressed until the next click, so nothing below gets the press.
+            .when(!window.is_fullscreen() && !window.is_maximized(), |root| {
+                root.child(
+                    div()
+                        .occlude()
+                        .window_control_area(WindowControlArea::Drag)
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h(metrics::RESIZE_ZONE),
                 )
             })
             .child(self.tooltip.clone())

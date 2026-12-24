@@ -571,6 +571,7 @@ name = "bex-workbench"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bex-core",
  "bex-ui",
  "gpui",
  "log",

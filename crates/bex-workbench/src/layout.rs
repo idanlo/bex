@@ -30,7 +30,8 @@ impl Default for ShellLayout {
             tabs_collapsed: false,
             tabs_width: metrics::TABSTRIP_WIDTH,
             nav_width: metrics::NAVPANE_WIDTH,
-            preview: true,
+            // As in File Explorer. Settings turn it on.
+            preview: false,
             preview_width: metrics::PREVIEW_WIDTH,
         }
     }
@@ -67,6 +68,15 @@ impl ShellLayout {
             (true, true) => metrics::TABSTRIP_WIDTH_COLLAPSED,
             (true, false) => self.tabs_width,
         }
+    }
+
+    /// Whether a window is wide enough for the preview pane, switched on or not.
+    pub(crate) fn has_room_for_preview(&self, window: &Window) -> bool {
+        let switched_on = Self {
+            preview: true,
+            ..*self
+        };
+        switched_on.fit(window).preview.is_some()
     }
 
     /// What there is room for in a window of this width.
@@ -116,7 +126,10 @@ mod tests {
 
     #[test]
     fn panes_give_way_in_the_order_of_the_design() {
-        let layout = ShellLayout::default();
+        let layout = ShellLayout {
+            preview: true,
+            ..ShellLayout::default()
+        };
         let wide = layout.fit_width(px(1440.));
         assert_eq!(wide.preview, Some(px(360.)));
         assert!(wide.command_names && wide.search_box && wide.nav_pane);
@@ -134,6 +147,7 @@ mod tests {
     #[test]
     fn the_preview_never_takes_more_than_half() {
         let layout = ShellLayout {
+            preview: true,
             preview_width: px(900.),
             ..ShellLayout::default()
         };

@@ -10,27 +10,38 @@
 //!
 //! While an overlay has the keyboard, the keys of the window do not work, because the stack is not inside the
 //! `Workbench` key context. Tab goes around inside the topmost overlay. Esc closes it.
+//!
+//! Quick Look is different: Up, F2 and Delete go on working in the list while it is open. Such a panel is opened with
+//! [`OverlayOptions::without_focus`]. The keyboard stays where it is, and only the keys that the table in
+//! [`crate::keymap`] has for `QuickLook` are offered to the panel first: Space and Esc close it, and the others arrive as
+//! actions on its root element. While a name is edited they belong to the text.
+//!
+//! A panel that shows something of one tab says so with [`OverlayOptions::for_tab`], and goes away with it.
 
 mod dialog;
 mod menu;
 
 pub use dialog::{Dialog, DialogAnswer, show_dialog};
-pub use menu::{Menu, MenuEntry, MenuItem, MenuItemKind, MenuOptions, show_menu};
+pub use menu::{LazyEntries, Menu, MenuEntry, MenuItem, MenuItemKind, MenuOptions, show_menu};
 
 use std::{collections::HashMap, time::Duration};
 
-use bex_ui::{ActiveTheme as _, TooltipLayer, metrics, motion};
+use bex_ui::{ActiveTheme as _, Elevation, TooltipLayer, metrics, motion};
 use gpui::{
     Anchor, AnyElement, AnyView, App, AppContext as _, Bounds, Context, DismissEvent, Entity,
-    FocusHandle, Global, InteractiveElement as _, IntoElement, ManagedView, ParentElement as _,
-    Pixels, Point, Render, SharedString, Styled as _, Subscription, Window, WindowControlArea,
-    WindowId, anchored, div, point, prelude::FluentBuilder as _, px,
+    EntityId, FocusHandle, Global, InteractiveElement as _, IntoElement, KeystrokeEvent,
+    ManagedView, MouseButton, ParentElement as _, Pixels, Point, Render, SharedString, Styled as _,
+    Subscription, Window, WindowControlArea, WindowId, anchored, div, point,
+    prelude::FluentBuilder as _, px,
 };
 
-use crate::actions::{Dismiss, FocusNext, FocusPrevious};
+use crate::{
+    actions::{Dismiss, FocusNext, FocusPrevious},
+    context, keymap,
+};
 
 /// Distance between a button and the menu it opens.
-const MENU_GAP: Pixels = px(2.);
+pub(crate) const MENU_GAP: Pixels = px(2.);
 /// How far a menu travels while it fades in.
 const MENU_TRAVEL: Pixels = px(4.);
 
@@ -57,7 +68,8 @@ pub enum OverlayMotion {
     None,
     /// Fades in 4 px from its button. For menus and flyouts opened with the mouse.
     Menu,
-    /// Fades in together with its smoke. For dialogs.
+    /// Fades in together with its smoke. For dialogs. One that a key opened or answered comes and goes at once: the stack
+    /// looks at the last input itself.
     Dialog,
 }
 
@@ -76,6 +88,14 @@ pub struct OverlayOptions {
     pub transient: bool,
     /// How it arrives and leaves.
     pub motion: OverlayMotion,
+    /// It gets the keyboard, and gives it back when it closes. Without this the keyboard stays where it is.
+    pub takes_focus: bool,
+    /// The tab it belongs to: it closes with that tab. One without the keyboard also closes when another tab comes to
+    /// the front.
+    pub tab: Option<EntityId>,
+    /// The shadow around it, with the corners of an overlay. The stack draws it, because it has to fade in its own way;
+    /// the view must not draw one too.
+    pub elevation: Option<Elevation>,
 }
 
 impl OverlayOptions {
@@ -88,6 +108,9 @@ impl OverlayOptions {
             closes_on_press_outside: true,
             transient: true,
             motion,
+            takes_focus: true,
+            tab: None,
+            elevation: Some(Elevation::Flyout),
         }
     }
 
@@ -100,6 +123,9 @@ impl OverlayOptions {
             closes_on_press_outside: false,
             transient: false,
             motion: OverlayMotion::Dialog,
+            takes_focus: true,
+            tab: None,
+            elevation: Some(Elevation::Dialog),
         }
     }
 
@@ -112,7 +138,22 @@ impl OverlayOptions {
             closes_on_press_outside: true,
             transient: false,
             motion: OverlayMotion::None,
+            takes_focus: true,
+            tab: None,
+            elevation: Some(Elevation::Dialog),
         }
+    }
+
+    /// Leaves the keyboard where it is.
+    pub fn without_focus(mut self) -> Self {
+        self.takes_focus = false;
+        self
+    }
+
+    /// Ties it to a tab: `tab.entity_id()`.
+    pub fn for_tab(mut self, tab: EntityId) -> Self {
+        self.tab = Some(tab);
+        self
     }
 }
 
@@ -123,10 +164,20 @@ pub struct OverlayId(usize);
 /// Why an overlay goes away. It decides whether it fades.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reason {
-    /// The view asked for it, or a key did.
+    /// A key did it, or something was chosen: what was chosen is the feedback.
     Immediate,
-    /// A press outside, or Esc in something that came with an animation.
+    /// A press outside, or a button of a dialog.
     Fades,
+}
+
+impl Reason {
+    /// Why an overlay closes that closes itself.
+    fn of(options: &OverlayOptions, window: &Window) -> Self {
+        match options.motion {
+            OverlayMotion::Dialog if !window.last_input_was_keyboard() => Self::Fades,
+            _ => Self::Immediate,
+        }
+    }
 }
 
 struct Layer {
@@ -139,6 +190,8 @@ struct Layer {
     focus: FocusHandle,
     /// Where the keyboard was before.
     return_to: Option<FocusHandle>,
+    /// A key opened it, so it does not fade in.
+    at_once: bool,
     closing: bool,
     _dismissed: Subscription,
 }
@@ -157,7 +210,7 @@ struct Stacks {
 }
 impl Global for Stacks {}
 
-/// Opens `view` above the window and gives it the keyboard.
+/// Opens `view` above the window and gives it the keyboard, unless `options` say otherwise.
 pub fn show_overlay<V: ManagedView>(
     view: Entity<V>,
     options: OverlayOptions,
@@ -182,7 +235,12 @@ impl OverlayStack {
         stacks.by_window.insert(id, stack.clone());
         if stacks.window_closed.is_none() {
             let subscription = cx.on_window_closed(|cx, id| {
-                cx.global_mut::<Stacks>().by_window.remove(&id);
+                let stack = cx.global_mut::<Stacks>().by_window.remove(&id);
+                // What is still open can hold on to the window's views, for example a question to the function that is
+                // waiting for its answer.
+                if let Some(stack) = stack {
+                    stack.update(cx, |stack, _| stack.layers.clear());
+                }
             });
             cx.global_mut::<Stacks>().window_closed = Some(subscription);
         }
@@ -223,17 +281,15 @@ impl OverlayStack {
             &view,
             window,
             move |stack, _, _: &DismissEvent, window, cx| {
-                let reason = match options.motion {
-                    OverlayMotion::Dialog => Reason::Fades,
-                    // Choosing something in a menu: the command is the feedback.
-                    _ => Reason::Immediate,
-                };
-                stack.remove(id, reason, window, cx);
+                stack.remove(id, Reason::of(&options, window), window, cx);
             },
         );
-        let return_to = window.focused(cx);
         let focus = view.read(cx).focus_handle(cx);
-        window.focus(&focus, cx);
+        let mut return_to = None;
+        if options.takes_focus {
+            return_to = window.focused(cx);
+            window.focus(&focus, cx);
+        }
         self.layers.push(Layer {
             id,
             focus,
@@ -241,6 +297,7 @@ impl OverlayStack {
             options,
             container: cx.focus_handle(),
             return_to,
+            at_once: options.motion == OverlayMotion::Dialog && window.last_input_was_keyboard(),
             closing: false,
             _dismissed: dismissed,
         });
@@ -265,15 +322,131 @@ impl OverlayStack {
         self.layers.iter().all(|layer| layer.closing)
     }
 
+    /// How many are drawn, those that are fading out included.
+    #[cfg(test)]
+    pub(crate) fn drawn(&self) -> usize {
+        self.layers.len()
+    }
+
+    /// Whether something that is open has the keyboard, and will give it back.
+    ///
+    /// A field that is there only while it is edited, such as a name in a list, ends when it loses the keyboard. It asks
+    /// this first, because its own context menu takes the keyboard for a moment.
+    pub fn has_keyboard(window: &mut Window, cx: &mut App) -> bool {
+        Self::of(window, cx)
+            .read(cx)
+            .layers
+            .iter()
+            .any(|layer| layer.options.takes_focus && !layer.closing)
+    }
+
     fn close_transient(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_where(|options| options.transient, window, cx);
+    }
+
+    /// The tab is gone, and so is what belonged to it.
+    pub(crate) fn tab_closed(
+        &mut self,
+        tab: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_where(|options| options.tab == Some(tab), window, cx);
+    }
+
+    /// Another tab is in front. A panel over the list it no longer belongs to goes; a question stays until it is answered.
+    pub(crate) fn tab_hidden(
+        &mut self,
+        tab: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_where(
+            |options| options.tab == Some(tab) && !options.takes_focus,
+            window,
+            cx,
+        );
+    }
+
+    fn close_where(
+        &mut self,
+        closes: impl Fn(&OverlayOptions) -> bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let ids: Vec<_> = self
             .layers
             .iter()
-            .filter(|layer| layer.options.transient && !layer.closing)
+            .filter(|layer| closes(&layer.options) && !layer.closing)
             .map(|layer| layer.id)
             .collect();
         for id in ids {
             self.remove(id, Reason::Immediate, window, cx);
+        }
+    }
+
+    /// What had the keyboard is gone, for example a field inside a dialog. Gives it to the topmost overlay that takes it,
+    /// and says whether there is one. Without this the keys would go to the list behind a dialog.
+    pub(crate) fn catch_focus(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let layer = self
+            .layers
+            .iter()
+            .rev()
+            .find(|layer| layer.options.takes_focus && !layer.closing);
+        if let Some(layer) = layer {
+            // The view and not what is around it: the key context is inside the view.
+            window.focus(&layer.focus, cx);
+        }
+        layer.is_some()
+    }
+
+    /// Gives the keyboard to something in the window. While something is open that has it, that waits until it closes: a
+    /// question about a tab opens together with the tab it is about.
+    pub(crate) fn focus_below(
+        &mut self,
+        target: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lowest = self
+            .layers
+            .iter_mut()
+            .find(|layer| layer.options.takes_focus && !layer.closing);
+        match lowest {
+            Some(layer) => layer.return_to = Some(target),
+            None => window.focus(&target, cx),
+        }
+    }
+
+    /// Offers a key to a panel that is on top and has left the keyboard in the window.
+    pub(crate) fn offer_key(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
+        // The person is writing.
+        if event
+            .context_stack
+            .iter()
+            .any(|context| context.contains(context::TEXT_FIELD))
+        {
+            return;
+        }
+        let id = window.window_handle().window_id();
+        let panel = cx
+            .try_global::<Stacks>()
+            .and_then(|stacks| stacks.by_window.get(&id))
+            .and_then(|stack| stack.read(cx).layers.iter().rfind(|layer| !layer.closing))
+            .filter(|layer| !layer.options.takes_focus)
+            .map(|layer| layer.focus.clone());
+        let Some(panel) = panel else {
+            return;
+        };
+        let Some(command) = keymap::for_panel(&event.keystroke, cx) else {
+            return;
+        };
+        // Left and Right belong to the list, unless Quick Look has several items to go through.
+        if window.is_action_available_in(command.action(), &panel, cx) {
+            cx.stop_propagation();
+            window.defer(cx, move |window, cx| {
+                panel.dispatch_action(command.action(), window, cx);
+            });
         }
     }
 
@@ -343,9 +516,16 @@ impl OverlayStack {
     fn render_layer(&self, layer: &Layer, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let options = layer.options;
         let id = layer.id;
+        let fades = options.motion == OverlayMotion::Dialog && !layer.at_once;
+        let theme = cx.theme();
+        let shadow = options
+            .elevation
+            .map(|elevation| elevation.shadows(theme.mode))
+            .unwrap_or_default();
         let content = div()
             .track_focus(&layer.container)
             .tab_group()
+            .rounded(metrics::OVERLAY_CORNER_RADIUS)
             .when(!layer.closing, |content| content.occlude())
             .when(
                 !options.blocks_pointer && options.closes_on_press_outside,
@@ -356,12 +536,7 @@ impl OverlayStack {
                 },
             )
             .on_action(cx.listener(move |stack, _: &Dismiss, window, cx| {
-                // A dialog fades however it is answered. A menu closed from the keyboard goes at once.
-                let reason = match options.motion {
-                    OverlayMotion::Dialog => Reason::Fades,
-                    _ => Reason::Immediate,
-                };
-                stack.remove(id, reason, window, cx);
+                stack.remove(id, Reason::of(&options, window), window, cx);
             }))
             .on_action(cx.listener(move |stack, _: &FocusNext, window, cx| {
                 stack.cycle_focus(id, true, window, cx);
@@ -369,30 +544,52 @@ impl OverlayStack {
             .on_action(cx.listener(move |stack, _: &FocusPrevious, window, cx| {
                 stack.cycle_focus(id, false, window, cx);
             }));
+        let view = layer.view.clone();
         let content = match options.placement {
-            Placement::Fixed(bounds) => content
-                .w(bounds.size.width)
-                .h(bounds.size.height)
-                .child(layer.view.clone())
-                .into_any_element(),
-            _ => content.child(layer.view.clone()).into_any_element(),
+            Placement::Fixed(bounds) => content.w(bounds.size.width).h(bounds.size.height),
+            _ => content,
+        };
+        let content = if options.takes_focus {
+            content.child(view)
+        } else {
+            // A press inside leaves the keyboard in the window. Something in the view that wants it has already taken it
+            // when the event gets here.
+            content.child(
+                div()
+                    .size_full()
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .child(view),
+            )
         };
 
-        let moving = options.motion == OverlayMotion::Menu;
-        let content = match (moving, layer.closing) {
-            (true, false) => motion::fade_in(
+        let content = match (options.motion, layer.closing) {
+            (OverlayMotion::Menu, false) => motion::fade_in(
                 ("overlay-in", id.0),
                 motion::DURATION_MENU_IN,
                 motion::Side::Above,
                 MENU_TRAVEL,
+                shadow,
                 content,
             ),
-            (true, true) => motion::fade_out(
+            (OverlayMotion::Menu, true) => motion::fade_out(
                 ("overlay-out", id.0),
                 motion::DURATION_MENU_OUT,
-                div().child(content),
+                shadow,
+                content,
             ),
-            (false, _) => content,
+            (OverlayMotion::Dialog, false) if fades => motion::fade_in_place(
+                ("overlay-in", id.0),
+                motion::DURATION_DIALOG_IN,
+                shadow,
+                content,
+            ),
+            (OverlayMotion::Dialog, true) => motion::fade_out(
+                ("overlay-out", id.0),
+                motion::DURATION_DIALOG_OUT,
+                shadow,
+                content,
+            ),
+            _ => content.shadow(shadow).into_any_element(),
         };
 
         let placed = match options.placement {
@@ -431,14 +628,35 @@ impl OverlayStack {
                 .into_any_element(),
         };
 
-        let sheet = div()
+        let smoke = options.smoke.then(|| {
+            let smoke = div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .bg(theme.colors.smoke_fill_color_default);
+            match layer.closing {
+                true => motion::fade_out(
+                    ("smoke-out", id.0),
+                    motion::DURATION_DIALOG_OUT,
+                    Vec::new(),
+                    smoke,
+                ),
+                false if fades => motion::fade_in_place(
+                    ("smoke-in", id.0),
+                    motion::DURATION_DIALOG_IN,
+                    Vec::new(),
+                    smoke,
+                ),
+                false => smoke.into_any_element(),
+            }
+        });
+
+        div()
             .absolute()
             .top_0()
             .left_0()
             .size_full()
-            .when(options.smoke, |sheet| {
-                sheet.bg(cx.theme().colors.smoke_fill_color_default)
-            })
             .when(options.blocks_pointer && !layer.closing, |sheet| {
                 sheet
                     .occlude()
@@ -451,10 +669,13 @@ impl OverlayStack {
                         }
                     }))
             })
-            // A window can still be moved while it waits for an answer.
+            .children(smoke)
+            // A window can still be moved while it waits for an answer. The strip hides the sheet below it, which would
+            // take the press.
             .when(options.smoke, |sheet| {
                 sheet.child(
                     div()
+                        .occlude()
                         .absolute()
                         .top_0()
                         .left_0()
@@ -463,17 +684,8 @@ impl OverlayStack {
                         .window_control_area(WindowControlArea::Drag),
                 )
             })
-            .child(placed);
-
-        match (options.motion, layer.closing) {
-            (OverlayMotion::Dialog, false) => {
-                motion::fade_in_place(("overlay-in", id.0), motion::DURATION_DIALOG_IN, sheet)
-            }
-            (OverlayMotion::Dialog, true) => {
-                motion::fade_out(("overlay-out", id.0), motion::DURATION_DIALOG_OUT, sheet)
-            }
-            _ => sheet.into_any_element(),
-        }
+            .child(placed)
+            .into_any_element()
     }
 
     /// Tab inside an overlay. It goes around instead of leaving.

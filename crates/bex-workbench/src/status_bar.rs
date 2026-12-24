@@ -2,7 +2,7 @@
 
 use bex_ui::{ActiveTheme as _, ControlExt as _, Label, TypeExt as _, metrics};
 use gpui::{
-    AnyView, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
+    AnyView, App, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Render, Role, Styled as _, Subscription, WeakEntity, Window, div,
 };
 
@@ -20,27 +20,34 @@ pub(crate) struct StatusBar {
 }
 
 impl StatusBar {
-    pub(crate) fn new(
-        workbench: &Entity<Workbench>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let items = Registry::get(cx).status_items.clone();
+    pub(crate) fn new(workbench: &Entity<Workbench>, cx: &mut Context<Self>) -> Self {
         Self {
             workbench: workbench.downgrade(),
-            items: items
-                .into_iter()
-                .map(|item| {
-                    let view = (item.create)(workbench.downgrade(), window, cx);
-                    (item.side, view)
-                })
-                .collect(),
+            items: Vec::new(),
             _tab: cx.subscribe(workbench, |_, _, event, cx| match event {
                 WorkbenchEvent::ActiveTabChanged
                 | WorkbenchEvent::ActiveTabUpdated(TabEvent::Status) => cx.notify(),
                 _ => {}
             }),
         }
+    }
+
+    /// Makes what other crates have registered. They get the workbench to look at, so neither it nor the bar is borrowed.
+    pub(crate) fn add_items(
+        this: &Entity<Self>,
+        workbench: &Entity<Workbench>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let items = Registry::get(cx).status_items.clone();
+        let items: Vec<_> = items
+            .into_iter()
+            .map(|item| (item.side, (item.create)(workbench, window, cx)))
+            .collect();
+        this.update(cx, |bar, cx| {
+            bar.items = items;
+            cx.notify();
+        });
     }
 
     fn side(&self, side: StatusSide) -> Vec<AnyView> {
