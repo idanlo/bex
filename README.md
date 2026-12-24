@@ -2,7 +2,7 @@
 
 # Bex
 
-A file explorer for Windows 11. It has File Explorer's layout and keys, and it exists for one reason: opening,
+A file explorer for Windows 10 and 11. It has File Explorer's layout and keys, and it exists for one reason: opening,
 previewing and copying files should not make you wait. A tab can be a folder, an S3 location, a map of what fills your
 disk, or a terminal.
 
@@ -133,10 +133,12 @@ download. The secret key goes to Windows Credential Manager, not into Bex's sett
 
 ## Getting it
 
-Bex runs on Windows 11. There are two builds of the same program: **x86-64** for PCs with an Intel or AMD processor,
-which is the one for the company PCs, and **ARM64**. On a PC with an ARM processor use the ARM64 build.
+Bex runs on Windows 10 (version 1809 or later) and Windows 11. All of our own testing is on Windows 11; what to look
+at on a Windows 10 PC is in [`docs/testing/windows-10.md`](docs/testing/windows-10.md). There are two builds of the
+same program: **x86-64** for PCs with an Intel or AMD processor, which is the one for the company PCs, and **ARM64**.
+On a PC with an ARM processor use the ARM64 build.
 
-Everything Bex needs is inside `bex.exe` or already part of Windows 11, and it writes nothing next to itself. It also
+Everything Bex needs is inside `bex.exe` or already part of Windows, and it writes nothing next to itself. It also
 starts from a network share or from a folder where you have no write permission.
 
 **The very first start can take 5 to 12 seconds with nothing on the screen,** above all on a PC without internet. Windows
