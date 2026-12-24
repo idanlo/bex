@@ -651,6 +651,7 @@ Files extracted from an archive that came from the internet keep that mark.
 | Ctrl+Shift+W, Ctrl+Shift+T, Ctrl+Shift+N | Close tab, reopen closed tab, new window |
 | Ctrl+Shift+P | Command palette |
 | Ctrl+Shift+F | Find in terminal |
+| Enter or F3, Shift+Enter or Shift+F3, in Find | The match above, the match below. The keyboard stays in the box: a command at the prompt must not run |
 | Ctrl+Shift+C, Ctrl+Shift+V | Copy, paste |
 | Ctrl+C | Copies if text is selected. Otherwise goes to the program |
 | Ctrl+V | Paste |
