@@ -68,6 +68,7 @@ fn theme_choice() -> ThemeChoice {
 fn open_workbench(started: Instant, cx: &mut App) {
     bex_workbench::init(cx);
     placeholder::init(cx);
+    bex_terminal_ui::init(cx);
     let layout = std::env::var("BEX_LAYOUT").unwrap_or_default();
     if !layout.is_empty() {
         ShellLayout::update(cx, |shell| {
