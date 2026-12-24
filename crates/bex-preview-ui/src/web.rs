@@ -419,8 +419,7 @@ impl Stage {
     pub(crate) fn render_web(
         &mut self,
         doc: WebDoc,
-        source: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) -> AnyElement,
-        window: &mut Window,
+        source: impl FnOnce(&mut Context<Self>) -> AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let previews = self.previews().clone();
@@ -431,7 +430,7 @@ impl Stage {
         let with_source = leads && web.instead_of(&doc) == Instead::Source;
         let picture = web.picture.clone().filter(|_| leads);
         let zoom = previews.read(cx).zoom();
-        let source = with_source.then(|| source(self, window, cx));
+        let source = with_source.then(|| source(cx));
         let place = canvas(
             |_, _, _| {},
             move |bounds: Bounds<Pixels>, _, window, cx| {

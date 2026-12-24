@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     api::{ByteSource, Cancel, Content, Cost, Fail, FileKind, Provider, Reach, Request, Tier},
-    model::{Sheet, TableDoc, TableRow},
+    model::{LeftOut, Sheet, TableDoc, TableRow},
     pdf::read_whole,
     source::MemSource,
 };
@@ -256,6 +256,7 @@ impl TableDoc for CsvDoc {
             complete: index.complete,
             capped: false,
             widths: self.widths.clone(),
+            left_out: LeftOut::default(),
         }])
     }
 

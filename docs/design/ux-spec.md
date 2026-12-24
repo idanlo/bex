@@ -430,11 +430,13 @@ Shows the focused item when one is selected.
 | --- | --- |
 | Nothing | "Select a file to preview it." |
 | One file | The content, then facts that the list doesn't have |
-| One folder | Icon, number of items and size, counted while you wait |
+| One folder | Icon, number of items and size, counted while you wait. On a network drive and in S3 only what is directly inside is counted, and the size is left out if there are folders in it |
 | Several | "3 items selected", total size, and the count of each type |
 | An archive | Its list of files |
 | A sheet of more than 100,000 rows | The first of them, and "First 100,000 rows" below |
+| An Excel sheet with charts or pictures on it | Its cells, and "Charts are not shown.", "Pictures are not shown." or "Charts and pictures are not shown." below. A chart that has a sheet of its own is said below every sheet |
 | A file it can't show | Large icon, and "No preview for .bak files." |
+| A Word, Excel or PowerPoint file, with "Preview Office files" off | "Office previews are turned off in Settings." |
 | A file over the limit | "This file is too large to preview (4.20 GB)." with "Preview anyway" |
 | A damaged file | "This file is damaged or not what its name says." |
 | One that takes too much | "This file took too long to open." or "This file is too large or complex to preview." |
@@ -876,6 +878,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `quicklook.position` | "Item 2 of 3" | `Label` | Text |
 | `preview.fact:pages` | "Pages: 6, A4 portrait" | `Label` | Text |
 | `preview.first_only`, `quicklook.first_only` | "First 100,000 rows" | `Label` | Text |
+| `preview.left_out`, `quicklook.left_out` | "Charts are not shown." | `Label` | Text |
 | **Menus** | | | |
 | `menu` | "Context menu", or the button's name | `Menu` | Menu |
 | `menu.open`, `menu.quicklook`, `menu.extracthere`, … | The item's text | `MenuItem` | MenuItem |

@@ -3,10 +3,10 @@
 use std::{ops::Range, sync::Arc};
 
 use bex_preview::{FileKind, PagedDoc, api::fit, pipeline::Preview};
-use bex_ui::{ActiveTheme as _, Scrollbar, TypeExt as _};
+use bex_ui::{ActiveTheme as _, ScrollPane, Scrollbar, TypeExt as _};
 use gpui::{
     AnyElement, App, Bounds, Context, Corners, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    ParentElement as _, Pixels, ScrollHandle, SharedString, Size, StatefulInteractiveElement as _,
     Styled as _, Window, canvas, div, point, prelude::FluentBuilder as _, px, size, white,
 };
 
@@ -29,8 +29,10 @@ pub(super) struct PagesView {
     pages: Vec<(Pixels, Pixels)>,
     /// How high all of it is.
     height: Pixels,
-    /// What `pages` was made for.
-    laid_out: Option<(usize, (u16, u16), Pixels)>,
+    /// How wide the widest page is.
+    widest: Pixels,
+    /// What `pages` was made for: how many, their box, and the place of each if every one has its own.
+    laid_out: Option<(usize, (u16, u16), Size<Pixels>)>,
 }
 
 impl PagesView {
@@ -80,22 +82,23 @@ impl PagesView {
             .unwrap_or(first)
     }
 
-    /// Finds the place of every page for a size. The page that was read stays where it is.
+    /// Finds the place of every page for a size, and says how high the space for them is in `room`. The page that was read
+    /// stays where it is.
     fn lay_out(
         &mut self,
         doc: &dyn PagedDoc,
         px_box: (u16, u16),
-        view: Pixels,
+        room: Size<Pixels>,
         one_each: bool,
         scale: f32,
-    ) {
+    ) -> Pixels {
         let key = (
             doc.page_count(),
             px_box,
-            if one_each { view } else { px(0.) },
+            if one_each { room } else { Size::default() },
         );
         if self.laid_out == Some(key) {
-            return;
+            return ScrollPane::view(room, self.widest).height;
         }
         let same_zoom = self
             .laid_out
@@ -107,9 +110,15 @@ impl PagesView {
         self.laid_out = Some(key);
         self.count = key.0;
         self.pages.clear();
+        let sizes = (0..self.count).map(|page| fit(doc.page_size(page), px_box));
+        let sizes: Vec<_> = sizes
+            .map(|(w, h)| size(px(f32::from(w) / scale), px(f32::from(h) / scale)))
+            .collect();
+        let widths = sizes.iter().map(|size| size.width);
+        self.widest = widths.fold(px(0.), Pixels::max);
+        let view = ScrollPane::view(room, self.widest).height;
         let mut top = PADDING;
-        for page in 0..self.count {
-            let height = px(f32::from(fit(doc.page_size(page), px_box).1) / scale);
+        for (page, Size { height, .. }) in sizes.into_iter().enumerate() {
             if one_each && height < view {
                 // Each slide has the space for itself, and the wheel goes from one to the next.
                 let space = view * page as f32;
@@ -129,12 +138,15 @@ impl PagesView {
             self.scroll
                 .set_offset(point(px(0.), -(top + before).max(px(0.))));
         }
+        view
     }
 }
 
+/// Draws the pages in a place as large as `room`.
 pub(super) fn render(
     stage: &mut Stage,
     doc: Arc<dyn PagedDoc>,
+    room: Size<Pixels>,
     window: &mut Window,
     cx: &mut Context<Stage>,
 ) -> AnyElement {
@@ -167,20 +179,16 @@ pub(super) fn render(
     let larger = |side: u16| (f32::from(side) * zoom).min(8_000.) as u16;
     let px_box = (larger(px_box.0), larger(px_box.1));
 
-    let measured = stage.area.bounds().size.height;
-    // Not measured yet: about what the box says.
-    let height = match measured > px(1.) {
-        true => measured,
-        false => px(f32::from(space.1) / scale) + PADDING * 2.,
-    };
+    let beside = if with_strip { strip::WIDTH } else { px(0.) };
+    let room = size((room.width - beside).max(px(0.)), room.height);
     let slides = stage.previews.read(cx).view().kind == Some(FileKind::Pptx);
     let view = &mut stage.pages;
     view.slides = slides;
-    view.lay_out(doc.as_ref(), px_box, height, with_strip && landscape, scale);
+    let height = view.lay_out(doc.as_ref(), px_box, room, with_strip && landscape, scale);
     let visible = view.visible(height);
     view.current = view.most_visible(visible.clone(), height);
     let tops: Vec<Pixels> = visible.clone().map(|page| view.pages[page].0).collect();
-    let end = view.height;
+    let (end, widest) = (view.height, view.widest);
     let scroll = view.scroll.clone();
     // Everything fits: it stands in the middle.
     let shift = ((height - end) / 2.).max(px(0.));
@@ -203,10 +211,6 @@ pub(super) fn render(
     });
     let theme = cx.theme();
     let edge = theme.colors.card_stroke_color_default;
-    let widest = visible
-        .clone()
-        .map(|page| px(f32::from(fit(doc.page_size(page), px_box).0) / scale))
-        .fold(px(0.), Pixels::max);
     let pages = visible.clone().zip(tops).zip(pictures);
     let pages = pages.map(|((page, top), (picture, broken))| {
         let (w, h) = fit(doc.page_size(page), px_box);
@@ -256,30 +260,24 @@ pub(super) fn render(
             .justify_center()
             .child(sheet)
     });
-    let column = div()
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .relative()
+    let content = div()
+        .id("pages")
+        .size_full()
+        .overflow_scroll()
+        .track_scroll(&scroll)
         .child(
             div()
-                .id("pages")
-                .size_full()
-                .overflow_scroll()
-                .track_scroll(&scroll)
-                .child(
-                    div()
-                        .relative()
-                        .min_w_full()
-                        .w(widest)
-                        .h(end + shift * 2.)
-                        .children(pages),
-                ),
-        )
-        .child(Scrollbar::vertical(stage.id("scroll"), &scroll))
-        .when(zoom > 1., |all| {
-            all.child(Scrollbar::horizontal(stage.id("scroll_across"), &scroll))
-        });
+                .relative()
+                .min_w_full()
+                .w(widest)
+                .h(end + shift * 2.)
+                .children(pages),
+        );
+    let bars = ScrollPane::new(content, Scrollbar::vertical(stage.id("scroll"), &scroll)).across(
+        Scrollbar::horizontal(stage.id("scroll_across"), &scroll),
+        widest,
+    );
+    let column = div().flex_1().min_w_0().h_full().child(bars);
     let strip = with_strip.then(|| strip::render(stage, doc, window, cx));
     div()
         .size_full()
@@ -299,4 +297,54 @@ pub(super) fn text_of(stage: &Stage, doc: &dyn PagedDoc) -> SharedString {
         text += &label;
     }
     text.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use bex_preview::{Bitmap, Cancel, Fail};
+    use bex_ui::metrics;
+
+    use super::*;
+
+    /// Slides, all of one size.
+    struct Slides(usize);
+
+    impl PagedDoc for Slides {
+        fn page_count(&self) -> usize {
+            self.0
+        }
+
+        fn page_size(&self, _: usize) -> (f32, f32) {
+            (400., 200.)
+        }
+
+        fn render(&self, _: usize, _: (u16, u16), _: &Cancel) -> Result<Bitmap, Fail> {
+            Err(Fail::Unsupported)
+        }
+
+        fn text(&self, _: usize, _: &Cancel) -> Result<String, Fail> {
+            Ok(String::new())
+        }
+
+        fn byte_len(&self) -> usize {
+            0
+        }
+    }
+
+    #[test]
+    fn slides_stand_above_the_bar_at_the_bottom() {
+        let mut view = PagesView::default();
+        let room = size(px(500.), px(300.));
+        let height = view.lay_out(&Slides(3), (400, 300), room, true, 1.);
+        assert_eq!((height, view.widest), (px(300.), px(400.)));
+        // In the middle of the space that each has for itself.
+        assert_eq!(view.pages[1], (px(350.), px(200.)));
+        assert_eq!(view.height, px(900.));
+        // Larger than the space for it is wide: the bar needs room, and three slides fill three times what is left.
+        let height = view.lay_out(&Slides(3), (520, 390), room, true, 1.);
+        let left = px(300.) - metrics::SCROLLBAR_LANE;
+        assert_eq!((height, view.widest), (left, px(520.)));
+        assert_eq!(view.height, left * 3.);
+        assert_eq!(view.pages[2], (left * 2. + px(12.), px(260.)));
+    }
 }
