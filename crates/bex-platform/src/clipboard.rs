@@ -52,10 +52,11 @@ pub trait Clipboard: Send + Sync {
     /// Asks for the files on the clipboard, `None` if there are none. The program that owns them may be slow.
     fn files(&self, reply: Reply<Option<FilesOnClipboard>>);
 
-    /// Tells the program the files were cut in that Bex has moved them, and empties the clipboard, so that a second
-    /// paste doesn't look for them again. Asks. Not for copies.
+    /// Empties the clipboard after files that were cut have been moved, so that a second paste doesn't look for them
+    /// again, and rows that are dimmed anywhere no longer are. Asks. Does nothing for copies.
     ///
-    /// Does nothing if something else is on the clipboard by now: moving can take a while.
+    /// Does nothing if something else is on the clipboard by now: moving can take a while. The program they were cut in
+    /// deletes nothing, so files that were skipped stay where they are.
     fn files_were_moved(&self, files: FilesOnClipboard, reply: Reply<()>);
 
     /// Empties the clipboard if what Bex put there last is still on it. Quick, and on the thread of the `owner` window.

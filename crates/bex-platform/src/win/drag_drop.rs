@@ -37,7 +37,7 @@ use windows::{
             WindowsAndMessaging::*,
         },
     },
-    core::{Ref, implement, w},
+    core::{Interface, Ref, implement, w},
 };
 
 use super::{error, item_list, ole};
@@ -137,6 +137,11 @@ impl DragDrop for WindowsDragDrop {
             // looking those up would touch the disk. So it gets them ready-made.
             let data: IDataObject =
                 SHCreateDataObject(None, None, None::<&IDataObject>).map_err(error)?;
+            // Lets the target work in the background once it has the files. Without this, Explorer copies before it answers
+            // the drop, and `SHDoDragDrop` returns, and everything here moves again, when gigabytes have been copied.
+            data.cast::<IDataObjectAsyncCapability>()
+                .and_then(|background| background.SetAsyncMode(true))
+                .unwrap_or_else(|e| log::warn!("targets will hold us up: {}", error(e)));
             let paths: Vec<_> = drag.items.iter().map(|item| item.path.clone()).collect();
             ole::set(&data, FILES, &hdrop::encode(&paths)).map_err(error)?;
             if let Some(names) = item_list::encode(&drag.items) {

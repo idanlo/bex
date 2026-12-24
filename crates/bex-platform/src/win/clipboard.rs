@@ -18,17 +18,13 @@ use windows::Win32::{
     System::{
         DataExchange::{
             CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardOwner,
-            GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
-            SetClipboardData,
+            IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
         },
-        Ole::{
-            CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE,
-            OleGetClipboard,
-        },
+        Ole::{CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE},
         Threading::GetCurrentProcessId,
     },
     UI::{
-        Shell::{CFSTR_PASTESUCCEEDED, CFSTR_PREFERREDDROPEFFECT},
+        Shell::CFSTR_PREFERREDDROPEFFECT,
         WindowsAndMessaging::{DestroyWindow, GetWindowThreadProcessId, HWND_MESSAGE},
     },
 };
@@ -36,7 +32,7 @@ use windows::Win32::{
 use super::{
     error,
     events::{self, Topic},
-    ole::{self, Global, Ole},
+    ole::{self, Global},
 };
 use crate::{Changed, Clipboard, FileIntent, FilesOnClipboard, Owner, Registration, Reply, hdrop};
 
@@ -178,30 +174,18 @@ fn has(format: u32) -> bool {
 }
 
 /// See [`Clipboard::files_were_moved`]. On `bex-clipboard`.
+///
+/// The source isn't told. The documented way, `Paste Succeeded` = move, doesn't say "I have moved them" but "delete yours":
+/// Explorer then puts the originals into the Recycle Bin, those that were skipped or couldn't be moved as well. Its rows
+/// stop being dimmed without it, when the clipboard is emptied.
 fn were_moved(files: &FilesOnClipboard) -> Result<()> {
-    let same = |open: &Open| open.files().as_ref() == Some(files);
-    if files.intent != FileIntent::Cut || !same(&Open::new(None, WAIT_LONGER)?) {
+    if files.intent != FileIntent::Cut || !has(FILES) {
         return Ok(());
     }
-    // SAFETY: only asks.
-    let before = unsafe { GetClipboardSequenceNumber() };
-    let _ole = Ole::start().map_err(error)?;
-    // SAFETY: OLE is there. The object is released before `_ole` ends.
-    if let Ok(data) = unsafe { OleGetClipboard() } {
-        // Only this one. Together with `Performed DropEffect` it would mean "I made copies, delete the originals".
-        // Programs that put plain data on the clipboard, as we do, can't be told and needn't be.
-        let effect = DROPEFFECT_MOVE.0.to_le_bytes();
-        if let Err(e) = ole::set(&data, ole::format(CFSTR_PASTESUCCEEDED), &effect) {
-            log::debug!("the source of the files can't be told: {e}");
-        }
-    }
-    let _open = Open::new(None, WAIT_LONGER)?;
-    // SAFETY: the clipboard is open.
-    unsafe {
-        // The source may have emptied it by itself, and then somebody else may have filled it.
-        if GetClipboardSequenceNumber() == before {
-            EmptyClipboard().map_err(error)?;
-        }
+    let open = Open::new(None, WAIT_LONGER)?;
+    if open.files().as_ref() == Some(files) {
+        // SAFETY: the clipboard is open, and has been since we looked.
+        unsafe { EmptyClipboard() }.map_err(error)?;
     }
     Ok(())
 }
