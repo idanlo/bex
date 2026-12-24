@@ -222,7 +222,7 @@ impl FilesTab {
                     .child(
                         div()
                             .text_center()
-                            .child(bex_ui::name_from_left(message.text.into())),
+                            .child(bex_ui::Sentence::new(message.text)),
                     )
                     .children(message.more.map(|more| {
                         div()

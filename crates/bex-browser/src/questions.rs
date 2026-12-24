@@ -255,7 +255,7 @@ impl Render for Choices {
                     .children(
                         self.names
                             .iter()
-                            .map(|name| div().child(bex_ui::name_from_left(name.clone()))),
+                            .map(|name| div().child(bex_ui::Sentence::new(name.clone()))),
                     )
                     .when(self.more > 0, |list| {
                         list.child(format!("and {}", words::items(self.more as u64)))
