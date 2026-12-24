@@ -51,8 +51,8 @@ pub enum Problem {
     Proxy,
     /// The server's certificate is not signed by anyone we trust.
     CertificateUntrusted,
-    /// The server sent its certificate without that of whoever issued it, and this PC doesn't have that either. Browsers
-    /// would fetch it from the internet, which Bex doesn't.
+    /// The server sent its certificate without that of whoever issued it, and this PC doesn't have that either. Other
+    /// programs fetch it by themselves. Bex does when somebody asks for it: [`S3::fetch`](crate::S3::fetch).
     CertificateIssuerMissing,
     /// The server's certificate is for another name.
     CertificateName,

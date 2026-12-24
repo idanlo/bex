@@ -392,10 +392,22 @@ mod system {
         judge: Arc<Judge>,
         below: Below,
     ) -> io::Result<Stream> {
-        let credentials = SchannelCred::builder()
-            .enabled_protocols(versions(is_build(FIRST_WITH_TLS_1_3)))
-            .acquire(Direction::Outbound)?;
+        let mut asking = SchannelCred::builder();
+        asking.enabled_protocols(versions(is_build(FIRST_WITH_TLS_1_3)));
+        #[cfg(test)]
+        if super::tests::NEWER_IS_REFUSED.get() {
+            asking.spoil_newer();
+        }
+        let credentials = asking.acquire(Direction::Outbound)?;
         let listener = below.listener.clone();
+        let asked = credentials.asked_with();
+        let refused = asked.newer_refused.map(|code| code as u32);
+        if let Some(code) = refused {
+            log::warn!("Windows refused SCH_CREDENTIALS (0x{code:08X}). TLS 1.2 at most.");
+        }
+        if let Some(listener) = &listener {
+            listener.asked_with(asked.structure, refused);
+        }
         let mut builder = Builder::new();
         builder.domain(host);
         let roots = judge.roots.as_deref().map(store).transpose()?;
@@ -679,6 +691,90 @@ mod system {
 mod tests {
     use super::*;
     use crate::problem::Problem;
+
+    std::thread_local! {
+        /// Makes Windows refuse the newer structure in connections of this thread. Only tests have it.
+        #[cfg_attr(not(windows), expect(dead_code))]
+        pub(super) static NEWER_IS_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// A Windows that doesn't take `SCH_CREDENTIALS`: the connection is made with the older structure and TLS 1.2, and
+    /// "Copy details" says so.
+    #[cfg(windows)]
+    #[test]
+    fn windows_without_the_newer_structure() {
+        use bex_core::{Location, backend::Backend as _};
+        use std::io::{Read as _, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let identity = native_tls::Identity::from_pkcs8(
+            include_bytes!("../tests/data/first.pem"),
+            include_bytes!("../tests/data/first.key"),
+        );
+        // A server with TLS 1.3 too, so that nothing else keeps it at 1.2.
+        let acceptor = native_tls::TlsAcceptor::builder(identity.unwrap())
+            .build()
+            .unwrap();
+        let mut said = Vec::new();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                // Whoever refuses the certificate hangs up here.
+                if let Ok(mut stream) = acceptor.accept(stream.unwrap()) {
+                    _ = stream.read(&mut [0; 4096]);
+                    let answer =
+                        "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 0\r\n\r\n";
+                    _ = stream.write_all(answer.as_bytes());
+                }
+            }
+        });
+        for refused in [false, true] {
+            NEWER_IS_REFUSED.set(refused);
+            let folder = tempfile::tempdir().unwrap();
+            let s3 = crate::S3::new(
+                bex_settings::DataFolder::at(folder.path()).store(),
+                Arc::new(bex_platform::MemorySecrets::default()),
+            );
+            let connection = bex_settings::Connection {
+                id: "nas".into(),
+                name: "NAS".into(),
+                endpoint: Some(format!("https://127.0.0.1:{port}")),
+                region: "us-east-1".into(),
+                bucket: "b".into(),
+                prefix: String::new(),
+                sign_in: bex_settings::SignIn::None,
+                addressing: Default::default(),
+                trust: Default::default(),
+                accepted: Vec::new(),
+                fetched: Vec::new(),
+                proxy: Default::default(),
+            };
+            s3.save(connection.clone(), None).unwrap();
+            let (at, id) = (connection.location(), connection.conn_id());
+            let file = Location::parse("s3://b/a.txt")
+                .unwrap()
+                .without_archives()
+                .with_conn(&id);
+            s3.place(&at).unwrap().stat(&file).unwrap_err();
+            let shown = s3.refused_certificate(&id).expect("the certificate");
+            said.push(crate::details(Some(&shown.evidence), "", "No."));
+            // And with the certificate trusted, a request gets through.
+            s3.accept(&id, &shown).unwrap();
+            let place = s3.place(&at).unwrap();
+            place
+                .stat(&file)
+                .expect("an answer through that connection");
+        }
+        NEWER_IS_REFUSED.set(false);
+        for text in &said {
+            println!("{text}");
+        }
+        let line = |text: &str, wanted: &str| text.lines().any(|line| line.trim_end() == wanted);
+        assert!(line(&said[0], "Windows was asked with: SCH_CREDENTIALS"));
+        assert!(said[1].contains("with: SCHANNEL_CRED, after it refused SCH_CREDENTIALS (0x8009"));
+        assert!(line(&said[1], "This PC offered: TLS 1.2"));
+        assert!(said[1].contains("The server chose: TLS 1.2, "));
+    }
 
     const SHOWN: &[u8] = include_bytes!("../tests/data/self-signed.der");
     const OTHER: &[u8] = include_bytes!("../tests/data/signed.der");

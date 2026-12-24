@@ -30,6 +30,13 @@ certificates that Windows may use to build the chain, beside those the server se
 ends in it is refused like any other with an unknown authority. `cert_store` is the other thing, for a file that the
 person chose, and what is in there is trusted. `bex-s3` puts in `links` what "Fetch certificate" brought.
 
+**It has a second way to ask for encryption.** SChannel is asked for a credential with `SCH_CREDENTIALS` from Windows 10
+1809 on, as Microsoft documents it, and as .NET does from build 18836 on. curl uses it from build 20348 on only, and the
+older `SCHANNEL_CRED` on every Windows 10. The published crate says "I have only seen this work on win 11", and so can we.
+So when Windows refuses the newer structure, `Builder::acquire` asks once more with the older one, with TLS 1.2 and without
+1.3, which that one doesn't have. `SchannelCred::asked_with` says which one it was and with what number the newer one was
+refused, for "Copy details". `Builder::spoil_newer` makes Windows refuse it, for a test of `bex-s3`; nothing else calls it.
+
 **It says when an issuer is missing.** For a chain that ends before a root, because neither the server nor Windows has
 the certificate of an issuer, `CertVerifyCertificateChainPolicy` gives `CERT_E_UNTRUSTEDROOT`. Without downloads that is
 an everyday case with a remedy of its own, so `validate` returns `CERT_E_CHAINING` for it, as Windows' basic policy does.

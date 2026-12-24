@@ -37,8 +37,6 @@ pub struct Evidence {
     pub(crate) chosen: Option<usize>,
     /// The certificates that were fetched for this location before, which Windows could use to build the chain.
     pub(crate) fetched: Vec<Origin>,
-    /// How Windows was asked for encryption, if that didn't work the usual way.
-    pub(crate) credentials: Option<String>,
 }
 
 /// A certificate in the chain that Windows built.
@@ -185,8 +183,13 @@ impl Evidence {
         };
         let heard = &self.greeting;
         writeln!(out, "\nENCRYPTION")?;
-        if let Some(credentials) = &self.credentials {
-            writeln!(out, "Windows was asked with: {credentials}")?;
+        match heard.asked_with {
+            Some((structure, Some(code))) => writeln!(
+                out,
+                "Windows was asked with: {structure}, after it refused SCH_CREDENTIALS (0x{code:08X})"
+            )?,
+            Some((structure, None)) => writeln!(out, "Windows was asked with: {structure}")?,
+            None => {}
         }
         if heard.offered.is_empty() {
             writeln!(out, "This PC offered: nothing was sent")?;

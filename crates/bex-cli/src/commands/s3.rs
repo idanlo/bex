@@ -276,12 +276,18 @@ impl Session<'_> {
     }
 }
 
+/// This program fetches no certificate: the one who decides that has to see whom it would ask.
+const FETCH: &str = "Bex can fetch it when you ask: open the location in its window and press \"Fetch certificate\". Or give IT's file to --ca.";
+
 /// Says what the window would say, before the technical words.
 fn explain(place: &Place, at: &Location, action: Action) -> impl Fn(Error) -> Failure {
     let (connection, bucket) = (place.connection().clone(), bucket_of(at).to_owned());
     move |e| {
         if let Some(problem) = Problem::of(&e).filter(|p| *p != Problem::Cancelled) {
             eprintln!("{}", problem.explain(&connection, &bucket, action));
+            if problem == Problem::CertificateIssuerMissing {
+                eprintln!("{FETCH}");
+            }
         }
         Failure::Error(e)
     }
@@ -760,6 +766,9 @@ fn test(session: &mut Session, mut args: Args) -> Result<(), Failure> {
         }
         Err(refused) => {
             writeln!(session.context.out, "{}", refused.text)?;
+            if refused.problem == Problem::CertificateIssuerMissing {
+                writeln!(session.context.out, "{FETCH}")?;
+            }
             session.took(start, 0)?;
             Err(refused.error.into())
         }
