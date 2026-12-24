@@ -165,6 +165,7 @@ fn open_for_others(listener: Listener, cx: &mut App) {
     });
     cx.spawn(async move |cx| {
         while let Some((message, done)) = starts.next().await {
+            done.accept();
             let launch = LaunchRequest::from_bytes(&message).unwrap_or_default();
             cx.update(|cx| open_launched(launch, cx)).await;
             done.done();
