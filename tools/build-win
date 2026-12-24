@@ -8,6 +8,7 @@
 #   tools/build-win --stage NAME         stage folder name; default is this checkout's folder name
 #
 # Output: ~/.cache/bex/out/<stage>/*.exe, which every VM sees as Z:\bex-out\<stage>\.
+# Ends with an error if an .exe needs a function that Windows 10 does not have (tools/check-imports).
 #
 # Use this script, not a bare `cargo build`, whenever you need the .exe: all checkouts share one target
 # folder, so another agent's build can replace target/.../bex.exe between your build and your copy.
@@ -127,3 +128,8 @@ for line in open(sys.argv[1]):
 
 echo "staged: $OUT  (in the VM: Z:\\bex-out\\$STAGE\\)"
 ls -la "$OUT"
+# After staging: what was built can still be looked at. No VM can show this fault, because all of them are Windows 11.
+python3 -I "$ROOT/tools/check-imports" "$OUT"/*.exe || {
+  echo "build-win: staged, but not fit for Windows 10: see above. That is a bug to fix, not a warning." >&2
+  exit 4
+}
