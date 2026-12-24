@@ -1,0 +1,268 @@
+/* The colours are the icon's: plum, rose and coral are its three tabs, ink is its shadow made darker.
+   Coral means "in front": the open tab and the bars of Bex. */
+@font-face {
+  font-family: "Bex Page Sans";
+  src: url("../fonts/bex-page-sans.woff2") format("woff2");
+  font-weight: 400 700;
+  font-stretch: 100% 125%;
+  font-display: swap;
+}
+
+:root {
+  --ground: #f9f2f6;
+  --ink: #35082a;
+  --ink-soft: #6d4463;
+  --plum: #9e3180;
+  --rose: #d03772;
+  --coral: #ff7b63;
+  --on-ink-soft: #dcbdd2;
+
+  --gutter: clamp(16px, 4vw, 56px);
+  --room: clamp(72px, 9vw, 124px);
+  --ease: cubic-bezier(.16, 1, .3, 1);
+  color-scheme: light;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; scrollbar-color: var(--plum) var(--ground); }
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+  font: 400 1.0625rem/1.6 "Bex Page Sans", "Segoe UI", system-ui, sans-serif;
+}
+::selection { background: var(--coral); color: var(--ink); }
+img { display: block; max-width: 100%; height: auto; }
+h1, h2, p, dl, dd, figure { margin: 0; }
+h2 {
+  font-size: clamp(2rem, 1.35rem + 2.3vw, 3.25rem);
+  font-weight: 600;
+  font-stretch: 112%;
+  line-height: 1.08;
+  letter-spacing: -.025em;
+  text-wrap: balance;
+}
+p { text-wrap: pretty; }
+a { color: inherit; text-underline-offset: .25em; text-decoration-thickness: 1px; }
+a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 3px solid var(--rose); outline-offset: 3px; border-radius: 4px; }
+
+.wrap { width: min(1300px, 100% - 2 * var(--gutter)); margin-inline: auto; }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.button {
+  display: inline-block;
+  padding: 15px 26px 16px;
+  border-radius: 12px;
+  background: var(--ink);
+  color: #fff;
+  font-weight: 600;
+  line-height: 1.25;
+  text-decoration: none;
+  transition: background-color .15s;
+}
+.button:hover { background: var(--plum); }
+.button:active { background: var(--rose); }
+
+/* Name and download */
+.top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 32px 48px;
+  padding-block: 48px 36px;
+}
+h1 {
+  display: flex;
+  align-items: center;
+  gap: .16em;
+  margin-left: -.03em;
+  font-size: clamp(5rem, 3.4rem + 5.6vw, 8.5rem);
+  font-weight: 650;
+  font-stretch: 125%;
+  line-height: .95;
+  letter-spacing: -.045em;
+}
+h1 img { width: .92em; }
+.subtitle {
+  margin-top: 14px;
+  font-size: clamp(1.5rem, 1.2rem + 1.2vw, 2.25rem);
+  font-weight: 500;
+  font-stretch: 106%;
+  line-height: 1.2;
+  letter-spacing: -.015em;
+}
+.get { max-width: 420px; padding-bottom: 4px; }
+.get p { margin-top: 16px; color: var(--ink-soft); font-size: .9375rem; line-height: 1.5; }
+.links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 24px; }
+.links a:not(.button) { padding-block: 12px; }
+
+/* The folder that holds the window: the icon, at the size of the page.
+   Depth 0 is the open tab (coral), its neighbours are one step behind (rose), the rest two steps (plum).
+   Each depth has its tabs and a sheet as wide as the page, and each step back is a step up, as in the icon. */
+.folder {
+  --step: 12px;
+  --tab: 40px;
+  --mat: 10px;
+  position: relative;
+  isolation: isolate;
+  min-width: 0;
+  margin: 0;
+  padding: calc(var(--tab) + 2 * var(--step)) 0 0;
+  border: 0;
+}
+.folder::before, .folder::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  height: 60px;
+  border-radius: 18px 18px 0 0;
+}
+.folder::before { top: var(--tab); z-index: 2; background: var(--plum); }
+.folder::after { top: calc(var(--tab) + var(--step)); z-index: 4; background: var(--rose); }
+
+.tabs { position: absolute; top: 0; left: 0; display: flex; }
+.tab {
+  position: relative;
+  z-index: 1;
+  height: calc(var(--tab) + 20px);
+  min-width: 124px;
+  margin-right: 20px;
+  padding: 0 0 0 24px;
+  border-radius: 18px 0 0 0;
+  background: var(--plum);
+  color: #fff;
+  font-weight: 600;
+  line-height: calc(var(--tab) + 2px);
+  cursor: pointer;
+  user-select: none;
+  transition: transform .45s var(--ease), background-color .2s;
+}
+/* The slope of the icon's tabs, with its own numbers. */
+.tab::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: calc(100% - 1px);
+  width: 41px;
+  height: 41px;
+  background: inherit;
+  clip-path: path("M0 0H1A18 18 0 0 1 17.7 11.3L24.7 28.7A18 18 0 0 0 41 40V41H0Z");
+}
+.tab:has(:checked) + .tab, .tab:has(+ .tab :checked) { z-index: 3; background: var(--rose); transform: translateY(var(--step)); }
+.tab:has(:checked) { z-index: 5; background: var(--coral); color: var(--ink); transform: translateY(calc(2 * var(--step))); }
+.tab input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: inherit; }
+.tab:hover span { text-decoration: underline; text-underline-offset: .3em; }
+.tab:has(:checked):hover span { text-decoration: none; }
+.tab:has(:focus-visible) span { outline: 3px solid currentColor; outline-offset: 4px; border-radius: 3px; }
+
+.sheets { position: relative; z-index: 6; padding: var(--mat); border-radius: 18px; background: var(--coral); }
+.sheet { display: none; }
+.sheet img { width: 100%; }
+.sheet figcaption { padding: 14px 14px 6px; font-weight: 500; line-height: 1.4; }
+.folder:not(:has(:checked)) .sheet-folder,
+.folder:has(#tab-folder:checked) .sheet-folder,
+.folder:has(#tab-s3:checked) .sheet-s3,
+.folder:has(#tab-storage:checked) .sheet-storage,
+.folder:has(#tab-terminal:checked) .sheet-terminal { display: block; }
+
+/* Speed */
+.speed { --scale: 1100; margin-top: var(--room); padding-block: var(--room); background: var(--ink); color: #fff; }
+.speed :focus-visible { outline-color: var(--coral); }
+.speed-grid { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 7fr); gap: 56px clamp(40px, 7vw, 104px); }
+.speed-words p { max-width: 34em; margin-top: 22px; color: var(--on-ink-soft); }
+.play {
+  margin-top: 28px;
+  padding: 11px 20px 12px;
+  border: 1.5px solid var(--coral);
+  border-radius: 12px;
+  background: none;
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  line-height: 1.25;
+  cursor: pointer;
+  transition: background-color .15s, color .15s;
+}
+.play:hover { background: var(--coral); color: var(--ink); }
+
+.speed table, .speed tbody { display: block; }
+.speed tr { display: grid; }
+.speed tr + tr { margin-top: 30px; }
+.speed th { padding: 0 0 8px; font-weight: 600; font-size: 1.125rem; text-align: left; }
+.speed td { display: grid; grid-template-columns: 112px minmax(0, 1fr); align-items: center; padding: 0; line-height: 30px; }
+.speed td b { grid-column: 1; font-weight: 400; color: var(--on-ink-soft); }
+.speed td i, .speed td span { grid-area: 1 / 2; }
+.speed td { --room-for-value: 142px; --unit: calc((100% - var(--room-for-value)) / var(--scale)); }
+.speed td i {
+  --solid: calc(var(--from) / var(--to) * 100%);
+  width: calc(var(--unit) * var(--to));
+  height: 18px;
+  border-radius: 0 5px 5px 0;
+  background: linear-gradient(90deg, #a87a9c var(--solid), #8a5e7f var(--solid));
+}
+.speed td span { margin-left: calc(var(--unit) * var(--to) + 12px); white-space: nowrap; }
+.speed .bex b, .speed .bex span { color: #fff; font-weight: 600; }
+.speed .bex i { background: linear-gradient(90deg, var(--coral) var(--solid), #b35653 var(--solid)); }
+.condition { max-width: 68ch; margin-top: 32px; color: var(--on-ink-soft); font-size: .9375rem; }
+.speed dl { margin-top: 40px; }
+.speed dl div { display: flex; justify-content: space-between; gap: 24px; padding-block: 12px; border-top: 1px solid #6d4463; }
+.speed dd { font-weight: 600; white-space: nowrap; }
+
+/* Quick Look and the keys */
+.look {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 8fr);
+  align-items: center;
+  gap: 48px clamp(40px, 5vw, 72px);
+  padding-block: var(--room);
+}
+.look > img { width: 100%; border-radius: 8px; box-shadow: 0 24px 56px -12px rgb(74 10 56 / .3), 0 2px 6px rgb(74 10 56 / .12); }
+.look-words p { margin-top: 20px; }
+.keys { margin-top: 20px; }
+.keys div { display: grid; grid-template-columns: 104px 1fr; align-items: center; padding-block: 7px; line-height: 1.4; }
+.keys dt { display: flex; gap: 4px; }
+kbd {
+  min-width: 30px;
+  padding: 4px 8px 5px;
+  border: 1px solid #c79dba;
+  border-radius: 6px;
+  background: #fff;
+  font: 500 .875rem/1.3 "Bex Page Sans", "Segoe UI", system-ui, sans-serif;
+  text-align: center;
+}
+
+/* One file */
+.last { display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 6fr); gap: 32px clamp(40px, 7vw, 104px); padding-bottom: calc(var(--room) * .6); }
+.last h2 { font-size: clamp(2.25rem, 1.2rem + 4vw, 4.25rem); font-stretch: 118%; }
+.last-words > * + * { margin-top: 18px; }
+.last-words .button { margin-top: 30px; }
+
+footer { display: flex; flex-wrap: wrap; gap: 0 32px; padding-block: 20px 36px; }
+footer a { padding-block: 12px; }
+
+@media (max-width: 900px) {
+  .speed-grid, .look, .last { grid-template-columns: minmax(0, 1fr); }
+  .top { flex-direction: column; align-items: flex-start; }
+  .get { max-width: 480px; }
+}
+
+@media (max-width: 640px) {
+  .top { padding-block: 28px 28px; gap: 22px; }
+  .folder { --step: 8px; --tab: 44px; --mat: 6px; }
+  .tab { min-width: 0; margin-right: 14px; padding: 0 2px 0 14px; border-top-left-radius: 14px; font-size: .9375rem; }
+  .tab::after { width: 25px; height: 45px; clip-path: path("M0 0H1A12 12 0 0 1 11 8L15 35A12 12 0 0 0 25 44V45H0Z"); }
+  .folder::before, .folder::after { border-radius: 14px 14px 0 0; }
+  .sheets { border-radius: 14px; }
+  .sheet img { border-radius: 8px; }
+  .sheet figcaption { padding: 12px 10px 8px; }
+  .speed td { grid-template-columns: 100px minmax(0, 1fr); --room-for-value: 124px; font-size: .9375rem; }
+}
+
+@media (max-width: 350px) {
+  .tab { margin-right: 12px; padding: 0 0 0 9px; font-size: .875rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; }
+}

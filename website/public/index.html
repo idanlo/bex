@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bex: File Explorer, but better</title>
+<meta name="description" content="A file explorer for Windows 10 and 11 with File Explorer's layout and keys. Tabs can be folders, S3 locations, a storage map or a terminal.">
+<meta name="theme-color" content="#f9f2f6">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
+<link rel="preload" href="fonts/bex-page-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/site.css">
+<script src="js/site.js" defer></script>
+</head>
+<body>
+
+<header class="top wrap">
+  <div class="name">
+    <h1><img src="img/icon.svg" width="256" height="256" alt=""><span>Bex</span></h1>
+    <p class="subtitle">File Explorer, but better</p>
+  </div>
+  <div class="get">
+    <div class="links">
+      <a class="button" href="https://github.com/idanlo/bex/releases/latest">Download for Windows</a>
+      <a href="https://github.com/idanlo/bex">Source on GitHub</a>
+    </div>
+    <p>For Windows 10 and 11 on Intel and AMD PCs. One file, about 50 MB. This is an early version.</p>
+  </div>
+</header>
+
+<main>
+
+<!-- The window. Each tab is a radio button, so the four pictures change without JavaScript. -->
+<section class="wrap" aria-label="The Bex window">
+  <fieldset class="folder">
+    <legend class="unseen">What a tab in Bex can be</legend>
+    <div class="tabs">
+      <label class="tab"><input type="radio" name="tab" id="tab-folder" checked><span>Folder</span></label>
+      <label class="tab"><input type="radio" name="tab" id="tab-s3"><span>S3</span></label>
+      <label class="tab"><input type="radio" name="tab" id="tab-storage"><span>Storage</span></label>
+      <label class="tab"><input type="radio" name="tab" id="tab-terminal"><span>Terminal</span></label>
+    </div>
+    <div class="sheets">
+      <figure class="sheet sheet-folder">
+        <picture>
+          <source media="(max-width: 640px)" srcset="img/folder-small.webp" width="520" height="624">
+          <img src="img/folder.webp" width="1280" height="760" fetchpriority="high" alt="The Bex window: folder tabs along the top, drives and pinned folders on the left, a folder of project files in the middle, and the preview pane on the right showing a Word document.">
+        </picture>
+        <figcaption>A folder, with File Explorer's layout. Your open tabs come back at the next start.</figcaption>
+      </figure>
+      <figure class="sheet sheet-s3">
+        <picture>
+          <source media="(max-width: 640px)" srcset="img/s3-small.webp" width="520" height="624">
+          <img src="img/s3.webp" width="1280" height="760" loading="lazy" alt="An S3 location opened in a tab: folders and release files with date, type and size, and a PDF from the bucket in the preview pane.">
+        </picture>
+        <figcaption>An S3 location, in the same list as any folder.</figcaption>
+      </figure>
+      <figure class="sheet sheet-storage">
+        <picture>
+          <source media="(max-width: 640px)" srcset="img/storage-small.webp" width="520" height="624">
+          <img src="img/storage.webp" width="1280" height="760" loading="lazy" alt="A storage map: coloured tiles sized by the disk space they take, a legend with the kinds of files, and a list of the largest items.">
+        </picture>
+        <figcaption>A map of what fills a drive. The larger the tile, the more space it takes.</figcaption>
+      </figure>
+      <figure class="sheet sheet-terminal">
+        <picture>
+          <source media="(max-width: 640px)" srcset="img/terminal-small.webp" width="520" height="624">
+          <img src="img/terminal.webp" width="1280" height="760" loading="lazy" alt="A PowerShell tab beside two folder tabs, listing the largest files of the folder.">
+        </picture>
+        <figcaption>PowerShell, in the folder you were in.</figcaption>
+      </figure>
+    </div>
+  </fieldset>
+</section>
+
+<!-- NUMBERS. Every measured number of the page is in this section and nowhere else.
+     A bar is drawn from its two values: the fastest and the slowest run, in milliseconds.
+     To exchange a number, change "from" and "to" in its style and the text beside it. The scale ends at 1,100 ms:
+     change "scale" in css/site.css if a bar gets longer than that. -->
+<section class="speed" aria-labelledby="speed-title">
+  <div class="wrap speed-grid">
+    <div class="speed-words">
+      <h2 id="speed-title">Files should not make you wait</h2>
+      <p>Bex is written in Rust, and the graphics card draws its window. Here is the same folder of 100,000 files in Bex and in File Explorer.</p>
+      <button class="play" type="button" hidden>Run the bars in real time</button>
+    </div>
+
+    <div class="speed-chart">
+      <table>
+        <caption class="unseen">Time from the key press, fastest to slowest run</caption>
+        <thead class="unseen"><tr><th scope="col">What</th><th scope="col">Bex</th><th scope="col">File Explorer</th></tr></thead>
+        <tbody>
+          <tr>
+            <th scope="row">Open it and see the first rows</th>
+            <td class="bex" style="--from:30; --to:76"><b>Bex</b><i></i><span>30 to 76 ms</span></td>
+            <td style="--from:200; --to:244"><b>File Explorer</b><i></i><span>200 to 244 ms</span></td>
+          </tr>
+          <tr>
+            <th scope="row">See the whole list, sorted</th>
+            <td class="bex" style="--from:80; --to:134"><b>Bex</b><i></i><span>80 to 134 ms</span></td>
+            <td style="--from:617; --to:720"><b>File Explorer</b><i></i><span>617 to 720 ms</span></td>
+          </tr>
+          <tr>
+            <th scope="row">Sort it by size</th>
+            <td class="bex" style="--from:74; --to:116"><b>Bex</b><i></i><span>74 to 116 ms</span></td>
+            <td style="--from:704; --to:1082"><b>File Explorer</b><i></i><span>704 to 1,082 ms</span></td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="condition">The faint end of a bar lies between the fastest and the slowest run. Measured on 24&nbsp;December 2026 in one Windows 11 virtual machine (ARM64, 4&nbsp;cores, 6&nbsp;GB) on a busy Mac. Bex has not been measured on an Intel PC yet.</p>
+      <dl>
+        <div><dt>Show the next file in the preview pane</dt><dd>11 to 35 ms</dd></div>
+        <div><dt>Map a drive of 477,850&nbsp;files</dt><dd>3.1 seconds</dd></div>
+        <div><dt>Processor time in 10 minutes, open and untouched</dt><dd>141 ms</dd></div>
+      </dl>
+    </div>
+  </div>
+</section>
+
+<section class="wrap look" aria-labelledby="look-title">
+  <div class="look-words">
+    <h2 id="look-title">Press Space to look inside</h2>
+    <p>PDF, Word, Excel, PowerPoint, pictures, code, Markdown and web pages. Bex draws Office files itself, so Office does not have to be installed. They look close to the original, not exactly like it.</p>
+    <p>The layout is File Explorer's, and so are the keys, wherever it has one.</p>
+    <dl class="keys">
+      <div><dt><kbd>Alt</kbd><kbd>P</kbd></dt><dd>Keep a preview beside the list</dd></div>
+      <div><dt><kbd>Enter</kbd></dt><dd>Open a zip like a folder</dd></div>
+      <div><dt><kbd>Ctrl</kbd><kbd>Z</kbd></dt><dd>Undo a copy, a move or a rename</dd></div>
+    </dl>
+  </div>
+  <img src="img/quick-look.webp" width="998" height="596" loading="lazy" alt="Quick Look on a slide deck: a slide with a bar chart, and small pictures of the other slides in a strip on the left.">
+</section>
+
+<section class="wrap last" aria-labelledby="last-title">
+  <h2 id="last-title">One file. No&nbsp;installer, no&nbsp;internet.</h2>
+  <div class="last-words">
+    <p>Copy <b>bex.exe</b> to any folder and open it. It needs no administrator rights. It looks for no updates, collects no statistics, sends no crash reports and downloads nothing. It connects only to the file shares and S3 servers you open in it.</p>
+    <p>Bex is new and has known faults, so try it on copies of your files first. It is not signed yet, and Windows asks at the first start.</p>
+    <a class="button" href="https://github.com/idanlo/bex/releases/latest">Download for Windows</a>
+  </div>
+</section>
+
+</main>
+
+<footer class="wrap">
+  <a href="https://github.com/idanlo/bex">Source on GitHub</a>
+  <a href="https://github.com/idanlo/bex#known-problems">Known problems</a>
+</footer>
+
+</body>
+</html>
