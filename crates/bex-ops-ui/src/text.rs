@@ -1012,7 +1012,7 @@ mod tests {
         let (one, two) = (locked(r"C:\etc\hosts", r"C:\etc\hosts"), r"C:\etc\networks");
         for (problems, says) in [
             (&copies[..], "tools"),
-            (&[one.clone()], "hosts"),
+            (std::slice::from_ref(&one), "hosts"),
             (&[one.clone(), locked(two, two)], "etc"),
         ] {
             assert_eq!(place(problems).as_deref(), Some(says));
