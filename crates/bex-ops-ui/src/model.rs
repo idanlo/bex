@@ -11,7 +11,8 @@ use std::{
 
 use bex_core::Location;
 use bex_ops::{
-    About, Direction, Engine, Job, JobId, Outcome, Phase, QuestionId, Request, Status, Undoable,
+    About, Direction, Engine, Job, JobId, NoUndo, Outcome, Phase, QuestionId, Request, Status,
+    Undoable,
 };
 use bex_platform::Services;
 use bex_ui::motion;
@@ -603,7 +604,10 @@ impl Operations {
         let quick = now().saturating_duration_since(row.started) < SHOWS_AFTER;
         let outcome = row.outcome.clone().unwrap_or_default();
         let failed = outcome.problem_count > 0;
-        let action = if failed {
+        let action = if let Some(why) = outcome.no_undo {
+            // Where it can be cancelled.
+            (why == NoUndo::NotFinished).then_some(NoticeAction::Show)
+        } else if failed {
             (outcome.problem_count > 1 || row.about.direction == Direction::Forward)
                 .then_some(NoticeAction::Show)
         } else if row.about.direction == Direction::Undo {
@@ -624,7 +628,7 @@ impl Operations {
                 window,
                 text: text.into(),
                 action,
-                failed,
+                failed: failed || outcome.no_undo.is_some(),
                 until: now() + NOTICE,
             });
         }

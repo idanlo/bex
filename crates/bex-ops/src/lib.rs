@@ -59,6 +59,6 @@ pub use job::{About, Job, JobId, Phase, Status};
 pub use names::{copy_of, numbered};
 pub use pool::Lanes;
 pub use request::{
-    Age, Answer, Ask, Conflict, Direction, JobKind, OnConflict, OnError, Outcome, Problem,
+    Age, Answer, Ask, Conflict, Direction, JobKind, NoUndo, OnConflict, OnError, Outcome, Problem,
     ProblemKind, Question, QuestionId, Request, Source, Undoable,
 };

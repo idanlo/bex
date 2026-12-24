@@ -10,7 +10,7 @@ use std::{
 
 use bex_core::{ErrorKind, Location, NameRef, Progress, Reason, Scheme, Time, sort::natural_key};
 use bex_ops::{
-    About, Age, Conflict, Direction, JobKind, Outcome, Phase, Problem, ProblemKind, Status,
+    About, Age, Conflict, Direction, JobKind, NoUndo, Outcome, Phase, Problem, ProblemKind, Status,
     Undoable,
 };
 use bex_platform::Format;
@@ -219,7 +219,9 @@ pub(crate) fn title(about: &About, what: &str, phase: &Phase, outcome: Option<&O
         direction => {
             let (doing, done, plain) = taking_back(direction);
             let noun = noun(about.kind);
-            let nothing = finished && outcome.is_some_and(nothing_done);
+            let nothing = finished
+                && outcome
+                    .is_some_and(|outcome| nothing_done(outcome) || outcome.no_undo.is_some());
             return match (failed || nothing, finished) {
                 (true, _) => format!("Couldn't {plain} the {noun}"),
                 (_, true) => format!("{done} {noun} of {what}"),
@@ -233,7 +235,8 @@ pub(crate) fn title(about: &About, what: &str, phase: &Phase, outcome: Option<&O
         }
         _ => String::new(),
     };
-    let how = if about.kind == JobKind::Delete {
+    let for_good = finished && outcome.is_some_and(|outcome| is_all_gone(about, outcome));
+    let how = if about.kind == JobKind::Delete || for_good {
         " permanently"
     } else {
         ""
@@ -259,6 +262,12 @@ pub(crate) fn nothing_done(outcome: &Outcome) -> bool {
     outcome.items == 0 && outcome.skipped > 0
 }
 
+/// Whether the Recycle Bin took nothing of a delete, and the person has said that it may go for good.
+fn is_all_gone(about: &About, outcome: &Outcome) -> bool {
+    let deletes = (about.kind, about.direction) == (JobKind::Recycle, Direction::Forward);
+    deletes && outcome.undo == Undoable::No && outcome.not_undoable > 0
+}
+
 /// What an operation did in the end, when that is less than it was asked to: of 15 chosen items 12 were moved.
 pub(crate) fn what_was_done(about: &About, outcome: &Outcome, words: &Words) -> Option<String> {
     (about.items > 1 && outcome.items > 0 && outcome.skipped > 0)
@@ -273,9 +282,24 @@ pub(crate) fn stays(outcome: &Outcome) -> u64 {
     }
 }
 
-/// "Undo won't bring back the 3 files it replaced.", behind what was done. Said before anybody relies on it.
-fn undo_is_partial(kind: JobKind, stays: u64, words: &Words) -> String {
-    let what = match (kind, stays) {
+/// "Undo won't bring back the 3 files it replaced.", behind what was done. Said before anybody relies on it, and also
+/// when nothing at all can be undone: "It replaced 3 files, which can't be brought back."
+fn gone_for_good(about: &About, outcome: &Outcome, words: &Words) -> String {
+    let what = match (about.kind, stays(outcome)) {
+        // The title says that a delete was permanent.
+        (JobKind::Recycle | JobKind::Delete, 0) => return String::new(),
+        (_, 0) if outcome.undo == Undoable::No && outcome.not_undoable > 0 => {
+            let files = counted(outcome.not_undoable, "file", "files", words);
+            let in_s3 = about
+                .to
+                .as_ref()
+                .is_some_and(|to| to.scheme() == Scheme::S3);
+            return match in_s3 {
+                // A bucket can keep the earlier version, so it isn't said to be gone.
+                true => format!(". It replaced {files}. Nothing in S3 can be undone."),
+                false => format!(". It replaced {files}, which can't be brought back."),
+            };
+        }
         (_, 0) => return String::new(),
         (JobKind::Recycle, 1) => "the one that was deleted permanently".into(),
         (JobKind::Recycle, stays) => {
@@ -285,6 +309,31 @@ fn undo_is_partial(kind: JobKind, stays: u64, words: &Words) -> String {
         (_, stays) => format!("the {} files it replaced", words.number(stays)),
     };
     format!(". Undo won't bring back {what}.")
+}
+
+/// Puts a further sentence, which begins with a full stop, behind something that may end with one.
+fn and_then(text: String, more: &str) -> String {
+    match more.strip_prefix('.') {
+        Some(more) if text.ends_with('.') => text + more,
+        _ => text + more,
+    }
+}
+
+/// Why a step can't be taken back, now or later.
+fn why_never(why: NoUndo, direction: Direction, words: &Words) -> String {
+    match why {
+        NoUndo::Replaced(1) => "The file it replaced is gone.".into(),
+        NoUndo::Replaced(count) => {
+            format!("The {} files it replaced are gone.", words.number(count))
+        }
+        NoUndo::Deleted if direction == Direction::Redo => {
+            "What it made was deleted permanently.".into()
+        }
+        NoUndo::Deleted => "It was permanent.".into(),
+        NoUndo::InS3 => "Nothing in S3 can be undone.".into(),
+        NoUndo::NotWrittenDown => "Bex couldn't write down what it did.".into(),
+        NoUndo::NotFinished => "It isn't finished yet.".into(),
+    }
 }
 
 /// ", except 3 that replaced other files", behind what was undone. What was moved goes back in any case, and only what it
@@ -316,6 +365,11 @@ pub(crate) fn notice(
     words: &Words,
 ) -> Option<String> {
     let forward = about.direction == Direction::Forward;
+    if let Some(why) = outcome.no_undo {
+        let (_, _, plain) = taking_back(about.direction);
+        let why = why_never(why, about.direction, words);
+        return Some(format!("Can't {plain} the {}. {why}", noun(about.kind)));
+    }
     if outcome.problem_count > 0 && !forward {
         return Some(cannot_undo(
             about,
@@ -324,11 +378,16 @@ pub(crate) fn notice(
             words,
         ));
     }
+    let limits = match about.direction {
+        Direction::Forward => gone_for_good(about, outcome, words),
+        Direction::Undo => undone_except(about.kind, stays, words),
+        Direction::Redo => String::new(),
+    };
     if let Some(text) = damaged(about, outcome, words) {
-        return Some(text);
+        return Some(and_then(text, &limits));
     }
     if outcome.problem_count > 0 {
-        return Some(match outcome.problem_count {
+        let text = match outcome.problem_count {
             1 => outcome.problems.first().map_or_else(
                 || format!("Couldn't {} 1 item", verb(about.kind).plain),
                 |only| problem(only, about, Progress::default(), words),
@@ -338,13 +397,9 @@ pub(crate) fn notice(
                 verb(about.kind).plain,
                 items(count as u64, words)
             ),
-        });
+        };
+        return Some(and_then(text, &limits));
     }
-    let limits = match about.direction {
-        Direction::Forward => undo_is_partial(about.kind, self::stays(outcome), words),
-        Direction::Undo => undone_except(about.kind, stays, words),
-        Direction::Redo => String::new(),
-    };
     if outcome.cancelled {
         return (outcome.items > 0).then(|| {
             let doing = match about.direction {
@@ -372,7 +427,7 @@ pub(crate) fn notice(
         to: None,
         ..about.clone()
     };
-    let done = title(&to_nowhere, what, &Phase::Finished, None);
+    let done = title(&to_nowhere, what, &Phase::Finished, Some(outcome));
     Some(match outcome.skipped {
         0 => format!("{done}{limits}"),
         skipped => format!("{done}, skipped {}{limits}", words.number(skipped)),
@@ -494,6 +549,9 @@ fn finished(
     let Some(outcome) = outcome else {
         return items(progress.items_done, words);
     };
+    if let Some(why) = outcome.no_undo {
+        return why_never(why, about.direction, words);
+    }
     if outcome.problem_count > 0 {
         // A single one is the whole story. Several are behind the button.
         if let (1, Some(only)) = (outcome.problem_count, outcome.problems.first()) {
@@ -523,6 +581,14 @@ fn finished(
             if matches!(about.kind, JobKind::Move | JobKind::Rename) =>
         {
             format!(", {} replaced can't be brought back", words.number(stays))
+        }
+        (Direction::Forward, 0)
+            if outcome.undo == Undoable::No
+                && outcome.not_undoable > 0
+                && !matches!(about.kind, JobKind::Recycle | JobKind::Delete) =>
+        {
+            let count = words.number(outcome.not_undoable);
+            format!(", {count} replaced can't be brought back")
         }
         (Direction::Forward, 1..) => {
             format!(", {} can't be undone", words.number(self::stays(outcome)))
@@ -1405,6 +1471,136 @@ mod tests {
             ),
         ] {
             assert_eq!(say(about, direction, stays), says);
+        }
+    }
+
+    #[test]
+    fn what_was_replaced_is_said_also_when_nothing_can_be_undone() {
+        let words = words();
+        let gone = |not_undoable| Outcome {
+            undo: Undoable::No,
+            not_undoable,
+            ..done(3, 0)
+        };
+        let copied = about(JobKind::Copy, 3, Some(r"P:\releases"));
+        let mut uploaded = copied.clone();
+        uploaded.to = Some(at("s3://bucket/in/"));
+        let extracted = about(JobKind::Extract, 1, Some(r"P:\releases"));
+        let recycled = about(JobKind::Recycle, 3, None);
+        for (about, count, says) in [
+            (
+                &copied,
+                1,
+                "Copied 3 items. It replaced 1 file, which can't be brought back.",
+            ),
+            (
+                &copied,
+                3,
+                "Copied 3 items. It replaced 3 files, which can't be brought back.",
+            ),
+            (&uploaded, 0, "Copied 3 items"),
+            (
+                &uploaded,
+                2,
+                "Copied 3 items. It replaced 2 files. Nothing in S3 can be undone.",
+            ),
+            (
+                &extracted,
+                3,
+                "Extracted 3 items. It replaced 3 files, which can't be brought back.",
+            ),
+            (&recycled, 3, "Deleted 3 items permanently"),
+        ] {
+            let said = notice(about, "3 items", 0, &gone(count), &words);
+            assert_eq!(said.as_deref(), Some(says));
+        }
+
+        // Also when it was stopped, or something else went wrong.
+        let stopped = Outcome {
+            cancelled: true,
+            ..gone(2)
+        };
+        assert_eq!(
+            notice(&copied, "3 items", 0, &stopped, &words).as_deref(),
+            Some(
+                "Stopped copying after 3 items. It replaced 2 files, which can't be brought back."
+            )
+        );
+        let failed = Outcome {
+            problems: vec![wrong(ProblemKind::InUse)],
+            problem_count: 1,
+            ..gone(2)
+        };
+        assert_eq!(
+            notice(&copied, "3 items", 0, &failed, &words).as_deref(),
+            Some(
+                "“plan.docx” is open in another program. Close it and try again. It replaced 2 \
+                 files, which can't be brought back."
+            )
+        );
+        let line = finished(&copied, 0, Progress::default(), Some(&gone(2)), &words);
+        assert_eq!(
+            line,
+            "3 items in 0.4 seconds, 2 replaced can't be brought back"
+        );
+    }
+
+    #[test]
+    fn a_step_that_can_never_be_undone_says_why() {
+        let words = words();
+        let says = |kind, direction, why| {
+            let about = About {
+                direction,
+                ..about(kind, 0, None)
+            };
+            let outcome = Outcome {
+                no_undo: Some(why),
+                ..Outcome::default()
+            };
+            let title = title(&about, "3 items", &Phase::Finished, Some(&outcome));
+            assert!(title.starts_with("Couldn't "), "{title}");
+            notice(&about, "3 items", 0, &outcome, &words).expect("a sentence")
+        };
+        use Direction::{Redo, Undo};
+        for (kind, direction, why, sentence) in [
+            (
+                JobKind::Copy,
+                Undo,
+                NoUndo::Replaced(1),
+                "Can't undo the copy. The file it replaced is gone.",
+            ),
+            (
+                JobKind::Extract,
+                Undo,
+                NoUndo::Replaced(12),
+                "Can't undo the extract. The 12 files it replaced are gone.",
+            ),
+            (
+                JobKind::Delete,
+                Undo,
+                NoUndo::Deleted,
+                "Can't undo the delete. It was permanent.",
+            ),
+            (
+                JobKind::Copy,
+                Redo,
+                NoUndo::Deleted,
+                "Can't redo the copy. What it made was deleted permanently.",
+            ),
+            (
+                JobKind::Rename,
+                Undo,
+                NoUndo::InS3,
+                "Can't undo the rename. Nothing in S3 can be undone.",
+            ),
+            (
+                JobKind::Move,
+                Undo,
+                NoUndo::NotFinished,
+                "Can't undo the move. It isn't finished yet.",
+            ),
+        ] {
+            assert_eq!(says(kind, direction, why), sentence);
         }
     }
 
