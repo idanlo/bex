@@ -299,7 +299,7 @@ every other task of the window until the drag ends (measured: 0 timer ticks in 2
 | Two `bex-preview`, `bex-prefetch` | Preview pipeline, one-job mailboxes: a new request replaces the waiting one | End 30 s after the last preview |
 | `bex-preview-time` | Preview pipeline: "after 80 ms of rest", spinners, tidying up | While a moment is waited for |
 | `bex-pdf` | One per open PDF: its fonts and glyphs can't change threads. At most two may be busy with a page nobody wants any more | Ends 5 s after its last page |
-| `bex-scan`, `bex-find` | Storage scan and search below a folder, up to `min(cores, 8)`; 8 on a server, 1 on a hard disk | For the scan or the search |
+| `bex-scan`, `bex-find` | Storage scan and search below a folder, up to `min(cores, 8)`; 8 on a server, 1 on a hard disk. Their priority is the lowest, so that the window stays quick | For the scan or the search |
 | `bex-s3-*` | Parts of an upload, reading ahead, copies, deletes, connecting, tidying up. Everything else runs on the caller's thread | For the request |
 | `bex-term`, `-read`, `-write`, `-find` | Terminal: start and wait for the shell, its output, what is typed, searching | For the session or the search |
 | `bex-shells`, `bex-programs`, `bex-term-end`, `bex-link` | Terminal tab: which shells there are, what runs in one before it is closed, ending it, opening a link | For the request |
@@ -323,7 +323,7 @@ still waiting when the last window closes is written then.
 | `connections.json` | S3 connections without secrets. Secrets go to Credential Manager |
 | `journal/` | Undo journal for file operations |
 | `cache/` | Folder-size cache (off by default) |
-| `cache/storage/` | The last scan of up to eight large places, whose map the Storage tab shows at once while it reads the place again |
+| `cache/storage/` | The last scan of up to eight large places, 200 MB at most, whose map the Storage tab shows at once while it reads the place again |
 | `logs/bex.log` | Log, rotated at 1 MB. `BEX_LOG=debug` raises the level. `BEX_PERF=1` adds start-up and navigation timings |
 
 A corrupt file is renamed aside and replaced by defaults; Bex still starts.

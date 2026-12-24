@@ -24,7 +24,7 @@ use bex_scan::{
     map::{MapStyle, Rect, Tile},
 };
 use bex_settings::{Connections, Store};
-use bex_workbench::{OpenIn, SelectedItem, TabRequest, WindowRequest, Workbench, open_window};
+use bex_workbench::{OpenIn, TabRequest, WindowRequest, Workbench, open_window};
 use futures::channel::oneshot;
 use gpui::{App, TestAppContext, Window};
 
@@ -161,22 +161,9 @@ fn look_closer(folder: LocalPath, window: &mut Window, cx: &mut App) {
 }
 
 /// After an operation: Storage tabs that know these places take the tiles away at once, and read only these folders again.
-fn tell_storage(deleted: &[Location], changed_folders: &[Location], cx: &mut App) {
+fn tell_storage(deleted: Vec<Location>, changed_folders: &[Location], cx: &mut App) {
     bex_storage_ui::items_deleted(deleted, cx);
     bex_storage_ui::folders_changed(changed_folders, cx);
-}
-
-/// "Delete" in a Storage tab. It is greyed out until somebody says what it does.
-fn let_storage_delete(operations: Engine, cx: &mut App) {
-    let delete = move |items: Vec<SelectedItem>, permanently, _: &mut Window, _: &mut App| {
-        let items: Vec<_> = items.into_iter().map(|item| item.location).collect();
-        // The real one asks first, and calls `items_deleted` when the job is done.
-        operations.start(match permanently {
-            true => Request::delete(items),
-            false => Request::recycle(items),
-        });
-    };
-    bex_storage_ui::set_delete_handler(delete, cx);
 }
 
 /// What a tab shows when an S3 place can't be listed: a sentence, and the names of the buttons below it.
@@ -281,7 +268,7 @@ fn the_examples_work() {
 
 #[gpui::test]
 async fn the_examples_with_tabs_work(cx: &mut TestAppContext) {
-    let (_folder, services) = tabs::tests::start(cx);
+    let (_folder, _services) = tabs::tests::start(cx);
     let request = WindowRequest {
         tabs: vec![TabRequest::new(bex_storage_ui::KIND)],
         ..WindowRequest::default()
@@ -304,8 +291,7 @@ async fn the_examples_with_tabs_work(cx: &mut TestAppContext) {
     assert_eq!(kinds, [storage, storage, terminal]);
 
     cx.update(|cx| {
-        let_storage_delete(services.operations.clone(), cx);
-        tell_storage(&[], &[Location::parse(r"C:\Users").unwrap()], cx);
+        tell_storage(Vec::new(), &[Location::parse(r"C:\Users").unwrap()], cx);
         // Only S3's own errors are explained.
         let logs = Location::parse("s3://logs/").unwrap();
         assert_eq!(why_not(&Error::unsupported(), &logs, cx), None);
