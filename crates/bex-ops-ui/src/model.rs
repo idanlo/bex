@@ -42,6 +42,20 @@ const STILL_THERE: Duration = Duration::from_secs(5);
 /// How many jobs are remembered by name, for "Undid move of 12 items". The engine keeps fifty steps.
 const REMEMBERED: usize = 128;
 
+/// The time. Tests move it forward instead of waiting.
+fn now() -> Instant {
+    #[cfg(test)]
+    return Instant::now() + SKEW.get();
+    #[cfg(not(test))]
+    Instant::now()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How far the tests are ahead.
+    pub(crate) static SKEW: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
 /// Something happened that other crates want to know.
 #[derive(Clone, Debug)]
 pub enum OperationsEvent {
@@ -79,7 +93,7 @@ pub(crate) struct Row {
 
 impl Row {
     fn new(job: Job, what: SharedString, window: Option<WindowId>) -> Self {
-        let now = Instant::now();
+        let now = now();
         Self {
             about: job.about(),
             status: job.status(),
@@ -116,17 +130,19 @@ impl Row {
 
     /// Whether it has been there long enough to be shown.
     fn is_shown(&self) -> bool {
-        self.is_over() || self.needs_answer() || self.started.elapsed() >= SHOWS_AFTER
+        self.is_over()
+            || self.needs_answer()
+            || now().saturating_duration_since(self.started) >= SHOWS_AFTER
     }
 
     /// Long enough for the flyout to open by itself.
     pub fn is_long(&self) -> bool {
-        !self.is_over() && self.started.elapsed() >= OPENS_AFTER
+        !self.is_over() && now().saturating_duration_since(self.started) >= OPENS_AFTER
     }
 
     /// The person started or answered it a moment ago and is still looking.
     pub fn is_fresh(&self) -> bool {
-        self.touched.elapsed() < STILL_THERE
+        now().saturating_duration_since(self.touched) < STILL_THERE
     }
 
     pub fn title(&self) -> SharedString {
@@ -155,7 +171,7 @@ impl Row {
 
     /// It is fading out.
     pub fn is_leaving(&self) -> bool {
-        self.leaves().is_some_and(|at| at <= Instant::now())
+        self.leaves().is_some_and(|at| at <= now())
     }
 }
 
@@ -236,8 +252,11 @@ impl Operations {
     fn new(engine: Engine, services: Services, cx: &mut Context<Self>) -> Self {
         let (wake, mut changes) = mpsc::unbounded();
         engine.on_change(move |job| {
-            // Fails only when Bex is closing.
-            wake.unbounded_send(job.clone()).ok();
+            // GPUI's test scheduler allows no other thread to wake it. The tests call `follow` themselves.
+            if cfg!(not(test)) {
+                // Fails only when Bex is closing.
+                wake.unbounded_send(job.clone()).ok();
+            }
         });
         let changes = cx.spawn(async move |this, cx| {
             while let Some(job) = changes.next().await {
@@ -391,7 +410,7 @@ impl Operations {
     /// The person did something with this job: its next question may take the keyboard again.
     pub(crate) fn touch(&mut self, id: JobId) {
         if let Some(row) = self.row_mut(id) {
-            row.touched = Instant::now();
+            row.touched = now();
             row.asked = false;
         }
     }
@@ -415,7 +434,7 @@ impl Operations {
             text: text.into(),
             action: None,
             failed: true,
-            until: Instant::now() + NOTICE,
+            until: now() + NOTICE,
         });
         self.schedule(cx);
         cx.notify();
@@ -442,7 +461,7 @@ impl Operations {
 
     /// Looks at every job that is not over, and lets go of those that were there long enough.
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
-        let now = Instant::now();
+        let now = now();
         let mut finished = Vec::new();
         for row in self.rows.iter_mut().filter(|row| row.finished.is_none()) {
             let asked = row.status.questions;
@@ -488,7 +507,7 @@ impl Operations {
     fn finished(&mut self, id: JobId, cx: &mut Context<Self>) {
         let Some(row) = self.row(id) else { return };
         let (job, window) = (row.job.clone(), row.window);
-        let quick = row.started.elapsed() < SHOWS_AFTER;
+        let quick = now().saturating_duration_since(row.started) < SHOWS_AFTER;
         let outcome = row.outcome.clone().unwrap_or_default();
         let failed = outcome.problem_count > 0;
         let action = if failed {
@@ -506,7 +525,7 @@ impl Operations {
                 text: text.into(),
                 action,
                 failed,
-                until: Instant::now() + NOTICE,
+                until: now() + NOTICE,
             });
         }
         // Nobody has seen it yet, and the line in the status bar says it all.
@@ -555,7 +574,7 @@ impl Operations {
 
     /// Makes the timer for the next moment at which something on the screen changes.
     fn schedule(&mut self, cx: &mut Context<Self>) {
-        let now = Instant::now();
+        let now = now();
         let mut next: Option<Duration> = None;
         let mut within = |time: Duration| next = Some(next.map_or(time, |next| next.min(time)));
         for row in &self.rows {
@@ -574,7 +593,7 @@ impl Operations {
                 _ => {}
             }
             // One that waits becomes visible without the engine saying anything.
-            let age = row.started.elapsed();
+            let age = now.saturating_duration_since(row.started);
             for at in [SHOWS_AFTER, OPENS_AFTER] {
                 if age < at {
                     within(at - age);
@@ -594,6 +613,15 @@ impl Operations {
                     .ok();
             })
         });
+    }
+
+    /// Takes in everything the engine would have said by now.
+    #[cfg(test)]
+    pub(crate) fn follow(&mut self, cx: &mut Context<Self>) {
+        for job in self.engine.jobs() {
+            self.job_changed(&job, cx);
+        }
+        self.refresh(cx);
     }
 
     /// Whether a timer is running: false when Bex is idle.

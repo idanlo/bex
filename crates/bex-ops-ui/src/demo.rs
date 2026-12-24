@@ -55,6 +55,10 @@ impl Folders {
         } else {
             std::env::temp_dir().join("bex-ops-demo")
         };
+        Self::inside(&ops)
+    }
+
+    fn inside(ops: &Path) -> Self {
         let demo = ops.join("demo");
         Self {
             tree: ops.join("src"),
@@ -398,9 +402,20 @@ fn run(program: &str, arguments: &[&str]) {
 
 /// Makes the demo the tab that windows start with.
 pub fn init(cx: &mut App) {
+    init_with(Folders::new(), cx);
+}
+
+/// The same in another folder than the one of the test machines, for the tests of this crate.
+#[cfg(test)]
+pub(crate) fn init_inside(ops: &Path, cx: &mut App) {
+    init_with(Folders::inside(ops), cx);
+}
+
+fn init_with(folders: Folders, cx: &mut App) {
     register_tab_kind(
-        TabKind::new(KIND, 0, |_, _, window, cx| {
-            Ok(cx.new(|cx| Demo::new(window, cx)))
+        TabKind::new(KIND, 0, move |_, _, _, cx| {
+            let folders = folders.clone();
+            Ok(cx.new(|cx| Demo::new(folders, cx)))
         }),
         cx,
     );
@@ -430,8 +445,7 @@ impl Focusable for Demo {
 }
 
 impl Demo {
-    fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
-        let folders = Folders::new();
+    fn new(folders: Folders, cx: &mut Context<Self>) -> Self {
         let count = GROUPS.iter().map(|(_, steps)| steps.len()).sum::<usize>() + 5;
         let mut demo = Self {
             shown: folders.to.clone(),

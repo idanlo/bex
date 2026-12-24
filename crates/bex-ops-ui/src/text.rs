@@ -394,7 +394,7 @@ impl TimeLeft {
         let next = round_time(raw);
         self.seconds = Some(match self.seconds {
             // Going up again needs more than a slow moment: otherwise the line flickers between two values.
-            Some(shown) if next > shown && raw < shown as f64 * 1.25 + 5. => shown,
+            Some(shown) if next > shown && raw < shown as f64 * 1.5 + 5. => shown,
             _ => next,
         });
     }
@@ -509,17 +509,40 @@ pub(crate) fn problem(
         ProblemKind::Changed => format!("{at} has changed since."),
         ProblemKind::Other => {
             let start = format!("Couldn't {} {at}.", verb(kind).plain);
-            let text = problem.error.text().map(|text| text.trim().to_owned());
-            match (text, problem.error.code()) {
+            let text = problem
+                .error
+                .text()
+                .map(str::to_owned)
+                .or_else(|| windows_says(problem.error.code()?))
+                .map(|text| text.trim().trim_end_matches('.').to_owned());
+            let code = problem.error.code().map(|code| match code {
+                // The short number of an error is not what people find when they search for it.
+                0..=0xFFFF => code | 0x8007_0000,
+                _ => code,
+            });
+            match (text, code) {
                 (Some(text), Some(code)) => {
                     format!("{start} Windows says: {text} (0x{code:08X}).")
                 }
-                (Some(text), None) => format!("{start} {text}"),
+                (Some(text), None) => format!("{start} {text}."),
                 (None, Some(code)) => format!("{start} Windows gives the error 0x{code:08X}."),
                 (None, None) => start,
             }
         }
     }
+}
+
+/// The sentence that Windows has for an error, in the language of the system.
+fn windows_says(code: u32) -> Option<String> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let text = std::io::Error::from_raw_os_error(code as i32).to_string();
+    // The standard library puts the number behind it, which is said in its own way here.
+    let text = text
+        .rsplit_once(" (os error")
+        .map_or(&*text, |(text, _)| text);
+    (!text.trim().is_empty() && !text.starts_with("OS Error")).then(|| text.to_owned())
 }
 
 /// `\\files01`.
@@ -603,5 +626,300 @@ pub(crate) fn operations(count: usize) -> String {
     match count {
         1 => "1 operation".into(),
         count => format!("{count} operations"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use bex_core::{Entry, Error, Time};
+    use bex_ops::Undoable;
+    use bex_platform::Services;
+
+    use super::*;
+
+    fn words() -> Words {
+        Words::new(Services::fallback().format)
+    }
+
+    fn at(path: &str) -> Location {
+        Location::parse(path).expect("a path")
+    }
+
+    fn about(kind: JobKind, items: usize, to: Option<&str>) -> About {
+        About {
+            kind,
+            direction: Direction::Forward,
+            items,
+            first: Some(at(r"C:\files\report.pdf")),
+            to: to.map(at),
+        }
+    }
+
+    fn wrong(kind: ProblemKind) -> Problem {
+        Problem {
+            kind,
+            at: at(r"C:\files\plan.docx"),
+            to: None,
+            error: Error::from_windows(0x8007_0570),
+            used_by: Vec::new(),
+            needs: 0,
+            can_elevate: false,
+        }
+    }
+
+    fn done(items: u64, bytes: u64) -> Outcome {
+        Outcome {
+            items,
+            bytes,
+            took: Duration::from_millis(400),
+            undo: Undoable::Yes,
+            ..Outcome::default()
+        }
+    }
+
+    #[test]
+    fn titles_say_what_goes_where() {
+        let words = words();
+        let title = |about: &About, phase: Phase, outcome: Option<&Outcome>| {
+            title(about, &what(about, &words), &phase, outcome)
+        };
+        let copy = about(JobKind::Copy, 214, Some(r"P:\releases"));
+        assert_eq!(
+            title(&copy, Phase::Running, None),
+            r"Copying 214 items to P:\releases"
+        );
+        let outcome = done(214, 10);
+        assert_eq!(
+            title(&copy, Phase::Finished, Some(&outcome)),
+            r"Copied 214 items to P:\releases"
+        );
+        let one = about(
+            JobKind::Move,
+            1,
+            Some(r"C:\Users\sam\Documents\Finance\invoices-2026"),
+        );
+        assert_eq!(
+            title(&one, Phase::Running, None),
+            "Moving report.pdf to invoices-2026",
+            "a long path would push everything else away"
+        );
+        let delete = about(JobKind::Delete, 12, None);
+        assert_eq!(
+            title(&delete, Phase::Running, None),
+            "Deleting 12 items permanently"
+        );
+        let undo = About {
+            direction: Direction::Undo,
+            ..one
+        };
+        assert_eq!(
+            title(&undo, Phase::Finished, Some(&done(1, 0))),
+            "Undid move of report.pdf"
+        );
+        let stopped = Outcome {
+            cancelled: true,
+            ..done(3, 0)
+        };
+        assert_eq!(
+            title(&copy, Phase::Cancelled, Some(&stopped)),
+            r"Copying 214 items to P:\releases",
+            "it was not copied"
+        );
+        let failed = Outcome {
+            problem_count: 3,
+            ..done(211, 0)
+        };
+        assert_eq!(
+            title(&copy, Phase::Finished, Some(&failed)),
+            r"Couldn't copy everything to P:\releases"
+        );
+    }
+
+    #[test]
+    fn the_result_is_one_short_line() {
+        let words = words();
+        let notice =
+            |about: &About, outcome: &Outcome| notice(about, &what(about, &words), outcome, &words);
+        let moved = about(JobKind::Move, 12, Some(r"P:\releases"));
+        assert_eq!(
+            notice(&moved, &done(12, 0)).as_deref(),
+            Some("Moved 12 items")
+        );
+        let nothing = Outcome {
+            cancelled: true,
+            ..Outcome::default()
+        };
+        assert_eq!(notice(&moved, &nothing), None, "there is nothing to say");
+        let undo = About {
+            direction: Direction::Undo,
+            ..moved.clone()
+        };
+        let changed = Outcome {
+            problems: vec![wrong(ProblemKind::Changed)],
+            problem_count: 1,
+            ..Outcome::default()
+        };
+        assert_eq!(
+            notice(&undo, &changed).as_deref(),
+            Some("Can't undo the move. “plan.docx” has changed since.")
+        );
+        let skipped = Outcome {
+            skipped: 3,
+            ..Outcome::default()
+        };
+        assert_eq!(notice(&moved, &skipped).as_deref(), Some("Skipped 3 items"));
+    }
+
+    #[test]
+    fn problems_use_the_words_of_the_spec() {
+        let mut words = words();
+        words.name_disk(&at(r"P:\x"), "Projects (P:)".into());
+        let progress = Progress {
+            items_done: 812,
+            items_total: 1914,
+            ..Progress::default()
+        };
+        let say = |wrong: &Problem| problem(wrong, JobKind::Copy, progress, &words);
+
+        let mut open = wrong(ProblemKind::InUse);
+        assert_eq!(
+            say(&open),
+            "“plan.docx” is open in another program. Close it and try again."
+        );
+        open.used_by = vec!["Word".into()];
+        assert_eq!(
+            say(&open),
+            "“plan.docx” is open in Word. Close it and try again."
+        );
+        let mut full = wrong(ProblemKind::DiskFull);
+        full.to = Some(at(r"P:\releases\plan.docx"));
+        full.needs = 13_340_000_000;
+        assert_eq!(
+            say(&full),
+            "Projects (P:) is full. This copy needs 12.4 GB more."
+        );
+        let mut lost = wrong(ProblemKind::ConnectionLost);
+        lost.at = at(r"\\files01\share\plan.docx");
+        assert_eq!(
+            say(&lost),
+            r"Lost the connection to \\files01. 812 of 1,914 items were copied."
+        );
+        let mut other = wrong(ProblemKind::Other);
+        assert_eq!(
+            say(&other),
+            "Couldn't copy “plan.docx”. Windows gives the error 0x80070570."
+        );
+        other.error = other
+            .error
+            .with_text("The file or directory is corrupted and unreadable. ");
+        assert_eq!(
+            say(&other),
+            "Couldn't copy “plan.docx”. Windows says: The file or directory is corrupted and unreadable \
+             (0x80070570)."
+        );
+    }
+
+    #[test]
+    fn deleting_for_good_says_so() {
+        let words = words();
+        let one = [at(r"C:\files\report.pdf")];
+        assert_eq!(
+            delete_question(&one, Some(5), None, &words),
+            (
+                "Delete “report.pdf” permanently?".into(),
+                "You can't undo this.".into()
+            )
+        );
+        let many = vec![one[0].clone(); 12];
+        assert_eq!(
+            delete_question(&many, Some(155_189_248), None, &words).0,
+            "Delete 12 items (148 MB) permanently?"
+        );
+        assert_eq!(
+            delete_question(&one, None, Some(NoBin::Network), &words).1,
+            "It's on a network drive, which has no Recycle Bin. You can't undo this."
+        );
+    }
+
+    #[test]
+    fn the_time_left_appears_late_and_never_flickers() {
+        let mut left = TimeLeft::default();
+        left.update(Duration::from_secs(1), Some(Duration::from_secs(20)));
+        assert_eq!(left.text(), None, "it is a guess in the first two seconds");
+        let mut shown = Vec::new();
+        // An engine that is unsure by a fifth in both directions while forty seconds go by.
+        for step in 0..400u64 {
+            let truth = 40. - step as f64 / 10.;
+            let wobble = if step % 2 == 0 { 1.2 } else { 0.8 };
+            left.update(
+                Duration::from_secs(3),
+                Some(Duration::from_secs_f64(truth * wobble)),
+            );
+            shown.push(left.seconds.expect("a time"));
+        }
+        assert!(
+            shown.windows(2).all(|pair| pair[1] <= pair[0]),
+            "it went up: {shown:?}"
+        );
+        assert!(shown.iter().all(|seconds| *seconds < 5 || seconds % 5 == 0));
+        left.clear();
+        for (seconds, text) in [
+            (1.6, "About 2 seconds left"),
+            (22., "About 25 seconds left"),
+            (58., "About 1 minute left"),
+            (125., "About 2 minutes left"),
+        ] {
+            left.clear();
+            left.update(
+                Duration::from_secs(9),
+                Some(Duration::from_secs_f64(seconds)),
+            );
+            assert_eq!(left.text().as_deref(), Some(text));
+        }
+    }
+
+    #[test]
+    fn how_long_it_took() {
+        for (millis, text) in [
+            (3, "0.1 seconds"),
+            (400, "0.4 seconds"),
+            (1000, "1 second"),
+            (2000, "2 seconds"),
+            (12_300, "12 seconds"),
+            (72_000, "1 minute 12 seconds"),
+            (600_000, "10 minutes"),
+        ] {
+            assert_eq!(took(Duration::from_millis(millis)), text);
+        }
+    }
+
+    #[test]
+    fn a_conflict_names_the_newer_one() {
+        let entry = |minutes: i64, size: u64| {
+            let mut entry = Entry::file("report.pdf", size);
+            entry.modified = Time::from_unix(1_700_000_000 + minutes * 60, 0);
+            entry
+        };
+        let conflict = |new: Entry, old: Entry| Conflict {
+            from: at(r"C:\files\report.pdf"),
+            to: at(r"P:\releases\report.pdf"),
+            new,
+            old,
+        };
+        assert_eq!(
+            ages(&conflict(entry(9, 1), entry(1, 1))),
+            (Some("newer"), Some("older"))
+        );
+        assert_eq!(
+            ages(&conflict(entry(1, 1), entry(1, 1))),
+            (None, Some("identical"))
+        );
+        let [before, place, after] = conflicts(3, &at(r"P:\releases"), JobKind::Copy, &words());
+        assert_eq!(
+            format!("{before}{place}{after}"),
+            r"3 files in P:\releases have the same names as files you're copying."
+        );
     }
 }
