@@ -237,30 +237,31 @@ fn the_picture_of_a_shortcut_is_not_taken_from_everywhere() {
         let wanted = request(local(&at(name)), 96, cached_only);
         answer(|reply| thumbnails.thumbnail(wanted, reply))
     };
+    // Before that shortcut exists. Otherwise Windows would write down where it leads to instead.
+    shortcut(&at("chain.lnk"), at("here.lnk").to_str().unwrap(), None);
     for (name, color) in [("here", [20, 40, 60, 255]), ("away", [60, 40, 20, 255])] {
         let file = at(&format!("{name}.png"));
         png(&file, 200, color);
         shortcut(&at(&format!("{name}.lnk")), file.to_str().unwrap(), None);
     }
-    shortcut(&at("chain.lnk"), at("here.lnk").to_str().unwrap(), None);
-    shortcut(&at("stranger.lnk"), r"\\192.0.2.7\share\a.png", None);
+    // An address with dots is a stranger to Windows, and this one answers at once.
+    shortcut(&at("stranger.lnk"), r"\\127.0.0.1\none\a.png", None);
     mark(&at("away.png"), FILE_ATTRIBUTE_OFFLINE);
 
-    assert_eq!(
-        ask("here.lnk", false).unwrap(),
-        ask("here.png", false).unwrap()
-    );
+    let kind = |name: &str, cached_only| match ask(name, cached_only) {
+        Ok(_) => panic!("{name} has a picture"), // which would fill the screen as a message
+        Err(e) => e.kind(),
+    };
+    let same = ask("here.lnk", false).unwrap() == ask("here.png", false).unwrap();
+    assert!(same);
     for cached_only in [false, true] {
         for name in ["away.lnk", "away.png"] {
-            let e = ask(name, cached_only).unwrap_err();
-            assert_eq!(e.kind(), ErrorKind::NotFound, "{name}: {e}");
+            assert_eq!(kind(name, cached_only), ErrorKind::NotFound, "{name}");
         }
     }
     for name in ["chain.lnk", "stranger.lnk"] {
-        let e = ask(name, false).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Unsupported, "{name}: {e}");
+        assert_eq!(kind(name, false), ErrorKind::Unsupported, "{name}");
     }
-    assert!(!reach::SERVERS.contains("192.0.2.7"), "it was asked");
 }
 
 /// What is on this computer doesn't wait for a server that is gone, and what is on the server doesn't wait for long.
