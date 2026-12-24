@@ -252,7 +252,7 @@ pub struct AcceptedCertificate {
         skip_serializing_if = "Option::is_none"
     )]
     pub by_itself: Option<ByItself>,
-    /// The certificate itself, DER in Base64. Empty if it was accepted before Bex 0.1.2.
+    /// The certificate itself, DER in Base64. Empty if it was accepted before Bex 0.1.3.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub certificate: String,
     /// The SHA-256 of the public key that signed it, if the server sent the certificate of its issuer along and the

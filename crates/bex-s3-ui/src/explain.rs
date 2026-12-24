@@ -888,6 +888,74 @@ mod tests {
         assert!(!say(&nas, &saved).contains("Until now"));
     }
 
+    /// Whoever is in between makes the certificate, and with it an address for its issuer that nobody answers at.
+    #[test]
+    fn a_fetch_that_failed_hides_no_warning() {
+        let problem = Problem::CertificateIssuerMissing;
+        let mut before = shown(problem);
+        before.sha256 = "cd".repeat(32);
+        let nas = connection("https://nas");
+        let mut remembers = nas.clone();
+        remembers.accepted = vec![bex_settings::AcceptedCertificate {
+            by_itself: Some(ByItself::First),
+            ..before.accept()
+        }];
+        let nothing = Connections::default();
+        let mut vouched = Connections::default();
+        vouched.vouch("https://nas:443", "ab");
+        let services = bex_platform::Services::fallback();
+        let say = |connection: &Connection, saved: &Connections, unknown| {
+            let (now, of) = (shown(problem), (connection, saved));
+            let list = Action::List;
+            let (text, _) = browsing(problem, of, "b", list, Some(&now), &*services.format);
+            let buttons = vec![Remedy::FetchCertificate, Remedy::ShowCertificate];
+            let failed = Some(("192.0.2.1", Unfetched::NoAnswer));
+            refused((text, buttons), &now, of, failed, unknown)
+        };
+        let remember = UnknownCertificate::Remember;
+        for (connection, saved, warning) in [
+            (
+                &remembers,
+                &nothing,
+                "isn't the one that Bex has remembered for it.",
+            ),
+            (&nas, &vouched, "Until now Windows trusted the certificate"),
+        ] {
+            let (text, buttons) = say(connection, saved, remember);
+            assert!(text.contains(warning), "{text}");
+            assert!(text.contains("somebody is between"), "{text}");
+            assert!(
+                text.ends_with(
+                    "Bex asked 192.0.2.1 for a certificate that is missing, but it didn't answer."
+                ),
+                "{text}"
+            );
+            assert_eq!(buttons, [Remedy::ShowCertificate, Remedy::FetchAgain]);
+        }
+        let (text, buttons) = say(&nas, &nothing, remember);
+        assert!(text.starts_with("Bex asked 192.0.2.1 for the missing"));
+        assert_eq!(buttons, [Remedy::FetchAgain, Remedy::ShowCertificate]);
+        for (connection, saved) in [(&nas, &nothing), (&remembers, &nothing), (&nas, &vouched)] {
+            let (text, _) = say(connection, saved, UnknownCertificate::Refuse);
+            let end = "Bex is set to refuse certificates that Windows doesn't know.";
+            assert!(text.ends_with(end), "{text}");
+        }
+    }
+
+    /// The buckets in front of a server are that server.
+    #[test]
+    fn a_bucket_with_another_certificate_than_the_endpoint() {
+        let mut now = shown(Problem::CertificateUntrusted);
+        now.address = "https://reports.nas:443".into();
+        let nas = connection("https://nas");
+        let mut saved = Connections::default();
+        saved.vouch("https://nas:443", "ab");
+        let known = |saved: &Connections| certificate::known(&now, &nas, saved);
+        assert_eq!(known(&saved), certificate::Known::Vouched);
+        saved.vouch("https://nas:443", &now.sha256);
+        assert_eq!(known(&saved), certificate::Known::Nothing);
+    }
+
     #[test]
     fn no_sentence_repeats_what_the_certificate_says() {
         let nas = connection("https://nas");

@@ -248,12 +248,14 @@ async fn whom_a_button_names_is_asked_when_it_is_pressed(cx: &mut TestAppContext
         "{}",
         failed.text
     );
-    assert_eq!(labels(&failed), labels(&first));
+    let mut again = labels(&first);
+    again[0] = "Try to fetch it again".into();
+    assert_eq!(labels(&failed), again);
     assert_eq!(pki.asked(), 2);
 
     // It has them.
     pki.has(Some(true));
-    press(&failed, Remedy::FetchCertificate, &mut cx);
+    press(&failed, Remedy::FetchAgain, &mut cx);
     let saved = |cx: &mut VisualTestContext| {
         cx.update(|_, cx| {
             let saved = places(cx).read(cx).connections();
@@ -272,10 +274,11 @@ async fn whom_a_button_names_is_asked_when_it_is_pressed(cx: &mut TestAppContext
     let format = Services::fallback().format;
     let (index, first) = &kept[0];
     assert_eq!((kept.len(), &*first.id(*index)), (2, "s3.fetched:0"));
-    let text = first.in_short(&*format);
+    assert_eq!(first.in_short(&*format), "\u{201C}Fetch Issuing\u{201D}");
+    let why = first.why(&*format).unwrap();
     assert!(
-        text.starts_with("\u{201C}Fetch Issuing\u{201D}, fetched from 127.0.0.1:47816 on "),
-        "{text}"
+        why.starts_with("Fetched by Bex from 127.0.0.1:47816 on "),
+        "{why}"
     );
     let form = crate::form::Form::of(&saved);
     assert_eq!(form.connection().fetched, saved.fetched);
