@@ -1,6 +1,7 @@
 //! The services on Windows. See windows-shell.md for why each call is the one used.
 
 pub mod clipboard;
+mod bin_folder;
 pub mod disk;
 mod drag_data;
 pub mod drag_drop;

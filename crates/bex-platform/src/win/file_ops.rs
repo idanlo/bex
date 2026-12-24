@@ -145,12 +145,14 @@ impl FastOps for WindowsFileOps {
         if !has_two_names(&place, &folder_path) || !same_volume(&at, &folder) {
             return Ok(false);
         }
-        let mut above = Some(place);
-        while let Some(at) = above {
-            if same_file(&follow(&at)?, &folder)? {
+        // Up to the share. Above it is the server, which is no folder. One that can't be opened says nothing.
+        let above = std::iter::successors(Some(place), |at| at.parent().filter(|_| !at.is_root()));
+        for at in above {
+            if let Ok(at) = follow(&at)
+                && same_file(&at, &folder)?
+            {
                 return Ok(true);
             }
-            above = at.parent();
         }
         Ok(false)
     }
