@@ -473,6 +473,48 @@ fn several_lines_are_asked_about(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_question_before_pasting_works_by_keyboard(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(1, cx);
+    let asks = |fixture: &mut Fixture| {
+        fixture
+            .cx
+            .update(|_, cx| AppSettings::get(cx).confirm_paste_lines)
+    };
+    fixture.set_clipboard("one\r\ntwo\r\n");
+
+    // It begins on Paste, where Space pastes and doesn't tick the box.
+    fixture.press("ctrl-v");
+    fixture.press("space");
+    assert_eq!(fixture.typed(), "one\rtwo\r");
+    assert!(asks(&mut fixture));
+
+    // Paste, Cancel, the box, and round again.
+    fixture.press("ctrl-v");
+    fixture.press("tab tab tab tab enter");
+    assert!(!fixture.shows("dialog.paste"));
+    assert_eq!(fixture.typed(), "");
+
+    // Ticked and not ticked after all.
+    fixture.press("ctrl-v");
+    fixture.press("shift-tab space space enter");
+    assert_eq!(fixture.typed(), "one\rtwo\r");
+    assert!(asks(&mut fixture));
+
+    // Cancel changes nothing, whatever the box says.
+    fixture.press("ctrl-v");
+    fixture.press("tab tab space escape");
+    assert_eq!(fixture.typed(), "");
+    assert!(asks(&mut fixture));
+
+    fixture.press("ctrl-v");
+    fixture.press("tab tab space");
+    assert!(fixture.shows("dialog.paste"));
+    fixture.press("enter");
+    assert_eq!(fixture.typed(), "one\rtwo\r");
+    assert!(!asks(&mut fixture));
+}
+
+#[gpui::test]
 fn it_scrolls_through_the_history(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(1, cx);
     let lines: String = (0..500).map(|line| format!("line {line}\r\n")).collect();
