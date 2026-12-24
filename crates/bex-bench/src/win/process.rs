@@ -1,0 +1,326 @@
+//! Programs this kit starts, what they use, and how none of them outlives it.
+
+use std::{
+    ffi::OsString,
+    os::windows::ffi::{OsStrExt, OsStringExt},
+    path::Path,
+    time::{Duration, Instant},
+};
+
+use windows::{
+    Win32::{
+        Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
+        System::{
+            JobObjects::{
+                CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+                JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation,
+                QueryInformationJobObject, SetInformationJobObject,
+            },
+            ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2},
+            Threading::*,
+            WindowsProgramming::{QueryProcessCycleTime, QueryThreadCycleTime},
+        },
+    },
+    core::{HSTRING, PCWSTR, PWSTR},
+};
+
+use super::screen::ms;
+use crate::{Fail, stop};
+
+/// A handle that is closed when nobody needs it any more.
+struct Owned(HANDLE);
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        // SAFETY: ours, and closed once.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// A program that this kit started, with everything it starts itself. Dropping it ends all of them, and so does
+/// Windows when the kit itself is killed.
+pub struct Program {
+    process: Owned,
+    id: u32,
+    job: Owned,
+}
+
+/// What to start.
+pub struct Start<'a> {
+    pub exe: &'a Path,
+    /// Each one goes in quotes if it needs them.
+    pub arguments: &'a [OsString],
+    /// The arguments exactly like this instead, for programs with rules of their own.
+    pub raw: Option<&'a str>,
+    /// Added to the variables of this process.
+    pub variables: &'a [(&'a str, OsString)],
+}
+
+impl Program {
+    /// Starts it. Returns as soon as Windows has made the process.
+    pub fn start(start: &Start) -> Result<Self, Fail> {
+        let name = start
+            .exe
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let failed = |e: windows::core::Error| {
+            Fail::new(format!("{name} could not be started: {}", e.message()))
+        };
+        let mut line = quoted(start.exe.as_os_str().encode_wide().collect());
+        for argument in start.arguments {
+            line.push(b' '.into());
+            line.extend(quoted(argument.encode_wide().collect()));
+        }
+        if let Some(raw) = start.raw {
+            line.extend(format!(" {raw}").encode_utf16());
+        }
+        line.push(0);
+        let mut environment = Vec::new();
+        for (name, value) in std::env::vars_os() {
+            if !start
+                .variables
+                .iter()
+                .any(|(own, _)| name.eq_ignore_ascii_case(own))
+            {
+                environment.extend(
+                    name.encode_wide()
+                        .chain([b'='.into()])
+                        .chain(value.encode_wide())
+                        .chain([0]),
+                );
+            }
+        }
+        for (name, value) in start.variables {
+            environment.extend(
+                name.encode_utf16()
+                    .chain([b'='.into()])
+                    .chain(value.encode_wide())
+                    .chain([0]),
+            );
+        }
+        environment.push(0);
+        let exe = HSTRING::from(start.exe);
+
+        // SAFETY: every text ends with a zero, the attribute list has the size Windows asked for, and all of them
+        // outlive the call. The two handles that come back are owned from then on.
+        unsafe {
+            let job = Owned(CreateJobObjectW(None, PCWSTR::null()).map_err(failed)?);
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(
+                job.0,
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of_val(&limits) as u32,
+            )
+            .map_err(failed)?;
+
+            let mut size = 0;
+            let _ = InitializeProcThreadAttributeList(None, 1, None, &mut size);
+            let mut list = vec![0usize; size.div_ceil(size_of::<usize>())];
+            let list = LPPROC_THREAD_ATTRIBUTE_LIST(list.as_mut_ptr().cast());
+            InitializeProcThreadAttributeList(Some(list), 1, None, &mut size).map_err(failed)?;
+            // In the job from its first moment, so that nothing it starts can slip out.
+            UpdateProcThreadAttribute(
+                list,
+                0,
+                PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
+                Some((&raw const job.0).cast()),
+                size_of::<HANDLE>(),
+                None,
+                None,
+            )
+            .map_err(failed)?;
+            let mut info = STARTUPINFOEXW {
+                lpAttributeList: list,
+                ..Default::default()
+            };
+            info.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+            let mut made = PROCESS_INFORMATION::default();
+            CreateProcessW(
+                &exe,
+                Some(PWSTR(line.as_mut_ptr())),
+                None,
+                None,
+                false,
+                CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
+                Some(environment.as_ptr().cast()),
+                PCWSTR::null(),
+                &info.StartupInfo,
+                &mut made,
+            )
+            .map_err(failed)?;
+            DeleteProcThreadAttributeList(list);
+            let _ = CloseHandle(made.hThread);
+            Ok(Self {
+                process: Owned(made.hProcess),
+                id: made.dwProcessId,
+                job,
+            })
+        }
+    }
+
+    /// Its processes: itself, and what it started.
+    pub fn processes(&self) -> Vec<u32> {
+        #[repr(C)]
+        struct List {
+            head: JOBOBJECT_BASIC_PROCESS_ID_LIST,
+            more: [usize; 63],
+        }
+        // SAFETY: a plain structure of numbers, and Windows is told its size.
+        unsafe {
+            let mut list: List = std::mem::zeroed();
+            let size = size_of::<List>() as u32;
+            let asked = QueryInformationJobObject(
+                Some(self.job.0),
+                JobObjectBasicProcessIdList,
+                (&raw mut list).cast(),
+                size,
+                None,
+            );
+            if asked.is_err() {
+                return vec![self.id];
+            }
+            let ids = std::iter::once(list.head.ProcessIdList[0]).chain(list.more);
+            ids.take(list.head.NumberOfProcessIdsInList as usize)
+                .map(|id| id as u32)
+                .collect()
+        }
+    }
+
+    /// Waits until it has ended, and gives its exit code. `None`: it still runs.
+    pub fn wait(&self, most: Duration) -> Result<Option<u32>, Fail> {
+        let start = Instant::now();
+        loop {
+            // Short waits only for the person who wants to stop: the end of the process ends the wait at once.
+            // SAFETY: our own handle.
+            if unsafe { WaitForSingleObject(self.process.0, 100) } == WAIT_OBJECT_0 {
+                let mut code = 0;
+                // SAFETY: as above, and `code` outlives the call.
+                let _ = unsafe { GetExitCodeProcess(self.process.0, &mut code) };
+                return Ok(Some(code));
+            }
+            stop::check()?;
+            if start.elapsed() > most {
+                return Ok(None);
+            }
+        }
+    }
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        // The job is closed right after this, which ends whatever is left in it. Waiting for the end lets the files
+        // of the program go before somebody deletes them.
+        // SAFETY: our own handles.
+        unsafe {
+            let _ = windows::Win32::System::JobObjects::TerminateJobObject(self.job.0, 1);
+            WaitForSingleObject(self.process.0, 3000);
+        }
+    }
+}
+
+/// A word of a command line as `CommandLineToArgvW` reads it.
+fn quoted(word: Vec<u16>) -> Vec<u16> {
+    let (quote, slash) = (u16::from(b'"'), u16::from(b'\\'));
+    if !word.is_empty()
+        && !word
+            .iter()
+            .any(|c| *c == quote || *c == u16::from(b' ') || *c == u16::from(b'\t'))
+    {
+        return word;
+    }
+    let mut out = vec![quote];
+    let mut slashes = 0;
+    for c in word {
+        if c == slash {
+            slashes += 1;
+        } else {
+            if c == quote {
+                out.extend(std::iter::repeat_n(slash, slashes + 1));
+            }
+            slashes = 0;
+        }
+        out.push(c);
+    }
+    out.extend(std::iter::repeat_n(slash, slashes));
+    out.push(quote);
+    out
+}
+
+/// What some processes hold in memory, in bytes.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Memory {
+    /// In memory now, with what they share with other programs.
+    pub working_set: u64,
+    /// The part of it that is theirs alone. The number in Task Manager.
+    pub private: u64,
+}
+
+fn open(id: u32) -> Option<Owned> {
+    // SAFETY: takes any number, and the handle is owned from then on.
+    unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id) }
+        .ok()
+        .map(Owned)
+}
+
+pub fn memory(ids: &[u32]) -> Memory {
+    let mut all = Memory::default();
+    for process in ids.iter().filter_map(|id| open(*id)) {
+        let mut counters = PROCESS_MEMORY_COUNTERS_EX2 {
+            cb: size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the longer structure starts with the shorter one, and its size says which one it is.
+        if unsafe { GetProcessMemoryInfo(process.0, (&raw mut counters).cast(), counters.cb) }
+            .is_ok()
+        {
+            all.working_set += counters.WorkingSetSize as u64;
+            all.private += counters.PrivateWorkingSetSize as u64;
+        }
+    }
+    all
+}
+
+/// Processor cycles that some processes have used so far.
+pub fn cycles(ids: &[u32]) -> u64 {
+    ids.iter()
+        .filter_map(|id| open(*id))
+        .map(|process| {
+            let mut cycles = 0;
+            // SAFETY: writes a number into `cycles`.
+            let _ = unsafe { QueryProcessCycleTime(process.0, &mut cycles) };
+            cycles
+        })
+        .sum()
+}
+
+/// Cycles in a millisecond of work, measured on this thread.
+pub fn cycles_per_ms() -> f64 {
+    let read = || {
+        let mut cycles = 0;
+        // SAFETY: this thread, and a number that outlives the call.
+        let _ = unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) };
+        cycles
+    };
+    let (start, before) = (Instant::now(), read());
+    let mut number = 1u64;
+    while start.elapsed() < Duration::from_millis(200) {
+        for _ in 0..1000 {
+            number = std::hint::black_box(number.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ number >> 7);
+        }
+    }
+    (read() - before) as f64 / ms(start.elapsed())
+}
+
+/// The folder of Windows' own programs.
+pub fn system_folder() -> std::path::PathBuf {
+    let mut text = [0u16; 300];
+    // SAFETY: Windows is told the size of the buffer by its type.
+    let length =
+        unsafe { windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut text)) };
+    OsString::from_wide(&text[..length as usize]).into()
+}

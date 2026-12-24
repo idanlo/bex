@@ -563,6 +563,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "bex-bench"
+version = "0.1.0"
+dependencies = [
+ "bex-archive",
+ "bex-core",
+ "bex-ops",
+ "bex-platform",
+ "png",
+ "serde",
+ "serde_json",
+ "sha2",
+ "windows",
+]
+
+[[package]]
 name = "bex-browser"
 version = "0.1.0"
 dependencies = [
