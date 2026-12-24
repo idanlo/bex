@@ -1,0 +1,58 @@
+use crate::reader::Reader;
+use alloc::vec;
+use alloc::vec::Vec;
+
+pub(crate) fn decode(data: &[u8], most: usize) -> Option<Vec<u8>> {
+    let mut reader = Reader::new(data);
+    let mut decoded = vec![];
+
+    loop {
+        // Bex: a cap on what comes out.
+        if decoded.len() > most {
+            return None;
+        }
+
+        let length = reader.read_byte()?;
+
+        match length {
+            128 => break,
+            0..=127 => {
+                // PDFBOX-3990, just abort early if stream is invalid.
+                let Some(bytes) = reader.read_bytes(length as usize + 1) else {
+                    break;
+                };
+
+                decoded.extend(bytes);
+            }
+            _ => {
+                let length = 257 - length as usize;
+                let byte = reader.read_byte()?;
+                decoded.reserve(length);
+                decoded.resize(decoded.len() + length, byte);
+            }
+        }
+    }
+
+    Some(decoded)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::filter::run_length::decode;
+
+    #[test]
+    fn run_length() {
+        let input = vec![4, 10, 11, 12, 13, 14, 253, 3, 128];
+        assert_eq!(
+            decode(&input, usize::MAX).unwrap(),
+            vec![10, 11, 12, 13, 14, 3, 3, 3, 3]
+        );
+    }
+
+    #[test]
+    fn consecutive_maximum_runs() {
+        let output = decode(&[129, 3, 129, 4, 128], 256).unwrap();
+        assert_eq!(output, [[3; 128], [4; 128]].concat());
+        assert!(decode(&[129, 3, 129, 4, 128], 255).is_none());
+    }
+}

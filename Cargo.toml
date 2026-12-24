@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["third_party"]
 
 [workspace.package]
 version = "0.1.0"
@@ -115,6 +116,8 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 quick-xml = "0.43"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "bmp", "tiff", "webp"] }
 windows-future = "0.3"
+# Tests only: files that unpack to gigabytes.
+flate2 = "1"
 
 # --- bex-term ---------------------------------------------------------------
 
@@ -127,6 +130,12 @@ unicode-segmentation = "1"
 # --- feature UI crates ------------------------------------------------------
 
 # --- bex-app, bex-cli -------------------------------------------------------
+
+# hayro with limits on memory and time, and fonts by name: third_party/hayro.md says what is changed and how to update.
+[patch.crates-io]
+hayro = { path = "third_party/hayro" }
+hayro-syntax = { path = "third_party/hayro-syntax" }
+hayro-font = { path = "third_party/hayro-font" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
