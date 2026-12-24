@@ -43,7 +43,7 @@ impl Icons for GenericIcons {
         let known = self.known.clone();
         self.worker.post(move || {
             let shape = match of {
-                IconOf::Folder => Shape::Folder,
+                IconOf::Folder | IconOf::NetworkDrive { .. } => Shape::Folder,
                 IconOf::LinkArrow => Shape::Arrow,
                 IconOf::Extension(_) => Shape::Page,
                 IconOf::Item(path) if path.to_path_buf().is_dir() => Shape::Folder,
