@@ -1,8 +1,20 @@
 //! Drives, known folders and pins: what Home, This PC and the navigation pane show.
 
-use bex_core::{Location, error::Result, path::LocalPath};
-use bex_platform::{Drive, DriveKind, IconOf, KnownFolder, Registration, VolumeInfo, VolumeProbe};
+use std::collections::{HashMap, HashSet};
+
+use bex_core::{
+    Location,
+    backend::Backends,
+    error::{ErrorKind, Result},
+    path::LocalPath,
+};
+use bex_platform::{
+    Drive, DriveKind, IconOf, KnownFolder, OutsidePins, PinSource, Registration, VolumeInfo,
+    VolumeProbe,
+};
+use bex_settings::perf;
 use bex_ui::{IconName, IconSource};
+use bex_workbench::settings_rows_changed;
 use futures::{
     StreamExt as _,
     channel::{
@@ -15,6 +27,7 @@ use gpui::{AppContext as _, Context, Entity, SharedString, Task};
 use crate::{
     ahead::{Found, find_places},
     icons::{IconHandle, Icons},
+    pins::{Outside, Pinned, kept_by, one_list},
     shared::BrowserServices,
 };
 
@@ -65,21 +78,20 @@ pub(crate) struct Space {
     pub description: SharedString,
 }
 
-/// A folder that is pinned.
-#[derive(Clone)]
-pub(crate) struct Pinned {
-    pub location: Location,
-    pub name: SharedString,
-    /// The folder it is in, for Home.
-    pub inside: SharedString,
-    pub icon: IconHandle,
-    pub icon_large: IconHandle,
-}
-
 enum Answer {
     Loaded(Found),
     Volume(LocalPath, Result<VolumeInfo>),
     DrivesChanged,
+    Outside(PinSource, Result<Option<OutsidePins>>),
+    /// What pinned folders on the disks of this PC turned out to be, by [`Location::folder_key`].
+    Looked(Vec<(String, Option<Not>)>),
+}
+
+/// Why a pin does not lead to a folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Not {
+    There,
+    AFolder,
 }
 
 /// One for the process. Observe it to follow.
@@ -94,6 +106,10 @@ pub(crate) struct Places {
     /// The names of drives that were here and are not any more.
     gone: Vec<(LocalPath, SharedString)>,
     pinned: Vec<Pinned>,
+    outside: [Outside; 2],
+    /// Pins that lead to no folder, by [`Location::folder_key`]: seen on a disk of this PC, or when one was opened.
+    wrong: HashMap<String, Not>,
+    looking: Option<Task<()>>,
     /// Physical pixels in one of ours, as far as is known here: these icons are shared by all windows.
     scale: f32,
     /// The icons at the last redraw, to know when one has arrived.
@@ -150,6 +166,9 @@ impl Places {
             arrivals: 0,
             gone: Vec::new(),
             pinned: Vec::new(),
+            outside: [PinSource::Explorer, PinSource::Clover].map(Outside::new),
+            wrong: HashMap::new(),
+            looking: None,
             scale: 1.,
             shown: Vec::new(),
             answers,
@@ -205,8 +224,19 @@ impl Places {
                         same.unwrap_or_else(|| self.describe(drive, None, cx))
                     })
                     .collect();
+                // A server that was off may answer now. What is on this PC is looked at again below.
+                let far = |key: &String| {
+                    !self
+                        .pinned
+                        .iter()
+                        .any(|pin| pin.location.folder_key() == *key && self.is_here(&pin.location))
+                };
+                let far: HashSet<String> =
+                    self.wrong.keys().filter(|key| far(key)).cloned().collect();
+                self.wrong.retain(|key, _| !far.contains(key));
                 self.pins_changed(cx);
                 self.measure();
+                self.look_outside(cx);
             }
             Answer::Volume(root, info) => {
                 let Some(index) = self.drives.iter().position(|d| d.drive.root == root) else {
@@ -216,12 +246,36 @@ impl Places {
                     Ok(info) => {
                         let drive = self.drives[index].drive.clone();
                         self.drives[index] = self.describe(drive, Some(&info), cx);
+                        let drive = &self.drives[index].location;
+                        if self.pinned.iter().any(|pin| pin.location.is_same(drive)) {
+                            self.pins_changed(cx); // it is called like its drive
+                        }
                     }
                     // The name stays. A drive that does not answer never holds up the others.
                     Err(error) => log::debug!("{}: {error}", root.display()),
                 }
             }
             Answer::DrivesChanged => return self.load(cx),
+            Answer::Outside(of, pins) => {
+                if !self.outside_arrived(of, pins, cx) {
+                    return;
+                }
+                self.pins_changed(cx);
+                self.look_at_pins(cx);
+            }
+            Answer::Looked(pins) => {
+                let before = self.wrong.clone();
+                for (key, not) in pins {
+                    match not {
+                        Some(not) => _ = self.wrong.insert(key, not),
+                        None => _ = self.wrong.remove(&key),
+                    }
+                }
+                if self.wrong == before {
+                    return;
+                }
+                self.pins_changed(cx);
+            }
         }
         cx.notify();
     }
@@ -253,7 +307,7 @@ impl Places {
                 });
                 (glyph.clone(), glyph)
             }
-            _ => self.icon_pair(&drive.root, DRIVE_ICON, cx),
+            _ => self.icon_pair(IconOf::Item(drive.root.clone()), DRIVE_ICON, cx),
         };
         DriveInfo {
             location: Location::Local(drive.root.clone()),
@@ -274,15 +328,15 @@ impl Places {
     /// In the size of a list, and in the size of a tile on Home.
     fn icon_pair(
         &self,
-        path: &LocalPath,
+        of: IconOf,
         large: f32,
         cx: &mut Context<Self>,
     ) -> (IconHandle, IconHandle) {
         let pixels = |size: f32| (size * self.scale).round() as u32;
         self.icons.update(cx, |icons, _| {
             (
-                icons.get(IconOf::Item(path.clone()), pixels(16.)),
-                icons.get(IconOf::Item(path.clone()), pixels(large)),
+                icons.get(of.clone(), pixels(16.)),
+                icons.get(of, pixels(large)),
             )
         })
     }
@@ -308,7 +362,7 @@ impl Places {
                 .map(|mut drive| {
                     if drive.drive.kind != DriveKind::Network {
                         (drive.icon, drive.icon_large) =
-                            self.icon_pair(&drive.drive.root, DRIVE_ICON, cx);
+                            self.icon_pair(IconOf::Item(drive.drive.root.clone()), DRIVE_ICON, cx);
                     }
                     drive
                 })
@@ -365,24 +419,178 @@ impl Places {
         self.pinned.iter().any(|pin| pin.location.is_same(location))
     }
 
-    /// Adds a folder to the pins, or takes it away.
-    pub fn set_pinned(&mut self, location: &Location, pinned: bool, cx: &mut Context<Self>) {
-        let mut places: Vec<Location> =
-            self.pinned.iter().map(|pin| pin.location.clone()).collect();
-        places.retain(|place| !place.is_same(location));
-        if pinned {
-            places.push(location.clone());
+    /// Whether this person has Clover.
+    pub fn has_clover(&self) -> bool {
+        let clover = self.outside.iter().find(|o| o.of == PinSource::Clover);
+        clover.is_some_and(|clover| clover.is_there)
+    }
+
+    /// Asks File Explorer and Clover for their pins, if there is anything new, and whether the pinned folders are still
+    /// there: when the drives are known, and when a window comes to the front. There is no timer for it.
+    pub fn look_outside(&mut self, cx: &mut Context<Self>) {
+        if self.arrivals == 0 {
+            return; // The first window is still being made.
         }
-        let places = places.into_iter().map(Into::into).collect();
-        self.services
-            .state
-            .update(|state| state.pinned = Some(places));
+        let explorer_pins = self.services.settings.get().explorer_pins;
+        for outside in &mut self.outside {
+            // Clover is looked for in any case: Settings has a switch for it only where it is found.
+            if outside.asking || (outside.of == PinSource::Explorer && !explorer_pins) {
+                continue;
+            }
+            outside.asking = true;
+            let (answers, of) = (self.answers.clone(), outside.of);
+            self.services.platform.places.outside_pins(
+                of,
+                outside.version,
+                Box::new(move |pins| _ = answers.unbounded_send(Answer::Outside(of, pins))),
+            );
+        }
+        self.look_at_pins(cx);
+    }
+
+    /// Returns whether anything is different now.
+    fn outside_arrived(
+        &mut self,
+        of: PinSource,
+        found: Result<Option<OutsidePins>>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(outside) = self.outside.iter_mut().find(|outside| outside.of == of) else {
+            return false;
+        };
+        outside.asking = false;
+        let was_there = outside.is_there;
+        let (is_there, pins, version, trouble) = match found {
+            Ok(None) => return false,
+            Ok(Some(found)) => (true, found.pins, found.version, None),
+            Err(error) if error.kind() == ErrorKind::NotFound => (false, Vec::new(), None, None),
+            // It may be in use, or be written at the moment. What was known before stays until it can be read.
+            Err(error) => {
+                let trouble = Some(error.to_string());
+                if trouble != outside.trouble {
+                    log::warn!("the pins of {of:?} can't be read: {error}");
+                }
+                (true, std::mem::take(&mut outside.pins), None, trouble)
+            }
+        };
+        let changed = was_there != is_there || outside.pins != pins || trouble.is_some();
+        if changed && trouble.is_none() {
+            log::info!("{} pins of {of:?}", pins.len());
+            perf::mark(match of {
+                PinSource::Explorer => "pins of Explorer known",
+                PinSource::Clover => "pins of Clover known",
+            });
+        }
+        (outside.is_there, outside.pins) = (is_there, pins);
+        (outside.version, outside.trouble) = (version, trouble);
+        if was_there != is_there {
+            cx.defer(settings_rows_changed);
+        }
+        changed
+    }
+
+    /// Whether a place is on a disk in this PC, so that looking at it asks nobody else.
+    fn is_here(&self, location: &Location) -> bool {
+        let Location::Local(path) = location else {
+            return false;
+        };
+        let root = path.root();
+        !path.is_unc()
+            && self.drives.iter().any(|drive| {
+                drive.drive.root == root
+                    && matches!(drive.drive.kind, DriveKind::Fixed | DriveKind::Removable)
+            })
+    }
+
+    /// Looks whether the pinned folders on the disks of this PC are there. Those on other computers are never looked at:
+    /// a server that is off would hold it up for a minute. Whether they answer shows when somebody opens them.
+    fn look_at_pins(&mut self, cx: &mut Context<Self>) {
+        let pins = self.pinned.iter().map(|pin| &pin.location);
+        // Also what is left out now because it is a file.
+        let kept = self.outside.iter().flat_map(|outside| &outside.pins);
+        let kept: Vec<Location> = kept
+            .map(|pin| Location::Local(pin.folder.clone()))
+            .collect();
+        let here: HashMap<String, Location> = pins
+            .chain(&kept)
+            .filter(|at| self.is_here(at) && at.local().is_some_and(|path| !path.is_root()))
+            .map(|at| (at.folder_key(), at.clone()))
+            .collect();
+        if here.is_empty() {
+            return;
+        }
+        let (backends, answers) = (self.services.backends.clone(), self.answers.clone());
+        self.looking = Some(cx.background_spawn(async move {
+            let look = |(key, at)| (key, look_at(&at, &backends));
+            let looked = here.into_iter().map(look).collect();
+            answers.unbounded_send(Answer::Looked(looked)).ok();
+        }));
+    }
+
+    /// Somebody opened a folder. That tells whether it is there, also for one on another computer.
+    pub fn was_opened(&mut self, location: &Location, is_there: bool, cx: &mut Context<Self>) {
+        let key = location.folder_key();
+        if self.is_pinned(location) && self.wrong.contains_key(&key) == is_there {
+            if is_there {
+                self.wrong.remove(&key);
+            } else {
+                self.wrong.insert(key, Not::There);
+            }
+            self.pins_changed(cx);
+            cx.notify();
+        }
+    }
+
+    /// Settings were changed.
+    pub fn settings_changed(&mut self, cx: &mut Context<Self>) {
         self.pins_changed(cx);
+        self.look_outside(cx);
         cx.notify();
     }
 
-    fn pins_changed(&mut self, cx: &mut Context<Self>) {
-        let places: Vec<Location> = match &self.services.state.get().pinned {
+    /// Adds a folder to Bex's own pins, or takes it away. One that another program keeps too is hidden then, and the
+    /// answer says who that is.
+    pub fn set_pinned(
+        &mut self,
+        location: &Location,
+        pinned: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<PinSource> {
+        let before = self.own_pins();
+        let mut own = before.clone();
+        own.retain(|place| !place.is_same(location));
+        if pinned {
+            own.push(location.clone());
+        }
+        let keeper = kept_by(location, &self.outside).filter(|_| !pinned);
+        self.services.state.update(|state| {
+            if own != before {
+                state.pinned = Some(own.into_iter().map(Into::into).collect());
+            }
+            state.hidden_pins.retain(|place| !place.0.is_same(location));
+            if keeper.is_some() {
+                state.hidden_pins.push(location.clone().into());
+            }
+        });
+        self.pins_changed(cx);
+        self.look_at_pins(cx);
+        cx.notify();
+        keeper
+    }
+
+    /// Brings back every pin of another program that was unpinned here.
+    pub fn show_hidden(&mut self, cx: &mut Context<Self>) {
+        self.services
+            .state
+            .update(|state| state.hidden_pins.clear());
+        self.pins_changed(cx);
+        self.look_at_pins(cx);
+        cx.notify();
+    }
+
+    /// The folders that were pinned in Bex.
+    fn own_pins(&self) -> Vec<Location> {
+        match &self.services.state.get().pinned {
             Some(pinned) => pinned.iter().map(|place| place.0.clone()).collect(),
             None => [
                 KnownFolder::Desktop,
@@ -393,24 +601,39 @@ impl Places {
             .into_iter()
             .filter_map(|which| self.known(which).cloned().map(Location::Local))
             .collect(),
-        };
-        self.pinned = places
+        }
+    }
+
+    fn pins_changed(&mut self, cx: &mut Context<Self>) {
+        let settings = self.services.settings.get();
+        let shown = self.outside.iter().filter(|outside| match outside.of {
+            PinSource::Explorer => settings.explorer_pins,
+            PinSource::Clover => settings.clover_bookmarks,
+        });
+        let hidden = &self.services.state.get().hidden_pins;
+        let mut names = HashSet::new();
+        self.pinned = one_list(self.own_pins(), shown, hidden)
             .into_iter()
-            .map(|location| {
-                let (icon, icon_large) = match &location {
-                    Location::Local(path) if !path.is_unc() => {
-                        self.icon_pair(path, PINNED_ICON, cx)
-                    }
-                    _ => {
-                        let glyph = IconHandle::new(match location {
-                            Location::S3 { .. } => IconName::Cloud,
-                            _ => IconName::Folder,
-                        });
-                        (glyph.clone(), glyph)
-                    }
+            .filter_map(|line| {
+                let wrong = self.wrong.get(&line.location.folder_key());
+                if line.source.is_some() && wrong == Some(&Not::AFolder) {
+                    return None; // a bookmark can be of a file
+                }
+                let location = line.location;
+                let name = match line.name {
+                    Some(name) => name.into(),
+                    None => self.title(&location),
                 };
-                Pinned {
-                    name: location.title().into(),
+                let id = match names.insert(name.clone()) {
+                    true => name.clone(),
+                    false => location.to_string().into(),
+                };
+                let is_missing = |path: &LocalPath| !path.is_unc() && self.is_missing(&path.root());
+                let unavailable = wrong.is_some() || location.local().is_some_and(is_missing);
+                let (icon, icon_large) = self.pin_icons(&location, unavailable, cx);
+                Some(Pinned {
+                    id,
+                    name,
                     inside: location
                         .parent()
                         .map(|parent| parent.to_string())
@@ -419,8 +642,45 @@ impl Places {
                     location,
                     icon,
                     icon_large,
-                }
+                    source: line.source,
+                    group: line.group.map(Into::into),
+                    unavailable,
+                })
             })
             .collect();
+    }
+
+    /// The icon that a folder has of its own is only asked for on the disks of this PC. Everywhere else it is the usual
+    /// one: a server that is off must not be asked for a picture.
+    fn pin_icons(
+        &self,
+        location: &Location,
+        unavailable: bool,
+        cx: &mut Context<Self>,
+    ) -> (IconHandle, IconHandle) {
+        if let Location::S3 { .. } = location {
+            let glyph = IconHandle::new(IconName::Cloud);
+            return (glyph.clone(), glyph);
+        }
+        if let Some(drive) = self.drives.iter().find(|d| d.location.is_same(location)) {
+            return (drive.icon.clone(), drive.icon_large.clone());
+        }
+        let of = match location.local() {
+            Some(path) if !unavailable && self.is_here(location) => IconOf::Item(path.clone()),
+            _ => IconOf::Folder,
+        };
+        self.icon_pair(of, PINNED_ICON, cx)
+    }
+}
+
+/// Says what is wrong with a pin. Blocks as long as the disk does.
+fn look_at(at: &Location, backends: &Backends) -> Option<Not> {
+    match backends.for_location(at).and_then(|disk| disk.stat(at)) {
+        Ok(entry) if entry.kind.is_container() => None,
+        Ok(_) => Some(Not::AFolder),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::Offline) => {
+            Some(Not::There)
+        }
+        Err(_) => None, // it is there, whatever else is wrong with it
     }
 }

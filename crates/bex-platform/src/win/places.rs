@@ -22,9 +22,12 @@ use windows::{
 use super::{
     error,
     events::{self, Topic},
-    network, pcwstr, text,
+    network, pcwstr, shell, text,
 };
-use crate::{Changed, Drive, DriveKind, KnownFolder, Places, Registration, VolumeInfo};
+use crate::{
+    Changed, Drive, DriveKind, KnownFolder, OutsidePins, PinSource, PinsVersion, Places,
+    Registration, Reply, VolumeInfo,
+};
 
 /// Known folders and drives from Windows.
 pub struct WindowsPlaces;
@@ -108,6 +111,15 @@ impl Places for WindowsPlaces {
 
     fn on_network_changed(&self, changed: Changed) -> Result<Registration> {
         events::subscribe(Topic::Network, changed)
+    }
+
+    fn outside_pins(
+        &self,
+        of: PinSource,
+        known: Option<PinsVersion>,
+        reply: Reply<Option<OutsidePins>>,
+    ) {
+        shell::outside_pins(of, known, reply);
     }
 }
 

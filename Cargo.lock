@@ -654,6 +654,7 @@ dependencies = [
  "parking_lot 0.12.5",
  "png",
  "proptest",
+ "serde_json",
  "smallvec",
  "tempfile",
  "windows",

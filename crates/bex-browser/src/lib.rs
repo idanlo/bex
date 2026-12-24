@@ -46,6 +46,7 @@ mod messages;
 mod mouse;
 mod nav;
 mod network;
+mod pins;
 mod places;
 mod questions;
 mod rename;
@@ -104,4 +105,5 @@ pub fn init(services: BrowserServices, cx: &mut App) {
     set_default_tab(TabRequest::new(KIND), cx);
     setting_is_obeyed("confirm_recycle", cx);
     nav::register(cx);
+    pins::register(cx);
 }

@@ -545,6 +545,13 @@ impl FilesTab {
             self.slowly = None;
             self.slow = Slow::No;
         }
+        if finished {
+            let is_there = !matches!(listing.snapshot.state(), LoadState::Failed(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::Offline));
+            let at = listing.location().clone();
+            let places = Shared::of(cx).places.clone();
+            places.update(cx, |places, cx| places.was_opened(&at, is_there, cx));
+        }
         if finished || !empty {
             self.drop_old(cx);
         }

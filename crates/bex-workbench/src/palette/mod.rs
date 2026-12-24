@@ -279,15 +279,30 @@ impl Palette {
             };
             rows.push((row.found.score + TABS, row));
         }
-        let pinned = state.pinned.iter().flatten().map(|place| (place, PINNED));
-        let recent = state.recent_locations.iter().map(|place| (place, RECENT));
+        let pinned = match &Registry::get(cx).pinned_places {
+            Some(pinned) => pinned(cx),
+            None => {
+                let places = state.pinned.iter().flatten();
+                places
+                    .map(|place| (place.0.title().into(), place.0.clone()))
+                    .collect()
+            }
+        };
+        let pinned = pinned
+            .iter()
+            .map(|(name, place)| (Some(name), place, PINNED));
+        let recent = state.recent_locations.iter();
+        let recent = recent.map(|place| (None, &place.0, RECENT));
         let mut seen: Vec<&Location> = Vec::new();
-        for (place, weight) in pinned.chain(recent) {
-            if seen.contains(&&place.0) {
+        for (name, place, weight) in pinned.chain(recent) {
+            if seen.contains(&place) {
                 continue;
             }
-            seen.push(&place.0);
-            let folder = suggest_place(&place.0);
+            seen.push(place);
+            let mut folder = suggest_place(place);
+            if let Some(name) = name {
+                folder.name = name.clone();
+            }
             if let Some(found) = matching::find(text, &folder.name) {
                 rows.push((found.score + weight, folder_row(folder, Some(found))));
             }

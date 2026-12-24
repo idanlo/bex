@@ -1,6 +1,6 @@
 //! Home, Pinned and This PC in the navigation pane.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bex_core::Location;
 use bex_platform::IconOf;
@@ -16,7 +16,7 @@ use crate::{
     commands::{Subfolder, subfolders},
     context_menu::show_properties,
     icons::IconHandle,
-    network,
+    network, pins,
     places::Places,
     shared::Shared,
 };
@@ -41,6 +41,8 @@ struct Section {
     expanded: bool,
     /// By [`nav_key`]: the same for every row that shows a folder.
     open: HashMap<SharedString, Branch>,
+    /// The bookmark folders of Clover that are open.
+    groups: HashSet<SharedString>,
     folder_icon: IconHandle,
 }
 
@@ -57,12 +59,16 @@ pub(crate) fn register(cx: &mut App) {
                 places,
                 expanded,
                 open: HashMap::new(),
+                groups: HashSet::new(),
                 folder_icon: icons.update(cx, |icons, _| icons.get(IconOf::Folder, 16)),
             }
         });
         register_nav_section(order, section, cx);
     }
 }
+
+/// How the automation id of a bookmark folder starts.
+const GROUP: &str = "nav.pinned.group:";
 
 impl Kind {
     fn id(self) -> &'static str {
@@ -92,6 +98,43 @@ impl Section {
                 .collect();
         }
         node
+    }
+
+    /// The pinned folders. Those in a bookmark folder are inside a row of its name, which is closed at first.
+    fn pinned_rows(&self, places: &Places) -> Vec<NavNode> {
+        let mut rows: Vec<NavNode> = Vec::new();
+        let mut groups: HashMap<&SharedString, usize> = HashMap::new();
+        for pinned in places.pinned() {
+            let row = || {
+                let id = format!("nav.pinned:{}", pinned.id);
+                let mut node = NavNode::new(id, pinned.name.clone(), pinned.icon.source())
+                    .location(pinned.location.clone());
+                node.unavailable = pinned.unavailable;
+                if let Some(source) = pinned.source {
+                    node.source = Some(pins::source_text(source).into());
+                    node.description = Some(pinned.location.to_string().into());
+                }
+                self.with_children(node, &pinned.location)
+            };
+            let Some(group) = &pinned.group else {
+                rows.push(row());
+                continue;
+            };
+            let is_open = self.groups.contains(group);
+            let at = *groups.entry(group).or_insert_with(|| {
+                let id = format!("{GROUP}{group}");
+                let mut node = NavNode::new(id, group.clone(), self.folder_icon.source());
+                node.source = Some("Bookmark folder in Clover".into());
+                node.expanded = Some(is_open);
+                rows.push(node);
+                rows.len() - 1
+            });
+            if is_open {
+                let row = row();
+                rows[at].children.push(row);
+            }
+        }
+        rows
     }
 
     /// The place a row stands for.
@@ -137,17 +180,11 @@ impl NavSection for Section {
                 vec![NavNode::new("nav.home", "Home", IconName::Home).location(Location::Home)]
             }
             Kind::Pinned => {
-                let rows = places.pinned().iter().map(|pinned| {
-                    let id = format!("nav.pinned:{}", pinned.name);
-                    let node = NavNode::new(id, pinned.name.clone(), pinned.icon.source())
-                        .location(pinned.location.clone());
-                    self.with_children(node, &pinned.location)
-                });
                 vec![NavNode::header(
                     "nav.pinned",
                     "Pinned",
                     self.expanded,
-                    rows.collect(),
+                    self.pinned_rows(places),
                 )]
             }
             Kind::ThisPc => {
@@ -189,6 +226,12 @@ impl NavSection for Section {
                     state.closed_sections.push(id.to_string());
                 }
             });
+        } else if let Some(group) = id.strip_prefix(GROUP) {
+            if expanded {
+                self.groups.insert(group.to_owned().into());
+            } else {
+                self.groups.remove(group);
+            }
         } else if let Some(location) = self.find(id, cx) {
             if expanded {
                 self.open_branch(location, cx);
@@ -207,10 +250,11 @@ impl NavSection for Section {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(location) = self.find(id, cx) {
-            workbench.update(cx, |workbench, cx| {
-                workbench.open_location(location, None, open_in, window, cx);
-            });
+        if let Some(group) = id.strip_prefix(GROUP) {
+            let is_open = self.groups.contains(group);
+            self.set_expanded(id, !is_open, window, cx);
+        } else if let Some(location) = self.find(id, cx) {
+            pins::open(location, open_in, workbench, window, cx);
         }
     }
 
@@ -269,7 +313,7 @@ impl NavSection for Section {
         let drives = self.places.read(cx).drives();
         entries.extend(network::disconnect_entry(&location, drives));
         let pinned = self.places.read(cx).is_pinned(&location);
-        let (places, at) = (self.places.clone(), location.clone());
+        let at = location.clone();
         entries.push(MenuEntry::Separator);
         let (id, name, icon) = if pinned {
             ("unpin", "Unpin", IconName::Unpin)
@@ -279,9 +323,7 @@ impl NavSection for Section {
         entries.push(
             MenuItem::new(id, name)
                 .icon(icon)
-                .on_choose(move |_, cx| {
-                    places.update(cx, |places, cx| places.set_pinned(&at, !pinned, cx));
-                })
+                .on_choose(move |_, cx| pins::set_pinned(&at, !pinned, cx))
                 .into(),
         );
         if let Location::Local(path) = &location {

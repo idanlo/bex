@@ -1,0 +1,249 @@
+//! The pinned folders: Bex's own, then those that are pinned in File Explorer, then the bookmarks of Clover.
+//!
+//! What the other two keep is only read. Unpinning one of theirs hides it in Bex and leaves it where it is.
+
+use std::collections::HashSet;
+
+use bex_core::Location;
+use bex_platform::{OutsidePin, PinSource, PinsVersion};
+use bex_settings::Place;
+use bex_workbench::{
+    AppSettings, Dialog, DialogAnswer, OpenIn, SettingRow, SettingsSection, Workbench,
+    register_pinned_places, register_settings_rows, settings_rows_changed, show_dialog,
+};
+use gpui::{App, Entity, SharedString, Window};
+
+use crate::{icons::IconHandle, shared::Shared};
+
+/// A folder that is pinned.
+#[derive(Clone)]
+pub(crate) struct Pinned {
+    /// Its name, or its whole path when another one before it has the same name. For automation ids.
+    pub id: SharedString,
+    pub location: Location,
+    pub name: SharedString,
+    /// The folder it is in, for Home.
+    pub inside: SharedString,
+    pub icon: IconHandle,
+    pub icon_large: IconHandle,
+    /// Who keeps it, if that isn't Bex.
+    pub source: Option<PinSource>,
+    /// The bookmark folder it is in.
+    pub group: Option<SharedString>,
+    /// It is gone, or did not answer the last time.
+    pub unavailable: bool,
+}
+
+/// The words for where a pin comes from.
+pub(crate) fn source_text(source: PinSource) -> &'static str {
+    match source {
+        PinSource::Explorer => "Pinned in File Explorer",
+        PinSource::Clover => "Bookmarked in Clover",
+    }
+}
+
+/// What another program keeps, as far as it is known.
+pub(crate) struct Outside {
+    pub of: PinSource,
+    /// The person has that program.
+    pub is_there: bool,
+    pub pins: Vec<OutsidePin>,
+    pub version: Option<PinsVersion>,
+    /// It is being asked.
+    pub asking: bool,
+    /// Why it couldn't be read the last time. Said once in the log and not with every look.
+    pub trouble: Option<String>,
+}
+
+impl Outside {
+    pub fn new(of: PinSource) -> Self {
+        Self {
+            of,
+            is_there: false,
+            pins: Vec::new(),
+            version: None,
+            asking: false,
+            trouble: None,
+        }
+    }
+
+    fn has(&self, location: &Location) -> bool {
+        let folder = location.local();
+        folder.is_some_and(|folder| self.pins.iter().any(|pin| pin.folder.is_same(folder)))
+    }
+}
+
+/// Who else keeps a folder.
+pub(crate) fn kept_by(location: &Location, outside: &[Outside]) -> Option<PinSource> {
+    let keeper = outside.iter().find(|outside| outside.has(location));
+    keeper.map(|outside| outside.of)
+}
+
+/// A line of the one list, before it has an icon.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Line {
+    pub location: Location,
+    pub name: Option<String>,
+    pub source: Option<PinSource>,
+    pub group: Option<String>,
+}
+
+/// Puts the lists behind one another. The same folder is only in it once, and what is `hidden` only if it is Bex's own.
+pub(crate) fn one_list<'a>(
+    own: Vec<Location>,
+    outside: impl IntoIterator<Item = &'a Outside>,
+    hidden: &[Place],
+) -> Vec<Line> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut lines: Vec<Line> = own
+        .into_iter()
+        .filter(|location| seen.insert(location.folder_key()))
+        .map(|location| Line {
+            location,
+            name: None,
+            source: None,
+            group: None,
+        })
+        .collect();
+    seen.extend(hidden.iter().map(|place| place.0.folder_key()));
+    for program in outside {
+        for pin in &program.pins {
+            let location = Location::Local(pin.folder.clone());
+            if seen.insert(location.folder_key()) {
+                lines.push(Line {
+                    location,
+                    name: pin.name.clone(),
+                    source: Some(program.of),
+                    group: pin.group.clone(),
+                });
+            }
+        }
+    }
+    lines
+}
+
+/// Pins a folder, or takes it away, and says so when that is not all there is to it.
+pub(crate) fn set_pinned(location: &Location, pinned: bool, cx: &mut App) {
+    let shared = Shared::of(cx);
+    let (places, work) = (shared.places.clone(), shared.work.clone());
+    let (name, kept_by) = places.update(cx, |places, cx| {
+        let pin = places
+            .pinned()
+            .iter()
+            .find(|pin| pin.location.is_same(location));
+        let name = pin.map_or_else(|| places.title(location), |pin| pin.name.clone());
+        (name, places.set_pinned(location, pinned, cx))
+    });
+    settings_rows_changed(cx);
+    if let Some(program) = kept_by {
+        let stays = match program {
+            PinSource::Explorer => "It stays pinned in File Explorer.",
+            PinSource::Clover => "It stays in Clover's bookmarks.",
+        };
+        let text = format!("“{name}” is hidden in Bex only. {stays}");
+        work.update(cx, |work, cx| work.tell(text.into(), cx));
+    }
+}
+
+/// Opens a pinned folder. One that is known to be gone is asked about first.
+pub(crate) fn open(
+    location: Location,
+    open_in: OpenIn,
+    workbench: &Entity<Workbench>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let places = Shared::of(cx).places.read(cx);
+    let gone = places
+        .pinned()
+        .iter()
+        .find(|pin| pin.unavailable && pin.location.is_same(&location));
+    let Some(name) = gone.map(|pin| pin.name.clone()) else {
+        return workbench.update(cx, |workbench, cx| {
+            workbench.open_location(location, None, open_in, window, cx);
+        });
+    };
+    let workbench = workbench.downgrade();
+    let title = format!("“{name}” isn't available.");
+    let dialog = Dialog::new("pin_gone", title, "Try again")
+        .message(location.to_string())
+        .secondary("Unpin")
+        .on_answer(move |answer, window, cx| match answer {
+            DialogAnswer::Primary => {
+                workbench
+                    .update(cx, |workbench, cx| {
+                        workbench.open_location(location, None, open_in, window, cx);
+                    })
+                    .ok();
+            }
+            DialogAnswer::Secondary => set_pinned(&location, false, cx),
+            DialogAnswer::Cancel => {}
+        });
+    show_dialog(dialog, window, cx);
+}
+
+/// Adds the lines in Settings, tells the palette, and looks for changes when a window comes to the front.
+pub(crate) fn register(cx: &mut App) {
+    register_settings_rows(SettingsSection::Files, settings_rows, cx);
+    register_pinned_places(
+        |cx| {
+            let places = Shared::of(cx).places.read(cx);
+            let pinned = places.pinned().iter();
+            pinned
+                .map(|pin| (pin.name.clone(), pin.location.clone()))
+                .collect()
+        },
+        cx,
+    );
+    cx.observe_new::<Workbench>(|_, window, cx| {
+        let Some(window) = window else { return };
+        cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                let places = Shared::of(cx).places.clone();
+                places.update(cx, |places, cx| places.look_outside(cx));
+            }
+        })
+        .detach();
+    })
+    .detach();
+}
+
+fn settings_rows(cx: &App) -> Vec<SettingRow> {
+    let settings = AppSettings::get(cx);
+    let mut rows = vec![
+        SettingRow::new("explorerpins", "Show folders pinned in File Explorer")
+            .explanation("Bex only reads them. Unpinning one in Bex leaves it in File Explorer.")
+            .switch(settings.explorer_pins, |on, _, cx| {
+                AppSettings::update(cx, |settings| settings.explorer_pins = on);
+            }),
+    ];
+    if Shared::of(cx).places.read(cx).has_clover() {
+        rows.push(
+            SettingRow::new("cloverbookmarks", "Show Clover bookmarks")
+                .explanation("The bookmarks that are folders. Bex never changes them.")
+                .switch(settings.clover_bookmarks, |on, _, cx| {
+                    AppSettings::update(cx, |settings| settings.clover_bookmarks = on);
+                }),
+        );
+    }
+    let hidden = Shared::of(cx).services.state.get().hidden_pins.len();
+    if hidden > 0 {
+        let text = match hidden {
+            1 => "1 folder that you unpinned in Bex is still kept by File Explorer or Clover."
+                .to_owned(),
+            _ => format!(
+                "{hidden} folders that you unpinned in Bex are still kept by File Explorer or Clover."
+            ),
+        };
+        rows.push(
+            SettingRow::new("hiddenpins", "Hidden pinned folders")
+                .explanation(text)
+                .button("hiddenpins.show", "Show again", |_, cx| {
+                    let places = Shared::of(cx).places.clone();
+                    places.update(cx, |places, cx| places.show_hidden(cx));
+                    settings_rows_changed(cx);
+                }),
+        );
+    }
+    rows
+}
