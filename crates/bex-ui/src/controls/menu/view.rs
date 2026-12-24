@@ -2,10 +2,11 @@ use std::{ops::Range, rc::Rc, time::Duration};
 
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, DismissEvent, Div,
-    Entity, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement as _, IntoElement,
-    KeyDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, Render, Role, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    Toggled, Window, anchored, div, point, prelude::FluentBuilder as _, px, size,
+    Entity, EventEmitter, FocusHandle, Focusable, Global, HoverListenerMode,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseMoveEvent, ParentElement as _, Pixels,
+    Point, Render, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, Toggled, Window, anchored, div, point,
+    prelude::FluentBuilder as _, px, size,
 };
 
 use crate::{
@@ -1075,6 +1076,8 @@ impl Render for Menu {
                     .track_focus(&self.focus_handle)
                     .occlude()
                     .on_mouse_move(cx.listener(Self::on_mouse_move))
+                    // A key must not count as the pointer leaving: the arrows go on from the item under it.
+                    .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
                     .on_hover(cx.listener(|menu, hovered, _, cx| menu.on_hover(*hovered, cx)))
                     .relative()
                     .min_w(self.min_width)
