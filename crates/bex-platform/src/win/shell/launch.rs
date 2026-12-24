@@ -29,7 +29,7 @@ use windows::{
 };
 
 use super::{
-    super::{error, pcwstr, text},
+    super::{error, pcwstr, programs::why_not, text},
     items::{Group, ItemId, about, shell_name, window, window_or_none},
 };
 use crate::{App, OpenAs, Owner};
@@ -46,7 +46,8 @@ pub fn open(owner: Owner, path: &LocalPath, how: OpenAs) -> Result<()> {
         OpenAs::Choose => choose(owner, path),
         OpenAs::With(app) => return open_with(path, &app),
     };
-    result.map_err(about(path))
+    let at = Location::Local(path.clone());
+    result.map_err(|e| why_not(e).at(&at))
 }
 
 fn execute(owner: Owner, path: &LocalPath, verb: PCWSTR) -> windows::core::Result<()> {
