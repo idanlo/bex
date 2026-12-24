@@ -7,7 +7,7 @@ use std::{
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
     },
 };
 
@@ -19,8 +19,8 @@ use crate::api::{ByteSource, Cancel, Fail, Identity, Reach};
 
 /// Opens the bytes of one listed item. Blocks.
 ///
-/// A file that is only in the cloud is not touched: that is [`Fail::Blocked`]`("placeholder")`, decided from the listing
-/// alone. With `asked` the person has said that it may be read, downloaded, and read whole; the source then claims to be
+/// A file or folder that is only in the cloud is not touched: that is [`Fail::Blocked`]`("placeholder")`. The listing
+/// says so, or the file itself once it is open, if it has gone there since. With `asked` the person has said that it may be read, downloaded, and read whole; the source then claims to be
 /// [`Reach::Local`] so that no provider holds back.
 pub fn open(
     backends: &Backends,
@@ -30,6 +30,10 @@ pub fn open(
     asked: bool,
 ) -> Result<Arc<dyn ByteSource>, Fail> {
     let backend = backends.for_location(at)?;
+    // Before the folders: listing one that is only in the cloud asks the provider for it too.
+    if entry.attrs.is_dehydrated() && !asked {
+        return Err(Fail::Blocked("placeholder"));
+    }
     if entry.kind.is_container() {
         return Ok(Arc::new(FolderSource {
             reach: blocks.reach(&backend, at, asked),
@@ -40,12 +44,10 @@ pub fn open(
     if entry.attrs.contains(Attrs::APP_ALIAS) {
         return Err(Fail::Unsupported); // opening one fails: there is nothing in it
     }
-    if entry.attrs.is_dehydrated() && !asked {
-        return Err(Fail::Blocked("placeholder"));
-    }
     let reach = blocks.reach(&backend, at, asked);
     Ok(match at {
-        Location::Local(path) => Arc::new(FileSource::open(path.to_path_buf(), reach)?),
+        Location::Local(path) if asked => Arc::new(FileSource::open(path.to_path_buf(), reach)?),
+        Location::Local(path) => Arc::new(FileSource::open_unasked(path.to_path_buf(), reach)?),
         // An archive has to unpack everything before the part that is asked for, so asking for parts again and again
         // would never end.
         Location::Archive { .. } => Arc::new(SpoolSource {
@@ -54,6 +56,7 @@ pub fn open(
             len: entry.size,
             reach,
             state: Mutex::default(),
+            held: AtomicUsize::new(0),
         }),
         _ => Arc::new(BlockSource {
             id: Arc::new(identity(at, entry)),
@@ -65,13 +68,18 @@ pub fn open(
     })
 }
 
-/// Which file a listed item is. What tells its versions apart is the size and the time in the listing.
+/// Which file a listed item is. What tells its versions apart is the size and the time in the listing, and the name of
+/// the version where the storage has one.
 pub(crate) fn identity(at: &Location, entry: &Entry) -> Identity {
     Identity {
         location: at.clone(),
         len: entry.size,
         modified: entry.modified,
-        version: None,
+        version: entry
+            .extra
+            .as_ref()
+            .and_then(|extra| extra.version.as_deref())
+            .map(Arc::from),
     }
 }
 
@@ -210,9 +218,12 @@ impl BlockSource {
     /// Gets blocks that aren't kept, in one request.
     fn fetch(&self, blocks: Range<u64>, cancel: &Cancel) -> io::Result<Arc<[u8]>> {
         let range = blocks.start * BLOCK..(blocks.end * BLOCK).min(self.id.len);
-        let mut reader = self
-            .backend
-            .open_read(&self.id.location, Some(range.clone()))?;
+        let at = &self.id.location;
+        // The parts of a file come at different times. They must not be of different files.
+        let mut reader = match &self.id.version {
+            Some(version) => self.backend.open_version(at, version, Some(range.clone())),
+            None => self.backend.open_read(at, Some(range.clone())),
+        }?;
         let mut first = None;
         for block in blocks {
             let size = (range.end - block * BLOCK).min(BLOCK) as usize;
@@ -292,6 +303,8 @@ pub struct SpoolSource {
     len: u64,
     reach: Reach,
     state: Mutex<Spool>,
+    /// Bytes in `state`, for whoever can't wait until a read is done.
+    held: AtomicUsize,
 }
 
 #[derive(Default)]
@@ -346,10 +359,12 @@ impl ByteSource for SpoolSource {
                 other => other,
             };
             bytes.truncate(start + *read.as_ref().unwrap_or(&0));
+            self.held.store(bytes.capacity(), Relaxed);
             *ended = read.map_err(for_read)? == 0;
         }
-        if *ended {
-            *reader = None;
+        if *ended && reader.take().is_some() {
+            bytes.shrink_to_fit(); // it grew by doubling
+            self.held.store(bytes.capacity(), Relaxed);
         }
         let from = (offset as usize).min(bytes.len());
         let count = (bytes.len() - from).min(buf.len());
@@ -368,8 +383,17 @@ impl ByteSource for SpoolSource {
             drop(reader);
             if !state.ended {
                 state.bytes = Vec::new();
+                self.held.store(0, Relaxed);
             }
         }
+    }
+
+    fn held_bytes(&self) -> usize {
+        self.held.load(Relaxed)
+    }
+
+    fn keeps_what_it_reads(&self) -> bool {
+        true
     }
 }
 
@@ -409,7 +433,7 @@ impl ByteSource for FolderSource {
 mod tests {
     use super::*;
     use bex_core::{
-        Caps,
+        Caps, Kind,
         location::Scheme,
         testing::{MemBackend, Op},
     };
@@ -512,6 +536,31 @@ mod tests {
             assert!(got == content[offset as usize..end]);
         }
         assert_eq!(store.calls(Op::OpenRead), 1);
+        // The cache has to know about them.
+        assert!(source.keeps_what_it_reads());
+        assert!(source.held_bytes() >= 499_990);
+        source.release();
+        assert_eq!(source.read_up_to(10, 5, &cancel).unwrap(), content[10..15]);
+    }
+
+    #[test]
+    fn parts_are_of_one_version() {
+        let at = place("s3://bucket/a.bin");
+        let content = bytes(3_000_000);
+        let (store, backends) = remote(&at, &content);
+        let mut entry = store.stat(&at).unwrap();
+        entry.extra = Some(Arc::new(bex_core::entry::Extra {
+            version: Some("an older one".into()),
+            ..Default::default()
+        }));
+        assert_eq!(
+            identity(&at, &entry).version.as_deref(),
+            Some("an older one")
+        );
+        let source = open(&backends, &BlockCache::default(), &at, &entry, false).unwrap();
+        // What the store has now isn't what was listed, so nothing of it is shown as that.
+        let mixed = source.read_up_to(0, 10, &Cancel::new());
+        assert!(matches!(mixed.map_err(Fail::from), Err(Fail::Io(_))));
     }
 
     #[test]
@@ -523,6 +572,10 @@ mod tests {
         let blocks = BlockCache::default();
         let refused = open(&backends, &blocks, &at, &entry, false);
         assert!(matches!(refused, Err(Fail::Blocked("placeholder"))));
+        entry.kind = Kind::Folder;
+        let refused = open(&backends, &blocks, &at, &entry, false);
+        assert!(matches!(refused, Err(Fail::Blocked("placeholder"))));
+        assert!(open(&backends, &blocks, &at, &entry, true).is_ok());
         assert_eq!(store.calls(Op::OpenRead), 0);
     }
 }

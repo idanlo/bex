@@ -2,7 +2,7 @@
 
 mod archives;
 mod folder;
-mod names;
+pub(crate) mod names;
 
 use std::{
     collections::HashMap,
@@ -254,7 +254,11 @@ impl TreeDoc for Listing {
     }
 
     fn byte_len(&self) -> usize {
-        self.nodes.len() * (size_of::<TreeNode>() + 48)
+        // With their names.
+        let nodes = self.nodes.len() * (size_of::<TreeNode>() + 48);
+        let numbers = (self.order.len() + self.starts.len()) * size_of::<u32>();
+        let asked: usize = self.asked.lock().values().map(|c| size_of_val(&**c)).sum();
+        nodes + numbers + asked
     }
 }
 

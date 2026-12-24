@@ -2,292 +2,144 @@
 //!
 //! SmartScreen and Office's Protected View only work for extracted files if they get the mark of their archive.
 
-use std::{
-    ffi::OsString,
-    fs, io,
-    path::{Path, PathBuf},
-};
+use bex_core::{error::Result, location::Location, name::NameRef, path::LocalPath};
+use bex_platform::ZoneMark;
 
-use bex_core::{location::Location, name::NameRef};
-
-/// Which extracted files get the mark of an archive that has one.
+/// Which extracted files get the mark of an archive that came from the internet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ZonePolicy {
-    /// None.
+    /// None. For a person who has said that the archive can be trusted.
     None,
-    /// Files that can run or carry macros: programs, scripts, shortcuts, Office documents, disk images, archives.
-    /// Marking the others as well would cost a second file creation for each and protect nobody.
-    #[default]
+    /// All but plain text, pictures, sound and video, which can do no harm when they are opened. Faster for thousands of
+    /// small files of these kinds, because Windows Defender looks at a file once more for its mark.
     Risky,
     /// All of them, as Explorer does.
+    #[default]
     All,
 }
 
 /// The mark of an archive, to be passed on.
 #[derive(Debug)]
 pub(crate) struct Zone {
-    stream: Vec<u8>,
+    mark: ZoneMark,
     policy: ZonePolicy,
 }
 
-/// A mark is a few lines. Whatever is longer is something else.
-const LONGEST: u64 = 64 * 1024;
-
-fn stream_of(file: &Path) -> PathBuf {
-    let mut path = OsString::from(file);
-    path.push(":Zone.Identifier");
-    path.into()
-}
-
 impl Zone {
-    /// The mark of an archive file, or of the file on the disk that it is inside of.
+    /// The mark of an archive file, or of the file that it is inside of. Whatever comes from S3 comes from the internet.
     pub fn of(mut archive: &Location, policy: ZonePolicy) -> Option<Self> {
-        while let Location::Archive { file, .. } = archive {
-            archive = file;
-        }
-        let Location::Local(path) = archive else {
-            return None;
-        };
         if policy == ZonePolicy::None {
             return None;
         }
-        let path = stream_of(&path.to_path_buf());
-        let size = fs::metadata(&path).ok()?.len();
-        let stream = (size <= LONGEST).then(|| fs::read(&path).ok()).flatten()?;
-        // 3 is the internet, 4 sites that are known to be bad. The others are this computer and the local network.
-        (zone_id(&stream)? >= 3).then_some(Self { stream, policy })
+        while let Location::Archive { file, .. } = archive {
+            archive = file;
+        }
+        let mark = match archive {
+            Location::Local(path) => ZoneMark::read(path).unwrap_or_else(|e| {
+                log::warn!("cannot tell whether an archive is from the internet: {e}");
+                None
+            }),
+            Location::S3 { .. } => Some(ZoneMark::internet()),
+            _ => None,
+        };
+        let mark = mark.filter(ZoneMark::is_blocked)?;
+        Some(Self { mark, policy })
     }
 
     pub fn applies_to(&self, name: &str) -> bool {
         match self.policy {
             ZonePolicy::None => false,
-            ZonePolicy::Risky => is_risky(name),
+            ZonePolicy::Risky => !is_harmless(name),
             ZonePolicy::All => true,
         }
     }
 
-    pub fn mark(&self, file: &Path) -> io::Result<()> {
-        fs::write(stream_of(file), &self.stream)
+    pub fn mark(&self, file: &LocalPath) -> Result<()> {
+        self.mark.write(file)
     }
 }
 
-fn zone_id(stream: &[u8]) -> Option<u32> {
-    let text = String::from_utf8_lossy(stream);
-    text.lines().find_map(|line| {
-        let (key, value) = line.split_once('=')?;
-        let right = key.trim().eq_ignore_ascii_case("ZoneId");
-        right.then(|| value.trim().parse().ok()).flatten()
-    })
-}
-
-/// Sorted, because it is searched that way.
-const RISKY: [&str; 118] = [
-    "7z",
-    "a3x",
-    "ace",
-    "ade",
-    "adp",
-    "ahk",
-    "appinstaller",
-    "application",
-    "appref-ms",
-    "appx",
-    "appxbundle",
-    "arj",
-    "asp",
-    "aspx",
-    "bas",
-    "bat",
-    "bz2",
-    "cab",
-    "cer",
-    "chm",
-    "cmd",
-    "com",
-    "cpl",
-    "crt",
-    "csh",
-    "diagcab",
-    "dll",
-    "doc",
-    "docm",
-    "docx",
-    "dot",
-    "dotm",
-    "dotx",
-    "drv",
-    "exe",
-    "fxp",
-    "gadget",
-    "gz",
-    "hlp",
-    "hta",
-    "htm",
-    "html",
-    "img",
-    "inf",
-    "ins",
-    "iso",
-    "isp",
-    "jar",
-    "jnlp",
-    "js",
-    "jse",
-    "ksh",
-    "library-ms",
-    "lnk",
-    "lzh",
-    "mad",
-    "maf",
-    "mam",
-    "maq",
-    "mar",
-    "mdb",
-    "mde",
-    "mht",
-    "mhtml",
-    "msc",
-    "msi",
-    "msix",
-    "msixbundle",
-    "msp",
-    "mst",
-    "ocx",
-    "one",
-    "ops",
-    "pcd",
-    "pif",
-    "potm",
-    "potx",
-    "ppam",
-    "pps",
-    "ppsm",
-    "ppsx",
-    "ppt",
-    "pptm",
-    "pptx",
-    "prg",
-    "ps1",
-    "psc1",
-    "psd1",
-    "psm1",
-    "py",
-    "pyw",
-    "rar",
-    "rdp",
-    "reg",
-    "rtf",
-    "scf",
-    "scr",
-    "sct",
-    "search-ms",
-    "settingcontent-ms",
-    "shb",
-    "svg",
-    "sys",
-    "tar",
-    "tgz",
-    "url",
-    "vb",
-    "vbe",
-    "vbs",
-    "vhd",
-    "vhdx",
-    "website",
-    "ws",
-    "wsf",
-    "xls",
-    "xlsm",
-    "xlsx",
-    "zip",
+/// What Windows only ever shows or plays. Sorted, because it is searched that way.
+///
+/// A list of what is dangerous would be wrong as soon as somebody installs one more program, so this is the other way
+/// around, and whoever is in doubt is not on it: `csv` starts Excel, `pdf` and `svg` can carry scripts, `py` and `js`
+/// run, and Visual Studio asks before it builds a marked project.
+const HARMLESS: [&str; 44] = [
+    "aac", "avi", "avif", "bmp", "c", "cc", "cpp", "cs", "css", "cxx", "flac", "gif", "go", "h",
+    "heic", "hpp", "java", "jpeg", "jpg", "json", "jsonl", "kt", "log", "m4a", "m4v", "md", "mkv",
+    "mov", "mp3", "mp4", "ogg", "opus", "png", "rs", "scss", "swift", "tif", "tiff", "toml", "txt",
+    "wav", "webm", "webp", "yaml",
 ];
 
-/// Whether opening a file of this name can do more than show it.
-fn is_risky(name: &str) -> bool {
-    /// Excel, Access and zstd have too many to list.
-    const STARTS: [&str; 3] = ["xl", "accd", "zst"];
+fn is_harmless(name: &str) -> bool {
     let extension = NameRef::new(name).extension();
     let extension = String::from_utf8_lossy(extension).to_ascii_lowercase();
-    RISKY.binary_search(&extension.as_str()).is_ok()
-        || STARTS.iter().any(|start| extension.starts_with(start))
-        || extension == "xz"
+    HARMLESS.binary_search(&extension.as_str()).is_ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bex_core::path::LocalPath;
+    use bex_core::location::ConnId;
     use std::sync::Arc;
 
     #[test]
-    fn risky_names() {
+    fn only_names_that_are_known_are_harmless() {
+        assert!(HARMLESS.is_sorted());
+        for name in ["photo.jpg", "NOTES.TXT", "main.rs", "a.exe.log", "song.mp3"] {
+            assert!(is_harmless(name), "{name}");
+        }
         for name in [
             "setup.exe",
-            "SETUP.EXE",
             "a.b.js",
             "x.lnk",
             "plan.docx",
             "macros.xlsb",
             "disk.iso",
             "inner.zip",
-            "logs.tar.gz",
-            "x.wsf",
-            "a.7z",
-            "page.html",
-            "a.xz",
-        ] {
-            assert!(is_risky(name), "{name}");
-        }
-        assert!(RISKY.is_sorted());
-        for name in [
-            "photo.jpg",
-            "notes.txt",
-            "exe",
-            "readme.md",
-            "song.mp3",
+            "a.csv",
             "a.pdf",
+            "a.svg",
+            "a.reg",
+            "a.one",
+            "a.wll",
+            "a.whatever",
+            "txt",
             "x",
             "",
+            "a.txt.",
+            "a.txt ",
         ] {
-            assert!(!is_risky(name), "{name}");
+            assert!(!is_harmless(name), "{name}");
         }
     }
 
     #[test]
-    fn marks_are_read_and_passed_on() {
-        // Where files have no streams this makes a second file, which is as good for the test.
-        let temp = tempfile::tempdir().unwrap();
-        let archive = LocalPath::from_path(&temp.path().join("a.zip")).unwrap();
-        fs::write(archive.to_path_buf(), "").unwrap();
-        let at = Location::Local(archive.clone());
+    fn which_archives_have_a_mark() {
+        let s3 = Location::S3 {
+            conn: ConnId::new("c"),
+            bucket: "b".into(),
+            key: "a.zip".into(),
+        };
         let inside = Location::Archive {
-            file: Arc::new(at.clone()),
+            file: Arc::new(s3.clone()),
             inner: "x/b.zip".into(),
         };
-        assert!(Zone::of(&at, ZonePolicy::All).is_none());
-        for (text, marked) in [
-            (
-                "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=about:internet\r\n",
-                true,
-            ),
-            ("[ZoneTransfer]\r\nzoneid = 4", true),
-            ("[ZoneTransfer]\r\nZoneId=0\r\n", false),
-            ("", false),
-        ] {
-            fs::write(stream_of(&archive.to_path_buf()), text).unwrap();
-            for at in [&at, &inside] {
-                let zone = Zone::of(at, ZonePolicy::Risky);
-                assert_eq!(zone.is_some(), marked, "{text}");
-                assert!(Zone::of(at, ZonePolicy::None).is_none());
-            }
+        for at in [&s3, &inside] {
+            assert!(Zone::of(at, ZonePolicy::None).is_none());
+            let zone = Zone::of(at, ZonePolicy::Risky).unwrap();
+            assert!(zone.applies_to("a.exe") && !zone.applies_to("a.jpg"));
+            let zone = Zone::of(at, ZonePolicy::default()).unwrap();
+            assert!(zone.applies_to("a.exe") && zone.applies_to("a.jpg"));
         }
-        fs::write(stream_of(&archive.to_path_buf()), "ZoneId=3").unwrap();
-        let zone = Zone::of(&at, ZonePolicy::All).unwrap();
-        assert!(zone.applies_to("photo.jpg"));
-        let file = temp.path().join("photo.jpg");
-        fs::write(&file, "x").unwrap();
-        zone.mark(&file).unwrap();
-        assert_eq!(fs::read(stream_of(&file)).unwrap(), b"ZoneId=3");
-        assert_eq!(fs::read(&file).unwrap(), b"x");
+        let temp = tempfile::tempdir().unwrap();
+        let file = LocalPath::from_path(&temp.path().join("a.zip")).unwrap();
+        std::fs::write(file.to_path_buf(), "").unwrap();
+        let local = Location::Local(file.clone());
+        assert!(Zone::of(&local, ZonePolicy::All).is_none());
+        // Only Windows can keep marks.
+        if ZoneMark::internet().write(&file).is_ok() {
+            assert!(Zone::of(&local, ZonePolicy::All).is_some());
+        }
     }
 }

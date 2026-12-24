@@ -63,12 +63,12 @@ mod tar;
 #[cfg(test)]
 mod tests;
 mod tree;
+mod xz;
 mod zip;
 mod zone;
 
 pub use archives::{ArchiveInfo, Archives};
 pub use create::{CreateOptions, Created, zip_name};
-pub use error::is_damaged;
 pub use format::{Codec, Format};
 pub use names::Encoding;
 pub use options::{Answers, Ask, Conflict, ExtractOptions, Layout, Resolution, Summary};

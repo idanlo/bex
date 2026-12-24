@@ -2,26 +2,25 @@
 
 use std::io;
 
-use bex_core::error::{Error, ErrorKind};
-
-/// Windows' own code for "the file is damaged", which [`Error::code`] documents.
-const FILE_CORRUPT: u32 = 1392;
+use bex_core::error::{Error, Reason};
 
 /// The archive, or one file in it, doesn't hold what it says.
 pub(crate) fn damaged(why: impl Into<String>) -> Error {
-    Error::new(ErrorKind::Other)
-        .with_code(FILE_CORRUPT)
-        .with_text(why)
+    Error::because(Reason::Damaged).with_text(why)
 }
 
-/// Whether an error means "this archive is damaged": it is the file's fault, and trying again won't help.
-pub fn is_damaged(error: &Error) -> bool {
-    error.kind() == ErrorKind::Other && error.code() == Some(FILE_CORRUPT)
+/// Whether it is the file's fault, and trying again won't help.
+pub(crate) fn is_damaged(error: &Error) -> bool {
+    error.reason() == Some(Reason::Damaged)
 }
 
-/// A password is missing or wrong.
-pub(crate) fn wrong_password() -> Error {
-    Error::new(ErrorKind::Auth)
+/// The password doesn't open it, or there is none.
+pub(crate) fn bad_password(given: bool) -> Error {
+    Error::because(if given {
+        Reason::WrongPassword
+    } else {
+        Reason::NeedsPassword
+    })
 }
 
 /// Packed in a way Bex doesn't know.
@@ -49,6 +48,7 @@ pub(crate) fn into_io(e: Error) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bex_core::error::ErrorKind;
 
     #[test]
     fn errors_survive_a_decoder() {
@@ -62,6 +62,6 @@ mod tests {
         // 2 is "no such file" everywhere.
         let system = from_decoder(io::Error::from_raw_os_error(2));
         assert_eq!(system.kind(), ErrorKind::NotFound);
-        assert!(!is_damaged(&wrong_password()) && !is_damaged(&unknown_method("x")));
+        assert!(!is_damaged(&bad_password(true)) && !is_damaged(&unknown_method("x")));
     }
 }

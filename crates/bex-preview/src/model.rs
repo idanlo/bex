@@ -51,7 +51,8 @@ pub trait TextDoc: Send + Sync {
     /// The encoding in use, as the footer shows it: `"UTF-8"`, `"Windows-1255"`. `"Hex"` for the hex view.
     fn encoding(&self) -> Arc<str>;
 
-    /// What this holds in memory now. Quick.
+    /// What this holds in memory now, with what its source keeps: see
+    /// [`PagedDoc::byte_len`](crate::api::PagedDoc::byte_len). Quick.
     fn byte_len(&self) -> usize;
 }
 
@@ -62,6 +63,7 @@ pub const ENCODINGS: &[&str] = &[
     "UTF-16BE",
     "windows-1255",
     "ISO-8859-8",
+    "IBM862",
     "windows-1252",
     "windows-1250",
     "windows-1251",
@@ -274,7 +276,8 @@ pub trait TableDoc: Send + Sync {
         grown: &mut dyn FnMut(),
     ) -> Result<(), Fail>;
 
-    /// What this holds in memory now. Quick.
+    /// What this holds in memory now, with what its source keeps: see
+    /// [`PagedDoc::byte_len`](crate::api::PagedDoc::byte_len). Quick.
     fn byte_len(&self) -> usize;
 }
 
