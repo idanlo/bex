@@ -30,6 +30,14 @@
 //! something, and for the blinking cursor, which rests after five seconds. Nothing else draws, so a quiet terminal uses
 //! no CPU.
 //!
+//! While something is searched for and output arrives, the matches are counted again, at most four times a second.
+//!
+//! # What it asks before it closes
+//!
+//! A shell that says when a command starts is believed. For the others, Windows is asked which programs run under the
+//! shell: half a second after Enter, and after output, but at most every two seconds. So the answer is there when a tab
+//! closes, which must not wait. Programs inside Linux are only known when they fill the screen.
+//!
 //! Ownership and boundaries: see `docs/architecture.md`, section 3.
 
 #![warn(missing_docs)]
