@@ -144,6 +144,26 @@ impl Snapshot {
         &self.state
     }
 
+    /// The same without its items, for a list that failed and says so where its rows were.
+    pub fn without_rows(&self) -> Self {
+        Self {
+            location: self.location.clone(),
+            places: self.places.clone(),
+            caps: self.caps,
+            entries: Entries::default(),
+            types: self.types.clone(),
+            order: Vec::new(),
+            folders: 0,
+            view: self.view.clone(),
+            state: self.state.clone(),
+            total: 0,
+            hidden: 0,
+            sequence: self.sequence,
+            content: self.content,
+            timing: self.timing,
+        }
+    }
+
     /// The options this order was made with.
     pub fn view(&self) -> &ViewOptions {
         &self.view

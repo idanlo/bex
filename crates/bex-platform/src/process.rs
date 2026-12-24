@@ -1,6 +1,8 @@
 //! This process: how Windows treats it, how old it is, how much memory it uses.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use parking_lot::{Condvar, Mutex};
 
 /// Sets up the process. Call it first in `main`, before a file is touched.
 ///
@@ -9,6 +11,35 @@ use std::time::Duration;
 pub fn init() {
     #[cfg(windows)]
     crate::win::process::init();
+}
+
+/// Until when work that the first window can do without waits at the most.
+static HELD: Mutex<Option<Instant>> = Mutex::new(None);
+static LET_GO: Condvar = Condvar::new();
+
+/// From now on, icons and the names of network drives wait until [`first_frame_is_here`], but not longer than `at_most`.
+/// Call it in `main` of a program with a window.
+///
+/// Both load many libraries of Windows. After the PC was started those are read from the disk, and the main thread, which
+/// has libraries of its own to load for the first window, would wait for that.
+pub fn hold_until_first_frame(at_most: Duration) {
+    *HELD.lock() = Some(Instant::now() + at_most);
+}
+
+/// Lets go what waits since [`hold_until_first_frame`].
+pub fn first_frame_is_here() {
+    *HELD.lock() = None;
+    LET_GO.notify_all();
+}
+
+/// Blocks while a first window is being made. Never call it on the main thread.
+pub fn wait_for_first_frame() {
+    let mut held = HELD.lock();
+    while let Some(until) = *held {
+        if LET_GO.wait_until(&mut held, until).timed_out() {
+            *held = None;
+        }
+    }
 }
 
 /// Time since the process was created, before any of our code ran. `None` where that isn't known.
@@ -61,4 +92,35 @@ pub fn allow_to_front() {
 pub fn give_way() {
     #[cfg(windows)]
     crate::win::process::give_way();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One test, since there is one first frame for all threads.
+    #[test]
+    fn work_waits_for_the_first_frame() {
+        const LONG: Duration = Duration::from_secs(60);
+        let start = Instant::now();
+        wait_for_first_frame(); // a program that never asked for it
+
+        hold_until_first_frame(LONG);
+        std::thread::scope(|scope| {
+            let waits = [(); 2].map(|()| scope.spawn(wait_for_first_frame));
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(waits.iter().all(|wait| !wait.is_finished()));
+            first_frame_is_here();
+        });
+        wait_for_first_frame();
+        assert!(start.elapsed() < LONG);
+
+        // No frame comes. After the first who has waited, nobody waits any more.
+        let limit = Duration::from_millis(20);
+        let start = Instant::now();
+        hold_until_first_frame(limit);
+        wait_for_first_frame();
+        assert!(start.elapsed() >= limit);
+        assert!(HELD.lock().is_none());
+    }
 }

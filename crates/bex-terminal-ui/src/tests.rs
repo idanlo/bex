@@ -327,6 +327,58 @@ fn keys_of_the_window_work_in_a_terminal(cx: &mut TestAppContext) {
     assert_eq!(fixture.count(), 3);
 }
 
+/// A command that is typed after a click on the terminal's tab must not end up in the tab strip.
+#[gpui::test]
+fn what_is_typed_goes_to_the_terminal_in_front(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(2, cx);
+    let first = fixture.cx.debug_bounds("tabs.tab:1").expect("a tab");
+    for by_mouse in [true, false] {
+        // The focus ring is on the second tab.
+        fixture.press("ctrl-2 f6");
+        fixture.typed();
+        if by_mouse {
+            fixture.cx.simulate_click(first.center(), Modifiers::none());
+            fixture.settle();
+        } else {
+            fixture.press("ctrl-tab");
+        }
+        fixture.press("d i r space enter");
+        assert_eq!(fixture.typed(), "dir \r", "by mouse: {by_mouse}");
+        assert_eq!(fixture.active(), 0);
+    }
+}
+
+#[gpui::test]
+fn menus_name_the_keys_that_work_here(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(1, cx);
+    let workbench = fixture.workbench.clone();
+    let (keys, more) = fixture.cx.update(|window, cx| {
+        let scope = workbench.read(cx).command_scope(window, cx);
+        let keys = ["tab.close", "tab.reopen", "tab.new"].map(|id| {
+            let command = Command::find(id, cx).expect("a command of the window");
+            command.shortcut_now(&scope, cx).map(String::from)
+        });
+        let bar = scope.tab.as_ref().expect("a tab").command_bar(cx);
+        (keys, bar.more.expect("a menu")(&scope, cx))
+    });
+    assert_eq!(
+        keys,
+        [
+            Some("Ctrl+Shift+W".into()),
+            Some("Ctrl+Shift+T".into()),
+            None // Ctrl+T goes to the program.
+        ]
+    );
+    let ids: Vec<_> = more
+        .iter()
+        .map(|entry| match entry {
+            MenuEntry::Item(item) => item.id().to_string(),
+            _ => "-".into(),
+        })
+        .collect();
+    assert_eq!(ids, ["find", "selectall", "-", "tabsside", "open"]);
+}
+
 #[gpui::test]
 fn the_mouse_selects_and_the_keys_copy(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(1, cx);

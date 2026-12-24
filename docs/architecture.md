@@ -19,7 +19,7 @@ These are release-build targets on the test VM (4 cores, 6 GB). A change that mi
 | | Target |
 | --- | --- |
 | Process start to first frame with the folder's first rows | 150 ms |
-| Idle, window visible | 0% CPU: no timers, no polling, no frames |
+| Idle, window visible | 0% CPU: no timers, no polling, no frames. One exception, in GPUI: see below the rules |
 | Memory, one tab on a 1,000-item folder | 60 MB working set |
 | Memory, 100,000-item folder open | 120 MB |
 | Memory, each terminal tab | 24 bytes for each cell of its history: 24 MB when the 10,000 lines are full at 100 columns, 58 MB in a maximized window with 240. Nothing for lines that haven't come yet, and all of it back when the tab closes |
@@ -39,11 +39,24 @@ Three rules follow from the table, and they apply to every crate:
    A placeholder before the real icon. Never a blank pane, never a spinner before 400 ms.
 3. **Idle means idle.** Threads end a few seconds after their last job. Nothing ticks. Nothing is recomputed on a timer.
 
+**The one exception to rule 3 is GPUI's.** Its thread `VSyncProvider` wakes twice a second for as long as Bex runs
+(`IDLE_CHECK_INTERVAL`, 500 ms, in `gpui_platform_windows/src/vsync_worker.rs`).
+
+- Why it is there: it looks whether the graphics device was lost, as after a driver update or reset, and catches a
+  request for a frame whose notification was missed. Without it Bex could stay frozen or black after a driver reset.
+- What it costs, measured on 24 December with a folder open and another window in front: 258 wakes and 17 ms of
+  processor time in 125 s. That is about 82 ms in ten minutes, 0.014% of one core. It draws nothing.
+- Everything of Bex's own is still at zero, and has to stay there: in those 125 s no other thread woke, except for a
+  file that really changed in the open folder.
+- What would remove it: a change in GPUI, such as a much longer wait while no window wants a frame, or being told
+  about a lost device instead of asking. GPUI is pinned and not patched here, so that is to be proposed upstream or
+  taken with the next pin.
+
 ## 2. Settled choices
 
 | Question | Choice | Why |
 | --- | --- | --- |
-| GPUI version | Git `main` at `c267f389bcaee615f712d2dfcd9c6154471852d7`, not crates.io 0.3.0 | 0.3.0 redraws every window on every vsync on Windows. `main` draws on demand (measured in the VM: 0 ms of CPU in 20 s idle, 40 MB), and has file drag-out, clipboard files and right-to-left text |
+| GPUI version | Git `main` at `c267f389bcaee615f712d2dfcd9c6154471852d7`, not crates.io 0.3.0 | 0.3.0 redraws every window on every vsync on Windows. `main` draws on demand (measured in the VM: less than 16 ms of CPU in 20 s idle, 40 MB; what is left is in section 1), and has file drag-out, clipboard files and right-to-left text |
 | UI kit | Our own, in `bex-ui`. Not `gpui-component` | It pins 0.3.0, doubles the binary and would need restyling. Borrow ideas with the license notice |
 | Where it is built | On the Mac, cross-compiled with `cargo-xwin`; run in Windows VMs | See section 9 |
 | Shaders | GPUI's own precompiled set, in `third_party/gpui-shaders` | `fxc.exe` runs only on Windows |
@@ -340,12 +353,14 @@ Bex is compiled on the Mac and run in Windows 11 ARM64 VMs through the VMPal too
 The user's own PC is most likely x86-64, so releases are built for both.
 
 ```
-tools/check [-p <crate>]                 all of the next four. Must be clean before a commit reaches `dev`
+tools/check [-p <crate>]                 the next four, and `tools/notices --check`. Must be clean before a commit
+                                         reaches `dev`
 cargo fmt --all -- --check               formatting
 tools/clippy --workspace                 lints, warnings as errors, on the Mac
 tools/clippy --workspace --target aarch64-pc-windows-msvc    the same for the Windows code, which it type-checks
 cargo test --workspace                   tests on the Mac (pure logic and GPUI's headless test window)
 tools/build-win [--release] [--x64]      build bex.exe and bex-cli.exe, staged to ~/.cache/bex/out/<stage>/
+tools/notices                            write the licences of what is in bex.exe again, after `Cargo.lock` changed
 tools/vm/lane acquire | release <n>      exclusive use of one test VM
 ```
 

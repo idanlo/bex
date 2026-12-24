@@ -1696,6 +1696,9 @@ mod tests {
         let snapshot = model.snapshot();
         assert_eq!(snapshot.len(), 1);
         assert!(matches!(snapshot.state(), LoadState::Failed(e) if e.code() == Some(64)));
+        let bare = snapshot.without_rows();
+        assert_eq!((bare.state(), bare.len()), (snapshot.state(), 0));
+        assert!(bare.item(snapshot.slot(0).unwrap()).is_none());
         model.handle(Message::Started(2, Start::Again));
         model.handle(Message::Finished(2, Err(Error::cancelled())));
         assert_eq!(

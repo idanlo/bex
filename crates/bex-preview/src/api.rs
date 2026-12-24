@@ -141,6 +141,15 @@ pub trait ByteSource: Send + Sync {
         false
     }
 
+    /// Whether the end may be looked for, such as the last row of a table, when only the start is shown. Not where that
+    /// would leave a large file in memory.
+    fn may_be_read_whole(&self) -> bool {
+        /// About what one decoded photo takes. Most tables are smaller.
+        const SMALL: u64 = 16 << 20;
+        let len = self.len();
+        !self.keeps_what_it_reads() || len <= SMALL || self.held_bytes() as u64 >= len
+    }
+
     /// Fills `buf` from `offset`, or fails with `UnexpectedEof`.
     fn read_exact_at(
         &self,
