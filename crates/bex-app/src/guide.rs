@@ -185,6 +185,8 @@ fn quick_look(window: &mut Window, cx: &mut App) {
     if !bex_preview_ui::is_quick_look_open(window, cx) {
         bex_preview_ui::open_quick_look(window, cx);
     }
+}
+
 /// A terminal in this folder, with the shell from Settings, and what takes up space there. Each in a tab of its own.
 fn look_closer(folder: LocalPath, window: &mut Window, cx: &mut App) {
     bex_terminal_ui::open(Some(folder.clone()), None, OpenIn::NewTab, window, cx);

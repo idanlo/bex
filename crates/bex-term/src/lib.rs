@@ -41,6 +41,7 @@
 mod emulator;
 mod find;
 pub mod keys;
+mod limits;
 mod links;
 pub mod mouse;
 mod osc;

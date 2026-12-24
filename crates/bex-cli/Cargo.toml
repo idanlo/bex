@@ -22,3 +22,6 @@ bex-term = { workspace = true }
 flate2 = { workspace = true }
 image = { workspace = true }
 png = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Console"] }

@@ -39,6 +39,24 @@ impl LentDrive {
     }
 }
 
+/// The drive letters in use, one bit for each.
+pub(crate) fn drive_letters() -> u32 {
+    #[cfg(windows)]
+    return crate::win::drives::letters();
+    #[cfg(not(windows))]
+    0
+}
+
+/// Takes back every letter that the share of `folder` has got since `before`. What somebody uses stays.
+pub(crate) fn take_back_new(folder: &LocalPath, before: u32) {
+    let new = drive_letters() & !before;
+    let letters = ('A'..='Z').enumerate();
+    for (_, letter) in letters.filter(|(at, _)| new & (1 << at) != 0) {
+        let share = folder.root();
+        LentDrive { letter, share }.take_back();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

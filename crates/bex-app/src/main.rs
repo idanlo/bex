@@ -39,8 +39,8 @@ use bex_platform::instance::{Done, Instance, Listener};
 use bex_settings::{Connections, DataFolder, FolderViews, Store, logger, perf};
 use bex_ui::{Theme, ThemeChoice, gallery::Gallery};
 use bex_workbench::{
-    LaunchRequest, OpenIn, OverlayStack, SavedFiles, ShellLayout, for_this_run, init_addresses, init_saved,
-    open_launched, open_session,
+    LaunchRequest, OpenIn, OverlayStack, SavedFiles, ShellLayout, for_this_run, init_addresses,
+    init_saved, open_launched, open_session,
 };
 use futures::{
     StreamExt as _,

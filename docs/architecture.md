@@ -22,6 +22,7 @@ These are release-build targets on the test VM (4 cores, 6 GB). A change that mi
 | Idle, window visible | 0% CPU: no timers, no polling, no frames |
 | Memory, one tab on a 1,000-item folder | 60 MB working set |
 | Memory, 100,000-item folder open | 120 MB |
+| Memory, each terminal tab | 24 bytes for each cell of its history: 24 MB when the 10,000 lines are full at 100 columns, 58 MB in a maximized window with 240. Nothing for lines that haven't come yet, and all of it back when the tab closes |
 | Open a local folder of 1,000 items: first rows painted | 50 ms from the key press |
 | Open a local folder of 100,000 items | First rows 50 ms, complete and sorted 300 ms |
 | Scroll, any folder size | Under 4 ms of main-thread work per frame |
@@ -53,7 +54,7 @@ Three rules follow from the table, and they apply to every crate:
 | One backend interface | `Backend` in `bex-core` (section 4). Local disk, S3 and archives all implement it | The UI asks what a location can do (`caps`), never what it is |
 | Quick Look | A panel drawn inside the window, above the list. Not a second window | The list keeps the keyboard, so arrows keep working with no focus hand-off. This overrides research/preview.md |
 | Menus, dialogs, tooltips | Drawn inside the window by GPUI | They are clipped to the window; accepted for v1. "Show more options" opens the real shell menu |
-| Terminal | `alacritty_terminal` 0.26 with its own ConPTY code; our GPUI grid element. Fallback: the 80-line ConPTY wrapper in research/windows-shell.md section 16 | Never copy code from Zed's terminal crates (GPL) |
+| Terminal | The emulator of `alacritty_terminal` 0.26, our own ConPTY code (`bex-term/src/win/conpty.rs`), our GPUI grid element | Never copy code from Zed's terminal crates (GPL) |
 | PDF | `hayro` first, `Windows.Data.Pdf` as fallback | 1-16 ms for a first page against 48-1,587 ms |
 | PPTX, DOCX, XLSX | Two steps. Our own readers show a file at once (research/preview.md section 5). Then the exact layout replaces it: an office suite found on the PC turns the file into a PDF in a helper process, our PDF engine draws it, and the PDF is remembered for that version of the file. Two converters behind one interface: Microsoft Office, and LibreOffice | The user's work PCs have Office, and they asked for previews that match the real layout (24 December). They have no Office licence for the test VMs, so everything around the converter is built and verified with LibreOffice, and the step that drives Microsoft Office is checked on a work PC with a self-test they run. LibreOffice's layout is close to Office's, not identical; it is what a PC without Office gets. Bex never ships an office suite. This replaces "layer 2 only on request", "no COM automation" and "no LibreOffice" in research/preview.md section 5.1 |
 | HTML | WebView2, locked down, created on first use, closed after 60 s unused | Only correct renderer available |

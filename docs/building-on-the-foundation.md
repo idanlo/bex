@@ -1032,6 +1032,7 @@ fn quick_look(window: &mut Window, cx: &mut App) {
 
 HTML is shown by WebView2 with scripts and the network blocked. It starts with the first HTML file and ends a minute after
 the last one.
+
 ## The other kinds of tab
 
 `crates/bex-app/src/tabs.rs` starts Terminal, Storage and S3, after what registers `files.*`: Storage has commands of its

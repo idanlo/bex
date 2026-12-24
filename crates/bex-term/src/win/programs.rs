@@ -8,6 +8,7 @@ use std::{
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
     path::PathBuf,
+    time::Duration,
 };
 
 use windows::{
@@ -19,9 +20,10 @@ use windows::{
                 TH32CS_SNAPPROCESS,
             },
             Threading::{
-                OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-                QueryFullProcessImageNameW,
+                GetProcessIoCounters, IO_COUNTERS, OpenProcess, PROCESS_NAME_WIN32,
+                PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
             },
+            WindowsProgramming::QueryProcessCycleTime,
         },
     },
     core::PWSTR,
@@ -56,6 +58,32 @@ pub fn started_by(shell: u32) -> Vec<String> {
         }
     }
     names
+}
+
+/// Whether a process does nothing at all for a moment, as a shell does that waits for the next command. One that copies
+/// files or counts to a million is at work all the time.
+///
+/// Blocks for that moment.
+pub fn is_idle(process: u32) -> bool {
+    const MOMENT: Duration = Duration::from_millis(300);
+    let before = work_of(process);
+    std::thread::sleep(MOMENT);
+    before.is_some() && before == work_of(process)
+}
+
+/// What a process has done so far: processor cycles, reads, writes and other calls to Windows' drivers.
+fn work_of(process: u32) -> Option<[u64; 4]> {
+    let (mut cycles, mut io) = (0, IO_COUNTERS::default());
+    // SAFETY: the handle is new and closed by its owner after its use. The places for the answers are ours.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).ok()?;
+        let owner = OwnedHandle::from_raw_handle(process.0);
+        let handle = HANDLE(owner.as_raw_handle());
+        QueryProcessCycleTime(handle, &mut cycles).ok()?;
+        GetProcessIoCounters(handle, &mut io).ok()?;
+    }
+    let calls = [io.ReadOperationCount, io.WriteOperationCount];
+    Some([cycles, calls[0], calls[1], io.OtherOperationCount])
 }
 
 fn processes() -> Vec<Process> {

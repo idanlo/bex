@@ -150,6 +150,7 @@ icu_normalizer = { version = "2", default-features = false, features = ["compile
 
 # --- bex-term ---------------------------------------------------------------
 alacritty_terminal = { version = "0.26", default-features = false }
+unicode-width = "0.2" # in the version alacritty_terminal uses
 
 # --- bex-settings -----------------------------------------------------------
 
