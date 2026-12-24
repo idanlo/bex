@@ -992,4 +992,32 @@ mod tests {
             r"3 files in P:\releases have the same names as files you're copying."
         );
     }
+
+    #[test]
+    fn what_wants_an_administrator_is_named_once() {
+        let locked = |at_: &str, place: &str| Problem {
+            at: at(at_),
+            error: Error::new(ErrorKind::AccessDenied).at(&at(place)),
+            can_elevate: true,
+            ..wrong(ProblemKind::NoPermission)
+        };
+        let say = |problems: &[Problem]| {
+            let one = one_lock(problems.iter())?;
+            Some(problem(&one, JobKind::Copy, Progress::default(), &words()))
+        };
+        let copies = [
+            locked(r"C:\in\a.txt", r"C:\tools"),
+            locked(r"D:\b.txt", r"C:\Tools"),
+        ];
+        let (one, two) = (locked(r"C:\etc\hosts", r"C:\etc\hosts"), r"C:\etc\networks");
+        for (problems, says) in [
+            (&copies[..], "tools"),
+            (&[one.clone()], "hosts"),
+            (&[one.clone(), locked(two, two)], "etc"),
+        ] {
+            let says = format!("You need administrator permission to change “{says}”.");
+            assert_eq!(say(problems), Some(says));
+        }
+        assert_eq!(say(&[one, copies[0].clone()]), None);
+    }
 }
