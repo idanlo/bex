@@ -287,7 +287,7 @@ fn allocated_at(path: &LocalPath) -> Option<u64> {
     (low != INVALID_FILE_SIZE || high != 0).then(|| u64::from(high) << 32 | u64::from(low))
 }
 
-/// The same for a file in an open folder, without opening the file: 3 microseconds and not 20. `None` if that doesn't
+/// The same for a file in an open folder, without opening the file: 4 microseconds and not 20. `None` if that doesn't
 /// work here, which depends on the file system and on what else has a hand in it.
 fn allocated_in(folder: &OwnedHandle, entry: &Entry) -> Option<u64> {
     if entry.attrs.contains(Attrs::REPARSE_POINT) {
@@ -842,8 +842,11 @@ fn shares(server: NameRef<'_>) -> Result<Vec<Entry>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bex_core::entry::Attrs;
-    use std::io::Write;
+    use std::{
+        io::Write,
+        thread,
+        time::{Duration, Instant},
+    };
     use windows::Win32::System::Ioctl::{FSCTL_SET_COMPRESSION, FSCTL_SET_SPARSE};
 
     /// A folder that goes away with everything in it.
@@ -1162,7 +1165,13 @@ mod tests {
             .collect();
             file.write_all(&noise).unwrap();
         }
-        let usage = t.usage();
+        // A hole takes nothing until Windows has written out what came into it, some 30 ms later.
+        let start = Instant::now();
+        let mut usage = t.usage();
+        while usage.iter().any(|file| file.0 < 20_000_000) && start.elapsed().as_secs() < 10 {
+            thread::sleep(Duration::from_millis(10));
+            usage = t.usage();
+        }
         for (name, (allocated, _, size)) in ["compressed", "sparse"].iter().zip(&usage) {
             assert_eq!(*size, LENGTH, "{name}");
             assert!(*allocated >= 20_000_000, "{name}: {allocated}");
