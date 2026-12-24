@@ -25,7 +25,10 @@ pub use dialog::{Dialog, DialogAnswer, show_dialog};
 pub(crate) use menu::present as present_menu;
 pub use menu::{LazyEntries, Menu, MenuEntry, MenuItem, MenuItemKind, MenuOptions, show_menu};
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 use bex_ui::{
     ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, Elevation, MenuKey, TooltipLayer, metrics,
@@ -200,6 +203,9 @@ struct Layer {
     return_to: Option<FocusHandle>,
     /// A key opened it, so it does not fade in.
     at_once: bool,
+    /// Until then a press can be the second one of a double click whose first one opened this question. Nobody has read it
+    /// yet, so such a press answers nothing.
+    unread_until: Option<Instant>,
     entrance: Entrance,
     /// Where it was drawn last.
     drawn_at: BoundsProbe,
@@ -246,6 +252,18 @@ struct Stacks {
     window_closed: Option<Subscription>,
 }
 impl Global for Stacks {}
+
+/// How far apart two clicks may be to make a double click.
+#[derive(Clone, Copy, Default)]
+struct DoubleClickTime(Duration);
+impl Global for DoubleClickTime {}
+
+/// Says how far apart two clicks may be to make a double click. For that long a question doesn't listen to the pointer after
+/// a click opened it, or the second half of a double click would answer what nobody has read. Without this call it listens
+/// at once.
+pub fn set_double_click_time(time: Duration, cx: &mut App) {
+    cx.set_global(DoubleClickTime(time));
+}
 
 /// Opens `view` above the window and gives it the keyboard, unless `options` say otherwise.
 pub fn show_overlay<V: ManagedView>(
@@ -329,7 +347,12 @@ impl OverlayStack {
             return_to = window.focused(cx);
             window.focus(&focus, cx);
         }
-        let at_once = options.motion == OverlayMotion::Dialog && window.last_input_was_keyboard();
+        let is_question = options.motion == OverlayMotion::Dialog;
+        let at_once = is_question && window.last_input_was_keyboard();
+        let unread_until = (is_question && !at_once).then(|| {
+            let time = cx.try_global::<DoubleClickTime>().copied();
+            cx.background_executor().now() + time.unwrap_or_default().0
+        });
         self.layers.push(Layer {
             id,
             focus,
@@ -339,6 +362,7 @@ impl OverlayStack {
             container: cx.focus_handle(),
             return_to,
             at_once,
+            unread_until,
             entrance: if at_once {
                 Entrance::complete()
             } else {
@@ -823,6 +847,33 @@ impl OverlayStack {
         .size_0()
     }
 
+    /// Keeps a press from a question that opened a moment ago: see [`Layer::unread_until`].
+    fn catch_press(cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let stack = cx.weak_entity();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
+                    let now = cx.background_executor().now();
+                    let is_unread = |stack: &Self| {
+                        let top = stack.layers.iter().rfind(|layer| !layer.closing);
+                        top.is_some_and(|layer| layer.unread_until.is_some_and(|until| now < until))
+                    };
+                    if phase == DispatchPhase::Capture
+                        && stack
+                            .read_with(cx, |stack, _| is_unread(stack))
+                            .unwrap_or(false)
+                    {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+
     /// Tab inside an overlay. It goes around instead of leaving.
     fn cycle_focus(
         &mut self,
@@ -883,6 +934,7 @@ impl Render for OverlayStack {
                 stack.absolute().top_0().left_0().size_full()
             })
             .child(Self::catch_release(cx))
+            .child(Self::catch_press(cx))
             .children(layers)
     }
 }

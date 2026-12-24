@@ -194,8 +194,8 @@ pub use layout::ShellLayout;
 pub use navigation_pane::{NavNode, NavSection};
 pub use overlay::{
     Dialog, DialogAnswer, LazyEntries, Menu, MenuEntry, MenuItem, MenuItemKind, MenuOptions,
-    OverlayId, OverlayMotion, OverlayOptions, OverlayStack, Placement, show_dialog, show_menu,
-    show_overlay,
+    OverlayId, OverlayMotion, OverlayOptions, OverlayStack, Placement, set_double_click_time,
+    show_dialog, show_menu, show_overlay,
 };
 pub use registry::has_tab_kind;
 pub use registry::{

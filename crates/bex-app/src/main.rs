@@ -109,6 +109,7 @@ fn main() {
             perf::mark("GPUI ready");
             Theme::init(ThemeChoice::System, cx);
             bex_workbench::init(cx);
+            bex_workbench::set_double_click_time(platform.system.double_click_time(), cx);
             look::follow(platform.system.clone(), cx);
             cx.spawn(async move |cx| {
                 // It is only cancelled when the thread could not start. The defaults work too.

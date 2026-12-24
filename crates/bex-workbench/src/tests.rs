@@ -1963,6 +1963,27 @@ fn a_dialog_fades_for_the_mouse_and_not_for_the_keyboard(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn a_double_click_never_answers_the_question_it_opened(cx: &mut TestAppContext) {
+    let time = std::time::Duration::from_millis(500);
+    let mut fixture = Fixture::new(&["a"], cx);
+    fixture.cx.update(|_, cx| set_double_click_time(time, cx));
+    fixture.click("tabs.tab:1");
+    let (_, answers) = show_form(&mut fixture, |dialog, _| dialog);
+    fixture.click("dialog.primary");
+    assert_eq!(*answers.borrow(), [], "nobody has read it yet");
+    assert!(fixture.shown("dialog.test"));
+    fixture.wait(time);
+    fixture.click("dialog.primary");
+    assert_eq!(*answers.borrow(), [DialogAnswer::Primary]);
+
+    // No click opened this one, so the pointer is not in the middle of anything.
+    fixture.keys("ctrl-1");
+    let (_, answers) = show_form(&mut fixture, |dialog, _| dialog);
+    fixture.click("dialog.cancel");
+    assert_eq!(*answers.borrow(), [DialogAnswer::Cancel]);
+}
+
+#[gpui::test]
 fn several_busy_tabs_ask_one_after_the_other(cx: &mut TestAppContext) {
     let tabs = ["a", "busy1", "b", "busy2", "busy3"];
     let mut fixture = Fixture::new(&tabs, cx);
