@@ -56,8 +56,8 @@ pub fn allow_to_front() {
 }
 
 /// Makes the calling thread give way to all threads with normal priority, for as long as it lives. For work that would
-/// otherwise take every core, such as reading a whole drive, while the window should stay quick. As long as a core is
-/// free it takes no longer. Does nothing elsewhere than on Windows.
+/// otherwise take every core, such as reading a whole drive, while the window should stay quick. It takes a little
+/// longer when other programs are busy too. Does nothing elsewhere than on Windows.
 pub fn give_way() {
     #[cfg(windows)]
     crate::win::process::give_way();
