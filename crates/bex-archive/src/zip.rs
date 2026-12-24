@@ -25,7 +25,7 @@ use zip::{
 
 use crate::{
     contents::Contents,
-    error::{damaged, from_decoder, unknown_method, wrong_password},
+    error::{bad_password, damaged, from_decoder, unknown_method},
     format::ZstdFrames,
     names::{Encoding, Separators},
     source::{Section, Source, read_exact_at},
@@ -495,7 +495,7 @@ pub(crate) fn with_reader(
     let encrypted = item.flags & ENCRYPTED != 0;
     let password = match (encrypted, password) {
         (false, _) => None,
-        (true, None) => return Err(wrong_password()),
+        (true, None) => return Err(bad_password(false)),
         (true, Some(password)) => Some(password.reveal().as_bytes()),
     };
     let alone = Alone::new(source, item)?;
@@ -517,8 +517,8 @@ pub(crate) fn with_reader(
         failed: &mut unreadable,
     });
     match done {
-        Err(e) if old && unreadable && crate::is_damaged(&e) => {
-            Err(wrong_password().with_text("the password is wrong, or the file is damaged"))
+        Err(e) if old && unreadable && crate::error::is_damaged(&e) => {
+            Err(bad_password(true).with_text("the password is wrong, or the file is damaged"))
         }
         done => done,
     }
@@ -539,7 +539,7 @@ impl<R: Read> Read for Noting<'_, R> {
 fn zip_error(e: ZipError) -> Error {
     match e {
         ZipError::Io(e) => from_decoder(e),
-        ZipError::InvalidPassword => wrong_password(),
+        ZipError::InvalidPassword => bad_password(true),
         ZipError::CompressionMethodNotSupported(method) => {
             unknown_method(format!("compression method {method}"))
         }
