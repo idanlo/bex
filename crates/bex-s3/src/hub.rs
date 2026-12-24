@@ -1,0 +1,477 @@
+//! The saved connections, opened when they are needed.
+
+use std::{
+    collections::HashMap,
+    fmt::Write as _,
+    hash::{BuildHasher, RandomState},
+    sync::Arc,
+    time::Duration,
+};
+
+use bex_core::{
+    backend::Backends,
+    error::{Error, Result},
+    job::Cancel,
+    location::{ConnId, Location, Scheme},
+};
+use bex_platform::{Secret, Secrets};
+use bex_settings::{Connection, Connections, Proxy, SignIn, Store};
+use parking_lot::Mutex;
+
+use crate::{
+    aws_files::Surroundings,
+    client::{Call, Client, Teller},
+    parts::Pending,
+    place::{Access, Place, Shared},
+    problem::{Action, Fault, Problem},
+    proxy, proxy_secret_name, secret_name,
+    wire::Stop,
+};
+
+/// The S3 connections of this Bex. One for the whole program; clones are the same.
+///
+/// ```no_run
+/// # use std::sync::Arc;
+/// # use bex_core::{backend::Backends, location::Location};
+/// # use bex_platform::Services;
+/// # use bex_settings::DataFolder;
+/// let backends = Backends::new();
+/// let s3 = bex_s3::S3::new(DataFolder::open().store(), Services::new().secrets);
+/// s3.register(&backends);
+/// // On a worker thread:
+/// let at = s3.resolve(&Location::parse("s3://backups-prod/nightly/").unwrap());
+/// let entry = backends.for_location(&at)?.stat(&at)?;
+/// # Ok::<(), bex_core::error::Error>(())
+/// ```
+#[derive(Clone)]
+pub struct S3(Arc<Hub>);
+
+/// Gets the connection, and whether its server is busy.
+type TellBusy = Box<dyn Fn(&ConnId, bool) + Send + Sync>;
+
+/// See [`S3::when_busy`].
+struct OnBusy {
+    after: Duration,
+    tell: TellBusy,
+}
+
+/// So long a test of a connection may take. Somebody waits for it, with a button "Add anyway" if it fails.
+const TEST_PATIENCE: Duration = Duration::from_secs(25);
+
+struct Hub {
+    store: Store<Connections>,
+    secrets: Arc<dyn Secrets>,
+    around: Surroundings,
+    open: Mutex<HashMap<ConnId, (Connection, Arc<Shared>)>>,
+    /// Of all connections, saved or not.
+    pending: Arc<Pending>,
+    on_busy: Mutex<Option<Arc<OnBusy>>>,
+    clock_error: i64,
+}
+
+/// What a test of a connection found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tested {
+    /// What the keys may do in the bucket. Nothing is known without a bucket.
+    pub access: Access,
+    /// How many buckets there are, if the connection has none of its own.
+    pub buckets: Option<usize>,
+    /// Where the bucket is. Save it with the connection, to spare each start a detour.
+    pub region: String,
+    /// "Connected. The bucket is readable. …"
+    pub text: String,
+}
+
+/// Why a test of a connection failed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Refused {
+    /// What is wrong.
+    pub problem: Problem,
+    /// What to tell the person.
+    pub text: String,
+    /// With the words of the server or the system, for the log and for people who want to know.
+    pub error: Error,
+}
+
+impl S3 {
+    /// Quick: reads nothing but what `store` has in memory.
+    pub fn new(store: Store<Connections>, secrets: Arc<dyn Secrets>) -> Self {
+        Self::with(store, secrets, Surroundings::real(), 0)
+    }
+
+    /// The same with a clock that is wrong by so many seconds. For tests of what the server says to that.
+    #[doc(hidden)]
+    pub fn with_clock_error(
+        store: Store<Connections>,
+        secrets: Arc<dyn Secrets>,
+        seconds: i64,
+    ) -> Self {
+        Self::with(store, secrets, Surroundings::real(), seconds)
+    }
+
+    pub(crate) fn with(
+        store: Store<Connections>,
+        secrets: Arc<dyn Secrets>,
+        around: Surroundings,
+        clock_error: i64,
+    ) -> Self {
+        Self(Arc::new(Hub {
+            store,
+            secrets,
+            around,
+            open: Mutex::default(),
+            pending: Arc::default(),
+            on_busy: Mutex::default(),
+            clock_error,
+        }))
+    }
+
+    /// Makes `s3://` locations work everywhere.
+    pub fn register(&self, backends: &Backends) {
+        let this = self.clone();
+        backends.register(Scheme::S3, move |at, _| Ok(Arc::new(this.place(at)?)));
+    }
+
+    /// Calls `tell` with `true` when the server of a saved connection has answered nothing but "come back later" for
+    /// `after`, and with `false` when that is over: it did answer, or nobody is asking any more. On the thread that asks,
+    /// so `tell` has to be quick. There is one such listener; the last one counts.
+    ///
+    /// Requests go on trying for some minutes by themselves. This is for "S3 is busy. Still trying…".
+    pub fn when_busy(&self, after: Duration, tell: impl Fn(&ConnId, bool) + Send + Sync + 'static) {
+        let tell = Box::new(tell);
+        *self.0.on_busy.lock() = Some(Arc::new(OnBusy { after, tell }));
+        for (conn, (_, shared)) in &*self.0.open.lock() {
+            self.listen(conn, shared);
+        }
+    }
+
+    fn listen(&self, conn: &ConnId, shared: &Shared) {
+        if let Some(on_busy) = self.0.on_busy.lock().clone() {
+            let conn = conn.clone();
+            shared.client.tell_when_busy(Arc::new(Teller {
+                after: on_busy.after,
+                tell: Box::new(move |busy| (on_busy.tell)(&conn, busy)),
+            }));
+        }
+    }
+
+    /// The saved connections, in the order of the navigation pane. Quick.
+    pub fn connections(&self) -> Arc<Connections> {
+        self.0.store.get()
+    }
+
+    /// Finds the saved connection for a location that was typed as `s3://bucket/…`: the one for that bucket, or one for
+    /// all buckets that has it in its list. A single connection for all buckets gets those too that aren't known yet.
+    ///
+    /// Returns the location as it is if there is none, or if it has one already. Also if several connections for all
+    /// buckets could be meant: then only the person knows. Quick, and asks no server.
+    pub fn resolve(&self, at: &Location) -> Location {
+        match at {
+            Location::S3 { conn, bucket, .. } if conn.is_unresolved() && !bucket.is_empty() => {
+                let all = self.connections();
+                let own = all.connections.iter().find(|c| *c.bucket == **bucket);
+                own.or_else(|| self.for_all_buckets(&all, bucket))
+                    .map_or_else(|| at.clone(), |c| at.with_conn(&c.conn_id()))
+            }
+            _ => at.clone(),
+        }
+    }
+
+    fn for_all_buckets<'a>(&self, all: &'a Connections, bucket: &str) -> Option<&'a Connection> {
+        let general: Vec<_> = all
+            .connections
+            .iter()
+            .filter(|c| c.bucket.is_empty())
+            .collect();
+        let open = self.0.open.lock();
+        let has = |c: &&&Connection| {
+            let open = open.get(&c.conn_id());
+            open.is_some_and(|(_, shared)| shared.has_listed(bucket))
+        };
+        let having: Vec<_> = general.iter().filter(has).collect();
+        match (having.as_slice(), general.as_slice()) {
+            ([one], _) => Some(**one),
+            ([], [only]) => Some(only),
+            _ => None,
+        }
+    }
+
+    /// Waits until everything that goes on in the background has ended, at most so long, and says whether it has: parts
+    /// of cancelled uploads are being removed from their servers. Call it before the program ends, or they stay there
+    /// and cost money. Returns at once when there is nothing.
+    pub fn settle(&self, most: Duration) -> bool {
+        self.0.pending.wait(most)
+    }
+
+    /// Opens a location. Quick, and says nothing about whether it can be reached. Fails if no saved connection has it.
+    pub fn place(&self, at: &Location) -> Result<Place> {
+        let resolved = self.resolve(at);
+        let Location::S3 { conn, bucket, .. } = &resolved else {
+            return Err(Error::unsupported().at(at));
+        };
+        let all = self.connections();
+        let connection = all.get(conn).ok_or_else(|| {
+            let why = format!("no saved S3 location has the bucket {bucket}");
+            Error::from(Fault::new(Problem::Settings, why)).at(at)
+        })?;
+        let mut open = self.0.open.lock();
+        let shared = match open.get(conn) {
+            Some((with, shared)) if with == connection => shared.clone(),
+            _ => {
+                let shared = self.shared(connection, None);
+                self.listen(conn, &shared);
+                open.insert(conn.clone(), (connection.clone(), shared.clone()));
+                shared
+            }
+        };
+        Ok(Place::new(shared, bucket.clone()))
+    }
+
+    fn shared(&self, connection: &Connection, typed: Option<Secret>) -> Arc<Shared> {
+        let hub = &self.0;
+        Arc::new(Shared::new(Client::new(
+            connection.clone(),
+            typed,
+            hub.secrets.clone(),
+            hub.around.clone(),
+            hub.pending.clone(),
+            hub.clock_error,
+        )))
+    }
+
+    /// Opens a connection that isn't saved, for the bucket it names. `secret` is for [`SignIn::AccessKey`]. Quick.
+    pub fn unsaved(&self, connection: &Connection, secret: Option<Secret>) -> Place {
+        let connection = tidy(connection.clone());
+        let bucket = connection.bucket.as_str().into();
+        Place::new(self.shared(&connection, secret), bucket)
+    }
+
+    /// Adds a connection, or changes the one with the same id. An empty id gets a new one. Returns it as it was saved:
+    /// addresses are completed, and spaces around them removed.
+    ///
+    /// `secret` is for [`SignIn::AccessKey`]; `None` keeps the one that is saved. Blocks for some milliseconds, because
+    /// secrets go to Windows. `AlreadyExists` if another connection has the name.
+    ///
+    /// The password of a proxy, `http://user:password@proxy:8080`, goes to Windows too. The address is saved as
+    /// `http://user@proxy:8080`, and keeps its password for as long as it stays like that. An endpoint can't have a
+    /// sign-in, and is refused.
+    pub fn save(&self, connection: Connection, secret: Option<&Secret>) -> Result<Connection> {
+        let mut connection = tidy(connection);
+        if connection
+            .endpoint
+            .as_ref()
+            .is_some_and(|e| e.contains('@'))
+        {
+            let why = "an endpoint can't have a user or a password";
+            return Err(Fault::new(Problem::Settings, why).into());
+        }
+        let all = self.connections();
+        let is_taken = all
+            .connections
+            .iter()
+            .any(|c| c.id != connection.id && c.name.eq_ignore_ascii_case(&connection.name));
+        if is_taken || connection.name.is_empty() {
+            let why = "the name is missing or belongs to another S3 location";
+            return Err(Fault::new(Problem::AlreadyExists, why).into());
+        }
+        if connection.id.is_empty() {
+            connection.id = format!("{:016x}", RandomState::new().hash_one(&connection.name));
+        }
+        let name = secret_name(&connection.id);
+        match (&connection.sign_in, secret) {
+            (SignIn::AccessKey(_), Some(secret)) => self.0.secrets.set(&name, secret)?,
+            (SignIn::AccessKey(_), None) => {}
+            _ => {
+                // One from before. It's only untidy if it stays.
+                self.forget(&name);
+            }
+        }
+        let name = proxy_secret_name(&connection.id);
+        let password = match &mut connection.proxy {
+            Proxy::Url(address) => {
+                let (bare, password) = proxy::split_password(address);
+                *address = bare;
+                password
+            }
+            _ => None,
+        };
+        let old = all.get(&connection.conn_id());
+        match password {
+            Some(password) => self.0.secrets.set(&name, &Secret::new(password))?,
+            None if old.is_some_and(|old| old.proxy == connection.proxy) => {}
+            // It was for another proxy or another person.
+            None => self.forget(&name),
+        }
+        self.0.store.update(|all| {
+            let old = all.connections.iter_mut().find(|c| c.id == connection.id);
+            match old {
+                Some(old) => *old = connection.clone(),
+                None => all.connections.push(connection.clone()),
+            }
+        });
+        // Its keys may have changed without anything else.
+        self.0.open.lock().remove(&connection.conn_id());
+        Ok(connection)
+    }
+
+    /// Removes a secret that isn't needed any more. It's only untidy if it stays.
+    fn forget(&self, name: &str) {
+        if let Err(e) = self.0.secrets.delete(name) {
+            log::debug!("can't remove the secret {name}: {e}");
+        }
+    }
+
+    /// Forgets a connection and its secrets. The bucket stays as it is. Blocks like [`save`](Self::save).
+    pub fn remove(&self, id: &ConnId) -> Result<()> {
+        self.0
+            .store
+            .update(|all| all.connections.retain(|c| c.conn_id() != *id));
+        self.0.open.lock().remove(id);
+        self.forget(&proxy_secret_name(id.as_str()));
+        self.0.secrets.delete(&secret_name(id.as_str()))
+    }
+
+    /// The profiles of this person's `.aws` files, for the list to choose from. Blocks: reads the disk.
+    pub fn profiles(&self) -> Result<Vec<String>> {
+        let profiles = self.0.around.profiles().map_err(Error::other)?;
+        Ok(profiles.names().to_vec())
+    }
+
+    /// Tries a connection before it is saved: whether the server is there, the keys are right, and what they may do.
+    /// Leaves nothing behind. Blocks: some 10 seconds if the server is silent, and never longer than 25 seconds, also when
+    /// it is busy or slow.
+    ///
+    /// Without `secret`, the one saved for the connection's id is used.
+    pub fn test(
+        &self,
+        connection: &Connection,
+        secret: Option<Secret>,
+        cancel: &Cancel,
+    ) -> Result<Tested, Refused> {
+        let connection = tidy(connection.clone());
+        let place = self.unsaved(&connection, secret);
+        let result = place.test(&Stop::here().and(cancel).within(TEST_PATIENCE));
+        result.map_err(|(fault, action)| Refused {
+            problem: fault.problem,
+            text: fault
+                .problem
+                .explain(&connection, &connection.bucket, action),
+            error: fault.into(),
+        })
+    }
+}
+
+impl Place {
+    pub(crate) fn test(&self, stop: &Stop) -> Result<Tested, (Fault, Action)> {
+        let connection = self.connection();
+        let client = self.client();
+        let call = Call::test(stop);
+        let bucket = connection.bucket.as_str();
+        let clearer = |fault: Fault| {
+            let is_tls = matches!(
+                fault.problem,
+                Problem::Tls | Problem::Disconnected | Problem::NotS3
+            );
+            if is_tls && client.speaks_plain_http(&call) {
+                return Fault {
+                    problem: Problem::PlainHttp,
+                    ..fault
+                };
+            }
+            fault
+        };
+        if bucket.is_empty() {
+            let buckets = client
+                .list_buckets(&call)
+                .map_err(|fault| (clearer(fault), Action::ListBuckets))?
+                .len();
+            return Ok(Tested {
+                access: Access::default(),
+                buckets: Some(buckets),
+                region: client.region("", stop).unwrap_or_default(),
+                text: match buckets {
+                    1 => "Connected. There is 1 bucket.".into(),
+                    _ => format!("Connected. There are {buckets} buckets."),
+                },
+            });
+        }
+        let folder = match connection.location() {
+            Location::S3 { key, .. } => key,
+            _ => "".into(),
+        };
+        let access = self
+            .access(&call, &bucket.into(), &folder)
+            .map_err(|fault| (clearer(fault), Action::List))?;
+        Ok(Tested {
+            access,
+            buckets: None,
+            region: client
+                .region(bucket, stop)
+                .map_err(|fault| (fault, Action::List))?,
+            text: describe(access, connection),
+        })
+    }
+}
+
+/// The sentence for a successful test.
+fn describe(access: Access, connection: &Connection) -> String {
+    let who = match &connection.sign_in {
+        SignIn::Profile(_) => "for this profile",
+        SignIn::None => "without signing in",
+        _ => "for this access key",
+    };
+    let mut text = String::from(if access.read == Some(false) {
+        "Connected. The bucket can be listed, but its objects can't be opened."
+    } else {
+        "Connected. The bucket is readable."
+    });
+    // Writing to a `String` doesn't fail.
+    let _ = match (access.write, access.delete) {
+        (Some(true), Some(true)) => write!(text, " Uploading and deleting are allowed."),
+        (Some(false), Some(false)) => {
+            write!(text, " Uploading and deleting are not allowed {who}.")
+        }
+        (Some(true), Some(false)) => {
+            write!(text, " Uploading is allowed, but deleting is not {who}.")
+        }
+        (Some(false), Some(true)) => {
+            write!(text, " Deleting is allowed, but uploading is not {who}.")
+        }
+        (Some(true), None) => write!(text, " Uploading is allowed."),
+        (Some(false), None) => write!(text, " Uploading is not allowed {who}."),
+        (None, Some(true)) => write!(text, " Deleting is allowed."),
+        (None, Some(false)) => write!(text, " Deleting is not allowed {who}."),
+        (None, None) => Ok(()),
+    };
+    text
+}
+
+/// As people meant it.
+fn tidy(mut connection: Connection) -> Connection {
+    let trim = |text: &mut String| *text = text.trim().to_owned();
+    if let Proxy::Url(address) = &mut connection.proxy {
+        trim(address);
+    }
+    trim(&mut connection.name);
+    trim(&mut connection.region);
+    trim(&mut connection.bucket);
+    connection.endpoint = connection
+        .endpoint
+        .map(|endpoint| endpoint.trim().trim_end_matches('/').to_owned())
+        .filter(|endpoint| !endpoint.is_empty())
+        .map(|endpoint| {
+            if endpoint.contains("://") {
+                endpoint
+            } else {
+                format!("https://{endpoint}")
+            }
+        });
+    let prefix = connection.prefix.trim_start_matches('/');
+    let slash = if prefix.is_empty() || prefix.ends_with('/') {
+        ""
+    } else {
+        "/"
+    };
+    connection.prefix = format!("{prefix}{slash}");
+    connection
+}

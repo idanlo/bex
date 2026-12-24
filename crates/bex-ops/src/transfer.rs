@@ -11,6 +11,7 @@ use bex_core::{
     backend::{Backend, Meta, WriteOpts},
     entry::Attrs,
     error::{Error, ErrorKind, Result},
+    job::Cancel,
     location::Location,
 };
 
@@ -49,7 +50,10 @@ pub(crate) fn copy(job: &Inner, item: &Item, sides: &Sides, target: &Location) -
                 count(done)
             })
         }
-        _ => copy_elsewhere(job, item, sides, target, &mut count),
+        // Watched, so that a request to S3 that is under way ends with the job.
+        _ => job
+            .cancel_flag()
+            .watch(|| copy_elsewhere(job, item, sides, target, &mut count)),
     };
     match &copied {
         // The size in the listing is what the totals were made of, also if the file has grown since.
@@ -143,7 +147,8 @@ fn stream(
     let mut source = backend.open_read(from, None)?;
     let (full, chunks) = mpsc::sync_channel::<Result<Vec<u8>>>(AHEAD);
     let (empty, spare) = mpsc::channel::<Vec<u8>>();
-    let reader = move || {
+    let cancel = Cancel::current().unwrap_or_default();
+    let read = move || {
         loop {
             let mut chunk = spare.try_recv().unwrap_or_default();
             chunk.clear();
@@ -159,7 +164,7 @@ fn stream(
     // Not a scoped thread: after a cancel, nobody waits for a server that doesn't answer.
     thread::Builder::new()
         .name("bex-fileop-read".into())
-        .spawn(reader)
+        .spawn(move || cancel.watch(read))
         .map_err(Error::from)?;
     let mut done = 0;
     loop {

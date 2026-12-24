@@ -2,8 +2,14 @@
 
 mod disk;
 mod file_ops;
+mod shell;
 
-use std::{collections::HashMap, env, time::Duration};
+use std::{
+    collections::HashMap,
+    env,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 use bex_core::{
     entry::{Time, civil_from_days},
@@ -14,10 +20,12 @@ use parking_lot::Mutex;
 
 pub use disk::StdDisk;
 pub use file_ops::StdFileOps;
+pub use shell::{GenericIcons, GenericShell, NoThumbnails};
 
 use crate::{
-    Accent, Changed, Drive, DriveKind, Format, KnownFolder, Look, Places, Registration, Rgb,
-    Secret, Secrets, System, VolumeInfo,
+    Accent, Changed, Clipboard, Drive, DriveKind, FileIntent, FilesOnClipboard, Format,
+    KnownFolder, Look, Owner, Places, Registration, Reply, Rgb, Secret, Secrets, System,
+    VolumeInfo,
 };
 
 /// One drive, `/`, and the usual folders in the home folder.
@@ -187,11 +195,97 @@ impl Secrets for MemorySecrets {
         self.0.lock().remove(key);
         Ok(())
     }
+
+    fn list(&self) -> Result<Vec<String>> {
+        let mut keys: Vec<_> = self.0.lock().keys().cloned().collect();
+        keys.sort();
+        Ok(keys)
+    }
+}
+
+/// A clipboard that no other program sees. For tests and for the Mac. Answers on the thread that asks.
+#[derive(Clone, Default)]
+pub struct MemoryClipboard(Arc<Mutex<Clip>>);
+
+#[derive(Default)]
+struct Clip {
+    files: Option<FilesOnClipboard>,
+    text: Option<String>,
+    /// Who wants to know about changes, by number.
+    listeners: Vec<(u64, Changed)>,
+    registered: u64,
+}
+
+impl MemoryClipboard {
+    fn put(&self, files: Option<FilesOnClipboard>, text: Option<String>) {
+        let mut clip = self.0.lock();
+        (clip.files, clip.text) = (files, text);
+        let listeners: Vec<_> = clip.listeners.iter().map(|(_, c)| c.clone()).collect();
+        drop(clip); // a listener may ask what is there now
+        listeners.iter().for_each(|changed| changed());
+    }
+}
+
+impl Clipboard for MemoryClipboard {
+    fn has_files(&self) -> bool {
+        self.0.lock().files.is_some()
+    }
+
+    fn set_files(&self, _: Owner, files: &FilesOnClipboard) -> Result<()> {
+        self.put(Some(files.clone()), None);
+        Ok(())
+    }
+
+    fn files(&self, reply: Reply<Option<FilesOnClipboard>>) {
+        let files = self.0.lock().files.clone();
+        reply(Ok(files));
+    }
+
+    fn files_were_moved(&self, files: FilesOnClipboard, reply: Reply<()>) {
+        let same = self.0.lock().files.as_ref() == Some(&files);
+        if same && files.intent == FileIntent::Cut {
+            self.put(None, None);
+        }
+        reply(Ok(()));
+    }
+
+    fn take_back(&self, _: Owner) -> Result<()> {
+        self.put(None, None);
+        Ok(())
+    }
+
+    fn has_text(&self) -> bool {
+        self.0.lock().text.is_some()
+    }
+
+    fn set_text(&self, _: Owner, text: &str) -> Result<()> {
+        self.put(None, Some(text.into()));
+        Ok(())
+    }
+
+    fn text(&self, reply: Reply<Option<String>>) {
+        let text = self.0.lock().text.clone();
+        reply(Ok(text));
+    }
+
+    fn on_change(&self, changed: Changed) -> Result<Registration> {
+        let mut clip = self.0.lock();
+        clip.registered += 1;
+        let number = clip.registered;
+        clip.listeners.push((number, changed));
+        let clip: Weak<_> = Arc::downgrade(&self.0);
+        Ok(Registration::new(move || {
+            if let Some(clip) = clip.upgrade() {
+                clip.lock().listeners.retain(|(n, _)| *n != number);
+            }
+        }))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
     #[test]
     fn sizes() {
@@ -248,8 +342,46 @@ mod tests {
         assert_eq!(secrets.get("a").unwrap(), None);
         secrets.set("a", &Secret::new("x")).unwrap();
         assert_eq!(secrets.get("a").unwrap().unwrap().reveal(), "x");
+        secrets.set("B", &Secret::new("y")).unwrap();
+        assert_eq!(secrets.list().unwrap(), ["B", "a"]);
         secrets.delete("a").unwrap();
         secrets.delete("a").unwrap();
         assert_eq!(secrets.get("a").unwrap(), None);
+    }
+
+    #[test]
+    fn clipboard_in_memory() {
+        let clipboard = MemoryClipboard::default();
+        let changes = Arc::new(AtomicUsize::new(0));
+        let counted = changes.clone();
+        let registration = clipboard
+            .on_change(Arc::new(move || _ = counted.fetch_add(1, Relaxed)))
+            .unwrap();
+        let files = || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            clipboard.files(Box::new(move |files| tx.send(files.unwrap()).unwrap()));
+            rx.recv().unwrap()
+        };
+        let cut = FilesOnClipboard {
+            paths: vec![LocalPath::parse(r"C:\a").unwrap()],
+            intent: FileIntent::Cut,
+        };
+        clipboard.set_files(Owner::NONE, &cut).unwrap();
+        assert!(clipboard.has_files() && !clipboard.has_text());
+        assert_eq!(files(), Some(cut.clone()));
+
+        // Something else was copied while the files were being moved: it stays.
+        clipboard.set_text(Owner::NONE, "text").unwrap();
+        clipboard.files_were_moved(cut.clone(), Box::new(|r| r.unwrap()));
+        assert!(clipboard.has_text());
+
+        clipboard.set_files(Owner::NONE, &cut).unwrap();
+        clipboard.files_were_moved(cut.clone(), Box::new(|r| r.unwrap()));
+        assert_eq!(files(), None);
+        assert_eq!(changes.load(Relaxed), 4);
+        drop(registration);
+        clipboard.set_files(Owner::NONE, &cut).unwrap();
+        clipboard.take_back(Owner::NONE).unwrap();
+        assert_eq!((files(), changes.load(Relaxed)), (None, 4));
     }
 }

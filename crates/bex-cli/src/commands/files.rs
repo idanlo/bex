@@ -190,7 +190,7 @@ fn delete(context: &mut Context, mut args: Args) -> Result<(), Failure> {
 fn rename(context: &mut Context, mut args: Args) -> Result<(), Failure> {
     let options = Options::take(&mut args)?;
     let item = args.place()?;
-    let name = args.text("a new name is missing")?;
+    let name = args.word("a new name")?;
     args.done()?;
     let request = options.apply(Request::rename(item, name.as_str().into()));
     let job = engine(context, &options).start(request);
@@ -204,7 +204,7 @@ fn make(
 ) -> Result<(), Failure> {
     let options = Options::take(&mut args)?;
     let folder = args.place()?;
-    let name = args.text("a name is missing")?;
+    let name = args.word("a name")?;
     args.done()?;
     let request = options.apply(make(folder, name.as_str().into()));
     let job = engine(context, &options).start(request);

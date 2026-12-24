@@ -12,14 +12,16 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 bex-core.workspace = true
+bex-platform.workspace = true
 bex-settings.workspace = true
 bex-ui.workspace = true
+futures.workspace = true
 gpui.workspace = true
 log.workspace = true
+parking_lot.workspace = true
+raw-window-handle.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-# For the code in docs/building-on-the-foundation.md, which is tested here.
-bex-platform.workspace = true
-futures.workspace = true
 gpui = { workspace = true, features = ["test-support"] }

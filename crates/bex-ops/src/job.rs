@@ -128,6 +128,8 @@ pub(crate) struct Inner {
     pub had: Mutex<Vec<(Location, Content)>>,
     /// The job this one takes back.
     pub undoes: Mutex<Option<Record>>,
+    /// The job that this one undoes or does again.
+    pub takes_back: Option<JobId>,
 }
 
 /// An item that counts as much as this many bytes in [`Status::fraction`].
@@ -142,6 +144,11 @@ impl Job {
     /// What it does with what.
     pub fn about(&self) -> About {
         self.0.about.lock().clone()
+    }
+
+    /// The job that this one undoes or does again.
+    pub fn takes_back(&self) -> Option<JobId> {
+        self.0.takes_back
     }
 
     /// Where it is right now.

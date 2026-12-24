@@ -1,0 +1,411 @@
+//! What typed text means, on made-up disks.
+
+use std::{sync::Arc, time::Instant};
+
+use bex_core::{
+    Location,
+    testing::{MemBackend, Op, at},
+};
+use bex_platform::{Changed, Drive, Registration, VolumeInfo};
+use gpui::{TestAppContext, TestBackgroundExecutorExt as _};
+
+use super::*;
+use crate::{TabKind, register_address_words};
+
+struct Home;
+
+impl Places for Home {
+    fn known_folder(&self, which: KnownFolder) -> Option<LocalPath> {
+        LocalPath::parse(match which {
+            KnownFolder::Profile => r"C:\Users\sam",
+            KnownFolder::Downloads => r"D:\Loads",
+            KnownFolder::Documents => r"C:\Users\sam\Documents",
+            KnownFolder::RoamingAppData => r"C:\Users\sam\AppData\Roaming",
+            _ => return None,
+        })
+    }
+    fn drives(&self) -> Vec<Drive> {
+        Vec::new()
+    }
+    fn volume_info(&self, _: &LocalPath) -> bex_core::Result<VolumeInfo> {
+        Err(Error::unsupported())
+    }
+    fn on_drives_changed(&self, _: Changed) -> bex_core::Result<Registration> {
+        Err(Error::unsupported())
+    }
+}
+
+fn variable(name: &str) -> Option<String> {
+    match name.to_uppercase().as_str() {
+        "TEMP" => Some(r"C:\Users\sam\AppData\Local\Temp".into()),
+        "SYSTEMDRIVE" => Some("C:".into()),
+        "ROOT" => Some(r"C:\".into()),
+        _ => None,
+    }
+}
+
+/// The disks, and a resolver that looks at them.
+fn setup(cx: &mut TestAppContext) -> (MemBackend, Addresses) {
+    cx.executor().allow_parking();
+    let disk = MemBackend::new();
+    for folder in [
+        r"C:\Users\sam\Documents",
+        r"C:\Users\sam\AppData\Local\Temp\logs",
+        r"C:\Users\sam\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup",
+        r"C:\Users\public",
+        r"C:\work\releases",
+        r"C:\work\Release notes",
+        r"C:\work\src\cmd",
+        r"C:\Windows",
+        r"D:\Loads",
+        r"\\files01\drops\in",
+    ] {
+        disk.add_dir(&at(folder));
+    }
+    disk.add_file(&at(r"C:\work\report.pdf"), "x");
+    disk.edit(&at(r"C:\Users\sam\AppData"), |entry| {
+        entry.attrs |= Attrs::HIDDEN;
+    });
+    let backends = Backends::new();
+    backends.register(Scheme::Local, {
+        let disk = disk.clone();
+        move |_, _| Ok(Arc::new(disk.clone()))
+    });
+    cx.update(|cx| {
+        bex_ui::Theme::init(bex_ui::ThemeChoice::Dark, cx);
+        crate::init(cx);
+    });
+    let addresses = Addresses::new(backends, Known::new(Arc::new(Home), variable));
+    (disk, addresses)
+}
+
+/// Where the text leads, in words.
+async fn go(addresses: &Addresses, text: &str, base: &str, cx: &mut TestAppContext) -> String {
+    let base = Location::parse(base).ok();
+    let going = cx.update(|cx| addresses.resolve(text, base.as_ref(), cx));
+    match going.await {
+        Ok(Destination::Place {
+            location,
+            select: None,
+        }) => location.to_string(),
+        Ok(Destination::Place {
+            location,
+            select: Some(name),
+        }) => {
+            format!("{location} > {}", name.display())
+        }
+        Ok(Destination::Tab(tab)) => format!("tab {} {:?}", tab.kind, tab.state),
+        Ok(Destination::Elsewhere) => "elsewhere".into(),
+        Err(message) => message.to_string(),
+    }
+}
+
+async fn suggested(
+    addresses: &Addresses,
+    text: &str,
+    base: &str,
+    cx: &mut TestAppContext,
+) -> Vec<String> {
+    let base = Location::parse(base).ok();
+    let suggesting = cx.update(|cx| addresses.suggest(text, base.as_ref(), cx));
+    let list = suggesting.await.into_iter();
+    list.map(|suggestion| suggestion.text.to_string()).collect()
+}
+
+#[gpui::test]
+async fn every_way_to_write_a_place(cx: &mut TestAppContext) {
+    let (_disk, addresses) = setup(cx);
+    let work = r"C:\work";
+    for (typed, leads_to) in [
+        (r"C:\Users\sam", r"C:\Users\sam"),
+        ("  c:/users/SAM/ ", r"C:\users\sam"),
+        (r"C:\", r"C:\"),
+        (r"C:\work\report.pdf", r"C:\work > report.pdf"),
+        (r"C:\work\REPORT.PDF", r"C:\work > report.pdf"),
+        ("releases", r"C:\work\releases"),
+        ("report.pdf", r"C:\work > report.pdf"),
+        (r"..\users", r"C:\Users"),
+        (r"\Windows", r"C:\Windows"),
+        ("~", r"C:\Users\sam"),
+        (r"~\Documents", r"C:\Users\sam\Documents"),
+        (r"%TEMP%\logs", r"C:\Users\sam\AppData\Local\Temp\logs"),
+        ("%temp%", r"C:\Users\sam\AppData\Local\Temp"),
+        (r"%SystemDrive%\work", r"C:\work"),
+        (r"%ROOT%\work", r"C:\work"),
+        ("downloads", r"D:\Loads"),
+        ("Documents", r"C:\Users\sam\Documents"),
+        ("shell:downloads", r"D:\Loads"),
+        (
+            "Shell:Startup",
+            r"C:\Users\sam\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup",
+        ),
+        ("this pc", "This PC"),
+        ("HOME", "Home"),
+        (r"\\files01\drops", r"\\files01\drops"),
+        (r"\\files01\drops\in", r"\\files01\drops\in"),
+    ] {
+        assert_eq!(go(&addresses, typed, work, cx).await, leads_to, "{typed}");
+    }
+    // What is here comes before a name that means the same everywhere.
+    let own = r"C:\work\src";
+    assert_eq!(go(&addresses, "cmd", own, cx).await, r"C:\work\src\cmd");
+}
+
+#[gpui::test]
+async fn what_is_not_there_is_said(cx: &mut TestAppContext) {
+    let (_disk, addresses) = setup(cx);
+    for typed in [
+        "dowloads",
+        r"C:\nowhere",
+        r"%NOPE%\x",
+        "a:b:c",
+        r"..\..\..\nope",
+    ] {
+        assert_eq!(
+            go(&addresses, typed, r"C:\work", cx).await,
+            format!("Bex can't find \u{201C}{typed}\u{201D}. Check the spelling and try again."),
+        );
+    }
+}
+
+#[gpui::test]
+async fn an_archive_can_be_a_folder_after_all(cx: &mut TestAppContext) {
+    let (disk, addresses) = setup(cx);
+    disk.add_dir(&at(r"C:\work\old.zip").without_archives());
+    disk.add_dir(&at(r"C:\work\old.zip\docs").without_archives());
+    let typed = r"C:\work\old.zip\docs";
+    assert_eq!(go(&addresses, typed, "Home", cx).await, typed);
+}
+
+#[gpui::test]
+async fn shells_and_other_words(cx: &mut TestAppContext) {
+    let (_disk, addresses) = setup(cx);
+    cx.update(|cx| {
+        crate::register_tab_kind(
+            TabKind::new(
+                "terminal",
+                0,
+                |_, _, _, _| -> anyhow::Result<gpui::Entity<NoTab>> { anyhow::bail!("not needed") },
+            ),
+            cx,
+        );
+        register_address_words(
+            |text, _, _| {
+                let bucket = text.strip_prefix("s3://")?.to_owned();
+                Some(Task::ready(Err(
+                    format!("No connection has {bucket}.").into()
+                )))
+            },
+            cx,
+        );
+    });
+    assert_eq!(
+        go(&addresses, "pwsh", r"C:\work", cx).await,
+        r#"tab terminal Some(Object {"shell": String("pwsh")})"#
+    );
+    assert_eq!(
+        go(&addresses, "s3://logs", r"C:\work", cx).await,
+        "No connection has logs."
+    );
+}
+
+/// Only its type is needed.
+struct NoTab(gpui::FocusHandle);
+impl gpui::EventEmitter<crate::TabEvent> for NoTab {}
+impl gpui::Focusable for NoTab {
+    fn focus_handle(&self, _: &App) -> gpui::FocusHandle {
+        self.0.clone()
+    }
+}
+impl gpui::Render for NoTab {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        gpui::div()
+    }
+}
+impl crate::TabItem for NoTab {
+    fn kind(&self) -> &'static str {
+        "terminal"
+    }
+    fn title(&self, _: &App) -> SharedString {
+        "Terminal".into()
+    }
+    fn icon(&self, _: &App) -> IconSource {
+        IconName::Terminal.into()
+    }
+}
+
+#[gpui::test]
+async fn folders_are_completed(cx: &mut TestAppContext) {
+    let (disk, addresses) = setup(cx);
+    let work = r"C:\work";
+    assert_eq!(
+        suggested(&addresses, r"C:\Us", work, cx).await,
+        [r"C:\Users"]
+    );
+    // Case does not matter, files are not in the list, and what was typed stays as it was typed.
+    assert_eq!(
+        suggested(&addresses, "c:/work/RE", work, cx).await,
+        ["c:/work/Release notes", "c:/work/releases"]
+    );
+    assert_eq!(
+        suggested(&addresses, "rele", work, cx).await,
+        ["Release notes", "releases"]
+    );
+    assert_eq!(
+        suggested(&addresses, r"~\Doc", work, cx).await,
+        [r"~\Documents"]
+    );
+    assert_eq!(
+        suggested(&addresses, r"%TEMP%\", work, cx).await,
+        [r"%TEMP%\logs"]
+    );
+    assert_eq!(
+        suggested(&addresses, r"..\wo", work, cx).await,
+        [r"..\work"]
+    );
+    // Hidden folders only for those who know their name.
+    assert_eq!(
+        suggested(&addresses, r"~\", work, cx).await,
+        [r"~\Documents"]
+    );
+    assert_eq!(
+        suggested(&addresses, r"~\app", work, cx).await,
+        [r"~\AppData"]
+    );
+    assert_eq!(
+        suggested(&addresses, r"\\files01\drops\", work, cx).await,
+        [r"\\files01\drops\in"]
+    );
+    // The name of a server is not looked up while it is typed.
+    assert!(
+        suggested(&addresses, r"\\files0", work, cx)
+            .await
+            .is_empty()
+    );
+    assert!(
+        suggested(&addresses, r"C:\nowhere\x", work, cx)
+            .await
+            .is_empty()
+    );
+
+    // Typing on does not read the folder again.
+    suggested(&addresses, r"C:\U", work, cx).await;
+    let before = disk.calls(Op::List);
+    suggested(&addresses, r"C:\Use", work, cx).await;
+    suggested(&addresses, r"C:\User", work, cx).await;
+    assert_eq!(disk.calls(Op::List), before);
+}
+
+#[gpui::test]
+async fn history_comes_after_folders_and_once(cx: &mut TestAppContext) {
+    let (_disk, addresses) = setup(cx);
+    cx.update(|cx| {
+        AppState::update(cx, |state| {
+            for place in [r"C:\Users\sam\Documents", r"C:\Users", r"E:\Use cases"] {
+                state.visited(&at(place));
+            }
+        });
+        let recent: Vec<_> = addresses.recent(cx).into_iter().map(|s| s.name).collect();
+        assert_eq!(recent, ["Use cases", "Users", "Documents"]);
+        assert_eq!(
+            addresses.recent(cx)[2].detail.as_deref(),
+            Some(r"C:\Users\sam")
+        );
+    });
+    assert_eq!(
+        suggested(&addresses, r"C:\Us", r"C:\work", cx).await,
+        [r"C:\Users", r"C:\Users\sam\Documents"]
+    );
+    // By name, also from somewhere else.
+    assert_eq!(
+        suggested(&addresses, "use", r"C:\work", cx).await,
+        [r"E:\Use cases", r"C:\Users"]
+    );
+    assert_eq!(
+        suggested(&addresses, "down", r"C:\work", cx).await,
+        [r"D:\Loads"]
+    );
+}
+
+#[gpui::test]
+async fn a_server_that_hangs_holds_up_nothing(cx: &mut TestAppContext) {
+    let (disk, addresses) = setup(cx);
+    let gate = disk.stall(Op::List, 1);
+    let start = Instant::now();
+    let base = at(r"C:\work");
+    let first = cx.update(|cx| addresses.suggest(r"\\files01\drops\", Some(&base), cx));
+    assert!(
+        start.elapsed() < Duration::from_millis(50),
+        "it does not wait"
+    );
+    assert!(first.await.is_empty());
+    let later = cx.update(|cx| addresses.suggest_later(r"\\files01\drops\", cx));
+    let later = later.expect("the folder is still being read");
+
+    // Other drives answer meanwhile.
+    assert_eq!(
+        suggested(&addresses, r"C:\Us", r"C:\work", cx).await,
+        [r"C:\Users"]
+    );
+
+    gate.release();
+    let later: Vec<_> = later.await.into_iter().map(|s| s.text).collect();
+    assert_eq!(later, [r"\\files01\drops\in"]);
+}
+
+#[gpui::test]
+async fn enter_does_not_wait_for_a_server_that_hangs(cx: &mut TestAppContext) {
+    let (disk, addresses) = setup(cx);
+    let gate = disk.stall(Op::Stat, 1);
+    let start = Instant::now();
+    assert_eq!(
+        go(&addresses, r"\\files01\drops\in", r"C:\work", cx).await,
+        r"\\files01\drops\in",
+        "the tab goes there and says that it is waiting"
+    );
+    assert!(start.elapsed() < PATIENCE + Duration::from_secs(1));
+    gate.release();
+
+    // A folder that nobody may read is a place too. The tab says why it is empty.
+    let secret = at(r"C:\secret");
+    disk.add_dir(&secret);
+    disk.refuse(&secret, Some(ErrorKind::AccessDenied));
+    assert_eq!(go(&addresses, r"C:\secret", "Home", cx).await, r"C:\secret");
+}
+
+#[test]
+fn words_are_split_like_in_a_command_prompt() {
+    assert_eq!(
+        split_words(r#"notepad "my notes.txt" /A"#),
+        ["notepad", "my notes.txt", "/A"]
+    );
+    assert_eq!(split_words(r#"a ""  b"#), ["a", "", "b"]);
+    assert!(split_words("  ").is_empty());
+}
+
+#[test]
+fn programs_are_found_in_path_only() {
+    let known = |variable| Known::new(Arc::new(Home), variable);
+    let path = known(|name| (name == "PATH").then(|| "relative:/bin:/usr/bin".into()));
+    if cfg!(target_os = "macos") {
+        assert_eq!(find_program("ls", &path), Some(PathBuf::from("/bin/ls")));
+    }
+    assert_eq!(find_program("no-such-program", &path), None);
+    // With a folder it is a path, and that is not run.
+    assert!(!run_program("/bin/ls", None, &path));
+    assert!(!run_program("", None, &path));
+}
+
+#[test]
+fn a_bucket_keeps_its_connection() {
+    let work = ConnId::new("work");
+    let inside = at("s3://logs/2026/").with_conn(&work);
+    let typed = with_connection(at("s3://logs/a/"), Some(&inside), [].iter());
+    assert_eq!(typed, at("s3://logs/a/").with_conn(&work));
+    let other = with_connection(at("s3://other/"), Some(&inside), [].iter());
+    assert_eq!(other, at("s3://other/"));
+}
