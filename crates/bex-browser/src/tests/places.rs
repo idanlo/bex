@@ -751,3 +751,32 @@ fn home_can_be_searched(cx: &mut TestAppContext) {
     search(&mut f, None);
     assert!(f.shows("home.drive:D"));
 }
+
+/// Tab leads from the list to the buttons in front of it, and Enter and Space press them instead of opening a file.
+#[gpui::test]
+fn the_buttons_of_a_message_with_the_keyboard(cx: &mut TestAppContext) {
+    let work = r"C:\work";
+    let (mut f, watching, _) = world(cx, work, "C", false, |disk| {
+        disk.add_file(&at(r"C:\work\notes.txt"), vec![0; 10]);
+    });
+    f.click(0, Modifiers::none());
+    for key in ["enter", "space"] {
+        f.disk.refuse(&at(work), Some(ErrorKind::AccessDenied));
+        watching.tell(work, WatchEvent::Gone);
+        f.until_message("You don't have permission to open this folder.");
+        f.keys("tab");
+        let on_button = |f: &mut Fixture| {
+            let tab = f.tab.clone();
+            f.cx.update(|window, cx| tab.read(cx).message_stops[0].is_focused(window))
+        };
+        assert!(on_button(&mut f), "{key}");
+        f.disk.refuse(&at(work), None);
+        f.keys(key);
+        f.until_rows(&["notes.txt"]);
+        // The keyboard is in the list again, and not nowhere.
+        let tab = f.tab.clone();
+        let is_in_list =
+            f.cx.update(|window, cx| tab.read(cx).focus_handle.is_focused(window));
+        assert!(is_in_list, "{key}");
+    }
+}

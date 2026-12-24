@@ -82,6 +82,13 @@ fn der(pem: &[u8]) -> Vec<u8> {
 const LISTING: &str = "<ListBucketResult><IsTruncated>false</IsTruncated>\
     <Contents><Key>a.txt</Key><Size>1</Size></Contents></ListBucketResult>";
 
+/// One at a time: macOS crashes now and then when two threads import their first key together.
+fn identity(pem: &[u8], key: &[u8]) -> native_tls::Result<Identity> {
+    static KEYS: Mutex<()> = Mutex::new(());
+    let _alone = KEYS.lock();
+    Identity::from_pkcs8(pem, key)
+}
+
 impl Server {
     /// With the newest TLS that both sides have.
     fn new() -> Self {
@@ -101,7 +108,7 @@ impl Server {
         };
         // The certificate is only visible on the wire up to TLS 1.2.
         let acceptor = |(pem, key), most| {
-            let identity = Identity::from_pkcs8(pem, key).unwrap();
+            let identity = identity(pem, key).unwrap();
             let mut builder = TlsAcceptor::builder(identity);
             Arc::new(builder.max_protocol_version(most).build().unwrap())
         };
@@ -173,6 +180,9 @@ impl Server {
             addressing: Default::default(),
             trust: Default::default(),
             accepted: Vec::new(),
+            fetched: Vec::new(),
+            ask_at: Vec::new(),
+            told: Vec::new(),
             proxy: Default::default(),
         }
     }

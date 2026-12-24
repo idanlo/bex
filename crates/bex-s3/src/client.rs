@@ -29,6 +29,7 @@ use crate::{
     address::Server,
     aws_files::Surroundings,
     certificate::ServerCertificate,
+    decide::Keeper,
     evidence::Evidence,
     keys::Keys,
     parts::Pending,
@@ -36,7 +37,7 @@ use crate::{
     proxy,
     sign::{self, Credentials, Scope, ToSign},
     time,
-    tls::{Accepted, Judge, Secure, Vouched},
+    tls::{Accepted, Judge, Links, Secure, Vouched},
     transit::Sending,
     wire::{self, Dial, Later, Limits, Stop},
     xml::{self, OpenUpload, Page},
@@ -458,7 +459,10 @@ pub(crate) struct Client {
     /// The last connection that could not be encrypted for another reason.
     unencrypted: Mutex<Option<Arc<Evidence>>>,
     vouched: Option<Vouched>,
+    /// Decides about certificates that Windows refuses. Without one, only the person does.
+    keeper: Option<Arc<Keeper>>,
     accepted: Accepted,
+    links: Links,
     /// Pretends that the PC's clock is wrong by so many seconds. For tests.
     clock_error: i64,
 }
@@ -470,6 +474,8 @@ struct Ready {
     region: String,
     in_host: bool,
     through_proxy: bool,
+    /// The proxy that this location is set to use.
+    proxy: Option<ureq::Proxy>,
 }
 
 /// Tells somebody about a server that has been busy for long.
@@ -551,13 +557,18 @@ impl Drop for Waiting<'_> {
 
 impl Client {
     /// Quick: nothing is read or asked before the first request.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each is another thing to know, and one place calls it"
+    )]
     pub fn new(
         connection: Connection,
         typed: Option<Secret>,
         secrets: Arc<dyn Secrets>,
         around: Surroundings,
         pending: Arc<Pending>,
-        (accepted, vouched): (Accepted, Option<Vouched>),
+        (accepted, links, vouched): (Accepted, Links, Option<Vouched>),
+        keeper: Option<Arc<Keeper>>,
         clock_error: i64,
     ) -> Self {
         let name = crate::secret_name(&connection.id);
@@ -576,9 +587,16 @@ impl Client {
             refused: Mutex::default(),
             unencrypted: Mutex::default(),
             vouched,
+            keeper,
             accepted,
+            links,
             clock_error,
         }
+    }
+
+    /// Who decides about certificates that Windows refuses.
+    pub fn keeper(&self) -> Option<&Keeper> {
+        self.keeper.as_deref()
     }
 
     /// The last certificate that was refused.
@@ -710,7 +728,9 @@ impl Client {
             }
             None => None,
         };
-        let judge = Judge::new(self.accepted.clone(), roots).telling(self.vouched.clone());
+        let judge = Judge::new(self.accepted.clone(), self.links.clone(), roots)
+            .telling(self.vouched.clone())
+            .kept_by(self.keeper.clone());
 
         let (example, _) = server.place(&region, None, "", false);
         let scheme = if server.is_https() { "https" } else { "http" };
@@ -724,6 +744,9 @@ impl Client {
             })
         })?;
         let proxy = proxy::choose(&setting, &format!("{scheme}://{example}/"), is_amazon)?;
+        // What the person set for this location counts for its authority too. Otherwise that is asked directly, as the
+        // server is. Windows' settings are not looked at: finding them can ask the network for a script.
+        let set = proxy.clone().filter(|_| !is_amazon);
         let through_proxy = proxy.is_some();
         let config = Agent::config_builder()
             .proxy(proxy)
@@ -745,6 +768,7 @@ impl Client {
             region,
             in_host,
             through_proxy,
+            proxy: set,
         })
     }
 
@@ -769,7 +793,7 @@ impl Client {
             sign::sha256_hex(request.body)
         };
         let mut failures: HashMap<std::mem::Discriminant<Problem>, u32> = HashMap::new();
-        let (mut moved, mut renewed, mut unheard) = (false, false, false);
+        let (mut moved, mut renewed, mut unheard, mut mended) = (false, false, false, false);
         let (mut busy, mut lost) = (None, None);
         let start = Instant::now();
         loop {
@@ -801,6 +825,12 @@ impl Client {
                 return Err(fault);
             }
             if let Some(certificate) = &fault.certificate {
+                if !mended && let Some(keeper) = &self.keeper {
+                    mended = true;
+                    if keeper.mend(certificate, ready.proxy.clone(), &call.stop) {
+                        continue;
+                    }
+                }
                 *self.refused.lock() = Some(certificate.clone());
             }
             if let Some(evidence) = &fault.evidence {
@@ -1436,6 +1466,19 @@ impl Client {
             format!("{scheme}://{host}{path}?{query}"),
             now + seconds as i64,
         ))
+    }
+
+    /// The proxy to ask an authority through, if this location has one of its own.
+    pub fn proxy(&self, stop: &Stop) -> Result<Option<ureq::Proxy>> {
+        Ok(self.ready(stop)?.proxy.clone())
+    }
+
+    /// Connects to a server, `https://minio.local:9000`, to hear whether its certificate is accepted now. What it says
+    /// after that doesn't matter, and it isn't told who asks.
+    pub fn look(&self, call: &Call, address: &str) -> Result<()> {
+        let ready = self.ready(&call.stop)?;
+        let get = || ready.agent.get(format!("{address}/")).call();
+        call.limits().apply(get).map(drop).map_err(wire::fault)
     }
 
     /// Whether the server answers without encryption, although the endpoint says otherwise.

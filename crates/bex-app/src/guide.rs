@@ -200,10 +200,10 @@ fn tell_storage(deleted: Vec<Location>, changed_folders: &[Location], cx: &mut A
 }
 
 /// What a tab shows when an S3 place can't be listed: a sentence, and the names of the buttons below it.
-fn why_not(error: &Error, place: &Location, cx: &App) -> Option<(String, Vec<&'static str>)> {
+fn why_not(error: &Error, place: &Location, cx: &App) -> Option<(String, Vec<gpui::SharedString>)> {
     let trouble = bex_s3_ui::trouble(error, place, bex_s3_ui::Action::List, cx)?;
-    // A button calls `bex_s3_ui::follow(remedy, place, window, cx)`. False means: try again.
-    let buttons = trouble.remedies.iter().map(|remedy| remedy.label());
+    // A button calls `bex_s3_ui::follow(&trouble, remedy, place, window, cx)`. False means: try again.
+    let buttons = trouble.remedies.iter().map(|remedy| trouble.label(*remedy));
     Some((trouble.text.to_string(), buttons.collect()))
 }
 
