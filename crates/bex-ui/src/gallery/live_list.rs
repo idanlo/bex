@@ -187,14 +187,21 @@ impl Render for LiveList {
                                     }
                                 })
                                 .size_full()
+                                // The last row ends above the bar.
+                                .when(base.max_offset().x > px(0.), |list| {
+                                    list.pb(metrics::SCROLLBAR_LANE)
+                                })
                                 .with_horizontal_sizing_behavior(
                                     ListHorizontalSizingBehavior::Unconstrained,
                                 )
                                 .track_scroll(&self.rows),
                             )
-                            .child(Scrollbar::horizontal("gallery.live.across", &base))
+                            .child(
+                                Scrollbar::horizontal("gallery.live.across", &base).shares_corner(),
+                            )
                             .child(
                                 Scrollbar::for_list("gallery.live.scrollbar", &self.rows)
+                                    .shares_corner()
                                     .drag_label(move |cx| {
                                         let first = this.upgrade()?.read(cx).loaded().next()?;
                                         Some(format!("Row {first}").into())

@@ -1,11 +1,12 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gpui::{
-    AccessibleAction, App, Bounds, DispatchPhase, EntityId, HitboxBehavior, Hsla, IntoElement,
-    MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Orientation,
-    ParentElement as _, PathBuilder, Pixels, Point, RenderOnce, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, UniformListScrollHandle, Window,
-    accesskit::ActionData, canvas, div, fill, point, prelude::FluentBuilder as _, px, size,
+    AccessibleAction, App, Bounds, DispatchPhase, EntityId, HitboxBehavior, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseExitEvent,
+    MouseMoveEvent, MouseUpEvent, Orientation, ParentElement as _, PathBuilder, Pixels, Point,
+    RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Task, UniformListScrollHandle, Window, accesskit::ActionData, canvas, div, fill, point,
+    prelude::FluentBuilder as _, px, size,
 };
 
 use crate::{
@@ -56,6 +57,7 @@ pub struct Scrollbar {
     handle: ScrollHandle,
     horizontal: bool,
     row: Option<Pixels>,
+    shares_corner: bool,
     drag_label: Option<DragLabel>,
 }
 
@@ -96,6 +98,7 @@ impl Scrollbar {
             handle: handle.clone(),
             horizontal: false,
             row: None,
+            shares_corner: false,
             drag_label: None,
         }
     }
@@ -117,6 +120,12 @@ impl Scrollbar {
     /// How far one press on an arrow goes. The height of a row of the list unless said otherwise.
     pub fn row(mut self, row: Pixels) -> Self {
         self.row = Some(row);
+        self
+    }
+
+    /// For an element with a bar along each edge: while the other one shows, this one ends before the corner.
+    pub fn shares_corner(mut self) -> Self {
+        self.shares_corner = true;
         self
     }
 
@@ -191,6 +200,12 @@ impl Axis {
         self.along(self.handle.max_offset())
     }
 
+    /// What the other bar of this element could scroll.
+    fn hidden_across(&self) -> Pixels {
+        let hidden = self.handle.max_offset();
+        if self.horizontal { hidden.y } else { hidden.x }
+    }
+
     fn scrolled(&self) -> Pixels {
         -self.along(self.handle.offset())
     }
@@ -245,12 +260,19 @@ impl RenderOnce for Scrollbar {
             horizontal: self.horizontal,
         };
         let dragged = matches!(state.borrow().held, Held::Thumb(_));
-        let arrows = arrow_room(axis.view());
+        // Where two bars meet, the corner belongs to neither.
+        let corner = if self.shares_corner && axis.hidden_across() > px(0.) {
+            metrics::SCROLLBAR_LANE
+        } else {
+            px(0.)
+        };
+        let length = axis.view() - corner;
+        let arrows = arrow_room(length);
         let label = self
             .drag_label
             .filter(|_| dragged)
             .and_then(|label| label(cx))
-            .zip(axis.thumb(axis.view() - arrows * 2.));
+            .zip(axis.thumb(length - arrows * 2.));
         let row = self.row.unwrap_or(theme.sizes.row_height);
 
         let progress = match axis.hidden() {
@@ -258,8 +280,9 @@ impl RenderOnce for Scrollbar {
             _ => 0.,
         };
         let lane = lane(axis.clone(), state, view, row, &theme.colors);
-        div()
-            .control(
+        // With nothing to scroll there is nothing to see, and nothing to tell accessibility tools.
+        let bar = if axis.hidden() > px(0.) {
+            div().control(
                 self.id,
                 Role::ScrollBar,
                 if self.horizontal {
@@ -268,52 +291,61 @@ impl RenderOnce for Scrollbar {
                     "Vertical scroll bar"
                 },
             )
-            .aria_orientation(if self.horizontal {
-                Orientation::Horizontal
+        } else {
+            div().id(self.id)
+        };
+        bar.aria_orientation(if self.horizontal {
+            Orientation::Horizontal
+        } else {
+            Orientation::Vertical
+        })
+        .aria_numeric_value(progress)
+        .aria_min_numeric_value(0.)
+        .aria_max_numeric_value(100.)
+        .on_a11y_action(AccessibleAction::SetValue, {
+            let axis = axis.clone();
+            move |data, _, cx| {
+                if let Some(ActionData::NumericValue(value)) = data {
+                    let part = (value / 100.).clamp(0., 1.) as f32;
+                    axis.scroll_to(axis.hidden() * part);
+                    cx.notify(view);
+                }
+            }
+        })
+        .absolute()
+        .map(|bar| {
+            if self.horizontal {
+                bar.left_0()
+                    .right(corner)
+                    .bottom_0()
+                    .h(metrics::SCROLLBAR_LANE)
             } else {
-                Orientation::Vertical
-            })
-            .aria_numeric_value(progress)
-            .aria_min_numeric_value(0.)
-            .aria_max_numeric_value(100.)
-            .on_a11y_action(AccessibleAction::SetValue, {
-                let axis = axis.clone();
-                move |data, _, cx| {
-                    if let Some(ActionData::NumericValue(value)) = data {
-                        let part = (value / 100.).clamp(0., 1.) as f32;
-                        axis.scroll_to(axis.hidden() * part);
-                        cx.notify(view);
-                    }
-                }
-            })
-            .absolute()
-            .map(|bar| {
-                if self.horizontal {
-                    bar.left_0().right_0().bottom_0().h(metrics::SCROLLBAR_LANE)
-                } else {
-                    bar.top_0().bottom_0().right_0().w(metrics::SCROLLBAR_LANE)
-                }
-            })
-            .child(lane)
-            .when_some(label, |bar, (text, thumb)| {
-                bar.child(
-                    div()
-                        .absolute()
-                        .right(metrics::SCROLLBAR_LANE + metrics::SPACE_XS)
-                        .top(arrows + thumb.start + (thumb.length - px(28.)) / 2.)
-                        .px(metrics::SPACE_S)
-                        .py(px(5.))
-                        .rounded(metrics::CONTROL_CORNER_RADIUS)
-                        .bg(theme.colors.solid_background_fill_color_quarternary)
-                        .border_1()
-                        .border_color(theme.colors.surface_stroke_color_flyout)
-                        .elevation(Elevation::Tooltip, &theme)
-                        .type_list(&theme.fonts)
-                        .text_color(theme.colors.text_fill_color_primary)
-                        .whitespace_nowrap()
-                        .child(text),
-                )
-            })
+                bar.top_0()
+                    .bottom(corner)
+                    .right_0()
+                    .w(metrics::SCROLLBAR_LANE)
+            }
+        })
+        .child(lane)
+        .when_some(label, |bar, (text, thumb)| {
+            bar.child(
+                div()
+                    .absolute()
+                    .right(metrics::SCROLLBAR_LANE + metrics::SPACE_XS)
+                    .top(arrows + thumb.start + (thumb.length - px(28.)) / 2.)
+                    .px(metrics::SPACE_S)
+                    .py(px(5.))
+                    .rounded(metrics::CONTROL_CORNER_RADIUS)
+                    .bg(theme.colors.solid_background_fill_color_quarternary)
+                    .border_1()
+                    .border_color(theme.colors.surface_stroke_color_flyout)
+                    .elevation(Elevation::Tooltip, &theme)
+                    .type_list(&theme.fonts)
+                    .text_color(theme.colors.text_fill_color_primary)
+                    .whitespace_nowrap()
+                    .child(text),
+            )
+        })
     }
 }
 
@@ -576,8 +608,7 @@ fn repeat(step: Step, axis: &Axis, track: Pixels, view: EntityId, cx: &mut App) 
 #[cfg(test)]
 mod tests {
     use gpui::{
-        Context, InteractiveElement as _, Modifiers, Render, TestAppContext,
-        TestBackgroundExecutorExt as _, uniform_list,
+        Context, Modifiers, Render, TestAppContext, TestBackgroundExecutorExt as _, uniform_list,
     };
 
     use super::*;

@@ -802,7 +802,9 @@ impl Render for TextField {
                 colors.control_fill_color_input_active,
                 Some(inside(px(-2.), colors.accent_fill_color_default)),
             ),
-            _ => (
+            // At rest the search box looks like the address beside it.
+            FieldLook::Bar => (colors.control_fill_color_default, None),
+            FieldLook::Form => (
                 colors.control_fill_color_default,
                 Some(inside(px(-1.), colors.control_strong_stroke_color_default)),
             ),

@@ -217,7 +217,7 @@ impl AddressList {
             .flex()
             .flex_none()
             .items_center()
-            .h(theme.sizes.menu_item_height)
+            .h(theme.sizes.menu_item_height - metrics::MENU_ITEM_MARGIN_Y * 2.)
             .mx(metrics::MENU_ITEM_MARGIN_X)
             .my(metrics::MENU_ITEM_MARGIN_Y)
             .px(metrics::MENU_ITEM_PADDING)
@@ -254,7 +254,7 @@ impl Render for AddressList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let colors = theme.colors;
-        let row = theme.sizes.menu_item_height + metrics::MENU_ITEM_MARGIN_Y * 2.;
+        let row = theme.sizes.menu_item_height;
         let sentence = |id: &'static str, role, text: &SharedString| {
             div()
                 .control(id, role, text.clone())
