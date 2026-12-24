@@ -44,7 +44,7 @@ pub use tooltip::{TooltipExt, TooltipLayer, TooltipPlacement};
 
 use std::rc::Rc;
 
-use gpui::{App, Bounds, ClickEvent, FocusHandle, Pixels, Window};
+use gpui::{App, Bounds, ClickEvent, FocusHandle, Pixels, Styled, Window, px};
 
 /// A control was used: clicked, pressed with Enter or Space, or invoked by an accessibility tool.
 #[derive(Clone, Debug)]
@@ -92,4 +92,10 @@ pub(crate) fn reachable(
     window: &Window,
 ) -> Option<FocusHandle> {
     handle.filter(|handle| !disabled || handle.is_focused(window))
+}
+
+/// Keeps the focus ring off a small box and its text, as in WinUI. The control takes no more room in its parent.
+pub(crate) fn room_for_ring<E: Styled>(control: E) -> E {
+    let (x, y) = (px(7.), px(3.));
+    control.px(x).mx(-x).py(y).my(-y)
 }

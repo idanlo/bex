@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui::{
     Animation, AnimationExt as _, App, ElementId, FocusHandle, InteractiveElement as _,
     IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Toggled, Window, div,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Toggled, Window, div,
     prelude::FluentBuilder as _, px,
 };
 
@@ -14,7 +14,7 @@ use crate::{
     focus_ring_shadows, metrics, motion,
 };
 
-use super::{ShowAs, reachable};
+use super::{ShowAs, reachable, room_for_ring};
 
 type ChangeHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
@@ -156,6 +156,7 @@ impl RenderOnce for Checkbox {
             .flex_none()
             .items_center()
             .gap(metrics::SPACE_S)
+            .map(room_for_ring)
             .rounded(metrics::CONTROL_CORNER_RADIUS)
             .type_body(&theme.fonts)
             .text_color(if self.disabled {
@@ -170,9 +171,7 @@ impl RenderOnce for Checkbox {
                 line.shadow(focus_ring_shadows(&theme))
             })
             .child(square)
-            .when(self.show_name, |line| {
-                line.child(div().pr(metrics::SPACE_XS).child(self.name))
-            })
+            .when(self.show_name, |line| line.child(self.name))
             .when_some(
                 self.on_change.filter(|_| !self.disabled),
                 |line, on_change| line.on_click(move |_, window, cx| on_change(next, window, cx)),
@@ -298,12 +297,28 @@ impl RenderOnce for Switch {
             metrics::SWITCH_WIDTH - metrics::SWITCH_KNOB - px(5.),
         );
         let (from, to) = if on { (off_at, on_at) } else { (on_at, off_at) };
+        let group = SharedString::from(format!("{}.group", self.id));
+        let live = !self.disabled && self.show_as == ShowAs::Live;
+        // WinUI's sizes: the knob grows under the pointer and stretches when pressed, away from the edge it is at.
+        let grown = move |style: StyleRefinement, width: f32| {
+            let more = px(width) - metrics::SWITCH_KNOB;
+            style
+                .w(px(width))
+                .h(px(14.))
+                .top(px(2.))
+                .ml(if on { px(1.) - more } else { px(-1.) })
+        };
         let circle = div()
+            .id("knob")
             .absolute()
             .top(px(3.))
             .size(metrics::SWITCH_KNOB)
             .rounded_full()
-            .bg(knob_color);
+            .bg(knob_color)
+            .when(live, |knob| {
+                knob.group_hover(group.clone(), move |style| grown(style, 14.))
+                    .group_active(group.clone(), move |style| grown(style, 17.))
+            });
         let circle = if slides {
             circle
                 .with_animation(
@@ -319,6 +334,7 @@ impl RenderOnce for Switch {
         div()
             .control(self.id, Role::Switch, self.name)
             .aria_toggled(Toggled::from(on))
+            .group(group)
             .relative()
             .flex_none()
             .w(metrics::SWITCH_WIDTH)

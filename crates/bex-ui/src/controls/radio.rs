@@ -6,7 +6,7 @@ use gpui::{
     div, prelude::FluentBuilder as _, px,
 };
 
-use super::{ShowAs, reachable};
+use super::{ShowAs, reachable, room_for_ring};
 use crate::{
     ActiveTheme as _, ControlExt as _, FocusExt as _, TypeExt as _, focus_ring_shadows, metrics,
 };
@@ -198,6 +198,7 @@ impl RenderOnce for RadioGroup {
                     .flex_none()
                     .items_center()
                     .gap(metrics::SPACE_S)
+                    .map(room_for_ring)
                     .rounded(metrics::CONTROL_CORNER_RADIUS)
                     .type_body(&theme.fonts)
                     .text_color(if self.disabled {
@@ -212,7 +213,7 @@ impl RenderOnce for RadioGroup {
                         line.shadow(focus_ring_shadows(&theme))
                     })
                     .child(circle)
-                    .child(div().pr(metrics::SPACE_XS).child(name))
+                    .child(name)
                     .when_some(on_select, |line, on_select| {
                         line.on_click(move |_, window, cx| on_select(index, window, cx))
                     })
