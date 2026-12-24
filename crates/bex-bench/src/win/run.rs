@@ -2496,7 +2496,7 @@ impl<'a> Bench<'a> {
             };
             self.report
                 .warnings
-                .push(format!("This run did not reach its end: {why}."));
+                .insert(0, format!("This run did not reach its end: {why}."));
             // What it never came to is not measured either. The part that it was in has no table.
             let mut missing = self
                 .plan
