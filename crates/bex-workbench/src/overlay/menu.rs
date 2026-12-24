@@ -23,20 +23,17 @@ pub struct MenuOptions {
     pub by_keyboard: bool,
 }
 
-/// Opens a menu. Without entries nothing opens.
+/// Opens a menu. Nothing opens when there would be nothing in it: no entries, or only separators and rows without verbs.
 pub fn show_menu(
     entries: Vec<MenuEntry>,
     options: MenuOptions,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<OverlayId> {
-    if entries
-        .iter()
-        .all(|entry| matches!(entry, MenuEntry::Separator))
-    {
+    let menu = cx.new(|cx| Menu::new(options.name, entries, cx).by_keyboard(options.by_keyboard));
+    if menu.read(cx).is_empty() {
         return None;
     }
-    let menu = cx.new(|cx| Menu::new(options.name, entries, cx).by_keyboard(options.by_keyboard));
     Some(open(menu, options.placement, window, cx))
 }
 
