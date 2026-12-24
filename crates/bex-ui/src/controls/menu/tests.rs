@@ -216,20 +216,33 @@ impl Fixture {
         self.settle();
     }
 
-    /// The name of the highlighted item, in the deepest menu that has one.
-    pub(in crate::controls) fn highlighted(&mut self) -> Option<String> {
+    /// The names of the highlighted items, from the first menu to the deepest one, and which have the focus ring.
+    fn highlights(&mut self) -> Vec<(String, bool)> {
         let mut menu = self
             .host
             .read_with(&self.cx, |host, _| host.open.as_ref().unwrap().0.clone());
-        let mut name = None;
+        let mut names = Vec::new();
         loop {
-            let (here, next) = menu.read_with(&self.cx, |menu, _| menu.for_tests());
-            name = here.or(name);
+            let (name, ring, next) = menu.read_with(&self.cx, |menu, _| menu.for_tests());
+            names.extend(name.map(|name| (name, ring)));
             match next {
                 Some(next) => menu = next,
-                None => return name,
+                None => return names,
             }
         }
+    }
+
+    /// The name of the highlighted item, in the deepest menu that has one.
+    pub(in crate::controls) fn highlighted(&mut self) -> Option<String> {
+        self.highlights().pop().map(|(name, _)| name)
+    }
+
+    /// The name of the item with the focus ring. There is never more than one.
+    pub(in crate::controls) fn ring(&mut self) -> Option<String> {
+        let mut rings = self.highlights();
+        rings.retain(|(_, ring)| *ring);
+        assert!(rings.len() < 2, "{rings:?}");
+        rings.pop().map(|(name, _)| name)
     }
 
     fn chosen(&mut self) -> Vec<String> {
@@ -278,12 +291,10 @@ fn arrows_go_around_and_enter_or_space_choose(cx: &mut TestAppContext) {
     f.keys("down");
     assert_eq!(
         f.highlighted().as_deref(),
-        Some("Copy"),
-        "a greyed out item can be read"
+        Some("Rename"),
+        "keys pass a greyed out item by"
     );
-    f.keys("enter");
-    assert!(f.is_open() && f.chosen().is_empty(), "but not chosen");
-    f.keys("down down");
+    f.keys("down");
     assert_eq!(f.highlighted().as_deref(), Some("Open"));
     f.keys("up");
     assert_eq!(f.highlighted().as_deref(), Some("Rename"));
@@ -299,6 +310,47 @@ fn arrows_go_around_and_enter_or_space_choose(cx: &mut TestAppContext) {
     assert_eq!(f.highlighted(), None, "the pointer opened it");
     f.keys("down enter");
     assert_eq!(f.chosen(), ["open"]);
+}
+
+#[gpui::test]
+fn a_menu_with_only_greyed_items_can_still_be_read(cx: &mut TestAppContext) {
+    let mut f = fixture(cx);
+    let entries = vec![
+        f.item("One").disabled(true).into(),
+        f.item("Two").disabled(true).into(),
+    ];
+    f.open(entries, true);
+    assert_eq!(f.highlighted().as_deref(), Some("One"));
+    f.keys("down");
+    assert_eq!(f.highlighted().as_deref(), Some("Two"));
+    f.keys("enter");
+    assert!(f.is_open() && f.chosen().is_empty(), "but not chosen");
+}
+
+#[gpui::test]
+fn only_the_keyboard_draws_the_focus_ring(cx: &mut TestAppContext) {
+    let mut f = fixture(cx);
+    let inner = vec![f.item("Inside").into()];
+    let entries = |f: &Fixture| -> Vec<MenuEntry> {
+        vec![
+            f.item("First").into(),
+            MenuItem::new("more", "More").submenu(inner.clone()).into(),
+        ]
+    };
+    let list = entries(&f);
+    f.open(list, true);
+    assert_eq!(f.ring().as_deref(), Some("First"));
+    f.hover("menu.more");
+    assert_eq!(f.highlighted().as_deref(), Some("More"));
+    assert_eq!(f.ring(), None, "the pointer is there to see");
+    f.keys("up");
+    assert_eq!(f.ring().as_deref(), Some("First"));
+    // One for the whole menu: the item that leads to the submenu only stays lit.
+    f.keys("down right");
+    assert_eq!(f.highlights().len(), 2);
+    assert_eq!(f.ring().as_deref(), Some("Inside"));
+    f.keys("left");
+    assert_eq!(f.ring().as_deref(), Some("More"));
 }
 
 #[gpui::test]
@@ -426,6 +478,70 @@ fn left_and_right_go_through_the_row_of_icons(cx: &mut TestAppContext) {
     assert_eq!(f.highlighted().as_deref(), Some("Cut"));
     f.click("menu.copy");
     assert_eq!(f.chosen(), ["copy"]);
+}
+
+#[gpui::test]
+fn verbs_stand_from_the_left_and_keys_pass_greyed_ones_by(cx: &mut TestAppContext) {
+    let mut f = fixture(cx);
+    let verb = |f: &Fixture, name: &str| f.item(name).icon(IconName::Copy);
+    let row = MenuEntry::IconRow(vec![
+        verb(&f, "Cut").disabled(true),
+        verb(&f, "Copy"),
+        verb(&f, "Rename").disabled(true),
+        verb(&f, "Delete"),
+    ]);
+    let wide = f
+        .item("Something with a name that makes the menu wide")
+        .into();
+    f.open(vec![row, MenuEntry::Separator, wide], true);
+    assert_eq!(f.highlighted().as_deref(), Some("Copy"));
+    f.keys("left");
+    assert_eq!(f.highlighted().as_deref(), Some("Copy"));
+    f.keys("right");
+    assert_eq!(f.highlighted().as_deref(), Some("Delete"));
+    f.keys("right down up");
+    assert_eq!(f.highlighted().as_deref(), Some("Copy"));
+
+    let menu = f.cx.debug_bounds("menu").expect("it is open");
+    let cells = ["cut", "copy", "rename", "delete"].map(|id| {
+        let id: &'static str = String::leak(format!("menu.{id}"));
+        f.cx.debug_bounds(id).expect("a verb")
+    });
+    for (column, cell) in cells.iter().enumerate() {
+        assert_eq!(cell.size.width, metrics::MENU_VERB_WIDTH);
+        assert_eq!(cell.left(), menu.left() + px(3. + 60. * column as f32));
+    }
+    let last = cells[3];
+    f.move_to(point(last.right() - px(2.), last.center().y));
+    assert_eq!(f.highlighted().as_deref(), Some("Delete"));
+    assert!(last.right() + px(4.) < menu.right());
+    f.move_to(point(last.right() + px(4.), last.center().y));
+    assert_eq!(f.highlighted(), None, "nothing is beside the last one");
+}
+
+#[gpui::test]
+fn escape_and_left_close_a_submenu_that_the_pointer_opened(cx: &mut TestAppContext) {
+    let mut f = fixture(cx);
+    let inner = vec![f.item("Inside").into()];
+    let entries = vec![
+        f.item("First").into(),
+        MenuItem::new("more", "More").submenu(inner).into(),
+    ];
+    f.open(entries, false);
+    // The keyboard is still in the first menu.
+    for key in ["escape", "left"] {
+        f.hover("menu.first");
+        f.hover("menu.more");
+        f.wait(210);
+        assert!(f.shown("menu.inside"));
+        f.keys(key);
+        assert!(f.is_open(), "{key}");
+        assert!(!f.shown("menu.inside"), "{key}");
+        assert_eq!(f.ring().as_deref(), Some("More"), "{key}");
+    }
+    f.keys("escape");
+    assert!(!f.is_open());
+    assert!(f.list_has_keyboard());
 }
 
 #[gpui::test]
@@ -563,6 +679,25 @@ fn a_menu_higher_than_the_window_scrolls(cx: &mut TestAppContext) {
     f.cx.simulate_click(at, Modifiers::none());
     f.settle();
     assert_eq!(f.chosen(), ["item13"]);
+}
+
+#[gpui::test]
+fn a_page_ends_at_the_last_item_that_can_be_chosen(cx: &mut TestAppContext) {
+    let mut f = fixture(cx);
+    let entries: Vec<MenuEntry> = (0..30)
+        .map(|n| {
+            let greyed = !(2..28).contains(&n);
+            f.item(&format!("Item{n}")).disabled(greyed).into()
+        })
+        .collect();
+    f.show(point(px(100.), px(8.)), move |cx| {
+        Menu::new("Test", entries, cx).by_keyboard(true)
+    });
+    assert_eq!(f.highlighted().as_deref(), Some("Item2"));
+    f.keys("pagedown pagedown");
+    assert_eq!(f.highlighted().as_deref(), Some("Item27"));
+    f.keys("pageup pageup");
+    assert_eq!(f.highlighted().as_deref(), Some("Item2"));
 }
 
 #[gpui::test]

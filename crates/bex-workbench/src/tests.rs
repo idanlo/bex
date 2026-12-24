@@ -928,8 +928,8 @@ fn menus_open_choose_and_give_the_keyboard_back(cx: &mut TestAppContext) {
 
     open(&mut fixture, true);
     fixture.keys("up enter");
-    assert_eq!(chosen.get(), 11, "a disabled item does nothing");
-    fixture.keys("escape");
+    assert_eq!(chosen.get(), 11, "a disabled item is passed by");
+    fixture.keys("escape escape");
     assert_eq!(fixture.pane(), Some(Pane::Content));
 
     open(&mut fixture, false);
@@ -1006,8 +1006,102 @@ fn the_right_button_opens_the_next_menu(cx: &mut TestAppContext) {
         .debug_bounds("menu")
         .expect("the menu of the other");
     assert_eq!(menu.origin, second);
+    // A tap: the button is up again before the window has drawn anything. It opens the menu of what is there too, and so
+    // does the next one.
+    for id in ["tabs.tab:1", "tabs.tab:4"] {
+        let at = fixture.center(id);
+        fixture.right_click(id);
+        let menu = fixture.cx.debug_bounds("menu").expect("the menu of a tap");
+        assert_eq!(menu.origin, at, "{id}");
+    }
     fixture.keys("escape");
     assert!(!fixture.shown("menu"));
+    assert_eq!(fixture.pane(), Some(Pane::Content));
+}
+
+#[gpui::test]
+fn a_menu_arrives_from_its_pointer_and_leaves_from_where_it_is(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    let open = |fixture: &mut Fixture, y: f32| {
+        fixture.cx.update(|window, cx| {
+            let options = MenuOptions {
+                name: "Test".into(),
+                placement: Placement::At(point(px(400.), px(y))),
+                by_keyboard: false,
+            };
+            show_menu(
+                vec![MenuItem::new("one", "One").into()],
+                options,
+                window,
+                cx,
+            );
+        });
+    };
+    let frames = |fixture: &mut Fixture, count: usize| {
+        for _ in 0..count {
+            fixture.cx.run_until_parked();
+            fixture.cx.platform_window().simulate_scheduled_frame();
+            fixture
+                .cx
+                .scheduler()
+                .advance_clock(std::time::Duration::from_millis(8));
+        }
+    };
+    let progress = |fixture: &mut Fixture| {
+        fixture
+            .cx
+            .update(|window, cx| OverlayStack::of(window, cx).read(cx).progress())
+    };
+    let bounds = |fixture: &mut Fixture| fixture.cx.debug_bounds("menu").expect("it is open");
+
+    // Below the pointer it comes down.
+    open(&mut fixture, 300.);
+    frames(&mut fixture, 4);
+    let halfway = progress(&mut fixture).expect("it is open");
+    assert!(halfway > 0.1 && halfway < 0.95, "{halfway}");
+    let above = bounds(&mut fixture);
+    assert!(above.top() < px(299.9), "{above:?}");
+
+    // A press outside while it does. The menu fades from there: it neither shows in full first nor jumps to its place.
+    fixture.cx.simulate_mouse_down(
+        point(px(1000.), px(700.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    frames(&mut fixture, 2);
+    assert_eq!(fixture.overlays_drawn(), 1);
+    let left = progress(&mut fixture).expect("it fades");
+    assert!(left >= halfway && left < 1., "{left}");
+    let leaving = bounds(&mut fixture).top();
+    assert!(leaving >= above.top() && leaving < px(300.), "{leaving:?}");
+    fixture.settle();
+    fixture.wait(std::time::Duration::from_millis(100));
+    assert_eq!(fixture.overlays_drawn(), 0);
+
+    // Above the pointer it comes up.
+    open(&mut fixture, 890.);
+    frames(&mut fixture, 4);
+    let below = bounds(&mut fixture);
+    assert!(below.bottom() > px(890.1), "{below:?}");
+    fixture.settle();
+    assert_eq!(bounds(&mut fixture).bottom(), px(890.));
+}
+
+#[gpui::test]
+fn a_menu_without_anything_in_it_does_not_open(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    let menu = fixture.cx.update(|window, cx| {
+        let options = MenuOptions {
+            name: "Test".into(),
+            placement: Placement::At(point(px(400.), px(300.))),
+            by_keyboard: true,
+        };
+        // None of the commands is there.
+        let entries = vec![MenuEntry::IconRow(Vec::new()), MenuEntry::Separator];
+        show_menu(entries, options, window, cx)
+    });
+    assert_eq!(menu, None);
+    fixture.settle();
     assert_eq!(fixture.pane(), Some(Pane::Content));
 }
 

@@ -63,6 +63,7 @@ fn it_opens_with_the_current_choice_over_the_box(cx: &mut TestAppContext) {
     d.f.click("theme");
     assert!(d.f.is_open());
     assert_eq!(d.f.highlighted().as_deref(), Some("Light"));
+    assert_eq!(d.f.ring(), None, "a click opened it");
     let menu = d.f.cx.debug_bounds("menu").expect("it is open");
     assert_eq!(menu.left(), bounds.left());
     assert_eq!(menu.size.width, bounds.size.width);
@@ -94,6 +95,7 @@ fn keys_change_it_and_open_it(cx: &mut TestAppContext) {
         d.f.keys(open);
         assert!(d.f.is_open(), "{open}");
         assert_eq!(d.f.highlighted().as_deref(), Some("Light"));
+        assert_eq!(d.f.ring().as_deref(), Some("Light"));
         d.f.keys("down escape");
         assert!(!d.f.is_open());
         assert!(d.has_keyboard());
@@ -103,6 +105,23 @@ fn keys_change_it_and_open_it(cx: &mut TestAppContext) {
     assert!(d.f.is_open(), "in a list a letter only looks");
     d.f.keys("enter");
     assert_eq!(d.chosen.take(), [2]);
+}
+
+#[gpui::test]
+fn the_keys_that_open_the_list_close_it(cx: &mut TestAppContext) {
+    let mut d = field(NAMES, Some(0), |dropdown| dropdown, cx);
+    d.focus();
+    for key in ["f4", "alt-down", "alt-up"] {
+        d.f.keys(key);
+        assert!(d.f.is_open(), "{key}");
+        d.f.keys("down");
+        d.f.keys(key);
+        assert!(!d.f.is_open(), "{key}");
+        assert!(d.has_keyboard(), "{key}");
+        assert!(d.chosen.take().is_empty(), "{key} changes nothing");
+    }
+    d.f.keys("alt-f4");
+    assert!(!d.f.is_open(), "this one is for the window");
 }
 
 #[gpui::test]
@@ -134,6 +153,8 @@ fn a_disabled_choice_is_passed_by(cx: &mut TestAppContext) {
     assert_eq!(f.highlighted(), None);
     f.click("menu.choice:1");
     assert!(f.is_open() && chosen.take().is_empty());
+    f.keys("home down");
+    assert_eq!(f.highlighted().as_deref(), Some("Large"));
 }
 
 #[gpui::test]

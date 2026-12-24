@@ -3,16 +3,16 @@ use std::{ops::Range, rc::Rc, time::Duration};
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, DismissEvent, Div,
     Entity, EventEmitter, FocusHandle, Focusable, Global, HoverListenerMode,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseMoveEvent, ParentElement as _, Pixels,
-    Point, Render, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Toggled, Window, anchored, div, point,
-    prelude::FluentBuilder as _, px, size,
+    InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, MouseMoveEvent,
+    ParentElement as _, Pixels, Point, Render, Role, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Toggled, Window, anchored,
+    div, point, prelude::FluentBuilder as _, px, size,
 };
 
 use crate::{
     ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, ControlExt as _, Elevation, Icon, IconName,
-    IconSource, Label, Scrollbar, TooltipExt as _, TooltipPlacement, TypeExt as _, list_text_width,
-    metrics,
+    IconSource, Label, Scrollbar, TooltipExt as _, TooltipPlacement, TypeExt as _,
+    focus_ring_shadows, list_text_width, metrics,
     motion::{self, Side},
 };
 
@@ -25,10 +25,26 @@ use super::{
 const REST: Duration = Duration::from_millis(200);
 /// How far a submenu travels while it fades in, as a menu does.
 const TRAVEL: Pixels = px(4.);
+/// Space between the shapes of two verbs, and beside the name in one.
+const VERB_GAP: Pixels = px(4.);
+const VERB_PADDING: Pixels = px(4.);
+/// Beside the row of verbs. The shape of the first one starts where those of the other items do.
+const VERB_ROW_PADDING: Pixels = px(2.);
 /// The key context of an open menu.
 const KEY_CONTEXT: &str = "Menu";
 /// An item and the shape in it, which lights up when any part of the item is pressed.
 const ITEM_GROUP: &str = "menu.item";
+
+/// What put the highlight where it is. It decides how the highlight looks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum By {
+    /// A key. It gets the focus ring: without a pointer beside it, the light fill alone is too easy to miss.
+    Key,
+    /// The pointer. The light fill, which goes out when the pointer leaves.
+    Pointer,
+    /// The menu itself: the current choice of a dropdown that a click opened. The light fill.
+    Start,
+}
 
 /// A submenu tells its parent what happened in it.
 enum SubmenuEvent {
@@ -69,6 +85,8 @@ struct Columns {
     marks: bool,
     icons: bool,
     shortcut: Pixels,
+    /// How far apart the verbs of an [`MenuEntry::IconRow`] are.
+    verb: Pixels,
 }
 
 type Present = Rc<dyn Fn(Entity<Menu>, MenuPlace, &mut Window, &mut App)>;
@@ -90,18 +108,21 @@ pub struct Menu {
     by_keyboard: bool,
     is_submenu: bool,
     highlighted: Option<Spot>,
-    /// The pointer highlighted it, so it goes out when the pointer leaves.
-    by_pointer: bool,
+    highlighted_by: By,
     submenu: Option<Submenu>,
     opened: usize,
     focus_handle: FocusHandle,
     /// As of this frame.
     has_keyboard: bool,
+    /// It is only looked at.
+    still: bool,
     scroll: ScrollHandle,
     /// The line to scroll to in the next frame.
     reveal: Option<usize>,
     /// The space inside the frame.
     inside: BoundsProbe,
+    /// [`Columns::verb`] as of this frame.
+    verb: Pixels,
     pointer: Option<Point<Pixels>>,
     aim: Aim,
     /// The pointer rests on an item.
@@ -135,14 +156,16 @@ impl Menu {
             by_keyboard: false,
             is_submenu: false,
             highlighted: None,
-            by_pointer: false,
+            highlighted_by: By::Start,
             submenu: None,
             opened: 0,
             focus_handle: cx.focus_handle(),
             has_keyboard: false,
+            still: false,
             scroll: ScrollHandle::new(),
             reveal: None,
             inside: BoundsProbe::new(),
+            verb: metrics::MENU_VERB_WIDTH,
             pointer: None,
             aim: Aim::default(),
             resting: None,
@@ -153,9 +176,19 @@ impl Menu {
     /// It was opened with a key: the first item is highlighted, and whoever shows it does not animate it.
     pub fn by_keyboard(mut self, by_keyboard: bool) -> Self {
         self.by_keyboard = by_keyboard;
-        if by_keyboard && self.highlighted.is_none() {
-            self.highlighted = self.next_from(None, 1);
+        if by_keyboard {
+            self.highlighted_by = By::Key;
+            if self.highlighted.is_none() {
+                self.highlighted = self.next_from(None, 1);
+            }
         }
+        self
+    }
+
+    /// One for the gallery, which stands among other things without the keyboard. It shows what it would show with it,
+    /// and the page goes on scrolling when the wheel turns over it.
+    pub(crate) fn still(mut self) -> Self {
+        self.still = true;
         self
     }
 
@@ -206,6 +239,11 @@ impl Menu {
 
     // What is in the menu
 
+    /// Whether there is nothing in it, not even something greyed out. Such a menu is not worth opening.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     /// Shows a line that says so until the entries are there.
     fn load(&mut self, entries: Task<Vec<MenuEntry>>, window: &mut Window, cx: &mut Context<Self>) {
         self.entries = note("loading", "Loading\u{2026}");
@@ -252,22 +290,34 @@ impl Menu {
 
     // The keyboard
 
-    /// The next line that can be highlighted, going around at the ends. Disabled items can be: a screen reader has to be
-    /// able to read them, and Windows does it too.
+    /// Where a key stops in a line. Keys pass greyed out items by, as in File Explorer. Only when the menu has nothing
+    /// else do they stop at them, so that a screen reader can say what is there: "Loading…".
+    fn stops(&self) -> impl Fn(usize) -> Option<Spot> + '_ {
+        let all_greyed = self
+            .entries
+            .iter()
+            .flat_map(MenuEntry::items)
+            .all(|item| item.disabled);
+        move |line| {
+            let column = self
+                .items(line)
+                .iter()
+                .position(|item| all_greyed || !item.disabled)?;
+            Some(Spot { line, column })
+        }
+    }
+
+    /// The next line that a key goes to, going around at the ends.
     fn next_from(&self, from: Option<Spot>, step: isize) -> Option<Spot> {
         let count = self.entries.len() as isize;
-        let mut line = match from {
+        let start = match from {
             Some(spot) => spot.line as isize,
             None if step > 0 => -1,
             None => count,
         };
-        for _ in 0..count {
-            line = (line + step).rem_euclid(count);
-            if !self.items(line as usize).is_empty() {
-                return Some(Spot::line(line as usize));
-            }
-        }
-        None
+        (1..=count)
+            .map(|steps| (start + step * steps).rem_euclid(count) as usize)
+            .find_map(self.stops())
     }
 
     /// Moves the highlight with the keyboard. A submenu that the pointer had opened belongs to another item now.
@@ -276,7 +326,7 @@ impl Menu {
         self.close_submenu(window, cx);
         self.reveal = spot.map(|spot| spot.line);
         self.highlighted = spot;
-        self.by_pointer = false;
+        self.highlighted_by = By::Key;
         cx.notify();
     }
 
@@ -292,30 +342,36 @@ impl Menu {
         let Some(MenuEntry::IconRow(items)) = self.entries.get(spot.line) else {
             return false;
         };
-        let column = spot
-            .column
-            .saturating_add_signed(by)
-            .min(items.len().saturating_sub(1));
+        let enabled = |column: &usize| !items[*column].disabled;
+        let column = if by > 0 {
+            (spot.column + 1..items.len()).find(enabled)
+        } else {
+            (0..spot.column).rev().find(enabled)
+        };
+        let column = column.unwrap_or(spot.column);
         self.highlight(Some(Spot { column, ..spot }), window, cx);
         true
     }
 
     /// PageUp and PageDown: as far as the menu is high.
     fn page(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.entries.len();
+        if count == 0 {
+            return;
+        }
         let lines = self.lines(cx);
         let from = lines.extent(self.highlighted.map_or(0, |spot| spot.line));
         let step = view_height(&lines, window) - (from.end - from.start);
         let to = if down {
-            lines
-                .at(from.start + step)
-                .unwrap_or(self.entries.len() - 1)
+            lines.at(from.start + step).unwrap_or(count - 1)
         } else {
             lines.at(from.start - step).unwrap_or(0)
         };
-        let spot = if self.items(to).is_empty() {
-            self.next_from(Some(Spot::line(to)), if down { 1 } else { -1 })
+        // On to the next stop in this direction, or back to the last one before the end.
+        let spot = if down {
+            (to..count).chain((0..to).rev()).find_map(self.stops())
         } else {
-            Some(Spot::line(to))
+            (0..=to).rev().chain(to + 1..count).find_map(self.stops())
         };
         self.highlight(spot, window, cx);
     }
@@ -334,7 +390,10 @@ impl Menu {
                 }
             }
             MenuKey::Left => {
-                if !self.step_in_row(-1, window, cx) && self.is_submenu {
+                if self.step_in_row(-1, window, cx) || self.leave_submenu(window, cx) {
+                    return;
+                }
+                if self.is_submenu {
                     cx.emit(SubmenuEvent::Back);
                 }
             }
@@ -343,14 +402,37 @@ impl Menu {
                     self.choose(spot, true, window, cx);
                 }
             }
-            MenuKey::Dismiss if self.is_submenu => cx.emit(SubmenuEvent::Back),
-            MenuKey::Dismiss => cx.emit(DismissEvent),
+            MenuKey::Dismiss => {
+                if self.leave_submenu(window, cx) {
+                    return;
+                }
+                if self.is_submenu {
+                    cx.emit(SubmenuEvent::Back);
+                } else {
+                    cx.emit(DismissEvent);
+                }
+            }
         }
+    }
+
+    /// A key closes the open submenu and goes back to its item. The keyboard can still be in this menu, when the pointer
+    /// opened the submenu and has not gone in. Says whether one was open.
+    fn leave_submenu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(at) = self.submenu.as_ref().map(|open| open.at) else {
+            return false;
+        };
+        self.highlight(Some(at), window, cx);
+        true
     }
 
     /// The first letter of a name chooses it. When several start with it, it goes from one to the next.
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
+        if self.look == MenuLook::Choices && opens_choices(keystroke) {
+            cx.stop_propagation();
+            cx.emit(DismissEvent);
+            return;
+        }
         if keystroke.modifiers.control || keystroke.modifiers.alt || keystroke.modifiers.platform {
             return;
         }
@@ -404,13 +486,13 @@ impl Menu {
         if items == 0 {
             return None;
         }
-        let row = inside.size.width - metrics::MENU_ITEM_MARGIN_X * 2.;
-        let along = (at.x - inside.left() - metrics::MENU_ITEM_MARGIN_X) / row;
-        let column = (along * items as f32).max(0.) as usize;
-        Some(Spot {
-            line,
-            column: column.min(items - 1),
-        })
+        let MenuEntry::IconRow(_) = &self.entries[line] else {
+            return Some(Spot::line(line));
+        };
+        let along = (at.x - inside.left() - VERB_ROW_PADDING) / self.verb;
+        let column = along.max(0.) as usize;
+        // To the right of the last verb there is nothing.
+        (column < items).then_some(Spot { line, column })
     }
 
     fn on_mouse_move(
@@ -455,14 +537,14 @@ impl Menu {
         let owner = self.submenu.as_ref().map(|submenu| submenu.at);
         // Between two items nothing is highlighted, except the one whose submenu is open.
         let highlighted = spot.or(owner);
-        if self.highlighted == highlighted && self.by_pointer {
+        if self.highlighted == highlighted && self.highlighted_by == By::Pointer {
             if spot == owner {
                 self.resting = None;
             }
             return;
         }
         self.highlighted = highlighted;
-        self.by_pointer = true;
+        self.highlighted_by = By::Pointer;
         self.resting = None;
         cx.notify();
         if spot != owner && (owner.is_some() || spot.is_some_and(|spot| self.opens(spot))) {
@@ -484,7 +566,7 @@ impl Menu {
                     menu.close_submenu(window, cx);
                 }
                 menu.highlighted = Some(spot);
-                menu.by_pointer = true;
+                menu.highlighted_by = By::Pointer;
                 if menu.opens(spot) {
                     menu.open_submenu(spot, false, window, cx);
                 }
@@ -495,7 +577,7 @@ impl Menu {
     }
 
     fn on_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
-        if hovered || !self.by_pointer {
+        if hovered || self.highlighted_by != By::Pointer {
             return;
         }
         self.resting = None;
@@ -511,12 +593,13 @@ impl Menu {
         self.point_at(self.spot_at(at, cx), window, cx);
     }
 
-    /// The name of the highlighted item, and the open submenu.
+    /// The name of the highlighted item, whether it has the focus ring, and the open submenu.
     #[cfg(test)]
-    pub(super) fn for_tests(&self) -> (Option<String>, Option<Entity<Self>>) {
+    pub(super) fn for_tests(&self) -> (Option<String>, bool, Option<Entity<Self>>) {
         let name = self.highlighted.and_then(|spot| self.item(spot));
         (
             name.map(|item| item.name.to_string()),
+            self.has_ring(self.highlighted),
             self.submenu.as_ref().map(|open| open.menu.clone()),
         )
     }
@@ -566,12 +649,17 @@ impl Menu {
         menu.update(cx, |menu, _| {
             menu.is_submenu = true;
             menu.by_keyboard = by_keyboard;
-            if by_keyboard && menu.loading.is_none() {
-                menu.highlighted = menu.next_from(None, 1);
+            if by_keyboard {
+                menu.highlighted_by = By::Key;
+                if menu.loading.is_none() {
+                    menu.highlighted = menu.next_from(None, 1);
+                }
             }
         });
         let events = cx.subscribe_in(&menu, window, |parent, _, event, window, cx| match event {
-            SubmenuEvent::Back => parent.close_submenu(window, cx),
+            SubmenuEvent::Back => {
+                parent.leave_submenu(window, cx);
+            }
             SubmenuEvent::Entered => parent.entered_submenu(cx),
             SubmenuEvent::Chosen(choose) => parent.finish(choose.clone(), window, cx),
         });
@@ -665,10 +753,21 @@ impl Menu {
             marks: false,
             icons: false,
             shortcut: px(0.),
+            verb: metrics::MENU_VERB_WIDTH,
         };
         for entry in &self.entries {
-            let MenuEntry::Item(item) = entry else {
-                continue;
+            let item = match entry {
+                MenuEntry::Item(item) => item,
+                MenuEntry::IconRow(verbs) => {
+                    // They are all as far apart as in File Explorer. Only large text moves them further apart, and then
+                    // all of them.
+                    for verb in verbs {
+                        let name = list_text_width(&verb.name, fonts, window);
+                        columns.verb = columns.verb.max(name + VERB_PADDING * 2. + VERB_GAP);
+                    }
+                    continue;
+                }
+                MenuEntry::Separator => continue,
             };
             columns.icons |= item.icon.is_some();
             columns.marks |= matches!(item.kind, MenuItemKind::Check(_) | MenuItemKind::Radio(_));
@@ -735,13 +834,22 @@ impl Menu {
             }))
     }
 
-    /// The shape in an item, which shows where the pointer or the keyboard is.
+    /// Whether the focus ring is around this item: a key went there, and the keys go to this menu. An item whose submenu
+    /// has the keyboard has the fill instead.
+    fn has_ring(&self, spot: Option<Spot>) -> bool {
+        spot.is_some()
+            && self.highlighted == spot
+            && self.highlighted_by == By::Key
+            && (self.has_keyboard || self.still)
+    }
+
+    /// The shape in an item, which shows where the pointer is.
     fn shape(&self, spot: Option<Spot>, item: &MenuItem, cx: &App) -> Stateful<Div> {
         let colors = cx.theme().colors;
         let marked =
             self.look == MenuLook::Choices && matches!(item.kind, MenuItemKind::Radio(true));
-        // The pointer passes a greyed out item by. The keyboard stops at it, so that it can be read.
-        let lit = spot.is_some() && self.highlighted == spot && !(item.disabled && self.by_pointer);
+        let lit =
+            spot.is_some() && self.highlighted == spot && !item.disabled && !self.has_ring(spot);
         div()
             .id("shape")
             .relative()
@@ -860,12 +968,14 @@ impl Menu {
             })
     }
 
-    /// The verbs of a file's menu. They share the width of the menu, and the names below them stay whole.
+    /// The verbs of a file's menu, from the left and all as wide, so that Cut and Copy are at the same place in every
+    /// menu.
     fn render_icon_row(
         &self,
         line: usize,
         position: usize,
         items: &[MenuItem],
+        columns: Columns,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -880,7 +990,9 @@ impl Menu {
                     .justify_center()
                     .gap(px(5.))
                     .h(metrics::MENU_VERB_HEIGHT)
-                    .px(metrics::SPACE_S)
+                    .when(self.has_ring(Some(spot)), |shape| {
+                        shape.shadow(focus_ring_shadows(&theme))
+                    })
                     .type_list(&theme.fonts)
                     .children(
                         item.icon
@@ -889,14 +1001,15 @@ impl Menu {
                     )
                     .child(div().whitespace_nowrap().child(item.name.clone()));
                 self.render_control(spot, position + column, item, cx)
-                    .flex_1()
+                    .w(columns.verb)
+                    .px(VERB_GAP / 2.)
                     .child(shape)
             })
             .collect();
         div()
             .flex()
             .flex_none()
-            .px(metrics::MENU_ITEM_MARGIN_X)
+            .px(VERB_ROW_PADDING)
             .children(row)
             .into_any_element()
     }
@@ -917,10 +1030,15 @@ impl Menu {
                 self.render_control(spot, position, item, cx)
                     .h(self.look.item_height(&theme.sizes))
                     .px(metrics::MENU_ITEM_MARGIN_X)
+                    // Around all of the line, as in File Explorer, so that it does not touch what is in it.
+                    .rounded(metrics::CONTROL_CORNER_RADIUS)
+                    .when(self.has_ring(Some(spot)), |row| {
+                        row.shadow(focus_ring_shadows(&theme))
+                    })
                     .child(content)
                     .into_any_element()
             }
-            MenuEntry::IconRow(items) => self.render_icon_row(line, position, items, cx),
+            MenuEntry::IconRow(items) => self.render_icon_row(line, position, items, columns, cx),
             MenuEntry::Separator => div()
                 .flex_none()
                 .h(metrics::STROKE_WIDTH)
@@ -1008,6 +1126,20 @@ fn note(id: &'static str, text: &'static str) -> Vec<MenuEntry> {
     vec![MenuItem::new(id, text).disabled(true).into()]
 }
 
+/// Whether this key opens the list of a dropdown, and closes it when it is open. Alt+F4 is not for us: it closes the
+/// window.
+pub(crate) fn opens_choices(keystroke: &Keystroke) -> bool {
+    let modifiers = keystroke.modifiers;
+    if modifiers.control || modifiers.platform {
+        return false;
+    }
+    match keystroke.key.as_str() {
+        "f4" => !modifiers.alt,
+        "down" | "up" => modifiers.alt,
+        _ => false,
+    }
+}
+
 /// Whether the name starts with these letters, which are lower case.
 pub(crate) fn starts_with(name: &str, letters: &str) -> bool {
     let mut name = name.chars().flat_map(char::to_lowercase);
@@ -1036,6 +1168,7 @@ impl Render for Menu {
 
         self.has_keyboard = self.focus_handle.is_focused(window);
         let columns = self.columns(window, cx);
+        self.verb = columns.verb;
         let drawn: Range<usize> = lines.visible(scrolled, view);
         let above = lines.extent(drawn.start).start - metrics::MENU_ITEM_MARGIN_Y;
         let below = lines.height() - metrics::MENU_ITEM_MARGIN_Y - lines.extent(drawn.end).start;
@@ -1074,7 +1207,10 @@ impl Render for Menu {
                     )
                     .aria_size_of_set(count(&self.entries))
                     .track_focus(&self.focus_handle)
-                    .occlude()
+                    .map(|menu| match self.still {
+                        true => menu.block_mouse_except_scroll(),
+                        false => menu.occlude(),
+                    })
                     .on_mouse_move(cx.listener(Self::on_mouse_move))
                     // A key must not count as the pointer leaving: the arrows go on from the item under it.
                     .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
