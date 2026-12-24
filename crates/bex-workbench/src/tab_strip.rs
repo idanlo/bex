@@ -180,6 +180,11 @@ impl TabStrip {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(crate) fn scroll_offset(&self) -> Pixels {
+        self.scroll.offset().x
+    }
+
     fn update_workbench(
         &self,
         cx: &mut App,
@@ -933,7 +938,7 @@ impl Render for TabStrip {
             .size_full()
             .type_list(&theme.fonts)
             .child(strip)
-            .children(self.track_drag(cx))
+            .child(self.track_drag(cx))
     }
 }
 
