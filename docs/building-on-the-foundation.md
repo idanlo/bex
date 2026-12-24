@@ -805,6 +805,85 @@ fn terminal() -> (bex_term::Session, bex_term::Screen) {
 - Keys go through `keys::action` and the mouse through `mouse::encode`, which know what the terminal keeps for itself.
 - Before Bex ends, close every session and call `wait_closed` off the main thread.
 
+## The other kinds of tab
+
+`crates/bex-app/src/tabs.rs` starts Terminal, Storage and S3, after what registers `files.*`: Storage has commands of its
+own on the same keys, and the last one gets a key first. It also says which words of the address bar open them, and has
+the two lines that the menu of a folder or a drive gets from them (`tabs::menu_entries`). The view at the right end of the
+status bar, "71.4 GB free of 476 GB", is in `place.rs` beside it.
+
+Most of Bex needs nothing from the three crates: `TabRequest::new("terminal").location(..)`, the commands `terminal.new`,
+`terminal.open_here`, `storage.show` and `s3.add_location`, and `Workbench::open_location` for an S3 place do it by name.
+
+### Terminal
+
+`bex-terminal-ui`. Shells are looked for half a second after the start, on a thread. `shells(cx)` is the list for Settings,
+empty until then. `request_for_address` knows `cmd`, `powershell`, `pwsh` and `wsl`.
+
+```rust,ignore
+// crates/bex-app/src/guide.rs
+/// A terminal in this folder, with the shell from Settings, and what takes up space there. Each in a tab of its own.
+fn look_closer(folder: LocalPath, window: &mut Window, cx: &mut App) {
+    bex_terminal_ui::open(Some(folder.clone()), None, OpenIn::NewTab, window, cx);
+    bex_storage_ui::show(Location::Local(folder), OpenIn::NewTab, window, cx);
+}
+```
+
+- A tab closes its shell when it goes, and that takes a moment. `main` calls `wait_for_shells` after the last window, or a
+  Command Prompt on a share would leave its drive letter behind.
+
+### Storage
+
+`bex-storage-ui`. It scans by itself; what it can't know is what the rest of Bex does to files. Whoever deletes, moves or
+copies says so:
+
+```rust,ignore
+// crates/bex-app/src/guide.rs
+/// After an operation: Storage tabs that know these places take the tiles away at once, and read only these folders again.
+fn tell_storage(deleted: &[Location], changed_folders: &[Location], cx: &mut App) {
+    bex_storage_ui::items_deleted(deleted, cx);
+    bex_storage_ui::folders_changed(changed_folders, cx);
+}
+
+/// "Delete" in a Storage tab. It is greyed out until somebody says what it does.
+fn let_storage_delete(operations: Engine, cx: &mut App) {
+    let delete = move |items: Vec<SelectedItem>, permanently, _: &mut Window, _: &mut App| {
+        let items: Vec<_> = items.into_iter().map(|item| item.location).collect();
+        // The real one asks first, and calls `items_deleted` when the job is done.
+        operations.start(match permanently {
+            true => Request::delete(items),
+            false => Request::recycle(items),
+        });
+    };
+    bex_storage_ui::set_delete_handler(delete, cx);
+}
+```
+
+- The last scan of a place is kept in `cache/storage` of the data folder, and a later visit begins with it.
+
+### S3 in the window
+
+`bex-s3-ui`: the dialog, the S3 section of the navigation pane, and its commands. Listing a place is the work of the Files
+tab, through `DirEngine` like any folder. What it asks this crate:
+
+```rust,ignore
+// crates/bex-app/src/guide.rs
+/// What a tab shows when an S3 place can't be listed: a sentence, and the names of the buttons below it.
+fn why_not(error: &Error, place: &Location, cx: &App) -> Option<(String, Vec<&'static str>)> {
+    let trouble = bex_s3_ui::trouble(error, place, bex_s3_ui::Action::List, cx)?;
+    // A button calls `bex_s3_ui::follow(remedy, place, window, cx)`. False means: try again.
+    let buttons = trouble.remedies.iter().map(|remedy| remedy.label());
+    Some((trouble.text.to_string(), buttons.collect()))
+}
+```
+
+- `title(at, cx)` and `address(at, cx)` are what a tab and its address bar call a place: a saved location has a name.
+- Subscribe to `places(cx)`: after `PlacesEvent::Saved` a location has other settings, so read again. After
+  `PlacesEvent::Reach` ask `is_back(error, at, cx)`, and refresh a tab that shows an error.
+- `menu_entries(scope, cx)` are its lines for a row's context menu, `storage_class_name` the text of that column.
+- `demo.rs` is a plain list of an S3 place, and shows all of this in use. It is the tab for `s3://` as long as no other
+  kind serves it.
+
 ## A bex-cli command
 
 One file in `crates/bex-cli/src/commands/` and two lines in its `mod.rs` (`mod known;` and `known::COMMAND` in `COMMANDS`).
