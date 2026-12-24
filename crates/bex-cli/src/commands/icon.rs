@@ -113,21 +113,23 @@ fn whole_folder(context: &mut Context, folder: &Location, sizes: &[u32]) -> Resu
         for round in ["first", "again"] {
             let start = Instant::now();
             let (tx, rx) = channel();
-            for entry in &entries {
+            for (at, entry) in entries.iter().enumerate() {
                 let tx = tx.clone();
                 icons.icon(
                     IconOf::entry(entry, folder.local()),
                     *size,
                     Box::new(move |image| {
-                        let _ = tx.send(image);
+                        let _ = tx.send((at, start.elapsed(), image));
                     }),
                 );
             }
             drop(tx);
             let asked = start.elapsed();
-            let images: Vec<Result<Arc<Image>>> = rx.iter().collect();
+            let answers: Vec<(usize, Duration, Result<Arc<Image>>)> = rx.iter().collect();
             let took = start.elapsed();
-            let good = images.iter().flatten();
+            let good = answers
+                .iter()
+                .filter_map(|(_, _, image)| image.as_ref().ok());
             let different: HashSet<_> = good.clone().map(Arc::as_ptr).collect();
             writeln!(
                 out,
@@ -137,6 +139,15 @@ fn whole_folder(context: &mut Context, folder: &Location, sizes: &[u32]) -> Resu
                 good.count(),
                 different.len()
             )?;
+            // One slow item, such as a shortcut to a server that is gone, should hold up nothing else.
+            if let [.., (_, before, _), (at, last, _)] = &answers[..] {
+                let name = entries[*at].name.display();
+                writeln!(
+                    out,
+                    "    the last was {name}, {:.1} ms after all others",
+                    ms(*last - *before)
+                )?;
+            }
         }
     }
     writeln!(out, "{}", memory())?;

@@ -226,7 +226,7 @@ impl IconCache {
             && let Some(target) = shortcut.target
         {
             if !is_trusted(&target.to_shell(), path) {
-                log::info!("{} leads to an unknown computer", path.display());
+                log::debug!("{} leads to an unknown computer", path.display());
                 let found = self.class_of(target.file_name(), shortcut.to_folder);
                 return Some(Found {
                     link: true,
@@ -242,7 +242,7 @@ impl IconCache {
             && let Some((source, _)) = source_of(&shell, None)
         {
             if !is_trusted(&source, path) {
-                log::info!("the icon of {} is on an unknown computer", path.display());
+                log::debug!("the icon of {} is on an unknown computer", path.display());
                 let link = !folder;
                 return class().map(|found| Found { link, ..found });
             }

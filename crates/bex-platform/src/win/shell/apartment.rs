@@ -3,7 +3,7 @@
 //! Extensions of other programs expect a single-threaded COM apartment whose thread handles window messages. The main
 //! thread is one, but nothing here may ever run there, since an extension can take as long as it likes.
 
-use std::{sync::Arc, thread, time::Duration};
+use std::{cell::RefCell, sync::Arc, thread, time::Duration};
 
 use windows::{
     Win32::{
@@ -17,7 +17,7 @@ use windows::{
             WindowsAndMessaging::*,
         },
     },
-    core::BOOL,
+    core::{BOOL, IUnknown, Interface},
 };
 
 /// Wakes an [`Apartment`] from another thread.
@@ -123,8 +123,8 @@ impl Drop for Apartment {
 
 /// Runs something on a thread of its own, in an apartment.
 ///
-/// The thread stays as long as something lives on it: a window that was opened there, or work that a shell extension
-/// goes on with after its call returned and for which it holds on to the thread.
+/// The thread stays as long as something lives on it: a window that was opened there, work that a shell extension goes
+/// on with after its call returned and for which it holds on to the thread, or something that was [lent](lend).
 pub fn on_own_thread(name: &str, job: impl FnOnce(&Apartment) + Send + 'static) {
     on_own_thread_with(name, Waker::new(), job);
 }
@@ -147,13 +147,42 @@ pub fn on_own_thread_with(name: &str, waker: Waker, job: impl FnOnce(&Apartment)
         let _ = unsafe { SHSetThreadRef(None) };
         drop(reference);
         // SAFETY: a plain read. Others change the number with atomic operations, hence volatile.
-        while unsafe { std::ptr::read_volatile(&*users) } > 0 || has_windows() {
+        while unsafe { std::ptr::read_volatile(&*users) } > 0 || has_windows() || is_lent() {
             apartment.sleep(None);
         }
+        log::debug!("nothing needs this thread any more");
     });
     if let Err(e) = started {
         log::error!("can't start thread {name}: {e}"); // the job is dropped, which answers its caller
     }
+}
+
+thread_local! {
+    static LENT: RefCell<Vec<IUnknown>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Keeps the current thread, if it is one from [`on_own_thread`], until nobody else uses this object any more. For calls
+/// that go on with an object on a thread of theirs, but forget to hold on to the one that the object lives on.
+pub fn lend(object: IUnknown) {
+    LENT.with_borrow_mut(|lent| lent.push(object));
+}
+
+/// Whether anything that was lent is still in use. The end of that arrives as a message, so it ends a sleep.
+fn is_lent() -> bool {
+    let in_use = |object: &IUnknown| {
+        let (table, this) = (object.vtable(), object.as_raw());
+        // SAFETY: counts up and down again. The object is ours, so it can't go away in between.
+        unsafe {
+            (table.AddRef)(this);
+            (table.Release)(this) > 1
+        }
+    };
+    let (kept, done): (Vec<_>, Vec<_>) = LENT.take().into_iter().partition(in_use);
+    drop(done); // runs code of others, which may lend again: not while the list is borrowed
+    LENT.with_borrow_mut(|lent| {
+        lent.extend(kept);
+        !lent.is_empty()
+    })
 }
 
 /// Whether this thread has a window that can be seen.
