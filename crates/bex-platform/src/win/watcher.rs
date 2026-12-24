@@ -252,11 +252,12 @@ struct Watch {
 
 impl Watch {
     fn run(mut self) {
-        self.is_remote = drive_kind(&self.folder.root()) == DriveKind::Network;
         let mut again = false;
         loop {
             // Not in `open`, which can be interrupted: reading the folder may wait for the same connection.
             let reached = network::connect_drive_of(&self.folder);
+            // Only now is a drive sure to be there that Windows had not connected.
+            self.is_remote = drive_kind(&self.folder.root()) == DriveKind::Network;
             let end = match reached.and_then(|()| self.open()) {
                 Ok(folder) => {
                     let ejection = self.on_ejection(&folder);
