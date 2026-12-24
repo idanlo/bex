@@ -581,6 +581,9 @@ impl OverlayStack {
             .rounded(metrics::OVERLAY_CORNER_RADIUS)
             .probe_bounds(&layer.drawn_at)
             .when(!layer.closing, |content| content.occlude())
+            // A press between the buttons leaves the keyboard where it is. Around the view there are no keys: with the
+            // keyboard there, neither Tab nor Esc would do anything.
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
             .when(
                 !options.blocks_pointer && options.closes_on_press_outside,
                 |content| {
