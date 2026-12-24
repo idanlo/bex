@@ -32,10 +32,10 @@ impl StdDisk {
         Self { root }
     }
 
-    /// Lists a folder for adding up what takes up space: see the one for Windows. Here the entries have ids as well, for
-    /// telling hard links.
+    /// Lists a folder one item at a time: see the one for Windows. Here the entries have ids as well, for telling hard
+    /// links.
     #[cfg_attr(windows, allow(dead_code))] // `LocalBackend` is another type there
-    pub fn list_usage(
+    pub fn list_each(
         &self,
         at: &Location,
         _: &mut Vec<u64>,
@@ -52,6 +52,18 @@ impl StdDisk {
             });
         }
         Ok(())
+    }
+
+    /// The same, since the numbers that systems other than Windows give are always right.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn list_usage(
+        &self,
+        at: &Location,
+        buffer: &mut Vec<u64>,
+        cancel: &Cancel,
+        found: &mut dyn FnMut(Entry),
+    ) -> Result<()> {
+        self.list_each(at, buffer, cancel, found)
     }
 
     /// One item as [`list_usage`](Self::list_usage) gives it.
@@ -278,7 +290,8 @@ mod tests {
         usage.sort_by(|a: &Entry, b| a.name.cmp(&b.name));
         assert_eq!(usage.len(), all.len());
         assert_eq!(usage[1].id.is_some(), cfg!(unix));
-        assert!(usage[1].allocated.unwrap() >= 10, "takes at least its size");
+        let takes_its_size = usage[1].allocated.is_some_and(|bytes| bytes >= 10);
+        assert_eq!(takes_its_size, cfg!(unix));
         for (usage, listed) in usage.iter().zip(&all) {
             assert_eq!(
                 &Entry {

@@ -10,30 +10,37 @@ use std::{
         fs::OpenOptionsExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
-    ptr::null_mut,
+    ptr::{null, null_mut},
     sync::atomic::{AtomicBool, Ordering::Relaxed},
 };
 
 use bex_core::{
     backend::{Backend, Caps, Meta, Sink, VolumeKey, WriteOpts},
-    entry::{Entry, FileId, Kind, Time},
+    entry::{Attrs, Entry, FileId, Kind, Time},
     error::{Error, ErrorKind, Result},
     job::Cancel,
     location::Location,
     name::{Name, NameRef},
     path::LocalPath,
 };
-use windows::Win32::{
-    Foundation::*,
-    NetworkManagement::NetManagement::{MAX_PREFERRED_LENGTH, NetApiBufferFree},
-    Storage::FileSystem::*,
-    System::{
-        IO::DeviceIoControl,
-        Ioctl::{
-            DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
-            STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
+use smallvec::SmallVec;
+use windows::{
+    Wdk::Storage::FileSystem::{
+        FILE_INFORMATION_CLASS, FILE_STAT_INFORMATION, FileStatInformation,
+    },
+    Win32::{
+        Foundation::*,
+        NetworkManagement::NetManagement::{MAX_PREFERRED_LENGTH, NetApiBufferFree},
+        Storage::FileSystem::*,
+        System::{
+            IO::{DeviceIoControl, IO_STATUS_BLOCK},
+            Ioctl::{
+                DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY,
+                PropertyStandardQuery, STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
+            },
         },
     },
+    core::PWSTR,
 };
 
 use super::{error, pcwstr, places};
@@ -83,6 +90,9 @@ const _: () = {
     assert!(offset_of!(FILE_FULL_DIR_INFO, FileName) == listing::FULL_NAME);
 };
 
+/// Takes a folder and its entries, as Windows writes them into the buffer.
+type RawSink<'a> = dyn FnMut(&OwnedHandle, &[u8], Class) -> ControlFlow<()> + 'a;
+
 impl LocalBackend {
     /// The backend for the drive or share with this root. Quick: asks nothing.
     pub fn new(root: LocalPath) -> Self {
@@ -97,16 +107,30 @@ impl LocalBackend {
         !self.no_ids.load(Relaxed)
     }
 
-    /// Lists a folder like [`Backend::list`], for adding up what takes up space: one item at a time, and with an
-    /// [`allocated`](Entry::allocated) that is right for every file, or `None`.
+    /// Lists a folder like [`Backend::list`], one item at a time and not in batches.
+    ///
+    /// `buffer` is for reuse between folders, so that going through 50,000 of them doesn't allocate one for each.
+    pub fn list_each(
+        &self,
+        at: &Location,
+        buffer: &mut Vec<u64>,
+        cancel: &Cancel,
+        found: &mut dyn FnMut(Entry),
+    ) -> Result<()> {
+        self.read_folder(at, buffer, cancel, &mut |_, bytes, class| {
+            listing::each(bytes, class, found);
+            ControlFlow::Continue(())
+        })
+    }
+
+    /// Like [`list_each`](Self::list_each), for adding up what takes up space: with an [`allocated`](Entry::allocated)
+    /// that is right for every file, or `None`.
     ///
     /// A listing alone gets some wrong, and by a lot. NTFS keeps a copy of the numbers in the folder and doesn't always
-    /// bring it up to date, so a download that got its length first and its content later shows as taking nothing. Nor
-    /// does the folder know about files that Windows compressed. Such files are asked about one by one, which takes
-    /// about as long as listing a small folder; all others cost nothing. On a server they are not, because every
+    /// bring it up to date, so a sparse file that got its length first and its content later, like many downloads,
+    /// shows as taking nothing. Nor does the folder know about files that Windows compressed. Such files are asked
+    /// about one by one, a few microseconds each; all others cost nothing. On a server they are not, because every
     /// question is a trip.
-    ///
-    /// `buffer` is for reuse between folders, so that a scan of 50,000 of them doesn't allocate one for each.
     pub fn list_usage(
         &self,
         at: &Location,
@@ -115,10 +139,10 @@ impl LocalBackend {
         found: &mut dyn FnMut(Entry),
     ) -> Result<()> {
         let remote = self.is_remote();
-        self.read_folder(at, buffer, cancel, &mut |bytes, class| {
+        self.read_folder(at, buffer, cancel, &mut |handle, bytes, class| {
             listing::each(bytes, class, &mut |mut entry| {
                 if !cancel.is_cancelled() {
-                    correct_allocated(at, &mut entry, remote);
+                    correct_allocated(at, Some(handle), &mut entry, remote);
                 }
                 found(entry);
             });
@@ -131,7 +155,7 @@ impl LocalBackend {
     pub fn stat_usage(&self, at: &Location) -> Result<Entry> {
         let mut entry = self.stat(at)?;
         if let Some(folder) = at.parent() {
-            correct_allocated(&folder, &mut entry, self.is_remote());
+            correct_allocated(&folder, None, &mut entry, self.is_remote());
         }
         Ok(entry)
     }
@@ -140,13 +164,12 @@ impl LocalBackend {
         self.root.is_server() || places::drive_kind(&self.root) == DriveKind::Network
     }
 
-    /// Hands out the buffers with directory entries as Windows fills them.
     fn read_folder(
         &self,
         at: &Location,
         buffer: &mut Vec<u64>, // `u64` for the alignment Windows wants
         cancel: &Cancel,
-        sink: &mut dyn FnMut(&[u8], Class) -> ControlFlow<()>,
+        sink: &mut RawSink<'_>,
     ) -> Result<()> {
         let folder = path(at)?;
         cancel.check()?;
@@ -218,7 +241,7 @@ impl LocalBackend {
             let bytes = unsafe {
                 std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), size_of_val(&buffer[..]))
             };
-            if sink(bytes, class).is_break() {
+            if sink(&handle, bytes, class).is_break() {
                 return Ok(());
             }
         }
@@ -226,7 +249,14 @@ impl LocalBackend {
 }
 
 /// Finds out how much of the disk a file takes, if what the listing said about it can't be trusted.
-fn correct_allocated(folder: &Location, entry: &mut Entry, remote: bool) {
+///
+/// `handle` is that of the folder, if it is open.
+fn correct_allocated(
+    folder: &Location,
+    handle: Option<&OwnedHandle>,
+    entry: &mut Entry,
+    remote: bool,
+) {
     let unexplained = listing::is_unexplained(entry);
     if remote {
         if unexplained {
@@ -237,19 +267,82 @@ fn correct_allocated(folder: &Location, entry: &mut Entry, remote: bool) {
     if !unexplained && !listing::may_be_old(entry) {
         return;
     }
-    let at = folder.child(&entry.name, entry.kind);
-    let Some(path) = at.as_ref().and_then(Location::local) else {
-        return;
-    };
-    let path = path.to_win32();
-    let mut high = 0;
-    // Only asks for the attributes, so the file is neither read nor locked, and needs no rights but those to its folder.
-    // SAFETY: `path` ends with a zero, and both live until the call returns.
-    let low = unsafe { GetCompressedFileSizeW(pcwstr(&path), Some(&mut high)) };
-    if low != INVALID_FILE_SIZE || high != 0 {
-        entry.allocated = Some(u64::from(high) << 32 | u64::from(low));
+    let quick = handle.and_then(|handle| allocated_in(handle, entry));
+    let right = quick.or_else(|| {
+        let at = folder.child(&entry.name, entry.kind)?;
+        allocated_at(at.local()?)
+    });
+    if right.is_some() {
+        entry.allocated = right;
     }
 }
+
+/// How many bytes a file takes, by its path. Opens the file, but only for its attributes: that neither reads nor locks
+/// it, and needs no rights but those to its folder.
+fn allocated_at(path: &LocalPath) -> Option<u64> {
+    let path = path.to_win32();
+    let mut high = 0;
+    // SAFETY: `path` ends with a zero, and both live until the call returns.
+    let low = unsafe { GetCompressedFileSizeW(pcwstr(&path), Some(&mut high)) };
+    (low != INVALID_FILE_SIZE || high != 0).then(|| u64::from(high) << 32 | u64::from(low))
+}
+
+/// The same for a file in an open folder, without opening the file: 3 microseconds and not 20. `None` if that doesn't
+/// work here, which depends on the file system and on what else has a hand in it.
+fn allocated_in(folder: &OwnedHandle, entry: &Entry) -> Option<u64> {
+    if entry.attrs.contains(Attrs::REPARSE_POINT) {
+        return None; // whose number this would be is up to the driver that made it
+    }
+    let mut units: SmallVec<[u16; 128]> = SmallVec::new();
+    entry.name.as_ref().push_utf16(&mut units);
+    let bytes = u16::try_from(size_of_val(&units[..])).ok()?;
+    let name = UNICODE_STRING {
+        Length: bytes,
+        MaximumLength: bytes,
+        Buffer: PWSTR(units.as_mut_ptr()),
+    };
+    let file = ObjectAttributes {
+        length: size_of::<ObjectAttributes>() as u32,
+        folder: HANDLE(folder.as_raw_handle()),
+        name: &name,
+        attributes: OBJ_CASE_INSENSITIVE,
+        security_descriptor: null(),
+        security_quality: null(),
+    };
+    let (mut status, mut stat) = (IO_STATUS_BLOCK::default(), FILE_STAT_INFORMATION::default());
+    // SAFETY: `file` is what an `OBJECT_ATTRIBUTES` is, and everything it points to lives until the call returns. The
+    // two others are written to, and the last is as large as we say.
+    let result = unsafe {
+        NtQueryInformationByName(
+            &file,
+            &mut status,
+            (&raw mut stat).cast(),
+            size_of_val(&stat) as u32,
+            FileStatInformation,
+        )
+    };
+    result.is_ok().then_some(stat.AllocationSize.max(0) as u64)
+}
+
+/// `OBJECT_ATTRIBUTES`. The `windows` crate has it and the function in a feature that would be the only reason for all of
+/// Bex to be built with yet another copy of that crate (see the workspace's `Cargo.toml`).
+#[repr(C)]
+struct ObjectAttributes {
+    length: u32,
+    folder: HANDLE,
+    name: *const UNICODE_STRING,
+    attributes: OBJECT_ATTRIBUTE_FLAGS,
+    security_descriptor: *const c_void,
+    security_quality: *const c_void,
+}
+
+windows::core::link!("ntdll.dll" "system" fn NtQueryInformationByName(
+    file: *const ObjectAttributes,
+    status: *mut IO_STATUS_BLOCK,
+    information: *mut c_void,
+    length: u32,
+    class: FILE_INFORMATION_CLASS,
+) -> NTSTATUS);
 
 fn path(at: &Location) -> Result<&LocalPath> {
     at.local().ok_or_else(Error::unsupported)
@@ -473,7 +566,7 @@ impl Backend for LocalBackend {
             let _ = sink(shares);
             return Ok(());
         }
-        self.read_folder(at, &mut Vec::new(), cancel, &mut |bytes, class| {
+        self.read_folder(at, &mut Vec::new(), cancel, &mut |_, bytes, class| {
             let entries = listing::read(bytes, class);
             if entries.is_empty() {
                 return ControlFlow::Continue(());
@@ -1027,8 +1120,8 @@ mod tests {
         }
     }
 
-    /// The way programs download: first the length, then the content, through a handle of its own. NTFS leaves the
-    /// folder with what was true after the first step.
+    /// The way programs download: first the length, then the content, through a handle of its own. For a sparse file
+    /// NTFS leaves the folder with what was true after the first step, or shortly after it.
     #[test]
     fn files_that_were_filled_later() {
         const LENGTH: u64 = 30_000_000;
@@ -1069,13 +1162,14 @@ mod tests {
             .collect();
             file.write_all(&noise).unwrap();
         }
-        for (name, (allocated, _, size)) in ["compressed", "sparse"].iter().zip(t.usage()) {
-            assert_eq!(size, LENGTH, "{name}");
-            assert!(
-                (20_000_000..21_000_000).contains(&allocated),
-                "{name}: {allocated}"
-            );
+        let usage = t.usage();
+        for (name, (allocated, _, size)) in ["compressed", "sparse"].iter().zip(&usage) {
+            assert_eq!(*size, LENGTH, "{name}");
+            assert!(*allocated >= 20_000_000, "{name}: {allocated}");
+            // Both ways to ask give the same.
+            assert_eq!(allocated_at(t.at(*name).local().unwrap()), Some(*allocated));
         }
+        assert!(usage[1].0 < 21_000_000, "the hole at the end takes nothing");
     }
 
     #[test]

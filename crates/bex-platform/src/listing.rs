@@ -70,13 +70,11 @@ pub fn is_unexplained(entry: &Entry) -> bool {
 /// Whether the bytes on the disk may be from when the file was still empty.
 ///
 /// NTFS writes them into the folder when the length of a file changes, but not when data later comes into a hole of a
-/// sparse file, or into a compressed one that was given its length first.
+/// sparse file.
 pub fn may_be_old(entry: &Entry) -> bool {
-    let Some(allocated) = entry.allocated.filter(|_| !entry.attrs.is_dehydrated()) else {
-        return false;
-    };
-    entry.attrs.contains(Attrs::SPARSE) && allocated < entry.size
-        || entry.attrs.contains(Attrs::COMPRESSED) && allocated == 0 && entry.size > 0
+    entry.attrs.contains(Attrs::SPARSE)
+        && !entry.attrs.is_dehydrated()
+        && entry.allocated.is_some_and(|bytes| bytes < entry.size)
 }
 
 /// A number at an offset in what Windows filled. `None` if it isn't all in there.
@@ -261,7 +259,7 @@ mod tests {
         assert_eq!(doubts(file(0x220, 90_000, 65536)), (false, true));
         assert_eq!(doubts(file(0x220, 90_000, 131_072)), (false, false));
         assert_eq!(doubts(file(0x820, 90_000, 4096)), (false, false));
-        assert_eq!(doubts(file(0x820, 90_000, 0)), (false, true));
+        assert_eq!(doubts(file(0x820, 90_000, 0)), (false, false));
         assert_eq!(doubts(file(0x420, 90_000, 0)), (false, false));
         // Only in the cloud. What takes nothing there is right, and it is best left alone.
         assert_eq!(doubts(file(0x40_1620, 90_000, 0)), (false, false));

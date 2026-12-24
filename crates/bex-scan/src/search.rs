@@ -313,7 +313,7 @@ impl Visit<Job> for Finder {
         };
         let read = self
             .source
-            .list(&job.at, &mut self.buffer, &shared.cancel, &mut look);
+            .list(&job.at, false, &mut self.buffer, &shared.cancel, &mut look);
         shared.folders.fetch_add(1, Relaxed);
         match read {
             Err(e) if e.is_cancelled() => {}
