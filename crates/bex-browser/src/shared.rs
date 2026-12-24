@@ -6,7 +6,7 @@ use bex_archive::Archives;
 use bex_core::{Location, backend::Backends, dir::DirEngine};
 use bex_platform::{NewItem, Services};
 use bex_settings::{FolderViews, Settings, State, Store};
-use bex_workbench::Workbench;
+use bex_workbench::{AppSettings, Workbench};
 use gpui::{App, AppContext as _, Entity, Global, WeakEntity, Window};
 
 use crate::{clipboard::OnClipboard, icons::Icons, places::Places, tab::FilesTab, work::Work};
@@ -24,9 +24,10 @@ pub struct BrowserServices {
     pub ops: bex_ops::Engine,
     /// Extracts and makes archives.
     pub archives: Archives,
-    /// What the person chose in Settings.
+    /// What the person chose in Settings: [`AppSettings::store`]. Changes go through [`AppSettings::update`], which
+    /// tells everybody.
     pub settings: Store<Settings>,
-    /// Pins and recent places.
+    /// Pins and recent places: `AppState::store`.
     pub state: Store<State>,
     /// The view of each folder.
     pub views: Store<FolderViews>,
@@ -83,6 +84,7 @@ pub(crate) fn install(services: BrowserServices, cx: &mut App) {
         new_items: Rc::default(),
         tabs: Vec::new(),
     });
+    cx.observe_global::<AppSettings>(settings_changed).detach();
     let (changed, mut changes) = futures::channel::mpsc::unbounded();
     let on_change = Arc::new(move || _ = changed.unbounded_send(()));
     let shell = Shared::of(cx).services.platform.shell.clone();
@@ -143,8 +145,8 @@ pub fn set_quick_look(
     cx.global_mut::<Shared>().quick_look = Some(Rc::new(show));
 }
 
-/// Tells every open folder to look at the settings again: hidden items, file name extensions, row height. Call it after
-/// changing the store that was given to [`crate::init`].
+/// Tells every open folder to look at the settings again: hidden items, file name extensions, row height. It happens by
+/// itself when [`AppSettings`] change.
 pub fn settings_changed(cx: &mut App) {
     for tab in Shared::tabs(cx) {
         tab.update(cx, |tab, cx| tab.settings_changed(cx));

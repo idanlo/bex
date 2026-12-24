@@ -16,7 +16,10 @@ use bex_core::{
 use bex_platform::Services;
 use bex_settings::DataFolder;
 use bex_ui::{Theme, ThemeChoice};
-use bex_workbench::{NavigateTo, TabItem as _, TabRequest, WindowRequest, Workbench, open_window};
+use bex_workbench::{
+    AppSettings, AppState, NavigateTo, TabItem as _, TabRequest, WindowRequest, Workbench,
+    open_window,
+};
 use gpui::{
     AnyWindowHandle, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext,
     TestBackgroundExecutorExt as _, VisualTestContext, point, px, size,
@@ -47,21 +50,21 @@ impl Fixture {
         backends.register(Scheme::Local, move |_, _| Ok(shared.clone()));
         let archives = Archives::new(platform.places.clone());
         let ops = bex_ops::Engine::new(bex_ops::Setup::new(backends.clone(), &platform, None));
+        cx.update(|cx| {
+            Theme::init(ThemeChoice::Dark, cx);
+            bex_workbench::init(cx);
+        });
         let services = BrowserServices {
             dirs: DirEngine::new(backends.clone(), Arc::new(NaturalKeyer)),
-            settings: store.store(),
-            state: store.store(),
+            settings: cx.update(|cx| AppSettings::store(cx)),
+            state: cx.update(|cx| AppState::store(cx)),
             views: store.store(),
             platform,
             backends,
             ops,
             archives,
         };
-        cx.update(|cx| {
-            Theme::init(ThemeChoice::Dark, cx);
-            bex_workbench::init(cx);
-            crate::init(services, cx);
-        });
+        cx.update(|cx| crate::init(services, cx));
         let request = WindowRequest {
             tabs: vec![TabRequest::new(crate::KIND).location(at(folder))],
             ..WindowRequest::default()

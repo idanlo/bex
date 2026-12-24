@@ -25,8 +25,6 @@ pub struct State {
     pub preview_width: Option<f32>,
     /// Width of the tabs when they are down the side.
     pub side_tabs_width: Option<f32>,
-    /// The tabs down the side are collapsed to icons.
-    pub side_tabs_collapsed: bool,
     /// Closed sections of the navigation pane, by automation name: `nav.network`.
     pub closed_sections: Vec<String>,
 

@@ -8,6 +8,7 @@ use std::{
     collections::HashMap,
     env,
     sync::{Arc, Weak},
+    time::Duration,
 };
 
 use bex_core::{
@@ -163,6 +164,7 @@ impl System for GenericSystem {
             animations: true,
             transparency: true,
             text_scale: 1.0,
+            caret_blink: Some(Duration::from_millis(530)),
         }
     }
 

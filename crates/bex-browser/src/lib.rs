@@ -15,7 +15,7 @@
 //! | Quick Look (Space) | [`set_quick_look`] |
 //! | The operations flyout and its dialogs | [`set_operations_ui`]. Without it this crate asks and reports with plain dialogs |
 //! | The column header | `header::header` is the only place that draws it. A control reads [`FilesTab::columns`] and calls [`FilesTab::sort_by`] and [`FilesTab::set_column_width`] |
-//! | Settings that were changed elsewhere | [`settings_changed`] |
+//! | Settings and state | `AppSettings` and `AppState` of the workbench. Open folders follow them by themselves |
 //!
 //! # Threads
 //!

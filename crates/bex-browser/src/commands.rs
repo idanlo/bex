@@ -6,8 +6,8 @@ use bex_core::{Entry, Location, dir::SortBy, entry::Kind, job::Cancel};
 use bex_platform::{FileIntent, OpenAs, Owner};
 use bex_ui::IconName;
 use bex_workbench::{
-    Availability, BarItem, BarMenu, Command, CommandBarLayout, CommandScope, Dialog, MenuEntry,
-    MenuItem, MenuItemKind, OpenIn, TabItem as _, register_command, show_dialog,
+    AppSettings, AppState, Availability, BarItem, BarMenu, Command, CommandBarLayout, CommandScope,
+    Dialog, MenuEntry, MenuItem, MenuItemKind, OpenIn, TabItem as _, register_command, show_dialog,
 };
 use gpui::{
     App, AppContext as _, AsyncApp, Context, InteractiveElement, SharedString, Task, WeakEntity,
@@ -17,7 +17,7 @@ use gpui::{
 use crate::{
     context_menu::new_menu,
     extract::Into,
-    shared::{Shared, settings_changed},
+    shared::Shared,
     tab::{FilesTab, is_archive_file},
 };
 
@@ -333,14 +333,12 @@ impl FilesTab {
             .on_action(cx.listener(|tab, _: &StopLoading, window, cx| tab.cancel(window, cx)))
             .on_action(cx.listener(Self::quick_look))
             .on_action(cx.listener(|_, _: &ToggleHidden, _, cx| {
-                let settings = &Shared::of(cx).services.settings;
-                settings.update(|settings| settings.show_hidden = !settings.show_hidden);
-                cx.defer(settings_changed);
+                AppSettings::update(cx, |settings| settings.show_hidden = !settings.show_hidden);
             }))
             .on_action(cx.listener(|_, _: &ToggleExtensions, _, cx| {
-                let settings = &Shared::of(cx).services.settings;
-                settings.update(|settings| settings.show_extensions = !settings.show_extensions);
-                cx.defer(settings_changed);
+                AppSettings::update(cx, |settings| {
+                    settings.show_extensions = !settings.show_extensions;
+                });
             }))
     }
 
@@ -459,7 +457,7 @@ impl FilesTab {
             return self.open_from_archive(file, how, window, cx);
         };
         let services = Shared::of(cx).services.clone();
-        services.state.update(|state| {
+        AppState::update(cx, |state| {
             state.file_opened(&file, bex_core::entry::Time::now());
         });
         let owner = owner_of(window);

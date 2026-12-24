@@ -12,8 +12,8 @@ use bex_platform::{IconOf, KnownFolder};
 use bex_settings::{FolderView, NewTab, perf};
 use bex_ui::{ActiveTheme as _, IconName, IconSource};
 use bex_workbench::{
-    Address, CommandBarLayout, History, HistoryEntry, MenuEntry, NavigateTo, Navigation, OpenIn,
-    StatusText, TabEvent, TabItem, TabRequest, TabSelection, Workbench,
+    Address, AppState, CommandBarLayout, History, HistoryEntry, MenuEntry, NavigateTo, Navigation,
+    OpenIn, StatusText, TabEvent, TabItem, TabRequest, TabSelection, Workbench,
 };
 use gpui::{
     AnyWindowHandle, App, Context, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels,
@@ -267,8 +267,7 @@ impl FilesTab {
         self.icon = self.place_icon(cx);
         let location = self.place().clone();
         if !matches!(location, Location::Home | Location::ThisPc) {
-            let state = &Shared::of(cx).services.state;
-            state.update(|state| state.visited(&location));
+            AppState::update(cx, |state| state.visited(&location));
         }
         self.load(cx);
         for event in [

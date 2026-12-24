@@ -7,6 +7,7 @@ use bex_core::{
 };
 use bex_platform::KnownFolder;
 use bex_ui::{ActiveTheme as _, Button, ControlExt as _, TypeExt as _, metrics};
+use bex_workbench::AppSettings;
 use gpui::{
     AnyElement, App, ClipboardItem, Context, IntoElement, ParentElement as _, Role, SharedString,
     Styled as _, div,
@@ -14,7 +15,7 @@ use gpui::{
 
 use crate::{
     listing::Listing,
-    shared::{Shared, settings_changed},
+    shared::Shared,
     tab::{FilesTab, Slow},
 };
 
@@ -232,10 +233,7 @@ impl FilesTab {
             Answer::TryAgain => self.try_again(cx),
             Answer::Stop => _ = self.stop_loading(cx),
             Answer::ShowHidden => {
-                let settings = &Shared::of(cx).services.settings;
-                settings.update(|settings| settings.show_hidden = true);
-                // Every tab, this one too, once it isn't borrowed any more.
-                cx.defer(settings_changed);
+                AppSettings::update(cx, |settings| settings.show_hidden = true);
             }
             Answer::GoToDownloads => {
                 let places = Shared::of(cx).places.read(cx);

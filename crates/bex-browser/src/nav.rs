@@ -6,7 +6,8 @@ use bex_core::Location;
 use bex_platform::IconOf;
 use bex_ui::IconName;
 use bex_workbench::{
-    MenuEntry, MenuItem, NavNode, NavSection, OpenIn, Workbench, nav_key, register_nav_section,
+    AppState, MenuEntry, MenuItem, NavNode, NavSection, OpenIn, Workbench, nav_key,
+    register_nav_section,
 };
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Task, Window};
 
@@ -175,7 +176,7 @@ impl NavSection for Section {
     ) {
         if id == self.kind.id() {
             self.expanded = expanded;
-            Shared::of(cx).services.state.update(|state| {
+            AppState::update(cx, |state| {
                 state.closed_sections.retain(|closed| closed != id.as_ref());
                 if !expanded {
                     state.closed_sections.push(id.to_string());
