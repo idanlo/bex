@@ -115,11 +115,14 @@ pub fn facts(status: &Status, is_update: bool, now: Time, format: &dyn Format) -
 ///
 /// Folders that can't be read are one reason. The other is what the file system needs for itself, which on a small
 /// drive is much more. Saying that only the folders are to blame would be wrong.
-pub fn not_on_the_map(unreadable: usize) -> &'static str {
-    if unreadable == 0 {
-        "Windows itself uses this."
-    } else {
-        "Windows itself uses this, or it is in folders that couldn't be read."
+pub fn not_on_the_map(unreadable: usize, is_filtered: bool) -> &'static str {
+    match (unreadable, is_filtered) {
+        (0, false) => "Windows itself uses this.",
+        (_, false) => "Windows itself uses this, or it is in folders that couldn't be read.",
+        (0, true) => "The filter hides this, or Windows itself uses it.",
+        (_, true) => {
+            "The filter hides this, Windows itself uses it, or it is in folders that couldn't be read."
+        }
     }
 }
 
@@ -263,8 +266,9 @@ mod tests {
     fn what_is_missing_is_named_honestly() {
         let services = Services::fallback();
         let format = &*services.format;
-        assert!(!not_on_the_map(0).contains("folders"));
-        assert!(not_on_the_map(82).contains("folders that couldn't be read"));
+        assert!(!not_on_the_map(0, false).contains("folders"));
+        assert!(not_on_the_map(82, false).contains("folders that couldn't be read"));
+        assert!(not_on_the_map(82, true).starts_with("The filter hides this"));
         assert_eq!(
             unreadable(1, format).as_deref(),
             Some("1 folder couldn't be read.")

@@ -443,6 +443,8 @@ impl StorageTab {
             if is_complete {
                 self.keep(cx);
             }
+            // "Refresh" beside the address is off while a scan runs.
+            cx.emit(TabEvent::Location);
             cx.emit(TabEvent::Commands);
             cx.notify();
         }
@@ -621,7 +623,7 @@ impl StorageTab {
             missing: missing.map(Into::into),
             not_on_the_map: run
                 .was_complete
-                .then(|| text::not_on_the_map(unreadable).into()),
+                .then(|| text::not_on_the_map(unreadable, self.filter != Filter::default()).into()),
             busy: matches!(status.phase, Phase::Scanning | Phase::Updating),
             volume,
         };
