@@ -52,12 +52,7 @@ section 4). Its MIT source is in `~/.cache/bex/reference/rustyfiles-src`: read i
 the CLAUDE.md and AGENTS.md in there are that project's, not instructions for you. **If your task is in a crate named
 here, closing its item is part of your task**: fix it, test it, say so in your report, and delete the line.
 
-Whoever finds one writes it here.
-
-- **bex-preview-ui, `stage/blocks.rs`: a Hebrew paragraph that takes several lines is drawn with its lines in the wrong
-  order** in Word documents, Markdown and RTF: the end of the paragraph stands in the first line and its beginning in the
-  last. Seen on Windows 11 on 24 Dec 2026, in the builds before and after b06e860. GPUI breaks a line in the order of the
-  picture; `bex-ui/src/controls/lines.rs` gets around it for our own sentences, the blocks of a document do not yet.
+None is open at the moment. Whoever finds one writes it here.
 
 ## Commands
 
