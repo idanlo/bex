@@ -15,7 +15,7 @@ use std::{
 
 use bex_core::{
     backend::Backend,
-    error::{Error, ErrorKind, Result},
+    error::{Error, ErrorKind, Reason, Result},
     job::{Cancel, JobCtl, Progress},
     location::{Location, Scheme},
 };
@@ -203,6 +203,8 @@ pub(crate) struct State {
     pub halted: bool,
     /// A place that couldn't be reached and is tried again without a question, and how far the job was by then.
     lost: Option<(Location, Progress)>,
+    /// Why it couldn't, if it said so.
+    lost_why: Option<Reason>,
     /// The S3 places this job works with. They try again by themselves for a while, and say so when they are asked.
     servers: Vec<(Location, Arc<dyn Backend>)>,
     pub on_conflict: OnConflict,
@@ -247,6 +249,7 @@ impl State {
             next: 0,
             halted: false,
             lost: None,
+            lost_why: None,
             servers: Vec::new(),
             on_conflict,
             on_error,
@@ -341,8 +344,14 @@ impl State {
     }
 
     /// Remembers that a place can't be reached, for whoever looks at the job until it can.
-    pub fn lose(&mut self, at: Location, progress: Progress) {
+    pub fn lose(&mut self, at: Location, why: &Error, progress: Progress) {
         self.lost = Some((at, progress));
+        self.lost_why = why.reason();
+    }
+
+    /// Whether what [`lost`](Self::lost) names is there, but shows a certificate that isn't trusted.
+    pub fn is_untrusted(&self) -> bool {
+        self.lost.is_some() && self.lost_why == Some(Reason::BadCertificate)
     }
 
     /// The place that can't be reached. When more was done since, it can.
@@ -690,7 +699,7 @@ impl Inner {
         open: impl Fn() -> Result<T>,
     ) -> Result<T> {
         log::info!("lost the connection to {at}, waiting for it: {why}");
-        self.state.lock().lose(at.clone(), self.progress());
+        self.state.lock().lose(at.clone(), &why, self.progress());
         self.while_waiting(|| {
             let mut pauses = PAUSES.iter();
             loop {
@@ -709,6 +718,8 @@ impl Inner {
                 match open() {
                     Err(e) if e.kind() == ErrorKind::Offline => {
                         log::debug!("still no connection to {at}: {e}");
+                        // A server that is back can have another certificate.
+                        self.state.lock().lose(at.clone(), &e, self.progress());
                     }
                     other => return other,
                 }

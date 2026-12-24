@@ -142,6 +142,11 @@ impl Protocol {
     }
 }
 
+/// Bex: whether this is Windows 10 or later with at least this build number, whatever the manifest says.
+pub fn is_build(build: u32) -> bool {
+    verify_min_os_build(10, build).is_some()
+}
+
 fn verify_min_os_build(major: u32, build: u32) -> Option<()> {
     let ntdll = "ntdll.dll\0".encode_utf16().collect::<Vec<u16>>();
     let handle = std::ptr::NonNull::new(unsafe { GetModuleHandleW(ntdll.as_ptr()) })?;

@@ -9,6 +9,8 @@ mod client;
 mod copy;
 mod delete;
 mod download;
+mod evidence;
+mod greeting;
 mod hub;
 mod keys;
 mod names;
@@ -30,6 +32,7 @@ mod xml;
 
 pub use address::Pasted;
 pub use certificate::{Fault as CertificateFault, ServerCertificate, fingerprint};
+pub use evidence::{Cause, Evidence, Found, Step, details};
 pub use hub::{Refused, S3, Tested};
 pub use place::{
     Access, Details, Listed, OpenUpload, Place, Restore, ShareLink, StorageClass, Totals,

@@ -42,6 +42,7 @@
 mod certificate;
 mod combo;
 mod commands;
+mod details;
 mod dialog;
 mod explain;
 mod form;
@@ -167,7 +168,7 @@ pub fn trouble(error: &Error, at: &Location, action: Action, cx: &App) -> Option
     };
     let places = places(cx).read(cx);
     let shown = places.s3.refused_certificate(&connection.conn_id());
-    let (text, remedies) = explain::browsing(
+    let (mut text, remedies) = explain::browsing(
         problem,
         (&connection, &places.connections()),
         bucket,
@@ -175,6 +176,10 @@ pub fn trouble(error: &Error, at: &Location, action: Action, cx: &App) -> Option
         shown.as_deref(),
         &*places.format,
     );
+    if problem == Problem::Tls {
+        let evidence = places.s3.unencrypted(&connection.conn_id());
+        text = explain::not_encrypted(text, evidence.as_deref());
+    }
     Some(Trouble {
         text: text.into(),
         remedies,
@@ -219,12 +224,56 @@ pub fn follow(remedy: Remedy, at: &Location, window: &mut Window, cx: &mut App) 
             show_certificate(at, window, cx);
             true
         }
+        Remedy::ChooseCertificate => {
+            if let Some(connection) = places(cx).read(cx).connection_of(at) {
+                choose_certificate(connection, window, cx);
+            }
+            true
+        }
+        Remedy::CopyDetails => {
+            copy_details(at, cx);
+            true
+        }
         Remedy::OpenTimeSettings => {
             cx.open_url("ms-settings:dateandtime");
             true
         }
         _ => false,
     }
+}
+
+/// Copies what is known about a connection that was made without getting as far as a certificate.
+fn copy_details(at: &Location, cx: &mut App) {
+    let entity = places(cx);
+    let places = entity.read(cx);
+    let Some(connection) = places.connection_of(at) else {
+        return;
+    };
+    let evidence = places.s3.unencrypted(&connection.conn_id());
+    let said = explain::not_encrypted(
+        Problem::Tls.explain(&connection, &connection.bucket, Action::List),
+        evidence.as_deref(),
+    );
+    let address = connection.endpoint.unwrap_or_default();
+    details::copy(evidence, address, said, cx);
+}
+
+/// Asks for the file with the certificates that a saved location should trust, and saves it with that.
+fn choose_certificate(connection: bex_settings::Connection, window: &mut Window, cx: &mut App) {
+    let picking = dialog::pick_certificate(cx);
+    window
+        .spawn(cx, async move |cx| {
+            let Some(path) = picking.await else { return };
+            let with_file = bex_settings::Connection {
+                trust: bex_settings::Trust::File(path),
+                ..connection
+            };
+            cx.update(|window, cx| {
+                change(move |s3| s3.save(with_file, None), window, cx);
+            })
+            .ok();
+        })
+        .detach();
 }
 
 /// Opens the certificate that the server of a place has shown and that was refused. Trusting it saves the location, and
@@ -241,30 +290,23 @@ fn show_certificate(at: &Location, window: &mut Window, cx: &mut App) {
     };
     let format = places.format.clone();
     let known = certificate::known(&shown, &connection, &places.connections());
+    let (said, _) = explain::browsing(
+        shown.problem,
+        (&connection, &places.connections()),
+        &connection.bucket,
+        Action::List,
+        Some(&*shown),
+        &*format,
+    );
     let decided = shown.clone();
     let decide = move |decision: Decision, window: &mut Window, cx: &mut App| match decision {
         Decision::Trust => {
             let accepting = move |s3: &bex_s3::S3| s3.accept(&conn, &decided);
             change(accepting, window, cx);
         }
-        Decision::ChooseFile => {
-            let picking = dialog::pick_certificate(cx);
-            window
-                .spawn(cx, async move |cx| {
-                    let Some(path) = picking.await else { return };
-                    let with_file = bex_settings::Connection {
-                        trust: bex_settings::Trust::File(path),
-                        ..connection
-                    };
-                    cx.update(|window, cx| {
-                        change(move |s3| s3.save(with_file, None), window, cx);
-                    })
-                    .ok();
-                })
-                .detach();
-        }
+        Decision::ChooseFile => choose_certificate(connection, window, cx),
     };
-    certificate::show(shown, &known, &*format, decide, window, cx);
+    certificate::show(shown, &known, said, &*format, decide, window, cx);
 }
 
 /// Changes a saved location, and says so if that didn't work.

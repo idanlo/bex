@@ -212,7 +212,7 @@ impl fmt::Display for Carried {
 
 impl std::error::Error for Carried {}
 
-fn carry(fault: Fault) -> ureq::Error {
+pub(crate) fn carry(fault: Fault) -> ureq::Error {
     ureq::Error::Other(Box::new(Carried(fault)))
 }
 
@@ -483,7 +483,7 @@ pub(crate) fn fault(error: ureq::Error) -> Fault {
             Err(other) => Fault::new(Problem::Other, other.to_string()),
         },
         ureq::Error::Io(e) => {
-            if e.get_ref().is_some_and(|inner| inner.is::<Carried>()) {
+            if is_carried(&e) {
                 let inner = e
                     .into_inner()
                     .and_then(|inner| inner.downcast::<Carried>().ok());
@@ -508,12 +508,17 @@ pub(crate) fn fault(error: ureq::Error) -> Fault {
     }
 }
 
-/// SChannel's errors while a connection is being encrypted.
+/// SChannel's errors on a connection. None of them is about the server's certificate, whatever its name says: Bex judges
+/// that one itself, and what it finds comes as a [`Fault`]. SChannel has the same numbers for a server that doesn't
+/// like this PC: SEC_E_CERT_UNKNOWN when it wants a certificate from here, for example.
 fn tls_problem(e: &std::io::Error) -> Option<Problem> {
-    if !cfg!(windows) {
-        return None;
-    }
-    certificate_problem(e.raw_os_error()?)
+    let code = e.raw_os_error().filter(|_| cfg!(windows))?;
+    certificate_problem(code).map(|_| Problem::Tls)
+}
+
+/// Whether what came back is a refusal by [`crate::tls::Judge`].
+pub(crate) fn is_carried(e: &std::io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<Carried>())
 }
 
 /// What a refusal of a certificate means, with Windows' number for it. All that reaches this is about a certificate, also

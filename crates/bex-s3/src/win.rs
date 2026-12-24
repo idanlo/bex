@@ -1,6 +1,7 @@
-//! Windows' proxy settings, through WinHTTP.
+//! Windows' proxy settings, through WinHTTP, and which Windows it is.
 
 use windows::{
+    Wdk::System::SystemServices::RtlGetVersion,
     Win32::{
         Foundation::{GlobalFree, HGLOBAL},
         Networking::WinHttp::{
@@ -10,8 +11,14 @@ use windows::{
             WINHTTP_CURRENT_USER_IE_PROXY_CONFIG, WINHTTP_PROXY_INFO, WinHttpCloseHandle,
             WinHttpGetIEProxyConfigForCurrentUser, WinHttpGetProxyForUrl, WinHttpOpen,
         },
+        System::{
+            Registry::{
+                HKEY_LOCAL_MACHINE, REG_VALUE_TYPE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
+            },
+            SystemInformation::OSVERSIONINFOW,
+        },
     },
-    core::{HSTRING, PCWSTR, PWSTR},
+    core::{HSTRING, PCWSTR, PWSTR, w},
 };
 
 use crate::proxy::Found;
@@ -93,4 +100,65 @@ fn from_script(url: &str, script: &str, detect: bool) -> Option<Option<Found>> {
         exempt: take(answer.lpszProxyBypass),
     };
     Some((answer.dwAccessType == WINHTTP_ACCESS_TYPE_NAMED_PROXY).then_some(found))
+}
+
+/// Which Windows this is, as it says itself: `Windows 10.0.19045.5247, 22H2, Enterprise`. The number tells 10 from 11.
+pub(crate) fn version() -> String {
+    let mut version = OSVERSIONINFOW {
+        dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: fills a structure of ours, which knows its size. It doesn't depend on what the manifest names, as others do.
+    if unsafe { RtlGetVersion(&mut version) }.is_err() {
+        return "Windows of an unknown version".into();
+    }
+    let mut text = format!(
+        "Windows {}.{}.{}",
+        version.dwMajorVersion, version.dwMinorVersion, version.dwBuildNumber
+    );
+    let mut update = 0u32;
+    if registered(
+        w!("UBR"),
+        RRF_RT_REG_DWORD,
+        (&raw mut update).cast(),
+        size_of::<u32>(),
+    )
+    .is_some()
+    {
+        text += &format!(".{update}");
+    }
+    for name in [w!("DisplayVersion"), w!("EditionID")] {
+        let mut words = [0u16; 64];
+        let size = size_of_val(&words);
+        if let Some(size) = registered(name, RRF_RT_REG_SZ, words.as_mut_ptr().cast(), size) {
+            // Its size counts the zero at the end.
+            let words = String::from_utf16_lossy(&words[..(size / 2).saturating_sub(1)]);
+            text += &format!(", {words}");
+        }
+    }
+    text
+}
+
+/// Reads what Windows has written down about itself into `to`, which has room for `size` bytes. Says how many it was.
+fn registered(
+    name: PCWSTR,
+    kind: windows::Win32::System::Registry::REG_ROUTINE_FLAGS,
+    to: *mut core::ffi::c_void,
+    size: usize,
+) -> Option<usize> {
+    let mut size = u32::try_from(size).ok()?;
+    let mut _found = REG_VALUE_TYPE::default();
+    // SAFETY: the names end in a zero, `to` has room for `size` bytes, and Windows writes no more than that.
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"),
+            name,
+            kind,
+            Some(&mut _found),
+            Some(to),
+            Some(&mut size),
+        )
+    };
+    result.is_ok().then_some(size as usize)
 }

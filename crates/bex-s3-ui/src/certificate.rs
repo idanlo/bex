@@ -7,9 +7,11 @@ use std::sync::Arc;
 
 use bex_core::entry::Time;
 use bex_platform::Format;
-use bex_s3::{CertificateFault, ServerCertificate};
+use bex_s3::{CertificateFault, Found, ServerCertificate, Step};
 use bex_settings::{AcceptedCertificate, Connection, Connections};
-use bex_ui::{ActiveTheme as _, ControlExt as _, IconButton, IconName, TypeExt as _, metrics};
+use bex_ui::{
+    ActiveTheme as _, Button, ControlExt as _, IconButton, IconName, TypeExt as _, metrics,
+};
 use bex_workbench::{Dialog, DialogAnswer, show_dialog};
 use gpui::{
     App, AppContext as _, ClipboardItem, ClipboardKind, Context, Div, FocusHandle, IntoElement,
@@ -17,7 +19,7 @@ use gpui::{
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 
-use crate::explain::list;
+use crate::{details, explain::list};
 
 const LABEL_WIDTH: Pixels = px(112.);
 /// So many bytes of a fingerprint are in a line: half of it.
@@ -28,8 +30,10 @@ const WHICH: &str = "The server may have a new one, or somebody is between this 
 const MEANING: &str = "Trust it only if it is your company's. If it isn't, somebody between this PC and the server can \
     read and change everything you transfer. Anybody can make a certificate with these names, so ask IT for the \
     SHA-256 fingerprint and compare the two.";
-const FILE: &str = "If IT gave you the certificate of whoever issued it, choose that file instead. Then every server with \
-    a certificate from there is trusted in this location, also after a renewal.";
+const FILE: &str = "If IT gave you a file with the certificates above this one, up to the authority at the top, choose that \
+    file instead. Then every server with a certificate from there is trusted in this location, also after a renewal.";
+/// A server chooses what it sends, and the way up is three or four long.
+const MOST_STEPS: usize = 6;
 
 /// What somebody decided in front of a certificate. Nothing, if they only closed it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,10 +117,11 @@ impl Known {
     }
 }
 
-/// Opens the certificate.
+/// Opens the certificate. `said` is the sentence that brought the person here, for "Copy details".
 pub(crate) fn show(
     certificate: Arc<ServerCertificate>,
     known: &Known,
+    said: String,
     format: &dyn Format,
     on_decision: impl FnOnce(Decision, &mut Window, &mut App) + 'static,
     window: &mut Window,
@@ -131,6 +136,10 @@ pub(crate) fn show(
     let decisive = cx.new(|cx| Decisive {
         fingerprint,
         copy: cx.focus_handle().tab_index(0).tab_stop(true),
+        certificate,
+        said,
+        copied: false,
+        copy_details: cx.focus_handle().tab_index(0).tab_stop(true),
     });
     let dialog = Dialog::new("s3certificate", title, "Trust this certificate")
         .content(view)
@@ -189,7 +198,36 @@ fn lines(certificate: &ServerCertificate, now: Time, format: &dyn Format) -> Vec
         *first = format!("{first} (0x{code:08X})");
     }
     lines.push(("reason", "Windows' reason", reasons.join(" ").into()));
+    let steps = certificate.evidence.steps();
+    if steps.len() > 1 {
+        lines.push(("chain", "Issued through", way_up(&steps).into()));
+    }
     lines
+}
+
+/// Who vouches for whom, from the server up, and where each certificate came from. What IT has to install is in the last
+/// line. In quotation marks like the other names.
+fn way_up(steps: &[Step]) -> String {
+    let line = |step: &Step| {
+        let place = match step.found {
+            Found::Sent => "sent by the server",
+            Found::Chosen => "from the chosen file",
+            Found::Store(_) | Found::Windows => "found in Windows",
+            Found::Nowhere => "missing on this PC",
+        };
+        match &*step.name {
+            "" => format!("One without a name: {place}"),
+            name => format!("\u{201C}{name}\u{201D}: {place}"),
+        }
+    };
+    let mut lines: Vec<String> = steps.iter().map(line).collect();
+    if lines.len() > MOST_STEPS {
+        let last = lines.pop();
+        lines.truncate(MOST_STEPS - 2);
+        lines.push("\u{2026}".into());
+        lines.extend(last);
+    }
+    lines.join("\n")
 }
 
 /// The certificate that was trusted until now, for IT to compare.
@@ -227,7 +265,7 @@ pub(crate) fn in_words(
         }
         CertificateFault::UnknownAuthority => "This PC doesn't trust whoever issued it.".into(),
         CertificateFault::IssuerMissing => {
-            "Neither the server nor Windows has the certificate of whoever issued it.".into()
+            "A certificate above it is missing on this PC, and the server doesn't send it.".into()
         }
         CertificateFault::OtherName => {
             format!("It is for another name, not for {}.", certificate.host())
@@ -284,6 +322,11 @@ struct Details {
 struct Decisive {
     fingerprint: String,
     copy: FocusHandle,
+    certificate: Arc<ServerCertificate>,
+    /// The sentence that brought the person here.
+    said: String,
+    copied: bool,
+    copy_details: FocusHandle,
 }
 
 /// In two lines, broken between bytes.
@@ -385,6 +428,26 @@ impl Render for Decisive {
                     .control("s3.certificate.meaning", Role::Label, MEANING)
                     .child(MEANING),
             )
+            .child(
+                div().flex().child(
+                    Button::new(
+                        "s3.certificate.details",
+                        if self.copied {
+                            "Details copied"
+                        } else {
+                            "Copy details"
+                        },
+                    )
+                    .track_focus(&self.copy_details)
+                    .on_press(cx.listener(|this, _, _, cx| {
+                        let shown = &this.certificate;
+                        let evidence = Some(shown.evidence.clone());
+                        details::copy(evidence, shown.address.clone(), this.said.clone(), cx);
+                        this.copied = true;
+                        cx.notify();
+                    })),
+                ),
+            )
     }
 }
 
@@ -419,6 +482,7 @@ mod tests {
             self_signed: false,
             names: vec!["a".repeat(253); 200],
             valid: Some((Time::from_unix(0, 0), Time::from_unix(1, 0))),
+            evidence: Arc::default(),
         };
         let before = AcceptedCertificate {
             sha256: "cd".repeat(32),
@@ -430,7 +494,16 @@ mod tests {
         let format = bex_platform::Services::fallback().format;
         cx.update(|window, cx| {
             window.activate_window();
-            show(Arc::new(shown), &known, &*format, |_, _, _| {}, window, cx);
+            let said = "It isn't trusted.".into();
+            show(
+                Arc::new(shown),
+                &known,
+                said,
+                &*format,
+                |_, _, _| {},
+                window,
+                cx,
+            );
         });
         for _ in 0..150 {
             cx.run_until_parked();

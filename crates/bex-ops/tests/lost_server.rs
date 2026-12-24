@@ -18,7 +18,7 @@ use std::{
 use bex_core::{
     backend::{Backend, Caps, Sink, VolumeKey, WriteOpts},
     entry::{Entry, Extra},
-    error::{Error, ErrorKind, Result},
+    error::{Error, ErrorKind, Reason, Result},
     job::{Cancel, Transit},
     location::{Location, Scheme},
     testing::{MemBackend, at},
@@ -32,6 +32,8 @@ const MIB: u64 = 1 << 20;
 #[derive(Default)]
 struct Plug {
     pulled: AtomicBool,
+    /// It answers, but with a certificate that isn't trusted.
+    untrusted: AtomicBool,
     /// Pulls itself when so many bytes were read. 0: never.
     at: AtomicU64,
     /// All bytes that were given out.
@@ -44,9 +46,10 @@ struct Plug {
 
 impl Plug {
     fn check(&self) -> Result<()> {
-        match self.pulled.load(Relaxed) {
-            true => Err(ErrorKind::Offline.into()),
-            false => Ok(()),
+        match (self.untrusted.load(Relaxed), self.pulled.load(Relaxed)) {
+            (true, _) => Err(Error::because(Reason::BadCertificate)),
+            (_, true) => Err(ErrorKind::Offline.into()),
+            _ => Ok(()),
         }
     }
 }
@@ -219,6 +222,26 @@ fn a_download_goes_on_from_where_it_was() {
     let again = plug.read.load(Relaxed) - all.len() as u64;
     assert!(again < MIB, "{again} bytes were fetched twice");
     assert_eq!(job.status().lost, None);
+}
+
+#[test]
+fn a_server_with_another_certificate_is_not_called_lost() {
+    let (lab, plug) = lab();
+    let all = content(1, 3 * MIB);
+    put(&lab, "one", all.clone());
+    plug.untrusted.store(true, Relaxed);
+    let job = lab.engine.start(Request::copy([at(FROM)], at(r"D:\out")));
+    assert!(until_lost(&job).untrusted);
+    // The person has trusted it in a tab.
+    plug.untrusted.store(false, Relaxed);
+    let outcome = lab.ends(&job);
+    assert_eq!((outcome.problem_count, outcome.items), (0, 1));
+    assert!(!job.status().untrusted);
+
+    plug.pulled.store(true, Relaxed);
+    let job = lab.engine.start(Request::copy([at(FROM)], at(r"D:\other")));
+    assert!(!until_lost(&job).untrusted);
+    job.cancel();
 }
 
 #[test]

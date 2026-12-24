@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use bex_core::{Location, NameRef};
+use bex_core::{Location, NameRef, Reason};
 use bex_ops::{
     About, Answer, Ask, Direction, Job, JobId, JobKind, Problem, ProblemKind, QuestionId,
 };
@@ -559,6 +559,11 @@ impl ProblemsDialog {
                         _ => "everything".to_owned(),
                     }
                 ),
+                ProblemKind::ConnectionLost
+                    if only.problem.error.reason() == Some(Reason::BadCertificate) =>
+                {
+                    "The certificate isn't trusted".into()
+                }
                 ProblemKind::ConnectionLost => "The connection was lost".into(),
                 _ => text::could_not(&self.about, &text::quoted(&only.problem.at)),
             },

@@ -29,13 +29,14 @@ use crate::{
     address::Server,
     aws_files::Surroundings,
     certificate::ServerCertificate,
+    evidence::Evidence,
     keys::Keys,
     parts::Pending,
     problem::{Fault, Problem, Result},
     proxy,
     sign::{self, Credentials, Scope, ToSign},
     time,
-    tls::{Judge, Secure, Vouched},
+    tls::{Accepted, Judge, Secure, Vouched},
     transit::Sending,
     wire::{self, Dial, Later, Limits, Stop},
     xml::{self, OpenUpload, Page},
@@ -454,7 +455,10 @@ pub(crate) struct Client {
     pending: Arc<Pending>,
     /// The last certificate that was refused, for the person to look at.
     refused: Mutex<Option<Arc<ServerCertificate>>>,
+    /// The last connection that could not be encrypted for another reason.
+    unencrypted: Mutex<Option<Arc<Evidence>>>,
     vouched: Option<Vouched>,
+    accepted: Accepted,
     /// Pretends that the PC's clock is wrong by so many seconds. For tests.
     clock_error: i64,
 }
@@ -553,7 +557,7 @@ impl Client {
         secrets: Arc<dyn Secrets>,
         around: Surroundings,
         pending: Arc<Pending>,
-        vouched: Option<Vouched>,
+        (accepted, vouched): (Accepted, Option<Vouched>),
         clock_error: i64,
     ) -> Self {
         let name = crate::secret_name(&connection.id);
@@ -570,7 +574,9 @@ impl Client {
             cleaner: Worker::new("bex-s3-cleanup"),
             pending,
             refused: Mutex::default(),
+            unencrypted: Mutex::default(),
             vouched,
+            accepted,
             clock_error,
         }
     }
@@ -578,6 +584,11 @@ impl Client {
     /// The last certificate that was refused.
     pub fn refused_certificate(&self) -> Option<Arc<ServerCertificate>> {
         self.refused.lock().clone()
+    }
+
+    /// The last connection that could not be encrypted, for another reason than its certificate.
+    pub fn unencrypted(&self) -> Option<Arc<Evidence>> {
+        self.unencrypted.lock().clone()
     }
 
     pub fn connection(&self) -> &Connection {
@@ -699,7 +710,7 @@ impl Client {
             }
             None => None,
         };
-        let judge = Judge::new(c.accepted.clone(), roots).telling(self.vouched.clone());
+        let judge = Judge::new(self.accepted.clone(), roots).telling(self.vouched.clone());
 
         let (example, _) = server.place(&region, None, "", false);
         let scheme = if server.is_https() { "https" } else { "http" };
@@ -792,6 +803,9 @@ impl Client {
             if let Some(certificate) = &fault.certificate {
                 *self.refused.lock() = Some(certificate.clone());
             }
+            if let Some(evidence) = &fault.evidence {
+                *self.unencrypted.lock() = Some(evidence.clone());
+            }
             fault.unheard = unheard;
             // A gateway that says 502 or 504 has given up waiting. The server behind it may not have.
             unheard |= matches!(
@@ -837,7 +851,7 @@ impl Client {
                 .entry(std::mem::discriminant(&fault.problem))
                 .or_default();
             let Some(pause) = call.pause(fault.problem, *tries, start.elapsed()) else {
-                return Err(fault);
+                return Err(fault.in_the_end());
             };
             if lost.is_none() {
                 lost = Lost::begin(&self.lost, call.pace, fault.problem, *tries);

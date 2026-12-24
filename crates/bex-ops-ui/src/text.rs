@@ -447,6 +447,9 @@ pub(crate) fn second_line(
         Phase::Stopping => "Stopping…".into(),
         Phase::Running if let Some(lost) = &status.lost => {
             let server = server_of(lost, words);
+            if status.untrusted {
+                return format!("The certificate of {server} isn't trusted. Still trying…");
+            }
             match progress.bytes_done + progress.items_done {
                 0 => format!("Can't reach {server}. Still trying…"),
                 _ => format!("Lost the connection to {server}. Still trying…"),
@@ -687,10 +690,13 @@ pub(crate) fn problem(
             ),
         },
         ProblemKind::ConnectionLost => {
-            let start = format!(
-                "Lost the connection to {}.",
-                server_of(far_side(problem), words)
-            );
+            let server = server_of(far_side(problem), words);
+            let start = match problem.error.reason() {
+                Some(Reason::BadCertificate) => format!(
+                    "The certificate of {server} isn't trusted. Open it in a tab to look at the certificate."
+                ),
+                _ => format!("Lost the connection to {server}."),
+            };
             if about.direction != Direction::Forward || progress.items_total == 0 {
                 return start;
             }
@@ -1280,6 +1286,12 @@ mod tests {
             problem(&lost, &copy, progress, &words),
             "Lost the connection to backups-prod. 1 of 3 items were copied."
         );
+        // Nothing is wrong with the connection, and waiting won't help.
+        lost.error = Error::because(Reason::BadCertificate);
+        assert_eq!(
+            problem(&lost, &copy, progress, &words),
+            "The certificate of backups-prod isn't trusted. Open it in a tab to look at the certificate. 1 of 3 items were copied."
+        );
         // Downloaded to this PC, which isn't what was lost.
         lost.to = Some(at(r"C:\Users\dana\Downloads\plan.docx"));
         lost.error = Error::new(ErrorKind::Offline).at(&at("s3://backups-prod/nightly/plan.docx"));
@@ -1306,6 +1318,7 @@ mod tests {
             speed: 0,
             remaining: None,
             lost: Some(at("s3://backups-prod/nightly/plan.iso")),
+            untrusted: false,
             active: Duration::from_secs(5),
             questions: 0,
             problems: 0,
@@ -1318,6 +1331,10 @@ mod tests {
         status.lost = Some(at(r"\\files01\releases\plan.iso"));
         let lost = r"Lost the connection to \\files01. Still trying…";
         assert_eq!(say(&status), lost);
+        status.lost = Some(at("s3://backups-prod/nightly/plan.iso"));
+        status.untrusted = true;
+        let refused = "The certificate of backups-prod isn't trusted. Still trying…";
+        assert_eq!(say(&status), refused);
         status.lost = None;
         assert_eq!(say(&status), "250 MB of 300 MB");
     }
