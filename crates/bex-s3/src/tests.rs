@@ -451,6 +451,7 @@ fn a_success_can_be_a_failure() {
     let copy = place.copy_native(
         &at("s3://b/from"),
         &at("s3://b/to"),
+        false,
         &Cancel::new(),
         &mut |_| ControlFlow::Continue(()),
     );
@@ -596,7 +597,14 @@ fn many_are_deleted_one_by_one_where_there_is_no_other_way() {
         _ => reply("204 No Content", "", ""),
     });
     let items = ["s3://b/a", "s3://b/kept", "s3://b/c"].map(at);
-    let failed = server.place().delete_many(&items, &Cancel::new()).unwrap();
+    let failed = server
+        .place()
+        .delete_many(
+            &items,
+            &Cancel::new(),
+            &mut |_, _| ControlFlow::Continue(()),
+        )
+        .unwrap();
     assert_eq!(failed.len(), 1);
     assert!(
         failed[0]
@@ -612,7 +620,13 @@ fn a_whole_bucket_is_never_deleted() {
     let place = server.place();
     for text in ["s3://b/", "s3://b"] {
         let items = [at("s3://b/a"), at(text)];
-        let e = place.delete_many(&items, &Cancel::new()).unwrap_err();
+        let e = place
+            .delete_many(
+                &items,
+                &Cancel::new(),
+                &mut |_, _| ControlFlow::Continue(()),
+            )
+            .unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Unsupported);
         assert!(place.delete(&at(text)).is_err());
     }

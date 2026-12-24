@@ -589,7 +589,9 @@ fn rm(session: &mut Session, mut args: Args) -> Result<(), Failure> {
     let failed = explain(&place, &at, Action::Delete);
     let start = Instant::now();
     let left = place
-        .delete_many(&items, &session.cancel)
+        .delete_many(&items, &session.cancel, &mut |_, _| {
+            ControlFlow::Continue(())
+        })
         .map_err(&failed)?;
     session.took(start, 0)?;
     for (_, e) in &left {
@@ -613,7 +615,7 @@ fn cp(session: &mut Session, mut args: Args) -> Result<(), Failure> {
     let start = Instant::now();
     let (mut bytes, mut steps) = (0, 0);
     place
-        .copy_native(&from, &to, &session.cancel, &mut |done| {
+        .copy_native(&from, &to, false, &session.cancel, &mut |done| {
             (bytes, steps) = (done, steps + 1);
             ControlFlow::Continue(())
         })

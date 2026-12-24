@@ -838,7 +838,12 @@ impl Backend for Place {
         client.delete(&call, bucket, key).map_err(failed)
     }
 
-    fn delete_many(&self, items: &[Location], cancel: &Cancel) -> Result<Vec<(Location, Error)>> {
+    fn delete_many(
+        &self,
+        items: &[Location],
+        cancel: &Cancel,
+        progress: &mut dyn FnMut(u64, &Location) -> ControlFlow<()>,
+    ) -> Result<Vec<(Location, Error)>> {
         let mut targets = Vec::with_capacity(items.len());
         for item in items {
             // All are looked at before the first is deleted. A bucket with everything in it is refused here too.
@@ -847,6 +852,9 @@ impl Backend for Place {
         }
         let stop = Stop::here().and(cancel);
         let failed = delete::delete(self.client(), &targets, &stop)?;
+        if let Some(last) = items.last() {
+            _ = progress(items.len() as u64, last); // too late to stop
+        }
         Ok(failed
             .into_iter()
             .map(|(bucket, key, fault)| {
@@ -867,9 +875,14 @@ impl Backend for Place {
         &self,
         from: &Location,
         to: &Location,
+        replace: bool,
         cancel: &Cancel,
         progress: &mut dyn FnMut(u64) -> ControlFlow<()>,
     ) -> Result<()> {
+        if replace {
+            // Whoever wants to replace reads and writes: the copy below refuses an existing target.
+            return Err(Error::unsupported().at(from));
+        }
         let (from_bucket, from_key) = self.object(from)?;
         let (to_bucket, to_key) = self.object(to)?;
         let source = (&**from_bucket, from_key);
