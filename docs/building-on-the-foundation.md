@@ -928,8 +928,9 @@ Variables hold for one run and are not saved.
 
 1. Look at the tree with `vmpal_tree`, twice: the first read switches accessibility on. Every control should be there with
    the id of ux-spec.md section 21. Then take a screenshot with `maxWidth: 1440`, in light and in dark.
-2. To measure, take a release build and a fresh process that no accessibility tool has read, started with `-NoFocus`.
-   [`testing/baseline.md`](testing/baseline.md) has the numbers of the foundation and the commands that got them.
+2. To measure, take a release build and run `Z:\bex\tools\vm\measure.ps1 -Stage <name>`: start-up, idle, memory and size, from
+   fresh processes that no accessibility tool has read. [`testing/baseline.md`](testing/baseline.md) has the numbers of the
+   foundation to compare with.
 3. `taskkill /IM bex.exe`, then release the lane. Never hold one while you think or build.
 
 [`testing/vm.md`](testing/vm.md) has the pitfalls, [`testing/seed-corpus.md`](testing/seed-corpus.md) the test files.
