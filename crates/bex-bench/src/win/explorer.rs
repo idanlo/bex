@@ -74,7 +74,7 @@ impl List {
                 };
                 if browser
                     .HWND()
-                    .is_ok_and(|handle| handle.0 as isize == window.0)
+                    .is_ok_and(|handle| handle.0 == window.0)
                 {
                     let services: IServiceProvider = browser.cast().map_err(failed)?;
                     let shell: IShellBrowser = services

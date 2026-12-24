@@ -7,6 +7,14 @@
 //! It writes only to one folder of its own ([`data::Home`]) and to the results folder it is given, and cleans up after
 //! itself: also after Ctrl+C and after a failure.
 
+#![cfg_attr(
+    not(windows),
+    allow(
+        dead_code,
+        reason = "the Mac builds it only for the tests of the parts that are the same everywhere"
+    )
+)]
+
 mod data;
 mod report;
 mod stop;

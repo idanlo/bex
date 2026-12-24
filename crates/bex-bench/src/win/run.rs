@@ -583,11 +583,7 @@ impl<'a> Bench<'a> {
 
     /// A window that is ready to be used, in its place and quiet.
     fn open_window(&self, who: &Contender, folder: &Path) -> Result<Open, Fail> {
-        let (open, _) = match self.launch(who, folder) {
-            Ok(open) => open,
-            // The folder with three folders in it shows nothing in the watched part.
-            Err(e) => return Err(e),
-        };
+        let (open, _) = self.launch(who, folder)?;
         open.window.front()?;
         screen::settle(
             self.list,
@@ -1823,7 +1819,7 @@ fn thousands(number: usize) -> String {
     let digits = number.to_string();
     let mut out = String::new();
     for (i, digit) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(digit);

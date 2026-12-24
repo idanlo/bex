@@ -380,7 +380,7 @@ mod tests {
 
     #[test]
     fn numbers_are_readable() {
-        assert_eq!(show(3.14), "3.1");
+        assert_eq!(show(3.24), "3.2");
         assert_eq!(show(999.6), "1,000");
         assert_eq!(show(1_234_567.0), "1,234,567");
     }
