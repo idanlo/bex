@@ -286,6 +286,8 @@ pub enum HandshakeError<S> {
 
 /// A struct used to wrap various cert chain validation results for callback processing.
 pub struct CertValidationResult {
+    // Bex: see `server_certificate`.
+    certificate: CertContext,
     chain: CertChainContext,
     res: i32,
     chain_index: i32,
@@ -293,6 +295,12 @@ pub struct CertValidationResult {
 }
 
 impl CertValidationResult {
+    /// Bex: the certificate this connection is encrypted with, whatever is wrong with it and its chain. The handshake
+    /// fails if the server doesn't have the key of this one.
+    pub fn server_certificate(&self) -> &CertContext {
+        &self.certificate
+    }
+
     /// Returns the certificate that failed validation if applicable
     pub fn failed_certificate(&self) -> Option<CertContext> {
         if let Some(cert_chain) = self.chain.get_chain(self.chain_index as usize) {
@@ -791,6 +799,7 @@ where
             // check if there's a user-specified verify callback
             if let Some(ref callback) = self.verify_callback {
                 verify_result = callback(CertValidationResult {
+                    certificate: cert_context.clone(),
                     chain: cert_chain,
                     res: status.dwError as i32,
                     chain_index: status.lChainIndex,

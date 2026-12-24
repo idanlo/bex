@@ -18,19 +18,21 @@ use parking_lot::Mutex;
 use ureq::{
     Agent, Body,
     http::{Response, header::HeaderMap},
-    tls::{Certificate, RootCerts, TlsConfig, TlsProvider},
-    unversioned::transport::{ConnectProxyConnector, Connector, NativeTlsConnector},
+    tls::Certificate,
+    unversioned::transport::{ConnectProxyConnector, Connector},
 };
 
 use crate::{
     address::Server,
     aws_files::Surroundings,
+    certificate::ServerCertificate,
     keys::Keys,
     parts::Pending,
     problem::{Fault, Problem, Result},
     proxy,
     sign::{self, Credentials, Scope, ToSign},
     time,
+    tls::{Judge, Secure},
     wire::{self, Dial, Later, Limits, Stop},
     xml::{self, OpenUpload, Page},
 };
@@ -381,6 +383,8 @@ pub(crate) struct Client {
     /// Aborts uploads, and tries again when the server can't be reached.
     cleaner: Worker,
     pending: Arc<Pending>,
+    /// The last certificate that was refused, for the person to look at.
+    refused: Mutex<Option<Arc<ServerCertificate>>>,
     /// Pretends that the PC's clock is wrong by so many seconds. For tests.
     clock_error: i64,
 }
@@ -493,8 +497,14 @@ impl Client {
             secrets,
             cleaner: Worker::new("bex-s3-cleanup"),
             pending,
+            refused: Mutex::default(),
             clock_error,
         }
+    }
+
+    /// The last certificate that was refused.
+    pub fn refused_certificate(&self) -> Option<Arc<ServerCertificate>> {
+        self.refused.lock().clone()
     }
 
     pub fn connection(&self) -> &Connection {
@@ -597,10 +607,8 @@ impl Client {
             Trust::System => from_profile("ca_bundle")
                 .or_else(|| variable("AWS_CA_BUNDLE"))
                 .map(Into::into),
-            Trust::Anyone => None,
         };
-        let tls = TlsConfig::builder().provider(TlsProvider::NativeTls);
-        let tls = match certificates {
+        let roots = match certificates {
             Some(path) => {
                 let bytes = std::fs::read(&path)
                     .map_err(|e| Fault::new(Problem::NoCertificateFile, wire::plain(&e)))?;
@@ -609,12 +617,11 @@ impl Client {
                     let path = path.display().to_string();
                     return Err(Fault::new(Problem::NotACertificate, path));
                 }
-                tls.root_certs(RootCerts::from(all))
+                Some(all.iter().map(|one| one.der().to_vec()).collect())
             }
-            None => tls
-                .root_certs(RootCerts::PlatformVerifier)
-                .disable_verification(c.trust == Trust::Anyone),
+            None => None,
         };
+        let judge = Judge::new(c.accepted.clone(), roots);
 
         let (example, _) = server.place(&region, None, "", false);
         let scheme = if server.is_https() { "https" } else { "http" };
@@ -630,7 +637,6 @@ impl Client {
         let proxy = proxy::choose(&setting, &format!("{scheme}://{example}/"), is_amazon)?;
         let through_proxy = proxy.is_some();
         let config = Agent::config_builder()
-            .tls_config(tls.build())
             .proxy(proxy)
             .http_status_as_error(false)
             // The signature covers the host, so a request that is sent elsewhere is refused there.
@@ -643,7 +649,7 @@ impl Client {
         let connector =
             ().chain(ConnectProxyConnector::default())
                 .chain(Dial)
-                .chain(NativeTlsConnector::default());
+                .chain(Secure(Arc::new(judge)));
         Ok(Ready {
             agent: Agent::with_parts(config, connector, Later),
             server,
@@ -701,6 +707,9 @@ impl Client {
             };
             if fault.is_cancelled() {
                 return Err(fault);
+            }
+            if let Some(certificate) = &fault.certificate {
+                *self.refused.lock() = Some(certificate.clone());
             }
             fault.unheard = unheard;
             // A gateway that says 502 or 504 has given up waiting. The server behind it may not have.

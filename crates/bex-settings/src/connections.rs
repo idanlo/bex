@@ -46,6 +46,13 @@ pub struct Connection {
     /// Whom to trust.
     #[serde(default)]
     pub trust: Trust,
+    /// Certificates that somebody has looked at and accepted, although `trust` refuses them.
+    #[serde(
+        default,
+        deserialize_with = "skip_bad",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub accepted: Vec<AcceptedCertificate>,
     /// How to get there.
     #[serde(default)]
     pub proxy: Proxy,
@@ -78,17 +85,42 @@ pub enum Addressing {
     VirtualHost,
 }
 
-/// Which certificates are accepted.
+/// Whose certificates are accepted. There is no way to accept all of them: see [`AcceptedCertificate`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Trust {
-    /// Those that Windows trusts.
+    /// Those that Windows trusts. `anyone` turned checking off before there were accepted certificates.
     #[default]
+    #[serde(alias = "anyone")]
     System,
     /// Only those signed by the ones in this file.
     File(PathBuf),
-    /// Any. The tab says so all the time.
-    Anyone,
+}
+
+/// One certificate of one server, accepted by a person who has seen it. No secret.
+///
+/// Only `address` and `sha256` decide. The rest is there to say later what was accepted.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptedCertificate {
+    /// The only address it counts for, with its port and in small letters: `https://minio.local:9000`.
+    pub address: String,
+    /// The SHA-256 of the whole certificate: 64 hexadecimal digits in small letters.
+    pub sha256: String,
+    /// Whom it was issued to.
+    #[serde(default)]
+    pub issued_to: String,
+    /// Who issued it.
+    #[serde(default)]
+    pub issued_by: String,
+    /// Until when it is valid, in seconds since 1970.
+    #[serde(default)]
+    pub valid_until: Option<i64>,
+    /// Why Windows refused it.
+    #[serde(default)]
+    pub reason: String,
+    /// When it was accepted, in seconds since 1970.
+    #[serde(default)]
+    pub accepted_on: Option<i64>,
 }
 
 /// How to get there.
@@ -164,9 +196,26 @@ mod tests {
                 .with_conn(&ConnId::new("a"))
         );
         assert_eq!(all.connections[1].location().to_string(), "s3://");
+        assert!(first.accepted.is_empty());
         assert_eq!(
             serde_json::from_str::<Connections>(&serde_json::to_string(&all).unwrap()).unwrap(),
             all
         );
+    }
+
+    #[test]
+    fn accepted_certificates_are_kept_with_their_location() {
+        let text = r#"{"connections": [{"id": "a", "name": "NAS", "region": "", "sign_in": "none",
+            "trust": "anyone", "accepted": [
+                {"address": "https://nas:9000", "sha256": "ab12"},
+                {"address": "https://nas:9000"}]}]}"#;
+        let all: Connections = serde_json::from_str(text).unwrap();
+        let nas = all.get(&ConnId::new("a")).unwrap();
+        // Checking can't be turned off any more, and a location that did is still there.
+        assert_eq!(nas.trust, Trust::System);
+        assert_eq!(nas.accepted.len(), 1, "one had no fingerprint");
+        assert_eq!(nas.accepted[0].sha256, "ab12");
+        let written = serde_json::to_string(&all).unwrap();
+        assert_eq!(serde_json::from_str::<Connections>(&written).unwrap(), all);
     }
 }

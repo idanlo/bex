@@ -1,9 +1,11 @@
 //! What went wrong, exactly, and what to tell the person.
 
-use std::fmt::Write as _;
+use std::{fmt::Write as _, sync::Arc};
 
 use bex_core::error::{Error, ErrorKind, Reason};
 use bex_settings::{Connection, SignIn, Trust};
+
+use crate::certificate::ServerCertificate;
 
 /// What went wrong with a connection or a request, in more detail than [`ErrorKind`] has.
 ///
@@ -229,6 +231,17 @@ impl Problem {
         })
     }
 
+    /// Whether the server's certificate was refused. Then there is one to look at, and to accept.
+    pub fn is_about_certificate(self) -> bool {
+        matches!(
+            self,
+            Self::CertificateUntrusted
+                | Self::CertificateIssuerMissing
+                | Self::CertificateName
+                | Self::CertificateExpired
+        )
+    }
+
     /// Whether the person should edit the connection, rather than try again or fix something else.
     pub fn is_about_settings(self) -> bool {
         matches!(
@@ -447,6 +460,8 @@ pub(crate) struct Fault {
     /// An earlier try of the same request ended without an answer. The server may have done what it was asked for, and
     /// refuse now for that reason.
     pub unheard: bool,
+    /// The one that was refused, if that is the problem.
+    pub certificate: Option<Arc<ServerCertificate>>,
 }
 
 pub(crate) type Result<T, E = Fault> = std::result::Result<T, E>;
@@ -460,6 +475,7 @@ impl Fault {
             message: message.into(),
             region: None,
             unheard: false,
+            certificate: None,
         }
     }
 
@@ -523,6 +539,7 @@ impl Fault {
             message,
             region: None,
             unheard: false,
+            certificate: None,
         }
     }
 

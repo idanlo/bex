@@ -302,6 +302,7 @@ fn connection(port: u16) -> Connection {
         sign_in: SignIn::AccessKey("KEY".into()),
         addressing: Default::default(),
         trust: Default::default(),
+        accepted: Vec::new(),
         proxy: Default::default(),
     }
 }

@@ -1,4 +1,4 @@
-# schannel 0.1.31, with two changes
+# schannel 0.1.31, with three changes
 
 [schannel](https://github.com/steffengy/schannel-rs) (MIT, `LICENSE.md`) is what `ureq` and `native-tls` use for TLS on
 Windows. The workspace `Cargo.toml` replaces the published crate with this copy (`[patch.crates-io]`).
@@ -17,6 +17,11 @@ is installed in Windows or is the file the person chose. `bex-s3` and `bex-s3-ui
 **It says when an issuer is missing.** For a chain that ends before a root, because neither the server nor Windows has
 the certificate of an issuer, `CertVerifyCertificateChainPolicy` gives `CERT_E_UNTRUSTEDROOT`. Without downloads that is
 an everyday case with a remedy of its own, so `validate` returns `CERT_E_CHAINING` for it, as Windows' basic policy does.
+
+**It shows the server's certificate to whoever judges it.** `CertValidationResult::server_certificate` is the certificate
+of the connection itself, as SChannel has it. The published crate only gives the chain that Windows built, which is empty
+or somebody else's certificate when that went wrong. `bex-s3` (`src/tls.rs`) needs it to compare the fingerprint with the
+ones a person has accepted, and to show a refused certificate.
 
 `VALIDATES_OFFLINE` in `src/lib.rs` is there for `bex-s3` to refer to: without the patch, the Windows build fails instead
 of quietly going online again.

@@ -34,5 +34,8 @@ windows = { workspace = true, features = [
     "Win32_Networking_WinHttp",
 ] }
 
+[target.'cfg(not(windows))'.dependencies]
+security-framework = { workspace = true }
+
 [dev-dependencies]
 tempfile = { workspace = true }

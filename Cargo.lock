@@ -734,6 +734,7 @@ dependencies = [
  "quick-xml 0.43.0",
  "rustix",
  "schannel",
+ "security-framework",
  "serde_json",
  "sha2",
  "tempfile",
