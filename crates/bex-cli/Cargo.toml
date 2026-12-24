@@ -14,5 +14,6 @@ bex-archive = { workspace = true }
 bex-core = { workspace = true }
 bex-ops = { workspace = true }
 bex-platform = { workspace = true }
+bex-s3 = { workspace = true }
 bex-settings = { workspace = true }
 png = { workspace = true }

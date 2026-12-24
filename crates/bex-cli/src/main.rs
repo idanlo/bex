@@ -17,6 +17,8 @@ use bex_core::{
     error::{Error, ErrorKind},
 };
 use bex_platform::{Services, register_disks};
+use bex_s3::S3;
+use bex_settings::{Connections, Store};
 use commands::COMMANDS;
 
 /// What a command gets to work with.
@@ -24,8 +26,18 @@ struct Context {
     services: Services,
     backends: Backends,
     archives: Archives,
+    /// The saved S3 connections.
+    s3: S3,
+    connections: Store<Connections>,
     /// Buffered. Flushed when the command ends.
     out: BufWriter<io::Stdout>,
+}
+
+impl Context {
+    /// Writes changed settings to the disk. Commands that change them call it.
+    fn settle(&self) {
+        self.connections.flush();
+    }
 }
 
 /// A subcommand.
@@ -76,14 +88,18 @@ fn main() -> ExitCode {
     };
     let backends = Backends::new();
     register_disks(&backends);
-    let services = Services::new();
+    let (services, connections) = (Services::new(), folder.store::<Connections>());
     let archives = Archives::new(services.places.clone());
     archives.register(&backends);
+    let s3 = S3::new(connections.clone(), services.secrets.clone());
+    s3.register(&backends);
     let out = BufWriter::with_capacity(64 * 1024, io::stdout());
     let mut context = Context {
         services,
         backends,
         archives,
+        s3,
+        connections,
         out,
     };
     let time = bex_settings::perf::span(command.name);

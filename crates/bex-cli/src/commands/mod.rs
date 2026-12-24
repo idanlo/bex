@@ -13,6 +13,7 @@ mod menu;
 mod open;
 mod places;
 mod read;
+mod s3;
 mod secret;
 mod sortcheck;
 mod stat;
@@ -56,6 +57,7 @@ pub const COMMANDS: &[Command] = &[
     read::COMMAND,
     extract::COMMAND,
     zip::COMMAND,
+    s3::COMMAND,
 ];
 
 /// Milliseconds with one decimal more than anyone needs.

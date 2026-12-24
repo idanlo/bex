@@ -16,7 +16,7 @@ pub const COMMAND: Command = Command {
 
 fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
     let (out, secrets) = (&mut context.out, &context.services.secrets);
-    let what = args.word()?;
+    let what = args.word("what to do")?;
     if what == "list" {
         args.done()?;
         for key in secrets.list()? {
@@ -25,7 +25,7 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
         return Ok(());
     }
     let show = args.flag("--show");
-    let key = args.word()?;
+    let key = args.word("a key")?;
     args.done()?;
     match &*what {
         "get" => match secrets.get(&key)? {
