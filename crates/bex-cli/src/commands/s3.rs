@@ -280,8 +280,9 @@ impl Session<'_> {
     }
 }
 
-/// This program fetches no certificate: the one who decides that has to see whom it would ask.
-const FETCH: &str = "Bex can fetch it when you ask: open the location in its window and press \"Fetch certificate\". Or give IT's file to --ca.";
+/// This program fetches no certificate and remembers none by itself, whatever the settings of Bex say: a script can't be
+/// told what was decided. It uses what a location in Bex has.
+const FETCH: &str = "Bex fetches it when you open the location in its window; this program doesn't. Or give IT's file to --ca.";
 
 /// Says what the window would say, before the technical words.
 fn explain(place: &Place, at: &Location, action: Action) -> impl Fn(Error) -> Failure {
