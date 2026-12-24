@@ -229,7 +229,7 @@ impl Places {
                         same.unwrap_or_else(|| self.describe(drive, None, cx))
                     })
                     .collect();
-                // It may do so now.
+                // A server that did not answer may do so now.
                 self.wrong.retain(|_, not| *not != Not::Answering);
                 self.pins_changed(cx);
                 self.measure();
