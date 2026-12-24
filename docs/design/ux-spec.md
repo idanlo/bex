@@ -450,7 +450,7 @@ The pane is open until the person closes it (Alt+P, the Preview button, Settings
 | Nothing | "Select a file to preview it." |
 | One file | The content, then facts that the list doesn't have |
 | One folder | Icon, number of items and size, counted while you wait. On a network drive and in S3 only what is directly inside is counted, and the size is left out if there are folders in it |
-| Several | "3 items selected", total size, and the count of each type |
+| Several | "3 items selected", total size, and the count of each type. The size is left out if there is a folder among them that nobody has counted. More than 5,000 items are only counted: no size and no types |
 | An archive | Its list of files |
 | A sheet of more than 100,000 rows | The first of them, and "First 100,000 rows" below |
 | A Word document with a table of more than 400,000 cells | The first rows of it, and "First 6,349 rows" below them, in the text. A row that holds more than a few pages of text has its cells cut, with "…" at the end |
@@ -722,7 +722,7 @@ Files extracted from an archive that came from the internet keep that mark.
 | No saved location | "Bex has no saved S3 location for this place. Add it in the navigation pane." If the saved locations could not be read, the two sentences below instead | |
 | Slow down | Retried with growing pauses. After 30 seconds: "S3 is busy. Still trying…" | Stop |
 
-**The saved locations can't be read.** When nothing in `connections.json` makes sense, Bex starts without locations and says so where they were: the first row below S3 in the navigation pane is "Locations couldn't be read", with a warning sign. Its tooltip, and the page of a tab from last time, say "The saved S3 locations couldn't be read. Their file is damaged. Bex has kept it as C:\Users\dana\AppData\Local\Bex\connections.corrupt.json. Add the locations again." The row opens a dialog that says the same, and is gone after that and at the next start. If the file could not be opened or moved, Bex doesn't write over it: "… Bex can't read C:\Users\dana\AppData\Local\Bex\connections.json, and doesn't write over it: a location that you add now is gone when Bex ends. Start Bex again to try once more."
+**The saved locations can't be read.** When nothing in `connections.json` makes sense, Bex starts without locations and says so where they were: the first row below S3 in the navigation pane is "Locations couldn't be read", with a warning sign. Its tooltip, and the page of a tab from last time, say "The saved S3 locations couldn't be read. Their file is damaged. Bex has kept it as C:\Users\dana\AppData\Local\Bex\connections.corrupt.json. Add the locations again." The row opens a dialog that says the same, and is gone after that and at the next start. If the file could not be opened or moved, Bex doesn't write over it: "… Bex can't read C:\Users\dana\AppData\Local\Bex\connections.json, and doesn't write over it. It tries again when you add a location: if it still can't, that location is gone when Bex ends." Once it could read the file after all, its locations are there and the row is gone; if it is damaged, the row says that. A file with something else in the place of the locations counts as one in which nothing makes sense.
 
 ### Certificates
 

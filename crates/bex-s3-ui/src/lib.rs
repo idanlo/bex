@@ -140,13 +140,15 @@ fn add_with(form: form::Form, window: &mut Window, cx: &mut App) {
 /// Says what became of the file with the saved locations. The row that opens it goes when it was read.
 fn show_unread(window: &mut Window, cx: &mut App) {
     let entity = places(cx);
-    let Some(what) = entity.read(cx).unread().map(explain::unread) else {
+    let Some(what) = entity.read(cx).unread() else {
         return;
     };
     let dialog = Dialog::new("s3unread", explain::UNREAD, "Close")
-        .message(what)
+        .message(explain::unread(&what))
         .without_cancel()
-        .on_answer(move |_, _, cx| entity.update(cx, |places, cx| places.unread_was_told(cx)));
+        .on_answer(move |_, _, cx| {
+            entity.update(cx, |places, cx| places.unread_was_told(what.clone(), cx));
+        });
     show_dialog(dialog, window, cx);
 }
 
@@ -191,7 +193,7 @@ pub fn trouble(error: &Error, at: &Location, action: Action, cx: &App) -> Option
         let is_unsaved = problem == Problem::Settings && matches!(at, Location::S3 { .. });
         return is_unsaved.then(|| Trouble {
             text: match places(cx).read(cx).store.unread() {
-                Some(what) => format!("{}. {}", explain::UNREAD, explain::unread(what)).into(),
+                Some(what) => format!("{}. {}", explain::UNREAD, explain::unread(&what)).into(),
                 None => explain::UNSAVED.into(),
             },
             remedies: Vec::new(),

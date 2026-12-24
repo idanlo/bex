@@ -923,7 +923,12 @@ fn locations_that_could_not_be_read_are_told_once(cx: &mut TestAppContext) {
             .expect("a sentence")
     };
     assert_eq!(said(&mut f).text, first[0].1);
-    f.cx.update(|_, cx| places(cx).update(cx, |places, cx| places.unread_was_told(cx)));
+    f.cx.update(|_, cx| {
+        places(cx).update(cx, |places, cx| {
+            let what = places.unread().expect("something to tell");
+            places.unread_was_told(what, cx);
+        });
+    });
     assert_eq!(rows(&mut f).len(), 1);
     assert_eq!(
         said(&mut f).text,

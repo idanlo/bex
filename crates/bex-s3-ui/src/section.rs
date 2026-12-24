@@ -371,7 +371,7 @@ impl NavSection for S3Section {
             // Where the locations were.
             let mut row = NavNode::new(UNREAD, "Locations couldn't be read", IconName::Warning);
             row.description =
-                Some(format!("{}. {}", explain::UNREAD, explain::unread(what)).into());
+                Some(format!("{}. {}", explain::UNREAD, explain::unread(&what)).into());
             rows.insert(0, row);
         }
         rows.push(NavNode::new(ADD, "Add S3 location\u{2026}", IconName::Add));

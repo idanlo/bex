@@ -139,7 +139,8 @@ pub struct S3Places {
     /// What the settings said about certificates that Windows doesn't know, the last time they changed.
     unknown: UnknownCertificate,
     /// The person has read that the saved locations could not be read.
-    unread_is_told: bool,
+    /// What the person has been told about that file.
+    told_unread: Option<Unread>,
     _listening: Task<()>,
 }
 
@@ -188,18 +189,19 @@ impl S3Places {
             reports,
             fetching: HashMap::new(),
             unknown: AppSettings::get(cx).unknown_certificate,
-            unread_is_told: false,
+            told_unread: None,
             _listening: listening,
         }
     }
 
     /// What became of the file with the saved locations if it could not be read, until somebody has been told.
-    pub(crate) fn unread(&self) -> Option<&Unread> {
-        self.store.unread().filter(|_| !self.unread_is_told)
+    pub(crate) fn unread(&self) -> Option<Unread> {
+        let unread = self.store.unread();
+        unread.filter(|now| self.told_unread.as_ref() != Some(now))
     }
 
-    pub(crate) fn unread_was_told(&mut self, cx: &mut Context<Self>) {
-        self.unread_is_told = true;
+    pub(crate) fn unread_was_told(&mut self, what: Unread, cx: &mut Context<Self>) {
+        self.told_unread = Some(what);
         cx.notify();
     }
 

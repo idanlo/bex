@@ -113,6 +113,7 @@ impl Settings {
 
 impl Document for Settings {
     const FILE: &'static str = "settings.json";
+    const JOINS: bool = true;
 }
 
 /// What happens when Windows refuses the certificate of an S3 server that Bex doesn't know yet.

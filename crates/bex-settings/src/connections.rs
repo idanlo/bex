@@ -25,6 +25,16 @@ pub struct Connections {
 
 impl Document for Connections {
     const FILE: &'static str = "connections.json";
+    const JOINS: bool = true;
+
+    /// There was something in the place of the locations, and none could be read.
+    fn lacks_all(value: &Self, written: &serde_json::Map<String, Value>) -> bool {
+        let was_empty = |list: &Value| list.as_array().is_some_and(Vec::is_empty);
+        value.connections.is_empty()
+            && written
+                .get("connections")
+                .is_some_and(|list| !was_empty(list))
+    }
 
     /// By the location, and by each of its certificates. Of two that were remembered for one address meanwhile, the one
     /// that is on the disk stays: it was the first.
@@ -465,6 +475,7 @@ fn host(address: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{DataFolder, Unread};
 
     #[test]
     fn what_windows_accepted_is_remembered_for_as_long_as_a_location_is_there() {
@@ -596,6 +607,67 @@ mod tests {
     }
 
     /// Without the entry, the next certificate would be the first one.
+    #[test]
+    fn a_file_without_one_readable_location_counts_as_unread() {
+        let start = |text: &str| {
+            let folder = tempfile::tempdir().unwrap();
+            let file = folder.path().join("connections.json");
+            std::fs::write(&file, text).unwrap();
+            let store = DataFolder::at(folder.path()).store::<Connections>();
+            let aside = std::fs::read_to_string(folder.path().join("connections.corrupt.json"));
+            (store, file.exists(), aside.ok())
+        };
+        let vouched = r#""vouched": [{"address": "https://nas:9000", "sha256": "aa"}]"#;
+        for list in [r#""none""#, "null", "7", r#"{"a": 1}"#, "[17]"] {
+            let text = format!(r#"{{"connections": {list}, {vouched}}}"#);
+            let (store, is_there, aside) = start(&text);
+            assert!(matches!(store.unread(), Some(Unread::MovedTo(_))), "{list}");
+            assert_eq!((is_there, aside), (false, Some(text)));
+            assert_eq!(store.get().vouched.len(), 1, "what can be read stays");
+        }
+        let good = r#"{"id": "a", "name": "A", "region": "", "sign_in": "none"}"#;
+        for text in [
+            "{}".to_owned(),
+            r#"{"connections": []}"#.to_owned(),
+            format!(r#"{{"connections": [{good}, 17]}}"#),
+            format!(r#"{{"connections": [{good}], "vouched": 5}}"#),
+        ] {
+            let (store, is_there, _) = start(&text);
+            assert_eq!((store.unread(), is_there), (None, true), "{text}");
+        }
+    }
+
+    #[test]
+    fn locations_that_are_read_late_join_the_new_ones() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("connections.json");
+        std::fs::create_dir(&file).unwrap(); // can't be read
+        let store = DataFolder::at(folder.path()).store::<Connections>();
+        let one = |id: &str| {
+            let text = format!(r#"{{"id": "{id}", "name": "A", "region": "", "sign_in": "none"}}"#);
+            serde_json::from_str::<Connection>(&text).unwrap()
+        };
+        store.update(|all| all.connections.push(one("new")));
+        store.flush();
+        std::fs::remove_dir(&file).unwrap();
+        let old = Connections {
+            connections: vec![one("old")],
+            ..Default::default()
+        };
+        std::fs::write(&file, serde_json::to_string(&old).unwrap()).unwrap();
+        store.flush();
+        let ids = |all: &Connections| {
+            all.connections
+                .iter()
+                .map(|c| c.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&store.get()).len(), 2);
+        let read = DataFolder::at(folder.path()).store::<Connections>().get();
+        assert_eq!(ids(&read), ids(&store.get()));
+        assert_eq!(store.unread(), None);
+    }
+
     #[test]
     fn what_cant_be_read_is_asked_about() {
         let read = |accepted: &str, vouched: &str| {

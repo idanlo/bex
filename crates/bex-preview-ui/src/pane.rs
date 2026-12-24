@@ -236,7 +236,8 @@ impl Render for PreviewPane {
             match previews.subject() {
                 // Quick Look is open and shows one of them.
                 Subject::Several(several) => {
-                    rows.push(("Total size".into(), format.size(several.size).into()));
+                    let size = several.size.map(|size| format.size(size));
+                    rows.extend(size.map(|size| ("Total size".into(), size.into())));
                     rows.extend(
                         several.types.iter().take(6).map(|(name, count)| {
                             (name.clone(), format.number(*count as u64).into())
