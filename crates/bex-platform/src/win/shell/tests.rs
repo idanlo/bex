@@ -90,6 +90,21 @@ fn shortcut(at: &Path, target: &str, icon: Option<&Path>) {
     thread::spawn(work).join().unwrap();
 }
 
+/// Makes a shortcut lead to another name of the same length. Windows doesn't write shortcuts to shortcuts: it takes the
+/// target of the second. But others can make such a file.
+fn redirect(link: &Path, from: &str, to: &str) {
+    let mut bytes = fs::read(link).unwrap();
+    let wide = |text: &str| text.bytes().flat_map(|b| [b, 0]).collect::<Vec<u8>>();
+    for (from, to) in [(from.into(), to.into()), (wide(from), wide(to))] {
+        for i in 0..bytes.len() {
+            if bytes[i..].starts_with(&from) {
+                bytes[i..i + to.len()].copy_from_slice(&to);
+            }
+        }
+    }
+    fs::write(link, bytes).unwrap();
+}
+
 #[test]
 fn icons_have_the_size_that_was_asked_for() {
     for size in [16, 20, 24, 32, 48, 256] {
@@ -237,13 +252,13 @@ fn the_picture_of_a_shortcut_is_not_taken_from_everywhere() {
         let wanted = request(local(&at(name)), 96, cached_only);
         answer(|reply| thumbnails.thumbnail(wanted, reply))
     };
-    // Before that shortcut exists. Otherwise Windows would write down where it leads to instead.
-    shortcut(&at("chain.lnk"), at("here.lnk").to_str().unwrap(), None);
     for (name, color) in [("here", [20, 40, 60, 255]), ("away", [60, 40, 20, 255])] {
         let file = at(&format!("{name}.png"));
         png(&file, 200, color);
         shortcut(&at(&format!("{name}.lnk")), file.to_str().unwrap(), None);
     }
+    shortcut(&at("chain.lnk"), at("here.xyz").to_str().unwrap(), None);
+    redirect(&at("chain.lnk"), "here.xyz", "here.lnk");
     // An address with dots is a stranger to Windows, and this one answers at once.
     shortcut(&at("stranger.lnk"), r"\\127.0.0.1\none\a.png", None);
     mark(&at("away.png"), FILE_ATTRIBUTE_OFFLINE);
@@ -259,6 +274,14 @@ fn the_picture_of_a_shortcut_is_not_taken_from_everywhere() {
             assert_eq!(kind(name, cached_only), ErrorKind::NotFound, "{name}");
         }
     }
+    let chained = thread::spawn({
+        let link = local(&at("chain.lnk"));
+        move || {
+            let _com = Apartment::enter(apartment::Waker::new());
+            launch::Shortcut::read(&link).unwrap().target
+        }
+    });
+    assert_eq!(chained.join().unwrap(), Some(local(&at("here.lnk"))));
     for name in ["chain.lnk", "stranger.lnk"] {
         assert_eq!(kind(name, false), ErrorKind::Unsupported, "{name}");
     }
