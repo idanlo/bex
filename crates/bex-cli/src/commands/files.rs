@@ -427,6 +427,9 @@ fn report(context: &mut Context, job: &Job) -> Result<(), Failure> {
             Undoable::No => "",
         }
     )?;
+    if let Some(why) = outcome.no_undo {
+        writeln!(out, "  it can't be undone: {why:?}")?;
+    }
     for result in outcome.results.iter().take(20) {
         writeln!(out, "  {result}")?;
     }

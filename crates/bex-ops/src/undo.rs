@@ -19,15 +19,24 @@ use crate::{
     job::Inner,
     journal::{self, Content, Facts, Key, Record, Step, emptied_entry},
     pool::{Stage, Work},
-    request::{JobKind, Problem, ProblemKind},
+    request::{JobKind, NoUndo, Problem, ProblemKind},
     work::{Act, Goal, Item},
 };
 
 impl Inner {
     /// Checks a journal and plans the way back.
     pub fn plan_undo(self: &Arc<Self>, record: Record) {
+        if let Some(why) = record.has_no_steps() {
+            return self.cannot_undo(why);
+        }
         let steps = match record.read() {
-            Ok(steps) => without_lost(steps),
+            Ok(steps) => {
+                let direction = self.about.lock().direction;
+                if let Some(why) = journal::no_undo(&steps, record.kind, direction) {
+                    return self.cannot_undo(why);
+                }
+                without_lost(steps)
+            }
             Err(e) => {
                 // It will never work, so it isn't kept for another try.
                 if let Some(record) = self.undoes.lock().take() {
@@ -79,6 +88,12 @@ impl Inner {
         let mut state = self.state.lock();
         state.stages.extend(stages);
         state.folders = folders;
+    }
+
+    /// Nothing was undone, and nothing of it ever can be. The record goes, so that the next one is about the step before.
+    fn cannot_undo(self: &Arc<Self>, why: NoUndo) {
+        self.state.lock().no_undo = Some(why);
+        self.changed();
     }
 
     /// Nothing was undone. When something has changed it never will be, and the record goes. Everything else can be over
@@ -172,7 +187,8 @@ impl Inner {
                 Step::Emptied { .. }
                 | Step::Refilled { .. }
                 | Step::Had { .. }
-                | Step::Lost { .. } => {}
+                | Step::Lost { .. }
+                | Step::InS3 => {}
             }
         }
         Ok(())
@@ -300,7 +316,7 @@ fn folders(steps: &[Step]) -> Vec<Location> {
             } => [Some(at), from.as_ref()],
             Step::Moved { from, to, .. } => [Some(to), Some(from)],
             Step::Recycled { from, .. } => [Some(from), None],
-            Step::Tree { .. } | Step::Had { .. } | Step::Lost { .. } => [None, None],
+            Step::Tree { .. } | Step::Had { .. } | Step::Lost { .. } | Step::InS3 => [None, None],
         };
         for folder in places.into_iter().flatten().filter_map(|at| at.0.parent()) {
             if known.insert(folder.clone()) {
@@ -383,7 +399,7 @@ fn plan(steps: Vec<Step>, in_order: bool) -> Vec<Stage> {
                     moves.push(work(at));
                 }
             }
-            Step::Tree { .. } | Step::Had { .. } | Step::Lost { .. } => {}
+            Step::Tree { .. } | Step::Had { .. } | Step::Lost { .. } | Step::InS3 => {}
             Step::Emptied {
                 at,
                 modified,
