@@ -16,7 +16,7 @@ use bex_workbench::{
 };
 use futures::{StreamExt as _, channel::mpsc};
 use gpui::{
-    App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    App, AppContext as _, ClipboardItem, ClipboardKind, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, Role,
     SharedString, StyleRefinement, Styled as _, Task, WeakEntity, Window, canvas, div,
     prelude::FluentBuilder as _, px,
@@ -46,6 +46,10 @@ const MB: u64 = 1 << 20;
 const YEAR: i64 = 365 * 86_400 + 86_400 / 4;
 /// Folders in the menu of a breadcrumb.
 const MOST_CRUMBS: usize = 40;
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;
 
 /// Which files count.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -313,6 +317,16 @@ impl StorageTab {
             self.scan(root.unwrap_or(place), cx);
         }
         self.update_words(cx);
+    }
+
+    #[cfg(test)]
+    fn board<'a>(&self, cx: &'a App) -> Option<&'a Arc<Board>> {
+        self.picture.read(cx).board()
+    }
+
+    #[cfg(test)]
+    fn words<'a>(&self, cx: &'a App) -> &'a Words {
+        self.header.read(cx).words()
     }
 
     // The scan.
@@ -673,7 +687,7 @@ impl StorageTab {
         if let Some(item) = self.picked() {
             // In quotes, the way Explorer does it.
             let text = format!("\"{}\"", item.location);
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(text));
         }
     }
 

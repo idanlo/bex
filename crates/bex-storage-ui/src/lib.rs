@@ -51,8 +51,6 @@ mod picture;
 mod side;
 mod start;
 mod tab;
-#[cfg(test)]
-mod tests;
 mod text;
 mod unreadable;
 

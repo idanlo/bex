@@ -37,8 +37,41 @@ gpui = { git = "https://github.com/zed-industries/gpui", rev = "c267f389bcaee615
 gpui_platform_windows = { git = "https://github.com/zed-industries/gpui", rev = "c267f389bcaee615f712d2dfcd9c6154471852d7", default-features = false, features = ["d3d11"] }
 gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "c267f389bcaee615f712d2dfcd9c6154471852d7", default-features = false, features = ["image", "font-kit", "runtime_shaders"] }
 
-# --- Windows. Same version as GPUI uses; each crate lists the features it needs. ---
-windows = { version = "0.62.2" }
+# --- Windows. Same version as GPUI uses. ---
+# One feature list for the whole workspace, on purpose. Every checkout builds into the same target folder, and
+# cargo builds a separate copy of this crate (about 150 MB, and of everything that uses it) for every different
+# feature list: with a list per crate there were 61 copies, 8.7 GB, on 24 Dec. This is the union of what all
+# crates and GPUI ask for. A crate may still name the features it uses; one that is missing here costs one more
+# copy until the integrator adds it to this list.
+windows = { version = "0.62.2", features = [
+    "Data", "Data_Pdf", "Data_Xml", "Data_Xml_Dom", "Foundation", "Foundation_Collections",
+    "Foundation_Numerics", "Graphics", "Graphics_Imaging", "Storage", "Storage_Streams", "UI",
+    "UI_Notifications", "UI_ViewManagement", "Wdk", "Wdk_Storage", "Wdk_Storage_FileSystem", "Wdk_System",
+    "Wdk_System_SystemServices", "Win32", "Win32_Devices", "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Display", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics",
+    "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D12", "Win32_Graphics_Direct3D_Dxc",
+    "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_DirectComposition", "Win32_Graphics_DirectManipulation",
+    "Win32_Graphics_DirectWrite", "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi", "Win32_Graphics_Imaging", "Win32_Graphics_OpenGL", "Win32_Media",
+    "Win32_NetworkManagement", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_NetManagement", "Win32_NetworkManagement_WNet", "Win32_Networking",
+    "Win32_Networking_WinHttp", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Credentials",
+    "Win32_Storage", "Win32_Storage_EnhancedStorage", "Win32_Storage_FileSystem", "Win32_Storage_Packaging",
+    "Win32_Storage_Packaging_Appx", "Win32_System", "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage", "Win32_System_Com_Urlmon", "Win32_System_Console",
+    "Win32_System_DataExchange", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp", "Win32_System_Environment", "Win32_System_IO",
+    "Win32_System_Ioctl", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory",
+    "Win32_System_Ole", "Win32_System_Performance", "Win32_System_Pipes", "Win32_System_Power",
+    "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_RemoteDesktop",
+    "Win32_System_RestartManager", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation",
+    "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Time", "Win32_System_Variant",
+    "Win32_System_WinRT", "Win32_System_WindowsProgramming", "Win32_UI", "Win32_UI_Accessibility",
+    "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_Ime",
+    "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_Pointer", "Win32_UI_Shell", "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging",
+] }
 windows-core = { version = "0.62" }
 raw-window-handle = { version = "0.6", features = ["std"] }
 
