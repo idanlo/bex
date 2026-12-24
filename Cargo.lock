@@ -678,10 +678,12 @@ dependencies = [
  "hmac",
  "log",
  "md-5",
+ "native-tls",
  "parking_lot 0.12.5",
  "percent-encoding",
  "quick-xml 0.43.0",
  "rustix",
+ "schannel",
  "serde_json",
  "sha2",
  "tempfile",
@@ -5409,8 +5411,6 @@ dependencies = [
 [[package]]
 name = "schannel"
 version = "0.1.31"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
 
 [[package]]
 name = "schemars"
