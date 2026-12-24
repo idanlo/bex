@@ -726,6 +726,62 @@ fn a_folder_that_could_not_be_read_can_be_tried_again(cx: &mut TestAppContext) {
     fixture.wait("the folder", |tab, _| tab.making.is_none());
     assert!(fixture.has("storage.message"));
     fixture.disk.refuse(&private, None);
+/// The scan keeps what it knows of a place that doesn't answer. Of one that is gone, a map would be a lie.
+#[gpui::test]
+fn a_rescan_says_when_the_place_is_gone(cx: &mut TestAppContext) {
+    let place = r"C:\VMs";
+    let mut fixture = Fixture::new(cx, Some(place));
+    fixture.finish();
+    let headline = fixture.headline();
+    fixture.press("home");
+    assert!(fixture.picked().is_some());
+
+    // The server or the drive doesn't answer: the map stays, with the reason above it.
+    fixture.disk.refuse(&at(place), Some(ErrorKind::Offline));
+    fixture.run("storage.rescan");
+    let failed = |tab: &StorageTab, _: &App| {
+        let phase = tab.run.as_ref().map(|run| &run.status.phase);
+        matches!(phase, Some(Phase::Failed(_))) && tab.making.is_none()
+    };
+    fixture.wait("it fails", failed);
+    assert_eq!(fixture.headline(), headline);
+    assert_eq!(
+        fixture.facts(),
+        "Can't reach VMs. Check the network or VPN."
+    );
+    assert!(!fixture.has("storage.message"));
+
+    // Somebody has renamed it.
+    fixture.disk.refuse(&at(place), Some(ErrorKind::NotFound));
+    fixture.run("storage.rescan");
+    fixture.wait("it is gone", |tab, cx| {
+        failed(tab, cx) && tab.board(cx).is_none()
+    });
+    assert!(fixture.has("storage.message"));
+    assert_eq!(fixture.picked(), None);
+    assert_eq!(fixture.facts(), "");
+    let run = |tab: &StorageTab| tab.run.as_ref().is_some_and(|run| run.is_gone);
+    let calls = fixture.disk.calls(Op::List);
+    let disk = fixture.disk.clone();
+    fixture.click("storage.tryagain");
+    fixture.wait("it is looked for", |tab, cx| {
+        assert!(
+            tab.board(cx).is_none(),
+            "the old map is not shown meanwhile"
+        );
+        disk.calls(Op::List) > calls && failed(tab, cx)
+    });
+    assert!(fixture.has("storage.tryagain"));
+
+    // And back.
+    fixture.disk.refuse(&at(place), None);
+    fixture.click("storage.tryagain");
+    fixture.wait("the folder", |tab, cx| !run(tab) && tab.board(cx).is_some());
+    fixture.finish();
+    assert_eq!(fixture.headline(), headline);
+    assert!(!fixture.has("storage.message"));
+}
+
     fixture.click("storage.tryagain");
     fixture.wait("its files", |tab, cx| {
         tab.board(cx).is_some_and(|board| board.total > 0)

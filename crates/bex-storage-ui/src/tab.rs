@@ -88,6 +88,8 @@ struct Run {
     status: Status,
     /// All of the place was read once. What follows are updates.
     was_complete: bool,
+    /// The place isn't there any more, and nobody has found it again since. The scan still has the tree of what was there.
+    is_gone: bool,
     _follow: Task<()>,
 }
 
@@ -439,6 +441,7 @@ impl StorageTab {
             _follow: follow,
         });
         if was_complete {
+            is_gone: false,
             self.make_board(cx);
         }
         self.update_words(cx);
@@ -467,6 +470,12 @@ impl StorageTab {
         let root = run.scan.root().clone();
         if let Some(volume) = run.status.volume.clone() {
             self.drives
+        run.is_gone = match &run.status.phase {
+            Phase::Failed(error) => error.kind() == ErrorKind::NotFound,
+            // Trying again tells nothing before it is over.
+            Phase::Scanning | Phase::Updating => run.is_gone,
+            Phase::Done | Phase::Stopped => false,
+        };
                 .update(cx, |drives, cx| drives.set_volume(&root, volume, cx));
         }
         self.make_board(cx);
@@ -532,6 +541,14 @@ impl StorageTab {
         if self.making.is_some() {
             self.make_again = true;
             return;
+        if run.is_gone {
+            // What was there would look as if it still were.
+            self.making = None;
+            self.make_again = false;
+            self.is_stale = false;
+            self.show_board(None, cx);
+            return;
+        }
         }
         let years_ago = |years| {
             let now = Time::now().unix_seconds().unwrap_or(0);
@@ -643,11 +660,14 @@ impl StorageTab {
         let board = self.picture.read(cx).board();
         let by = board.map_or(self.by(), |board| board.show.by);
         // What is in use on a drive is about room. How many bytes the files have can't be compared with that.
-        let volume = self.volume(cx).filter(|_| by == SizeBy::OnDisk);
+        let volume = self
+            .volume(cx)
+            .filter(|_| by == SizeBy::OnDisk && !run.is_gone);
         let root = run.scan.root();
         let headline = match (&status.phase, &volume) {
             (Phase::Scanning, _) => format!("Scanning {}\u{2026}", self.name_of(root, cx)),
-            (Phase::Failed(_), _) => self.name_of(place, cx),
+            (Phase::Failed(_), _) if !has_map => self.name_of(place, cx),
+        let has_map = board.is_some_and(|board| board.total > 0);
             (_, Some(volume)) => {
                 let used = format.size(volume.total - volume.free);
                 format!("{used} used, {} free", format.size(volume.free))
@@ -669,7 +689,12 @@ impl StorageTab {
         let missing = text::unreadable(unreadable, format).filter(|_| is_over);
         let words = Words {
             headline: headline.into(),
-            facts: text::facts(status, by, run.was_complete, Time::now(), format).into(),
+            facts: facts.into(),
+        let facts = match &status.phase {
+            // The map is still there, so there is no message in its place.
+            Phase::Failed(error) if has_map => text::failure(&self.name_of(root, cx), error),
+            _ => text::facts(status, by, run.was_complete, Time::now(), format),
+        };
             missing: missing.map(Into::into),
             not_on_the_map: run
                 .was_complete
@@ -1042,13 +1067,13 @@ impl StorageTab {
                     this.update(cx, |this, _| this.try_again()).ok();
                 })
         };
-        if let Phase::Failed(error) = &run.status.phase
-            && self
-                .picture
-                .read(cx)
-                .board()
-                .is_none_or(|board| board.total == 0)
-        {
+        let gone = Error::new(ErrorKind::NotFound);
+        let board = self.picture.read(cx).board();
+        let failed = match &run.status.phase {
+            Phase::Failed(error) if board.is_none_or(|board| board.total == 0) => Some(error),
+            _ => run.is_gone.then_some(&gone),
+        };
+        if let Some(error) = failed {
             let name = self.name_of(run.scan.root(), cx);
             let why = text::failure(&name, error);
             return Some(self.in_the_middle(why, None, Some(try_again()), cx));
@@ -1056,12 +1081,11 @@ impl StorageTab {
         if self.is_in(&Phase::Scanning) {
             return None;
         }
-        let Some(board) = self.picture.read(cx).board() else {
+        let Some(board) = board else {
             if !self.is_gone {
                 return None;
             }
             let name = self.name_of(place, cx);
-            let gone = Error::new(ErrorKind::NotFound);
             let why = text::failure(&name, &gone);
             return Some(self.in_the_middle(why, None, Some(try_again()), cx));
         };

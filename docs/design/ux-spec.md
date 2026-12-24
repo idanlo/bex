@@ -729,6 +729,7 @@ Files extracted from an archive that came from the internet keep that mark.
 - Deleting a folder of which the filter hides a part asks first, for the Recycle Bin too: "Delete all of “Projects”?", "The filter hides 1,204 of the 1,206 files in this folder, 3.00 GB. All 1,206 will be deleted." with "Delete" and "Cancel", starting on Cancel. The same when there is no room for the list and the selected item has no tile: "Delete “notes.txt”?", "It has no tile of its own on the map. It's in C:\Work."
 - Folders it couldn't read are named: "2.2 GB in 3 folders couldn't be read." opens the list, with "Scan as administrator".
 - Hard links count once. Online-only files count for what they take on this drive.
+- When the place isn't there any more, a rescan takes the map away and says so, with "Try again" (section 20). When it can't be read for another reason, the map stays, and the reason stands beside the headline: "Can't reach projects. Check the network or VPN."
 
 ## 18. Settings
 
