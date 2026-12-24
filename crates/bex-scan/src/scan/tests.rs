@@ -1,5 +1,6 @@
 use std::{
     collections::BTreeMap,
+    ops::ControlFlow,
     sync::mpsc::{Receiver, channel},
 };
 
@@ -380,7 +381,7 @@ fn changes_are_found() {
     assert_eq!(running.sums(r"C:\photos"), (5050, 2, 2));
     // A folder that is gone.
     test.disk
-        .delete_many(&[at(r"C:\src\new")], &Cancel::new())
+        .delete_many(&[at(r"C:\src\new")], &Cancel::new(), &mut |_, _| ControlFlow::Continue(()))
         .unwrap();
     running.scan.refresh(vec![at(r"C:\src\new")]);
     running.wait();
@@ -435,7 +436,7 @@ fn a_folder_in_the_place_of_another() {
     let test = Test::new(PROJECT);
     let running = test.scan(r"C:\");
     let before = running.usage(r"C:\src");
-    let gone = test.disk.delete_many(&[at(r"C:\src")], &Cancel::new());
+    let gone = test.disk.delete_many(&[at(r"C:\src")], &Cancel::new(), &mut |_, _| ControlFlow::Continue(()));
     assert!(gone.unwrap().is_empty());
     test.disk.add_file(&at(r"C:\src\lib\new.rs"), "1234");
     running.scan.refresh(vec![at(r"C:\")]);
@@ -720,7 +721,7 @@ proptest! {
                     at(&path)
                 }
                 Change::Delete(path) => {
-                    let _ = test.disk.delete_many(&[at(&path)], &Cancel::new());
+                    let _ = test.disk.delete_many(&[at(&path)], &Cancel::new(), &mut |_, _| ControlFlow::Continue(()));
                     at(&path)
                 }
             };

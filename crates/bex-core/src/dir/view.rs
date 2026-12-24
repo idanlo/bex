@@ -2,7 +2,7 @@
 
 use memchr::memmem;
 
-use crate::{entry::Attrs, wtf8};
+use crate::{entry::Attrs, name::NameRef, wtf8};
 
 /// The column that decides the order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
