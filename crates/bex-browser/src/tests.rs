@@ -31,6 +31,7 @@ use crate::{Ahead, BrowserServices, FilesTab, listing::Listing};
 mod archives;
 mod objects;
 mod places;
+mod search;
 
 struct Fixture {
     cx: VisualTestContext,

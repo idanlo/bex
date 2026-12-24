@@ -22,7 +22,7 @@ use bex_core::{
 use bex_settings::FolderView;
 use bex_workbench::{SearchScope, SearchState, TabEvent};
 use futures::channel::mpsc;
-use gpui::{Context, SharedString};
+use gpui::{Context, SharedString, Window};
 use parking_lot::{Condvar, Mutex};
 
 use crate::{
@@ -99,7 +99,52 @@ impl FilesTab {
             return;
         }
         self.search = query.map(|query| query.to_owned().into());
+        self.enters_results = false;
         self.search_again(false, cx);
+    }
+
+    /// Down or Enter in the search box, which is about to give the keyboard to the list.
+    pub(crate) fn enter_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.is_none() {
+            return;
+        }
+        let tab = cx.weak_entity();
+        // The box does it when this event is over, so this has to look after that. F3 comes here too and stays in the box.
+        window.defer(cx, move |window, cx| {
+            window.defer(cx, move |window, cx| {
+                tab.update(cx, |tab, cx| {
+                    if tab.focus_handle.is_focused(window) {
+                        tab.enters_results = true;
+                        tab.select_first_result(cx);
+                    }
+                })
+                .ok();
+            });
+        });
+    }
+
+    /// Selects the first result when the keyboard has come from the search box, so that Enter opens it, and Delete, Copy
+    /// and the menu key are about it. If nothing has been found so far, as soon as something is.
+    pub(crate) fn select_first_result(&mut self, cx: &mut Context<Self>) {
+        if !self.enters_results {
+            return;
+        }
+        if self.listing.is_none() {
+            self.enters_results = false;
+            return self.choose_first_thing(cx);
+        }
+        let Some(listing) = self.ready() else {
+            return;
+        };
+        let snapshot = &listing.snapshot;
+        // Rows from before the last letter are no results.
+        let filtered = Some(snapshot.view().filter.as_str()) == self.search.as_deref();
+        if snapshot.is_empty() || !(filtered || listing.tally.is_some()) {
+            return;
+        }
+        self.enters_results = false;
+        self.change_selection(cx, |selection, snapshot| selection.select(snapshot, 0));
+        self.show_row(0);
     }
 
     /// Shows what the search box asks for, or the folder. `read_again`: also what is in the folder itself is read again.
