@@ -84,6 +84,7 @@ unicode-segmentation = "1"
 # --- feature UI crates ------------------------------------------------------
 
 # --- bex-app, bex-cli -------------------------------------------------------
+png = "0.18" # for bex-cli, to look at icons and thumbnails. The version GPUI has
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
