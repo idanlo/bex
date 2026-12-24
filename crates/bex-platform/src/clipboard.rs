@@ -63,8 +63,8 @@ pub trait Clipboard: Send + Sync {
     /// deletes nothing, so files that were skipped stay where they are.
     fn files_were_moved(&self, files: FilesOnClipboard, reply: Reply<()>);
 
-    /// Empties the clipboard if what Bex put there last is still on it. On the thread of the `owner` window, and as quick
-    /// as [`set_files`](Self::set_files).
+    /// Empties the clipboard if what Bex put there last is still on it. Quick, and on the thread of the `owner` window. If
+    /// another program is reading it right now, it is emptied a moment later.
     fn take_back(&self, owner: Owner) -> Result<()>;
 
     /// Whether there is text to paste. Quick.
