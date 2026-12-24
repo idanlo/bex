@@ -448,6 +448,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bex-core",
+ "bex-ops-ui",
+ "bex-platform",
  "bex-ui",
  "bex-workbench",
  "futures",
@@ -507,6 +509,18 @@ dependencies = [
 [[package]]
 name = "bex-ops-ui"
 version = "0.1.0"
+dependencies = [
+ "bex-core",
+ "bex-ops",
+ "bex-platform",
+ "bex-ui",
+ "bex-workbench",
+ "futures",
+ "gpui",
+ "log",
+ "raw-window-handle",
+ "tempfile",
+]
 
 [[package]]
 name = "bex-platform"

@@ -5,6 +5,7 @@
 //! | Argument | |
 //! | --- | --- |
 //! | `--gallery` | Opens the control gallery of `bex-ui` instead of a window |
+//! | `--ops-demo` | Opens a window whose buttons start real file operations, all of them inside `C:\BexTest\ops` |
 //!
 //! | Variable | |
 //! | --- | --- |
@@ -30,11 +31,12 @@ use gpui::{
 
 fn main() {
     let started = Instant::now();
+    bex_platform::process::init();
     logging::init();
     log::info!("Bex {} starting", env!("CARGO_PKG_VERSION"));
-    let gallery = std::env::args()
-        .skip(1)
-        .any(|argument| argument == "--gallery");
+    let has_argument = |name| std::env::args().skip(1).any(|argument| argument == name);
+    let gallery = has_argument("--gallery");
+    let ops_demo = has_argument("--ops-demo");
     let application = match application() {
         Ok(application) => application,
         Err(error) => {
@@ -53,7 +55,7 @@ fn main() {
             if gallery {
                 open_gallery(cx);
             } else {
-                open_workbench(started, cx);
+                open_workbench(started, ops_demo, cx);
             }
         });
 }
@@ -65,9 +67,15 @@ fn theme_choice() -> ThemeChoice {
         .unwrap_or_default()
 }
 
-fn open_workbench(started: Instant, cx: &mut App) {
+fn open_workbench(started: Instant, ops_demo: bool, cx: &mut App) {
     bex_workbench::init(cx);
-    placeholder::init(cx);
+    if ops_demo {
+        // Not together with the placeholder: what is selected there is made up, and these commands delete real files.
+        init_operations(cx);
+        bex_ops_ui::demo::init(cx);
+    } else {
+        placeholder::init(cx);
+    }
     let layout = std::env::var("BEX_LAYOUT").unwrap_or_default();
     if !layout.is_empty() {
         ShellLayout::update(cx, |shell| {
@@ -96,6 +104,14 @@ fn open_workbench(started: Instant, cx: &mut App) {
             .ok();
     })
     .detach();
+}
+
+/// The operations and their commands, over the services of this system.
+fn init_operations(cx: &mut App) {
+    let services = bex_platform::Services::new();
+    let backends = bex_core::Backends::new();
+    bex_platform::register_disks(&backends);
+    bex_ops_ui::init(&services, &backends, None, cx);
 }
 
 /// Writes how long the start took. GPUI shows a window only after its first frame, so this is when the person sees it.

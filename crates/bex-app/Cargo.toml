@@ -13,6 +13,8 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 bex-core.workspace = true
+bex-ops-ui.workspace = true
+bex-platform.workspace = true
 bex-ui.workspace = true
 bex-workbench.workspace = true
 gpui.workspace = true
