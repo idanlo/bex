@@ -211,8 +211,8 @@ lists them.
 | `System` | Accent colour, light or dark, contrast theme, reduced motion, transparency, text size, caret, battery saver, and their change events. Light and dark reach the window through GPUI, which knows them before the first frame | 13 |
 | `Secrets` | Windows Credential Manager, for S3 keys | terminal-s3.md B3 |
 
-COM threads are Bex's own, named, with COM set up once: `bex-shell`, two `bex-thumbs`, `bex-menu`, one `bex-fileop`
-per operation. Native modal loops (`DoDragDrop`, `TrackPopupMenuEx`) are started from a spawned task, never from
+COM threads are Bex's own, named, with COM set up once: `bex-shell`, two `bex-thumbs`, the same again for items on
+other computers (`bex-shell-far`, `bex-thumbs-far`), `bex-menu`, one `bex-fileop` per operation. Native modal loops (`DoDragDrop`, `TrackPopupMenuEx`) are started from a spawned task, never from
 inside an entity update.
 
 ## 6. The window (`bex-ui`, `bex-workbench`, feature crates)
@@ -276,7 +276,7 @@ inside an entity update.
 | `bex-places`, `bex-look` | Known folders and drives; accent, text size and the other switches of Windows | Same |
 | `bex-volume` | Label and free space of a drive, one thread per drive that is being asked | Until the drive answers |
 | `bex-settings`, `bex-log` | Writing the files of section 8 | Same as `bex-model` |
-| `bex-shell`, `bex-thumbs-1/2`, `bex-menu` | Platform, COM single-threaded apartments | From first use |
+| `bex-shell`, `bex-thumbs-1/2`, `bex-shell-far`, `bex-thumbs-far-1/2`, `bex-menu` | Platform, COM single-threaded apartments | From first use |
 | `bex-fileop-*` | One enumerator and a few workers per operation | For the operation |
 | `bex-preview-1/2`, `bex-prefetch` | Preview pipeline, one-job mailboxes: a new request replaces the waiting one | End 30 s after the last preview |
 | `bex-scan-*` | Storage scan, up to `min(cores, 8)` | For the scan |

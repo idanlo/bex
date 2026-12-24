@@ -89,6 +89,7 @@ This is the part that decides whether Bex ever freezes. The rule: **the UI threa
 | UI (GPUI's) | STA | Start drags, own the drop target, write the clipboard. Nothing else from this document |
 | `bex-shell` | STA, ours | Icons, type names, Quick Access, launching, properties windows |
 | `bex-thumbs`, two of them | STA, ours | Thumbnails |
+| `bex-shell-far`, `bex-thumbs-far`, one and two | STA, ours | The same for items on other computers and on discs, so that a server that is gone holds up nothing on this one |
 | `bex-menu` | STA, ours | Third-party context menus. If one hangs, abandon the thread and start another |
 | `bex-fileop`, one per operation | STA, ours | `IFileOperation` |
 | `cx.background_executor().spawn_blocking(..)` | none | Listings, copies, volume info, shares |
@@ -712,7 +713,7 @@ pub fn thumbnail(p: &Path, edge: i32, flags: SIIGBF) -> Result<Bgra> {
         let bmp = item.GetImage(SIZE { cx: edge, cy: edge }, flags)?;
         let mut bm = BITMAP::default();
         GetObjectW(bmp.into(), size_of::<BITMAP>() as i32, Some((&raw mut bm).cast()));
-        let px = bitmap_bits(bmp, bm.bmWidth, bm.bmHeight.abs()); // already premultiplied BGRA
+        let px = bitmap_bits(bmp, bm.bmWidth, bm.bmHeight.abs()); // BGRA with straight alpha, see below
         let _ = DeleteObject(bmp.into());
         Ok(Bgra { w: bm.bmWidth as u32, h: bm.bmHeight.unsigned_abs(), px })
     }
@@ -735,6 +736,11 @@ pub fn thumbnail(p: &Path, edge: i32, flags: SIIGBF) -> Result<Bgra> {
 - `IThumbnailCache` gives the same pictures, reports whether they were cached, and was slower (1.0 ms against 0.5 ms). Keep its `ISharedBitmap` alive while reading the bitmap;
   dropping it early returned 0 x 0.
 - Thumbnail handlers are third-party code. Run two threads, and replace one that has not answered in 5 s.
+- **The alpha is straight, not premultiplied**, whatever is said about it elsewhere. **[ran]** at 48, 96 and 256 px, made and from the cache alike, with pictures of one colour (60, 40, 20):
+  PNG, WebP, TIFF and ICO at an alpha of 64, 128 and 200 give back 59, 39, 19 and that alpha. A premultiplied one would be 15, 10, 5 at 64. GIF gives 0 or 255. HEIC, AVIF and BMP come
+  opaque, also if the file has alpha. Where nothing is visible, all four bytes are 0, so an empty picture says nothing about a codec without alpha.
+- **The thumbnail of a `.lnk` is that of its target. [ran]** So look at the target first: it can be only in the cloud, or on a server that must not hear who is signed in here.
+- A share that is gone costs 5 s and more per call. Remember the server for 15 s, and keep its items off the threads that serve this computer.
 
 ## 5. Type names and default apps
 
@@ -1046,6 +1052,10 @@ Improvements to the plan:
 5. Forward `WM_INITMENUPOPUP`, `WM_DRAWITEM`, `WM_MEASUREITEM` and `WM_MENUCHAR` to `handle_menu_msg`, or "Send to" and "Open with" stay empty. **[docs]**
 6. `Shift` + right-click passes `extended: true`. `Shift+F10` opens the classic menu in Explorer. **[docs]**
 7. Skip empty names and command ids that have no canonical verb: that is normal for third-party entries.
+8. **Every menu that is built leaves a thread behind**, in Explorer as well: Windows' "Work Folders" (`WorkfoldersShell.dll`) starts one and never ends it. **[ran]** So never build one on a click
+   or when the selection changes. Keep the DLL loaded (`GET_MODULE_HANDLE_EX_FLAG_PIN`), or it goes away under those threads.
+9. Check that the hidden window really got the foreground before `TrackPopupMenuEx`. If somebody has gone on to another program meanwhile it doesn't, and the menu then stays open whatever they press
+   or click. **[ran]**
 
 Our menu for the common case: Open, Open with, Open in new tab, Cut, Copy, Paste, Copy path, Rename, Delete, Extract, Properties, Show more options. All of it comes from what the listing knows.
 For "New", read `ShellNew` keys from the registry in the background; the native background menu's "New" needs a shell view. **[inferred]**
@@ -1817,6 +1827,8 @@ pub fn shell_notify(hwnd: HWND, msg: u32) -> u32 {
 - Our handle does not stop anyone from deleting or renaming the folder (`FILE_SHARE_DELETE`). On a USB drive it does block "Safely remove": close it on `WM_DEVICECHANGE`/`DBT_DEVICEQUERYREMOVE`,
   after `RegisterDeviceNotification` on the handle. **[inferred]**
 - Give `shell_notify` a hidden window on `bex-shell`. Its messages must be opened with `SHChangeNotification_Lock`. **[docs]**
+- It is Explorer that keeps the list of who wants to hear about changes. After it was restarted, nothing comes any more. Register again on the message `TaskbarCreated`, if `Shell_TrayWnd` belongs to another
+  process than before. **[ran]**
 - The `notify` crate (9.0.1) does the same with one thread and a 64 KB buffer, and reports overflow as a rescan. **[read]** Fine to use, but the code above is all we need.
 
 ## 13. Look and feel
