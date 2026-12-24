@@ -25,12 +25,32 @@ pub(crate) fn wraps<T>(term: &Term<T>, line: Line) -> bool {
     term.grid()[line][last].flags.contains(Flags::WRAPLINE)
 }
 
+/// How to tell that a line goes on in the next row, for copying, finding and links.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Lines {
+    /// The terminal saw it run over the edge.
+    #[default]
+    Seen,
+    /// The console of Windows 10 ends every row it draws, also in the middle of a line that is too long for the window.
+    /// So a row that is full to its last cell is taken for one that goes on, as xterm.js does there. A line that is just
+    /// as long as the window is wide gets the next one appended; without this, every longer one would be cut.
+    Guessed,
+}
+
+impl Lines {
+    fn go_on<T>(self, term: &Term<T>, line: Line) -> bool {
+        let last = &term.grid()[line][term.last_column()];
+        let full = !last.c.is_whitespace() || last.flags.contains(Flags::WIDE_CHAR_SPACER);
+        wraps(term, line) || self == Self::Guessed && full && line < term.bottommost_line()
+    }
+}
+
 /// The row where the line starts that `line` is a part of, looking back over at most `most` rows.
-pub(crate) fn start_of<T>(term: &Term<T>, line: Line, most: usize) -> Line {
+pub(crate) fn start_of<T>(term: &Term<T>, lines: Lines, line: Line, most: usize) -> Line {
     let top = term.topmost_line();
     let most = most.min((line.0 - top.0).max(0) as usize);
     let (mut start, top) = (line, line - most);
-    while start > top && wraps(term, start - 1i32) {
+    while start > top && lines.go_on(term, start - 1i32) {
         start -= 1i32;
     }
     start
@@ -41,6 +61,7 @@ impl Text {
     pub fn read<T>(
         &mut self,
         term: &Term<T>,
+        lines: Lines,
         first: Line,
         last: Line,
         change: impl Fn(char) -> char,
@@ -52,9 +73,7 @@ impl Text {
         loop {
             self.rows.push((self.chars.len(), line.0));
             let cells = &term.grid()[line][..];
-            let continues = cells
-                .last()
-                .is_some_and(|cell| cell.flags.contains(Flags::WRAPLINE));
+            let continues = lines.go_on(term, line);
             let used = if continues {
                 cells.len()
             } else {
@@ -122,7 +141,7 @@ pub(crate) fn by_row(
 }
 
 /// The text of a selection. Lines that were wrapped are whole, and spaces after the end of a line are left out.
-pub(crate) fn between<T>(term: &Term<T>, range: &SelectionRange) -> String {
+pub(crate) fn between<T>(term: &Term<T>, lines: Lines, range: &SelectionRange) -> String {
     let (mut text, last) = (String::new(), term.last_column().0);
     for line in range.start.line.0..=range.end.line.0 {
         let whole = |edge: Line| !range.is_block && edge.0 != line;
@@ -137,7 +156,7 @@ pub(crate) fn between<T>(term: &Term<T>, range: &SelectionRange) -> String {
             range.end.column.0
         };
         let cells = &term.grid()[Line(line)][..];
-        let continues = !range.is_block && wraps(term, Line(line));
+        let continues = !range.is_block && lines.go_on(term, Line(line));
         let used = match cells.iter().rposition(|cell| cell.c != ' ') {
             _ if continues => cells.len(),
             Some(last) => last + 1,

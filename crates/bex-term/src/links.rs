@@ -9,7 +9,7 @@ use alacritty_terminal::{
 
 use crate::{
     osc::path_of_file_url,
-    text::{Text, by_row, start_of},
+    text::{Lines, Text, by_row, start_of},
 };
 use alacritty_terminal::grid::Dimensions;
 
@@ -49,7 +49,7 @@ const REACH: usize = 20;
 /// A path with more spaces than this isn't one.
 const MAX_WORDS: usize = 8;
 
-pub(crate) fn at<T>(term: &Term<T>, row: usize, column: Column) -> Option<Link> {
+pub(crate) fn at<T>(term: &Term<T>, lines: Lines, row: usize, column: Column) -> Option<Link> {
     let top = Line(-(term.grid().display_offset() as i32));
     let point = Point::new(top + row, column);
     let view = |start: Point, end: Point| {
@@ -74,7 +74,8 @@ pub(crate) fn at<T>(term: &Term<T>, row: usize, column: Column) -> Option<Link> 
     }
     let mut text = Text::default();
     let last = (point.line + REACH).min(term.bottommost_line());
-    text.read(term, start_of(term, point.line, REACH), last, |char| char);
+    let first = start_of(term, lines, point.line, REACH);
+    text.read(term, lines, first, last, |char| char);
     let (range, target) = detect(&text.chars, text.index(point)?)?;
     let cells = view(text.point(range.start), text.point(range.end - 1));
     Some(Link { target, cells })
