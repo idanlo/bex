@@ -49,8 +49,10 @@ pub struct S3(Arc<Hub>);
 /// See [`S3::when_busy`].
 struct OnBusy {
     after: Duration,
-    tell: Box<dyn Fn(&ConnId, bool) + Send + Sync>,
+    tell: Box<TellBusy>,
 }
+
+type TellBusy = dyn Fn(&ConnId, bool) + Send + Sync;
 
 /// So long a test of a connection may take. Somebody waits for it, with a button "Add anyway" if it fails.
 const TEST_PATIENCE: Duration = Duration::from_secs(25);
