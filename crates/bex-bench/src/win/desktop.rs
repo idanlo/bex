@@ -20,7 +20,10 @@ use windows::{
             },
         },
         System::LibraryLoader::GetModuleHandleW,
-        UI::{HiDpi::GetDpiForSystem, Input::KeyboardAndMouse::VK_MENU, WindowsAndMessaging::*},
+        UI::{
+            HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI},
+            WindowsAndMessaging::*,
+        },
     },
     core::{BOOL, w},
 };
@@ -111,6 +114,24 @@ impl Window {
         let _ = unsafe { SetWindowPlacement(self.raw(), placement) };
     }
 
+    /// The window at a point of the screen, as a whole and not the part of it.
+    pub fn at(x: i32, y: i32) -> Option<Self> {
+        // SAFETY: only numbers. No window gives an empty handle, which has no ancestor either.
+        let root = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+        (!root.is_invalid()).then_some(Self(root.0 as isize))
+    }
+
+    /// Whether it has the keyboard.
+    pub fn is_front(self) -> bool {
+        // SAFETY: takes nothing.
+        unsafe { GetForegroundWindow() == self.raw() }
+    }
+
+    /// Whether this rectangle of the screen shows this window and no other, as far as its corners and its middle say.
+    pub fn covers(self, area: Area) -> bool {
+        owners(area).iter().all(|owner| *owner == Some(self))
+    }
+
     /// Brings it to the front and gives it the keyboard.
     pub fn front(self) -> Result<(), Fail> {
         for attempt in 0..6 {
@@ -122,13 +143,8 @@ impl Window {
                     }
                     return Ok(());
                 }
-                // Windows lets a program choose the window in front only after input that it sent itself. The empty
-                // event is enough for most versions; the Alt key is the older way.
-                if attempt < 3 {
-                    input::nothing();
-                } else {
-                    input::press(&[VK_MENU])?;
-                }
+                // Windows lets a program choose the window in front only after input that it sent itself.
+                input::nothing(attempt >= 3);
                 let _ = SetForegroundWindow(self.raw());
             }
             input::pause(60);
@@ -176,6 +192,38 @@ unsafe extern "system" fn add(window: HWND, list: LPARAM) -> BOOL {
     let list = unsafe { &mut *(list.0 as *mut Vec<Window>) };
     list.push(Window(window.0 as isize));
     true.into()
+}
+
+/// Whose window is at the corners and in the middle of a rectangle.
+pub fn owners(Area { x, y, w, h }: Area) -> [Option<Window>; 5] {
+    [
+        (x + 1, y + 1),
+        (x + w - 2, y + 1),
+        (x + 1, y + h - 2),
+        (x + w - 2, y + h - 2),
+        (x + w / 2, y + h / 2),
+    ]
+    .map(|(x, y)| Window::at(x, y))
+}
+
+/// The windows of File Explorer that a person has open, minimized ones too. Not those that Windows keeps hidden.
+pub fn open_in_explorer() -> usize {
+    let mut all = Vec::<Window>::new();
+    // SAFETY: `add` gets the address of `all`, which outlives the call.
+    let _ = unsafe { EnumWindows(Some(add), LPARAM(&raw mut all as isize)) };
+    let is_open = |window: &&Window| {
+        let mut cloaked = 0u32;
+        // SAFETY: writes four bytes into `cloaked`; the rest are only handles.
+        unsafe {
+            let raw = window.raw();
+            let _ = DwmGetWindowAttribute(raw, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4);
+            IsWindowVisible(raw).as_bool() && (cloaked == 0 || IsIconic(raw).as_bool())
+        }
+    };
+    let explorers = all.iter().filter(is_open);
+    explorers
+        .filter(|window| window.class() == "CabinetWClass")
+        .count()
 }
 
 /// The windows a person sees as windows: visible, not hidden by Windows, and not tiny.
@@ -243,8 +291,17 @@ pub fn work_area() -> Area {
 
 /// How much larger than at 100% things are drawn on the main screen.
 pub fn scale() -> f64 {
-    // SAFETY: takes nothing.
-    f64::from(unsafe { GetDpiForSystem() }) / 96.0
+    let (mut x, mut y) = (0, 0);
+    // SAFETY: writes two numbers. The scale of the session is only the second choice: it stays as it was at sign-in when
+    // somebody changes the display's.
+    let dpi = unsafe {
+        let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        match GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) {
+            Ok(()) if x > 0 => x,
+            _ => GetDpiForSystem(),
+        }
+    };
+    f64::from(dpi) / 96.0
 }
 
 /// The colour of [`Sheet`], as in a picture of the screen.

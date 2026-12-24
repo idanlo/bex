@@ -37,9 +37,9 @@ impl Amounts {
     pub const NORMAL: Self = Self {
         folders: [1_000, 10_000, 100_000],
         small_files: 5_000,
-        large_mb: 1024,
-        zip_files: 2_000,
-        zip_mb: 256,
+        large_mb: 512,
+        zip_files: 1_000,
+        zip_mb: 128,
     };
     pub const SMALL: Self = Self {
         folders: [1_000, 10_000, 100_000],

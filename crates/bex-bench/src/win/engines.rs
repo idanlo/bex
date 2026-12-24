@@ -56,7 +56,10 @@ pub fn main(arguments: Vec<OsString>) -> Outcome {
         ("explorer-copy", [from, to]) => explorer_copy(from, to),
         ("explorer-delete", [what]) => explorer_delete(what),
         ("explorer-unzip", [zip, to]) => explorer_unzip(zip, to),
-        ("explorer-zip", [from, zip]) => explorer_zip(from, zip),
+        ("explorer-zip", [from, zip, files]) => {
+            let files = files.to_str().and_then(|files| files.parse().ok());
+            explorer_zip(from, zip, files.ok_or("not a number of files")?)
+        }
         _ => Err("this process was not started by the benchmark".into()),
     }
 }
@@ -157,8 +160,8 @@ fn failed(e: windows::core::Error) -> String {
     format!("Explorer's engine: {} (0x{:08X})", e.message(), e.code().0)
 }
 
-/// COM on this thread, as Explorer's engine needs it, and the engine with no windows and no questions. Its progress
-/// window would only cost it time.
+/// COM on this thread, as Explorer's engine needs it, and the engine with no windows and no questions: its progress
+/// window is off.
 fn explorer_engine() -> Result<IFileOperation, String> {
     // SAFETY: the first COM call of this process, on its only thread that uses COM. It is never undone, because the
     // process ends right after its work.
@@ -218,14 +221,14 @@ fn explorer_unzip(zip: &Path, to: &Path) -> Outcome {
     perform(&engine)
 }
 
+/// A zip with nothing in it. The kit makes it before the clock starts.
+pub const EMPTY_ZIP: [u8; 22] = [
+    b'P', b'K', 5, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+
 /// Copies a folder into an empty zip folder, as dropping it on one in Explorer does. Windows does that on a thread of
 /// its own and says nothing at the end, so the zip is looked at until it is whole.
-fn explorer_zip(from: &Path, zip: &Path) -> Outcome {
-    const EMPTY: [u8; 22] = [
-        b'P', b'K', 5, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    ];
-    fs::write(zip, EMPTY).map_err(|e| e.to_string())?;
-    let files = crate::data::count(from).0;
+fn explorer_zip(from: &Path, zip: &Path, files: u64) -> Outcome {
     // SAFETY: COM as in `explorer_engine`; the texts are owned by the variants that hold them.
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED)
@@ -251,7 +254,7 @@ fn explorer_zip(from: &Path, zip: &Path) -> Outcome {
         // in its place makes it fail.
         let length = fs::metadata(zip).map_or(0, |there| there.len());
         let same = std::mem::replace(&mut last, length) == length;
-        if length > EMPTY.len() as u64
+        if length > EMPTY_ZIP.len() as u64
             && same
             && entries(zip).is_some_and(|entries| entries >= files)
         {

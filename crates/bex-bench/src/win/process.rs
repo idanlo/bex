@@ -4,6 +4,7 @@ use std::{
     ffi::OsString,
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::Path,
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -11,8 +12,9 @@ use windows::{
     Win32::{
         Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
         System::{
+            Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
             JobObjects::{
-                CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
                 JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
                 JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation,
                 QueryInformationJobObject, SetInformationJobObject,
@@ -21,8 +23,15 @@ use windows::{
             Threading::*,
             WindowsProgramming::{QueryProcessCycleTime, QueryThreadCycleTime},
         },
+        UI::{
+            Shell::{
+                SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS,
+                SEE_MASK_NOZONECHECKS, SHELLEXECUTEINFOW, ShellExecuteExW,
+            },
+            WindowsAndMessaging::SW_SHOWNORMAL,
+        },
     },
-    core::{HSTRING, PCWSTR, PWSTR},
+    core::{HSTRING, PCWSTR, PWSTR, w},
 };
 
 use super::screen::ms;
@@ -59,7 +68,106 @@ pub struct Start<'a> {
     pub folder: Option<&'a Path>,
 }
 
+/// A job that ends everything in it when it is closed.
+fn new_job() -> windows::core::Result<Owned> {
+    // SAFETY: a structure of numbers with its size, and a handle that is owned from then on.
+    unsafe {
+        let job = Owned(CreateJobObjectW(None, PCWSTR::null())?);
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(
+            job.0,
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size_of_val(&limits) as u32,
+        )?;
+        Ok(job)
+    }
+}
+
+/// A program with a window that Windows was asked to start. Another thread does the asking.
+pub struct Starting(mpsc::Receiver<Result<(isize, u32, isize), String>>);
+
+impl Starting {
+    /// The program, when Windows has started it.
+    pub fn program(&self) -> Result<Program, Fail> {
+        let made = self
+            .0
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap_or_else(|_| Err("Windows did not start it in 30 seconds".into()));
+        made.map(|(process, id, job)| Program {
+            process: Owned(HANDLE(process as *mut _)),
+            id,
+            job: Owned(HANDLE(job as *mut _)),
+        })
+        .map_err(Fail::new)
+    }
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        // Somebody stopped the run before anyone asked for the program: it ends here.
+        if let Ok(Ok((process, id, job))) = self.0.recv_timeout(Duration::from_secs(10)) {
+            drop(Program {
+                process: Owned(HANDLE(process as *mut _)),
+                id,
+                job: Owned(HANDLE(job as *mut _)),
+            });
+        }
+    }
+}
+
 impl Program {
+    /// Asks Windows to start a program with a folder, in the same way as `explorer::open_folder` asks for a folder: with
+    /// `ShellExecuteEx`, as a double click on a shortcut does, on a thread of its own. Returns at once. The program gets
+    /// the variables of this process.
+    pub fn open(exe: &Path, folder: &Path) -> Starting {
+        let name = exe
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let (exe, mut line) = (
+            HSTRING::from(exe),
+            quoted(folder.as_os_str().encode_wide().collect()),
+        );
+        line.push(0);
+        let (tell, told) = mpsc::channel();
+        std::thread::spawn(move || {
+            // SAFETY: COM on this thread for as long as it lives, and texts that end with a zero and outlive the call.
+            let result = unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                let mut what = SHELLEXECUTEINFOW {
+                    cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+                    // No question about a file that came from the internet: nobody is there to answer it.
+                    fMask: SEE_MASK_NOASYNC
+                        | SEE_MASK_FLAG_NO_UI
+                        | SEE_MASK_NOCLOSEPROCESS
+                        | SEE_MASK_NOZONECHECKS,
+                    lpVerb: w!("open"),
+                    lpFile: PCWSTR(exe.as_ptr()),
+                    lpParameters: PCWSTR(line.as_ptr()),
+                    nShow: SW_SHOWNORMAL.0,
+                    ..Default::default()
+                };
+                let result = new_job().and_then(|job| {
+                    ShellExecuteExW(&mut what)?;
+                    // It is in the job a moment after it began. What it starts later is in it too.
+                    let _ = AssignProcessToJobObject(job.0, what.hProcess);
+                    let id = GetProcessId(what.hProcess);
+                    let handle = job.0.0 as isize;
+                    std::mem::forget(job);
+                    Ok((what.hProcess.0 as isize, id, handle))
+                });
+                CoUninitialize();
+                result
+            };
+            let _ = tell
+                .send(result.map_err(|e| format!("{name} could not be started: {}", e.message())));
+        });
+        Starting(told)
+    }
+
     /// Starts it. Returns as soon as Windows has made the process.
     pub fn start(start: &Start) -> Result<Self, Fail> {
         let name = start
@@ -112,17 +220,7 @@ impl Program {
         // SAFETY: every text ends with a zero, the attribute list has the size Windows asked for, and all of them
         // outlive the call. The two handles that come back are owned from then on.
         unsafe {
-            let job = Owned(CreateJobObjectW(None, PCWSTR::null()).map_err(failed)?);
-            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            SetInformationJobObject(
-                job.0,
-                JobObjectExtendedLimitInformation,
-                (&raw const limits).cast(),
-                size_of_val(&limits) as u32,
-            )
-            .map_err(failed)?;
-
+            let job = new_job().map_err(failed)?;
             let mut size = 0;
             let _ = InitializeProcThreadAttributeList(None, 1, None, &mut size);
             let mut list = vec![0usize; size.div_ceil(size_of::<usize>())];
@@ -188,7 +286,7 @@ impl Program {
                 size,
                 None,
             );
-            if asked.is_err() {
+            if asked.is_err() || list.head.NumberOfProcessIdsInList == 0 {
                 return vec![self.id];
             }
             let ids = std::iter::once(list.head.ProcessIdList[0]).chain(list.more);
@@ -225,6 +323,7 @@ impl Drop for Program {
         // SAFETY: our own handles.
         unsafe {
             let _ = windows::Win32::System::JobObjects::TerminateJobObject(self.job.0, 1);
+            let _ = TerminateProcess(self.process.0, 1); // if it did not get into the job
             WaitForSingleObject(self.process.0, 3000);
         }
     }
@@ -265,6 +364,8 @@ pub struct Memory {
     pub working_set: u64,
     /// The part of it that is theirs alone. The number in Task Manager.
     pub private: u64,
+    /// What Windows has promised them, in memory or not.
+    pub committed: u64,
 }
 
 fn open(id: u32) -> Option<Owned> {
@@ -287,6 +388,7 @@ pub fn memory(ids: &[u32]) -> Memory {
         {
             all.working_set += counters.WorkingSetSize as u64;
             all.private += counters.PrivateWorkingSetSize as u64;
+            all.committed += counters.PrivateUsage as u64;
         }
     }
     all

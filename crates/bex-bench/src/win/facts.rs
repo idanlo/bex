@@ -4,7 +4,7 @@ use std::{path::Path, time::Duration};
 
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, FILETIME},
+        Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, FILETIME, GetLastError},
         Graphics::Gdi::{
             DEVMODEW, DISPLAY_DEVICE_ATTACHED_TO_DESKTOP, DISPLAY_DEVICEW, ENUM_CURRENT_SETTINGS,
             EnumDisplayDevicesW, EnumDisplaySettingsW,
@@ -16,7 +16,7 @@ use windows::{
             VerQueryValueW,
         },
         System::{
-            Console::{CTRL_C_EVENT, SetConsoleCtrlHandler},
+            Console::{CTRL_C_EVENT, GetConsoleProcessList, SetConsoleCtrlHandler},
             IO::DeviceIoControl,
             Ioctl::IOCTL_STORAGE_QUERY_PROPERTY,
             LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
@@ -33,9 +33,17 @@ use windows::{
                 GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX, RelationProcessorCore,
                 SYSTEM_INFO, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
             },
-            Threading::{ALL_PROCESSOR_GROUPS, GetActiveProcessorCount, GetSystemTimes},
+            Threading::{
+                ALL_PROCESSOR_GROUPS, CreateMutexW, GetActiveProcessorCount, GetSystemTimes,
+            },
         },
-        UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION},
+        UI::{
+            Accessibility::UiaClientsAreListening,
+            WindowsAndMessaging::{
+                GetSystemMetrics, SM_REMOTESESSION, SPI_GETCLIENTAREAANIMATION,
+                SPI_GETSCREENREADER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+            },
+        },
     },
     core::{BOOL, HSTRING, PCWSTR, s, w},
 };
@@ -92,10 +100,68 @@ pub fn is_remote() -> bool {
     unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
 }
 
-/// Explorer opens folders that other programs ask for as tabs of a window that is already there. Windows' own setting.
-pub fn explorer_prefers_tabs() -> bool {
-    let key = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced");
-    number(HKEY_CURRENT_USER, key, w!("OpenFolderInNewTab")) == Some(1)
+/// Whether this is the only benchmark that runs. Two would delete each other's files and share the screen.
+pub fn is_alone() -> bool {
+    // SAFETY: a text that ends with a zero. The handle stays open until the process ends, on purpose.
+    unsafe {
+        CreateMutexW(None, false, w!(r"Local\BexBench is running")).is_ok()
+            && GetLastError() != ERROR_ALREADY_EXISTS
+    }
+}
+
+/// Whether the console window belongs to this program alone, as after a double click on it. It closes with the program.
+pub fn owns_console() -> bool {
+    let mut ids = [0u32; 4];
+    // SAFETY: Windows is told the size of the list by its type.
+    unsafe { GetConsoleProcessList(&mut ids) == 1 }
+}
+
+/// Whether a program is there that asks others for their elements: a screen reader, or anything that listens through
+/// Windows' accessibility interface. It changes how fast every program is, each one differently.
+pub fn listeners() -> (bool, bool) {
+    let mut reader = BOOL(0);
+    // SAFETY: writes four bytes into `reader`. The second call takes nothing.
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_GETSCREENREADER,
+            0,
+            Some((&raw mut reader).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+        (UiaClientsAreListening().as_bool(), reader.as_bool())
+    }
+}
+
+/// How windows look, as far as it costs time.
+fn look() -> String {
+    let mut animations = BOOL(0);
+    // SAFETY: writes four bytes into `animations`.
+    let asked = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&raw mut animations).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    let on = |yes: bool| if yes { "on" } else { "off" };
+    let key = w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let theme = match number(HKEY_CURRENT_USER, key, w!("AppsUseLightTheme")) {
+        Some(0) => "dark",
+        _ => "light",
+    };
+    let slide = match text(
+        HKEY_CURRENT_USER,
+        w!(r"Control Panel\Desktop\WindowMetrics"),
+        w!("MinAnimate"),
+    ) {
+        Some(value) => on(value == "1"),
+        None => "unknown",
+    };
+    let inside = asked.map_or("unknown", |()| on(animations.as_bool()));
+    format!(
+        "{theme} theme, animations inside windows {inside}, animations of opening windows {slide}"
+    )
 }
 
 /// The computer, for the results.
@@ -107,10 +173,15 @@ pub fn computer(data: &Path) -> Vec<Fact> {
     add("Processor", name.unwrap_or_else(|| "unknown".into()));
     // SAFETY: takes a number.
     let logical = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
-    let cores = cores().map_or("unknown".into(), |n| n.to_string());
+    let (cores, kinds) = cores().map_or(("unknown".into(), 1), |(n, kinds)| (n.to_string(), kinds));
+    let kinds = if kinds > 1 {
+        format!(", of {kinds} kinds: faster and slower ones, and Windows chooses")
+    } else {
+        String::new()
+    };
     add(
         "Cores",
-        format!("{cores} cores, {logical} logical processors"),
+        format!("{cores} cores, {logical} logical processors{kinds}"),
     );
     add(
         "This kit was built for",
@@ -147,6 +218,7 @@ pub fn computer(data: &Path) -> Vec<Fact> {
         format!("{windows} {edition} {release}, build {build}.{patch}"),
     );
     add("Display", display());
+    add("Look of windows", look());
     add("Graphics adapter", adapters());
     add("Power", power());
     add("Antivirus", antivirus());
@@ -185,7 +257,8 @@ pub fn is_translated() -> bool {
     !translated().is_empty()
 }
 
-fn cores() -> Option<usize> {
+/// How many, and of how many kinds.
+fn cores() -> Option<(usize, usize)> {
     let mut size = 0;
     // SAFETY: the first call only asks for the size, the second gets that much room, and the walk follows the sizes
     // that Windows wrote, inside of it.
@@ -196,7 +269,7 @@ fn cores() -> Option<usize> {
             .as_mut_ptr()
             .cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>();
         GetLogicalProcessorInformationEx(RelationProcessorCore, Some(first), &mut size).ok()?;
-        let (mut at, mut cores) = (0, 0);
+        let (mut at, mut cores, mut kinds) = (0, 0, std::collections::BTreeSet::new());
         while at + 8 <= size as usize {
             let entry = first
                 .cast::<u8>()
@@ -206,10 +279,11 @@ fn cores() -> Option<usize> {
             if length == 0 {
                 break;
             }
+            kinds.insert((*entry).Anonymous.Processor.EfficiencyClass);
             at += length;
             cores += 1;
         }
-        Some(cores)
+        Some((cores, kinds.len()))
     }
 }
 

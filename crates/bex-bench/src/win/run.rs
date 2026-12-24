@@ -6,6 +6,7 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -24,13 +25,13 @@ use super::{
     engines,
     explorer::{self, Column, List},
     facts, input,
-    process::{self, Program, Start},
+    process::{self, Program, Start, Starting},
     screen::{self, Area, Seen, Until, ms},
 };
 use crate::{
     Fail, Options,
     data::{self, Amounts, Home, SEED},
-    report::{Fact, Private, Report, Row, Scenario, Unit},
+    report::{Fact, Line, Private, Report, Row, Scenario, Turn, Unit},
     stop,
 };
 
@@ -41,8 +42,18 @@ const FOLDERS: [&str; 3] = ["a 1000 files", "b 10000 files", "c 100000 files"];
 /// So long without a change means that a list is settled.
 const QUIET: Duration = Duration::from_millis(1000);
 const PATIENCE: Duration = Duration::from_secs(30);
-/// One program that takes longer than this for a single run gets three runs instead of seven.
+/// If one engine takes longer than this for a single run, all of them get four counted runs instead of eight.
 const SLOW: f64 = 20_000.0;
+const TOO_LONG: &str = "it did not finish in four minutes";
+/// Windows keeps the list of a folder on a server for ten seconds unless somebody has changed that.
+const SHARE_FORGETS: Duration = Duration::from_secs(12);
+const OURS: &str = "Bex's engine (in this kit)";
+const THEIRS: &str = "Explorer's engine (IFileOperation)";
+/// The commit this kit was built from. `tools/bench-kit` sets it.
+const COMMIT: &str = match option_env!("BEX_BENCH_COMMIT") {
+    Some(commit) => commit,
+    None => "unknown",
+};
 
 pub fn main(options: Options) -> ExitCode {
     // SAFETY: the first calls of the process: how it sees pixels, and COM for this thread.
@@ -63,10 +74,17 @@ pub fn main(options: Options) -> ExitCode {
         }
     };
     stop::cleaned();
+    if facts::owns_console() {
+        println!("\nPress Enter to close this window.");
+        let _ = io::stdin().read_line(&mut String::new());
+    }
     ExitCode::from(code)
 }
 
 fn run(options: &Options) -> Result<(), Fail> {
+    if !facts::is_alone() {
+        return Err(Fail::new("another benchmark is running on this PC"));
+    }
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     let folder = match (&options.data, &local) {
         (Some(folder), _) => folder.join("BexBench"),
@@ -95,11 +113,31 @@ fn run(options: &Options) -> Result<(), Fail> {
     // An earlier run that was killed may have left something.
     home.remove(&keep)?;
     let home = Home::at(home.path())?;
-    let results = options
-        .results
-        .clone()
-        .unwrap_or_else(|| home.join("results"));
-    let share = match share.map(|folder| Home::at(&folder)).transpose() {
+    // Beside the program, where the person sees them. Tried now and not after a quarter of an hour.
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join("results")));
+    let can_be_written = |folder: &Path| {
+        let probe = folder.join("probe.tmp");
+        let made = fs::create_dir_all(folder).and_then(|()| fs::write(&probe, ""));
+        let _ = fs::remove_file(&probe);
+        made.is_ok()
+    };
+    let results = match (&options.results, beside) {
+        (Some(folder), _) if can_be_written(folder) => folder.clone(),
+        (Some(_), _) => {
+            let _ = home.remove(&keep);
+            return Err(Fail::new("the folder for the results can't be written"));
+        }
+        (None, Some(folder)) if can_be_written(&folder) => folder,
+        _ => home.join("results"),
+    };
+    let share = share.map(|folder| {
+        // Here too an earlier run may have left something.
+        Home::at(&folder)?.remove(&[])?;
+        Home::at(&folder)
+    });
+    let share = match share.transpose() {
         Ok(share) => share,
         Err(e) => {
             let _ = home.remove(&keep);
@@ -183,9 +221,10 @@ struct Bench<'a> {
     /// Explorer's windows that are the person's: they were there before the kit did anything.
     theirs: Vec<Window>,
     /// Where Explorer's windows were before this.
-    explorer_was: Option<WINDOWPLACEMENT>,
+    explorer_was: Arc<Mutex<Option<WINDOWPLACEMENT>>>,
     report: Report,
-    pictures: Vec<(String, Vec<u32>)>,
+    /// Name, width and pixels.
+    pictures: Vec<(String, usize, Vec<u32>)>,
     began: Instant,
     /// How many parts there are, and how many have begun.
     parts: (usize, usize),
@@ -193,6 +232,18 @@ struct Bench<'a> {
     title: String,
     /// Explorer opens its windows somewhere else than where its last one was closed.
     strays: bool,
+    /// The rectangle that is watched in Explorer: as large and as high as `list`, at the left edge of its own list.
+    explorer_list: Area,
+    /// Why nothing can be measured in Explorer's windows.
+    no_explorer: Option<String>,
+    /// Memory of the programs with the largest folder open.
+    memory: Option<Scenario>,
+    /// Processor time of Explorer's process before the kit had opened a window, in ms a second.
+    alone: Option<f64>,
+    /// How busy the PC was before the run, in percent.
+    busy: f64,
+    /// Whether somebody listened to accessibility events, and whether there was a screen reader, before the run.
+    listeners: (bool, bool),
 }
 
 impl<'a> Bench<'a> {
@@ -222,12 +273,13 @@ impl<'a> Bench<'a> {
             );
         }
         let bex = find_bex(options)?;
-        if facts::explorer_prefers_tabs() && !desktop::of_explorer().is_empty() {
-            return Err(Fail::new(
-                "Explorer is set to open folders as tabs of a window that is already there. Close all windows of File \
-                 Explorer and start again",
-            ));
+        // Bex gets the variables of this process: a data folder of the kit's own, and the log.
+        // SAFETY: Windows guards its variables itself, and no other thread of this process reads them now.
+        unsafe {
+            std::env::set_var("BEX_DATA_DIR", home.join("bex-data"));
+            std::env::set_var("BEX_PERF", "1");
         }
+        wait_for_closed_explorer()?;
 
         let (work, scale) = (desktop::work_area(), desktop::scale());
         let pixels = |size: f64| (size * scale).round() as i32;
@@ -277,58 +329,64 @@ impl<'a> Bench<'a> {
             home,
             share,
             amounts,
-            rounds: if options.quick { 4 } else { 8 },
+            rounds: if options.quick { 5 } else { 9 },
             contenders,
             sheet,
             place,
             list,
             theirs: desktop::of_explorer(),
-            explorer_was: None,
+            explorer_was: Arc::default(),
             report,
             pictures: Vec::new(),
             began: Instant::now(),
             parts: (0, 0),
             title: String::new(),
             strays: false,
+            explorer_list: list,
+            no_explorer: None,
+            memory: None,
+            alone: None,
+            busy: 0.0,
+            listeners: facts::listeners(),
         })
     }
 
     fn measure(&mut self) -> Result<(), Fail> {
         self.look_at_the_screen()?;
+        println!("Looking at the PC ...");
+        self.busy = facts::busy(Duration::from_secs(5))?;
         if self.options.first_start {
             return self.first_start();
         }
         self.describe()?;
         let wants = |part| self.options.wants(part);
+        let share = self.share.is_some();
         let parts = [
-            ("start", if self.options.quick { 1 } else { 2 }),
+            ("start", 3),
             ("open", 1),
             ("sort", 1),
             ("idle", 1),
             ("copy", 2),
             ("zip", 2),
-            ("share", if self.share.is_some() { 2 } else { 0 }),
+            ("share", if share { 4 } else { 0 }),
         ];
         self.parts.0 = 1 + parts
             .iter()
             .filter(|(part, _)| wants(part))
             .map(|(_, count)| count)
             .sum::<usize>();
+        self.say_what_is_missing();
         self.make_data()?;
         let looks = ["start", "open", "sort", "idle"].into_iter().any(wants);
-        if looks || (wants("share") && self.share.is_some()) {
-            match self.prepare_explorer() {
-                Err(e) if !e.stopped => self.report.warnings.push(format!(
-                    "The view of the test folders in File Explorer could not be set, so it is the one of this person: {}.",
-                    e.why
-                )),
-                result => result?,
-            }
+        if self.options.wants("start") {
+            // Before anything else touches Explorer: its process grows with every window that it ever had.
+            self.part(Self::explorer_alone)?;
+        }
+        if looks {
+            self.prepare_explorer(&self.home.clone())?;
         }
         if self.options.wants("start") {
-            if !self.options.quick {
-                self.part(|run| run.start(0))?;
-            }
+            self.part(|run| run.start(0))?;
             self.part(|run| run.start(2))?;
         }
         if self.options.wants("open") {
@@ -339,7 +397,7 @@ impl<'a> Bench<'a> {
             };
             let title = "Opening a folder in an open window";
             let root = self.home.join("open");
-            self.part(|run| run.open(title, root, folders))?;
+            self.part(|run| run.open(title, root, folders, false))?;
         }
         if self.options.wants("sort") {
             self.part(Self::sort)?;
@@ -355,14 +413,55 @@ impl<'a> Bench<'a> {
             self.part(|run| run.zip(false))?;
             self.part(|run| run.zip(true))?;
         }
-        if self.options.wants("share") && self.share.is_some() {
-            self.part(Self::on_the_share)?;
+        if self.options.wants("share")
+            && let Some(share) = self.share.clone()
+            && self.part(Self::fill_the_share)?
+        {
+            let title = "Opening a folder on the network share";
+            self.part(|run| run.open(title, share.join("open"), &[0, 1], true))?;
+            for large in [false, true] {
+                self.part(|run| run.copy_to(&share, large, "on the network share"))?;
+            }
         }
         Ok(())
     }
 
+    /// What somebody could look for in the results and why it is not there.
+    fn say_what_is_missing(&mut self) {
+        let mut add = |what: &str| self.report.not_measured.push(what.into());
+        add(
+            "Deleting one large file: it is almost no work, so the number would only say how long the engine's own \
+             process takes to start.",
+        );
+        add(
+            "Graphics memory: Windows counts what a program keeps there apart from the memory in the table, and on many \
+             PCs it is ordinary memory too. Bex draws everything through Direct3D, so its true use is higher than its \
+             number here. What Windows' window manager keeps for either program is missing as well.",
+        );
+        add(
+            "Scrolling, finding a name, the size of a folder tree, previews, and \"Compress to\" in the menu of Windows \
+             11 24H2.",
+        );
+        if self.options.quick {
+            add("A folder of 10,000 files: only in a normal run.");
+        }
+        if self.share.is_none() {
+            add("A network share: none was named (--share).");
+        }
+        if self.options.also.is_empty() {
+            add("Other file explorers: none was named (--also).");
+        }
+        if !self.options.only.is_empty() {
+            let only = self.options.only.join(", ");
+            add(&format!(
+                "Everything but these parts, which the person asked for: {only}."
+            ));
+        }
+    }
+
     /// One part of the run. If it can't be done at all, that is a result too, and the others still have their turn.
-    fn part(&mut self, measure: impl FnOnce(&mut Self) -> Result<(), Fail>) -> Result<(), Fail> {
+    /// Says whether it could be done.
+    fn part(&mut self, measure: impl FnOnce(&mut Self) -> Result<(), Fail>) -> Result<bool, Fail> {
         match measure(self) {
             Err(e) if !e.stopped => {
                 let mut scenario = Scenario {
@@ -376,9 +475,9 @@ impl<'a> Bench<'a> {
                     "One part could not be measured at all: {}.",
                     self.title
                 ));
-                Ok(())
+                Ok(false)
             }
-            result => result,
+            result => result.map(|()| true),
         }
     }
 
@@ -420,19 +519,20 @@ impl<'a> Bench<'a> {
     }
 
     fn describe(&mut self) -> Result<(), Fail> {
-        println!("Looking at the PC ...");
-        let busy = facts::busy(Duration::from_secs(5))?;
+        let busy = self.busy;
         self.report.computer = facts::computer(self.home.path());
         let bex = &self.contenders[0].exe;
         let version = |file: &Path| facts::version(file).unwrap_or_else(|| "unknown".into());
         let kit = std::env::current_exe().map_err(|e| Fail::new(e.to_string()))?;
+        let bex_version = version(bex);
         let mut facts = vec![
-            Fact::new("Bex", format!("{}, SHA-256 {}", version(bex), sha256(bex)?)),
+            Fact::new("Bex", format!("{bex_version}, SHA-256 {}", sha256(bex)?)),
             Fact::new("File Explorer", version(&self.contenders[1].exe)),
             Fact::new(
                 "This kit",
                 format!(
-                    "BexBench {}, SHA-256 {}. Bex's engine for copying and packing is the one built into this kit",
+                    "BexBench {}, built from commit {COMMIT}, SHA-256 {}. Bex's engine for copying, deleting and zips is \
+                     the one built into this kit, not the bex.exe above",
                     env!("CARGO_PKG_VERSION"),
                     sha256(&kit)?
                 ),
@@ -444,21 +544,21 @@ impl<'a> Bench<'a> {
                 format!("{}, SHA-256 {}", version(&other.exe), sha256(&other.exe)?),
             ));
         }
-        let Area { w, h, .. } = self.place;
         let Area {
             w: list_w,
             h: list_h,
             ..
         } = self.list;
         facts.extend([
-            Fact::new("Processors in use just before the run", format!("{busy:.0}% (5 seconds)")),
             Fact::new(
-                "Windows of the programs",
-                format!("{w} x {h} pixels, all in the same place, Details view, sorted by name"),
+                "Processors in use just before the run",
+                format!("{busy:.0}% (5 seconds)"),
             ),
             Fact::new(
                 "Watched part of the screen",
-                format!("{list_w} x {list_h} pixels in the middle of the list, copied from the screen without a pause"),
+                format!(
+                    "{list_w} x {list_h} pixels of the list, copied from the screen without a pause"
+                ),
             ),
             Fact::new(
                 "Test data",
@@ -466,14 +566,15 @@ impl<'a> Bench<'a> {
             ),
             Fact::new(
                 "Settings",
-                "Bex as it ships, with a data folder of its own, tabs of last time not opened again, and BEX_PERF=1 for \
-                 its log. File Explorer as this person has it",
+                "Bex with its default settings, a data folder of its own, tabs of last time not opened again, and its \
+                 timing log on (BEX_PERF=1). File Explorer as this person has it, with the test folders in the view that \
+                 is named here",
             ),
         ]);
         self.report.conditions = facts;
         self.report.mode = if self.options.quick {
             "quick"
-        } else if self.options.small {
+        } else if self.amounts.large_mb == Amounts::SMALL.large_mb {
             "normal, with smaller files"
         } else {
             "normal"
@@ -482,10 +583,17 @@ impl<'a> Bench<'a> {
         let warnings = &mut self.report.warnings;
         if self.options.quick {
             warnings.push(
-                "A quick run: three runs for each number instead of seven, smaller files, and no start with 1,000 files \
-                 and no folder of 10,000 files. Not for publishing."
+                "A quick run: four runs for each number instead of eight, smaller files, and no folder of 10,000 files. \
+                 Not for publishing."
                     .into(),
             );
+        }
+        if !bex_version.starts_with(env!("CARGO_PKG_VERSION")) {
+            warnings.push(format!(
+                "bex.exe has version {bex_version}, and this kit was built from version {}. Copying, deleting and zips are \
+                 measured with the kit's own engine, so those numbers belong to another version than the rest.",
+                env!("CARGO_PKG_VERSION")
+            ));
         }
         if facts::is_remote() {
             warnings.push(
@@ -510,6 +618,56 @@ impl<'a> Bench<'a> {
         Ok(())
     }
 
+    /// What is only known at the end.
+    fn describe_the_end(&mut self) {
+        let after = facts::listeners();
+        let say = |(events, reader): (bool, bool)| match (events, reader) {
+            (false, false) => "none seen",
+            (true, false) => "a program listens to other programs' windows",
+            (_, true) => "a screen reader is on",
+        };
+        let before = self.listeners;
+        let listeners = format!("before the run: {}; after it: {}", say(before), say(after));
+        if before != (false, false) || after != (false, false) {
+            self.report.warnings.push(
+                "A program on this PC asks others for the elements of their windows (a screen reader, a testing or \
+                 automation tool). That slows programs down, each one differently, above all while they do nothing. Close \
+                 it and run again before publishing."
+                    .into(),
+            );
+        }
+        let Area { w, h, .. } = self.place;
+        let view = if self.options.first_start {
+            "the kit put each window there as soon as it was on the screen"
+        } else if self.strays {
+            "Explorer opens its windows elsewhere on this PC, so the kit moved each one there"
+        } else {
+            "each program opened its window there by itself"
+        };
+        let theirs = desktop::open_in_explorer();
+        self.report.conditions.extend([
+            Fact::new(
+                "Windows of the programs",
+                format!("{w} x {h} pixels, all in the same place; {view}"),
+            ),
+            Fact::new(
+                "View",
+                "Details, sorted by name, not grouped. Explorer was asked for it after every run, and a run with another \
+                 view counts as failed. Bex starts with this view",
+            ),
+            Fact::new("Accessibility programs", listeners),
+            Fact::new(
+                "Windows of File Explorer that were open",
+                format!("none before the run, {theirs} after it"),
+            ),
+        ]);
+        if theirs > 0 {
+            self.report.warnings.push(
+                "At the end a window of File Explorer was open that the kit did not open.".into(),
+            );
+        }
+    }
+
     fn make_data(&mut self) -> Result<(), Fail> {
         self.begin("making the test data");
         let (home, amounts) = (&self.home, self.amounts);
@@ -527,6 +685,8 @@ impl<'a> Bench<'a> {
                 false,
             )?;
             data::make_large(&home.join("copy").join("large"), 3, amounts.large_mb, false)?;
+            fs::create_dir_all(home.join("copy").join("empty"))
+                .map_err(|e| Fail::new(e.to_string()))?;
         }
         if wants(&["zip"]) {
             data::make_small(&home.join("zip").join("small"), 4, amounts.zip_files, true)?;
@@ -540,45 +700,44 @@ impl<'a> Bench<'a> {
 
     // Windows.
 
-    /// Starts a program in a folder and watches until its list is settled. The clock starts before the process exists.
+    /// What is watched when this program is measured.
+    fn watched(&self, who: &Contender) -> Area {
+        if who.kind == Kind::Explorer {
+            self.explorer_list
+        } else {
+            self.list
+        }
+    }
+
+    /// Starts a program in a folder and watches until its list is settled. The clock starts right before Windows is asked
+    /// for it, in the same way for all.
     fn launch(&self, who: &Contender, folder: &Path) -> Result<(Open, Seen), Fail> {
+        if let (Kind::Explorer, Some(why)) = (who.kind, &self.no_explorer) {
+            return Err(Fail::new(why.clone()));
+        }
+        let watched = self.watched(who);
         self.sheet.window().front()?;
         input::point_at(self.place.x + 4, self.place.y + self.place.h - 4)?;
-        screen::settle(
-            self.list,
-            Duration::from_millis(150),
-            Duration::from_secs(5),
-        )?;
+        screen::settle(watched, Duration::from_millis(150), Duration::from_secs(5))?;
+        if !self.sheet.window().covers(watched) {
+            return Err(Fail::new(COVERED));
+        }
         let old = desktop::all();
         let data = self.home.join("bex-data");
-        let is_bex = who.kind == Kind::Bex;
-        if is_bex {
+        if who.kind == Kind::Bex {
             self.write_bex_settings(&data)
                 .map_err(|e| Fail::new(format!("Bex's data folder: {e}")))?;
         }
-        let variables = [
-            ("BEX_DATA_DIR", data.into_os_string()),
-            ("BEX_PERF", "1".into()),
-        ];
-        let arguments = [folder.as_os_str().to_owned()];
-        let start = Start {
-            exe: &who.exe,
-            arguments: &arguments,
-            raw: None,
-            variables: if is_bex { &variables } else { &[] },
-            folder: None,
-        };
-        let mut program = None;
+        let mut starting: Option<Starting> = None;
         let begin = Instant::now();
         let mut act = || {
-            match who.kind {
-                Kind::Explorer => {
-                    explorer::open_folder(folder);
-                    if self.strays {
-                        bring_into_place(old.clone(), self.place);
-                    }
+            if who.kind == Kind::Explorer {
+                explorer::open_folder(folder);
+                if self.strays {
+                    bring_into_place(old.clone(), self.place, self.explorer_was.clone());
                 }
-                _ => program = Some(Program::start(&start)?),
+            } else {
+                starting = Some(Program::open(&who.exe, folder));
             }
             Ok(())
         };
@@ -587,24 +746,22 @@ impl<'a> Bench<'a> {
             most: PATIENCE,
             filled: true,
         };
-        // Nobody knows where these open their window: programs the kit does not know, and Explorer before the kit has
-        // put its window in place, which would warm it up.
-        let anywhere = who.kind == Kind::Other || self.options.first_start && !is_bex;
-        let mut seen = if anywhere {
+        // Nobody knows where a program that the kit does not know opens its window.
+        let mut seen = if who.kind == Kind::Other {
             act()?;
             None
         } else {
-            Some(screen::watch(self.list, until, act)?)
+            Some(screen::watch(watched, until, act)?)
         };
+        let program = starting.map(|starting| starting.program()).transpose()?;
         let is_new = |window: &Window| !old.contains(window);
-        let window = match (&program, who.kind) {
-            (_, Kind::Explorer) => desktop::wait_for(PATIENCE, |window| {
+        let window = match &program {
+            None => desktop::wait_for(PATIENCE, |window| {
                 is_new(window) && window.class() == "CabinetWClass"
             })?,
-            (Some(program), _) => desktop::wait_for(PATIENCE, |window| {
+            Some(program) => desktop::wait_for(PATIENCE, |window| {
                 is_new(window) && program.processes().contains(&window.process())
             })?,
-            _ => None,
         };
         let Some(window) = window else {
             return Err(Fail::new("no window came"));
@@ -614,26 +771,10 @@ impl<'a> Bench<'a> {
             let at = window.area();
             let part = |from: i32, size: i32, of: i32| (from + size * of / 5, size * 2 / 5);
             let ((x, w), (y, h)) = (part(at.x, at.w, 2), part(at.y, at.h, 2));
-            let mut middle = Area { x, y, w, h };
-            if who.kind == Kind::Explorer {
-                // Its list is a window inside the window. The first columns of the first rows are in this part.
-                while List::area(window).is_none() && begin.elapsed() < PATIENCE {
-                    stop::check()?;
-                    input::pause(1);
-                }
-                let list = List::area(window).unwrap_or(at);
-                let edge = (40.0 * desktop::scale()) as i32;
-                middle = Area {
-                    x: list.x + edge,
-                    y: list.y + edge,
-                    w: (list.w - 2 * edge).clamp(1, self.list.w),
-                    h: (list.h - 2 * edge).clamp(1, self.list.h),
-                };
-            }
-            seen = Some(screen::watch_since(middle, until, begin)?);
+            seen = Some(screen::watch_since(Area { x, y, w, h }, until, begin)?);
         }
         let seen = seen.unwrap_or_else(|| unreachable!("set above"));
-        if window.area() != self.place && !self.options.first_start {
+        if window.area() != self.place {
             window.place(self.place);
         }
         if !seen.changes.iter().any(|change| change.filled) {
@@ -641,7 +782,27 @@ impl<'a> Bench<'a> {
                 "no rows showed up in the watched part of the window in 30 seconds",
             ));
         }
+        if !seen.is_only_of(&[window, self.sheet.window()]) || !window.covers(watched) {
+            return Err(Fail::new(COVERED));
+        }
+        if who.kind == Kind::Explorer {
+            self.check_explorer(window)?;
+        }
+        if who.kind == Kind::Bex && !data.join("logs").is_dir() {
+            return Err(Fail::new("Bex did not use the data folder of the kit"));
+        }
         Ok((open, seen))
+    }
+
+    /// After a run: whether Explorer showed what was to be compared, where it was looked for.
+    fn check_explorer(&self, window: Window) -> Result<(), Fail> {
+        List::of(window)?.is_details_by_name()?;
+        let list = List::area(window).ok_or_else(|| Fail::new("Explorer's list was not found"))?;
+        if self.explorer_list.is_inside(&list) {
+            Ok(())
+        } else {
+            Err(Fail::new(PANE))
+        }
     }
 
     /// A window that is ready to be used, in its place and quiet.
@@ -649,7 +810,7 @@ impl<'a> Bench<'a> {
         let (open, _) = self.launch(who, folder)?;
         open.window.front()?;
         screen::settle(
-            self.list,
+            self.watched(who),
             Duration::from_millis(500),
             Duration::from_secs(10),
         )?;
@@ -675,55 +836,155 @@ impl<'a> Bench<'a> {
         Ok(())
     }
 
-    /// Details view, sorted by name, for the test folders only, and the window where Bex's is. Explorer remembers both.
-    fn prepare_explorer(&mut self) -> Result<(), Fail> {
-        println!("Setting the view of the test folders in File Explorer ...");
-        let mut folders = Vec::new();
-        for home in [Some(&self.home), self.share.as_ref()]
-            .into_iter()
-            .flatten()
-        {
-            let root = home.join("open");
-            if root.is_dir() {
-                folders.extend(
-                    FOLDERS
-                        .iter()
-                        .map(|name| root.join(name))
-                        .filter(|folder| folder.is_dir()),
-                );
-                folders.push(root);
-            }
-        }
-        let Some(last) = folders.last().cloned() else {
-            return Ok(());
+    /// Explorer's memory and what its process does by itself. The first thing after the data, once in a run: the process
+    /// also is the desktop, and it keeps some of the memory of every window that it ever had, so a later look or a
+    /// second one would measure this kit.
+    fn explorer_alone(&mut self) -> Result<(), Fail> {
+        self.begin("the memory of File Explorer before and with its first window");
+        let files = thousands(self.amounts.folders[2]);
+        let mut memory = Scenario {
+            title: format!("Memory with a folder of {files} files open"),
+            done_means: format!(
+                "read from Windows about 3 seconds after the list was settled. Private: what is in memory and belongs to \
+                 the program alone, the number in Task Manager. Working set: with what it shares with other programs. \
+                 Committed: what Windows has promised it, in memory or not. {EXPLORER} was read before the kit had opened \
+                 any window of it, and again with its first one."
+            ),
+            unit: Unit::Megabytes,
+            ..Scenario::default()
         };
-        for folder in folders {
-            if self.explorer_was.is_none() {
-                self.first_explorer_window(&folder)?;
-            }
-            let window = self.plain_explorer_window(&folder)?;
-            window.place(self.place);
-            List::of(window)?.details_by_name()?;
-            screen::settle(
-                self.list,
-                Duration::from_millis(700),
-                Duration::from_secs(20),
-            )?;
-            let list = List::area(window).unwrap_or(self.place);
-            window.close_and_wait(Duration::from_secs(5));
-            if !self.list.is_inside(&list) {
-                let note = "In File Explorer another pane covers a part of the watched rectangle. Close the preview or \
-                            details pane in Explorer (Alt+P, Alt+Shift+P) and run again.";
-                self.report.warnings.push(note.into());
-                break;
+        memory.notes.push(format!(
+            "{EXPLORER} has its windows in the process that also is the desktop and the taskbar, and that process keeps \
+             growing with every window. So there is one reading in a run of the kit, and not eight: a second one would \
+             count what the kit did before. The memory of one window alone can't be told; \"more than before\" is the nearest \
+             to it, and \"with its first window\" is all of it. Compare several runs of the kit, each after a restart."
+        ));
+        memory
+            .notes
+            .push(format!("{BEX} is a new program in every run."));
+        let line = |what: &str| Line {
+            task: format!("Private memory, {files} files open: {what}"),
+            bex: (BEX.into(), "private".into()),
+            explorer: (EXPLORER.into(), what.into()),
+        };
+        memory.summary = vec![
+            line("private, with its first window"),
+            line("private, more than before"),
+        ];
+
+        self.sheet.window().front()?;
+        let Some(shell) = shell_process() else {
+            return Err(Fail::new("the process of the desktop was not found"));
+        };
+        // Making the data may have woken it.
+        let (mut before, start) = (process::memory(&[shell]), Instant::now());
+        let mut steady = 0;
+        while steady < 4 && start.elapsed() < Duration::from_secs(30) {
+            rest(Duration::from_millis(700))?;
+            let now = process::memory(&[shell]);
+            steady = if now.private.abs_diff(before.private) < 1 << 19 {
+                steady + 1
+            } else {
+                0
+            };
+            before = now;
+        }
+        let slice = Duration::from_secs(if self.options.quick { 4 } else { 8 });
+        let (cycles, start) = (process::cycles(&[shell]), Instant::now());
+        rest(slice)?;
+        let used = (process::cycles(&[shell]) - cycles) as f64 / process::cycles_per_ms();
+        self.alone = Some(used / start.elapsed().as_secs_f64());
+        before = process::memory(&[shell]);
+
+        let folder = self.home.join("open").join(FOLDERS[2]);
+        let window = self.plain_explorer_window(&folder)?;
+        remember(&self.explorer_was, window);
+        window.place(self.place);
+        screen::settle(self.list, QUIET, PATIENCE)?;
+        rest(Duration::from_millis(2000))?;
+        let process = window.process();
+        let now = process::memory(&[process]);
+        window.close_and_wait(Duration::from_secs(5));
+
+        let mb = |bytes: u64| bytes as f64 / f64::from(1 << 20);
+        let turn = Turn {
+            warm_up: false,
+            place: 1,
+        };
+        let mut add = |what: &str, value: f64| memory.row(EXPLORER, what).add(turn, value);
+        if process == shell {
+            add("private, before any window", mb(before.private));
+            add("private, with its first window", mb(now.private));
+            add(
+                "private, more than before",
+                mb(now.private) - mb(before.private),
+            );
+            add("working set, with its first window", mb(now.working_set));
+            add("committed, with its first window", mb(now.committed));
+            add(
+                "committed, more than before",
+                mb(now.committed) - mb(before.committed),
+            );
+        } else {
+            add("private, with its first window", mb(now.private));
+            add("working set, with its first window", mb(now.working_set));
+            add("committed, with its first window", mb(now.committed));
+            memory.notes.push(format!(
+                "On this PC {EXPLORER} has its folder windows in a process of their own, apart from the desktop."
+            ));
+        }
+        self.memory = Some(memory);
+        Ok(())
+    }
+
+    /// Details view, sorted by name, for the test folders only, and the window where Bex's is. Explorer remembers both.
+    /// Whether it worked is asked again after every run.
+    fn prepare_explorer(&mut self, home: &Home) -> Result<(), Fail> {
+        println!("Setting the view of the test folders in File Explorer ...");
+        let root = home.join("open");
+        let mut folders: Vec<PathBuf> = FOLDERS
+            .iter()
+            .map(|name| root.join(name))
+            .filter(|folder| folder.is_dir())
+            .collect();
+        folders.push(root.clone());
+        for folder in &folders {
+            match self.set_view(folder) {
+                Err(e) if e.stopped => return Err(e),
+                Err(e) => self.report.warnings.push(format!(
+                    "File Explorer could not be told how to show a test folder: {}. Runs that show another view are \
+                     written as failed.",
+                    e.why
+                )),
+                Ok(()) => {}
             }
         }
         // It usually opens a window where its last one was closed, but not on every PC.
-        let window = self.plain_explorer_window(&last)?;
+        let window = self.plain_explorer_window(&root)?;
         let (at, to) = (window.area(), self.place);
         let far = [at.x - to.x, at.y - to.y, at.w - to.w, at.h - to.h];
         self.strays = far.iter().any(|by| by.abs() > 2);
+        if self.strays {
+            window.place(self.place);
+            input::pause(300);
+        }
+        // The same columns as in Bex: icons and names, which begin at the left edge of the list.
+        self.no_explorer = match List::area(window) {
+            Some(list) => {
+                self.explorer_list = Area {
+                    x: list.x + (4.0 * desktop::scale()) as i32,
+                    ..self.list
+                };
+                (!self.explorer_list.is_inside(&list)).then(|| PANE.into())
+            }
+            None => Some("Explorer's list was not found in its window".into()),
+        };
         window.close_and_wait(Duration::from_secs(5));
+        if let Some(why) = &self.no_explorer {
+            self.report.warnings.push(format!(
+                "Nothing was measured in File Explorer's windows: {why}."
+            ));
+        }
         if self.strays {
             self.report.warnings.push(
                 "File Explorer opens its windows on this PC at a place of its own. So for the start in a folder the kit \
@@ -735,13 +996,21 @@ impl<'a> Bench<'a> {
         Ok(())
     }
 
-    /// Remembers where Explorer opens its windows for this person.
-    fn first_explorer_window(&mut self, folder: &Path) -> Result<(), Fail> {
+    fn set_view(&self, folder: &Path) -> Result<(), Fail> {
         let window = self.plain_explorer_window(folder)?;
-        self.explorer_was = window.placement();
+        remember(&self.explorer_was, window);
         window.place(self.place);
+        let set = List::of(window).and_then(|list| {
+            list.details_by_name()?;
+            screen::settle(
+                self.list,
+                Duration::from_millis(500),
+                Duration::from_secs(20),
+            )?;
+            list.is_details_by_name()
+        });
         window.close_and_wait(Duration::from_secs(5));
-        Ok(())
+        set
     }
 
     /// An Explorer window with nothing measured.
@@ -758,7 +1027,8 @@ impl<'a> Bench<'a> {
 
     /// The next Explorer window opens where the person had it before.
     fn put_explorer_back(&mut self) {
-        let Some(placement) = self.explorer_was.take() else {
+        let was = self.explorer_was.lock().map_or(None, |was| *was);
+        let Some(placement) = was else {
             return;
         };
         if let Ok(window) = self.plain_explorer_window(self.home.path()) {
@@ -789,9 +1059,12 @@ impl<'a> Bench<'a> {
         }
     }
 
+    /// Who has its turn when in a round. Everybody is in every place equally often in the eight counted rounds (with three
+    /// in a round: two or three times), and neighbours change sides.
     fn order(&self, round: usize, count: usize) -> Vec<usize> {
-        let mut order: Vec<usize> = (0..count).collect();
-        if round % 2 == 1 {
+        let step = round.saturating_sub(1);
+        let mut order: Vec<usize> = (0..count).map(|i| (i + step) % count).collect();
+        if step / count % 2 == 1 {
             order.reverse();
         }
         order
@@ -803,7 +1076,8 @@ impl<'a> Bench<'a> {
         for (moment, change) in [("first", first), ("settled", seen.changes.last())] {
             if let Some(change) = change {
                 let file = format!("{name} - {} - {moment}, {:.0} ms.png", who.name, change.at);
-                self.pictures.push((file, change.picture.clone()));
+                let width = self.watched(who).w as usize;
+                self.pictures.push((file, width, change.picture.clone()));
             }
         }
     }
@@ -811,44 +1085,41 @@ impl<'a> Bench<'a> {
     // What is measured.
 
     fn start(&mut self, folder: usize) -> Result<(), Fail> {
-        let files = self.amounts.folders[folder];
-        let title = format!("Starting in a folder of {} files", thousands(files));
+        let files = thousands(self.amounts.folders[folder]);
+        let title = format!("Starting in a folder of {files} files");
         self.begin(&title);
         let mut scenario = Scenario {
             title,
-            done_means: format!(
-                "the clock starts right before Windows is asked to create the process ({BEX}) or to open the folder in a \
-                 new window, as a double click on a shortcut to it does ({EXPLORER}). First rows: the first picture with rows in the watched \
-                 part of the window. Settled: the last change there, after which nothing changed for {} ms (these are \
-                 not in the number).",
-                QUIET.as_millis()
-            ),
+            done_means: started_means(),
             file_cache: "warm: the programs and the folder were read before, in the first run at the latest.".into(),
             ..Scenario::default()
         };
-        scenario.notes.push(format!(
-            "{EXPLORER} runs all the time as the desktop and the taskbar: for it this is a new window, for {BEX} it is \
-             a whole program."
-        ));
-        let mut memory = Scenario {
-            title: format!("Memory with a folder of {} files open", thousands(files)),
-            done_means: "read from Windows 3 seconds after the list was settled, in the same runs as the start. \
-                         Private: what is in memory and belongs to the program alone, the number in Task Manager. \
-                         Working set: with what it shares with other programs."
+        scenario.notes.push(already_running());
+        scenario.notes.push(
+            "A new window fades in: that is an animation of Windows, and the last change is mostly its end, not the end of \
+             the program's work. If a program puts its list in order meanwhile, the fade hides it."
                 .into(),
-            unit: Unit::Megabytes,
-            ..Scenario::default()
-        };
+        );
+        for what in [CLEAR, "first rows"] {
+            scenario.summary.push(Line {
+                task: format!("Start with {files} files: {what}"),
+                bex: (BEX.into(), what.into()),
+                explorer: (EXPLORER.into(), what.into()),
+            });
+        }
         let path = self.home.join("open").join(FOLDERS[folder]);
         let contenders = self.contenders.clone();
+        let mut memory = if folder == 2 {
+            self.memory.take()
+        } else {
+            None
+        };
         for round in 0..self.rounds {
-            for index in self.order(round, contenders.len()) {
-                let who = &contenders[index];
-                let shell = (who.kind == Kind::Explorer).then(shell_process).flatten();
-                let before = shell.map(|id| process::memory(&[id]));
+            for (place, index) in self.order(round, contenders.len()).into_iter().enumerate() {
+                let (who, turn) = (&contenders[index], turn(round, place));
                 match self.launch(who, &path) {
                     Ok((open, seen)) => {
-                        add_seen(&mut scenario, &who.name, round == 0, &seen);
+                        add_start(&mut scenario, &who.name, turn, &seen);
                         if who.kind == Kind::Bex {
                             input::pause(200);
                             for (mark, what) in [
@@ -856,22 +1127,30 @@ impl<'a> Bench<'a> {
                                 ("complete folder drawn", "complete"),
                             ] {
                                 if let Some(at) = self.bex_mark(None, mark) {
-                                    scenario.row(&own_log(), what).add(round == 0, at);
+                                    scenario.row(&own_log(), what).add(turn, at);
                                 }
                             }
                         }
                         if round == 1 && folder == 2 {
                             self.keep_pictures("start", who, &seen);
                         }
-                        if folder == 2 {
-                            input::pause(2000);
-                            add_memory(&mut memory, who, round == 0, &open, before);
+                        if let (Some(memory), true) = (&mut memory, who.kind != Kind::Explorer) {
+                            rest(Duration::from_millis(2000))?;
+                            let now = process::memory(&open.processes());
+                            for (what, bytes) in [
+                                ("private", now.private),
+                                ("working set", now.working_set),
+                                ("committed", now.committed),
+                            ] {
+                                let mb = bytes as f64 / f64::from(1 << 20);
+                                memory.row(&who.name, what).add(turn, mb);
+                            }
                         }
                     }
                     Err(e) if e.stopped => return Err(e),
                     Err(e) => {
                         scenario.row(&who.name, "first rows").fail(&e.why);
-                        if folder == 2 {
+                        if let (Some(memory), true) = (&mut memory, who.kind != Kind::Explorer) {
                             memory.row(&who.name, "private").fail(&e.why);
                         }
                     }
@@ -881,37 +1160,50 @@ impl<'a> Bench<'a> {
         scenario.notes.push(own_log_note());
         if contenders.len() > 2 {
             scenario.notes.push(
-                "For the other programs the middle of their window is watched, wherever they open it, and any text or \
-                 line in it counts as rows: this kit does not know where their list is."
+                "For the other programs the middle of their window is watched, wherever they open it, and only from the \
+                 moment that it is there. Any text or line in it counts as rows: this kit does not know where their list is."
                     .into(),
             );
         }
         self.report.scenarios.push(scenario);
-        if folder == 2 {
-            memory.notes.push(format!(
-                "{EXPLORER} has its windows in the process that also is the desktop and the taskbar. \"Whole process\" \
-                 is everything in it, \"more than before the window\" is what the same process grew by since just \
-                 before this window was opened."
-            ));
+        if let Some(mut memory) = memory {
+            memory.rows.sort_by_key(|row| row.program != BEX);
             self.report.scenarios.push(memory);
         }
         Ok(())
     }
 
     /// Enter on a folder that is selected in its parent folder.
-    fn open(&mut self, title: &str, root: PathBuf, folders: &[usize]) -> Result<(), Fail> {
+    fn open(
+        &mut self,
+        title: &str,
+        root: PathBuf,
+        folders: &[usize],
+        on_share: bool,
+    ) -> Result<(), Fail> {
         self.begin(title);
         let mut scenario = Scenario {
             title: title.into(),
             done_means: format!(
                 "the clock starts right before Enter is sent, with the folder selected in its parent folder. First \
                  rows: the first picture with rows in the watched part of the list, which was empty before. Settled: \
-                 the last change there, after which nothing changed for {} ms (these are not in the number).",
+                 the last change there, after which nothing changed for {} ms (these are not in the number). Settled is \
+                 the moment from which the list can be used; first rows are rows with real names, but not yet the right \
+                 ones: of a large folder a program can show what the disk gives first, and put it in order when it has \
+                 everything. The pictures beside these results show both moments.",
                 QUIET.as_millis()
             ),
-            file_cache:
+            file_cache: if on_share {
+                format!(
+                    "not known: Windows keeps the list of a folder on a server for ten seconds by default, and the server \
+                     has a memory of its own. The kit lets {} seconds pass before the same folder is opened again, so that \
+                     no program gets the list that another one has just fetched.",
+                    SHARE_FORGETS.as_secs()
+                )
+            } else {
                 "warm: the kit has just made the files, and the first run has read the folder."
-                    .into(),
+                    .into()
+            },
             ..Scenario::default()
         };
         let contenders = self.contenders.clone();
@@ -921,128 +1213,152 @@ impl<'a> Bench<'a> {
             let opened = self
                 .open_window(who, &root.join(FOLDERS[folders[0]]))
                 .and_then(|open| {
-                    self.back(&open)?;
+                    self.back(who, &open)?;
                     Ok(open)
                 });
             match opened {
                 Ok(open) => windows.push(Some(open)),
                 Err(e) if e.stopped => return Err(e),
                 Err(e) => {
-                    scenario.row(&who.name, "all folders").fail(&e.why);
+                    for folder in folders {
+                        let files = thousands(self.amounts.folders[*folder]);
+                        let row = scenario.row(&who.name, &format!("{files} files: settled"));
+                        row.fail(&e.why);
+                    }
                     windows.push(None);
                 }
             }
         }
+        let mut last_open = vec![Instant::now(); FOLDERS.len()];
         for round in 0..self.rounds {
             for &folder in folders {
-                for index in self.order(round, contenders.len()) {
+                for (place, index) in self.order(round, contenders.len()).into_iter().enumerate() {
                     let (who, Some(open)) = (&contenders[index], &windows[index]) else {
                         continue;
                     };
+                    if on_share {
+                        rest(SHARE_FORGETS.saturating_sub(last_open[folder].elapsed()))?;
+                    }
+                    let turn = turn(round, place);
                     let files = thousands(self.amounts.folders[folder]);
-                    match self.open_once(open, folder) {
+                    let failed = format!("{files} files: settled");
+                    match self.open_once(who, open, folder) {
                         Ok(seen) => {
-                            let rows = first_and_settled(&seen);
-                            for (what, at) in ["first rows", "settled"].into_iter().zip(rows) {
+                            let [first, settled] = first_and_settled(&seen);
+                            for (what, at) in [("settled", settled), ("first rows", first)] {
                                 let row =
                                     scenario.row(&who.name, &format!("{files} files: {what}"));
-                                row.add(round == 0, at);
+                                row.add(turn, at);
                                 row.looked(seen.every, seen.longest);
                             }
                             if who.kind == Kind::Bex {
                                 for (mark, what) in [
-                                    ("first rows drawn", "first rows"),
                                     ("complete folder drawn", "complete"),
+                                    ("first rows drawn", "first rows"),
                                 ] {
                                     if let Some(at) = self.bex_mark(Some("open folder"), mark) {
                                         let what = format!("{files} files: {what}");
-                                        scenario.row(&own_log(), &what).add(round == 0, at);
+                                        scenario.row(&own_log(), &what).add(turn, at);
                                     }
                                 }
                             }
                             if round == 1 {
                                 self.keep_pictures(&format!("{title}, {files} files"), who, &seen);
                             }
-                            if let Err(e) = self.back(open) {
-                                scenario
-                                    .row(&who.name, &format!("{files} files: first rows"))
-                                    .fail(&e.why);
+                            if let Err(e) = self.back(who, open) {
+                                if e.stopped {
+                                    return Err(e);
+                                }
+                                scenario.row(&who.name, &failed).fail(&e.why);
                             }
                         }
                         Err(e) if e.stopped => return Err(e),
-                        Err(e) => scenario
-                            .row(&who.name, &format!("{files} files: first rows"))
-                            .fail(&e.why),
+                        Err(e) => {
+                            scenario.row(&who.name, &failed).fail(&e.why);
+                            // Wherever it is now, the next run needs the parent.
+                            let _ = self.back(who, open);
+                        }
                     }
+                    last_open[folder] = Instant::now();
                 }
             }
         }
-        scenario.notes.push(
-            "First rows are rows with real names, but not yet the right ones: of a large folder a program can show what the \
-             disk gives first, and put it in order when it has everything. Settled is the list in its order. The pictures \
-             beside these results show both moments."
-                .into(),
-        );
+        for folder in folders {
+            let files = thousands(self.amounts.folders[*folder]);
+            let what = format!("{files} files: settled");
+            let on = if on_share {
+                " on the network share"
+            } else {
+                ""
+            };
+            scenario.summary.push(Line {
+                task: format!("Open a folder of {files} files{on}: settled"),
+                bex: (BEX.into(), what.clone()),
+                explorer: (EXPLORER.into(), what),
+            });
+        }
         scenario.notes.push(own_log_note());
         scenario.rows.sort_by_key(|row| folders_first(&row.what));
         self.report.scenarios.push(scenario);
         Ok(())
     }
 
-    fn open_once(&self, open: &Open, folder: usize) -> Result<Seen, Fail> {
-        open.window.front()?;
-        input::press(&[VK_HOME])?;
+    fn open_once(&self, who: &Contender, open: &Open, folder: usize) -> Result<Seen, Fail> {
+        let (window, watched) = (open.window, self.watched(who));
+        window.front()?;
+        input::press(window, &[VK_HOME])?;
         for _ in 0..folder {
             input::pause(30);
-            input::press(&[VK_DOWN])?;
+            input::press(window, &[VK_DOWN])?;
         }
         input::pause(250);
-        screen::settle(
-            self.list,
-            Duration::from_millis(300),
-            Duration::from_secs(10),
-        )?;
-        if screen::look(self.list)?.1 {
+        screen::settle(watched, Duration::from_millis(300), Duration::from_secs(10))?;
+        if screen::look(watched)?.1 {
             return Err(Fail::new(
                 "the parent folder was not on the screen before Enter",
             ));
+        }
+        if !window.covers(watched) {
+            return Err(Fail::new(COVERED));
         }
         let until = Until {
             quiet: QUIET,
             most: PATIENCE,
             filled: true,
         };
-        let seen = screen::watch(self.list, until, || input::press(&[VK_RETURN]))?;
+        let seen = screen::watch(watched, until, || input::press(window, &[VK_RETURN]))?;
+        if !seen.is_only_of(&[window]) || !window.covers(watched) {
+            return Err(Fail::new(COVERED));
+        }
         if !seen.changes.iter().any(|change| change.filled) {
             return Err(Fail::new("no rows showed up in 30 seconds after Enter"));
         }
-        let title = open.window.title();
+        let title = window.title();
         if !title.contains(FOLDERS[folder]) {
             return Err(Fail::new(
                 "another folder than the one that was asked for opened",
             ));
         }
+        if who.kind == Kind::Explorer {
+            self.check_explorer(window)?;
+        }
         Ok(seen)
     }
 
     /// Back to the parent folder, where the folder it came from is selected.
-    fn back(&self, open: &Open) -> Result<(), Fail> {
+    fn back(&self, who: &Contender, open: &Open) -> Result<(), Fail> {
+        let watched = self.watched(who);
         open.window.front()?;
-        input::press(&[VK_MENU, VK_UP])?;
+        input::press(open.window, &[VK_MENU, VK_UP])?;
         let start = Instant::now();
-        while screen::look(self.list)?.1 {
+        while screen::look(watched)?.1 {
             if start.elapsed() > Duration::from_secs(10) {
                 return Err(Fail::new("Alt+Up did not show the parent folder"));
             }
             stop::check()?;
             input::pause(20);
         }
-        screen::settle(
-            self.list,
-            Duration::from_millis(300),
-            Duration::from_secs(10),
-        )
-        .map(|_| ())
+        screen::settle(watched, Duration::from_millis(300), Duration::from_secs(10)).map(|_| ())
     }
 
     /// Clicks on the column headers of the largest folder.
@@ -1077,6 +1393,22 @@ impl<'a> Bench<'a> {
         }
         let folder = self.home.join("open").join(FOLDERS[2]);
         let columns = [Column::Size, Column::Date, Column::Name];
+        scenario.notes.push(
+            "How the kit knows that the right column was sorted: it asks Explorer after every click. Bex is not asked \
+             anything. There the three lists have to look different from each other, and each one the same in every run; \
+             the pictures \"with headers\" show which column has the arrow."
+                .into(),
+        );
+        for name in ["by size", "by date", "by name"] {
+            let what = format!("{name}: settled");
+            scenario.summary.push(Line {
+                task: format!("Sort {} files {name}", thousands(self.amounts.folders[2])),
+                bex: (BEX.into(), what.clone()),
+                explorer: (EXPLORER.into(), what),
+            });
+        }
+        // How the list of each program looks after a click on each column.
+        let mut known: Vec<[Option<Vec<u32>>; 3]> = vec![Default::default(); contenders.len()];
         let mut windows = Vec::new();
         for who in &contenders {
             let opened = self.open_window(who, &folder).and_then(|open| {
@@ -1087,14 +1419,17 @@ impl<'a> Bench<'a> {
                 Ok(open) => windows.push(Some(open)),
                 Err(e) if e.stopped => return Err(e),
                 Err(e) => {
-                    scenario.row(&who.name, "all columns").fail(&e.why);
+                    for name in ["by size", "by date", "by name"] {
+                        let row = scenario.row(&who.name, &format!("{name}: settled"));
+                        row.fail(&e.why);
+                    }
                     windows.push(None);
                 }
             }
         }
         for round in 0..self.rounds {
             for (at, column) in columns.into_iter().enumerate() {
-                for index in self.order(round, contenders.len()) {
+                for (place, index) in self.order(round, contenders.len()).into_iter().enumerate() {
                     let (who, Some((open, headers))) = (&contenders[index], &windows[index]) else {
                         continue;
                     };
@@ -1103,18 +1438,20 @@ impl<'a> Bench<'a> {
                         Column::Date => "by date",
                         Column::Name => "by name",
                     };
-                    match self.sort_once(who, open, column, headers[at]) {
+                    let looks = &mut known[index];
+                    match self.sort_once(who, open, column, headers[at], looks, at) {
                         Ok(seen) => {
                             let last = seen.changes.last().map_or(0.0, |change| change.at);
                             for (what, at) in
-                                [("first change", seen.changes[0].at), ("settled", last)]
+                                [("settled", last), ("first change", seen.changes[0].at)]
                             {
                                 let row = scenario.row(&who.name, &format!("{name}: {what}"));
-                                row.add(round == 0, at);
+                                row.add(turn(round, place), at);
                                 row.looked(seen.every, seen.longest);
                             }
                             if round == 1 {
                                 self.keep_pictures(&format!("sort {name}"), who, &seen);
+                                self.keep_headers(&format!("sort {name}"), who, open)?;
                             }
                         }
                         Err(e) if e.stopped => return Err(e),
@@ -1141,30 +1478,85 @@ impl<'a> Bench<'a> {
         open: &Open,
         column: Column,
         at: (i32, i32),
+        known: &mut [Option<Vec<u32>>; 3],
+        number: usize,
     ) -> Result<Seen, Fail> {
-        open.window.front()?;
+        let (window, watched) = (open.window, self.watched(who));
+        window.front()?;
         input::point_at(at.0, at.1)?;
-        input::pause(400);
-        screen::settle(
-            self.list,
-            Duration::from_millis(300),
-            Duration::from_secs(10),
-        )?;
+        input::pause(300);
+        screen::settle(watched, Duration::from_millis(300), Duration::from_secs(10))?;
+        if !window.covers(watched) {
+            return Err(Fail::new(COVERED));
+        }
         let until = Until {
             quiet: QUIET,
             most: PATIENCE,
             filled: true,
         };
-        let seen = screen::watch(self.list, until, input::click)?;
-        if seen.changes.is_empty() {
+        let seen = screen::watch(watched, until, || input::click(window))?;
+        if !seen.is_only_of(&[window]) || !window.covers(watched) {
+            return Err(Fail::new(COVERED));
+        }
+        let Some(last) = seen.changes.last() else {
             return Err(Fail::new(
                 "a click on the header changed nothing in 30 seconds",
             ));
+        };
+        if who.kind == Kind::Explorer {
+            if List::of(window)?.sorted_by()?.0 != Some(column) {
+                return Err(Fail::new("the click did not hit the right header"));
+            }
+            return Ok(seen);
         }
-        if who.kind == Kind::Explorer && List::of(open.window)?.sorted_by()?.0 != Some(column) {
-            return Err(Fail::new("the click did not hit the right header"));
+        let same = |a: &Option<Vec<u32>>| {
+            a.as_ref()
+                .map(|a| screen::difference(a, &last.picture) < 0.002)
+        };
+        let others = (0..3).filter(|other| *other != number);
+        if others
+            .map(|other| same(&known[other]))
+            .any(|same| same == Some(true))
+        {
+            return Err(Fail::new(
+                "the list looked as after a click on another column, so the click did not hit the right header",
+            ));
         }
+        if same(&known[number]) == Some(false) {
+            return Err(Fail::new(
+                "the list looked different from the first time this column was clicked",
+            ));
+        }
+        known[number].get_or_insert_with(|| last.picture.clone());
         Ok(seen)
+    }
+
+    /// A picture of the headers and the first rows, as evidence of which column was sorted. Nothing but the test files
+    /// is in it.
+    fn keep_headers(&mut self, name: &str, who: &Contender, open: &Open) -> Result<(), Fail> {
+        let scale = desktop::scale();
+        let pixels = |size: f64| (size * scale) as i32;
+        let (window, right) = (open.window, self.place.x + self.place.w - pixels(24.0));
+        let (x, y) = if who.kind == Kind::Explorer {
+            let Some(list) = List::area(window) else {
+                return Ok(());
+            };
+            (list.x, list.y)
+        } else {
+            (self.list.x, self.place.y + pixels(126.0))
+        };
+        let area = Area {
+            x,
+            y,
+            w: right - x,
+            h: pixels(200.0),
+        };
+        if window.is_front() && window.covers(area) {
+            let (picture, _) = screen::look(area)?;
+            let file = format!("{name} - {} - with headers.png", who.name);
+            self.pictures.push((file, area.w as usize, picture));
+        }
+        Ok(())
     }
 
     /// Where the headers of size, date and name are.
@@ -1186,73 +1578,110 @@ impl<'a> Bench<'a> {
         Ok([from_right(60.0), from_right(370.0), from_left(300.0)])
     }
 
-    /// A minute of nothing, with a window open and with none.
+    /// A minute of nothing for each program, in pieces that take turns like everything else.
     fn idle(&mut self) -> Result<(), Fail> {
         self.begin("doing nothing");
-        let slice = Duration::from_secs(if self.options.quick { 4 } else { 10 });
+        let slice = Duration::from_millis(if self.options.quick { 4000 } else { 7500 });
+        let seconds = slice.as_secs_f64();
+        const OPEN: &str = "with its window in front";
+        const BEHIND: &str = "with its window behind Bex's, at the same time as Bex";
         let mut scenario = Scenario {
             title: "Processor time while nothing is done".into(),
             done_means: format!(
-                "the window shows the folder of {} files, in front, and nobody touches anything. The number is the \
-                 processor time that the program used in {} seconds, counted in processor cycles. The first piece is the \
-                 first run. All pieces of one program follow each other without a pause.",
+                "every program has a window with the folder of {} files open, all in the same place. The program whose turn \
+                 it is comes to the front; two seconds later the counting starts, and nobody touches anything. The number is \
+                 the processor time that the program used in {seconds} seconds, counted in processor cycles.",
                 thousands(self.amounts.folders[2]),
-                slice.as_secs()
             ),
             ..Scenario::default()
         };
+        scenario.summary.push(Line {
+            task: format!("Processor time in {seconds} seconds of doing nothing"),
+            bex: (BEX.into(), OPEN.into()),
+            explorer: (EXPLORER.into(), OPEN.into()),
+        });
         let folder = self.home.join("open").join(FOLDERS[2]);
         let per_ms = process::cycles_per_ms();
         let shell = shell_process();
-        for who in self.contenders.clone() {
-            let open = match self.open_window(&who, &folder) {
-                Ok(open) => open,
+        let contenders = self.contenders.clone();
+        let mut windows = Vec::new();
+        for who in &contenders {
+            match self.open_window(who, &folder) {
+                Ok(open) => windows.push(Some(open)),
                 Err(e) if e.stopped => return Err(e),
                 Err(e) => {
-                    scenario.row(&who.name, "with its window open").fail(&e.why);
+                    scenario.row(&who.name, OPEN).fail(&e.why);
+                    windows.push(None);
+                }
+            }
+        }
+        rest(Duration::from_secs(3))?;
+        for round in 0..self.rounds {
+            for (place, index) in self.order(round, contenders.len()).into_iter().enumerate() {
+                let (who, Some(open)) = (&contenders[index], &windows[index]) else {
                     continue;
+                };
+                let read = || {
+                    let behind = shell
+                        .filter(|_| who.kind == Kind::Bex)
+                        .map_or(0, |id| process::cycles(&[id]));
+                    (process::cycles(&open.processes()), behind)
+                };
+                let counted = open.window.front().and_then(|()| {
+                    rest(Duration::from_secs(2))?;
+                    let before = read();
+                    rest(slice)?;
+                    let after = read();
+                    if !open.window.is_front() {
+                        return Err(Fail::new("another window came to the front"));
+                    }
+                    let used = |now: u64, last: u64| now.saturating_sub(last) as f64 / per_ms;
+                    Ok((used(after.0, before.0), used(after.1, before.1)))
+                });
+                match counted {
+                    Ok((own, behind)) => {
+                        let turn = turn(round, place);
+                        scenario.row(&who.name, OPEN).add(turn, own);
+                        if who.kind == Kind::Bex && shell.is_some() {
+                            scenario.row(EXPLORER, BEHIND).add(turn, behind);
+                        }
+                    }
+                    Err(e) if e.stopped => return Err(e),
+                    Err(e) => scenario.row(&who.name, OPEN).fail(&e.why),
                 }
-            };
-            rest(Duration::from_secs(5))?;
-            let is_bex = who.kind == Kind::Bex;
-            let read = |open: &Open| {
-                let nobody = shell
-                    .filter(|_| is_bex)
-                    .map_or(0, |id| process::cycles(&[id]));
-                (process::cycles(&open.processes()), nobody)
-            };
-            let mut last = read(&open);
-            for round in 0..self.rounds {
-                rest(slice)?;
-                let now = read(&open);
-                let used = |now: u64, last: u64| now.saturating_sub(last) as f64 / per_ms;
-                scenario
-                    .row(&who.name, "with its window open")
-                    .add(round == 0, used(now.0, last.0));
-                if is_bex && shell.is_some() {
-                    let row = scenario.row(EXPLORER, "without a window, at the same time as Bex");
-                    row.add(round == 0, used(now.1, last.1));
-                }
-                last = now;
             }
         }
         scenario.notes.push(format!(
-            "{EXPLORER} is counted as the whole process its windows live in, which is also the desktop and the taskbar. \
-             The row without a window says how much of it that is."
+            "{EXPLORER} is counted as the whole process its windows live in, which is also the desktop and the taskbar."
         ));
-        let minute = 60.0 / slice.as_secs_f64();
-        for row in &mut scenario.rows {
+        if let Some(alone) = self.alone {
+            scenario.notes.push(format!(
+                "{EXPLORER}'s process before the kit had opened any window of it: {:.1} ms in {seconds} seconds (counted \
+                 once, at the start of the run).",
+                alone * seconds
+            ));
+        }
+        for row in &scenario.rows {
             if !row.runs.is_empty() {
-                let mean = row.runs.iter().sum::<f64>() / row.runs.len() as f64;
-                let text = format!(
-                    "{}, {}: {:.1} ms in a minute, from the mean of all pieces.",
+                let all = row.runs.iter().sum::<f64>();
+                let time = row.runs.len() as f64 * seconds;
+                scenario.notes.push(format!(
+                    "{}, {}: {:.1} ms in a minute, from all {} counted pieces ({time:.0} seconds).",
                     row.program,
                     row.what,
-                    mean * minute
-                );
-                scenario.notes.push(text);
+                    all / time * 60.0,
+                    row.runs.len(),
+                ));
             }
         }
+        if self.listeners.0 || facts::listeners().0 {
+            scenario.notes.push(
+                "A program on this PC listened to other programs' windows. It asks the window in front for its elements \
+                 now and then, and that work is in these numbers. Don't quote them."
+                    .into(),
+            );
+        }
+        scenario.rows.sort_by_key(|row| engine_order(&row.program));
         self.report.scenarios.push(scenario);
         Ok(())
     }
@@ -1260,17 +1689,10 @@ impl<'a> Bench<'a> {
     /// Copying and deleting for good, by engine.
     fn copy(&mut self, large: bool) -> Result<(), Fail> {
         let home = self.home.clone();
-        let (copying, deleting) = self.copy_to(&home, large, "on the local disk")?;
-        self.report.scenarios.extend([copying, deleting]);
-        Ok(())
+        self.copy_to(&home, large, "on the local disk")
     }
 
-    fn copy_to(
-        &mut self,
-        target: &Home,
-        large: bool,
-        place: &str,
-    ) -> Result<(Scenario, Scenario), Fail> {
+    fn copy_to(&mut self, target: &Home, large: bool, place: &str) -> Result<(), Fail> {
         let what = if large {
             format!(
                 "one file of {} MB",
@@ -1279,12 +1701,22 @@ impl<'a> Bench<'a> {
         } else {
             format!("{} small files", thousands(self.amounts.small_files))
         };
-        self.begin(&format!("copying and deleting {what} {place}"));
+        let on_share = target.path() != self.home.path();
+        let doing = if large {
+            "copying"
+        } else {
+            "copying and deleting"
+        };
+        self.begin(&format!("{doing} {what} {place}"));
         let from = self
             .home
             .join("copy")
             .join(if large { "large" } else { "small" });
+        let empty = self.home.join("copy").join("empty");
         let whole = data::count(&from);
+        const DONE: &str = "the engine has ended";
+        const ON_DISK: &str = "the data is on the disk";
+        const NOTHING: &str = "an empty folder";
         let mut copying = Scenario {
             title: format!("Copying {what} {place}"),
             done_means: format!(
@@ -1293,11 +1725,27 @@ impl<'a> Bench<'a> {
                 thousands(whole.0 as usize),
                 thousands(whole.1 as usize)
             ),
-            file_cache: "the files that are read are in memory. The copy may still be on its way to the disk when a \
-                         program says that it is done; that is so for all of them, and the next one starts after a pause."
-                .into(),
+            file_cache: "the files that are read are in memory.".into(),
             ..Scenario::default()
         };
+        if large {
+            copying.done_means += " Then the kit opens the copy and tells Windows to write what is still in memory to the \
+                                   disk (FlushFileBuffers). \"The data is on the disk\" is the time to the end of the \
+                                   engine and that time together, and it is the fair number: an engine that ends while \
+                                   the file is still in memory has not finished the work.";
+            copying.file_cache = if on_share {
+                "the file is in memory when it is read. On the way to a server Bex's engine lets Windows compress the \
+                 traffic if the server can."
+                    .into()
+            } else {
+                "it is not the same for all engines. Bex's engine goes around the file cache for files from 256 MB on: it \
+                 reads from the disk and writes to it. So does robocopy with /J. robocopy without it reads from and \
+                 writes to memory. What Explorer's engine does was not looked into."
+                    .into()
+            };
+        } else {
+            copying.file_cache += " The copies may still be on their way to the disk when an engine ends, for all of them.";
+        }
         let mut deleting = Scenario {
             title: format!("Deleting {what} for good {place}"),
             done_means: "from the creation of the engine's process to its end, not through the recycle bin. Each one \
@@ -1316,41 +1764,50 @@ impl<'a> Bench<'a> {
             why: self.home.join("why.txt"),
             folder: self.home.path().to_owned(),
         };
+        let path = |p: &Path| p.as_os_str().to_owned();
+        let engine = |work: &str, paths: &[&Path]| {
+            let words = [engines::FLAG, work].map(OsString::from);
+            words
+                .into_iter()
+                .chain(paths.iter().map(|p| path(p)))
+                .collect::<Vec<_>>()
+        };
+        let robocopy = |from: &Path, more: &[&str]| {
+            let mut words = vec![
+                path(from),
+                path(&out.join(from.file_name().unwrap_or_default())),
+            ];
+            words.extend(more.iter().map(OsString::from));
+            words.extend(["/E", "/NFL", "/NDL", "/NJH", "/NJS", "/NP"].map(OsString::from));
+            timer.run(&system.join("robocopy.exe"), &words, None, 7)
+        };
+        let copy_with = |index: usize, from: &Path| match index {
+            0 => timer.run(&kit, &engine("bex-copy", &[from, &out, &journal]), None, 0),
+            1 => timer.run(&kit, &engine("explorer-copy", &[from, &out]), None, 0),
+            2 => robocopy(from, &["/MT:8"]),
+            _ => robocopy(from, &["/J"]),
+        };
         // Name, how it copies, how it deletes.
-        let names = [
-            ("Bex's engine", "Bex's engine"),
-            (
-                "Explorer's engine (IFileOperation)",
-                "Explorer's engine (IFileOperation)",
-            ),
+        let mut names = vec![
+            (OURS, OURS),
+            (THEIRS, THEIRS),
             ("robocopy /E /MT:8", "rd /s /q"),
         ];
-        let mut slow = [false; 3];
-        for round in 0..self.rounds {
-            for index in self.order(round, names.len()) {
-                if slow[index] && round > 3 {
+        if large {
+            names.push(("robocopy /E /J", ""));
+        }
+        let mut pace = Pace::new(self.rounds, names.len());
+        let mut round = 0;
+        while round < pace.rounds {
+            for (place, index) in self.order(round, names.len()).into_iter().enumerate() {
+                let (turn, name) = (turn(round, place), names[index].0);
+                if pace.has_given_up(index) {
+                    copying.row(name, DONE).fail(GAVE_UP);
                     continue;
                 }
-                let (path, kit) = (|p: &Path| p.as_os_str().to_owned(), kit.as_path());
-                let engine = |work: &str, paths: &[&Path]| {
-                    let words = [engines::FLAG, work].map(OsString::from);
-                    words
-                        .into_iter()
-                        .chain(paths.iter().map(|p| path(p)))
-                        .collect::<Vec<_>>()
-                };
-                let copied = match index {
-                    0 => timer.run(kit, &engine("bex-copy", &[&from, &out, &journal]), None, 0),
-                    1 => timer.run(kit, &engine("explorer-copy", &[&from, &out]), None, 0),
-                    _ => {
-                        let mut words = vec![path(&from), path(&copy)];
-                        words.extend(
-                            ["/E", "/MT:8", "/NFL", "/NDL", "/NJH", "/NJS", "/NP"]
-                                .map(OsString::from),
-                        );
-                        timer.run(&system.join("robocopy.exe"), &words, None, 7)
-                    }
-                };
+                let copied = copy_with(index, &from);
+                // Before anything is counted: that would give the disk time to catch up.
+                let flushed = (large && copied.is_ok()).then(|| flush(&copy));
                 let copied = copied.and_then(|time| match data::count(&copy) {
                     there if there == whole => Ok(time),
                     there => Err(Fail::new(format!(
@@ -1358,14 +1815,18 @@ impl<'a> Bench<'a> {
                         there.0, whole.0
                     ))),
                 });
-                note(&mut copying, names[index].0, "copy", round, &copied)?;
-                slow[index] |= copied.as_ref().is_ok_and(|time| *time > SLOW);
-                rest(Duration::from_millis(700))?;
+                note(&mut copying, name, DONE, turn, &copied)?;
+                if let (Some(flushed), Ok(time)) = (flushed, &copied) {
+                    let all = flushed.map(|more| time + more);
+                    note(&mut copying, name, ON_DISK, turn, &all)?;
+                }
+                pace.see(index, round, &copied);
+                rest(PAUSE)?;
 
-                if copied.is_ok() {
+                if copied.is_ok() && !large {
                     let deleted = match index {
-                        0 => timer.run(kit, &engine("bex-delete", &[&copy, &journal]), None, 0),
-                        1 => timer.run(kit, &engine("explorer-delete", &[&copy]), None, 0),
+                        0 => timer.run(&kit, &engine("bex-delete", &[&copy, &journal]), None, 0),
+                        1 => timer.run(&kit, &engine("explorer-delete", &[&copy]), None, 0),
                         _ => {
                             let raw = format!("/d /c rd /s /q \"{}\"", copy.display());
                             timer.run(&system.join("cmd.exe"), &[], Some(&raw), 0)
@@ -1375,24 +1836,60 @@ impl<'a> Bench<'a> {
                         false => Ok(time),
                         true => Err(Fail::new("something was left")),
                     });
-                    note(&mut deleting, names[index].1, "delete", round, &deleted)?;
+                    note(&mut deleting, names[index].1, "delete", turn, &deleted)?;
                 }
                 if copy.exists() {
                     target.delete(&copy)?;
                 }
-                rest(Duration::from_millis(700))?;
+                if !large && !on_share {
+                    let nothing = copy_with(index, &empty);
+                    note(&mut copying, name, NOTHING, turn, &nothing)?;
+                    target.delete(&out.join("empty"))?;
+                }
+                rest(PAUSE)?;
             }
+            round += 1;
         }
+        let (title, on) = (&copying.title, if large { ON_DISK } else { DONE });
+        copying.summary.push(Line {
+            task: format!("{title}: {on}"),
+            bex: (OURS.into(), on.into()),
+            explorer: (THEIRS.into(), on.into()),
+        });
+        if large {
+            copying.summary.push(Line {
+                task: format!("{title}: {DONE}"),
+                bex: (OURS.into(), DONE.into()),
+                explorer: (THEIRS.into(), DONE.into()),
+            });
+        }
+        deleting.summary.push(Line {
+            task: deleting.title.clone(),
+            bex: (OURS.into(), "delete".into()),
+            explorer: (THEIRS.into(), "delete".into()),
+        });
         for scenario in [&mut copying, &mut deleting] {
             scenario.rows.sort_by_key(|row| engine_order(&row.program));
-            say_slow(scenario, &slow);
+            scenario.notes.push(engine_note());
+            scenario.notes.extend(pace.note());
         }
         copying.notes.push(
-            "Explorer's engine runs without its progress window, which would only cost it time. robocopy and rd are \
-             the reference: they come with Windows."
+            "The progress window of Explorer's engine was off. robocopy and rd are the reference: they come with Windows."
                 .into(),
         );
-        Ok((copying, deleting))
+        if !large && !on_share {
+            copying.notes.push(
+                "\"An empty folder\" is the same process with next to nothing to do: how long it takes to start, to get \
+                 ready and to end. Explorer itself has done most of that when a person copies something in it, and so has \
+                 Bex. So the smaller a time in the tables of copying, deleting and zips is, the more of it is this."
+                    .into(),
+            );
+        }
+        self.report.scenarios.push(copying);
+        if !large {
+            self.report.scenarios.push(deleting);
+        }
+        Ok(())
     }
 
     /// Unpacking and packing, by engine.
@@ -1445,11 +1942,14 @@ impl<'a> Bench<'a> {
             file_cache: "the files are in memory.".into(),
             ..Scenario::default()
         };
-        let names = ["Bex's engine", "Explorer's zip folder", "Windows' tar.exe"];
+        let names = [OURS, "Explorer's zip folder", "Windows' tar.exe"];
         let out = self.home.join("out");
-        let (mut slow_unzip, mut slow_zip, mut sizes) = ([false; 3], [false; 3], [0; 3]);
-        for round in 0..self.rounds {
-            for index in self.order(round, names.len()) {
+        let mut sizes = [0; 3];
+        let mut paces = [(); 2].map(|()| Pace::new(self.rounds, names.len()));
+        let mut round = 0;
+        while round < paces[0].rounds.max(paces[1].rounds) {
+            for (place, index) in self.order(round, names.len()).into_iter().enumerate() {
+                let turn = turn(round, place);
                 let engine = |work: &str, a: &Path, b: &Path| {
                     let words = [engines::FLAG, work].map(OsString::from);
                     words
@@ -1457,7 +1957,9 @@ impl<'a> Bench<'a> {
                         .chain([path(a), path(b)])
                         .collect::<Vec<_>>()
                 };
-                if !slow_unzip[index] || round <= 3 {
+                if paces[0].has_given_up(index) {
+                    unpacking.row(names[index], "extract").fail(GAVE_UP);
+                } else if round < paces[0].rounds {
                     let to = out.join("unpacked");
                     fs::create_dir_all(&to).map_err(|e| Fail::new(e.to_string()))?;
                     let result = match index {
@@ -1481,16 +1983,25 @@ impl<'a> Bench<'a> {
                             there.0, whole.0
                         ))),
                     });
-                    note(&mut unpacking, names[index], "extract", round, &result)?;
-                    slow_unzip[index] |= result.as_ref().is_ok_and(|time| *time > SLOW);
+                    note(&mut unpacking, names[index], "extract", turn, &result)?;
+                    paces[0].see(index, round, &result);
                     self.home.delete(&to)?;
-                    rest(Duration::from_millis(700))?;
+                    rest(PAUSE)?;
                 }
-                if !slow_zip[index] || round <= 3 {
+                if paces[1].has_given_up(index) {
+                    packing.row(names[index], "make").fail(GAVE_UP);
+                } else if round < paces[1].rounds {
                     let to = out.join("packed.zip");
                     let result = match index {
                         0 => timer.run(&kit, &engine("bex-zip", &source, &to), None, 0),
-                        1 => timer.run(&kit, &engine("explorer-zip", &source, &to), None, 0),
+                        1 => {
+                            // Before the clock starts: a person drops files on a zip that is there.
+                            fs::write(&to, engines::EMPTY_ZIP)
+                                .map_err(|e| Fail::new(e.to_string()))?;
+                            let mut words = engine("explorer-zip", &source, &to);
+                            words.push(whole.0.to_string().into());
+                            timer.run(&kit, &words, None, 0)
+                        }
                         _ => timer.run(&tar, &pack(&to), None, 0),
                     };
                     let result = result.and_then(|time| match engines::entries(&to) {
@@ -1502,12 +2013,13 @@ impl<'a> Bench<'a> {
                         ))),
                     });
                     sizes[index] = fs::metadata(&to).map_or(sizes[index], |there| there.len());
-                    note(&mut packing, names[index], "make", round, &result)?;
-                    slow_zip[index] |= result.as_ref().is_ok_and(|time| *time > SLOW);
+                    note(&mut packing, names[index], "make", turn, &result)?;
+                    paces[1].see(index, round, &result);
                     self.home.delete(&to)?;
-                    rest(Duration::from_millis(700))?;
+                    rest(PAUSE)?;
                 }
             }
+            round += 1;
         }
         for (name, size) in names.iter().zip(sizes) {
             packing
@@ -1515,49 +2027,44 @@ impl<'a> Bench<'a> {
                 .push(format!("{name}: {} bytes.", thousands(size as usize)));
         }
         packing.notes.push(
-            "Explorer's zip folder works on its own time after it has been given the files, and shows a small progress window that can't be turned off. Its number ends when the zip is in its place with all entries, looked at every 5 ms."
+            "Explorer's zip folder works on its own time after it has been given the files, says nothing at the end, and shows a small progress window that can't be turned off. Its number ends when the kit sees the zip whole with all entries. It looks every 5 ms and wants the same twice, so up to about 10 ms of this number are the kit's."
                 .into(),
         );
         unpacking.notes.push(
             "Explorer's zip folder is what dragging the files out of a zip in Explorer uses, without its progress window."
                 .into(),
         );
-        for (scenario, slow) in [(&mut unpacking, slow_unzip), (&mut packing, slow_zip)] {
+        for (scenario, pace, what) in [
+            (&mut unpacking, &paces[0], "extract"),
+            (&mut packing, &paces[1], "make"),
+        ] {
             scenario.rows.sort_by_key(|row| engine_order(&row.program));
-            say_slow(scenario, &slow);
+            scenario.notes.push(engine_note());
+            scenario.notes.extend(pace.note());
+            scenario.summary.push(Line {
+                task: scenario.title.clone(),
+                bex: (OURS.into(), what.into()),
+                explorer: ("Explorer's zip folder".into(), what.into()),
+            });
         }
         self.report.scenarios.extend([unpacking, packing]);
         Ok(())
     }
 
-    /// Opening folders on the share, and copying to it.
-    fn on_the_share(&mut self) -> Result<(), Fail> {
+    /// The folders on the share, and their view in Explorer.
+    fn fill_the_share(&mut self) -> Result<(), Fail> {
+        self.begin("making test folders on the network share");
         let Some(share) = self.share.clone() else {
             return Ok(());
         };
         let room = (self.amounts.large_mb + 300) << 20;
         if facts::free_room(share.path()).is_some_and(|free| free < room) {
-            self.report.warnings.push(
-                "The network share had too little room, so nothing was measured on it.".into(),
-            );
-            return Ok(());
+            return Err(Fail::new("there is too little room on the network share"));
         }
-        println!("Making test folders on the share ...");
         for (name, files) in FOLDERS.iter().zip(self.amounts.folders).take(2) {
             data::make_listed(&share.join("open").join(name), files)?;
         }
-        self.prepare_explorer()?;
-        self.open(
-            "Opening a folder on the network share",
-            share.join("open"),
-            &[0, 1],
-        )?;
-        for large in [false, true] {
-            self.parts.0 += usize::from(large);
-            let (copying, deleting) = self.copy_to(&share, large, "on the network share")?;
-            self.report.scenarios.extend([copying, deleting]);
-        }
-        Ok(())
+        self.prepare_explorer(&share)
     }
 
     /// Right after a restart: each program once, and nothing before it that could warm it up.
@@ -1566,39 +2073,58 @@ impl<'a> Bench<'a> {
         self.begin("the first start of each program after a restart");
         let folder = self.home.join("open").join(FOLDERS[0]);
         data::make_listed(&folder, self.amounts.folders[0])?;
+        rest(Duration::from_secs(2))?;
+        let files = thousands(self.amounts.folders[0]);
+        // Who goes first is left to chance: the second one finds a disk and a Windows that are awake.
+        let mut contenders = self.contenders.clone();
+        let chance = facts::now()[4] as usize % contenders.len();
+        contenders.rotate_left(chance);
+        let order: Vec<_> = contenders.iter().map(|who| who.name.clone()).collect();
         let mut scenario = Scenario {
             title: "First start after a restart".into(),
             done_means: format!(
-                "as for a normal start, but only once: the clock starts right before Windows is asked to create the \
-                 process, with a folder of {} files. First rows: the first picture with rows in the watched part of the \
-                 window. Settled: the last change there before {} quiet ms.",
-                thousands(self.amounts.folders[0]),
-                QUIET.as_millis()
+                "one start each, with a folder of {files} files. {}",
+                started_means()
             ),
-            file_cache: "cold for the programs, if the person restarted the PC and started this run first. The folder \
-                         was made just before, so its list is warm."
-                .into(),
+            file_cache: format!(
+                "cold for {BEX}, if the person restarted the PC and started this run first. Not for {EXPLORER}: its \
+                 process has been running since the person signed in, as the desktop and the taskbar. The folder was made \
+                 just before, so its list is warm."
+            ),
             ..Scenario::default()
         };
-        for who in self.contenders.clone() {
-            if who.kind == Kind::Explorer {
-                // Its window opens where the person had it. The watched part lies in it unless it is very small.
-                scenario.notes.push(format!(
-                    "{EXPLORER} opened its window at the size and place the person last used."
-                ));
-            }
-            match self.launch(&who, &folder) {
-                Ok((_, seen)) => add_seen(&mut scenario, &who.name, false, &seen),
+        // Nothing has put Explorer's window in place before, because that would warm it up.
+        self.strays = true;
+        for (place, who) in contenders.iter().enumerate() {
+            match self.launch(who, &folder) {
+                Ok((_, seen)) => add_start(&mut scenario, &who.name, turn(1, place), &seen),
                 Err(e) if e.stopped => return Err(e),
-                Err(e) => scenario.row(&who.name, "first rows").fail(&e.why),
+                Err(e) => scenario.row(&who.name, CLEAR).fail(&e.why),
             }
         }
+        scenario.notes.push(format!(
+            "The order this time, by chance: {}.",
+            order.join(", then ")
+        ));
         scenario.notes.push(
-            "One run each: there is only one first start. Repeat it after other restarts.".into(),
+            "One run each: there is only one first start. Repeat it after at least five restarts and publish all of them."
+                .into(),
         );
+        scenario.notes.push(format!(
+            "{EXPLORER} opened its window where the person last had it, and the kit moved it to the common place as soon as \
+             it was on the screen. That is in its number."
+        ));
+        scenario.rows.sort_by_key(|row| engine_order(&row.program));
+        scenario.summary.push(Line {
+            task: format!("First start after a restart, {files} files: {CLEAR}"),
+            bex: (BEX.into(), CLEAR.into()),
+            explorer: (EXPLORER.into(), CLEAR.into()),
+        });
         self.report.scenarios.push(scenario);
         self.describe()?;
         self.report.mode = "first start after a restart".into();
+        self.report.not_measured =
+            vec!["Everything but the first start: that is what a normal run is for.".into()];
         Ok(())
     }
 
@@ -1643,6 +2169,7 @@ impl<'a> Bench<'a> {
                 .warnings
                 .push(format!("This run did not reach its end: {why}."));
         }
+        self.describe_the_end();
         let [year, month, day, hour, minute] = facts::now();
         self.report.kit = format!(
             "Made by BexBench {} ({} mode)",
@@ -1659,31 +2186,164 @@ impl<'a> Bench<'a> {
         fs::create_dir_all(folder.join("pictures")).map_err(failed)?;
         fs::write(folder.join("results.md"), self.report.to_markdown()).map_err(failed)?;
         fs::write(folder.join("results.json"), self.report.to_json()).map_err(failed)?;
-        for (name, picture) in &self.pictures {
+        for (name, width, picture) in &self.pictures {
             let name: String = name
                 .chars()
                 .map(|c| if r#"\/:*?"<>|"#.contains(c) { '_' } else { c })
                 .collect();
-            save(&folder.join("pictures").join(name), picture, self.list).map_err(failed)?;
+            save(&folder.join("pictures").join(name), picture, *width).map_err(failed)?;
         }
         println!("\nThe results are in:\n  {}", folder.display());
         Ok(())
     }
 }
 
+const COVERED: &str = "another window lay over the watched part of the screen, or came up there";
+const PANE: &str = "another pane of File Explorer covers a part of the watched rectangle. Close its preview or details pane \
+                    (Alt+P, Alt+Shift+P), make its navigation pane narrower, and run again";
+const GAVE_UP: &str = "not tried again after two runs that did not finish in time";
+/// What a start is measured to, above all.
+const CLEAR: &str = "rows fully visible";
+/// Between two engines.
+const PAUSE: Duration = Duration::from_millis(300);
+
+/// Asks the person to close all windows of File Explorer, and waits until that is done. The one from which this kit was
+/// started is one of them. An open window is in Explorer's memory and in its processor time.
+fn wait_for_closed_explorer() -> Result<(), Fail> {
+    let start = Instant::now();
+    let mut said = usize::MAX;
+    loop {
+        let open = desktop::open_in_explorer();
+        if open == 0 {
+            if said != usize::MAX {
+                println!("Thank you. It goes on by itself now.");
+                rest(Duration::from_secs(2))?;
+            }
+            return Ok(());
+        }
+        if open != said {
+            println!(
+                "\n>>> Please close all windows of File Explorer, also this folder's and minimized ones ({open} open).\n\
+                 >>> The benchmark goes on by itself when the last one is closed.\n"
+            );
+            said = open;
+        }
+        if start.elapsed() > Duration::from_secs(600) {
+            return Err(Fail::new(
+                "windows of File Explorer are still open, and they would be in its numbers",
+            ));
+        }
+        rest(Duration::from_millis(300))?;
+    }
+}
+
+fn turn(round: usize, place: usize) -> Turn {
+    Turn {
+        warm_up: round == 0,
+        place: place + 1,
+    }
+}
+
+/// How many runs a scenario gets. If one engine is slow, all of them get fewer, so that every median comes from as many
+/// runs as the one beside it.
+struct Pace {
+    rounds: usize,
+    is_short: bool,
+    ran_out: Vec<usize>,
+}
+
+impl Pace {
+    fn new(rounds: usize, engines: usize) -> Self {
+        Self {
+            rounds,
+            is_short: false,
+            ran_out: vec![0; engines],
+        }
+    }
+
+    fn see(&mut self, index: usize, round: usize, result: &Result<f64, Fail>) {
+        let ran_out = result.as_ref().is_err_and(|e| e.why == TOO_LONG);
+        self.ran_out[index] += usize::from(ran_out);
+        // Later the most of it is done, and all of them finish their eight.
+        if round < 5 && self.rounds > 5 && (ran_out || result.as_ref().is_ok_and(|t| *t > SLOW)) {
+            self.rounds = 5;
+            self.is_short = true;
+        }
+    }
+
+    fn has_given_up(&self, index: usize) -> bool {
+        self.ran_out[index] >= 2
+    }
+
+    fn note(&self) -> Option<String> {
+        self.is_short.then(|| {
+            "One engine needed more than 20 seconds for a run, so all of them have four counted runs here instead of eight."
+                .into()
+        })
+    }
+}
+
+/// Has Windows write what it still has of a copy to the disk, and says how long that took, in ms.
+fn flush(folder: &Path) -> Result<f64, Fail> {
+    let failed =
+        |e: io::Error| Fail::new(format!("the copy could not be written to the disk: {e}"));
+    let start = Instant::now();
+    for item in fs::read_dir(folder).map_err(failed)? {
+        let path = item.map_err(failed)?.path();
+        let file = File::options().write(true).open(path).map_err(failed)?;
+        file.sync_all().map_err(failed)?;
+    }
+    Ok(ms(start.elapsed()))
+}
+
+/// Remembers where Explorer has its windows, the first time only.
+fn remember(was: &Mutex<Option<WINDOWPLACEMENT>>, window: Window) {
+    if let Ok(mut was) = was.lock()
+        && was.is_none()
+    {
+        *was = window.placement();
+    }
+}
+
 /// Moves the window that Explorer is about to open, while somebody else watches the screen.
-fn bring_into_place(old: Vec<Window>, place: Area) {
+fn bring_into_place(old: Vec<Window>, place: Area, was: Arc<Mutex<Option<WINDOWPLACEMENT>>>) {
     std::thread::spawn(move || {
         let start = Instant::now();
         while start.elapsed() < PATIENCE {
             let new = |window: &Window| !old.contains(window) && window.class() == "CabinetWClass";
             if let Some(window) = desktop::all().into_iter().find(new) {
+                remember(&was, window);
                 window.place(place);
                 return;
             }
             std::thread::sleep(Duration::from_millis(2));
         }
     });
+}
+
+fn started_means() -> String {
+    format!(
+        "the clock starts right before Windows is asked, in the same way for all (ShellExecuteEx, as a double click on a \
+         shortcut does): to start the program with the folder ({BEX}), or to open the folder in a new window ({EXPLORER}). \
+         First rows: the first picture with rows in the watched part of the window; they can still be very faint. Rows \
+         fully visible: the first picture in which they are as clear as at the end. Last change: after it nothing changed \
+         for {} ms (these are not in the number).",
+        QUIET.as_millis()
+    )
+}
+
+fn already_running() -> String {
+    format!(
+        "{EXPLORER} runs all the time as the desktop and the taskbar: for it this is a new window, for {BEX} it is a whole \
+         program."
+    )
+}
+
+fn engine_note() -> String {
+    format!(
+        "{BEX}'s engine is the code of commit {COMMIT}, built into this kit. It is not the bex.exe that is named above; in \
+         a bex.exe of the same commit it is the same code."
+    )
 }
 
 fn own_log_note() -> String {
@@ -1706,43 +2366,17 @@ fn first_and_settled(seen: &Seen) -> [f64; 2] {
     [first, seen.changes.last().map_or(first, |change| change.at)]
 }
 
-fn add_seen(scenario: &mut Scenario, name: &str, warm_up: bool, seen: &Seen) {
-    for (what, at) in ["first rows", "settled"]
-        .into_iter()
-        .zip(first_and_settled(seen))
-    {
+/// The three moments of a start.
+fn add_start(scenario: &mut Scenario, name: &str, turn: Turn, seen: &Seen) {
+    let [first, last] = first_and_settled(seen);
+    for (what, at) in [
+        (CLEAR, seen.clear().unwrap_or(last)),
+        ("first rows", first),
+        ("last change", last),
+    ] {
         let row = scenario.row(name, what);
-        row.add(warm_up, at);
+        row.add(turn, at);
         row.looked(seen.every, seen.longest);
-    }
-}
-
-fn add_memory(
-    scenario: &mut Scenario,
-    who: &Contender,
-    warm_up: bool,
-    open: &Open,
-    before: Option<process::Memory>,
-) {
-    let now = process::memory(&open.processes());
-    let mb = |bytes: f64| bytes / f64::from(1 << 20);
-    let mut add = |what: &str, bytes: f64| scenario.row(&who.name, what).add(warm_up, mb(bytes));
-    if who.kind != Kind::Explorer {
-        add("private", now.private as f64);
-        add("working set", now.working_set as f64);
-        return;
-    }
-    add("private, whole process", now.private as f64);
-    add("working set, whole process", now.working_set as f64);
-    if let Some(before) = before {
-        add(
-            "private, more than before the window",
-            now.private as f64 - before.private as f64,
-        );
-        add(
-            "working set, more than before the window",
-            now.working_set as f64 - before.working_set as f64,
-        );
     }
 }
 
@@ -1751,24 +2385,16 @@ fn note(
     scenario: &mut Scenario,
     who: &str,
     what: &str,
-    round: usize,
+    turn: Turn,
     result: &Result<f64, Fail>,
 ) -> Result<(), Fail> {
     let row: &mut Row = scenario.row(who, what);
     match result {
-        Ok(time) => row.add(round == 0, *time),
+        Ok(time) => row.add(turn, *time),
         Err(e) if e.stopped => return Err(e.clone()),
         Err(e) => row.fail(&e.why),
     }
     Ok(())
-}
-
-fn say_slow(scenario: &mut Scenario, slow: &[bool]) {
-    if slow.contains(&true) {
-        let note = "A program that needed more than 20 seconds for one run got three runs instead of seven. The column \
-                    \"runs\" says which.";
-        scenario.notes.push(note.into());
-    }
 }
 
 fn engine_order(name: &str) -> usize {
@@ -1815,7 +2441,7 @@ impl Timer {
             variables: &variables,
             folder: Some(&self.folder),
         })?;
-        let code = program.wait(Duration::from_secs(600))?;
+        let code = program.wait(Duration::from_secs(240))?;
         let took = ms(start.elapsed());
         match code {
             Some(code) if code <= worst_code => Ok(took),
@@ -1826,7 +2452,7 @@ impl Timer {
                     format!("{name} ended with code {code}")
                 })))
             }
-            None => Err(Fail::new("it did not finish in ten minutes")),
+            None => Err(Fail::new(TOO_LONG)),
         }
     }
 }
@@ -1927,11 +2553,11 @@ fn private(options: &Options) -> Private {
     Private::new(folders, words)
 }
 
-fn save(path: &Path, picture: &[u32], area: Area) -> io::Result<()> {
+fn save(path: &Path, picture: &[u32], width: usize) -> io::Result<()> {
     let mut encoder = png::Encoder::new(
         io::BufWriter::new(File::create(path)?),
-        area.w as u32,
-        area.h as u32,
+        width as u32,
+        (picture.len() / width.max(1)) as u32,
     );
     encoder.set_color(png::ColorType::Rgb);
     let pixels: Vec<u8> = picture

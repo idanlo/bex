@@ -2,20 +2,30 @@
 
 use std::{thread, time::Duration};
 
-use windows::Win32::UI::{
-    Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOUSEEVENTF_LEFTDOWN,
-        MOUSEEVENTF_LEFTUP, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_DOWN, VK_HOME,
-        VK_LEFT, VK_RIGHT, VK_UP,
+use windows::Win32::{
+    Foundation::POINT,
+    UI::{
+        Input::KeyboardAndMouse::{
+            INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+            KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOUSEEVENTF_LEFTDOWN,
+            MOUSEEVENTF_LEFTUP, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_DOWN,
+            VK_HOME, VK_LEFT, VK_RIGHT, VK_UP,
+        },
+        WindowsAndMessaging::{GetCursorPos, SetCursorPos},
     },
-    WindowsAndMessaging::SetCursorPos,
 };
 
+use super::desktop::Window;
 use crate::Fail;
 
-/// Presses keys in order and lets go of them in the opposite order.
-pub fn press(keys: &[VIRTUAL_KEY]) -> Result<(), Fail> {
+/// Presses keys in order and lets go of them in the opposite order. Only if this window has the keyboard: a reminder or
+/// a call that came to the front must not get them.
+pub fn press(window: Window, keys: &[VIRTUAL_KEY]) -> Result<(), Fail> {
+    if !window.is_front() {
+        return Err(Fail::new(
+            "another window came to the front, so no key was sent",
+        ));
+    }
     let down = keys.iter().map(|key| self::key(*key, false));
     let up = keys.iter().rev().map(|key| self::key(*key, true));
     send(&down.chain(up).collect::<Vec<_>>())
@@ -27,8 +37,16 @@ pub fn point_at(x: i32, y: i32) -> Result<(), Fail> {
     unsafe { SetCursorPos(x, y) }.map_err(|e| Fail::new(format!("the pointer can't be moved: {e}")))
 }
 
-/// Clicks where the pointer is.
-pub fn click() -> Result<(), Fail> {
+/// Clicks where the pointer is, if that is in this window and the window is in front.
+pub fn click(window: Window) -> Result<(), Fail> {
+    let mut at = POINT::default();
+    // SAFETY: writes into `at`.
+    let known = unsafe { GetCursorPos(&mut at) }.is_ok();
+    if !known || !window.is_front() || Window::at(at.x, at.y) != Some(window) {
+        return Err(Fail::new(
+            "another window came to the front or under the pointer, so no click was sent",
+        ));
+    }
     send(&[
         mouse(MOUSEINPUT {
             dwFlags: MOUSEEVENTF_LEFTDOWN,
@@ -41,9 +59,15 @@ pub fn click() -> Result<(), Fail> {
     ])
 }
 
-/// An event that does nothing. After it Windows lets this program choose the window in front.
-pub fn nothing() {
-    let _ = send(&[mouse(MOUSEINPUT::default())]);
+/// Events that do nothing. After one Windows lets this program choose the window in front. The second one is a key that
+/// no keyboard has and no program knows (0xE8, "unassigned").
+pub fn nothing(with_a_key: bool) {
+    let none = VIRTUAL_KEY(0xe8);
+    let _ = if with_a_key {
+        send(&[key(none, false), key(none, true)])
+    } else {
+        send(&[mouse(MOUSEINPUT::default())])
+    };
 }
 
 pub fn pause(milliseconds: u64) {

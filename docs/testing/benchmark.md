@@ -9,21 +9,28 @@ The kit compares **Bex**, **File Explorer** and, if the person names them, other
 ## The rules
 
 1. **One yardstick for every program.** Every compared number is taken from outside the program. On the screen: from the
-   input that starts an action, or the creation of the process, to pixels on the screen. Without a window: from the
-   creation of a process to its end. Bex writes times into its own log; `results.md` shows them in rows of their own,
-   marked "only to compare", and never instead of a measured number. It writes them when it draws the next picture, so its
-   log can be later than the screen by up to one picture of the display (17 ms at 60 Hz).
-2. **Nobody asks a program for its elements during a run.** Accessibility interfaces (UI Automation) slow programs down,
-   each one differently, so none is used, for Explorer neither. Windows are found by process and handle and driven with
-   keys and clicks. Before the measurements the kit asks Explorer through its own scripting objects to show the test
-   folders in Details view, sorted by name, and where its column headers are. After a click on a header it asks which
-   column the list is sorted by. No such question is asked while a clock runs.
-3. **Taking turns.** Within a round every program is measured once, and the order is reversed from round to round, so that
-   a warmer file cache or a warmer processor favours nobody.
-4. **Eight runs.** The first one warms everything up and is shown apart. The table shows the median, the lowest and the
-   highest of the other seven, and `results.json` has every single one. A program that needs more than 20 seconds for one
-   run gets three runs instead of seven, and the table says so. A quick run (`--quick`) has three runs for everything,
-   smaller files, no start with 1,000 files and no folder of 10,000 files. It says so at the top and is not for publishing.
+   input that starts an action, or the request to Windows to start the program, to pixels on the screen. Without a window:
+   from the creation of a process to its end. The exceptions are named where they are: Explorer says nothing when it has
+   made a zip, so the kit looks for the end, and Bex writes times into its own log, which `results.md` shows in rows of their
+   own, marked "only to compare", and never instead of a measured number. It writes them when it draws the next picture, so
+   its log can be later than the screen by up to one picture of the display (17 ms at 60 Hz).
+2. **The kit asks no program for its elements.** Accessibility interfaces (UI Automation) slow programs down, each one
+   differently, so the kit uses none, for Explorer neither. Windows are found by process and handle and driven with keys and
+   clicks. Whether something else on the PC does (a screen reader, an automation tool) is asked before and after the run,
+   stands among the facts, and gives a warning. Before the measurements the kit asks Explorer through its own scripting
+   objects to show the test folders in Details view, sorted by name, not grouped, and where its column headers are. After every
+   run it asks which view the window really had; a run with another view has failed. No such question is asked while a clock
+   runs.
+3. **Taking turns.** Within a round every program is measured once. The order moves on from round to round, so that in the
+   eight counted rounds each of two (or four) programs has every place equally often, and each of three two or three times.
+   `results.json` has the place of every run. Doing nothing takes turns as well. The one exception is Explorer's memory
+   (below).
+4. **Nine runs.** The first one warms everything up and is shown apart. The table shows the median, the lowest and the highest
+   of the other eight, and `results.json` has every single one. If one engine needs more than 20 seconds for a run, all
+   engines of that table get four counted runs, and the table says so. A quick run (`--quick`) has four counted runs for
+   everything, smaller files and no folder of 10,000 files. It says so at the top and is not for publishing. A row whose
+   highest run is more than one and a half times its lowest is marked "unsteady", and the short table at the top of the
+   results then names no winner; neither does it when the ranges of two programs overlap.
 5. **Every scenario is in the results**, also where Bex is slower and where a program failed. A failed run is written as
    "failed" with the reason and never left out silently. If one part can't be measured at all, that is written too and the
    others still have their turn.
@@ -31,27 +38,37 @@ The kit compares **Bex**, **File Explorer** and, if the person names them, other
 ## How the screen is read
 
 The kit covers the desktop with a plain grey sheet and puts every measured window at the same place with the same size
-(1240 x 820 pixels at a scale of 100%, or what fits on the screen). In the middle of the list it watches one rectangle, the
-same for all programs (440 x 320 pixels at 100%). It copies that rectangle from the screen with `BitBlt`, compares it with the
-copy before, and starts again at once. The column headers, the scroll bar, the navigation pane and the status bar are
-not in it. Explorer is brought there by closing a window of its own at that place, because it opens the next one where the last one
-was. Where it does not do that, the kit moves each new window as soon as it is on the screen, and the results say so.
-The programs have columns of different widths, so the rectangle shows icons and names in Bex, and the end of the names,
-dates and types in Explorer. It is the same rows of the same files in both.
+(1240 x 820 pixels at a scale of 100%, or what fits on the screen). In the list it watches one rectangle (440 x 320 pixels at
+100%), of the same size and at the same height in all programs, at the left end of the list, where the icons and the names
+are. It copies that rectangle from the screen with `BitBlt`, compares it with the copy before, and starts again at once. The
+column headers, the scroll bar, the navigation pane and the status bar are not in it. Explorer is brought there by closing a
+window of its own at that place, because it opens the next one where the last one was. Where it does not do that, the kit
+moves each new window as soon as it is on the screen, and the results say so.
 
-- **The clock starts** right before `SendInput` sends the key or the click, or right before `CreateProcess`.
+Before every key and click the kit looks whether the measured window is in front, and sends nothing if it is not. With every
+change of the picture it looks whose window is at the corners and in the middle of the rectangle. If that is ever another one
+than the measured, the run has failed and no picture of it is kept.
+
+- **The clock starts** right before `SendInput` sends the key or the click, or right before Windows is asked to start the
+  program. A look at the screen comes back in step with the display, so there is a wait by chance, up to one picture long,
+  between the last look and the input: a person's key comes at any moment too.
 - **First rows** is the first copy with rows in it: at least one pixel in 200 differs clearly from its left neighbour. An
   empty list, a white window and a window that is still fading in have no such edges. Before an action the rectangle is
   empty, because the parent folder has only three rows, above it.
   They are rows with real names, but in a large folder not yet the right ones: both Bex and Explorer were seen to show what the
-  disk gives first and to put the list in order when they have all of it. The ordered list is "settled".
+  disk gives first and to put the list in order when they have all of it. The ordered list is "settled", and that is the number
+  to quote.
+- **Rows fully visible** (for a start) is the first copy in which the text is as strong as in the last one (the difference
+  between neighbouring pixels that one pixel in 200 exceeds is within 5%). A new window fades in, and its first rows are so
+  faint that nobody could read them.
 - **First change** (for sorting) is the first copy that differs from the one before the click.
 - **Settled** is the last copy that differed, after which nothing changed for 1,000 ms. These 1,000 ms are not in the number.
-  When a program starts, its window fades in, and the end of that is in the number, for all programs.
-- A time is taken when a copy is complete. So a number is never too small, and too large by at most one look. The table has
-  the usual time between two looks and the longest one of the scenario ("looked every"). Windows itself shows a new
-  picture only as often as the display refreshes; the refresh rate is among the facts about the computer. Differences
-  smaller than one look or one picture of the display mean nothing.
+  For a start this is called "last change", because it is mostly the end of the fade, an animation of Windows, and not of the
+  program's work.
+- A time is taken when a copy is complete, so it can be too large by one look. It can also be too small by about one picture:
+  the copy is what Windows has put together, a moment before the display shows it. The table has the usual time between two
+  looks and the longest one of the scenario ("looked every"), and a "±" beside every time under 100 ms. Differences smaller
+  than one look or one picture of the display mean nothing, and no factor should be computed from such short times.
 
 The pictures of what counted as "first" and "settled" in the first counted round are beside the results, for the start with
 the largest folder, for every folder that was opened, and for sorting.
@@ -60,15 +77,16 @@ the largest folder, for every folder that was opened, and for sorting.
 
 | Scenario | What happens | What the file cache holds |
 | --- | --- | --- |
-| Starting in a folder (1,000 and 100,000 files) | Bex: `bex.exe <folder>`. Explorer: Windows is asked to open the folder (`ShellExecute`), as by a double click on a shortcut to it, which opens a new window. To first rows, to settled | Programs and folder are in memory |
-| First start after a restart (`--first-start`) | The same once, right after the person restarted the PC. The folder is made just before, the programs have not been read | Programs cold, folder warm |
-| Memory | 3 seconds after the start with 100,000 files is settled | |
+| Starting in a folder (1,000 and 100,000 files) | Windows is asked with `ShellExecuteEx`, as by a double click on a shortcut: to start `bex.exe <folder>`, or to open the folder, which gives a new window of Explorer. To first rows, to rows fully visible, to the last change | Programs and folder are in memory |
+| First start after a restart (`--first-start`) | The same once, right after the person restarted the PC, in an order left to chance. The kit moves Explorer's window to the common place as soon as it is there | Bex cold, folder warm. Explorer's process has been running since the sign-in |
+| Memory | About 3 seconds after the list of 100,000 files is settled. Bex: in every run of the start. Explorer: once, see below | |
 | Opening a folder (1,000, 10,000, 100,000 files) | In a window that is open: the folder is selected in its parent, Enter is sent. Back with Alt+Up, not measured | Warm |
-| Sorting 100,000 files | A click on the header Size, then Date modified, then Name | Both programs have the list in memory |
-| Doing nothing | The window with 100,000 files is in front. Processor cycles of the program in pieces of 10 seconds, one after the other, turned into milliseconds with the speed of a busy loop on the same PC | |
-| Copying, and deleting for good | 5,000 files of 1 to 16 KB in 50 folders, and one file of 1,024 MB with random bytes | What is read is in memory |
-| Extracting and making a zip | 2,000 text files of 1 to 16 KB, and one text file of 256 MB. The zips that are extracted are made by Windows' `tar.exe` | What is read is in memory |
-| On a network share (`--share`) | Opening 1,000 and 10,000 files, copying to the share, deleting there | The folders were just made from this PC |
+| Sorting 100,000 files | A click on the header Size, then Date modified, then Name. Explorer is asked afterwards which column it is sorted by. Bex is not asked: its three lists must differ from each other and each be the same in every run, and pictures with the headers are kept | Both programs have the list in memory |
+| Doing nothing | Every program has a window with 100,000 files. Each comes to the front in turn; two seconds later its processor cycles are counted for 7.5 seconds, eight times, and turned into milliseconds with the speed of a busy loop on the same PC | |
+| Copying | 5,000 files of 1 to 16 KB in 50 folders, and one file of 512 MB with random bytes | What is read is in memory, but see "One large file" |
+| Deleting for good | The copies of the 5,000 files | Warm |
+| Extracting and making a zip | 1,000 text files of 1 to 16 KB, and one text file of 128 MB. The zips that are extracted are made by Windows' `tar.exe` | What is read is in memory |
+| On a network share (`--share`) | Opening 1,000 and 10,000 files, copying to the share, deleting there | Not known. Windows keeps the list of a folder on a server for ten seconds by default, so twelve seconds pass before the same folder is opened again |
 
 In `--small` runs the large file has 256 MB and the zips have 1,000 files and 64 MB; in quick runs 2,000 files and 256 MB are
 copied, the zips have 500 files and 32 MB, and doing nothing is counted in pieces of 4 seconds. The titles in the results
@@ -86,21 +104,42 @@ all of them. After every run the kit counts files and bytes, and a run in which 
 | Explorer's engine | `IFileOperation`, without progress window and questions | the same | `IFileOperation` out of the zip folder, as when files are dragged out of a zip | the zip folder (`CopyHere`), as when files are dropped on a zip |
 | Reference | `robocopy /E /MT:8` | `rd /s /q` | `tar.exe -xf` | `tar.exe -a -cf` |
 
-Bex's engine here is the code built into the kit, from the commit that the kit was built from. It is the same code as in
-`bex.exe` of that commit, not the `bex.exe` in the folder.
+Bex's engine here is the code built into the kit, from the commit that the results name. It is the same code as in a
+`bex.exe` of that commit, and not the `bex.exe` in the folder. The rows are called "Bex's engine (in this kit)".
+
+Each run also starts and ends a process. How much that is stands in the table of the small files: the same engine copies an
+empty folder in every round. A person who copies something in Explorer or in Bex does not wait for it, because the program
+is already there. So the shorter a time is, the less it says. That is why deleting one large file is not in the results: the
+number would be the start of a process.
 
 Explorer's zip folder does its work after it has been asked and says nothing at the end. Its number for making a zip ends when
-the zip is in its place with all its entries, looked at every 5 ms. It shows a small progress window that cannot be turned off. "Compress to" in the menu of Windows 11 24H2
+the kit sees the zip in its place with all its entries. It looks every 5 ms and wants the same twice, so up to 10 ms are the
+kit's own. The files are counted, and the empty zip is made, before the clock starts. It shows a small progress window that cannot be turned off. "Compress to" in the menu of Windows 11 24H2
 uses another engine, which is not measured.
+
+### One large file
+
+Engines do not mean the same by "done". Bex's engine goes around the file cache for files from 256 MB on, on local disks: it
+reads from the disk and writes to it, so at its end the file is there. `robocopy` copies through memory and can end while most
+of the file is still on its way; with `/J` it goes around the cache as well, so there are two rows of it. What Explorer's
+engine does was not looked into. So the table has two numbers: to the end of the engine, and until the data is on the disk.
+For the second one the kit opens the copy right after the engine has ended, has Windows write what is still in memory
+(`FlushFileBuffers`), and adds that time. The second number is the fair one.
 
 ### Memory and processor time of File Explorer
 
-Explorer's windows live in the process `explorer.exe` that is also the desktop and the taskbar. The results therefore have the
-whole process and, beside it, how much larger it became since just before the window was opened. Neither is the "true" memory of
-one window. The whole process also keeps what was done since the person signed in, earlier runs of this kit too: in a test VM
-it went from 209 MB to 412 MB between two runs. So the README asks for a restart before a run that is to be published.
+Explorer's windows live in the process `explorer.exe` that is also the desktop and the taskbar, and that process keeps part of
+the memory of every window it ever had. In a test VM it grew by about 12 MB with each window that the kit opened, and its
+growth by one window was 37 MB for a rested process and 12 MB right after another window had been closed. So a median of eight
+such readings would measure the kit. Explorer is therefore read once in a run of the kit, as the first thing: without any
+window, and then with its first one, which shows the 100,000 files. The results have the whole process and the growth. Neither
+is the "true" memory of one window. Whoever wants more readings restarts the PC and runs the kit again.
 
-For the processor time there is a row with the same process while no Explorer window is open. If a person has set "Launch
+Memory on the graphics card is in neither number. On many PCs it is ordinary memory. Bex draws everything through Direct3D, so
+its true use is higher than its number.
+
+For the processor time there is a row with Explorer's process while Bex's window is in front of Explorer's, and a note with what
+the process did before the kit had opened any window. If a person has set "Launch
 folder windows in a separate process", the process is the one that the window lives in. Bex is one program with one window,
 and everything it starts itself is counted.
 
@@ -123,16 +162,27 @@ The antivirus of the PC stays as it is, as it would be for a person.
   in the first run at most.
 - **Bex starts, Explorer opens a window.** Explorer runs all the time. The comparison is what a person waits for, not how
   much work each one does.
-- **A finished copy** may still be on its way from memory to the disk, for every engine.
+- **Many small copies** may still be on their way from memory to the disk when an engine ends, for every engine.
+- **Idle time in a test VM.** The tools that drive the project's test VMs ask the window in front for its elements every few
+  seconds. That is in every idle number from such a VM, so none of them should be quoted.
 - **Only what is named here** was compared. A folder of pictures, a slow server, a hard disk or a busy PC can turn out differently.
 
 ## Repeating a run
 
 The kit is a folder with `BexBench.exe`, `Run benchmark.cmd` and `README.txt`; `bex.exe` is copied into it. A normal run takes
-about 15 minutes. `BexBench.exe --help` lists the options. The versions and SHA-256 sums of `bex.exe` and of the kit are
+15 to 20 minutes. `BexBench.exe --help` lists the options. The versions and SHA-256 sums of `bex.exe` and of the kit are
 in the results.
 
 To build the kit: `tools/bench-kit` on the Mac. The tests that belong to it: `cargo test -p bex-bench`.
+
+## What is not measured
+
+- Deleting one large file, and Explorer's memory more than once in a run: they could not be made fair (above).
+- Graphics memory.
+- Scrolling, finding a name, the size of a folder tree, and previews.
+- "Compress to" in the menu of Windows 11 24H2.
+
+`results.md` lists them too, with what the person left out by an option.
 
 ## What it leaves behind
 

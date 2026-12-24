@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the benchmark kit and puts it together: BexBench.exe, "Run benchmark.cmd" and README.txt.
+# Builds the benchmark kit and puts it together: BexBench.exe, the files to double click, README.txt and Method.txt.
 #
 #   tools/bench-kit           both kits: ~/.cache/bex/bench/BexBench-x64/ with a zip beside it, for real PCs,
 #                             and ~/.cache/bex/bench/BexBench-arm64/ for the test VMs
@@ -9,6 +9,10 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 SOURCE="crates/bex-bench/kit"
+# The results name the commit, because the kit has Bex's engine for copying and zips inside.
+BEX_BENCH_COMMIT="$(git rev-parse --short=12 HEAD)"
+[ -z "$(git status --porcelain -uno)" ] || BEX_BENCH_COMMIT="$BEX_BENCH_COMMIT with changes"
+export BEX_BENCH_COMMIT
 for KIND in ${1:-x64 arm64}; do
   TO="$HOME/.cache/bex/bench/BexBench-$KIND"
   if [ "$KIND" = x64 ]; then
@@ -22,9 +26,10 @@ for KIND in ${1:-x64 arm64}; do
   mkdir -p "$TO"
   cp "$HOME/.cache/bex/out/bench-$KIND/BexBench.exe" "$TO/"
   # Windows' own line ends, for the Command Prompt and for old editors.
-  for FILE in "Run benchmark.cmd" README.txt; do
+  for FILE in "Run benchmark.cmd" "Quick look.cmd" README.txt; do
     sed 's/$/\r/' "$SOURCE/$FILE" > "$TO/$FILE"
   done
+  sed 's/$/\r/' docs/testing/benchmark.md > "$TO/Method.txt"
   if [ "$KIND" = x64 ]; then
     python3 -I - "$TO/BexBench.exe" "$HOME" <<'CHECK'
 import os, re, struct, sys
@@ -51,5 +56,6 @@ if any(re.match('vcruntime|msvcp|ucrtbase|api-ms-win-crt', dll) for dll in dlls)
 CHECK
   fi
   (cd "$(dirname "$TO")" && rm -f "BexBench-$KIND.zip" && zip -qrX "BexBench-$KIND.zip" "BexBench-$KIND" -x '*/bex.exe' '*/results/*')
+  (cd "$(dirname "$TO")" && shasum -a 256 "BexBench-$KIND.zip" "BexBench-$KIND/BexBench.exe" | tee "BexBench-$KIND.sha256")
   echo "$TO"
 done

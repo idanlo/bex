@@ -15,6 +15,24 @@ pub struct Report {
     pub computer: Vec<Fact>,
     pub conditions: Vec<Fact>,
     pub scenarios: Vec<Scenario>,
+    /// What a reader might look for here, and why it is not here.
+    pub not_measured: Vec<String>,
+}
+
+/// When a run had its turn.
+#[derive(Clone, Copy, Debug)]
+pub struct Turn {
+    pub warm_up: bool,
+    /// First, second, third in its round.
+    pub place: usize,
+}
+
+/// A line of the short table at the top: which row of Bex stands beside which row of Explorer.
+#[derive(Clone, Serialize)]
+pub struct Line {
+    pub task: String,
+    pub bex: (String, String),
+    pub explorer: (String, String),
 }
 
 #[derive(Clone, Serialize)]
@@ -43,6 +61,7 @@ pub struct Scenario {
     pub unit: Unit,
     pub rows: Vec<Row>,
     pub notes: Vec<String>,
+    pub summary: Vec<Line>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -62,6 +81,8 @@ pub struct Row {
     pub first_run: Option<f64>,
     /// In the order in which they ran.
     pub runs: Vec<f64>,
+    /// For each of `runs`: whether the program was first, second or third in that round.
+    pub places: Vec<usize>,
     pub median: Option<f64>,
     pub lowest: Option<f64>,
     pub highest: Option<f64>,
@@ -71,6 +92,8 @@ pub struct Row {
     pub looked_every: Option<f64>,
     /// The longest time between two looks in any run.
     pub longest_gap: Option<f64>,
+    #[serde(skip)]
+    looks: Vec<f64>,
 }
 
 impl Row {
@@ -83,12 +106,13 @@ impl Row {
     }
 
     /// Adds a run. The first one is the warm-up.
-    pub fn add(&mut self, warm_up: bool, value: f64) {
-        if warm_up {
+    pub fn add(&mut self, turn: Turn, value: f64) {
+        if turn.warm_up {
             self.first_run = Some(value);
             return;
         }
         self.runs.push(value);
+        self.places.push(turn.place);
         let mut sorted = self.runs.clone();
         sorted.sort_by(f64::total_cmp);
         self.median = median(&sorted);
@@ -97,12 +121,60 @@ impl Row {
     }
 
     pub fn looked(&mut self, every: f64, longest: f64) {
-        self.looked_every = Some(self.looked_every.map_or(every, |old| (old + every) / 2.0));
+        self.looks.push(every);
+        self.looks.sort_by(f64::total_cmp);
+        self.looked_every = median(&self.looks);
         self.longest_gap = Some(self.longest_gap.map_or(longest, |old| old.max(longest)));
     }
 
     pub fn fail(&mut self, why: &str) {
         self.failed.push(why.into());
+    }
+
+    /// The runs differ too much for their middle to say anything: the highest is more than one and a half times the
+    /// lowest, beyond what two looks at the screen explain.
+    fn is_unsteady(&self) -> bool {
+        match (self.lowest, self.highest) {
+            (Some(low), Some(high)) => {
+                high > low * 1.5 + 2.0 * self.looked_every.unwrap_or(1.0) && self.runs.len() > 1
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Row {
+    /// How far a short time from the screen may be off.
+    fn about(&self) -> String {
+        match (self.median, self.looked_every) {
+            (Some(median), Some(every)) if median < 100.0 => format!(" \u{b1} {every:.0}"),
+            _ => String::new(),
+        }
+    }
+}
+
+/// What the numbers of two programs allow to say, for the short table.
+fn verdict(bex: &Row, explorer: &Row) -> &'static str {
+    let (Some(a), Some(b)) = (bex.median, explorer.median) else {
+        return "failed, see below";
+    };
+    if bex.is_unsteady() || explorer.is_unsteady() {
+        return "too unsteady to compare";
+    }
+    let range = |row: &Row| (row.lowest.unwrap_or(0.0), row.highest.unwrap_or(0.0));
+    let ((low, high), (other_low, other_high)) = (range(bex), range(explorer));
+    let look = bex
+        .looked_every
+        .unwrap_or(0.0)
+        .max(explorer.looked_every.unwrap_or(0.0));
+    if low <= other_high && other_low <= high {
+        "the ranges overlap: no clear difference"
+    } else if (a - b).abs() < look {
+        "less than one look at the screen apart"
+    } else if a < b {
+        "Bex lower"
+    } else {
+        "File Explorer lower"
     }
 }
 
@@ -152,7 +224,7 @@ impl Report {
                 *note = private.clean_folders(note);
             }
         }
-        for warning in &mut self.warnings {
+        for warning in self.warnings.iter_mut().chain(&mut self.not_measured) {
             *warning = private.clean_folders(warning);
         }
     }
@@ -170,11 +242,21 @@ impl Report {
         }
         let _ = writeln!(
             out,
-            "Every time is measured from outside the program, in the same way for all: from a key, a click or the \
-             creation of the process to pixels on the screen, or from the creation of a process to its end. \
-             `median` is the middle of the runs, `lowest` and `highest` are the outermost. `first run` warms \
-             everything up and is in none of them. Smaller is better everywhere.\n"
+            "Every compared time is taken from outside the program: from a key, a click or the request to start it to \
+             pixels on the screen, or from the creation of a process to its end. Two exceptions: the rows of Bex's \
+             own log, which are marked and only there to compare, and Explorer making a zip, whose end the kit has to \
+             look for (it is said there). `median` is the middle of the runs, `lowest` and `highest` are the outermost. \
+             `first run` warms everything up and is in none of them. Smaller is better everywhere.\n"
         );
+        let _ = writeln!(
+            out,
+            "**How exact.** The screen is looked at again and again; `looked every` is the usual time between two looks \
+             and the longest one. A time from the screen can be off by about one look and one picture of the display, so \
+             smaller differences mean nothing, and no factor (\"so many times faster\") should be computed from a time \
+             under 100 ms: those have a \u{b1} beside them. `unsteady` stands beside a row whose highest run is more \
+             than one and a half times its lowest. Don't quote such a row.\n"
+        );
+        self.write_summary(&mut out);
         for (title, facts) in [
             ("The computer", &self.computer),
             ("The run", &self.conditions),
@@ -188,16 +270,68 @@ impl Report {
         for scenario in &self.scenarios {
             scenario.write(&mut out);
         }
+        if !self.not_measured.is_empty() {
+            let _ = writeln!(out, "## Not measured\n");
+            for what in &self.not_measured {
+                let _ = writeln!(out, "- {what}");
+            }
+        }
         out
+    }
+
+    /// One line for each task, medians only.
+    fn write_summary(&self, out: &mut String) {
+        if self.scenarios.iter().all(|one| one.summary.is_empty()) {
+            return;
+        }
+        let _ = writeln!(
+            out,
+            "## In short\n\nMedians. What each number means, all runs and the other programs are below.\n\n\
+             | Task | Bex | File Explorer | |\n| --- | ---: | ---: | --- |"
+        );
+        for scenario in &self.scenarios {
+            let find = |(program, what): &(String, String)| {
+                let mut rows = scenario.rows.iter();
+                rows.find(|row| row.program == *program && row.what == *what)
+            };
+            let number = |row: &Row| {
+                row.median.map_or("failed".into(), |median| {
+                    format!("{}{} {}", show(median), row.about(), scenario.unit.name())
+                })
+            };
+            for line in &scenario.summary {
+                let (bex, explorer) = (find(&line.bex), find(&line.explorer));
+                let _ = writeln!(
+                    out,
+                    "| {} | {} | {} | {} |",
+                    cell(&line.task),
+                    bex.map_or("-".into(), number),
+                    explorer.map_or("-".into(), number),
+                    match (bex, explorer) {
+                        (Some(bex), Some(explorer)) if scenario.unit == Unit::Milliseconds =>
+                            verdict(bex, explorer),
+                        (Some(_), Some(_)) => "see the notes there",
+                        _ => "not measured",
+                    }
+                );
+            }
+        }
+        out.push('\n');
+    }
+}
+
+impl Unit {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Milliseconds => "ms",
+            Self::Megabytes => "MB",
+        }
     }
 }
 
 impl Scenario {
     fn write(&self, out: &mut String) {
-        let unit = match self.unit {
-            Unit::Milliseconds => "ms",
-            Unit::Megabytes => "MB",
-        };
+        let unit = self.unit.name();
         let _ = writeln!(out, "## {}\n", self.title);
         let _ = writeln!(out, "**Done means:** {}\n", self.done_means);
         if !self.file_cache.is_empty() {
@@ -215,7 +349,12 @@ impl Scenario {
                 _ => "-".into(),
             };
             let middle = match row.median {
-                Some(median) => format!("**{}**", show(median)),
+                Some(median) => format!(
+                    "**{}**{}{}",
+                    show(median),
+                    row.about(),
+                    if row.is_unsteady() { " unsteady" } else { "" }
+                ),
                 None if row.failed.is_empty() => "-".into(),
                 None => format!("failed: {}", cell(&row.failed[0])),
             };
@@ -353,9 +492,10 @@ mod tests {
     #[test]
     fn the_first_run_stands_apart() {
         let mut row = Row::new("Bex", "first rows");
-        row.add(true, 900.0);
+        let turn = |warm_up| Turn { warm_up, place: 1 };
+        row.add(turn(true), 900.0);
         for value in [30.0, 10.0, 20.0, 40.0] {
-            row.add(false, value);
+            row.add(turn(false), value);
         }
         assert_eq!((row.first_run, row.median), (Some(900.0), Some(25.0)));
         assert_eq!((row.lowest, row.highest), (Some(10.0), Some(40.0)));
@@ -370,7 +510,11 @@ mod tests {
         };
         scenario.row("Bex", "sorted").fail("no window");
         scenario.row("Bex", "sorted").fail("no window");
-        scenario.row("Explorer", "sorted").add(false, 1234.4);
+        let turn = Turn {
+            warm_up: false,
+            place: 2,
+        };
+        scenario.row("Explorer", "sorted").add(turn, 1234.4);
         assert_eq!(scenario.rows.len(), 2);
         let report = Report {
             scenarios: vec![scenario],
@@ -385,6 +529,31 @@ mod tests {
             "{}",
             report.to_json()
         );
+    }
+
+    #[test]
+    fn the_short_table_claims_no_more_than_the_runs() {
+        let row = |values: &[f64]| {
+            let mut row = Row::new("x", "y");
+            for value in values {
+                let turn = Turn {
+                    warm_up: false,
+                    place: 1,
+                };
+                row.add(turn, *value);
+            }
+            row
+        };
+        let steady = row(&[100.0, 110.0, 105.0]);
+        assert_eq!(verdict(&steady, &row(&[200.0, 210.0])), "Bex lower");
+        assert_eq!(verdict(&steady, &row(&[50.0, 55.0])), "File Explorer lower");
+        assert!(verdict(&steady, &row(&[108.0, 120.0])).contains("overlap"));
+        assert!(verdict(&steady, &row(&[200.0, 900.0])).contains("unsteady"));
+        assert!(verdict(&steady, &row(&[])).contains("failed"));
+        let mut short = row(&[18.0, 19.0]);
+        short.looked(16.7, 30.0);
+        assert_eq!(short.about(), " \u{b1} 17");
+        assert_eq!(steady.about(), "", "not from the screen");
     }
 
     #[test]

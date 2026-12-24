@@ -157,8 +157,39 @@ impl List {
                 self.view.SetSortColumns(&[by_name]).map_err(failed)?;
                 changed = true;
             }
+            if self.is_grouped()? {
+                self.view
+                    .SetGroupBy(&PROPERTYKEY::default(), true)
+                    .map_err(failed)?;
+                changed = true;
+            }
         }
         Ok(changed)
+    }
+
+    fn is_grouped(&self) -> Result<bool, Fail> {
+        let mut key = PROPERTYKEY::default();
+        // SAFETY: writes the key of the column it is grouped by, and an empty one for none.
+        unsafe { self.view.GetGroupBy(&mut key, None) }.map_err(failed)?;
+        Ok(key != PROPERTYKEY::default())
+    }
+
+    /// Whether it shows what every other program shows: Details view, sorted by name, not grouped. Asked after each run.
+    pub fn is_details_by_name(&self) -> Result<(), Fail> {
+        // SAFETY: a call on an interface that we hold.
+        let mode = unsafe { self.view.GetCurrentViewMode() }.map_err(failed)?;
+        let wrong = if mode != FVM_DETAILS.0 as u32 {
+            "not in Details view"
+        } else if self.sorted_by()? != (Some(Column::Name), true) {
+            "not sorted by name"
+        } else if self.is_grouped()? {
+            "in groups"
+        } else {
+            return Ok(());
+        };
+        Err(Fail::new(format!(
+            "File Explorer showed the test folder {wrong}, so this run can't be compared"
+        )))
     }
 
     /// The column it is sorted by, if it is one of ours, and whether that is upwards.

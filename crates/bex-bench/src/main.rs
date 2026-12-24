@@ -48,17 +48,17 @@ impl Fail {
 }
 
 const HELP: &str = "\
-Compares Bex with File Explorer on this PC. Without options: a normal run, about 15 minutes.
+Compares Bex with File Explorer on this PC. Without options: a normal run, 15 to 20 minutes.
 
-  --quick               a short run, about 5 minutes. For a first look, not for publishing
-  --small               smaller files to copy and pack: needs 1.7 GB of free disk instead of 4.7 GB
+  --quick               a short run. For a first look, not for publishing
+  --small               smaller files to copy and pack: needs 1.8 GB of free disk instead of 2.8 GB
   --bex FILE            bex.exe, if it is not beside this program or one folder up
   --data FOLDER         where the test data goes: into a new folder \"BexBench\" in there. It is removed at the end.
                         Without it: %LOCALAPPDATA%\\BexBench
   --share FOLDER        also measure on this network folder: \\\\server\\share\\folder. The kit makes a folder
                         \"BexBench\" in it and removes it at the end
   --also \"NAME=FILE\"    also measure another explorer: start with a folder, memory, doing nothing. Repeatable
-  --results FOLDER      where the results go. Without it: into the folder of the test data
+  --results FOLDER      where the results go. Without it: into \"results\" beside this program
   --first-start         right after a restart of the PC: only the first start of each program
   --only LIST           only these parts, with commas: start, open, sort, idle, copy, zip, share
   --clean               only remove what an earlier run may have left behind
