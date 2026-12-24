@@ -60,35 +60,14 @@ impl Shell for Unsupported {
     }
 }
 
-impl Clipboard for Unsupported {
-    fn has_files(&self) -> bool {
-        false
-    }
-    fn set_files(&self, _: Owner, _: &FilesOnClipboard) -> Result<()> {
-        no()
-    }
-    fn files(&self, reply: Reply<Option<FilesOnClipboard>>) {
-        reply(no());
-    }
-    fn files_were_moved(&self, reply: Reply<()>) {
-        reply(no());
-    }
-    fn on_change(&self, _: Changed) -> Result<Registration> {
-        no()
-    }
-}
-
 impl DragDrop for Unsupported {
     fn accept_drops(&self, _: Owner, _: DropHandler) -> Result<Registration> {
         no()
     }
-    fn drag(
-        &self,
-        _: Owner,
-        _: &[LocalPath],
-        _: DropEffects,
-        _: Option<&DragImage>,
-    ) -> Result<DropEffects> {
+    fn start_drag(&self, _: Owner, _: Drag, _: DragDone) -> Result<()> {
+        no()
+    }
+    fn drag(&self, _: Owner, _: &Drag) -> Result<DropEffects> {
         no()
     }
 }
@@ -127,18 +106,6 @@ impl Watcher for Unsupported {
         _: &LocalPath,
         _: Box<dyn Fn(WatchEvent) + Send + Sync>,
     ) -> Result<Registration> {
-        no()
-    }
-}
-
-impl Secrets for Unsupported {
-    fn get(&self, _: &str) -> Result<Option<Secret>> {
-        no()
-    }
-    fn set(&self, _: &str, _: &Secret) -> Result<()> {
-        no()
-    }
-    fn delete(&self, _: &str) -> Result<()> {
         no()
     }
 }

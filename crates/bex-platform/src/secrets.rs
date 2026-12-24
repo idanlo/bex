@@ -29,6 +29,8 @@ impl fmt::Debug for Secret {
 /// Windows Credential Manager (terminal-s3.md, B3). All methods block for some milliseconds.
 ///
 /// A key is `s3/<connection id>`. The implementation puts `Bex/` in front of it, so that people recognize the entries.
+/// Secrets stay on this computer and are encrypted for this person. Don't use keys that differ only in upper and lower case:
+/// Windows takes them for one.
 pub trait Secrets: Send + Sync {
     /// The secret for a key. `None` if there is none.
     fn get(&self, key: &str) -> Result<Option<Secret>>;
@@ -38,6 +40,9 @@ pub trait Secrets: Send + Sync {
 
     /// Removes a secret. No error if there is none.
     fn delete(&self, key: &str) -> Result<()>;
+
+    /// The keys of all secrets, in order. For finding those whose connection is gone.
+    fn list(&self) -> Result<Vec<String>>;
 }
 
 #[cfg(test)]

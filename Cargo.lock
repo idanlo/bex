@@ -61,6 +61,7 @@ dependencies = [
  "smallvec",
  "tempfile",
  "windows",
+ "windows-core",
 ]
 
 [[package]]
