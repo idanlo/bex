@@ -579,7 +579,7 @@ impl Keeper {
             .connection(&saved)
             .and_then(|connection| self.offer(shown, &connection, &saved));
         let Some(offer) = offer else {
-            return false;
+            return self.is_mended_since(shown);
         };
         let id = self.id();
         let _checking = Checking::begin(&self.all, &id);
@@ -618,6 +618,20 @@ impl Keeper {
             self.keep_link(one);
         }
         true
+    }
+
+    /// Whether another connection has fetched what is missing above a certificate after this one was judged without it. Two
+    /// parts of the window that open the same place at once meet the server at the same time.
+    fn is_mended_since(&self, shown: &ServerCertificate) -> bool {
+        let Some(Missing::At(offer)) = shown.missing() else {
+            return false;
+        };
+        let tried = self.all.tried.lock().get(&shown.sha256).cloned();
+        shown.der() == Some(&offer.below)
+            && tried
+                .and_then(Result::ok)
+                .and_then(|one| issuer::der(&one))
+                .is_some_and(|der| self.links.has(&der))
     }
 
     fn keep_link(&self, one: FetchedCertificate) {
