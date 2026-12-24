@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Fails when a finished exe needs something that Windows 10 does not have.
+
+    tools/check-imports bex.exe [more.exe ...]        check: ends with an error and the name of what is missing
+    tools/check-imports --why bex.exe                 also list every import with the first Windows 10 that has it
+
+Windows refuses to start an exe that imports one function, or names one API set, which it lacks. No test VM shows that:
+all of them are Windows 11. So this reads the import table and compares it with tools/win10-exports.txt, what the DLLs of
+Windows 10 1809 *and* 22H2 really export. It needs no internet and nothing but Python. tools/build-win runs it on every exe.
+
+What it finds that stops the start: imports by name and by number, API sets, Common Controls 6, the lowest Windows the exe
+asks for. Names that are asked for while running (GetProcAddress) can't stop the start. Those that only Windows 11 has must
+be on the list KNOWN below, with what happens without them.
+
+What it can't find: interfaces of COM and WinRT that Windows 10 lacks, such as a newer IUISettings. Asking for one is an error
+while running, and the code there must live with it.
+
+A DLL that is not on the list yet: tools/win10-exports-make says how to add it.
+"""
+import os, re, struct, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LIST = os.path.join(HERE, 'win10-exports.txt')
+
+# Only in Windows 11, looked up while running, and somebody has seen to it that the lack does no harm.
+KNOWN = {
+    'FlsGetValue2': "Microsoft's C runtime takes FlsGetValue without it",
+    'GetTempPath2W': "Rust's standard library takes GetTempPathW without it",
+    'TryCreatePackageDependency': "Microsoft's WebView2 loader, for a runtime that came as a package; it runs on Windows 10",
+    'AddPackageDependency': 'as the one above',
+}
+
+
+class Exe:
+    def __init__(self, path):
+        self.d = d = open(path, 'rb').read()
+        pe = struct.unpack_from('<I', d, 0x3C)[0]
+        if d[:2] != b'MZ' or d[pe:pe + 4] != b'PE\0\0':
+            raise SystemExit(f'{path}: not a Windows program')
+        count, size = struct.unpack_from('<H12xH', d, pe + 6)
+        self.opt = pe + 24
+        if struct.unpack_from('<H', d, self.opt)[0] != 0x20B:
+            raise SystemExit(f'{path}: not a 64-bit program')
+        self.sections = [struct.unpack_from('<8x4I', d, self.opt + size + 40 * i) for i in range(count)]
+
+    def at(self, rva):
+        for size, start, raw_size, raw in self.sections:
+            if start <= rva < start + max(size, raw_size):
+                return rva - start + raw
+        raise SystemExit('a damaged import table')
+
+    def text(self, rva):
+        o = self.at(rva)
+        return self.d[o:self.d.index(b'\0', o)].decode('ascii', 'replace')
+
+    def table(self, directory, step, name, thunks):
+        """Imports: directory 1. Delay-loaded ones: 13, which fail at the first call and not at the start."""
+        rva = struct.unpack_from('<I', self.d, self.opt + 112 + 8 * directory)[0]
+        found = {}
+        if not rva:
+            return found
+        o = self.at(rva)
+        while (dll := struct.unpack_from('<I', self.d, o + name)[0]) != 0:
+            first = next(t for t in (struct.unpack_from('<I', self.d, o + t)[0] for t in thunks) if t)
+            names = found.setdefault(self.text(dll).lower(), set())
+            t = self.at(first)
+            while (value := struct.unpack_from('<Q', self.d, t)[0]) != 0:
+                names.add(f'#{value & 0xFFFF}' if value >> 63 else self.text((value & 0x7FFFFFFF) + 2))
+                t += 8
+            o += step
+        return found
+
+    def imports(self):
+        return self.table(1, 20, 12, (0, 16)), self.table(13, 32, 4, (16, 12))
+
+
+def read_list():
+    """exports[dll] = {name or #number: first build}, sets[contract without its last number] = dll, only11 = names."""
+    exports, sets, only11, part = {}, {}, set(), None
+    for line in open(LIST, encoding='ascii'):
+        line = line.rstrip('\n')
+        if not line or line.startswith('# '):
+            continue
+        if line.startswith('['):
+            part = line[1:-1]
+            if part.endswith('.dll'):
+                exports[part] = {}
+        elif part == 'API sets':
+            contract, dll = line.split()
+            sets[contract] = dll
+        elif line.startswith('#'):
+            # Numbers that are the same function in both versions, as ranges. When each came is not known.
+            for part_of in line.split():
+                first, _, last = part_of[1:].partition('-')
+                for number in range(int(first), int(last or first) + 1):
+                    exports[part][f'#{number}'] = 10240
+        elif part == 'only in Windows 11':
+            only11.add(line)
+        else:
+            name, _, build = line.partition(' ')
+            exports[part][name] = int(build or 10240)
+    return exports, sets, only11
+
+
+def main():
+    args = sys.argv[1:]
+    why = '--why' in args
+    paths = [a for a in args if not a.startswith('--')]
+    if not paths:
+        raise SystemExit(__doc__)
+    exports, sets, only11 = read_list()
+    bad = 0
+    for path in paths:
+        exe = Exe(path)
+        now, later = exe.imports()
+        faults, newest = [], 0
+        for table, what in ((now, 'imports'), (later, 'loads later')):
+            for dll, names in sorted(table.items()):
+                home = dll
+                if dll.startswith(('api-', 'ext-')):
+                    # The loader does not look at the last number of a contract's name.
+                    home = sets.get(dll.removesuffix('.dll').rsplit('-', 1)[0])
+                    if home is None:
+                        faults.append(f'{what} from {dll}: Windows 10 does not have this API set')
+                        continue
+                if home not in exports:
+                    faults.append(f'{what} from {dll}: this DLL is not in the list yet (see tools/win10-exports-make)')
+                    continue
+                for name in sorted(names):
+                    build = exports[home].get(name)
+                    if build is None and name.startswith('#'):
+                        faults.append(f'{what} number {name[1:]} from {dll}: not one function in Windows 10 1809 and 22H2. '
+                                      'Import it by its name')
+                        continue
+                    if build is None:
+                        faults.append(f'{what} {name} from {dll}: Windows 10 1809 or 22H2 does not have it')
+                        continue
+                    newest = max(newest, build)
+                    if why:
+                        print(f'  {dll}\t{name}\t{build}')
+        if 'TaskDialogIndirect' in now.get('comctl32.dll', ()) and b'Microsoft.Windows.Common-Controls' not in exe.d:
+            faults.append('TaskDialogIndirect needs Common Controls 6, and the manifest does not ask for them')
+        major, minor = struct.unpack_from('<HH', exe.d, exe.opt + 48)
+        if (major, minor) > (10, 0):
+            faults.append(f'the exe asks for Windows {major}.{minor}')
+        for name in sorted({m.group(1).decode() for m in re.finditer(rb'(?<![\x21-\x7e])([A-Za-z_]\w{5,60})\0', exe.d)} & only11):
+            if name not in KNOWN:
+                faults.append(f'has the name {name}, which only Windows 11 has. If it is looked up while running and '
+                              'its lack is handled, add it to KNOWN in this script and say what happens without it')
+            elif why:
+                print(f'  while running: {name}: {KNOWN[name]}')
+        count = sum(map(len, now.values()))
+        if faults:
+            bad += 1
+            print(f'BAD {path}: does not suit Windows 10')
+            for fault in faults:
+                print('    ' + fault)
+        else:
+            print(f'ok  {path}: {count} functions from {len(now)} DLLs, and the newest is of Windows 10 build {newest}')
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == '__main__':
+    main()

@@ -9,7 +9,7 @@ use alacritty_terminal::{
     term::cell::Flags,
 };
 
-use crate::text::{Text, by_row, start_of};
+use crate::text::{Lines, Text, by_row, start_of};
 
 /// Which way to go from the current match.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,26 +46,33 @@ impl Query {
         (!needle.is_empty()).then_some(Self { needle, match_case })
     }
 
-    fn read<T>(&self, text: &mut Text, term: &Term<T>, first: Line, last: Line) -> Line {
+    fn read<T>(
+        &self,
+        text: &mut Text,
+        term: &Term<T>,
+        lines: Lines,
+        first: Line,
+        last: Line,
+    ) -> Line {
         if self.match_case {
-            text.read(term, first, last, |char| char)
+            text.read(term, lines, first, last, |char| char)
         } else {
-            text.read(term, first, last, fold)
+            text.read(term, lines, first, last, fold)
         }
     }
 
     /// Where the text is on the rows of the view.
-    pub fn in_view<T>(&self, term: &Term<T>) -> Vec<(usize, Range<usize>)> {
+    pub fn in_view<T>(&self, term: &Term<T>, lines: Lines) -> Vec<(usize, Range<usize>)> {
         let (columns, mut out) = (term.columns(), Vec::new());
         let top = Line(-(term.grid().display_offset() as i32));
         let bottom = top + term.screen_lines() - 1i32;
         // A line can fill the whole history. Only so much of it can be part of a match that reaches into the view.
         let reach = self.needle.len() * 2 / columns + 1;
-        let mut line = start_of(term, top, reach);
+        let mut line = start_of(term, lines, top, reach);
         let mut text = Text::default();
         while line <= bottom {
             let last = (bottom + reach).min(term.bottommost_line());
-            line = self.read(&mut text, term, line, last);
+            line = self.read(&mut text, term, lines, line, last);
             for range in self.matches(&text.chars) {
                 let (start, end) = cells(term, &text, range);
                 for (at, range) in by_row(start, end, columns) {
@@ -82,6 +89,7 @@ impl Query {
     pub fn find<T>(
         &self,
         term: &Term<T>,
+        lines: Lines,
         from: Option<Point>,
         direction: Direction,
         stay: bool,
@@ -97,7 +105,7 @@ impl Query {
         let (mut next, mut round) = (None, None);
         let mut line = term.topmost_line();
         while line <= term.bottommost_line() {
-            line = self.read(&mut text, term, line, term.bottommost_line());
+            line = self.read(&mut text, term, lines, line, term.bottommost_line());
             for range in self.matches(&text.chars) {
                 total += 1;
                 let start = text.point(range.start);
@@ -128,11 +136,11 @@ impl Query {
     }
 
     /// How many matches there are, and which of them starts at `current`. Reads the whole history.
-    pub fn count<T>(&self, term: &Term<T>, current: Option<Point>) -> Found {
+    pub fn count<T>(&self, term: &Term<T>, lines: Lines, current: Option<Point>) -> Found {
         let (mut found, mut text) = (Found::default(), Text::default());
         let mut line = term.topmost_line();
         while line <= term.bottommost_line() {
-            line = self.read(&mut text, term, line, term.bottommost_line());
+            line = self.read(&mut text, term, lines, line, term.bottommost_line());
             for range in self.matches(&text.chars) {
                 found.total += 1;
                 if current == Some(text.point(range.start)) {

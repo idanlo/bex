@@ -10,7 +10,7 @@ use gpui::{
     RenderOnce, SharedString, Styled as _, StyledImage as _, Window, div, img, px,
 };
 
-use crate::{ActiveTheme as _, metrics};
+use crate::{ActiveTheme as _, metrics, typography::Fonts};
 
 macro_rules! icons {
     ($($(#[$doc:meta])* $name:ident = $code:literal, $glyph_name:literal;)*) => {
@@ -209,10 +209,25 @@ icons! {
 }
 
 impl IconName {
-    /// The glyph as text, for the few places that shape text themselves.
-    pub fn text(self) -> SharedString {
-        let mut buffer = [0; 4];
-        SharedString::from(self.glyph().encode_utf8(&mut buffer).to_owned())
+    /// The character in Segoe MDL2 Assets, the icon font of Windows 10. It lacks two of ours, and a missing one is an
+    /// empty box there.
+    const fn old_glyph(self) -> char {
+        match self {
+            // MoveToFolder. Not Package, which is what stands beside it for Compress.
+            Self::Extract => '\u{E8DE}',
+            // View, an open eye that isn't quite the one of Quick Look. There is none that is crossed out.
+            Self::Hide => '\u{E890}',
+            _ => self.glyph(),
+        }
+    }
+
+    /// The glyph as text for the icon font that this PC has, for the few places that shape text themselves.
+    pub fn text(self, fonts: &Fonts) -> SharedString {
+        let glyph = match fonts.has_old_icons() {
+            true => self.old_glyph(),
+            false => self.glyph(),
+        };
+        SharedString::from(glyph.encode_utf8(&mut [0; 4]).to_owned())
     }
 
     /// The size the design gives this glyph unless a control says otherwise: 12 for chevrons, 10 for the
@@ -314,7 +329,7 @@ impl RenderOnce for Icon {
                 if let Some(color) = self.color {
                     base = base.text_color(color);
                 }
-                base.child(name.text())
+                base.child(name.text(&cx.theme().fonts))
             }
             IconSource::Image(image) => base.child(
                 img(ImageSource::Render(image))
@@ -343,5 +358,28 @@ mod tests {
         }
         // The 81 of the design, `ChevronLeft` for the scrolling tab strip and `Navigation` for narrow windows.
         assert_eq!(IconName::ALL.len(), 83);
+    }
+
+    #[test]
+    fn windows_10_has_every_glyph() {
+        let list: HashSet<u32> = include_str!("icons/segoe-mdl2-assets.txt")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .flat_map(str::split_whitespace)
+            .map(|code| u32::from_str_radix(code, 16).unwrap())
+            .collect();
+        assert_eq!(list.len(), 1386);
+        let mut seen = HashSet::new();
+        for icon in IconName::ALL {
+            let glyph = icon.old_glyph();
+            assert!(
+                list.contains(&u32::from(glyph)),
+                "{icon:?} is an empty box on Windows 10: give it another glyph in `old_glyph`"
+            );
+            assert!(seen.insert(glyph), "{icon:?} repeats a glyph");
+            // Another glyph only where there has to be one.
+            let same = glyph == icon.glyph();
+            assert_eq!(same, list.contains(&u32::from(icon.glyph())), "{icon:?}");
+        }
     }
 }

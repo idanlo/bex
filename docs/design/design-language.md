@@ -369,7 +369,7 @@ Files, folders, drives and known folders always use the real shell icon for the 
 
 - Chevrons are 12 px. Caption buttons, tab close and other dismiss glyphs are 10 px.
 - Terminal, Storage, Home and Settings tabs use the glyph. Folder tabs use the shell icon of the folder. S3 tabs use Bex's bucket icon, the only custom icon, because Windows has none.
-- Windows 10 has Segoe MDL2 Assets instead. Most of these codepoints exist there too. **[inferred]** Check each one if Windows 10 is supported.
+- Windows 10 has Segoe MDL2 Assets instead. All but two of these codepoints are in Microsoft's list of that font, with the same meaning. **[source]** Where Bex finds no Segoe Fluent Icons it draws `extract` as `U+E8DE` (MoveToFolder) and `hide` as `U+E890` (View). A test holds every glyph against the list, so a new one that Windows 10 lacks needs a substitute in `IconName::old_glyph`.
 
 All 81 codepoints were compared by script with Microsoft's published list of 1,533 glyphs: code and name both match. **[source]**
 

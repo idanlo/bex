@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Makes tools/win10-exports.txt, the list that tools/check-imports checks an exe against. Needs the internet, 330 MB of
+room and some minutes. Only when a new DLL has to go on the list (add it to DLLS), or never.
+
+    tools/win10-exports-make <folder for the DLLs>
+
+It takes Microsoft's own DLLs, x64, from Microsoft's symbol server, as they were on the installation media of Windows 10
+1507, 1809 and 22H2 and of Windows 11 24H2, and writes down the names they export. winbindex.m417z.com, a public index of the
+files in Windows updates, says under which number the server keeps each. The requests hold names of Windows' files and
+nothing else. The DLLs are only read, never run, and are not put into git.
+"""
+import concurrent.futures, gzip, json, os, struct, subprocess, sys, textwrap
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DLLS = '''advapi32 bcrypt bcryptprimitives combase comctl32 crypt32 d2d1 d3d11 dcomp dwmapi dwrite dxgi gdi32 imm32
+iphlpapi kernel32 kernelbase mpr ncrypt netapi32 ntdll ole32 oleaut32 powrprof propsys psapi rstrtmgr secur32 shcore shell32
+shlwapi sspicli taskschd uiautomationcore urlmon user32 userenv uxtheme version windowscodecs winhttp winmm ws2_32
+wtsapi32'''.split()
+SETS = 'apisetschema'
+# The versions in between only say more exactly when a name came.
+BETWEEN = {'1511': 10586, '1607': 14393, '1703': 15063, '1709': 16299, '1803': 17134}
+IN_BETWEEN = ['kernel32', 'ntdll', 'user32', 'uxtheme']
+BUILDS = {'1507': 10240, **BETWEEN, '1809': 17763, '22H2': 19045, '11-24H2': 26100}
+
+
+def fetch(url, path):
+    if not os.path.exists(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        subprocess.run(['curl', '-sSfL', '-m', '600', '--retry', '3', '-o', path + '.part', url], check=True)
+        os.replace(path + '.part', path)
+    return path
+
+
+def index_of(folder, name):
+    return fetch(f'https://winbindex.m417z.com/data/by_filename_compressed/{name}.dll.json.gz', f'{folder}/index/{name}.dll.json.gz')
+
+
+def dll(folder, name, version):
+    """The oldest x64 file of this version that the server has. Of comctl32 the one with Common Controls 6."""
+    index = index_of(folder, name)
+    files = []
+    for entry in json.load(gzip.open(index)).values():
+        about = entry.get('fileInfo') or {}
+        if about.get('machineType') != 0x8664 or not about.get('timestamp') or not about.get('virtualSize'):
+            continue
+        if name == 'comctl32' and not str(about.get('version')).startswith('6.'):
+            continue
+        for update, more in entry.get('windowsVersions', {}).get(version, {}).items():
+            date = '' if update == 'BASE' else more.get('updateInfo', {}).get('releaseDate', '9')
+            files.append((date, len(files), about, update))
+    files.sort(key=lambda f: f[:2])
+    path = f'{folder}/{version}/{name}.dll'
+    for _, _, about, _ in files[:6]:
+        try:
+            fetch(f"https://msdl.microsoft.com/download/symbols/{name}.dll/{about['timestamp']:08X}{about['virtualSize']:x}/{name}.dll", path)
+        except subprocess.CalledProcessError:
+            continue
+        # Not the digest: the server's copy often has another signature. The first number is made from what the linker wrote.
+        head = open(path, 'rb').read(4096)
+        pe = struct.unpack_from('<I', head, 0x3C)[0]
+        machine, stamp, size = struct.unpack_from('<HxxI', head, pe + 4) + struct.unpack_from('<I', head, pe + 24 + 56)
+        if not any((machine, stamp, size) == (0x8664, a['timestamp'], a['virtualSize']) for _, _, a, _ in files):
+            raise SystemExit(f'{path}: not the file that the index names')
+        return path
+    raise SystemExit(f'{name}.dll of {version}: not found')
+
+
+class Dll:
+    def __init__(self, path):
+        self.d = d = open(path, 'rb').read()
+        pe = struct.unpack_from('<I', d, 0x3C)[0]
+        count, size = struct.unpack_from('<H12xH', d, pe + 6)
+        self.opt = pe + 24
+        self.sections = [struct.unpack_from('<8s4I', d, self.opt + size + 40 * i) for i in range(count)]
+
+    def at(self, rva):
+        for _, size, start, raw_size, raw in self.sections:
+            if start <= rva < start + max(size, raw_size):
+                return rva - start + raw
+        raise ValueError(hex(rva))
+
+    def text(self, rva):
+        o = self.at(rva)
+        return self.d[o:self.d.index(b'\0', o)].decode('ascii')
+
+    def exports(self):
+        """Number -> name. A function without a name is `#` and its number; one with two names has them both."""
+        rva = struct.unpack_from('<I', self.d, self.opt + 112)[0]
+        if not rva:
+            return {}
+        base, functions, names, at_functions, at_names, at_numbers = struct.unpack_from('<6I', self.d, self.at(rva) + 16)
+        places = struct.unpack_from(f'<{functions}I', self.d, self.at(at_functions))
+        numbers = struct.unpack_from(f'<{names}H', self.d, self.at(at_numbers)) if names else ()
+        texts = struct.unpack_from(f'<{names}I', self.d, self.at(at_names)) if names else ()
+        found = {base + i: () for i, place in enumerate(places) if place}
+        for number, text in zip(numbers, texts):
+            found[base + number] = found.get(base + number, ()) + (self.text(text),)
+        return {number: names or (f'#{number}',) for number, names in found.items()}
+
+    def sets(self):
+        """API sets, version 6 of the schema: name without its last number -> the DLL behind it."""
+        _, _, _, size, start = next(s for s in self.sections if s[0].rstrip(b'\0') == b'.apiset')
+        d = self.d[start:start + size]
+        version, _, _, count, entries = struct.unpack_from('<5I', d)
+        assert version == 6
+        text = lambda o, n: d[o:o + n].decode('utf-16le').lower()
+        found = {}
+        for i in range(count):
+            _, name, name_size, _, values, how_many = struct.unpack_from('<6I', d, entries + 24 * i)
+            if how_many:
+                # The last one counts for everybody but the DLLs named in the others.
+                hosts = [struct.unpack_from('<5I', d, values + 20 * j) for j in range(how_many)]
+                host = next((text(h[3], h[4]) for h in hosts if not h[2]), '')
+                if host:
+                    found[text(name, name_size).rsplit('-', 1)[0]] = host
+        return found
+
+
+def ranges(numbers):
+    """`#2-12 #14`, in lines of a readable length."""
+    runs = []
+    for number in sorted(numbers):
+        if runs and runs[-1][1] == number - 1:
+            runs[-1][1] = number
+        else:
+            runs.append([number, number])
+    return textwrap.wrap(' '.join(f'#{a}' if a == b else f'#{a}-{b}' for a, b in runs), 120, break_on_hyphens=False)
+
+
+def main():
+    if len(sys.argv) != 2:
+        raise SystemExit(__doc__)
+    folder = os.path.abspath(sys.argv[1])
+    wanted = [(n, v) for n in DLLS for v in ('1507', '1809', '22H2', '11-24H2')]
+    wanted += [(n, v) for n in IN_BETWEEN for v in BETWEEN] + [(SETS, v) for v in ('1809', '22H2')]
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        # Once each and before the DLLs, which would otherwise ask for the same one at the same time.
+        list(pool.map(lambda name: index_of(folder, name), {name for name, _ in wanted}))
+        paths = dict(zip(wanted, pool.map(lambda w: dll(folder, *w), wanted)))
+    numbers = {w: Dll(p).exports() for w, p in paths.items() if w[0] != SETS}
+    names = {w: {name for names in of.values() for name in names} for w, of in numbers.items()}
+    old, new = (Dll(paths[SETS, v]).sets() for v in ('1809', '22H2'))
+    with open(os.path.join(HERE, 'win10-exports.txt'), 'w', encoding='ascii') as out:
+        print('# Made by tools/win10-exports-make. What the DLLs of Windows 10 1809 and 22H2 (x64) both export. A number is the', file=out)
+        print('# first build of Windows 10 that has the name, where that is not 1507. 17763 can also mean one before it.', file=out)
+        print('# A line with # has the numbers that are the same function in both, for imports by number.', file=out)
+        ten = set()
+        for name in DLLS:
+            has = {v: names[name, v] for v in BUILDS if (name, v) in names}
+            print(f'\n[{name}.dll]', file=out)
+            ten |= has['1809'] | has['22H2']
+            old_numbers, new_numbers = numbers[name, '1809'], numbers[name, '22H2']
+            for line in ranges(n for n, one in old_numbers.items() if new_numbers.get(n) == one):
+                print(line, file=out)
+            for one in sorted(n for n in has['1809'] & has['22H2'] if n[0] != '#'):
+                first = next(v for v in has if one in has[v])
+                print(one if first == '1507' else f'{one} {BUILDS[first]}', file=out)
+        print('\n[API sets]', file=out)
+        for name in sorted(set(old) & set(new)):
+            print(name, new[name], file=out)
+        print('\n[only in Windows 11]', file=out)
+        eleven = set().union(*(names[n, '11-24H2'] for n in DLLS))
+        for one in sorted(n for n in eleven - ten if n[0].isalpha()):
+            print(one, file=out)
+
+
+if __name__ == '__main__':
+    main()

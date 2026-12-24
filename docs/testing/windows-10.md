@@ -1,0 +1,127 @@
+# Bex on Windows 10
+
+Some of the PCs Bex is used on run Windows 10. Every test VM is Windows 11 24H2, and none of us has seen Bex on Windows
+10. What a person has seen there, with the package of the morning of 24 December 2026: Bex starts and is used, and the bar
+at the top of the window is see-through. **Everything else on this page is a deduction**, from Microsoft's documentation,
+from Windows 10's own files, or from the source of Bex, GPUI and the crates.
+
+"Windows 10" is 22H2 here (build 19045). Version 1809 (17763, which is also LTSC 2019) is named where it differs. Older
+ones can't start Bex: `CreatePseudoConsole` came with 1809.
+
+## Ten minutes at a Windows 10 PC
+
+For somebody with a Windows 10 PC and the package. Go from the top, and stop where you like: the most important comes
+first. Write down the number of each step that goes wrong, with a photo or a screenshot (Windows+Shift+S).
+
+With the package of 24 December 2026 (its `bex.exe` is from 14:36) steps 2, 4, 6 and 12 are known to go wrong, and step 8
+where the server has a certificate of a public authority. Those were changed after it, so they are worth a look in the
+next package. All the others count in both.
+
+First press Windows+R, type `winver`, press Enter, and note the version and the build, such as "22H2, 19045.6456".
+
+| | Do this | Right | Wrong |
+| --- | --- | --- | --- |
+| 1 | Double-click `bex.exe` | A window opens. The very first time it can take 5 to 12 seconds | A box about an "entry point" that "could not be located": photograph all of it, it names what is missing |
+| 2 | Put a colourful window behind Bex and look at the bar with the tabs. Then click the window behind, and look again | Plain light grey, or nearly black in the dark theme | You see what is behind. If so: Windows Settings, Personalization, Colors, turn "Transparency effects" off, and say whether that helps |
+| 3 | Look at all the small pictures in the row of buttons above the files, and at minimize, maximize and close at the top right | Each is a picture | An empty little box, or a gap, instead of one. Which? |
+| 4 | Click a `.zip` file once, then right-click it. Look at the picture beside "Extract" | A page or folder with an arrow | An empty box |
+| 5 | Open a terminal tab, type `dir`, press Enter. Then type `ping -t localhost`, press Enter, wait a little, and close the tab while it runs | Text appears as you type, and the tab closes within a second | Nothing appears, strange characters stand in front of the line, or Bex hangs |
+| 6 | Turn the preview on (Alt+P) and click an `.html` file | The page as in a browser, exactly inside the pane | Its source text. A line below says why. Note the version of "Microsoft Edge WebView2 Runtime" in Windows Settings, Apps, or that it isn't there |
+| 7 | Click a PDF file | Its first page, sharp | Nothing, an error, or Bex closes |
+| 8 | Open an S3 location | The buckets or files | A message about the certificate: do "If S3 refuses the certificate" below |
+| 9 | Settings, About, "Copy diagnostic info", and paste it into your answer | Some lines with the version of Bex, the size of the window and the graphics card | Nothing to paste. If the line about graphics says "in software", scrolling will be slower on that PC |
+| 10 | Copy a few files, one of them read-only, to a network drive. Delete the copies, press Ctrl+Z | All arrive, the originals stay, and Ctrl+Z brings the copies back or Bex has said before that it can't | An error about a wrong parameter, or a file missing |
+| 11 | Copy one file of some GB to a network drive and back | It ends, and both have the same size | It stops, or the sizes differ |
+| 12 | In a PowerShell tab, make the window narrow, type `echo` and a text that is longer than the window. Select what it printed, copy it, and paste it into Notepad | One line | A line break where the window ended |
+| 13 | In the same tab, print many long lines (`Get-Process` with the window narrow), then make the window wider, narrower, and maximize it | The text rearranges, and you type on the last line | Rows twice, rows missing, or the place where you type is in the middle of old text |
+| 14 | Drag the window larger at its top edge, a top corner, the right edge and the bottom | The pointer turns into an arrow and the window follows | No arrow at the top, or a strip that flashes with what is behind |
+| 15 | Maximize Bex and click the close button at the very top of the screen | It closes | Nothing happens there |
+| 16 | Right-click a file, "Show more options" | The same menu as in File Explorer, with 7-Zip and the others | Another menu, an empty one, or Bex hangs |
+| 17 | While Bex is open, change Windows from light to dark, and choose another accent colour | Bex follows within a second or two | It doesn't, or only after a restart |
+
+**If S3 refuses the certificate.** Open the same address in Edge, click the lock, and look at who issued the certificate at
+the top of its path. A public name, such as DigiCert, Sectigo or GlobalSign: tell us, Bex should accept it. The company's
+own name: press Windows+R, `certlm.msc`, and look for it under Trusted Root Certification Authorities. If it isn't there,
+that is the reason, and IT can add it.
+
+**With more time**
+
+| | Do this | Right | Wrong |
+| --- | --- | --- | --- |
+| 18 | S3: add a location, type a secret key, press the eye beside it, and look at the eye | An eye | An empty box |
+| 19 | Windows+R, `charmap`, font "Segoe MDL2 Assets", tick "Advanced view", and type `E8DE`, then `E890`, at "Go to Unicode" | A page with an arrow, and an eye. (`F012` and `ED1A` show nothing on Windows 10. That is why Bex uses these two) | A box |
+| 20 | If the taskbar hides itself on that PC: maximize Bex and push the mouse against that edge | The taskbar comes up | It stays hidden |
+| 21 | Drag Bex to a second screen with another scale while an `.html` file is shown | The page stays inside its pane | It is shifted, or blank |
+| 22 | Command Prompt and PowerShell: go to another folder with `cd` | The name of the tab follows | It stays |
+
+**When the packages have them** (not in the package of 24 December 14:36):
+
+| | Do this | Right | Wrong |
+| --- | --- | --- | --- |
+| 23 | Settings, About, "Copy diagnostic info" | It says "Window background solid: Windows is older than Windows 11 22H2" | Anything else about the background |
+| 24 | Compare Bex's Pinned with Quick access in File Explorer. Pin a folder there, and click on Bex | The same folders, those with a pin mark, and the new one within two seconds | Missing ones, or folders that are only often used |
+| 25 | The same on a PC where a pinned folder is on a server that is switched off | The other pins appear | None appear |
+| 26 | Turn on "Open Bex with Win+E". Press Windows+E, and click File Explorer on the taskbar. Turn it off and do both again | With it on, Windows+E opens Bex. With it off, both open File Explorer | An error box, or File Explorer doesn't come back. We don't know yet what the taskbar button does while it is on: write it down |
+| 27 | An S3 location with a certificate that is refused: "Show certificate…", compare the SHA-256 with another PC, "Trust this certificate", restart Bex | It opens without asking again | It asks each time, or gives no reason |
+
+**Before you measure with the benchmark kit**: the build from `winver` should be 19045.3448 or higher. Below that, and on
+LTSC 2019, Windows can't say how much memory is private, and "0.0 MB private" in the table of an older kit means "not
+known". With such a kit, don't click into the black window while it runs: Windows 10 then holds the program until a key is
+pressed. The kit's branch cured both on 24 December at 16:00.
+
+## What differs, and what Bex does
+
+| Bex uses | On Windows 10 | What Bex does | Known from |
+| --- | --- | --- | --- |
+| 558 functions of 39 DLLs | All there, on 1809 too. One missing function, and Bex would not start | `tools/check-imports` compares every build with what the DLLs of 1809 and 22H2 export, and `tools/build-win` fails if one is missing | The DLLs of both, from Microsoft's symbol server |
+| Mica behind the tabs and the address | Not there before Windows 11 22H2 (22621). What isn't painted is see-through | A solid colour wherever Mica can't be. **Not in dev at 48ad915**, only on the branch of the window background. Until then: turn "Transparency effects" off | A person saw it. GPUI's `window.rs`, Microsoft's page on `DWM_SYSTEMBACKDROP_TYPE` |
+| Segoe Fluent Icons | Not installed | Segoe MDL2 Assets, chosen by asking for the font. It lacks two of 83: `Extract` and `Hide` have a substitute there, and a test holds every glyph against Microsoft's list | Microsoft's list; the fonts' own tables up to 1.78. Nobody has read the font of 22H2 (1.82) |
+| Segoe UI Variable, Cascadia Mono | Not installed | Segoe UI and Consolas, chosen the same way. 12 px text is 3 to 4 percent narrower | Microsoft's font lists; the fonts' tables |
+| WebView2, for web pages | Comes with Edge, Office or an update. A PC without internet may have none or an old one. Bex needs about version 114 (June 2023) | Shows the source of the page and says why below it. The version is in `bex.log` | Microsoft's pages on distribution and versioning; `win/webview.rs` |
+| Terminal: `CreatePseudoConsole` | The console is an older one. It ends every row it draws, says nothing of full-screen programs or the mouse, and keeps `ESC[3J` to itself | Rows that are full to the last cell are joined for copying, search and links. Asked by a sequence that the newer console sends first (`ESC[?9001h`), not by the version of Windows. The rest: next section | `conhost.exe` and its symbols of 22H2; Microsoft's source |
+| Closing a terminal | `ClosePseudoConsole` waits until the output has been read (it doesn't on 24H2) | One thread reads to the end while another closes | Documentation, source |
+| TLS for S3 | TLS 1.2 at most. A server that only speaks 1.3 can't be reached | Asks for 1.3 where Windows has it | Documentation |
+| Public root certificates | Windows, 10 and 11, puts one into the PC's store when it is first needed | Lets Windows look among those inside `crypt32.dll`, without going online (below) | `crypt32.dll` of 22H2 and 24H2 |
+| `CopyFile2` with sparse copy and compressed traffic | The first is refused, on 1809 both | Copies again without them. A sparse file arrives at its full size | `kernelbase.dll` of both |
+| Deleting with `FileDispositionInfoEx` | There | Older way where a server refuses it | Documentation, source |
+| Dark native menus | There. Not on 1809: light menus | Asks for the build number, because the function has only a number | Source |
+| Live changes of accent colour and text size | There. On 1809 one event is missing (`AnimationsEnabledChanged`), and the rest is lost with it | Optional on the branch of the window background, not in dev | Microsoft's page; `windows.ui.dll` of both |
+| Snap layouts at the maximize button, round corners, the thin line at the top edge | Not there | Nothing. That is how windows look on Windows 10 | GPUI's `events.rs`, `window.rs` |
+| HEIF, AVIF, camera RAW | Extensions from the Store, often missing | "Windows needs the … to show this file." | Source |
+
+## What stays different on Windows 10
+
+- **Full-screen and mouse programs in a terminal** (`less`, `git log`, `vim` in Linux). The wheel moves Bex's own history,
+  because the console doesn't say that such a program runs. The arrow keys and PageUp and PageDown work.
+- **Closing a Linux tab with an open editor** doesn't ask, for the same reason. For Windows programs it does, because Bex
+  finds their names.
+- `clear` in Linux doesn't empty Bex's history. The command "Clear" of Bex does.
+- **A line exactly as wide as the terminal**, such as a ruler, is always joined with the next one when it is copied. The
+  console of Windows 11 does that by itself, but not each time: measured on 24H2, `cmd` 10 times of 10, PowerShell 7 of 15.
+- On 1809 the picture of "Eject" is probably an empty box: the icon font of that time doesn't have it.
+
+Shipping Microsoft's own newer console (`conpty.dll` and `OpenConsole.exe`, MIT) would cure the first three. It is two more
+files, so it is a decision and not a fix.
+
+## How the certificate flag was looked at
+
+`third_party/schannel` had `CERT_CHAIN_DISABLE_AUTH_ROOT_AUTO_UPDATE` to stay offline. In `crypt32.dll` of 22H2
+(10.0.19041.6157) and 24H2 (10.0.26100.10248) that flag also skips the roots that are inside the file, so a server with a
+certificate of a public authority was refused on every PC where no program had met that authority. The other flag,
+`CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL`, is asked before Windows fetches the list and before it fetches a single root.
+
+On a Windows 11 24H2 (a test VM), with the flags of Bex and from PowerShell, so not by Bex itself: of the certificates of 25
+public servers, 20 were refused with the flag and all 25 accepted without it. Among the 20 were ones of GlobalSign,
+Starfield, Certum, Actalis and SSL.com. Windows' own log of DNS questions, of all programs, had no question for
+`ctldl.windowsupdate.com` in that time. The same on Windows 10 is read from its `crypt32.dll`, not run.
+
+The policy "Turn off Automatic Root Certificates Update" hides those roots from every program, also from Bex. Then the
+root has to be installed, or chosen in the S3 location.
+
+## Checking without a Windows 10 PC
+
+- `tools/check-imports <exe>` for what stops the start. It can't see interfaces of COM and WinRT that are missing: those
+  are errors while running, and the code has to live with them.
+- A Windows 11 VM that is made to use Segoe MDL2 Assets proves nothing about missing icons: Windows 11 has a newer version
+  of that font, with both of the missing ones. The test in `crates/bex-ui/src/icons.rs` is the check.
+- For the line below a web page: start Bex with `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` set to an empty folder.

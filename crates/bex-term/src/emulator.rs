@@ -20,7 +20,7 @@ use crate::{
     osc::{Mark, Piece, REST, Tap},
     palette::{Palette, Rgb},
     screen::{Cursor, CursorShape, Modes, Row, Screen, ScrollPosition, Selected},
-    text::{self, start_of, wraps},
+    text::{self, Lines, start_of, wraps},
 };
 
 /// Size of a terminal.
@@ -160,6 +160,7 @@ pub(crate) struct Emulator {
     size: Size,
     history: usize,
     windows_keys: bool,
+    lines: Lines,
     /// Nothing but empty lines so far.
     unused: bool,
     query: Option<Query>,
@@ -193,6 +194,7 @@ impl Emulator {
             size,
             history,
             windows_keys: false,
+            lines: Lines::Seen,
             unused: true,
             query: None,
             follower: 0,
@@ -215,7 +217,12 @@ impl Emulator {
                 self.parser.advance(term, REST);
                 read += REST.len();
             }
-            Piece::Mark(Mark::Win32Input(on)) => self.windows_keys = on,
+            Piece::Mark(Mark::Win32Input(on)) => {
+                self.windows_keys = on;
+                if on {
+                    self.lines = Lines::Seen;
+                }
+            }
             Piece::Mark(mark) => effects.marks.push(mark),
         });
         self.stay_in_history();
@@ -226,6 +233,13 @@ impl Emulator {
         }
         self.collect(&mut effects);
         effects
+    }
+
+    /// What comes from now on is what the console of Windows draws. A newer one begins by asking for Windows keys, and
+    /// leaves the ends of long lines to the terminal. Whoever doesn't ask is the one of Windows 10.
+    #[cfg_attr(not(windows), allow(dead_code, reason = "only Windows has it"))]
+    pub fn begin_console(&mut self) {
+        self.lines = Lines::Guessed;
     }
 
     /// While somebody reads the history, `alacritty_terminal` moves the view up for every new line, also for those that
@@ -350,7 +364,7 @@ impl Emulator {
         let (top, new_cursor) = (self.term.topmost_line(), self.term.grid().cursor.point.line);
         // Where the line is now that was the first.
         let first = if wrapped_again {
-            let start = |line| start_of(&self.term, line, usize::MAX);
+            let start = |line| start_of(&self.term, Lines::Seen, line, usize::MAX);
             let mut first = start(new_cursor);
             for _ in 0..lines_above_cursor {
                 if first == top {
@@ -425,6 +439,7 @@ impl Emulator {
         let old = std::mem::replace(self, new);
         self.stamp = old.stamp;
         self.windows_keys = old.windows_keys;
+        self.lines = old.lines;
     }
 
     // --- drawing ---------------------------------------------------------------------------------------------------
@@ -472,7 +487,7 @@ impl Emulator {
         let matches = self
             .query
             .as_ref()
-            .map(|query| query.in_view(&self.term))
+            .map(|query| query.in_view(&self.term, self.lines))
             .unwrap_or_default();
         let indexed = |name| self.palette.indexed(colors, name as usize);
         use alacritty_terminal::vte::ansi::NamedColor;
@@ -651,7 +666,7 @@ impl Emulator {
     /// Not `Term::selection_to_string`: that panics for a wide character that was wrapped on the first line.
     pub fn selected_text(&self) -> Option<String> {
         let range = self.selected_cells()?;
-        Some(text::between(&self.term, &range)).filter(|text| !text.is_empty())
+        Some(text::between(&self.term, self.lines, &range)).filter(|text| !text.is_empty())
     }
 
     fn point(&self, at: At) -> (Point, Side) {
@@ -683,7 +698,13 @@ impl Emulator {
             return Found::default();
         };
         let from = self.selected_cells();
-        let (found, place) = query.find(&self.term, from.map(|range| range.start), direction, stay);
+        let (found, place) = query.find(
+            &self.term,
+            self.lines,
+            from.map(|range| range.start),
+            direction,
+            stay,
+        );
         match place {
             Some((start, end)) => {
                 self.select_cells(start, end);
@@ -701,7 +722,7 @@ impl Emulator {
             return Found::default();
         };
         let selected = self.selected_cells().map(|range| range.start);
-        query.count(&self.term, selected)
+        query.count(&self.term, self.lines, selected)
     }
 
     // --- links -----------------------------------------------------------------------------------------------------
@@ -710,6 +731,6 @@ impl Emulator {
         if row >= self.term.screen_lines() || column >= self.term.columns() {
             return None;
         }
-        links::at(&self.term, row, Column(column))
+        links::at(&self.term, self.lines, row, Column(column))
     }
 }

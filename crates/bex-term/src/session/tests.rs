@@ -549,6 +549,66 @@ fn starts_over_clean() {
     assert_eq!(screen.rows()[0].cells()[0].text, Palette::DARK.foreground);
 }
 
+/// The console of Windows 10 ends every row that it draws. Whoever copies a long line wants it whole all the same.
+#[test]
+fn joins_the_rows_of_the_old_console() {
+    let rows =
+        "PS> echo https://example.c\r\nom/a/long/path\r\n\r\nshort\r\nend 漢\r\n字\r\nlast row "
+            .as_bytes();
+    let take = |hello: &[u8]| {
+        let mut emulator = Emulator::new(Size::new(26, 8), 100, Palette::DARK);
+        emulator.begin_console();
+        emulator.feed(hello);
+        emulator.feed(rows);
+        emulator
+    };
+    let copied = |emulator: &mut Emulator| {
+        emulator.select_all();
+        emulator.selected_text().unwrap_or_default()
+    };
+    let address = |emulator: &Emulator, row, column| match emulator.link(row, column)?.target {
+        crate::LinkTarget::Web(address) => Some(address),
+        _ => None,
+    };
+    let count = |emulator: &mut Emulator| {
+        emulator.highlight(Query::new("example.com", false));
+        emulator.count_matches().total
+    };
+    // It says nothing of itself.
+    let mut old = take(b"");
+    assert_eq!(
+        copied(&mut old),
+        "PS> echo https://example.com/a/long/path\n\nshort\nend 漢\n字\nlast row"
+    );
+    let whole = Some("https://example.com/a/long/path".to_owned());
+    assert_eq!(
+        (address(&old, 0, 20), address(&old, 1, 3)),
+        (whole.clone(), whole)
+    );
+    assert_eq!(count(&mut old), 1);
+
+    // One of Windows 11 asks for Windows keys first. It leaves the ends of long lines to the terminal, so an end that it
+    // sends is one.
+    let mut new = take(b"\x1b[?9001h\x1b[?1004h");
+    assert!(copied(&mut new).starts_with("PS> echo https://example.c\nom/a/long/path\n"));
+    assert_eq!(address(&new, 0, 20).as_deref(), Some("https://example.c"));
+    assert_eq!(count(&mut new), 0);
+    // Also after a program has switched them off.
+    new.feed(b"\x1b[?9001l");
+    assert!(copied(&mut new).starts_with("PS> echo https://example.c\n"));
+
+    // A wide character in the last two cells, and a new shell in the same terminal.
+    let mut wide = Emulator::new(Size::new(6, 4), 100, Palette::DARK);
+    wide.feed(b"\x1b[?9001h");
+    wide.start_over();
+    wide.begin_console();
+    wide.feed("abcd漢\r\n字".as_bytes());
+    assert_eq!(copied(&mut wide).trim(), "abcd漢字");
+    // The guess is not for another size: there the console and the terminal have to count alike.
+    wide.resize(Size::new(12, 4));
+    assert_eq!(copied(&mut wide).trim(), "abcd漢\n字");
+}
+
 #[test]
 fn finds_letters_of_two_cells() {
     let mut emulator = Emulator::new(Size::new(8, 4), 100, Palette::DARK);

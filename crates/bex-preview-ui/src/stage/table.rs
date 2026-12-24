@@ -432,8 +432,8 @@ fn grid(
         .into_any_element()
 }
 
-/// Says what somebody would miss who takes the grid for the whole sheet.
-fn line_below(
+/// Says what somebody would miss who takes the grid for the whole sheet, or the source of a page for the page.
+pub(super) fn line_below(
     stage: &Stage,
     id: &str,
     text: SharedString,
@@ -442,7 +442,9 @@ fn line_below(
     let theme = cx.theme();
     div()
         .flex_none()
-        .h(px(24.))
+        // One row. More only for a sentence that the pane is too narrow for.
+        .min_h(px(24.))
+        .py(px(3.))
         .px(CELL_PADDING)
         .flex()
         .items_center()
@@ -450,7 +452,7 @@ fn line_below(
         .border_color(theme.colors.divider_stroke_color_default)
         .type_list(&theme.fonts)
         .text_color(theme.colors.text_fill_color_secondary)
-        .child(text.clone())
+        .child(div().min_w_0().child(text.clone()))
         .control(stage.id(id), Role::Label, text)
 }
 

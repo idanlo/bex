@@ -73,6 +73,14 @@ pub(crate) fn left_out(what: LeftOut) -> Option<&'static str> {
     }
 }
 
+/// What is said below the source of a web page where Windows has no browser control to show the page itself. Windows 11
+/// comes with one; Windows 10 has it from Edge, Office or an update.
+pub(crate) const NO_BROWSER: &str = "The source of the page. Showing the page needs Microsoft Edge WebView2, which this PC doesn't have.";
+
+/// The same where it has one that does not start, or is older than what Bex needs of it.
+pub(crate) const BROWSER_FAILS: &str =
+    "The source of the page. Microsoft Edge WebView2 didn't start or is too old to show the page.";
+
 /// Why there is no preview.
 pub(crate) fn reason(
     reason: &CardReason,

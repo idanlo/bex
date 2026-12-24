@@ -826,6 +826,8 @@ impl Shared {
             Err(e) => return Status::Failed(e),
         };
         run.process.store(pty.process, Ordering::SeqCst);
+        #[cfg(windows)]
+        self.emulator.lock().begin_console();
         run.requests.lock().alarm = Some(pty.alarm);
 
         let read = Arc::new(Flag::default());

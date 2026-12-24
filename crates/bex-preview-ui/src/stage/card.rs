@@ -66,7 +66,7 @@ pub(super) fn waiting(
         }
         Say::Several(count) => {
             let glyph = glyph(
-                IconName::Copy.text(),
+                IconName::Copy.text(&theme.fonts),
                 px(48.),
                 theme.colors.text_fill_color_tertiary,
                 cx,
@@ -301,7 +301,7 @@ pub(crate) fn item_icon(
     let theme = cx.theme();
     let folder = entry.is_some_and(|entry| entry.kind.is_container());
     let text = if folder {
-        IconName::Folder.text()
+        IconName::Folder.text(&theme.fonts)
     } else {
         "\u{E7C3}".into()
     };

@@ -20,6 +20,7 @@ use gpui::{
 use crate::{
     previews::{Place, Previews},
     stage::Stage,
+    words,
 };
 
 /// The browser is six processes. They go this long after the last page.
@@ -150,11 +151,20 @@ impl WebHost {
 
     /// Whether there is no browser control for this page.
     pub fn is_missing(&self, doc: &WebDoc) -> bool {
-        self.missing
-            || self
-                .broken
-                .is_some_and(|since| since.elapsed() < RETRY_AFTER)
-            || is_same(&self.failed, doc)
+        self.missing || self.is_broken() || is_same(&self.failed, doc)
+    }
+
+    /// Why there is no browser control, in words for the person. `None` where there is one, also if it refused this page.
+    pub fn why_missing(&self) -> Option<&'static str> {
+        if self.missing {
+            return Some(words::NO_BROWSER);
+        }
+        self.is_broken().then_some(words::BROWSER_FAILS)
+    }
+
+    fn is_broken(&self) -> bool {
+        self.broken
+            .is_some_and(|since| since.elapsed() < RETRY_AFTER)
     }
 
     /// Whether this page is on the screen, or a picture of it.
@@ -502,4 +512,23 @@ pub(crate) fn owner(window: &Window) -> isize {
     }
     _ = window;
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn says_why_a_page_is_shown_as_source() {
+        let mut host = WebHost::new(0);
+        host.missing = true;
+        assert_eq!(host.why_missing(), Some(words::NO_BROWSER));
+        host.missing = false;
+        assert_eq!(host.why_missing(), None);
+        host.broken = Some(Instant::now());
+        assert_eq!(host.why_missing(), Some(words::BROWSER_FAILS));
+        // It is tried again, and nothing is said meanwhile.
+        host.broken = Instant::now().checked_sub(RETRY_AFTER);
+        assert_eq!(host.why_missing(), None);
+    }
 }
