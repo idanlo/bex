@@ -375,6 +375,51 @@ fn without_a_bin_nothing_is_deleted() {
 }
 
 #[test]
+fn a_folder_that_only_administrators_may_delete() {
+    let lab = Lab::new(true);
+    for n in 0..30 {
+        lab.file(&format!(r"{LOCKED}\sub\{n}.txt"), "x");
+    }
+    lab.file(r"C:\in\mine.txt", "x");
+    let before = lab.everything();
+    let request = Request::delete([at(LOCKED), at(r"C:\in")]);
+    let job = lab.engine.start(request);
+    // One question for the folder, before anything in it is gone. The other folder doesn't wait for the answer.
+    let questions = lab.asks(&job);
+    assert_eq!(questions.len(), 1);
+    let problem = problem(&questions[0]);
+    assert_eq!(
+        (problem.kind, problem.can_elevate),
+        (ProblemKind::NoPermission, true)
+    );
+    assert_eq!(problem.at, at(LOCKED));
+    assert_eq!(
+        lab.below(LOCKED).len(),
+        before
+            .iter()
+            .filter(|(path, _)| path.starts_with(LOCKED))
+            .count()
+            - 1
+    );
+    assert!(lab.below(r"C:\in").is_empty());
+    assert!(job.answer(
+        questions[0].id,
+        Answer::AsAdministrator(bex_platform::Owner::NONE)
+    ));
+    let outcome = lab.ends(&job);
+    assert_eq!((outcome.skipped, outcome.problem_count), (0, 0));
+    assert!(
+        lab.everything()
+            .iter()
+            .all(|(path, _)| !path.starts_with(LOCKED))
+    );
+    assert_eq!(
+        lab.crowd.prompts.load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+}
+
+#[test]
 fn an_item_is_never_replaced_by_itself() {
     // `X:` leads to `C:`, as with `subst`. Replacing and then deleting the source would lose the file.
     let lab = Lab::new(true);

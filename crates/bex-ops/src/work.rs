@@ -496,7 +496,18 @@ impl Inner {
             };
             return Ok(Next::Again);
         }
-        if item.how == How::Delete || item.merge {
+        if item.how == How::Delete {
+            // One question for the folder, and not one for each file in it.
+            if let Some(path) = item.from.local()
+                && sides.from_caps.real_paths
+                && let Err(e) = self.fast().may_delete(path)
+                && e.kind() == ErrorKind::AccessDenied
+            {
+                return Err(e.into());
+            }
+            return Ok(Next::Enter);
+        }
+        if item.merge {
             return Ok(Next::Enter);
         }
         let target = item.target()?;

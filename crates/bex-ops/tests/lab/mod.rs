@@ -15,14 +15,14 @@ use std::{
 use bex_core::{
     backend::{Backend, Backends, Caps, Sink, VolumeKey, WriteOpts},
     entry::{Attrs, Entry, Time},
-    error::{Error, Result},
+    error::{Error, ErrorKind, Result},
     job::{Cancel, JobCtl},
     location::{Location, Scheme},
     path::LocalPath,
     testing::{MemBackend, at},
 };
 use bex_ops::*;
-use bex_platform::{FastOps, Recyclable, RecycleBin, Recycled};
+use bex_platform::{AdminTask, FastOps, Owner, Recyclable, RecycleBin, Recycled};
 
 pub const LONG: Duration = Duration::from_secs(20);
 
@@ -35,7 +35,12 @@ pub struct Crowd {
     small: [AtomicUsize; 2],
     large: [AtomicUsize; 2],
     all: [AtomicUsize; 2],
+    /// How often somebody was asked to allow something as an administrator.
+    pub prompts: AtomicUsize,
 }
+
+/// Only administrators may delete what is in here.
+pub const LOCKED: &str = r"C:\locked";
 
 impl Crowd {
     /// Small files, those from 1 MiB, and both together.
@@ -139,7 +144,30 @@ impl FastOps for MemFast {
         Ok(())
     }
 
+    fn may_delete(&self, path: &LocalPath) -> Result<()> {
+        match path.display().starts_with(LOCKED) {
+            true => Err(ErrorKind::AccessDenied.into()),
+            false => Ok(()),
+        }
+    }
+
+    fn as_administrator(&self, _: Owner, tasks: &[AdminTask]) -> Result<Vec<Result<()>>> {
+        self.1.prompts.fetch_add(1, Relaxed);
+        let run = |task: &AdminTask| match task {
+            AdminTask::Delete(path) => {
+                let mut all = self.0.tree();
+                all.retain(|item| at(item).local().is_some_and(|item| item.is_inside(path)));
+                // What is in a folder goes before the folder.
+                all.sort_by_key(|item| std::cmp::Reverse(item.len()));
+                all.iter().try_for_each(|item| self.0.delete(&at(item)))
+            }
+            _ => Err(Error::unsupported()),
+        };
+        Ok(tasks.iter().map(run).collect())
+    }
+
     fn delete(&self, path: &LocalPath) -> Result<()> {
+        self.may_delete(path)?;
         if self.0.stat(&local(path)).is_ok() {
             self.0
                 .edit(&local(path), |entry| entry.attrs.remove(Attrs::READ_ONLY));
