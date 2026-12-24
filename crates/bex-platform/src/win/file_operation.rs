@@ -627,8 +627,13 @@ pub fn as_administrator(owner: Owner, tasks: &[AdminTask]) -> Result<Vec<Result<
                 let _ = operation.SetOwnerWindow(HWND(owner.0 as *mut _));
             }
         }
-        let queued: Vec<Result<ComObject<TaskSink>>> =
-            tasks.iter().map(|task| queue(&operation, task)).collect();
+        // One for all: what an administrator does for the second task Windows tells the sink of the first one.
+        let sink = ComObject::new(TaskSink::default());
+        let hears: IFileOperationProgressSink = sink.to_interface();
+        let queued: Vec<Result<String>> = tasks
+            .iter()
+            .map(|task| queue(&operation, task, &hears))
+            .collect();
         // SAFETY: as above.
         let performed = unsafe { operation.PerformOperations() };
         // SAFETY: as above.
@@ -642,8 +647,8 @@ pub fn as_administrator(owner: Owner, tasks: &[AdminTask]) -> Result<Vec<Result<
         let mut results: Vec<Result<()>> = tasks
             .iter()
             .zip(queued)
-            .map(|(task, sink)| {
-                TaskSink::outcome(&*sink?, whole.as_ref())?;
+            .map(|(task, item)| {
+                sink.outcome(&item?, whole.as_ref())?;
                 is_done(task)
             })
             .collect();
@@ -699,50 +704,37 @@ fn is_done(task: &AdminTask) -> Result<()> {
     Ok(())
 }
 
-/// Hears from Windows what becomes of one task.
+/// Hears from Windows what becomes of the tasks: its last word on each item, and on the things in it, by path as
+/// [`folded`] makes it. The first word is often that an administrator is needed, before Windows asks for one.
 #[implement(IFileOperationProgressSink)]
-struct TaskSink {
-    /// The item, or for a new one the folder it is made in. As the shell writes it, [`folded`].
-    item: String,
-    told: Mutex<Told>,
-}
-
-/// What Windows has said so far.
 #[derive(Default)]
-struct Told {
-    /// The item itself was done. That is also said of a folder with something in it that was not.
-    done: bool,
-    /// What failed, by its path: the item, or things in it. It can still work in a second try.
-    failed: HashMap<String, Error>,
-}
+struct TaskSink(Mutex<HashMap<String, Result<()>>>);
 
 impl TaskSink {
-    fn hear(&self, what: &str, item: Ref<IShellItem>, result: HRESULT) {
-        let path = item.as_ref().and_then(path_of);
-        let path = path.as_ref().map(folded).unwrap_or_default();
-        log::debug!("as administrator: {what} {path}: {:#010x}", result.0);
-        let mut told = self.told.lock();
-        match verdict(result) {
-            Ok(()) => {
-                told.done |= path == self.item;
-                told.failed.remove(&path);
-            }
-            Err(e) => _ = told.failed.insert(path, e),
-        }
+    fn hear(&self, what: &str, item: Option<LocalPath>, result: HRESULT) {
+        let item = item.as_ref().map(folded).unwrap_or_default();
+        log::debug!("as administrator: {what} {item}: {:#010x}", result.0);
+        self.0.lock().insert(item, verdict(result));
     }
 
     /// `whole` is what is wrong with the operation as a whole. That is no news for a task that was done before.
-    fn outcome(&self, whole: Option<&Error>) -> Result<()> {
-        let told = self.told.lock();
+    fn outcome(&self, item: &str, whole: Option<&Error>) -> Result<()> {
+        let told = self.0.lock();
+        // Windows says of a folder that it was done also if something in it was not.
+        let is_part = |path: &str| {
+            let rest = path.strip_prefix(item);
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+        };
+        let failed = told.iter().filter(|(path, _)| is_part(path));
+        let failed = failed.filter_map(|(_, result)| result.as_ref().err());
         // Said no in the middle of a folder: that is not what is wrong with the folder.
-        let failed = told.failed.values();
         if let Some(e) = failed.max_by_key(|e| !e.is_cancelled()) {
             return Err(e.clone());
         }
-        match whole {
-            _ if told.done => Ok(()),
-            Some(e) => Err(e.clone()),
-            None => Err(ErrorKind::AccessDenied.into()),
+        match (told.get(item), whole) {
+            (Some(_), _) => Ok(()),
+            (None, Some(e)) => Err(e.clone()),
+            (None, None) => Err(ErrorKind::AccessDenied.into()),
         }
     }
 }
@@ -779,7 +771,7 @@ impl IFileOperationProgressSink_Impl for TaskSink_Impl {
         result: HRESULT,
         _: Ref<IShellItem>,
     ) -> Answer {
-        self.hear("rename", item, result);
+        self.hear("rename", item.as_ref().and_then(path_of), result);
         Ok(())
     }
     fn PreMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Answer {
@@ -794,7 +786,7 @@ impl IFileOperationProgressSink_Impl for TaskSink_Impl {
         result: HRESULT,
         _: Ref<IShellItem>,
     ) -> Answer {
-        self.hear("move", item, result);
+        self.hear("move", item.as_ref().and_then(path_of), result);
         Ok(())
     }
     fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Answer {
@@ -809,7 +801,7 @@ impl IFileOperationProgressSink_Impl for TaskSink_Impl {
         result: HRESULT,
         _: Ref<IShellItem>,
     ) -> Answer {
-        self.hear("copy", item, result);
+        self.hear("copy", item.as_ref().and_then(path_of), result);
         Ok(())
     }
     fn PreDeleteItem(&self, _: u32, _: Ref<IShellItem>) -> Answer {
@@ -822,7 +814,7 @@ impl IFileOperationProgressSink_Impl for TaskSink_Impl {
         result: HRESULT,
         _: Ref<IShellItem>,
     ) -> Answer {
-        self.hear("delete", item, result);
+        self.hear("delete", item.as_ref().and_then(path_of), result);
         Ok(())
     }
     fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Answer {
@@ -832,13 +824,17 @@ impl IFileOperationProgressSink_Impl for TaskSink_Impl {
         &self,
         _: u32,
         folder: Ref<IShellItem>,
-        _: &PCWSTR,
+        new: &PCWSTR,
         _: &PCWSTR,
         _: u32,
         result: HRESULT,
         _: Ref<IShellItem>,
     ) -> Answer {
-        self.hear("new in", folder, result);
+        // SAFETY: Windows passes a text that ends with a zero, if any.
+        let new = (!new.is_null()).then(|| Name::from_utf16(unsafe { new.as_wide() }));
+        let folder = folder.as_ref().and_then(path_of);
+        let new = folder.zip(new).and_then(|(folder, new)| folder.join(&new));
+        self.hear("new", new, result);
         Ok(())
     }
     fn UpdateProgress(&self, _: u32, _: u32) -> Answer {
@@ -855,7 +851,12 @@ impl IFileOperationProgressSink_Impl for TaskSink_Impl {
     }
 }
 
-fn queue(operation: &IFileOperation, task: &AdminTask) -> Result<ComObject<TaskSink>> {
+/// Adds a task to the operation. The answer is what [`TaskSink`] will hear about it under.
+fn queue(
+    operation: &IFileOperation,
+    task: &AdminTask,
+    hears: &IFileOperationProgressSink,
+) -> Result<String> {
     let wide = |name: &Name| {
         let mut units = name.as_ref().to_utf16();
         units.push(0);
@@ -888,39 +889,40 @@ fn queue(operation: &IFileOperation, task: &AdminTask) -> Result<ComObject<TaskS
     | AdminTask::NewFolder { into: at, .. }
     | AdminTask::NewFile { into: at, .. }) = task;
     let item = shell_item(at)?;
-    let sink = ComObject::new(TaskSink {
-        item: folded(&path_of(&item).unwrap_or_else(|| at.clone())),
-        told: Mutex::default(),
-    });
-    let hears: IFileOperationProgressSink = sink.to_interface();
+    // The sink gets paths as the shell writes them.
+    let known_as = path_of(&item).unwrap_or_else(|| at.clone());
+    let known_as = match task {
+        AdminTask::NewFolder { name, .. } | AdminTask::NewFile { name, .. } => known_as.join(name),
+        _ => Some(known_as),
+    };
     // SAFETY: the texts end with a zero and are copied during the call, and all objects belong to this thread.
     unsafe {
         match task {
             AdminTask::Copy { into, name, .. } => {
-                operation.CopyItem(&item, &shell_item(into)?, pcwstr(&wide(name)), &hears)
+                operation.CopyItem(&item, &shell_item(into)?, pcwstr(&wide(name)), hears)
             }
             AdminTask::Move { into, name, .. } => {
-                operation.MoveItem(&item, &shell_item(into)?, pcwstr(&wide(name)), &hears)
+                operation.MoveItem(&item, &shell_item(into)?, pcwstr(&wide(name)), hears)
             }
-            AdminTask::Delete(_) => operation.DeleteItem(&item, &hears),
+            AdminTask::Delete(_) => operation.DeleteItem(&item, hears),
             AdminTask::NewFolder { name, .. } => operation.NewItem(
                 &item,
                 FILE_ATTRIBUTE_DIRECTORY.0,
                 pcwstr(&wide(name)),
                 PCWSTR::null(),
-                &hears,
+                hears,
             ),
             AdminTask::NewFile { name, .. } => operation.NewItem(
                 &item,
                 FILE_ATTRIBUTE_NORMAL.0,
                 pcwstr(&wide(name)),
                 PCWSTR::null(),
-                &hears,
+                hears,
             ),
         }
     }
     .map_err(shell_error)?;
-    Ok(sink)
+    Ok(known_as.as_ref().map(folded).unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -1155,35 +1157,28 @@ mod tests {
 
     #[test]
     fn only_what_windows_says_was_done_is_done() {
-        let told = |done, failed: &[HRESULT]| {
-            let failed = failed.iter().map(|code| shell_error((*code).into()));
-            let failed = failed.enumerate().map(|(at, e)| (at.to_string(), e));
-            let told = Told {
-                done,
-                failed: failed.collect(),
-            };
-            TaskSink {
-                item: String::new(),
-                told: Mutex::new(told),
-            }
+        let told = |words: &[(&str, HRESULT)]| {
+            let words = words.iter();
+            let words = words.map(|(path, code)| (path.to_string(), verdict(*code)));
+            TaskSink(Mutex::new(words.collect()))
         };
         let (taken, no) = (
             COPYENGINE_E_SHARING_VIOLATION_SRC,
             COPYENGINE_E_USER_CANCELLED,
         );
-        let kind = |sink: TaskSink, whole| sink.outcome(whole).map_err(|e| e.kind());
+        let kind = |sink: &TaskSink, item, whole| sink.outcome(item, whole).map_err(|e| e.kind());
         let stopped = Error::cancelled();
-        assert_eq!(kind(told(true, &[]), None), Ok(()));
+        let sink = told(&[("A", S_OK), ("AB", taken), ("C", no)]);
+        assert_eq!(kind(&sink, "A", None), Ok(()));
         // A later task was refused.
-        assert_eq!(kind(told(true, &[]), Some(&stopped)), Ok(()));
+        assert_eq!(kind(&sink, "A", Some(&stopped)), Ok(()));
+        assert_eq!(kind(&sink, "C", None), Err(ErrorKind::Cancelled));
         // Windows has said nothing about it, and that the whole went well.
-        let silent = kind(told(false, &[]), None);
-        assert_eq!(silent, Err(ErrorKind::AccessDenied));
-        let refused = kind(told(false, &[]), Some(&stopped));
-        assert_eq!(refused, Err(ErrorKind::Cancelled));
+        assert_eq!(kind(&sink, "D", None), Err(ErrorKind::AccessDenied));
+        assert_eq!(kind(&sink, "D", Some(&stopped)), Err(ErrorKind::Cancelled));
         // A folder that is there, without one of its files.
-        let partly = kind(told(true, &[no, taken]), None);
-        assert_eq!(partly, Err(ErrorKind::InUse));
+        let sink = told(&[("F", S_OK), (r"F\1", S_OK), (r"F\2", taken), (r"F\3", no)]);
+        assert_eq!(kind(&sink, "F", None), Err(ErrorKind::InUse));
         assert!(verdict(S_OK).is_ok() && verdict(COPYENGINE_S_DONT_PROCESS_CHILDREN).is_ok());
         assert!(verdict(COPYENGINE_S_USER_IGNORED).is_err() && verdict(taken).is_err());
     }
