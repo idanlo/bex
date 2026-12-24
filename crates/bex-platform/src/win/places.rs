@@ -1,9 +1,6 @@
 //! Known folders and drives (windows-shell.md, section 11).
 
-use bex_core::{
-    error::{Error, Result},
-    path::LocalPath,
-};
+use bex_core::{error::Result, path::LocalPath};
 use windows::{
     Win32::{
         Foundation::MAX_PATH,
@@ -96,8 +93,8 @@ impl Places for WindowsPlaces {
         Ok(info)
     }
 
-    fn on_drives_changed(&self, _: Changed) -> Result<Registration> {
-        Err(Error::unsupported()) // comes with the hidden window of `bex-shell`
+    fn on_drives_changed(&self, changed: Changed) -> Result<Registration> {
+        Ok(super::shell::on_drives_changed(changed))
     }
 }
 

@@ -13,3 +13,4 @@ workspace = true
 bex-core = { workspace = true }
 bex-platform = { workspace = true }
 bex-settings = { workspace = true }
+png = { workspace = true }
