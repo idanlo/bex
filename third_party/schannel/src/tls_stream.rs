@@ -37,7 +37,6 @@ use crate::{secbuf, secbuf_desc, Inner, ACCEPT_REQUESTS, INIT_REQUESTS};
 
 // Bex: from wincrypt.h. `bindings.rs` is generated and is left as it was.
 const CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL: u32 = 0x4;
-const CERT_CHAIN_DISABLE_AUTH_ROOT_AUTO_UPDATE: u32 = 0x100;
 const CERT_CHAIN_DISABLE_AIA: u32 = 0x2000;
 
 /// A builder type for `TlsStream`s.
@@ -695,7 +694,6 @@ where
                 | CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT as u32
                 // Bex: see `VALIDATES_OFFLINE`.
                 | CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL
-                | CERT_CHAIN_DISABLE_AUTH_ROOT_AUTO_UPDATE
                 | CERT_CHAIN_DISABLE_AIA;
 
             let mut para: CERT_CHAIN_PARA = mem::zeroed();
