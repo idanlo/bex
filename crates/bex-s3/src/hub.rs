@@ -15,7 +15,9 @@ use bex_core::{
     location::{ConnId, Location, Scheme},
 };
 use bex_platform::{Secret, Secrets};
-use bex_settings::{AcceptedCertificate, Connection, Connections, Proxy, SignIn, Store};
+use bex_settings::{
+    AcceptedCertificate, Connection, Connections, FetchedCertificate, Proxy, SignIn, Store,
+};
 use parking_lot::Mutex;
 
 use crate::{
@@ -23,11 +25,12 @@ use crate::{
     certificate::ServerCertificate,
     client::{Call, Client, Teller},
     evidence::Evidence,
+    issuer::{self, MOST_IN_A_ROW, Missing, Offer, Unfetched},
     parts::Pending,
     place::{Access, Place, Shared},
     problem::{Action, Fault, Problem},
     proxy, proxy_secret_name, secret_name,
-    tls::{Accepted, Vouched},
+    tls::{Accepted, Links, Vouched},
     wire::Stop,
 };
 
@@ -60,14 +63,17 @@ struct OnBusy {
 
 /// So long a test of a connection may take. Somebody waits for it, with a button "Add anyway" if it fails.
 const TEST_PATIENCE: Duration = Duration::from_secs(25);
+/// The same for looking at a server again, after a certificate was fetched for it.
+const LOOK_PATIENCE: Duration = Duration::from_secs(15);
 
 struct Hub {
     store: Store<Connections>,
     secrets: Arc<dyn Secrets>,
     around: Surroundings,
     open: Mutex<HashMap<ConnId, (Connection, Arc<Shared>)>>,
-    /// What each saved location trusts, for everything that is open there, also since before it was changed.
-    accepted: Mutex<HashMap<ConnId, Accepted>>,
+    /// What each saved location trusts, and what was fetched for it, for everything that is open there, also since before
+    /// it was changed.
+    known: Mutex<HashMap<ConnId, (Accepted, Links)>>,
     /// Of all connections, saved or not.
     pending: Arc<Pending>,
     on_busy: Mutex<Option<Arc<OnBusy>>>,
@@ -85,6 +91,28 @@ pub struct Tested {
     pub region: String,
     /// "Connected. The bucket is readable. …"
     pub text: String,
+}
+
+/// What came of [`S3::fetch`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fetched {
+    /// What was fetched, to be saved with the location. It trusts nothing.
+    pub certificates: Vec<FetchedCertificate>,
+    /// Why the last one wasn't fetched, if it wasn't.
+    pub failed: Option<Unfetched>,
+    /// What this PC says to the server now. `None` if nothing was fetched.
+    pub verdict: Option<Verdict>,
+}
+
+/// What this PC says to a server's certificate.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Verdict {
+    /// It is trusted.
+    Trusted,
+    /// It is refused all the same. With [`ServerCertificate::missing`], another certificate is missing.
+    Refused(Arc<ServerCertificate>),
+    /// The server couldn't be reached to find out.
+    Unknown,
 }
 
 /// Why a test of a connection failed.
@@ -129,7 +157,7 @@ impl S3 {
             secrets,
             around,
             open: Mutex::default(),
-            accepted: Mutex::default(),
+            known: Mutex::default(),
             pending: Arc::default(),
             on_busy: Mutex::default(),
             clock_error,
@@ -232,7 +260,7 @@ impl S3 {
                     connection,
                     None,
                     Some(self.vouched(connection)),
-                    self.accepted(conn),
+                    self.known(conn),
                 );
                 self.listen(conn, &shared);
                 open.insert(conn.clone(), (connection.clone(), shared.clone()));
@@ -255,14 +283,16 @@ impl S3 {
         }))
     }
 
-    /// The list of a saved location, brought up to date with what is saved.
-    fn accepted(&self, id: &ConnId) -> Accepted {
-        let mut all = self.0.accepted.lock();
+    /// The lists of a saved location, brought up to date with what is saved.
+    fn known(&self, id: &ConnId) -> (Accepted, Links) {
+        let mut all = self.0.known.lock();
         // Read under the lock: an older answer must not bring back what somebody has just forgotten.
         let saved = self.connections();
-        let list = all.entry(id.clone()).or_default();
-        list.set(saved.get(id).map_or_else(Vec::new, |c| c.accepted.clone()));
-        list.clone()
+        let (accepted, links) = all.entry(id.clone()).or_default();
+        let saved = saved.get(id);
+        accepted.set(saved.map_or_else(Vec::new, |c| c.accepted.clone()));
+        links.set(saved.map_or(&[], |c| &c.fetched));
+        (accepted.clone(), links.clone())
     }
 
     fn shared(
@@ -270,7 +300,7 @@ impl S3 {
         connection: &Connection,
         typed: Option<Secret>,
         vouched: Option<Vouched>,
-        accepted: Accepted,
+        (accepted, links): (Accepted, Links),
     ) -> Arc<Shared> {
         let hub = &self.0;
         Arc::new(Shared::new(Client::new(
@@ -279,7 +309,7 @@ impl S3 {
             hub.secrets.clone(),
             hub.around.clone(),
             hub.pending.clone(),
-            (accepted, vouched),
+            (accepted, links, vouched),
             hub.clock_error,
         )))
     }
@@ -289,8 +319,11 @@ impl S3 {
         let connection = tidy(connection.clone());
         let bucket = connection.bucket.as_str().into();
         // Of its own: what is trusted in an open dialog counts for nobody else before it is saved.
-        let accepted = Accepted::new(connection.accepted.clone());
-        Place::new(self.shared(&connection, secret, None, accepted), bucket)
+        let known = (
+            Accepted::new(connection.accepted.clone()),
+            Links::new(&connection.fetched),
+        );
+        Place::new(self.shared(&connection, secret, None, known), bucket)
     }
 
     /// Adds a connection, or changes the one with the same id. An empty id gets a new one. Returns it as it was saved:
@@ -358,7 +391,7 @@ impl S3 {
             }
         });
         // Before the next connection of a copy that is running.
-        self.accepted(&connection.conn_id());
+        self.known(&connection.conn_id());
         // Its keys may have changed without anything else.
         self.0.open.lock().remove(&connection.conn_id());
         Ok(connection)
@@ -400,6 +433,88 @@ impl S3 {
         self.save(connection, None)
     }
 
+    /// Fetches the certificate that a server leaves out, from the server that `offer` names, and looks whether that one is
+    /// trusted now. Only for an offer that a person has seen and pressed for: nothing in here calls it.
+    ///
+    /// If one more is missing above it, that is fetched too, but only from the same server, and only for the certificate
+    /// that the person has seen. Anybody else is another offer: see [`Verdict::Refused`].
+    ///
+    /// Saves nothing. Blocks for as long as both servers take.
+    pub fn fetch(&self, connection: &Connection, offer: &Offer, cancel: &Cancel) -> Fetched {
+        let mut connection = tidy(connection.clone());
+        let mut fetched = Fetched {
+            certificates: Vec::new(),
+            failed: None,
+            verdict: None,
+        };
+        let stop = Stop::here().and(cancel);
+        let mut next = offer.clone();
+        for _ in 0..MOST_IN_A_ROW {
+            let result = self
+                .unsaved(&connection, None)
+                .client()
+                .proxy(&stop)
+                .map_err(|_| Unfetched::Unreachable)
+                .and_then(|proxy| issuer::fetch(&next, proxy, &stop));
+            match result {
+                Ok(one) => {
+                    issuer::keep(&mut connection.fetched, one.clone());
+                    fetched.certificates.push(one);
+                }
+                Err(why) => {
+                    fetched.failed = Some(why);
+                    return fetched;
+                }
+            }
+            let looking = Call::test(&stop.clone().within(LOOK_PATIENCE));
+            // A connection of its own, which knows what was just fetched.
+            let place = self.unsaved(&connection, None);
+            let verdict = match place.client().look(&looking, &offer.address) {
+                Ok(()) => Verdict::Trusted,
+                Err(fault) => match fault.certificate {
+                    Some(shown) => Verdict::Refused(shown),
+                    None => Verdict::Unknown,
+                },
+            };
+            let more = match &verdict {
+                Verdict::Refused(shown) if shown.sha256 == offer.shown => shown.missing(),
+                _ => None,
+            };
+            fetched.verdict = Some(verdict);
+            match more {
+                Some(Missing::At(more))
+                    if more.source.is_at(&offer.source) && more.below != next.below =>
+                {
+                    next = more;
+                }
+                _ => return fetched,
+            }
+        }
+        fetched
+    }
+
+    /// Saves what was fetched for a location. Copies that are running know it from their next connection on. Blocks like
+    /// [`save`](Self::save).
+    pub fn keep_fetched(
+        &self,
+        id: &ConnId,
+        certificates: Vec<FetchedCertificate>,
+    ) -> Result<Connection> {
+        let mut connection = self.saved(id)?;
+        for one in certificates {
+            issuer::keep(&mut connection.fetched, one);
+        }
+        self.save(connection, None)
+    }
+
+    /// Forgets a certificate that was fetched for a location. Unless Windows has it by now, a server that leaves it out is
+    /// refused from the next connection on.
+    pub fn forget_fetched(&self, id: &ConnId, one: &FetchedCertificate) -> Result<Connection> {
+        let mut connection = self.saved(id)?;
+        connection.fetched.retain(|old| old != one);
+        self.save(connection, None)
+    }
+
     fn saved(&self, id: &ConnId) -> Result<Connection> {
         let gone = || Error::from(Fault::new(Problem::Settings, "the location is gone"));
         self.connections().get(id).cloned().ok_or_else(gone)
@@ -416,8 +531,9 @@ impl S3 {
     pub fn remove(&self, id: &ConnId) -> Result<()> {
         self.0.store.update(|all| all.remove(id));
         self.0.open.lock().remove(id);
-        if let Some(list) = self.0.accepted.lock().remove(id) {
-            list.set(Vec::new());
+        if let Some((accepted, links)) = self.0.known.lock().remove(id) {
+            accepted.set(Vec::new());
+            links.set(&[]);
         }
         self.forget(&proxy_secret_name(id.as_str()));
         self.0.secrets.delete(&secret_name(id.as_str()))
@@ -645,6 +761,7 @@ mod tests {
                 addressing: Default::default(),
                 trust: Default::default(),
                 accepted: Vec::new(),
+                fetched: Vec::new(),
                 proxy: Proxy::default(),
             };
             assert_eq!(describe(access, &nas), starts);

@@ -12,6 +12,7 @@ mod download;
 mod evidence;
 mod greeting;
 mod hub;
+mod issuer;
 mod keys;
 mod names;
 mod parts;
@@ -33,7 +34,8 @@ mod xml;
 pub use address::Pasted;
 pub use certificate::{Fault as CertificateFault, ServerCertificate, fingerprint};
 pub use evidence::{Cause, Evidence, Found, Step, details};
-pub use hub::{Refused, S3, Tested};
+pub use hub::{Fetched, Refused, S3, Tested, Verdict};
+pub use issuer::{Missing, Offer, Origin, Unfetched};
 pub use place::{
     Access, Details, Listed, OpenUpload, Place, Restore, ShareLink, StorageClass, Totals,
 };

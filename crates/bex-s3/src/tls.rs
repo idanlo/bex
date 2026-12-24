@@ -8,6 +8,9 @@
 //! the same for every certificate: SChannel checks the signature that proves the server has the key of the certificate it
 //! shows, and fails without it whatever [`Judge`] says. Nothing of ours is sent before the handshake is over and the
 //! certificate was judged, so a refused server never sees a request, a key or a signature.
+//!
+//! Certificates that were fetched for a location ([`Links`]) only help to build the chain. Whether anybody trusts it is
+//! decided without them.
 
 use std::{
     fmt,
@@ -15,7 +18,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use bex_settings::AcceptedCertificate;
+use bex_settings::{AcceptedCertificate, FetchedCertificate};
 use ureq::{
     http::Uri,
     unversioned::transport::{
@@ -28,6 +31,7 @@ use crate::{
     certificate::ServerCertificate,
     evidence::Evidence,
     greeting::Listener,
+    issuer::{self, Origin},
     problem::{Fault, Problem},
     sign, wire,
 };
@@ -36,6 +40,8 @@ use crate::{
 #[derive(Debug, Default)]
 pub(crate) struct Judge {
     accepted: Accepted,
+    /// Known, and not trusted.
+    links: Links,
     /// Only what these have signed is trusted, instead of what Windows trusts. DER.
     roots: Option<Vec<Vec<u8>>>,
     /// Hears of the ones that Windows accepts.
@@ -63,6 +69,38 @@ impl Accepted {
     }
 }
 
+/// The certificates that were fetched for one location, because a server leaves them out. Windows gets them beside the
+/// ones the server sent, to find a way up to an authority that it trusts by itself. They are never among the ones that
+/// make a chain trusted: whoever makes a server's certificate decides where they come from.
+///
+/// Shared like [`Accepted`].
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Links(Arc<Mutex<Arc<Vec<Link>>>>);
+
+/// The certificate, DER, and what there is to say about it.
+type Link = (Vec<u8>, Origin);
+
+impl Links {
+    pub fn new(fetched: &[FetchedCertificate]) -> Self {
+        let links = Self::default();
+        links.set(fetched);
+        links
+    }
+
+    pub fn set(&self, fetched: &[FetchedCertificate]) {
+        let read = |one| Some((issuer::der(one)?, Origin::of(one)));
+        let links = Arc::new(fetched.iter().filter_map(read).collect());
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = links;
+    }
+
+    fn get(&self) -> Arc<Vec<Link>> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
 /// Is told the address and the SHA-256 of a certificate that Windows accepted. It has no say in the matter.
 #[derive(Clone)]
 pub(crate) struct Vouched(pub Arc<Tell>);
@@ -76,9 +114,10 @@ impl fmt::Debug for Vouched {
 }
 
 impl Judge {
-    pub fn new(accepted: Accepted, roots: Option<Vec<Vec<u8>>>) -> Self {
+    pub fn new(accepted: Accepted, links: Links, roots: Option<Vec<Vec<u8>>>) -> Self {
         Self {
             accepted,
+            links,
             roots,
             vouched: None,
         }
@@ -116,6 +155,7 @@ impl Judge {
         let evidence = Evidence {
             address: address.into(),
             chosen: self.roots.as_ref().map(Vec::len),
+            fetched: self.links.get().iter().map(|one| one.1.clone()).collect(),
             ..evidence()
         };
         let certificate = ServerCertificate::new(address, der, problem, code).with(evidence);
@@ -362,6 +402,12 @@ mod system {
         if let Some(roots) = &roots {
             builder.cert_store(roots.clone());
         }
+        // Not into the store above: what is in there is trusted.
+        let links = judge.links.get();
+        if !links.is_empty() {
+            let ders: Vec<_> = links.iter().map(|one| one.0.clone()).collect();
+            builder.links(store(&ders)?);
+        }
         // Kept by the connection: a server with TLS 1.2 can ask for a new handshake later, on whatever thread reads by
         // then. SChannel still has the first certificate when this is asked again, so that is the one judged again. Only
         // who has the key of the first can ask for a new handshake.
@@ -385,6 +431,7 @@ mod system {
                     own,
                     found.judgement(),
                     judge.roots.as_deref().unwrap_or_default(),
+                    &links,
                 )
             })
         });
@@ -409,7 +456,12 @@ mod system {
     }
 
     /// Everything Windows said to the certificate `own`.
-    fn said(own: &[u8], judgement: Judgement, roots: &[Vec<u8>]) -> Evidence {
+    fn said(
+        own: &[u8],
+        judgement: Judgement,
+        roots: &[Vec<u8>],
+        links: &[super::Link],
+    ) -> Evidence {
         let mut sent = judgement.sent;
         // Its own comes first. Windows has them in no order.
         sent.retain(|one| one != own);
@@ -423,10 +475,11 @@ mod system {
             } else {
                 let has =
                     |(_, store): &&(_, CertStore)| store.certs().any(|c| c.to_der() == link.der);
-                stores
-                    .iter()
-                    .find(has)
-                    .map_or(Found::Windows, |(name, _)| Found::Store(name))
+                match stores.iter().find(has) {
+                    Some((name, _)) => Found::Store(name),
+                    None if links.iter().any(|one| one.0 == link.der) => Found::Fetched,
+                    None => Found::Windows,
+                }
             },
             der: link.der,
             trust: link.trust,
@@ -476,10 +529,50 @@ mod system {
         secure_transport::{
             HandshakeError, SslConnectionType, SslContext, SslProtocol, SslProtocolSide, SslStream,
         },
+        trust::SecTrust,
     };
 
-    use super::{Below, Judge};
-    use crate::evidence::Evidence;
+    use super::{Below, Judge, Link};
+    use crate::{
+        evidence::{self, Evidence, Found},
+        issuer,
+    };
+
+    const CERT_E_CHAINING: i32 = 0x800B_010A_u32 as i32;
+
+    /// The way up, as far as the certificates go that the server sent, that are in the chosen file and that were fetched.
+    /// The Mac doesn't tell.
+    fn chain(sent: &[Vec<u8>], roots: &[Vec<u8>], links: &[Link]) -> Vec<evidence::Link> {
+        let link = |der: &[u8], found| evidence::Link {
+            der: der.to_vec(),
+            trust: (0, 0),
+            found,
+        };
+        let mut chain: Vec<_> = sent
+            .iter()
+            .take(1)
+            .map(|own| link(own, Found::Sent))
+            .collect();
+        while let Some(last) = chain.last().filter(|_| chain.len() < 8) {
+            let is_next = |der: &&[u8]| *der != &*last.der && issuer::has_issued(der, &last.der);
+            let one_of = |all: &[Vec<u8>]| {
+                all.iter()
+                    .map(|der| &**der)
+                    .find(is_next)
+                    .map(<[u8]>::to_vec)
+            };
+            let fetched = || links.iter().map(|one| &*one.0).find(is_next);
+            let next = one_of(roots)
+                .map(|der| link(&der, Found::Chosen))
+                .or_else(|| Some(link(&one_of(sent)?, Found::Sent)))
+                .or_else(|| Some(link(fetched()?, Found::Fetched)));
+            match next {
+                Some(next) => chain.push(next),
+                None => break,
+            }
+        }
+        chain
+    }
 
     pub(super) type Stream = SslStream<Below>;
 
@@ -515,6 +608,24 @@ mod system {
                 .peer_trust2()
                 .map_err(wrong)?
                 .ok_or_else(nothing)?;
+            // As on Windows: nobody is asked for a certificate that is missing. Before anything else, because counting
+            // them builds the chain already, and that would ask.
+            trust.set_network_fetch_allowed(false).map_err(wrong)?;
+            #[allow(deprecated)] // what replaces it needs a feature that native-tls leaves off
+            let sent: Vec<_> = (0..trust.certificate_count())
+                .filter_map(|index| trust.certificate_at_index(index))
+                .collect();
+            let policy = SecPolicy::create_ssl(SslProtocolSide::SERVER, Some(host));
+            let links = judge.links.get();
+            if !links.is_empty() {
+                let links = links
+                    .iter()
+                    .filter_map(|one| SecCertificate::from_der(&one.0).ok());
+                let all: Vec<_> = sent.iter().cloned().chain(links).collect();
+                trust =
+                    SecTrust::create_with_certificates(&all, &[policy.clone()]).map_err(wrong)?;
+                trust.set_network_fetch_allowed(false).map_err(wrong)?;
+            }
             if let Some(roots) = &judge.roots {
                 let roots: Result<Vec<_>, _> = roots
                     .iter()
@@ -527,19 +638,38 @@ mod system {
                     .set_trust_anchor_certificates_only(true)
                     .map_err(wrong)?;
             }
-            let policy = SecPolicy::create_ssl(SslProtocolSide::SERVER, Some(host));
             trust.set_policy(&policy).map_err(wrong)?;
-            let verdict = trust
+            let mut verdict = trust
                 .evaluate_with_error()
                 .map_err(|error| io::Error::other(error.to_string()));
-            #[allow(deprecated)] // what replaces it needs a feature that native-tls leaves off
-            let shown = trust.certificate_at_index(0).ok_or_else(nothing)?;
-            let shown = shown.to_der();
-            judge.judge(&address, &shown, verdict, || Evidence {
+            let sent: Vec<_> = sent.iter().map(SecCertificate::to_der).collect();
+            let shown = sent.first().ok_or_else(nothing)?;
+            let evidence = Evidence {
                 greeting: listener.as_ref().map(|l| l.heard()).unwrap_or_default(),
-                sent: vec![shown.clone()],
+                chain: chain(&sent, judge.roots.as_deref().unwrap_or_default(), &links),
+                sent: sent.clone(),
                 ..Evidence::default()
-            })?;
+            };
+            // The Mac remembers certificates it has met in other chains, also from one program to the next, and closes a
+            // gap with them. What counts here is what Windows would have.
+            if let (Ok(()), Some(roots)) = (&verdict, &judge.roots)
+                && !evidence.chain.iter().any(|link| roots.contains(&link.der))
+            {
+                verdict = Err(io::Error::from_raw_os_error(CERT_E_CHAINING));
+            }
+            // The number that Windows has for a chain with a gap. The Mac has the same words for every chain it refuses.
+            let is_about_trust = |error: &io::Error| {
+                crate::wire::why_refused(error).0 == crate::problem::Problem::CertificateUntrusted
+            };
+            if verdict.as_ref().is_err_and(is_about_trust)
+                && evidence
+                    .steps()
+                    .last()
+                    .is_some_and(|step| step.found == Found::Nowhere)
+            {
+                verdict = Err(io::Error::from_raw_os_error(CERT_E_CHAINING));
+            }
+            judge.judge(&address, shown, verdict, || evidence)?;
             context = paused.handshake();
         }
     }
@@ -560,7 +690,11 @@ mod tests {
     #[test]
     fn only_the_accepted_certificate_at_its_address() {
         let nas = "https://nas:9000";
-        let judge = Judge::new(Accepted::new(vec![accepted(nas, SHOWN)]), None);
+        let judge = Judge::new(
+            Accepted::new(vec![accepted(nas, SHOWN)]),
+            Links::default(),
+            None,
+        );
         let refused = || Err(io::Error::other("not trusted"));
         assert!(
             judge
@@ -601,8 +735,12 @@ mod tests {
                     .push((address.to_owned(), sha256.to_owned()));
             }))
         };
-        let judge =
-            Judge::new(Accepted::new(vec![accepted(nas, SHOWN)]), None).telling(Some(tell.clone()));
+        let judge = Judge::new(
+            Accepted::new(vec![accepted(nas, SHOWN)]),
+            Links::default(),
+            None,
+        )
+        .telling(Some(tell.clone()));
         assert!(judge.judge(nas, OTHER, Ok(()), Evidence::default).is_ok());
         assert!(
             judge
@@ -614,7 +752,8 @@ mod tests {
                 .judge(nas, OTHER, refused(), Evidence::default)
                 .is_err()
         );
-        let with_file = Judge::new(Accepted::default(), Some(Vec::new())).telling(Some(tell));
+        let with_file =
+            Judge::new(Accepted::default(), Links::default(), Some(Vec::new())).telling(Some(tell));
         assert!(
             with_file
                 .judge(nas, OTHER, Ok(()), Evidence::default)
@@ -629,7 +768,7 @@ mod tests {
         for part in ["", "a", &accepted(nas, SHOWN).sha256[..32]] {
             let mut cut = accepted(nas, SHOWN);
             cut.sha256 = part.into();
-            let judge = Judge::new(Accepted::new(vec![cut]), None);
+            let judge = Judge::new(Accepted::new(vec![cut]), Links::default(), None);
             assert!(
                 judge
                     .judge(nas, SHOWN, refused(), Evidence::default)

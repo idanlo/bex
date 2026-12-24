@@ -173,6 +173,7 @@ impl Server {
             addressing: Default::default(),
             trust: Default::default(),
             accepted: Vec::new(),
+            fetched: Vec::new(),
             proxy: Default::default(),
         }
     }

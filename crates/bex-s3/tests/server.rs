@@ -120,6 +120,7 @@ impl Server {
             addressing: Addressing::Automatic,
             trust: Trust::System,
             accepted: Vec::new(),
+            fetched: Vec::new(),
             proxy: Default::default(),
         }
     }

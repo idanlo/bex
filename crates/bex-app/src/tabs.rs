@@ -295,6 +295,7 @@ pub mod tests {
                 addressing: Default::default(),
                 trust: Default::default(),
                 accepted: Vec::new(),
+                fetched: Vec::new(),
                 proxy: Default::default(),
             }],
             ..Connections::default()

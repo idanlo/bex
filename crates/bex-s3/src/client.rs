@@ -36,7 +36,7 @@ use crate::{
     proxy,
     sign::{self, Credentials, Scope, ToSign},
     time,
-    tls::{Accepted, Judge, Secure, Vouched},
+    tls::{Accepted, Judge, Links, Secure, Vouched},
     transit::Sending,
     wire::{self, Dial, Later, Limits, Stop},
     xml::{self, OpenUpload, Page},
@@ -459,6 +459,7 @@ pub(crate) struct Client {
     unencrypted: Mutex<Option<Arc<Evidence>>>,
     vouched: Option<Vouched>,
     accepted: Accepted,
+    links: Links,
     /// Pretends that the PC's clock is wrong by so many seconds. For tests.
     clock_error: i64,
 }
@@ -470,6 +471,8 @@ struct Ready {
     region: String,
     in_host: bool,
     through_proxy: bool,
+    /// The proxy that this location is set to use.
+    proxy: Option<ureq::Proxy>,
 }
 
 /// Tells somebody about a server that has been busy for long.
@@ -557,7 +560,7 @@ impl Client {
         secrets: Arc<dyn Secrets>,
         around: Surroundings,
         pending: Arc<Pending>,
-        (accepted, vouched): (Accepted, Option<Vouched>),
+        (accepted, links, vouched): (Accepted, Links, Option<Vouched>),
         clock_error: i64,
     ) -> Self {
         let name = crate::secret_name(&connection.id);
@@ -577,6 +580,7 @@ impl Client {
             unencrypted: Mutex::default(),
             vouched,
             accepted,
+            links,
             clock_error,
         }
     }
@@ -710,7 +714,8 @@ impl Client {
             }
             None => None,
         };
-        let judge = Judge::new(self.accepted.clone(), roots).telling(self.vouched.clone());
+        let judge = Judge::new(self.accepted.clone(), self.links.clone(), roots)
+            .telling(self.vouched.clone());
 
         let (example, _) = server.place(&region, None, "", false);
         let scheme = if server.is_https() { "https" } else { "http" };
@@ -724,6 +729,9 @@ impl Client {
             })
         })?;
         let proxy = proxy::choose(&setting, &format!("{scheme}://{example}/"), is_amazon)?;
+        // What the person set for this location counts for its authority too. Otherwise that is asked directly, as the
+        // server is. Windows' settings are not looked at: finding them can ask the network for a script.
+        let set = proxy.clone().filter(|_| !is_amazon);
         let through_proxy = proxy.is_some();
         let config = Agent::config_builder()
             .proxy(proxy)
@@ -745,6 +753,7 @@ impl Client {
             region,
             in_host,
             through_proxy,
+            proxy: set,
         })
     }
 
@@ -1436,6 +1445,19 @@ impl Client {
             format!("{scheme}://{host}{path}?{query}"),
             now + seconds as i64,
         ))
+    }
+
+    /// The proxy to ask an authority through, if this location has one of its own.
+    pub fn proxy(&self, stop: &Stop) -> Result<Option<ureq::Proxy>> {
+        Ok(self.ready(stop)?.proxy.clone())
+    }
+
+    /// Connects to a server, `https://minio.local:9000`, to hear whether its certificate is accepted now. What it says
+    /// after that doesn't matter, and it isn't told who asks.
+    pub fn look(&self, call: &Call, address: &str) -> Result<()> {
+        let ready = self.ready(&call.stop)?;
+        let get = || ready.agent.get(format!("{address}/")).call();
+        call.limits().apply(get).map(drop).map_err(wire::fault)
     }
 
     /// Whether the server answers without encryption, although the endpoint says otherwise.

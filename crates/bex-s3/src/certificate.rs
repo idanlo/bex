@@ -12,7 +12,7 @@ use std::sync::Arc;
 use bex_core::entry::Time;
 use bex_settings::AcceptedCertificate;
 
-use crate::{evidence::Evidence, problem::Problem, sign};
+use crate::{evidence::Evidence, issuer::Missing, problem::Problem, sign};
 
 /// A certificate that a server showed and that was refused. Accepting it makes an [`AcceptedCertificate`] of this very
 /// one.
@@ -127,6 +127,16 @@ impl ServerCertificate {
             add(Fault::SelfSigned);
         }
         faults
+    }
+
+    /// Whether the certificate that is missing above this one can be fetched, and whom that would ask. `None` if none is
+    /// missing. Asks nobody.
+    pub fn missing(&self) -> Option<Missing> {
+        if self.problem != Problem::CertificateIssuerMissing {
+            return None;
+        }
+        let below = self.evidence.top()?;
+        Some(Missing::of(&self.address, &self.sha256, below))
     }
 
     /// Whether one of its names is this one. Only to say more: whether that is so is for Windows to judge.
@@ -244,6 +254,60 @@ pub(crate) fn read(der: &[u8]) -> Option<Read> {
     })
 }
 
+/// The issuer's name and the certificate's own, as they are written.
+pub(crate) fn raw_names(der: &[u8]) -> Option<(&[u8], &[u8])> {
+    let mut fields = Der(der).inside(SEQUENCE)?.inside(SEQUENCE)?;
+    if fields.0.first() == Some(&0xA0) {
+        fields.next()?; // the version
+    }
+    fields.next()?; // the serial number
+    fields.next()?; // the algorithm
+    let (_, issuer) = fields.next()?;
+    fields.next()?; // the dates
+    let (_, subject) = fields.next()?;
+    Some((issuer, subject))
+}
+
+/// Where a certificate says that the one of its issuer can be fetched, as it is written there: whoever made it may have
+/// put anything there. Out of the "authority information access" extension.
+pub(crate) fn issuer_addresses(der: &[u8]) -> Vec<&[u8]> {
+    const ACCESS: &[u8] = &[0x2B, 6, 1, 5, 5, 7, 1, 1];
+    const ISSUER: &[u8] = &[0x2B, 6, 1, 5, 5, 7, 0x30, 2];
+    let find = || {
+        let mut fields = Der(der).inside(SEQUENCE)?.inside(SEQUENCE)?;
+        let mut list = loop {
+            let (tag, content) = fields.next()?;
+            if tag == 0xA3 {
+                break Der(content).inside(SEQUENCE)?;
+            }
+        };
+        while let Some(mut extension) = list.inside(SEQUENCE) {
+            if extension.next()? != (0x06, ACCESS) {
+                continue;
+            }
+            let (mut tag, mut value) = extension.next()?;
+            if tag == 0x01 {
+                (tag, value) = extension.next()?; // it was the flag that says whether the extension is critical
+            }
+            if tag != 0x04 {
+                return None;
+            }
+            let mut found = Vec::new();
+            let mut ways = Der(value).inside(SEQUENCE)?;
+            while let Some(mut way) = ways.inside(SEQUENCE) {
+                if way.next()? == (0x06, ISSUER)
+                    && let Some((0x86, address)) = way.next()
+                {
+                    found.push(address);
+                }
+            }
+            return Some(found);
+        }
+        None
+    };
+    find().unwrap_or_default()
+}
+
 pub(crate) const SEQUENCE: u8 = 0x30;
 
 /// Instead of a name that no server can have.
@@ -321,6 +385,13 @@ impl<'a> Der<'a> {
         let (content, rest) = rest.split_at(length);
         self.0 = rest;
         Some((tag, content))
+    }
+
+    /// The next value with its tag and length in front, and its tag.
+    pub fn whole(&mut self) -> Option<(&'a [u8], u8)> {
+        let before = self.0;
+        let (tag, _) = self.next()?;
+        Some((&before[..before.len() - self.0.len()], tag))
     }
 
     /// The content of the next value, if it has this tag.

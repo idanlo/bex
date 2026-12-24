@@ -57,6 +57,13 @@ pub struct Connection {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub accepted: Vec<AcceptedCertificate>,
+    /// Certificates of authorities that a server doesn't send, fetched because somebody asked for it.
+    #[serde(
+        default,
+        deserialize_with = "skip_bad",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub fetched: Vec<FetchedCertificate>,
     /// How to get there.
     #[serde(default)]
     pub proxy: Proxy,
@@ -125,6 +132,23 @@ pub struct AcceptedCertificate {
     /// When it was accepted, in seconds since 1970.
     #[serde(default)]
     pub accepted_on: Option<i64>,
+}
+
+/// The certificate of an authority between a server and one that Windows knows. Bex fetched it once, from the address that
+/// the certificate below it names, because the person at the PC asked for that.
+///
+/// It trusts nothing and nobody. Windows gets it as a link that was missing, and decides about the whole chain by the
+/// authorities it knows itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FetchedCertificate {
+    /// The certificate itself, DER in Base64.
+    pub certificate: String,
+    /// Where it came from: `http://pki.company.example/issuing.cer`.
+    #[serde(default)]
+    pub from: String,
+    /// When it was fetched, in seconds since 1970.
+    #[serde(default)]
+    pub fetched_on: Option<i64>,
 }
 
 /// A certificate that Windows accepted at an address. See [`Connections::vouched`].

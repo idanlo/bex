@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 use crate::{
     certificate::{Der, SEQUENCE, one_line},
     greeting::{self, Greeting},
+    issuer::Origin,
     sign, time,
 };
 
@@ -34,6 +35,10 @@ pub struct Evidence {
     pub(crate) flags: u32,
     /// So many certificates are in the file that this location trusts instead of Windows.
     pub(crate) chosen: Option<usize>,
+    /// The certificates that were fetched for this location before, which Windows could use to build the chain.
+    pub(crate) fetched: Vec<Origin>,
+    /// How Windows was asked for encryption, if that didn't work the usual way.
+    pub(crate) credentials: Option<String>,
 }
 
 /// A certificate in the chain that Windows built.
@@ -51,6 +56,8 @@ pub enum Found {
     Sent,
     /// It is in the file that this location trusts.
     Chosen,
+    /// Bex fetched it for this location before, because somebody asked for that.
+    Fetched,
     /// It is in this store of Windows: `LocalMachine\Root`.
     Store(&'static str),
     /// Windows has it from somewhere else.
@@ -66,6 +73,8 @@ pub struct Step {
     pub name: String,
     /// Where it came from.
     pub found: Found,
+    /// The same more exactly, for [`Found::Fetched`].
+    pub origin: Option<Origin>,
 }
 
 /// Why there is no encryption, as far as both sides have said it.
@@ -125,6 +134,7 @@ impl Evidence {
             .map(|link| Step {
                 name: read(&link.der).subject,
                 found: link.found,
+                origin: self.origin_of(&link.der).cloned(),
             })
             .collect();
         if let Some(last) = self.chain.last().map(|link| read(&link.der))
@@ -133,9 +143,27 @@ impl Evidence {
             steps.push(Step {
                 name: last.issuer,
                 found: Found::Nowhere,
+                origin: None,
             });
         }
         steps
+    }
+
+    /// The last certificate on that way: the one whose issuer is missing, if one is.
+    pub(crate) fn top(&self) -> Option<&[u8]> {
+        self.chain.last().map(|link| &*link.der)
+    }
+
+    fn origin_of(&self, der: &[u8]) -> Option<&Origin> {
+        let sha256 = sign::sha256_hex(der);
+        self.fetched.iter().find(|one| one.sha256 == sha256)
+    }
+
+    /// The last of the certificates on that way that were fetched for this location.
+    pub fn fetched(&self) -> Option<&Origin> {
+        let fetched = |link: &&Link| link.found == Found::Fetched;
+        let last = self.chain.iter().rev().find(fetched)?;
+        self.origin_of(&last.der)
     }
 
     /// Whether the certificate of whoever issued the server's was found, by the server or by Windows.
@@ -157,6 +185,9 @@ impl Evidence {
         };
         let heard = &self.greeting;
         writeln!(out, "\nENCRYPTION")?;
+        if let Some(credentials) = &self.credentials {
+            writeln!(out, "Windows was asked with: {credentials}")?;
+        }
         if heard.offered.is_empty() {
             writeln!(out, "This PC offered: nothing was sent")?;
         } else {
@@ -223,8 +254,26 @@ impl Evidence {
             let (errors, info) = link.trust;
             let subject = Certificate::read(&link.der).unwrap_or_default().subject;
             writeln!(out, "{}. {subject}: {}", index + 1, link.found.words())?;
+            if let Some(origin) = self
+                .origin_of(&link.der)
+                .filter(|_| link.found == Found::Fetched)
+            {
+                let on = origin.on.map_or_else(
+                    || "a day not known".into(),
+                    |on| format!("{} UTC", moment(on)),
+                );
+                writeln!(
+                    out,
+                    "   From: {} on {on}, when somebody asked for it",
+                    origin.from
+                )?;
+            }
             if link.found != Found::Sent {
-                writeln!(out, "   {}", self.describe(&link.der, false))?;
+                writeln!(
+                    out,
+                    "   {}",
+                    self.describe(&link.der, index + 1 == self.chain.len())
+                )?;
             }
             writeln!(out, "   Wrong: {}", flag_names(errors, ERRORS))?;
             writeln!(out, "   How: {}", flag_names(info, INFOS))?;
@@ -232,7 +281,7 @@ impl Evidence {
         if let Some(missing) = self.steps().last().filter(|s| s.found == Found::Nowhere) {
             writeln!(
                 out,
-                "MISSING: the certificate of {}. The server didn't send it, and Windows doesn't have it.",
+                "MISSING: the certificate of {}. The server didn't send it, Windows doesn't have it, and it wasn't fetched.",
                 missing.name
             )?;
         }
@@ -249,6 +298,11 @@ impl Evidence {
         )?;
         writeln!(out, "How it was built: {}", flag_names(info, INFOS))?;
         writeln!(out, "Asked with: {}", flag_names(self.flags, FLAGS))?;
+        writeln!(
+            out,
+            "Fetched for this location before: {}",
+            self.fetched.len()
+        )?;
         match self.chosen {
             Some(count) => writeln!(
                 out,
@@ -258,10 +312,12 @@ impl Evidence {
         }
     }
 
-    fn describe(&self, der: &[u8], is_the_servers: bool) -> String {
+    /// `is_wanting`: whether the certificate above it is of interest.
+    fn describe(&self, der: &[u8], is_wanting: bool) -> String {
         let Some(one) = Certificate::read(der) else {
             return format!("{} bytes that can't be read", der.len());
         };
+        let is_the_servers = self.sent.first().is_some_and(|first| first == der);
         let mut lines = vec![
             format!("Issued to: {}", one.subject_in_full),
             format!("Issued by: {}", one.issuer_in_full),
@@ -278,11 +334,11 @@ impl Evidence {
             "SHA-256: {}",
             crate::fingerprint(&sign::sha256_hex(der))
         ));
-        if is_the_servers {
+        if is_wanting && !one.is_its_own_issuer {
             lines.push(match &one.issuer_at[..] {
                 [] => "Address of its issuer's certificate: none in it".into(),
                 all => format!(
-                    "Address of its issuer's certificate (Bex doesn't fetch it): {}",
+                    "Address of its issuer's certificate (Bex asks there only when somebody presses for it, and only at http://): {}",
                     all.join(" ")
                 ),
             });
@@ -296,6 +352,7 @@ impl Found {
         match self {
             Self::Sent => "sent by the server".into(),
             Self::Chosen => "from the file this location trusts".into(),
+            Self::Fetched => "fetched by Bex for this location".into(),
             Self::Store(store) => format!("found in Windows, {store}"),
             Self::Windows => "found by Windows, in none of its usual stores".into(),
             Self::Nowhere => "not found".into(),
@@ -395,12 +452,15 @@ impl Certificate {
         fields.next()?; // the dates
         let (_, subject) = fields.next()?;
         let key = key_name(fields.inside(SEQUENCE)?).unwrap_or_else(|| "unknown".into());
-        let mut issuer_at = Vec::new();
-        while let Some((tag, content)) = fields.next() {
-            if tag == 0xA3 {
-                issuer_at = issuer_addresses(Der(content)).unwrap_or_default();
-            }
-        }
+        // Longer than a name, and as it is written in a certificate: without spaces.
+        let shown = |address: &[u8]| {
+            let address = address.iter().take(500).filter(|b| b.is_ascii_graphic());
+            address.map(|b| char::from(*b)).collect()
+        };
+        let issuer_at = crate::certificate::issuer_addresses(der)
+            .into_iter()
+            .map(shown)
+            .collect();
         let day = |time: Option<bex_core::entry::Time>| {
             time.and_then(bex_core::entry::Time::unix_seconds)
                 .map_or_else(|| "?".into(), moment)
@@ -501,38 +561,6 @@ fn key_name(mut key: Der) -> Option<String> {
         [0x2B, 0x65, 0x70] => "Ed25519".into(),
         other => format!("unknown ({})", sign::hex(other)),
     })
-}
-
-/// Out of the "authority information access" extension: `http://pki.example/issuing.cer`.
-fn issuer_addresses(mut extensions: Der) -> Option<Vec<String>> {
-    const ACCESS: &[u8] = &[0x2B, 6, 1, 5, 5, 7, 1, 1];
-    const ISSUER: &[u8] = &[0x2B, 6, 1, 5, 5, 7, 0x30, 2];
-    let mut list = extensions.inside(SEQUENCE)?;
-    while let Some(mut extension) = list.inside(SEQUENCE) {
-        if extension.next()? != (0x06, ACCESS) {
-            continue;
-        }
-        let (mut tag, mut value) = extension.next()?;
-        if tag == 0x01 {
-            (tag, value) = extension.next()?;
-        }
-        if tag != 0x04 {
-            return None;
-        }
-        let mut found = Vec::new();
-        let mut ways = Der(value).inside(SEQUENCE)?;
-        while let Some(mut way) = ways.inside(SEQUENCE) {
-            if way.next()? == (0x06, ISSUER)
-                && let Some((0x86, address)) = way.next()
-            {
-                // Longer than a name, and as it is written in a certificate: without spaces.
-                let address = address.iter().take(500).filter(|b| b.is_ascii_graphic());
-                found.push(address.map(|b| char::from(*b)).collect());
-            }
-        }
-        return Some(found);
-    }
-    None
 }
 
 type Names = &'static [(u32, &'static str)];

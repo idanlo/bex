@@ -33,7 +33,8 @@ mod state;
 mod store;
 
 pub use connections::{
-    AcceptedCertificate, Addressing, Connection, Connections, Proxy, SignIn, Trust,
+    AcceptedCertificate, Addressing, Connection, Connections, FetchedCertificate, Proxy, SignIn,
+    Trust,
 };
 pub use folders::{Column, FolderView, FolderViews, ViewMode};
 pub use place::Place;

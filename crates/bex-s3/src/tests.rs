@@ -303,6 +303,7 @@ fn connection(port: u16) -> Connection {
         addressing: Default::default(),
         trust: Default::default(),
         accepted: Vec::new(),
+        fetched: Vec::new(),
         proxy: Default::default(),
     }
 }
