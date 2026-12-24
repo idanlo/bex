@@ -567,10 +567,12 @@ Files without a conflict are copied first. Then one dialog asks about the rest.
 - One row per file: name, what is being copied, what is already there, with the newer date in semibold and "newer" or "older" in words. Where both are equal, "same size and date" stands instead of the size of the one that is there. The choice is "Replace", "Skip" or "Keep both".
 - Starting choices: Replace if the new one is newer, Skip if it is older or has the same size and date. The content isn't compared, and nothing says that it is the same.
 - "Apply to all": Replace · Skip · Keep both · Replace older files.
+- A file that has changed since it was listed here is never replaced by that answer, "Apply to all" included. The dialog comes once more with only those files, as they are now, and with new starting choices. Skip and Keep both touch nothing that is there, so they are not asked again.
 - "Continue" is the main button. "Decide later" and Esc leave the copy waiting in the flyout. "Cancel copy" stops and keeps what was copied.
 - Keep both gives the new file a number: `report (2).pdf`.
 - Folders with the same name merge without asking.
 - Pasting into the same folder never asks. It makes `report - Copy.pdf`.
+- Cutting and pasting into the same folder by another path (a letter made with `subst`, a mapped drive, a link) moves nothing and says "“report.pdf” is in that folder already."
 
 ### Deleting
 

@@ -20,7 +20,7 @@ use crate::{
     engine::{Shared, Tools},
     eta::Estimator,
     journal::{Content, Journal, Record},
-    pool::{State, Work, decided, for_all},
+    pool::{Open, State, Work, decided, for_all},
     request::{
         Answer, Ask, Direction, JobKind, OnConflict, OnError, Outcome, Question, QuestionId,
         Undoable,
@@ -147,6 +147,8 @@ pub(crate) struct Inner {
     pub volumes: Mutex<HashMap<String, VolumeKey>>,
     /// Whether files in the folders that things are moved into can have more than one stream of data, in the same way.
     pub keeps_streams: Mutex<HashMap<String, bool>>,
+    /// Whether two folders are one with two paths, in the same way: where from, and where to.
+    pub same_folders: Mutex<HashMap<(String, String), bool>>,
     /// The job this one takes back.
     pub undoes: Mutex<Option<Record>>,
     /// The job that this one undoes or does again.
@@ -263,22 +265,47 @@ impl Job {
     /// Answers several questions at once and returns how many answers were taken. With several
     /// [`Answer::AsAdministrator`], Windows asks once for all of them.
     pub fn answer_many(&self, answers: impl IntoIterator<Item = (QuestionId, Answer)>) -> usize {
-        self.answer_each(answers, false)
+        let answers: HashMap<_, _> = answers.into_iter().collect();
+        self.answer_each(self.0.state.lock(), |open| {
+            Some((answers.get(&QuestionId(open.id))?.clone(), false))
+        })
     }
 
-    fn answer_each(
+    /// Answers the conflicts of a table that somebody has looked at, and sets the rule for those that weren't in it: they
+    /// came up while it was open, or are still to come. A conflict that is asked about once more, because the file there
+    /// is another one by now, is never answered by the rule: it stays open until it was in a table as well.
+    pub fn answer_table(
         &self,
         answers: impl IntoIterator<Item = (QuestionId, Answer)>,
-        for_all: bool,
+        rule: OnConflict,
+    ) {
+        let answers: HashMap<_, _> = answers.into_iter().collect();
+        let mut state = self.0.state.lock();
+        state.on_conflict = rule;
+        // In one go. With the state let go in between, a file that has changed could be asked about and answered before
+        // anybody has seen the question.
+        self.answer_each(state, |open| {
+            if let Some(answer) = answers.get(&QuestionId(open.id)) {
+                return Some((answer.clone(), false));
+            }
+            let is_new = matches!(open.ask, Ask::Conflict(_)) && !open.is_again();
+            for_all(rule).filter(|_| is_new).map(|rule| (rule, true))
+        });
+    }
+
+    /// `answer` gives the answer to a question, and whether it is one for all of them.
+    fn answer_each(
+        &self,
+        mut state: MutexGuard<'_, State>,
+        answer: impl Fn(&Open) -> Option<(Answer, bool)>,
     ) -> usize {
-        let mut answers: HashMap<_, _> = answers.into_iter().collect();
         let mut elevated: Option<(Vec<Work>, Owner)> = None;
         let mut taken = 0;
-        let mut state = self.0.state.lock();
         // Once through all of them: a folder of ten thousand names that are taken is answered on the UI thread.
         for open in std::mem::take(&mut state.questions) {
-            let answer = answers.remove(&QuestionId(open.id));
-            let Some(answer) = answer.filter(|answer| fits(&open.ask, answer, open.external))
+            let answer = answer(&open);
+            let Some((answer, for_all)) =
+                answer.filter(|(answer, _)| fits(&open.ask, answer, open.external))
             else {
                 state.questions.push(open);
                 continue;
@@ -312,32 +339,45 @@ impl Job {
     }
 
     /// Answers every open conflict and all that will still come: "Apply to all". [`OnConflict::Ask`] and
-    /// [`OnConflict::Fail`] only change what happens from now on.
+    /// [`OnConflict::Fail`] only change what happens from now on. Whoever shows the conflicts one by one uses
+    /// [`answer_table`](Self::answer_table).
+    ///
+    /// A file that has changed since its question came is asked about again, whatever the rule says.
     ///
     /// Where both files are from this job ([`Conflict::from_this_job`](crate::Conflict::from_this_job)), "replace" keeps
     /// both.
     pub fn answer_conflicts(&self, rule: OnConflict) {
-        self.0.state.lock().on_conflict = rule;
+        let mut state = self.0.state.lock();
+        state.on_conflict = rule;
         if let Some(answer) = for_all(rule) {
-            self.answer_all(answer, |ask| matches!(ask, Ask::Conflict(_)));
+            self.answer_all(state, answer, |ask| matches!(ask, Ask::Conflict(_)));
         }
     }
 
     /// Skips every open problem and all that will still come: "Skip all".
     pub fn skip_problems(&self) {
-        self.0.state.lock().on_error = OnError::Skip;
-        self.answer_all(Answer::Skip, |ask| matches!(ask, Ask::Problem(_)));
+        let mut state = self.0.state.lock();
+        state.on_error = OnError::Skip;
+        self.answer_all(state, Answer::Skip, |ask| matches!(ask, Ask::Problem(_)));
     }
 
     /// Tries everything again that has a problem.
     pub fn retry_problems(&self) {
-        self.answer_all(Answer::TryAgain, |ask| matches!(ask, Ask::Problem(_)));
+        let state = self.0.state.lock();
+        self.answer_all(state, Answer::TryAgain, |ask| {
+            matches!(ask, Ask::Problem(_))
+        });
     }
 
-    fn answer_all(&self, answer: Answer, which: impl Fn(&Ask) -> bool) {
-        let questions = self.questions();
-        let matching = questions.iter().filter(|q| which(&q.ask));
-        self.answer_each(matching.map(|q| (q.id, answer.clone())), true);
+    fn answer_all(
+        &self,
+        state: MutexGuard<'_, State>,
+        answer: Answer,
+        which: impl Fn(&Ask) -> bool,
+    ) {
+        self.answer_each(state, |open| {
+            which(&open.ask).then(|| (answer.clone(), true))
+        });
     }
 
     /// Holds the job. Copies stop within a file. Other jobs on the same disk can go on meanwhile.
