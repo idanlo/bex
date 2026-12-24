@@ -31,6 +31,9 @@ pub struct Scene {
 pub enum Item {
     Shape(Shape),
     Text(TextBox),
+    /// A box of a table. Its edges fall on whole pixels, or a hairline of what is behind them would show between two
+    /// neighbours: smooth edges that meet cover their pixel only in part.
+    Cell(Rect, Fill),
     /// What follows shows only inside this part of the slide, until the next one of these. `None` ends that.
     Clip(Option<Rect>),
 }

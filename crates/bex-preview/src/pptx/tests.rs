@@ -232,6 +232,14 @@ fn shapes<'a>(scene: &'a Scene) -> Vec<&'a Shape> {
     scene.items.iter().filter_map(shape).collect()
 }
 
+fn cells<'a>(scene: &'a Scene) -> Vec<(geometry::Rect, &'a Fill)> {
+    let cell = |item: &'a Item| match item {
+        Item::Cell(rect, fill) => Some((*rect, fill)),
+        _ => None,
+    };
+    scene.items.iter().filter_map(cell).collect()
+}
+
 fn texts<'a>(scene: &'a Scene) -> Vec<&'a TextBox> {
     let text = |item: &'a Item| match item {
         Item::Text(text) => Some(text),
@@ -460,13 +468,11 @@ fn tables() {
         (run.style.color, run.style.bold),
         (Some(Color::WHITE), true)
     );
-    let fills: Vec<_> = shapes(&scene).iter().map(|s| s.fill.clone()).collect();
-    assert!(fills.contains(&Fill::Solid(Color::rgb(0x0000FF))));
+    let cells = cells(&scene);
+    assert_eq!(cells.len(), 3);
+    assert_eq!(cells[0].1, &Fill::Solid(Color::rgb(0x0000FF)));
     // The second row grew with its text.
-    let bottom = shapes(&scene)
-        .iter()
-        .map(|s| s.matrix.apply((0.0, s.size.1)).1)
-        .fold(0.0, f32::max);
+    let bottom = cells[2].0.b;
     assert!(bottom > 150.0, "{bottom}");
 }
 
@@ -529,32 +535,6 @@ fn text_in_a_table_corner_can_be_read() {
         colors,
         [Some(Color::WHITE), Some(Color::BLACK), Some(Color::BLACK)]
     );
-}
-
-#[test]
-fn table_cells_leave_no_seams() {
-    let cell = |more: &str| format!("<a:tc {more}><a:txBody><a:bodyPr/><a:p/></a:txBody></a:tc>");
-    let widths = |cells: [String; 4]| -> Vec<f32> {
-        let [a, b, c, d] = cells;
-        let table = format!(
-            "<a:graphicData uri='t'><a:tbl><a:tblPr>\
-             <a:tableStyleId>{{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}}</a:tableStyleId></a:tblPr>\
-             <a:tblGrid><a:gridCol w='1270000'/><a:gridCol w='1270000'/></a:tblGrid>\
-             <a:tr h='254000'>{a}{b}</a:tr><a:tr h='254000'>{c}{d}</a:tr></a:tbl></a:graphicData>"
-        );
-        let scene = Builder::new().slide(&frame(&table)).scene();
-        let filled = shapes(&scene).into_iter().filter(|s| s.fill != Fill::None);
-        // Without the small shape that the layout adds.
-        let widths = filled.map(|shape| shape.size.0);
-        widths.filter(|width| *width > 50.0).collect()
-    };
-    // The left cells reach under the right ones, which are drawn after them.
-    let plain = || cell("");
-    let all = widths([plain(), plain(), plain(), plain()]);
-    assert_eq!(all, [150.0, 100.0, 150.0, 100.0]);
-    // A cell from the row above is there already, and must not be covered.
-    let merged = widths([plain(), cell("rowSpan='2'"), plain(), cell("vMerge='1'")]);
-    assert_eq!(merged, [150.0, 100.0, 100.0]);
 }
 
 const CHART: &str = "<c:chartSpace><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>Sales</a:t></a:r></a:p>\

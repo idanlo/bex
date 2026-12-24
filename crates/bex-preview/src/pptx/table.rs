@@ -263,59 +263,19 @@ pub fn add(
             from.1 + down[cell.row + cell.rows],
         )
     };
-    let plain = |rect: Rect, fill: Fill, stroke: Option<Stroke>, path: Path| {
-        Item::Shape(Shape {
-            matrix: Matrix::translate(rect.l, rect.t),
-            size: (rect.width(), rect.height()),
-            outlines: vec![Outline::plain(path)],
-            fill,
-            stroke,
-            shadow: None,
-        })
-    };
 
     if let Some(background) = style.and_then(|el| el.child("tblBg")) {
         let fill = paint::fill_in(background, scope, &Fill::None)
             .or_else(|| style_fill(background, scope, &sheets.theme));
         if let Some(fill) = fill.filter(|fill| *fill != Fill::None) {
             let rect = Rect::sized(from.0, from.1, total.0, total.1);
-            let path = Path::rect(Rect::new(0.0, 0.0, total.0, total.1));
-            builder.scene.items.push(plain(rect, fill, None, path));
+            builder.scene.items.push(Item::Cell(rect, fill));
         }
     }
-    // Two smooth edges that only just meet let a hairline of what is behind them through. So a cell reaches under
-    // the neighbours that are drawn after it, where those hide everything.
-    let solid: HashMap<(usize, usize), usize> = cells
-        .iter()
-        .enumerate()
-        .filter(|(_, cell)| matches!(cell.fill, Fill::Solid(color) if color.a >= 1.0))
-        .flat_map(|(at, cell)| {
-            let columns = cell.column..cell.column + cell.columns;
-            (cell.row..cell.row + cell.rows)
-                .flat_map(move |row| columns.clone().map(move |column| ((row, column), at)))
-        })
-        .collect();
-    let hides = |row, column, at| solid.get(&(row, column)).is_some_and(|by| *by > at);
-    for (at, cell) in cells.iter().enumerate() {
+    for cell in &cells {
         if cell.fill != Fill::None {
-            let mut rect = rect_of(cell);
-            if matches!(cell.fill, Fill::Solid(_)) {
-                let (right, below) = (cell.column + cell.columns, cell.row + cell.rows);
-                if (cell.row..below).all(|row| hides(row, right, at)) {
-                    let more = widths[right] / 2.0;
-                    if mirrored {
-                        rect.l -= more;
-                    } else {
-                        rect.r += more;
-                    }
-                }
-                if (cell.column..right).all(|column| hides(below, column, at)) {
-                    rect.b += heights[below] / 2.0;
-                }
-            }
-            let path = Path::rect(Rect::new(0.0, 0.0, rect.width(), rect.height()));
-            let fill = cell.fill.clone();
-            builder.scene.items.push(plain(rect, fill, None, path));
+            let item = Item::Cell(rect_of(cell), cell.fill.clone());
+            builder.scene.items.push(item);
         }
     }
 
@@ -399,7 +359,6 @@ pub fn add(
     // Wide lines go over thin ones, or a thin line's end would stick out into the wide line it meets.
     let mut lines: Vec<_> = lines.into_iter().flatten().collect();
     lines.sort_by(|a, b| a.2.width.total_cmp(&b.2.width));
-    let slide = Rect::new(0.0, 0.0, builder.scene.size.0, builder.scene.size.1);
     for (edge, _, mut stroke) in lines {
         // Square ends close the corners.
         if stroke.dash.is_empty() {
@@ -416,8 +375,14 @@ pub fn add(
             let by = shift * stroke.width;
             let (dx, dy) = if x1 == x2 { (by, 0.0) } else { (0.0, by) };
             let path = Path::polyline(&[(x1 + dx, y1 + dy), (x2 + dx, y2 + dy)]);
-            let line = plain(slide, Fill::None, Some(stroke.clone()), path);
-            builder.scene.items.push(line);
+            builder.scene.items.push(Item::Shape(Shape {
+                matrix: Matrix::IDENTITY,
+                size: builder.scene.size,
+                outlines: vec![Outline::plain(path)],
+                fill: Fill::None,
+                stroke: Some(stroke.clone()),
+                shadow: None,
+            }));
         }
     }
 

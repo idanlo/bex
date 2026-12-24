@@ -15,10 +15,11 @@ use windows::Win32::Graphics::{
             D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN,
             D2D1_FILL_MODE_ALTERNATE, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
         },
-        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_BRUSH_PROPERTIES,
-        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-        D2D1_BITMAP_PROPERTIES, D2D1_BRUSH_PROPERTIES, D2D1_CAP_STYLE, D2D1_CAP_STYLE_FLAT,
-        D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_SQUARE, D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_SOLID,
+        D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+        D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_BITMAP_PROPERTIES,
+        D2D1_BRUSH_PROPERTIES, D2D1_CAP_STYLE, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND,
+        D2D1_CAP_STYLE_SQUARE, D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_SOLID,
         D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_MIRROR, D2D1_EXTEND_MODE_WRAP, D2D1_GAMMA_2_2,
         D2D1_LINE_JOIN_BEVEL, D2D1_LINE_JOIN_MITER, D2D1_LINE_JOIN_ROUND,
         D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
@@ -136,6 +137,7 @@ impl Canvas<'_> {
             match item {
                 Item::Shape(shape) => self.shape(shape, page)?,
                 Item::Text(text) => self.text(text)?,
+                Item::Cell(rect, fill) => self.cell(*rect, fill)?,
                 Item::Clip(part) => {
                     if clipped {
                         self.unclip();
@@ -166,6 +168,21 @@ impl Canvas<'_> {
         let set = set.map_err(fail)?.ok_or(Fail::Cancelled)?;
         self.place(text.matrix);
         set.draw(self, text.frame, &text.body).map_err(fail)
+    }
+
+    fn cell(&mut self, rect: Rect, fill: &Fill) -> Result<(), Fail> {
+        let size = (rect.width(), rect.height());
+        self.place(Matrix::translate(rect.l, rect.t));
+        // SAFETY: the target is alive.
+        unsafe { self.target.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED) };
+        let path = Path::rect(Rect::new(0.0, 0.0, size.0, size.1));
+        let done = self.fill(&path, fill, size, Shade::Normal);
+        // SAFETY: as above.
+        unsafe {
+            self.target
+                .SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE)
+        };
+        done
     }
 
     fn shape(&mut self, shape: &Shape, page: Rect) -> Result<(), Fail> {
