@@ -143,7 +143,7 @@ pub fn keys(report: &mut Report<'_>, launch: &Launch, _: &Path) -> Result<(), Fa
         ("x", ALT, r"\x1bx"),
         ("backspace", ALT, r"\x1b\x7f"),
         ("c", CTRL, r"\x03"),
-        ("c", CTRL_ALT, r"\x1b\x03"),
+        ("k", CTRL_ALT, r"\x1b\x0b"),
         ("/", CTRL, r"\x1f"),
         ("]", CTRL, r"\x1d"),
         ("up", NONE, r"\x1b[A"),

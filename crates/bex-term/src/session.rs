@@ -173,7 +173,8 @@ struct Requests {
 /// Keys on their way to the shell.
 #[derive(Default)]
 struct Typed {
-    waiting: Vec<u8>,
+    /// In pieces, because putting it all together would copy a long paste again and again while the caller waits.
+    waiting: Vec<Vec<u8>>,
     /// Not there before the shell has started, after it has ended, and while it is in use.
     to: Option<Input>,
 }
@@ -701,17 +702,18 @@ impl Run {
     }
 
     fn send(self: &Arc<Self>, bytes: Vec<u8>) {
+        const PIECE: usize = 4096;
         let mut typed = self.typed.lock();
-        if typed.waiting.is_empty() {
-            typed.waiting = bytes; // without a copy: it can be a long text from the clipboard
-        } else {
-            typed.waiting.extend(bytes);
+        match typed.waiting.last_mut() {
+            Some(last) if last.len() + bytes.len() <= PIECE => last.extend(bytes),
+            _ => typed.waiting.push(bytes),
         }
         self.write(typed);
     }
 
     fn reply(self: &Arc<Self>, bytes: Vec<u8>) {
-        if self.typed.lock().waiting.len() < MAX_REPLIES {
+        let waiting: usize = self.typed.lock().waiting.iter().map(Vec::len).sum();
+        if waiting < MAX_REPLIES {
             self.send(bytes);
         }
     }
@@ -727,7 +729,7 @@ impl Run {
         let run = self.clone();
         self.writer.post(move || {
             loop {
-                let bytes = {
+                let pieces = {
                     let mut typed = run.typed.lock();
                     if typed.waiting.is_empty() {
                         typed.to = Some(to);
@@ -735,9 +737,11 @@ impl Run {
                     }
                     std::mem::take(&mut typed.waiting)
                 };
-                if let Err(e) = to.write(&bytes) {
-                    log::debug!("the terminal takes no more input: {e}");
-                    return;
+                for bytes in pieces {
+                    if let Err(e) = to.write(&bytes) {
+                        log::debug!("the terminal takes no more input: {e}");
+                        return;
+                    }
                 }
             }
         });

@@ -226,6 +226,7 @@ A drag starts after 4 px (the system drag distance) from an icon, a name, or any
 | Alt, or Ctrl+Shift | Shortcut | "Create link in …" |
 | Any, to or from S3 | Copy | "Upload to nightly", "Download to Downloads" |
 | Over a program | Open with it | "Open with Notepad" |
+| Any, over a terminal | Types the paths, quoted | "Paste path" |
 | Not allowed | Nothing | "Can't move here", with the no-drop pointer |
 
 - Changing the modifier during the drag changes the tag at once.
@@ -671,6 +672,7 @@ Files extracted from an archive that came from the internet keep that mark.
 | Ctrl+Shift+W, Ctrl+Shift+T, Ctrl+Shift+N | Close tab, reopen closed tab, new window |
 | Ctrl+Shift+P | Command palette |
 | Ctrl+Shift+F | Find in terminal |
+| Enter or F3, Shift+Enter or Shift+F3, in Find | The match above, the match below. The keyboard stays in the box: a command at the prompt must not run |
 | Ctrl+Shift+C, Ctrl+Shift+V | Copy, paste |
 | Ctrl+C | Copies if text is selected. Otherwise goes to the program |
 | Ctrl+V | Paste |
@@ -785,7 +787,7 @@ Messages sit in the middle of the list, 14 / 20: one sentence in primary text, a
 | Home, no recent files | "Files you open will show up here." | |
 | No S3 locations yet | Only the "Add S3 location…" row | |
 | Empty bucket or prefix | "Nothing in nightly/ yet. Drop files here to upload them." | Upload files |
-| Terminal find, none | "No matches" inside the search box | |
+| Terminal find, none | "No matches" inside the search box. Otherwise "12 matches", and "3 of 12" at one of them | |
 
 If a folder disappears while it is open, the tab stays and shows the message: it doesn't jump to the parent. When it comes back, for example a USB stick, the list returns by itself.
 
