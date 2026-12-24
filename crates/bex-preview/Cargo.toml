@@ -34,8 +34,16 @@ lzma-rust2 = { workspace = true }
 ruzstd = { workspace = true }
 crossbeam-utils = { workspace = true }
 
+# --- PDF, DOCX, spreadsheets, Markdown ---
+calamine = { workspace = true }
+hayro = { workspace = true }
+pulldown-cmark = { workspace = true }
+quick-xml = { workspace = true }
+
 [target.'cfg(windows)'.dependencies]
 windows-core = { workspace = true }
+windows-future = { workspace = true }
+windows-numerics = { workspace = true }
 windows = { workspace = true, features = [
     # --- the pipeline, pictures, text, trees, cards ---
     "Win32_Foundation",
@@ -49,6 +57,20 @@ windows = { workspace = true, features = [
     "Win32_System_Variant",
     "Win32_UI_Shell",
     "Win32_UI_Shell_PropertiesSystem",
+    # --- PDF: Windows.Data.Pdf as the fallback, DirectWrite to find fonts ---
+    "Data_Pdf",
+    "Foundation",
+    "Graphics_Imaging",
+    "Storage_Streams",
+    "Win32_Graphics_DirectWrite",
+    "Win32_System_WinRT",
+    # --- slides (src/pptx) ---
+    "Foundation_Numerics",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_System_DataExchange",
 ] }
 
 [dev-dependencies]

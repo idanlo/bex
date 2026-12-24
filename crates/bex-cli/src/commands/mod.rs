@@ -14,6 +14,7 @@ mod menu;
 mod open;
 mod places;
 mod preview;
+mod preview_doc;
 mod preview_hold;
 mod read;
 mod s3;
@@ -67,6 +68,7 @@ pub const COMMANDS: &[Command] = &[
     s3::COMMAND,
     preview::COMMAND,
     preview_hold::COMMAND,
+    preview_doc::COMMAND,
 ];
 
 /// Milliseconds with one decimal more than anyone needs.
