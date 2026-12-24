@@ -19,6 +19,7 @@ use bex_core::{
     error::{Error, ErrorKind},
     job::Cancel,
     location::{ConnId, Location},
+    path::LocalPath,
 };
 use bex_platform::{MemorySecrets, Secret};
 use bex_s3::{Action, Pasted, Place, Problem, S3, local_name};
@@ -459,7 +460,10 @@ fn get(session: &mut Session, mut args: Args) -> Result<(), Failure> {
         let name = local_name(key.rsplit('/').next().unwrap_or(key));
         let to = if to.is_dir() { to.join(name) } else { to };
         let bytes = download(&place, &at, range, &to, replace).map_err(&failed)?;
-        writeln!(session.context.out, "{bytes} bytes to {}", to.display())?;
+        // As people write it, without the `\\?\` that Windows' calls get.
+        let shown = to.to_string_lossy();
+        let shown = LocalPath::parse(&shown).map_or(shown.clone(), |p| p.to_string().into());
+        writeln!(session.context.out, "{bytes} bytes to {shown}")?;
         return Ok(session.took(start, bytes)?);
     }
     let mut items = Vec::new();

@@ -623,7 +623,7 @@ fn encryption() {
     };
     let file = |name: &str| tls.join(name).to_str().unwrap().to_owned();
     let (cert, key) = (file("srv.pem"), file("srv.key"));
-    let Some(server) = server(&["--cert", &cert, "--key", &key]) else {
+    let Some(server) = server(&["--cert", &cert, "--key", &key, "--port", "[::1]:PORT"]) else {
         return;
     };
     let s3 = server.s3();
@@ -642,9 +642,9 @@ fn encryption() {
     put(&place, "big", &data, false).unwrap();
     assert!(get(&place, "big", None).unwrap() == data);
     assert!(open(Trust::Anyone).stat(&at("big")).is_ok());
-    // Another way to write the address, which the certificate doesn't have.
+    // Another address of the same server, which the certificate doesn't have.
     let mut other = server.connection("box");
-    other.endpoint = Some(format!("https://127.1:{}", server.port));
+    other.endpoint = Some(format!("https://[::1]:{}", server.port));
     other.trust = Trust::File(file("ca.pem").into());
     let other = s3.unsaved(&other, Some(Secret::new("testsecret")));
     assert_eq!(problem(other.stat(&at(""))), Problem::CertificateName);
@@ -679,11 +679,16 @@ fn many_at_once() {
 fn errors_survive_reading() {
     let Some(server) = server(&[]) else { return };
     let place = server.place();
-    put(&place, "x", &content(30 << 20), false).unwrap();
+    put(&place, "x", &content(70 << 20), false).unwrap();
     let mut reader = place.open_read(&at("x"), None).unwrap();
-    let mut buffer = vec![0; 1 << 20];
+    let mut buffer = vec![0; 16 << 20];
     reader.read_exact(&mut buffer).unwrap();
-    put(&place, "x", &content(31 << 20), true).unwrap();
+    // The server can't replace a file on Windows as long as it is sending it: until the parts asked for ahead are here.
+    let end = Instant::now() + Duration::from_secs(20);
+    while let Err(e) = put(&place, "x", b"new", true) {
+        assert!(cfg!(windows) && Instant::now() < end, "{e:?}");
+        thread::sleep(Duration::from_millis(100));
+    }
     let e = std::io::copy(&mut reader, &mut std::io::sink()).unwrap_err();
     assert_eq!(Problem::of(&Error::from(e)), Some(Problem::Changed));
 }

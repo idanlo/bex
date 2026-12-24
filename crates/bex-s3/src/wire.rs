@@ -272,10 +272,16 @@ fn wait_for<T>(
     }
 }
 
+/// What the standard library puts between the system's text and its number, in every language.
+const CODE: &str = " (os error ";
+
 /// The system's text, without the number the standard library puts behind it.
 pub(crate) fn plain(e: &std::io::Error) -> String {
-    let text = e.to_string();
-    let end = text.rfind(" (os error").unwrap_or(text.len());
+    without_code(&e.to_string())
+}
+
+fn without_code(text: &str) -> String {
+    let end = text.rfind(CODE).unwrap_or(text.len());
     text[..end].trim_end().to_owned()
 }
 
@@ -410,11 +416,13 @@ pub(crate) fn fault(error: ureq::Error) -> Fault {
             Fault::new(problem, plain(&e))
         }
         ureq::Error::NativeTls(e) => {
-            let source = std::error::Error::source(&e).and_then(|s| s.downcast_ref());
-            let problem = source
-                .and_then(tls_problem)
-                .or_else(|| tls_problem_by_text(&e.to_string()));
-            Fault::new(problem.unwrap_or(Problem::Tls), e.to_string())
+            let text = e.to_string();
+            let problem = if cfg!(windows) {
+                system_code(&text).and_then(certificate_problem)
+            } else {
+                tls_problem_by_text(&text)
+            };
+            Fault::new(problem.unwrap_or(Problem::Tls), without_code(&text))
         }
         ureq::Error::Timeout(_) => Fault::new(Problem::NoAnswer, error.to_string()),
         ureq::Error::ConnectProxyFailed(why) => Fault::new(Problem::Proxy, why),
@@ -433,7 +441,18 @@ fn tls_problem(e: &std::io::Error) -> Option<Problem> {
     if !cfg!(windows) {
         return None;
     }
-    Some(match e.raw_os_error()? as u32 {
+    certificate_problem(e.raw_os_error()?)
+}
+
+/// The number the standard library puts behind the system's text, as `(os error -2146762481)`. native-tls passes on
+/// nothing but the text, which is in the language of Windows.
+fn system_code(text: &str) -> Option<i32> {
+    let (_, code) = text.rsplit_once(CODE)?;
+    code.strip_suffix(')')?.parse().ok()
+}
+
+fn certificate_problem(code: i32) -> Option<Problem> {
+    Some(match code as u32 {
         // SEC_E_UNTRUSTED_ROOT, CERT_E_UNTRUSTEDROOT, CERT_E_CHAINING, CERT_E_UNTRUSTEDCA, SEC_E_CERT_UNKNOWN,
         // CERT_E_WRONG_USAGE, TRUST_E_CERT_SIGNATURE, CRYPT_E_REVOKED, CERT_E_REVOKED
         0x8009_0325 | 0x800B_0109 | 0x800B_010A | 0x800B_0112 | 0x8009_0327 | 0x800B_0110
@@ -459,5 +478,40 @@ fn tls_problem_by_text(text: &str) -> Option<Problem> {
         Some(Problem::CertificateUntrusted)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn certificates_are_judged_by_the_number() {
+        let problem = |text| system_code(text).and_then(certificate_problem);
+        for (text, expected) in [
+            (
+                "The certificate's CN name does not match the passed value. (os error -2146762481)",
+                Some(Problem::CertificateName),
+            ),
+            (
+                "שרשרת אישורים עובדה, אך הסתיימה באישור בסיס (שאינו מהימן). (os error -2146762487)",
+                Some(Problem::CertificateUntrusted),
+            ),
+            (
+                "x (os error -2146762495)",
+                Some(Problem::CertificateExpired),
+            ),
+            (
+                "The token is wrong. (os error -2146893048)",
+                Some(Problem::Tls),
+            ),
+            ("Something else (os error 5)", None),
+            ("no number", None),
+            ("(os error many)", None),
+        ] {
+            assert_eq!(problem(text), expected, "{text}");
+        }
+        assert_eq!(without_code("No. (os error -5)"), "No.");
+        assert_eq!(without_code("No."), "No.");
     }
 }
