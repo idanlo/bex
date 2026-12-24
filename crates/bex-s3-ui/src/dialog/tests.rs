@@ -5,6 +5,7 @@ use std::{
     collections::BTreeMap,
     io::{Read as _, Write as _},
     net::TcpListener,
+    ops::ControlFlow,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -12,7 +13,7 @@ use std::{
 
 use bex_core::{backend::Backends, error::ErrorKind, job::Cancel};
 use bex_platform::{Secret, Secrets, Services};
-use bex_settings::{Connection, Connections, DataFolder, SignIn};
+use bex_settings::{Connection, Connections, DataFolder, SignIn, Store};
 use bex_ui::{TextField, Theme, ThemeChoice};
 use gpui::{
     DismissEvent, Entity, Focusable as _, TestAppContext, TestBackgroundExecutorExt as _,
@@ -21,7 +22,11 @@ use gpui::{
 use parking_lot::Mutex;
 
 use super::{LocationDialog, Outcome};
-use crate::{Reach, Setup, form::Form, is_back, places};
+use crate::{
+    Reach, Setup,
+    form::{Form, SignInKind},
+    is_back, places,
+};
 
 /// What a test can type and find again: nobody's key.
 const SECRET: &str = "correct horse battery staple";
@@ -48,6 +53,11 @@ impl Secrets for Vault {
 
 /// Answers every request with the same thing, until the test ends.
 fn server(status: &'static str, body: &'static str) -> String {
+    serve(move |_| (status, body.to_owned()))
+}
+
+/// `answer` gets the first line of a request.
+fn serve(answer: impl Fn(&str) -> (&'static str, String) + Send + 'static) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
     let address = listener.local_addr().expect("an address");
     std::thread::spawn(move || {
@@ -58,6 +68,8 @@ fn server(status: &'static str, body: &'static str) -> String {
             while !head.ends_with(b"\r\n\r\n") && matches!(stream.read(&mut byte), Ok(1)) {
                 head.push(byte[0]);
             }
+            let head = String::from_utf8_lossy(&head);
+            let (status, body) = answer(head.lines().next().unwrap_or_default());
             let answer = format!(
                 "HTTP/1.1 {status}\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\
                  Date: Thu, 24 Dec 2015 01:00:00 GMT\r\n\r\n{body}",
@@ -84,6 +96,7 @@ struct Fixture {
     saved: Rc<RefCell<Vec<Connection>>>,
     closed: Rc<RefCell<bool>>,
     folder: DataFolder,
+    store: Store<Connections>,
     vault: Arc<Vault>,
     backends: Backends,
     _files: tempfile::TempDir,
@@ -93,8 +106,9 @@ fn fixture(form: Form, cx: &mut TestAppContext) -> Fixture {
     let files = tempfile::tempdir().expect("a folder");
     let folder = DataFolder::at(files.path());
     let (vault, backends) = (Arc::new(Vault::default()), Backends::new());
+    let store = folder.store::<Connections>();
     let setup = Setup {
-        store: folder.store::<Connections>(),
+        store: store.clone(),
         secrets: vault.clone(),
         format: Services::fallback().format,
         backends: backends.clone(),
@@ -130,6 +144,7 @@ fn fixture(form: Form, cx: &mut TestAppContext) -> Fixture {
         saved,
         closed,
         folder,
+        store,
         vault,
         backends,
         _files: files,
@@ -247,9 +262,7 @@ fn what_failed_is_saved_when_asked_twice(cx: &mut TestAppContext) {
     let (at, id) = (connection.location(), connection.conn_id());
     let backend = f.backends.for_location(&at).expect("a backend");
     let error = backend
-        .list(&at, &Cancel::new(), &mut |_| {
-            std::ops::ControlFlow::Continue(())
-        })
+        .list(&at, &Cancel::new(), &mut |_| ControlFlow::Continue(()))
         .expect_err("nobody is there");
     assert_eq!(error.kind(), ErrorKind::Offline);
     f.cx.update(|_, cx| {
@@ -293,8 +306,7 @@ fn who_comes_with_tab_writes_over(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_location_without_an_endpoint_goes_nowhere(cx: &mut TestAppContext) {
-    let mut f = fixture(Form::default(), cx);
-    let store = f.cx.update(|_, cx| places(cx).read(cx).store.clone());
+    let f = fixture(Form::default(), cx);
     let connection = Connection {
         id: "byhand".into(),
         name: "By hand".into(),
@@ -303,11 +315,83 @@ fn a_location_without_an_endpoint_goes_nowhere(cx: &mut TestAppContext) {
         ..Form::default().connection()
     };
     let at = connection.location();
-    store.update(|saved| saved.connections.push(connection));
+    f.store.update(|saved| saved.connections.push(connection));
     let refused = f
         .backends
         .for_location(&at)
         .map(|_| ())
         .expect_err("no endpoint");
     assert!(refused.to_string().contains("endpoint"), "{refused}");
+}
+
+/// 12 pages of 1,000 objects.
+fn page(request: &str) -> (&'static str, String) {
+    let from: usize = request
+        .split_once("continuation-token=")
+        .and_then(|(_, rest)| rest.split(['&', ' ']).next()?.parse().ok())
+        .unwrap_or(0);
+    let mut body = String::from("<ListBucketResult>");
+    for index in from..from + 1000 {
+        body += &format!(
+            "<Contents><Key>{index:05}.bin</Key><LastModified>2026-12-24T01:00:00.000Z</LastModified>\
+             <Size>{index}</Size><StorageClass>GLACIER_IR</StorageClass></Contents>"
+        );
+    }
+    let next = from + 1000;
+    if next < 12_000 {
+        body += &format!(
+            "<IsTruncated>true</IsTruncated><NextContinuationToken>{next}</NextContinuationToken>"
+        );
+    }
+    ("200 OK", body + "</ListBucketResult>")
+}
+
+#[gpui::test]
+fn a_large_folder_stops_and_goes_on(cx: &mut TestAppContext) {
+    let f = fixture(Form::default(), cx);
+    let connection = Connection {
+        id: "large".into(),
+        ..Form {
+            name: "large".into(),
+            endpoint: serve(page),
+            bucket: "large".into(),
+            sign_in: SignInKind::None,
+            ..Form::default()
+        }
+        .connection()
+    };
+    let at = connection.location();
+    f.store.update(|saved| saved.connections.push(connection));
+    let backend = f.backends.for_location(&at).expect("a backend");
+    let limit = backend.caps().list_limit.expect("a limit") as usize;
+    assert_eq!(limit, 10_000);
+
+    // As the folder model does it: it breaks off at the limit, and asks for the rest when somebody scrolls there.
+    let mut seen = Vec::new();
+    let place = backend
+        .list_from(&at, None, &Cancel::new(), &mut |entries| {
+            seen.extend(entries);
+            if seen.len() >= limit {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .expect("a listing");
+    assert_eq!(seen.len(), limit);
+    let end = backend
+        .list_from(&at, place.as_ref(), &Cancel::new(), &mut |entries| {
+            seen.extend(entries);
+            ControlFlow::Continue(())
+        })
+        .expect("the rest");
+    assert!(place.is_some() && end.is_none());
+    assert_eq!(seen.len(), 12_000);
+    let last = seen.last().expect("an object");
+    assert_eq!(last.name.display(), "11999.bin");
+    let class = last
+        .extra
+        .as_ref()
+        .and_then(|extra| extra.storage_class.as_deref());
+    assert_eq!(class, Some("GLACIER_IR"));
 }
