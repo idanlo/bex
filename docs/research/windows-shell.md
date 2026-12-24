@@ -1727,7 +1727,7 @@ No mapped drive was available, so `Drive::remote` is only **[checked]**.
   one pending probe per server and remember the failure for 30 s.
 - OneDrive's "back up my folders" moves Desktop, Documents and Pictures. Always ask for the known folder, never build `%USERPROFILE%\Desktop`.
 - Quick Access returns pinned folders and frequent ones, and recent files. `System.Home.IsPinned` tells them apart; the snippet has the right key. **[ran]**
-- Pin and unpin with the verbs `pintohome` and `unpinfromhome`. **[inferred]** Undocumented, so also keep Bex's own list.
+- Pin and unpin with the verbs `pintohome` and `unpinfromhome`. **[ran]** Undocumented, so also keep Bex's own list.
 - Mapped drives that are offline still appear. Show them at once, grayed when the probe fails.
 - `Network` discovery is slow by design. Accept typed `\\server` and remember servers. Don't browse.
 - A mapped drive is invisible to an elevated Bex. **[inferred]** Store the UNC path (`Drive::remote`) in saved tabs.
@@ -1740,6 +1740,11 @@ Bex shows what is pinned elsewhere (ux-spec.md, "Pins of File Explorer and Clove
 `SFGAO_STREAM` (a zip). Explorer keeps the list in `%APPDATA%\Microsoft\Windows\Recent\AutomaticDestinations\
 f01b4d95cf55d32a.automaticDestinations-ms`. Its format is not documented, so Bex does not read it: size and date only say
 whether the shell must be asked again. Code: `crates/bex-platform/src/win/shell/quick_access.rs`.
+
+- Pinning or unpinning changes that file within 0.04 to 0.9 s, also with the verbs `pintohome` and `unpinfromhome`. **[ran]**
+- The list comes in Explorer's order, and none of the folders is looked at: a deleted one still counts as a folder, and with
+  a pin on a server that gave no answer at all the list took 0.3 s, where a look at that folder took 21 s. **[ran]**
+- 11 pins take 30 to 60 ms on a worker, up to 250 ms on a busy PC. **[ran]**
 
 **Clover** ("Chrome tabs for Explorer", ejie.me). There is no description of its files, and it was not run for this: it
 hooks into explorer.exe. What was found, from its installer taken apart (`setup_clover@3.5.4.exe` from
