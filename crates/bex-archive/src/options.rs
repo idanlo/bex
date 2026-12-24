@@ -31,7 +31,7 @@ pub struct ExtractOptions {
     pub encoding: Option<Encoding>,
     /// Tried before asking for one.
     pub password: Option<Secret>,
-    /// Which files get the archive's Mark of the Web.
+    /// Which files get the archive's Mark of the Web, if it has one. All of them unless you say otherwise.
     pub zone: ZonePolicy,
     /// How many files are written at the same time. `None` is right unless you are measuring.
     pub threads: Option<usize>,
@@ -63,8 +63,10 @@ pub enum Resolution {
 /// Questions that come up during an extraction. Called on the thread that extracts, which waits for the answer, so an
 /// implementation shows something in the UI and blocks until there is one.
 ///
-/// Every question but [`conflicts`](Self::conflicts) comes before the first file is written. That one does too where
-/// the list of files is known at the start: everything but packed tars.
+/// Nothing is visible in the destination before the last question is answered, and `None` or `false` leaves nothing
+/// behind. All questions come before the work starts where the list of files is known at the start. What a packed tar
+/// (`tar.gz`) holds turns out on the way, so [`large`](Self::large) can come in the middle of it, and
+/// [`conflicts`](Self::conflicts) after unpacking. A single packed file (`data.json.gz`) can ask `large` on the way too.
 pub trait Ask: Send + Sync {
     /// The archive needs a password. `wrong` if the last one didn't open it. `None` cancels.
     fn password(&self, archive: &str, wrong: bool) -> Option<Secret>;

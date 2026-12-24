@@ -19,7 +19,8 @@ pub enum Why {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Problem {
     /// Its path inside the archive with `/` between the names. If it went wrong on the disk, the path there: of a file
-    /// to be packed, or of a place that a file could not be moved to.
+    /// to be packed, or of a place that a file could not be moved to. For people: a path of more than 500 letters has a
+    /// `…` in place of its middle.
     pub path: String,
     /// What was wrong with it.
     pub why: Why,
@@ -34,12 +35,24 @@ pub(crate) struct Problems {
 }
 
 const LISTED: usize = 10_000;
+/// Letters that are kept of the start and of the end of a path. A name in a hostile tar has millions.
+const SHOWN: (usize, usize) = (300, 200);
+
+fn shown(path: &str) -> String {
+    // Both ends of the part that goes, if there is one.
+    let start = path.char_indices().nth(SHOWN.0).map(|(at, _)| at);
+    let end = path.char_indices().nth_back(SHOWN.1 - 1).map(|(at, _)| at);
+    match (start, end) {
+        (Some(start), Some(end)) if start < end => format!("{}…{}", &path[..start], &path[end..]),
+        _ => path.to_owned(),
+    }
+}
 
 impl Problems {
-    pub fn add(&mut self, path: impl Into<String>, why: Why) {
+    pub fn add(&mut self, path: impl AsRef<str>, why: Why) {
         if self.list.len() < LISTED {
             self.list.push(Problem {
-                path: path.into(),
+                path: shown(path.as_ref()),
                 why,
             });
         } else {
@@ -47,7 +60,7 @@ impl Problems {
         }
     }
 
-    pub fn damaged(&mut self, path: impl Into<String>, why: &str) {
+    pub fn damaged(&mut self, path: impl AsRef<str>, why: &str) {
         self.add(path, Why::Failed(damaged(why)));
     }
 
@@ -76,5 +89,17 @@ mod tests {
         other.damaged("x", "y");
         problems.extend(other);
         assert_eq!((problems.list.len(), problems.more), (LISTED, 4));
+    }
+
+    #[test]
+    fn long_paths_are_cut() {
+        for letters in [0, 1, 299, 300, 500] {
+            let path = "ש".repeat(letters);
+            assert_eq!(shown(&path), path);
+        }
+        let path = "a/".repeat(1_000_000) + "end";
+        let cut = shown(&path);
+        assert_eq!(cut.chars().count(), 501);
+        assert!(cut.starts_with("a/a/") && cut.contains("/…") && cut.ends_with("/a/end"));
     }
 }
