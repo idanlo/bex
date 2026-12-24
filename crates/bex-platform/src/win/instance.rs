@@ -27,7 +27,10 @@ use windows::{
                 WaitNamedPipeW,
             },
             RemoteDesktop::ProcessIdToSessionId,
-            Threading::{GetCurrentProcess, GetCurrentProcessId, OpenProcessToken},
+            Threading::{
+                CreateEventW, GetCurrentProcess, GetCurrentProcessId, OpenEventW, OpenProcessToken,
+                SYNCHRONIZATION_SYNCHRONIZE,
+            },
         },
         UI::WindowsAndMessaging::AllowSetForegroundWindow,
     },
@@ -45,7 +48,44 @@ const DONE: u8 = 2;
 /// `GENERIC_READ | GENERIC_WRITE`.
 const READ_WRITE: u32 = 0xC000_0000;
 
-pub struct Pipe(OwnedHandle);
+pub struct Pipe {
+    pipe: OwnedHandle,
+    /// There until somebody listens. See [`Starting`].
+    starting: Option<OwnedHandle>,
+}
+
+/// An event that exists while the first Bex is starting. After the PC was switched on that can take longer than the
+/// patience of the others, and whoever sees nothing yet presses Win+E again: a second Bex must not come of that. The
+/// event is never set. Windows removes it when that process ends, however it ends.
+struct Starting(HSTRING);
+
+impl Starting {
+    /// Longer than any start. A Bex that hangs before it has a window doesn't stop the next one for good.
+    const LONGEST: Duration = Duration::from_secs(20);
+
+    fn of(pipe: &HSTRING) -> Self {
+        let name = pipe.to_string();
+        let name = name.rsplit('\\').next().unwrap_or_default();
+        Self(HSTRING::from(format!(r"Local\{name}-starting")))
+    }
+
+    fn begin(&self) -> Option<OwnedHandle> {
+        // SAFETY: the name lives as long as the call, and only this owns the handle.
+        unsafe {
+            let event = CreateEventW(None, true, false, &self.0).ok()?;
+            Some(OwnedHandle::from_raw_handle(event.0))
+        }
+    }
+
+    fn is_going_on(&self) -> bool {
+        // SAFETY: the name lives as long as the call, and the handle is closed.
+        unsafe {
+            OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, &self.0)
+                .map(|event| CloseHandle(event).ok())
+                .is_ok()
+        }
+    }
+}
 
 pub fn claim(key: &str, message: &[u8], patience: Duration) -> Instance {
     let name = name(key);
@@ -65,9 +105,9 @@ pub fn claim(key: &str, message: &[u8], patience: Duration) -> Instance {
     };
     if pipe != INVALID_HANDLE_VALUE {
         // SAFETY: it was just made, and only this owns it.
-        return Instance::First(listener(Pipe(unsafe {
-            OwnedHandle::from_raw_handle(pipe.0)
-        })));
+        let pipe = unsafe { OwnedHandle::from_raw_handle(pipe.0) };
+        let starting = Starting::of(&name).begin();
+        return Instance::First(listener(Pipe { pipe, starting }));
     }
     match forward(&name, message, patience) {
         Ok(true) => Instance::Forwarded,
@@ -84,7 +124,15 @@ pub fn claim(key: &str, message: &[u8], patience: Duration) -> Instance {
 
 /// Sends the message and waits until a window is there, or until it is certain that there will be one.
 fn forward(name: &HSTRING, message: &[u8], patience: Duration) -> windows::core::Result<bool> {
-    let mut until = Instant::now() + patience;
+    let starting = Starting::of(name);
+    let begun = Instant::now();
+    let mut until = begun + patience;
+    // The patience counts from when the other one is there.
+    let wait_for_start = |until: &mut Instant| {
+        if begun.elapsed() < Starting::LONGEST && starting.is_going_on() {
+            *until = Instant::now() + patience;
+        }
+    };
     let mut pipe = loop {
         // SAFETY: as above. The server may learn who we are, but not act in our name.
         let opened = unsafe {
@@ -102,6 +150,7 @@ fn forward(name: &HSTRING, message: &[u8], patience: Duration) -> windows::core:
             // SAFETY: it was just opened, and only this owns it.
             Ok(handle) => break unsafe { File::from_raw_handle(handle.0) },
             Err(error) if error.code() == ERROR_PIPE_BUSY.to_hresult() => {
+                wait_for_start(&mut until);
                 if Instant::now() >= until {
                     return Ok(false);
                 }
@@ -138,6 +187,9 @@ fn forward(name: &HSTRING, message: &[u8], patience: Duration) -> windows::core:
                 answer => return Ok(answer == DONE),
             }
         }
+        if !accepted {
+            wait_for_start(&mut until);
+        }
         thread::sleep(Duration::from_millis(5));
     }
     Ok(accepted)
@@ -147,8 +199,9 @@ impl Pipe {
     pub fn serve(self, mut on_message: impl FnMut(Vec<u8>, Done) + Send + 'static) {
         let thread = thread::Builder::new().name("bex-instance".into());
         let started = thread.spawn(move || {
+            drop(self.starting);
             // A stranger that opens the pipe and says nothing would block this thread, and no more than this thread.
-            let mut pipe = File::from(self.0);
+            let mut pipe = File::from(self.pipe);
             loop {
                 let handle = HANDLE(pipe.as_raw_handle());
                 // SAFETY: the handle is open as long as `pipe`.

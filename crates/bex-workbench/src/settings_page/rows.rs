@@ -447,6 +447,7 @@ pub(super) fn rows_of(section: SettingsSection, cx: &App) -> Vec<SettingRow> {
                     |to| &mut to.open_folders_from_other_apps,
                 ));
             }
+            rows.push(super::win_e::row(cx));
             rows
         }
         SettingsSection::Preview if registry.preview.is_some() => vec![

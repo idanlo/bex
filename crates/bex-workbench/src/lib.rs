@@ -166,6 +166,7 @@ mod addresses;
 mod caption;
 mod command;
 mod command_bar;
+mod file_explorer;
 pub mod keymap;
 mod layout;
 mod navigation_pane;
@@ -236,6 +237,7 @@ pub fn init(cx: &mut App) {
     register_shell_commands(cx);
     register_text_commands(cx);
     settings_page::init(cx);
+    file_explorer::init(cx);
     palette::init(cx);
     TextField::set_menu(cx, show_text_menu);
     Menu::set_presenter(cx, overlay::present_menu);
