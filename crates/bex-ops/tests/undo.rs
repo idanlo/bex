@@ -116,6 +116,36 @@ fn rename_recycle_and_new() {
     }
 }
 
+/// Storage and S3 don't watch their folders: they look again where a job says that something changed.
+#[test]
+fn the_way_back_says_which_folders_changed() {
+    let items = || [at(r"C:\in\a.txt"), at(r"C:\in\sub")];
+    let requests = [
+        Request::recycle(items()),
+        Request::move_to(items(), at(r"C:\out")),
+        Request::move_to(items(), at(r"D:\out")),
+        Request::copy(items(), at(r"C:\out")),
+        Request::rename(at(r"C:\in\a.txt"), "c.txt".into()),
+        Request::new_folder(at(r"C:\in"), "n".into()),
+    ];
+    for request in requests {
+        let lab = Lab::new(true);
+        lab.tree();
+        let there = lab.run(request).folders;
+        assert!(!there.is_empty());
+        // Folders that something moved out of or into one by one can come on top.
+        for (outcome, way) in [(lab.undo(), "undone"), (lab.redo(), "redone")] {
+            for folder in &there {
+                assert!(outcome.folders.contains(folder), "{way}: {folder:?}");
+            }
+        }
+    }
+    let lab = Lab::new(true);
+    lab.tree();
+    lab.run(Request::recycle(items()));
+    assert_eq!(lab.undo().folders, [at(r"C:\in")]);
+}
+
 #[test]
 fn nothing_happens_if_something_has_changed() {
     type Change = fn(&Lab);
