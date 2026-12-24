@@ -449,6 +449,7 @@ dependencies = [
  "anyhow",
  "bex-core",
  "bex-platform",
+ "bex-settings",
  "bex-storage-ui",
  "bex-ui",
  "bex-workbench",
@@ -457,8 +458,6 @@ dependencies = [
  "gpui_platform",
  "gpui_platform_windows",
  "log",
- "serde_json",
- "windows",
 ]
 
 [[package]]
@@ -599,7 +598,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bex-core",
+ "bex-platform",
+ "bex-settings",
  "bex-ui",
+ "futures",
  "gpui",
  "log",
  "serde_json",

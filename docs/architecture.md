@@ -9,6 +9,9 @@ says who owns what. When documents disagree, the order is: this file, then [`des
 [`design/design-language.md`](design/design-language.md), then the research in [`research/`](research). If you need to
 break a rule here, say so in your report; do not work around it silently.
 
+How to add a tab, a command, a pane or a service call, with code that compiles:
+[`building-on-the-foundation.md`](building-on-the-foundation.md).
+
 ## 1. What "fast" means
 
 These are release-build targets on the test VM (4 cores, 6 GB). A change that misses one is a bug.
@@ -95,7 +98,8 @@ Rules:
 
 - **Dependencies point down this list only.** `bex-core` depends on no other Bex crate. Engines (`bex-ops` to
   `bex-term`) depend on `bex-core` and, where they need an OS fast path, `bex-platform`. No engine depends on GPUI.
-  UI crates depend on `bex-ui`, `bex-workbench` and the engines they show. Only `bex-app` knows every crate.
+  UI crates depend on `bex-ui`, `bex-workbench` and the engines they show. `bex-workbench` itself uses `bex-settings`,
+  which it hands on as `AppSettings` and `AppState`. Only `bex-app` knows every crate.
 - **One owner per crate.** An agent changes files in its own crate. A change to another crate's public interface goes
   in the report as a request, with the smallest patch that would do, unless the task says otherwise.
 - **Win32 lives in `bex-platform`**, except APIs that belong to one engine: WIC, Direct2D and DirectWrite in
@@ -109,8 +113,9 @@ Rules:
 
 ## 4. Core contracts (`bex-core`)
 
-The research proposed these types in two places with different names. This is the single version. The scaffold
-defines them exactly; later changes need the orchestrator's agreement, because every crate builds on them.
+The research proposed these types in two places with different names. This is the single version, shortened: the
+documentation in `crates/bex-core/src` has the promises behind each call. Changes need the orchestrator's agreement,
+because every crate builds on them.
 
 ```rust
 /// Where a tab is. Cheap to clone. Parses from and prints to address-bar text:
@@ -124,13 +129,14 @@ pub enum Location {
 }
 
 /// One row. Names are WTF-8 bytes, never `String`: Windows names can hold unpaired surrogates.
-pub struct Entry { pub name: Name, pub kind: Kind, pub size: u64, pub modified: Time, pub created: Time,
-                   pub attrs: Attrs, pub id: Option<FileId> }
+pub struct Entry { pub name: Name, pub kind: Kind, pub size: u64, pub allocated: Option<u64>, pub modified: Time,
+                   pub created: Time, pub attrs: Attrs, pub id: Option<FileId>, pub extra: Option<Arc<Extra>> }
 // Attrs includes: hidden, system, read-only, reparse point, link, junction, compressed, encrypted,
 // offline, and `dehydrated` (a cloud placeholder whose content is not on disk: never read it unasked).
+// Extra is what only S3 has: the version and the storage class.
 
 /// Set once, checked often. Every loop that can run longer than 5 ms checks it.
-#[derive(Clone, Default)] pub struct Cancel(Arc<AtomicBool>);
+#[derive(Clone, Default)] pub struct Cancel(..);
 
 /// Blocking and object safe. Always called on a worker thread, never on the UI thread.
 pub trait Backend: Send + Sync {
@@ -138,50 +144,62 @@ pub trait Backend: Send + Sync {
     fn volume(&self, at: &Location) -> VolumeKey;          // same key: rename works; also the job queue key
     fn list(&self, at: &Location, cancel: &Cancel,
             sink: &mut dyn FnMut(Vec<Entry>) -> ControlFlow<()>) -> Result<()>;   // batches, first one fast
+    fn list_from(..) -> Result<Option<ListPlace>>;         // goes on after `Caps::list_limit` items; default: `list`
+    fn walk(..) -> Result<()>;                             // everything below a folder; default: `list`, folder by folder
     fn stat(&self, at: &Location) -> Result<Entry>;
     fn open_read(&self, at: &Location, range: Option<Range<u64>>) -> Result<Box<dyn Read + Send>>;
+    fn open_version(..) -> Result<Box<dyn Read + Send>>;   // this version or `ErrorKind::Changed`
     fn open_write(&self, at: &Location, opt: &WriteOpts) -> Result<Box<dyn Sink + '_>>;
     fn create_dir(&self, at: &Location) -> Result<()>;
+    fn set_meta(&self, at: &Location, meta: &Meta) -> Result<()>;                       // default: Unsupported
     fn delete(&self, at: &Location) -> Result<()>;
-    fn delete_many(&self, items: &[Location], cancel: &Cancel) -> Result<Vec<(Location, Error)>>;
+    fn delete_many(&self, items: &[Location], cancel: &Cancel,
+                   progress: &mut dyn FnMut(u64, &Location) -> ControlFlow<()>) -> Result<Vec<(Location, Error)>>;
     fn rename(&self, from: &Location, to: &Location, replace: bool) -> Result<()>;      // default: Unsupported
-    fn copy_native(&self, from: &Location, to: &Location, cancel: &Cancel,
+    fn copy_native(&self, from: &Location, to: &Location, replace: bool, cancel: &Cancel,
                    progress: &mut dyn FnMut(u64) -> ControlFlow<()>) -> Result<()>;      // default: Unsupported
 }
 /// Dropping a sink without `commit` aborts and leaves nothing behind (temp file removed, multipart upload aborted).
 pub trait Sink: Write + Send { fn commit(self: Box<Self>) -> Result<()>; }
 
 /// What a location can do. The UI reads these and never asks "is this S3?".
-pub struct Caps { recycle_bin, watch, real_paths, rename, set_times, case_sensitive, share_links, write, seek_penalty, remote }
+pub struct Caps { recycle_bin, watch, real_paths, rename, set_times, case_sensitive, share_links, write, seek_penalty,
+                  remote, list_limit }
 
 /// Maps a location to the backend that serves it. Built once in `bex-app`, passed to whoever needs it.
 pub struct Backends { .. }   // fn for_location(&self, at: &Location) -> Result<Arc<dyn Backend>>
+
+/// Opens folders for the UI: `open(location, view, notify) -> Dir`, and `Dir::snapshot() -> Arc<Snapshot>`.
+pub struct DirEngine { .. }  // DirEngine::new(backends, sort_keyer)
 ```
 
 Also in `bex-core`:
 
-- **`Error`**: one enum with a kind the UI can act on (`NotFound`, `AccessDenied`, `InUse`, `AlreadyExists`,
-  `NoSpace`, `Offline`, `Cancelled`, `Unsupported`, `TooLong`, `Auth`, `Other`), the location, and the OS code and
-  text. Messages shown to people are written in `bex-ui`/feature crates from the kind, not from debug strings.
+- **`Error`**: a kind the UI can act on (`NotFound`, `AccessDenied`, `InUse`, `AlreadyExists`, `NoSpace`, `Offline`,
+  `Cancelled`, `Unsupported`, `TooLong`, `Auth`, `Changed`, `Other`), sometimes a `Reason` that says more
+  (`WriteProtected`, `NoDisk`, `NeedsPassword`, ...), the location, and the OS code and text. Messages shown to people are written in `bex-ui`/feature crates from the kind, not from debug strings.
 - **Jobs** (research/engines.md section 3): `JobCtl` with pause, cancel and `Stats` counters that the UI polls at
   10 Hz while a job is visible. Workers never send a message per item.
-- **The directory model** (research/engines.md section 8): append-only struct-of-arrays `Entries`, slots as stable
-  identity, `View` (order, folders first, filter), `Selection` by slot. A model thread merges batches and publishes
-  immutable `Arc<Snapshot>`s: the first batch at once, then at most every 50 ms. Sort keys come from a `SortKeyer`
-  the platform supplies; the pure Rust `natural_key` is the fallback and what tests use.
+- **The directory model**, `bex_core::dir` (research/engines.md section 8): append-only struct-of-arrays entries, `Slot`s
+  as stable identity, `ViewOptions` (order, filter, hidden files), `Selection` by slot. A model thread per open folder
+  merges batches and publishes immutable `Arc<Snapshot>`s: the first batch at once, then at most every 50 ms. Sort keys
+  come from a `SortKeyer` the platform supplies; the pure Rust `NaturalKeyer` is the fallback and what tests use.
+- **`Worker`**: a named thread that starts with its first job and ends five seconds after the last.
 - **`testing`**: an in-memory `Backend` that can fail, stall or fill up at the n-th call. Engines test against it.
 
 ## 5. Platform services (`bex-platform`)
 
 Small traits, one per service, each with a Windows implementation and a fallback. `bex-app` builds one `Services`
-value holding an `Arc` of each and hands it to the UI as a GPUI global and to engines through their constructors.
-Engines never reach for globals.
+value holding an `Arc` of each. Engines get what they need through their constructors, feature crates through the
+parameters of their `init`. It is no GPUI global: what a crate uses stands in its signature. A service that is not
+written yet is `Unsupported`, which answers every call with that error; `grep -n Unsupported crates/bex-platform/src/lib.rs`
+lists them.
 
 | Service | Does | Research |
 | --- | --- | --- |
 | `LocalBackend` | `Backend` for disks and shares: `GetFileInformationByHandleEx` with a 64 KB buffer, falling back when a share refuses the extended class. Never `std::fs::read_dir` on Windows | windows-shell.md 1, 3 |
 | `SortKeyer` | `LCMapStringEx` sort keys | 2 |
-| `Places` | Known folders, drives with free space and labels, network shares, device arrival and removal | 11 |
+| `Places`, `VolumeProbe` | Known folders and drives; labels and free space without a dead server holding anything up; device arrival and removal | 11 |
 | `Icons`, `Thumbnails` | Icon per extension without touching the file; shell thumbnails, cache-only first. On their own STA threads | 4 |
 | `Shell` | Type names, open, open with, properties, the native context menu, reveal | 5, 6, 7 |
 | `Clipboard` | Files with cut or copy intent, both directions | 9 |
@@ -190,7 +208,7 @@ Engines never reach for globals.
 | `FastOps` | `MoveFileExW`, `CopyFile2` with progress, pause and cancel | 8 |
 | `Watcher` | `ReadDirectoryChangesW`, coalesced to one event per 50 ms | 12 |
 | `Format` | Sizes and dates as Windows writes them for the user's region | engines.md 8 |
-| `System` | Accent colour, light or dark, contrast theme, reduced motion, battery saver, and their change events | 13 |
+| `System` | Accent colour, light or dark, contrast theme, reduced motion, transparency, text size, caret, battery saver, and their change events. Light and dark reach the window through GPUI, which knows them before the first frame | 13 |
 | `Secrets` | Windows Credential Manager, for S3 keys | terminal-s3.md B3 |
 
 COM threads are Bex's own, named, with COM set up once: `bex-shell`, two `bex-thumbs`, `bex-menu`, one `bex-fileop`
@@ -212,7 +230,10 @@ inside an entity update.
 - The tab strip is horizontal at the top or vertical at the side (collapsible to icons). It is one component with two
   layouts; the setting applies to every window at once.
 - Feature crates add themselves through extension points, not by editing the workbench: tab kinds, commands,
-  navigation pane sections, status bar items, and overlays. `bex-app` calls each crate's `init(cx)`.
+  navigation pane sections, status bar items, the preview, address resolving, drop targets, and overlays. `bex-app`
+  calls each crate's `init(.., cx)`.
+- What the person chose is `AppSettings`, what Bex remembers by itself `AppState`: globals of the workbench over the
+  files of section 8. Changing them applies at once and saves later. `ShellLayout` is the arrangement all windows share.
 
 ### Commands and keys
 
@@ -248,8 +269,13 @@ inside an entity update.
 | Thread | Owner | Lives |
 | --- | --- | --- |
 | Main | GPUI | Always. Budget 4 ms per frame |
-| `bex-list-*` | Directory sessions: one listing at a time per tab, cancelled on navigation | Ends 5 s after its last job |
-| `bex-model` | Directory model: merge, sort, filter, publish snapshots | Same |
+| `bex-start` | `bex-app`: reads settings and state while GPUI starts | Until they are read |
+| `bex-list-*` | Directory sessions: one listing at a time per tab, cancelled on navigation | For the listing |
+| `bex-model` | Directory model, one per open folder: merge, sort, filter, publish snapshots | Ends 5 s after its last job |
+| `bex-list-notices` | One per open folder: looks up what a watcher reported | Same |
+| `bex-places`, `bex-look` | Known folders and drives; accent, text size and the other switches of Windows | Same |
+| `bex-volume` | Label and free space of a drive, one thread per drive that is being asked | Until the drive answers |
+| `bex-settings`, `bex-log` | Writing the files of section 8 | Same as `bex-model` |
 | `bex-shell`, `bex-thumbs-1/2`, `bex-menu` | Platform, COM single-threaded apartments | From first use |
 | `bex-fileop-*` | One enumerator and a few workers per operation | For the operation |
 | `bex-preview-1/2`, `bex-prefetch` | Preview pipeline, one-job mailboxes: a new request replaces the waiting one | End 30 s after the last preview |
@@ -264,12 +290,13 @@ goes there.
 ## 8. Data on disk
 
 The data folder is `%LOCALAPPDATA%\Bex`, or `BEX_DATA_DIR` when set (the VM runner sets it, so runs do not share
-state). All writes are off the main thread, debounced by 500 ms, and atomic (write a temp file, then rename).
+state). All writes are off the main thread, debounced by 500 ms, and atomic (write a temp file, then rename). What is
+still waiting when the last window closes is written then.
 
 | File | Holds |
 | --- | --- |
 | `settings.json` | What the Settings page shows: theme, tab position, row height, show extensions, shell, ... |
-| `state.json` | Windows, tabs, pane widths, recent locations |
+| `state.json` | Windows, tabs, pane widths, pins, closed sections of the navigation pane, recent places |
 | `folders.json` | View, sort and column widths per folder, capped at 2,000 entries |
 | `connections.json` | S3 connections without secrets. Secrets go to Credential Manager |
 | `journal/` | Undo journal for file operations |
@@ -284,16 +311,19 @@ Bex is compiled on the Mac and run in Windows 11 ARM64 VMs through the VMPal too
 The user's own PC is most likely x86-64, so releases are built for both.
 
 ```
-cargo test --workspace                   tests on the Mac (pure logic and GPUI's headless test window)
+tools/check [-p <crate>]                 all of the next four. Must be clean before a commit reaches `dev`
+cargo fmt --all -- --check               formatting
 tools/clippy --workspace                 lints, warnings as errors, on the Mac
-cargo check --workspace --target aarch64-pc-windows-msvc     type-check the Windows code
+tools/clippy --workspace --target aarch64-pc-windows-msvc    the same for the Windows code, which it type-checks
+cargo test --workspace                   tests on the Mac (pure logic and GPUI's headless test window)
 tools/build-win [--release] [--x64]      build bex.exe and bex-cli.exe, staged to ~/.cache/bex/out/<stage>/
 tools/vm/lane acquire | release <n>      exclusive use of one test VM
 ```
 
 In the VM, `Z:\bex-out\<stage>\` is that staged folder and `Z:\bex\` is the repository (read-only). Start the app
 with `Z:\bex\tools\vm\run.ps1 -Stage <stage>`; details and pitfalls are in [`testing/vm.md`](testing/vm.md), and the
-test files on the VMs are described in [`testing/seed-corpus.md`](testing/seed-corpus.md).
+test files on the VMs are described in [`testing/seed-corpus.md`](testing/seed-corpus.md). What the foundation measured,
+and how, is in [`testing/baseline.md`](testing/baseline.md).
 
 **Compiling is not verification.** A task that changes what the user sees or what happens to files is done when it
 has been run in a VM and looked at: a screenshot for anything visible, the UI Automation tree for structure, real
@@ -317,7 +347,7 @@ copy the seed corpus or VM images.
 
 ## 10. Conventions
 
-- Rust 2024, toolchain 1.100.0. `cargo fmt` and clippy clean, warnings are errors in CI-style checks.
+- Rust 2024, toolchain 1.100.0. `tools/check` clean: formatting, clippy with warnings as errors, tests.
 - No `unwrap` or `expect` on anything that depends on the outside world (files, COM, network, user input). A failed
   preview is a card, a failed listing is a message in the list, a failed worker is restarted. Bex does not crash
   because a file is odd.
