@@ -78,10 +78,11 @@ impl Stop {
     }
 
     /// Everything together may take so long from now on. No other limit is about that: a server that sends a byte every
-    /// second is never silent.
+    /// second is never silent. An earlier end stays.
     pub fn within(self, time: Duration) -> Self {
+        let end = Instant::now() + time;
         Self {
-            end: Some(Instant::now() + time),
+            end: Some(self.end.map_or(end, |before| before.min(end))),
             ..self
         }
     }

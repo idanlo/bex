@@ -115,6 +115,10 @@ fn history_from(state: Option<&Value>, location: &Location) -> Option<(Vec<Step>
 pub struct FilesTab {
     pub(crate) workbench: WeakEntity<Workbench>,
     pub(crate) focus_handle: FocusHandle,
+    /// The buttons of the message in front of the list, as many as one has.
+    pub(crate) message_stops: [FocusHandle; 4],
+    /// Those of the line above the list, and the cross at its end.
+    pub(crate) notice_stops: [FocusHandle; 3],
     history: Vec<Step>,
     current: usize,
     /// The open folder. `None` on Home and This PC, and before the tab was first looked at.
@@ -220,6 +224,8 @@ impl FilesTab {
         let mut tab = Self {
             workbench,
             focus_handle: cx.focus_handle().tab_index(0).tab_stop(true),
+            message_stops: [(); 4].map(|()| cx.focus_handle().tab_index(0).tab_stop(true)),
+            notice_stops: [(); 3].map(|()| cx.focus_handle().tab_index(0).tab_stop(true)),
             history,
             current,
             listing: None,

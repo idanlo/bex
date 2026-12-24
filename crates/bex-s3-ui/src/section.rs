@@ -76,7 +76,7 @@ impl S3Section {
             match event {
                 PlacesEvent::Saved(saved) => section.forget(&saved.conn, &places, cx),
                 PlacesEvent::Removed(conn) => section.forget(conn, &places, cx),
-                PlacesEvent::Reach => {}
+                PlacesEvent::Reach | PlacesEvent::Fetching(_) => {}
             }
             cx.notify();
         });
@@ -500,6 +500,7 @@ impl NavSection for S3Section {
         }
         if let Some(connection) = own {
             let (edited, removed) = (connection.conn_id(), connection.conn_id());
+            let start = connection.location();
             entries.push(MenuEntry::Separator);
             entries.push(
                 MenuItem::new("edit", "Edit\u{2026}")
@@ -511,6 +512,14 @@ impl NavSection for S3Section {
                 MenuItem::new("remove", "Remove\u{2026}")
                     .icon(IconName::Delete)
                     .on_choose(move |window, cx| remove_location(&removed, window, cx))
+                    .into(),
+            );
+            entries.push(MenuEntry::Separator);
+            // The certificates that are trusted there are in it, each with "Forget".
+            entries.push(
+                MenuItem::new("properties", "Properties")
+                    .icon(IconName::Info)
+                    .on_choose(move |window, cx| crate::show_properties(&start, window, cx))
                     .into(),
             );
         }

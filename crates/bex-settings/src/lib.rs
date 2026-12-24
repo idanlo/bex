@@ -33,12 +33,14 @@ mod state;
 mod store;
 
 pub use connections::{
-    AcceptedCertificate, Addressing, Connection, Connections, Proxy, SignIn, Trust,
+    AcceptedCertificate, Addressing, ByItself, Connection, Connections, FetchedCertificate, Proxy,
+    SignIn, Trust, VouchedCertificate,
 };
 pub use folders::{Column, FolderView, FolderViews, ViewMode};
 pub use place::Place;
 pub use settings::{
-    Animation, NewTab, PreviewLimit, RowHeight, Settings, TabPosition, Theme, WindowBackground,
+    Animation, NewTab, PreviewLimit, RowHeight, Settings, TabPosition, Theme, UnknownCertificate,
+    WindowBackground,
 };
 pub use state::{RecentFile, State, TabState, WindowState};
 pub use store::{DataFolder, Document, Store};

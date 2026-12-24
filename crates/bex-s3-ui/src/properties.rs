@@ -3,7 +3,6 @@
 use bex_core::{Location, entry::Entry, job::Cancel};
 use bex_platform::Format;
 use bex_s3::{Action, Details, Restore, Totals};
-use bex_settings::AcceptedCertificate;
 use bex_ui::{
     ActiveTheme as _, Button, ControlExt as _, Label, TooltipExt as _, TooltipPlacement,
     TypeExt as _, metrics,
@@ -11,13 +10,14 @@ use bex_ui::{
 use bex_workbench::{Dialog, show_dialog};
 use futures::{StreamExt as _, channel::mpsc::unbounded};
 use gpui::{
-    App, AppContext as _, Context, Div, FocusHandle, IntoElement, ParentElement as _, Pixels,
-    Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, Div, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Render, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::{
-    certificate, change,
+    certificate::{self, Kept},
+    change,
     state::{on_thread, places},
     trouble,
 };
@@ -33,9 +33,12 @@ pub fn show(location: &Location, window: &mut Window, cx: &mut App) {
         .file_name()
         .map_or_else(|| location.title(), |name| name.display().into_owned());
     let view = cx.new(|cx| Properties::new(location.clone(), cx));
-    let dialog = Dialog::new("s3properties", title, "Close")
-        .content(view)
-        .without_cancel();
+    let mut dialog = Dialog::new("s3properties", title, "Close").without_cancel();
+    if is_folder(location) {
+        // Not on "Forget", which comes before it.
+        dialog = dialog.start_on(&view.read(cx).count_button);
+    }
+    let dialog = dialog.content(view);
     show_dialog(dialog, window, cx);
 }
 
@@ -52,7 +55,7 @@ struct Properties {
     /// Ends what is going on when the dialog closes.
     cancel: Cancel,
     count_button: FocusHandle,
-    /// One for each trusted certificate.
+    /// One for each certificate that is kept.
     forget_buttons: Vec<FocusHandle>,
     _asking: Task<()>,
 }
@@ -107,43 +110,52 @@ impl Properties {
         }
     }
 
-    /// The certificates that are trusted for the saved location, at its start and at the top of a bucket. Further down
+    /// The certificates that are trusted or were fetched for the saved location, at its start and at the top of a bucket. Further down
     /// they would only be in the way.
-    fn accepted(&self, cx: &App) -> Vec<AcceptedCertificate> {
+    fn kept(&self, cx: &App) -> Vec<(usize, Kept)> {
         let Some(connection) = places(cx).read(cx).connection_of(&self.location) else {
             return Vec::new();
         };
         let at_top = matches!(&self.location, Location::S3 { key, .. } if key.is_empty());
         if at_top || self.location.is_same(&connection.location()) {
-            connection.accepted
+            certificate::kept(&connection.accepted, &connection.fetched)
         } else {
             Vec::new()
         }
     }
 
-    fn forget(&mut self, certificate: AcceptedCertificate, window: &mut Window, cx: &mut App) {
+    fn forget(&mut self, certificate: Kept, window: &mut Window, cx: &mut App) {
         let Some(connection) = places(cx).read(cx).connection_of(&self.location) else {
             return;
         };
         let conn = connection.conn_id();
         change(
-            move |s3| s3.forget_accepted(&conn, &certificate),
+            move |s3| match &certificate {
+                Kept::Accepted(accepted) => s3.forget_accepted(&conn, accepted),
+                Kept::Fetched(fetched) => s3.forget_fetched(&conn, fetched),
+            },
             window,
             cx,
         );
     }
 
-    fn render_accepted(&mut self, cx: &mut Context<Self>) -> Vec<Div> {
-        let accepted = self.accepted(cx);
-        while self.forget_buttons.len() < accepted.len() {
+    fn render_kept(&mut self, cx: &mut Context<Self>) -> Vec<Div> {
+        let kept = self.kept(cx);
+        while self.forget_buttons.len() < kept.len() {
             let button = cx.focus_handle().tab_index(0).tab_stop(true);
             self.forget_buttons.push(button);
         }
         let format = places(cx).read(cx).format.clone();
         let secondary = cx.theme().colors.text_fill_color_secondary;
-        let rows = accepted.into_iter().zip(&self.forget_buttons).enumerate();
-        rows.map(|(index, (accepted, stop))| {
-            let text = SharedString::from(certificate::in_short(&accepted, &*format));
+        let rows = kept.into_iter().zip(&self.forget_buttons);
+        rows.map(|((index, kept), stop)| {
+            let text = SharedString::from(kept.in_short(&*format));
+            let why = kept.why(&*format);
+            let said = match &why {
+                Some(why) => SharedString::from(format!("{text}. {why}")),
+                None => text.clone(),
+            };
+            let (id, full) = (kept.id(index), kept.in_full(&*format));
             div()
                 .flex()
                 .items_center()
@@ -153,27 +165,34 @@ impl Properties {
                         .flex_none()
                         .w(LABEL_WIDTH)
                         .text_color(secondary)
-                        .child("Trusted certificate"),
+                        .child(kept.label()),
                 )
                 .child(
                     div()
-                        .control(format!("s3.accepted:{index}"), Role::Label, text.clone())
-                        .aria_description(certificate::in_full(&accepted, &*format))
+                        .control(id.clone(), Role::Label, said)
+                        .aria_description(full.clone())
                         .flex_1()
                         .min_w_0()
                         .child(Label::new(text))
-                        .tooltip_text(
-                            format!("s3.accepted:{index}"),
-                            certificate::in_full(&accepted, &*format),
-                            TooltipPlacement::Below,
-                        ),
+                        .children(why.map(|why| div().text_color(secondary).child(why)))
+                        .tooltip_text(id.clone(), full, TooltipPlacement::Below),
                 )
                 .child(
-                    Button::new(format!("s3.accepted:{index}.forget"), "Forget")
-                        .track_focus(stop)
-                        .on_press(cx.listener(move |view, _, window, cx| {
-                            view.forget(accepted.clone(), window, cx);
-                        })),
+                    div()
+                        .id(SharedString::from(format!("{id}.forget.place")))
+                        .flex_none()
+                        .child(
+                            Button::new(format!("{id}.forget"), "Forget")
+                                .track_focus(stop)
+                                .on_press(cx.listener(move |view, _, window, cx| {
+                                    view.forget(kept.clone(), window, cx);
+                                })),
+                        )
+                        .tooltip_text(
+                            format!("{id}.forget.tip"),
+                            certificate::FORGET,
+                            TooltipPlacement::Below,
+                        ),
                 )
         })
         .collect()
@@ -278,7 +297,7 @@ fn lines(details: &Details, format: &dyn Format) -> Vec<Line> {
 
 impl Render for Properties {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let accepted = self.render_accepted(cx);
+        let kept = self.render_kept(cx);
         let theme = cx.theme();
         let colors = theme.colors;
         let line = |index: usize, name: &'static str, value: SharedString| -> Div {
@@ -333,7 +352,7 @@ impl Render for Properties {
             .w(WIDTH)
             .type_body(&theme.fonts)
             .children(rows)
-            .children(accepted)
+            .children(kept)
             .when(folder && self.counted.is_none(), |view| {
                 view.child(
                     div().flex().pl(LABEL_WIDTH + metrics::SPACE_M).child(

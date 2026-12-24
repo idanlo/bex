@@ -29,7 +29,7 @@ use crate::bindings::{
 use crate::alpn_list::AlpnList;
 use crate::cert_chain::{CertChain, CertChainContext};
 use crate::cert_context::CertContext;
-use crate::cert_store::{CertAdd, CertStore};
+use crate::cert_store::{CertAdd, CertStore, Memory};
 use crate::context_buffer::ContextBuffer;
 use crate::schannel_cred::SchannelCred;
 use crate::security_context::SecurityContext;
@@ -58,6 +58,8 @@ pub struct Builder {
     accept_invalid_hostnames: bool,
     verify_callback: Option<Arc<dyn Fn(CertValidationResult) -> io::Result<()> + Sync + Send>>,
     cert_store: Option<CertStore>,
+    // Bex: see `links`.
+    links: Option<CertStore>,
     requested_application_protocols: Option<Vec<Vec<u8>>>,
 }
 
@@ -69,6 +71,7 @@ impl Default for Builder {
             accept_invalid_hostnames: false,
             verify_callback: None,
             cert_store: None,
+            links: None,
             requested_application_protocols: None,
         }
     }
@@ -130,6 +133,13 @@ impl Builder {
     /// implicitly trusted.
     pub fn cert_store(&mut self, cert_store: CertStore) -> &mut Builder {
         self.cert_store = Some(cert_store);
+        self
+    }
+
+    /// Bex: certificates that may stand between the server's and a trusted one, for a server that leaves them out. Unlike
+    /// those of `cert_store` they are not trusted: Windows only finds its way with them, as with the ones the server sends.
+    pub fn links(&mut self, links: CertStore) -> &mut Builder {
+        self.links = Some(links);
         self
     }
 
@@ -208,6 +218,7 @@ impl Builder {
             cred,
             context: ctxt,
             cert_store: self.cert_store.clone(),
+            links: self.links.clone(),
             domain: self.domain.clone(),
             use_sni: self.use_sni,
             accept_invalid_hostnames: self.accept_invalid_hostnames,
@@ -252,6 +263,7 @@ pub struct TlsStream<S> {
     cred: SchannelCred,
     context: SecurityContext,
     cert_store: Option<CertStore>,
+    links: Option<CertStore>,
     domain: Option<Vec<u16>>,
     use_sni: bool,
     accept_invalid_hostnames: bool,
@@ -746,8 +758,26 @@ where
             store.certs().map(|one| one.to_der().to_vec()).collect()
         });
 
+        // Bex: with links, everything goes into a store of our own. SChannel's stays what the server sent.
+        let with_links = match &self.links {
+            Some(links) => {
+                let mut all = Memory::new()?.into_store();
+                for one in cert_context.cert_store().iter().chain(&self.cert_store) {
+                    for one in one.certs() {
+                        all.add_cert(&one, CertAdd::ReplaceExisting)?;
+                    }
+                }
+                for one in links.certs() {
+                    all.add_cert(&one, CertAdd::ReplaceExisting)?;
+                }
+                Some(all)
+            }
+            None => None,
+        };
+
         let cert_chain = unsafe {
             let cert_store = match (cert_context.cert_store(), &self.cert_store) {
+                _ if with_links.is_some() => with_links.as_ref().map_or(ptr::null_mut(), |all| all.as_inner()),
                 (Some(ref mut chain_certs), &Some(ref extra_certs)) => {
                     for extra_cert in extra_certs.certs() {
                         chain_certs.add_cert(&extra_cert, CertAdd::ReplaceExisting)?;

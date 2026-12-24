@@ -291,7 +291,7 @@ fn serve(stream: TcpStream, script: &Script, log: &Mutex<Vec<String>>, heads: &M
     }
 }
 
-fn connection(port: u16) -> Connection {
+pub(crate) fn connection(port: u16) -> Connection {
     Connection {
         id: "test".into(),
         name: "test".into(),
@@ -303,6 +303,9 @@ fn connection(port: u16) -> Connection {
         addressing: Default::default(),
         trust: Default::default(),
         accepted: Vec::new(),
+        fetched: Vec::new(),
+        ask_at: Vec::new(),
+        told: Vec::new(),
         proxy: Default::default(),
     }
 }
