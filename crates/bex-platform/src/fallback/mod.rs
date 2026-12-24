@@ -2,6 +2,7 @@
 
 mod disk;
 mod shell;
+mod file_ops;
 
 use std::{
     collections::HashMap,
@@ -18,6 +19,7 @@ use parking_lot::Mutex;
 
 pub use disk::StdDisk;
 pub use shell::{GenericIcons, GenericShell, NoThumbnails};
+pub use file_ops::StdFileOps;
 
 use crate::{
     Accent, Changed, Clipboard, Drive, DriveKind, FileIntent, FilesOnClipboard, Format,

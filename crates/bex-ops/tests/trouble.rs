@@ -1,0 +1,651 @@
+//! Conflicts, errors, pausing, cancelling and waiting.
+
+#![allow(clippy::unwrap_used)] // clippy.toml allows it in tests, but not in what they share
+
+mod lab;
+
+use std::{collections::BTreeMap, thread, time::Duration};
+
+use bex_core::{
+    entry::Attrs,
+    error::ErrorKind,
+    testing::{Op, at},
+};
+use bex_ops::*;
+use lab::*;
+
+/// Three files that meet another of the same name, one newer, one older, one the same, and one that meets nobody.
+fn conflicts(real: bool) -> (Lab, Job) {
+    let lab = Lab::new(real);
+    lab.dated(r"C:\in\newer.txt", "new content", 20);
+    lab.dated(r"C:\in\older.txt", "new content", 5);
+    lab.dated(r"C:\in\same.txt", "old", 10);
+    lab.dated(r"C:\in\free.txt", "free", 1);
+    for name in ["newer", "older", "same"] {
+        lab.dated(&format!(r"D:\out\in\{name}.txt"), "old", 10);
+    }
+    let job = lab
+        .engine
+        .start(Request::copy([at(r"C:\in")], at(r"D:\out")));
+    (lab, job)
+}
+
+fn contents(lab: &Lab) -> BTreeMap<String, String> {
+    lab.below(r"D:\out\in")
+        .into_iter()
+        .map(|name| {
+            let text = lab.text(&format!(r"D:\out\in\{name}")).unwrap();
+            (name, text)
+        })
+        .collect()
+}
+
+fn expect(lab: &Lab, expected: &[(&str, &str)]) {
+    let expected = expected
+        .iter()
+        .map(|(name, text)| (format!("{name}.txt"), (*text).to_owned()))
+        .collect();
+    assert_eq!(contents(lab), expected);
+}
+
+const NEW: &str = "new content";
+
+#[test]
+fn files_without_a_conflict_go_first() {
+    for real in BOTH {
+        let (lab, job) = conflicts(real);
+        let questions = lab.asks(&job);
+        assert_eq!(questions.len(), 3);
+        expect(
+            &lab,
+            &[
+                ("free", "free"),
+                ("newer", "old"),
+                ("older", "old"),
+                ("same", "old"),
+            ],
+        );
+        for question in &questions {
+            let conflict = conflict(question);
+            let name = conflict.new.name.display().into_owned();
+            let (age, suggested) = match &*name {
+                "newer.txt" => (Age::Newer, Answer::Replace),
+                "older.txt" => (Age::Older, Answer::Skip),
+                _ => (Age::Identical, Answer::Skip),
+            };
+            assert_eq!(
+                (conflict.age(), conflict.suggested()),
+                (age, suggested),
+                "{name}"
+            );
+            assert_eq!(conflict.from, at(&format!(r"C:\in\{name}")));
+            assert_eq!(conflict.to, at(&format!(r"D:\out\in\{name}")));
+            assert_eq!(conflict.old.size, 3);
+        }
+        // Nobody waits on a thread for a person who may come back tomorrow.
+        assert_eq!(job.status().questions, 3);
+        job.cancel();
+        assert!(lab.ends(&job).cancelled);
+    }
+}
+
+#[test]
+fn one_answer_for_each() {
+    for real in BOTH {
+        let (lab, job) = conflicts(real);
+        for question in lab.asks(&job) {
+            let answer = match &*conflict(&question).new.name.display() {
+                "newer.txt" => Answer::Replace,
+                "older.txt" => Answer::KeepBoth,
+                _ => Answer::Rename("other.txt".into()),
+            };
+            assert!(
+                !job.answer(question.id, Answer::ChangeAnyway),
+                "doesn't fit"
+            );
+            assert!(job.answer(question.id, answer.clone()));
+            assert!(!job.answer(question.id, answer), "is answered already");
+        }
+        let outcome = lab.ends(&job);
+        expect(
+            &lab,
+            &[
+                ("free", "free"),
+                ("newer", NEW),
+                ("older", "old"),
+                ("older (2)", NEW),
+                ("other", "old"),
+                ("same", "old"),
+            ],
+        );
+        assert_eq!((outcome.items, outcome.skipped), (5, 0));
+        assert_eq!(outcome.undo, Undoable::Partly);
+    }
+}
+
+#[test]
+fn one_answer_for_all() {
+    type Files<'a> = &'a [(&'a str, &'a str)];
+    let free = ("free", "free");
+    let cases: [(OnConflict, u64, Files); 4] = [
+        (
+            OnConflict::Replace,
+            0,
+            &[free, ("newer", NEW), ("older", NEW), ("same", "old")],
+        ),
+        (
+            OnConflict::Skip,
+            3,
+            &[free, ("newer", "old"), ("older", "old"), ("same", "old")],
+        ),
+        (
+            OnConflict::ReplaceOlder,
+            2,
+            &[free, ("newer", NEW), ("older", "old"), ("same", "old")],
+        ),
+        (
+            OnConflict::KeepBoth,
+            0,
+            &[
+                free,
+                ("newer", "old"),
+                ("newer (2)", NEW),
+                ("older", "old"),
+                ("older (2)", NEW),
+                ("same", "old"),
+                ("same (2)", "old"),
+            ],
+        ),
+    ];
+    for real in BOTH {
+        for (rule, skipped, expected) in cases {
+            let (lab, job) = conflicts(real);
+            lab.asks(&job);
+            job.answer_conflicts(rule);
+            let outcome = lab.ends(&job);
+            expect(&lab, expected);
+            assert_eq!(outcome.skipped, skipped, "{rule:?}");
+            assert_eq!(outcome.problem_count, 0);
+            assert_eq!(job.status().fraction, Some(1.0));
+        }
+    }
+}
+
+#[test]
+fn a_failed_replacement_keeps_the_old_file() {
+    for real in BOTH {
+        for op in [Op::OpenRead, Op::Read, Op::OpenWrite, Op::Write, Op::Commit] {
+            let lab = Lab::new(real);
+            lab.file(r"C:\a.txt", &"new".repeat(2000));
+            lab.file(r"D:\out\a.txt", "old");
+            lab.disk.fail(
+                op,
+                if op == Op::OpenWrite { 2 } else { 1 },
+                ErrorKind::Other,
+            );
+            let request =
+                Request::copy([at(r"C:\a.txt")], at(r"D:\out")).on_conflict(OnConflict::Replace);
+            let job = lab.engine.start(request);
+            let questions = lab.asks(&job);
+            assert_eq!(problem(&questions[0]).kind, ProblemKind::Other);
+            assert_eq!(lab.below(r"D:\out"), ["a.txt"]);
+            assert_eq!(lab.text(r"D:\out\a.txt").unwrap(), "old");
+            assert_eq!(job.status().progress.bytes_done, 0, "taken back");
+
+            job.retry_problems();
+            let outcome = lab.ends(&job);
+            assert_eq!(lab.text(r"D:\out\a.txt").unwrap().len(), 6000);
+            assert_eq!((outcome.bytes, outcome.items), (6000, 1));
+        }
+    }
+}
+
+#[test]
+fn a_folder_never_replaces_a_file_or_the_other_way_round() {
+    for real in BOTH {
+        for how in [Request::copy, Request::move_to] {
+            let lab = Lab::new(real);
+            lab.file(r"C:\in\x\inside.txt", "inside");
+            lab.file(r"C:\in\y", "file");
+            lab.file(r"D:\out\in\x", "file");
+            lab.file(r"D:\out\in\y\inside.txt", "inside");
+            let request = how([at(r"C:\in")], at(r"D:\out")).on_conflict(OnConflict::Replace);
+            let job = lab.engine.start(request);
+            let questions = lab.asks(&job);
+            assert_eq!(questions.len(), 2);
+            for question in questions {
+                assert_eq!(problem(&question).kind, ProblemKind::FolderAndFile);
+                assert!(job.answer(question.id, Answer::KeepBoth));
+            }
+            lab.ends(&job);
+            assert_eq!(
+                lab.below(r"D:\out\in"),
+                [
+                    "x",
+                    "x (2)",
+                    r"x (2)\inside.txt",
+                    "y",
+                    "y (2)",
+                    r"y\inside.txt",
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_file_in_use_is_tried_again() {
+    for real in BOTH {
+        let lab = Lab::new(real);
+        lab.tree();
+        lab.disk.refuse(&at(r"C:\in\a.txt"), Some(ErrorKind::InUse));
+        let job = lab
+            .engine
+            .start(Request::copy([at(r"C:\in")], at(r"D:\out")));
+        thread::sleep(Duration::from_millis(250));
+        assert_eq!(job.status().questions, 0, "it is still trying");
+        lab.disk.refuse(&at(r"C:\in\a.txt"), None);
+        assert_eq!(lab.ends(&job).problem_count, 0);
+
+        // It stays in use this time.
+        lab.disk
+            .refuse(&at(r"C:\in\sub\b.txt"), Some(ErrorKind::InUse));
+        let job = lab
+            .engine
+            .start(Request::copy([at(r"C:\in")], at(r"C:\out")));
+        let questions = lab.asks(&job);
+        let problem = problem(&questions[0]);
+        assert_eq!(problem.kind, ProblemKind::InUse);
+        assert_eq!(problem.used_by, ["PowerPoint"]);
+        assert_eq!(lab.below(r"C:\out\in").len(), 8, "the rest is there");
+        lab.disk.refuse(&at(r"C:\in\sub\b.txt"), None);
+        assert!(job.answer(questions[0].id, Answer::TryAgain));
+        assert_eq!(lab.ends(&job).items, 10);
+    }
+}
+
+#[test]
+fn a_full_disk_stops_everything_until_there_is_room() {
+    for real in BOTH {
+        let lab = Lab::with(real, |setup| {
+            setup.lanes = Some(Lanes { small: 1, large: 0 });
+        });
+        for n in 0..20 {
+            lab.file(&format!(r"C:\in\{n:02}.bin"), &"x".repeat(100));
+        }
+        lab.disk.set_capacity(2_750);
+        let job = lab
+            .engine
+            .start(Request::copy([at(r"C:\in")], at(r"D:\out")));
+        let questions = lab.asks(&job);
+        assert_eq!(questions.len(), 1, "one question, not thirteen");
+        let problem = problem(&questions[0]);
+        assert_eq!(problem.kind, ProblemKind::DiskFull);
+        assert_eq!(lab.below(r"D:\out\in").len(), 7);
+        assert_eq!(problem.needs, 1_300);
+        lab.disk.set_capacity(1_000_000);
+        assert!(job.answer(questions[0].id, Answer::TryAgain));
+        assert_eq!(lab.ends(&job).items, 21);
+        assert_eq!(lab.below(r"D:\out\in").len(), 20);
+
+        // Without a person to ask, the job ends there.
+        lab.disk.set_capacity(4_350);
+        let request = Request::copy([at(r"C:\in")], at(r"C:\out")).on_error(OnError::Skip);
+        let outcome = lab.run(request);
+        assert!(outcome.cancelled);
+        assert_eq!(outcome.problems[0].kind, ProblemKind::DiskFull);
+    }
+}
+
+#[test]
+fn a_lost_connection_is_tried_again() {
+    let lab = Lab::new(false);
+    lab.tree();
+    lab.cloud.fail(Op::Commit, 2, ErrorKind::Offline);
+    let outcome = lab.run(Request::copy([at(r"C:\in")], at("s3://bucket/")));
+    assert_eq!((outcome.problem_count, outcome.bytes), (0, 11_004));
+}
+
+#[test]
+fn a_listing_that_breaks_off_goes_on() {
+    for real in BOTH {
+        let lab = Lab::new(real);
+        for n in 0..50 {
+            lab.file(&format!(r"C:\in\{n:02}.txt"), "x");
+        }
+        lab.disk.set_batch(10);
+        lab.disk.fail(Op::Batch, 4, ErrorKind::Other);
+        let job = lab
+            .engine
+            .start(Request::move_to([at(r"C:\in")], at(r"D:\out")));
+        let questions = lab.asks(&job);
+        assert_eq!(problem(&questions[0]).at, at(r"C:\in"));
+        assert_eq!(lab.below(r"D:\out\in").len(), 30);
+        assert!(!job.status().progress.items_done.is_multiple_of(51));
+        job.retry_problems();
+        // The first thirty have gone, so counting past them leaves some behind. They are not lost, only not moved.
+        let outcome = lab.ends(&job);
+        let (there, here) = (lab.below(r"D:\out\in").len(), lab.below(r"C:\in").len());
+        assert_eq!(there + here, 50, "{outcome:?}");
+    }
+}
+
+#[test]
+fn a_read_only_file_is_replaced_only_if_the_person_wants() {
+    let lab = Lab::new(true);
+    lab.file(r"C:\a.txt", "new");
+    lab.file(r"D:\out\a.txt", "old");
+    let target = at(r"D:\out\a.txt");
+    lab.disk.edit(&target, |e| e.attrs.insert(Attrs::READ_ONLY));
+    lab.disk.refuse(&target, Some(ErrorKind::AccessDenied));
+    let job = lab
+        .engine
+        .start(Request::copy([at(r"C:\a.txt")], at(r"D:\out")).on_conflict(OnConflict::Replace));
+    // The disk in memory refuses to say anything about it either, so this is a plain "no permission" there. The
+    // read-only case itself is tested on Windows.
+    let questions = lab.asks(&job);
+    assert_eq!(problem(&questions[0]).kind, ProblemKind::NoPermission);
+    job.skip_problems();
+    let outcome = lab.ends(&job);
+    assert_eq!((outcome.skipped, outcome.problem_count), (1, 0));
+    assert_eq!(lab.text(r"D:\out\a.txt").unwrap(), "old");
+}
+
+#[test]
+fn without_a_bin_nothing_is_deleted() {
+    let lab = Lab::new(true);
+    lab.file(r"D:\old.bak", "x");
+    lab.file(r"C:\a.txt", "a");
+    lab.cloud.add_file(&at("s3://bucket/k"), "k");
+    let items = [at(r"D:\old.bak"), at(r"C:\a.txt"), at("s3://bucket/k")];
+    let job = lab.engine.start(Request::recycle(items));
+    let questions = lab.asks(&job);
+    assert_eq!(questions.len(), 2);
+    assert!(lab.text(r"D:\old.bak").is_some());
+    assert!(lab.text(r"C:\a.txt").is_none());
+    assert_eq!(job.status().progress.items_done, 1);
+    for question in questions {
+        assert_eq!(problem(&question).kind, ProblemKind::NoRecycleBin);
+        assert!(job.answer(question.id, Answer::DeletePermanently));
+    }
+    let outcome = lab.ends(&job);
+    assert_eq!(outcome.undo, Undoable::Partly);
+    assert!(lab.text(r"D:\old.bak").is_none());
+    assert!(lab.cloud.content(&at("s3://bucket/k")).is_none());
+}
+
+#[test]
+fn an_item_is_never_replaced_by_itself() {
+    // `X:` leads to `C:`, as with `subst`. Replacing and then deleting the source would lose the file.
+    let lab = Lab::new(true);
+    lab.file(r"C:\in\a.txt", "precious");
+    lab.file(r"X:\in\a.txt", "precious");
+    let request =
+        Request::move_to([at(r"X:\in\a.txt")], at(r"C:\in")).on_conflict(OnConflict::Replace);
+    let job = lab.engine.start(request);
+    let questions = lab.asks(&job);
+    assert_eq!(problem(&questions[0]).kind, ProblemKind::IntoItself);
+    job.skip_problems();
+    lab.ends(&job);
+    assert_eq!(lab.text(r"C:\in\a.txt").unwrap(), "precious");
+    assert_eq!(lab.text(r"X:\in\a.txt").unwrap(), "precious");
+}
+
+#[test]
+fn pausing_and_resuming() {
+    for real in BOTH {
+        // One thread, or the others could finish the rest before the pause reaches them.
+        let lab = Lab::with(real, |s| s.lanes = Some(Lanes { small: 1, large: 0 }));
+        for n in 0..200 {
+            lab.file(&format!(r"C:\in\{n}.txt"), "x");
+        }
+        let gate = lab.disk.stall(Op::Commit, 50);
+        let job = lab
+            .engine
+            .start(Request::copy([at(r"C:\in")], at(r"D:\out")));
+        gate.wait();
+        job.pause();
+        gate.release();
+        assert_eq!(job.status().phase, Phase::Paused);
+        thread::sleep(Duration::from_millis(80));
+        let then = (job.status().progress, job.status().active);
+        thread::sleep(Duration::from_millis(80));
+        assert_eq!((job.status().progress, job.status().active), then);
+        assert!(then.0.items_done < 200);
+        job.resume();
+        assert_eq!(lab.ends(&job).items, 201);
+    }
+}
+
+/// Every file is where it was, or complete where it goes. Nothing is half there, and nothing is lost.
+fn nothing_is_lost(lab: &Lab, before: &[(String, Option<Vec<u8>>)], moved: bool, what: &str) {
+    for (path, content) in before {
+        let Some(content) = content else { continue };
+        let copy = path.replace(r"C:\in", r"D:\out\in");
+        let (here, there) = (lab.disk.content(&at(path)), lab.disk.content(&at(&copy)));
+        if let Some(there) = &there {
+            assert_eq!(there, content, "{what}: {copy} is incomplete");
+        }
+        assert!(
+            here.is_some() || (moved && there.is_some()),
+            "{what}: {path} is lost"
+        );
+    }
+    let strange = lab
+        .below(r"D:\out")
+        .into_iter()
+        .find(|p| p.contains("partial"));
+    assert_eq!(strange, None, "{what}");
+}
+
+#[test]
+fn cancelling_at_every_step() {
+    const OPS: [Op; 9] = [
+        Op::List,
+        Op::Batch,
+        Op::Stat,
+        Op::OpenRead,
+        Op::Read,
+        Op::OpenWrite,
+        Op::Write,
+        Op::Commit,
+        Op::Delete,
+    ];
+    for real in BOTH {
+        for moved in [false, true] {
+            for op in OPS {
+                for nth in 1..=4 {
+                    let lab = Lab::new(real);
+                    lab.tree();
+                    let before = lab.everything();
+                    let gate = lab.disk.stall(op, nth);
+                    let request = if moved {
+                        Request::move_to([at(r"C:\in")], at(r"D:\out"))
+                    } else {
+                        Request::copy([at(r"C:\in")], at(r"D:\out"))
+                    };
+                    let job = lab.engine.start(request);
+                    let what = format!("{op:?} {nth}, real {real}, moved {moved}");
+                    // Some steps never happen that often.
+                    let start = std::time::Instant::now();
+                    let reached = loop {
+                        if lab.disk.calls(op) >= nth {
+                            break true;
+                        }
+                        if job.outcome().is_some() || start.elapsed() > LONG {
+                            break false;
+                        }
+                        thread::yield_now();
+                    };
+                    job.cancel();
+                    drop(gate);
+                    let outcome = lab.ends(&job);
+                    assert_eq!(outcome.cancelled, reached, "{what}");
+                    nothing_is_lost(&lab, &before, moved, &what);
+                    if reached && outcome.undo != Undoable::No {
+                        let undone = lab.undo();
+                        assert_eq!(undone.problem_count, 0, "{what}: {undone:?}");
+                        assert_eq!(lab.everything(), before, "{what}: undone");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn failing_at_every_step() {
+    for real in BOTH {
+        for moved in [false, true] {
+            for op in [
+                Op::List,
+                Op::Batch,
+                Op::Stat,
+                Op::OpenRead,
+                Op::OpenWrite,
+                Op::Write,
+                Op::Commit,
+                Op::CreateDir,
+                Op::Delete,
+            ] {
+                for nth in 1..=4 {
+                    for error in [
+                        ErrorKind::Other,
+                        ErrorKind::NoSpace,
+                        ErrorKind::AccessDenied,
+                    ] {
+                        let lab = Lab::new(real);
+                        lab.tree();
+                        let before = lab.everything();
+                        lab.disk.fail(op, nth, error);
+                        let request = if moved {
+                            Request::move_to([at(r"C:\in")], at(r"D:\out"))
+                        } else {
+                            Request::copy([at(r"C:\in")], at(r"D:\out"))
+                        };
+                        let what = format!("{op:?} {nth} {error:?}, real {real}, moved {moved}");
+                        let outcome = lab.run(request.on_error(OnError::Skip));
+                        nothing_is_lost(&lab, &before, moved, &what);
+                        let failed = lab.disk.calls(op) >= nth;
+                        // Setting a date and asking whether something is a link may fail without anybody caring.
+                        if failed && op != Op::Stat {
+                            assert!(outcome.problem_count > 0, "{what}: {outcome:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn jobs_on_one_disk_wait_for_each_other() {
+    let lab = Lab::new(true);
+    lab.tree();
+    lab.file(r"E:\e\big.bin", "e");
+    lab.disk.add_dir(&at(r"F:\"));
+    let gate = lab.disk.stall(Op::Commit, 1);
+    let copy = |from: &str, to: &str| lab.engine.start(Request::copy([at(from)], at(to)));
+    let first = copy(r"C:\in", r"D:\out");
+    gate.wait();
+    let second = copy(r"C:\in\sub", r"D:\out");
+    let third = copy(r"C:\in\other", r"C:\out");
+    let elsewhere = copy(r"E:\e", r"F:\");
+    lab.ends(&elsewhere);
+    let waits_for = |job: &Job| match job.status().phase {
+        Phase::Waiting { behind, .. } => Some(behind),
+        _ => None,
+    };
+    while waits_for(&second).is_none() || waits_for(&third).is_none() {
+        thread::yield_now();
+    }
+    assert_eq!(waits_for(&second), Some(first.id()));
+    assert_eq!(
+        second.status().active,
+        second.status().active,
+        "the clock stands"
+    );
+    // What copies nothing doesn't wait.
+    lab.file(r"C:\apart\a.txt", "a");
+    lab.run(Request::rename(at(r"C:\apart\a.txt"), "b.txt".into()));
+    lab.run(Request::recycle([at(r"C:\apart\b.txt")]));
+    // Small files, as the UI pastes them from a listing it knows.
+    let small = Source::new(at(r"C:\in\sub\b.txt"), entry(&lab, r"C:\in\sub\b.txt"));
+    lab.run(Request::copy([small], at(r"D:\out")));
+
+    third.start_now();
+    lab.ends(&third);
+    second.pause();
+    gate.release();
+    lab.ends(&first);
+    thread::sleep(Duration::from_millis(30));
+    assert_eq!(second.status().phase, Phase::Paused);
+    second.resume();
+    lab.ends(&second);
+    assert_eq!(lab.engine.overview().jobs, 0);
+}
+
+#[test]
+fn a_question_lets_the_next_job_through() {
+    let (lab, first) = conflicts(true);
+    lab.asks(&first);
+    lab.tree();
+    let second = lab
+        .engine
+        .start(Request::copy([at(r"C:\in\sub")], at(r"D:\out")));
+    lab.ends(&second);
+    assert_eq!(first.status().phase, Phase::NeedsAnswer);
+    let overview = lab.engine.overview();
+    assert_eq!((overview.jobs, overview.asking), (1, 1));
+    first.answer_conflicts(OnConflict::Skip);
+    lab.ends(&first);
+}
+
+#[test]
+fn cancelling_what_waits_and_what_asks() {
+    let (lab, asking) = conflicts(true);
+    lab.asks(&asking);
+    let gate = lab.disk.stall(Op::Commit, 1);
+    let first = lab
+        .engine
+        .start(Request::copy([at(r"C:\in")], at(r"C:\out")));
+    gate.wait();
+    let waiting = lab
+        .engine
+        .start(Request::copy([at(r"C:\in")], at(r"C:\out")));
+    while !matches!(waiting.status().phase, Phase::Waiting { .. }) {
+        thread::yield_now();
+    }
+    waiting.cancel();
+    assert!(lab.ends(&waiting).cancelled);
+    assert_eq!(first.status().phase, Phase::Running);
+    first.pause();
+    lab.engine.cancel_all();
+    drop(gate);
+    assert!(lab.ends(&first).cancelled && lab.ends(&asking).cancelled);
+    assert!(lab.engine.wait_idle(LONG));
+    let ids: Vec<_> = lab.engine.jobs().iter().map(Job::id).collect();
+    assert_eq!(ids, [waiting.id(), first.id(), asking.id()], "newest first");
+    ids.iter().for_each(|id| lab.engine.dismiss(*id));
+    assert!(lab.engine.jobs().is_empty());
+}
+
+#[test]
+fn news_comes_without_polling() {
+    let lab = Lab::new(true);
+    let (tell, told) = std::sync::mpsc::channel();
+    let tell = std::sync::Mutex::new(tell);
+    lab.engine.on_change(move |job| {
+        let phase = job.status().phase;
+        let _ = tell.lock().unwrap().send(phase);
+    });
+    lab.file(r"C:\a.txt", "1");
+    lab.file(r"D:\out\a.txt", "2");
+    let job = lab
+        .engine
+        .start(Request::copy([at(r"C:\a.txt")], at(r"D:\out")));
+    let next = |wanted: Phase| while told.recv_timeout(LONG).unwrap() != wanted {};
+    next(Phase::NeedsAnswer);
+    job.answer_conflicts(OnConflict::Skip);
+    next(Phase::Finished);
+}

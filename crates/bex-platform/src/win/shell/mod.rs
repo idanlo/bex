@@ -188,6 +188,11 @@ impl Shell for WindowsShell {
         act(reply, move || launch::reveal(&path));
     }
 
+    /// `FastOps::who_uses` asks the Restart Manager.
+    fn who_uses(&self, _: Vec<LocalPath>, reply: Reply<Vec<String>>) {
+        reply(Err(bex_core::Error::unsupported()));
+    }
+
     fn prepare_menu(&self, target: MenuTarget) {
         self.0.prepare(target);
     }
