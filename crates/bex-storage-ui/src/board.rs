@@ -1,0 +1,418 @@
+//! One folder of a tree, ready to be drawn: which items the map and the list show, and every text on them.
+//!
+//! Looking through a tree of a million files takes milliseconds and making texts of it does too, so a board is made on a
+//! background thread and never changed. The main thread only reads it.
+
+use std::{collections::HashMap, sync::Arc};
+
+use bex_core::{Entry, ErrorKind, Kind, Location, NameRef, entry::Time, sort::natural_key};
+use bex_platform::Format;
+use bex_scan::{Category, FolderState, NodeId, Overview, Show, SizeBy, Tree};
+use gpui::SharedString;
+
+use crate::text;
+
+/// Rows of the lists of folders and files. Nobody scrolls further, and a longer list is not more of an answer.
+const MOST_ROWS: usize = 200;
+
+/// What the list beside the map holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ListOf {
+    /// The items on the map: files and folders that matter by themselves, never both a folder and what is in it.
+    #[default]
+    Items,
+    /// Every folder, each with everything in it.
+    Folders,
+    /// Every file.
+    Files,
+}
+
+impl ListOf {
+    pub const ALL: [Self; 3] = [Self::Items, Self::Folders, Self::Files];
+
+    /// The part of the automation id.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Items => "items",
+            Self::Folders => "folders",
+            Self::Files => "files",
+        }
+    }
+
+    /// The text to choose it by.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Items => "Largest items",
+            Self::Folders => "Folders",
+            Self::Files => "Files",
+        }
+    }
+
+    /// What a screen reader calls the list.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Items => "Largest items",
+            Self::Folders => "Largest folders",
+            Self::Files => "Largest files",
+        }
+    }
+}
+
+/// What a board is asked for.
+#[derive(Clone)]
+pub struct Order {
+    pub tree: Arc<Tree>,
+    /// The folder to show.
+    pub place: Location,
+    pub show: Show,
+    pub list: ListOf,
+    /// "Local Disk (C:)", "Users".
+    pub name: SharedString,
+    /// Bytes in use on the drive, when a whole drive is shown.
+    pub used: Option<u64>,
+}
+
+/// A row of the list.
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub node: NodeId,
+    pub name: SharedString,
+    /// The folder it is in.
+    pub folder: SharedString,
+    pub size_text: SharedString,
+    /// The other size, "60.0 GB", when it is worth knowing.
+    pub other_size: Option<SharedString>,
+    pub category: Category,
+    /// Orders names the way Explorer does.
+    pub key: Vec<u8>,
+}
+
+/// Name and size on a tile.
+#[derive(Clone, Debug)]
+pub struct Words {
+    pub name: SharedString,
+    pub size: SharedString,
+}
+
+/// What the tooltip and the screen reader say about a tile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Details {
+    pub name: SharedString,
+    pub folder: SharedString,
+    pub size: SharedString,
+    /// "11.9%".
+    pub share: SharedString,
+    /// "Size 60.0 GB", when it takes much more or less room on the disk.
+    pub other_size: Option<SharedString>,
+    pub modified: Option<SharedString>,
+}
+
+/// See the [module](self).
+pub struct Board {
+    pub tree: Arc<Tree>,
+    pub at: NodeId,
+    pub show: Show,
+    pub overview: Overview,
+    pub categories: Vec<(Category, u64, SharedString)>,
+    pub list: ListOf,
+    /// Largest first.
+    pub rows: Vec<Row>,
+    /// Bytes of the folder that is shown, without the filter.
+    pub total: u64,
+    pub total_text: SharedString,
+    /// "1,284,906 files".
+    pub files_text: SharedString,
+    /// Why it couldn't be read, if it couldn't.
+    pub unreadable: Option<ErrorKind>,
+    /// Folders in it that couldn't be read.
+    pub unreadable_below: usize,
+    words: HashMap<NodeId, Words>,
+    /// What shares are parts of.
+    whole: u64,
+    /// The same in words: "used space", "Users".
+    pub whole_name: SharedString,
+}
+
+impl Board {
+    /// Makes a board, on a background thread. `None` when the folder isn't in the tree, or is no folder.
+    pub fn new(order: &Order, format: &dyn Format) -> Option<Self> {
+        let tree = &order.tree;
+        let at = tree.find(&order.place).filter(|at| tree.is_folder(*at))?;
+        let show = order.show;
+        let overview = Overview::new(tree, at, &show);
+        let size = |bytes: u64| SharedString::from(format.size(bytes));
+        let mut words = HashMap::new();
+        for item in overview.largest() {
+            let name = tree.display(item.node).into_owned().into();
+            let size = size(item.size);
+            words.insert(item.node, Words { name, size });
+        }
+        for group in overview.groups() {
+            let name = group.label.clone().into();
+            let size = size(group.size);
+            words.insert(group.node, Words { name, size });
+        }
+        let total = show.by.of(tree.usage(at));
+        let everything = show.at_least == 0 && show.unchanged_since.is_none();
+        let unreadable = match tree.state(at) {
+            FolderState::Unreadable(why) => Some(why),
+            _ => None,
+        };
+        let (whole, whole_name) = match order.used {
+            _ if !everything => (overview.size(), "what is shown".into()),
+            Some(used) => (used, "used space".into()),
+            None => (total, order.name.clone()),
+        };
+        let mut board = Self {
+            tree: tree.clone(),
+            at,
+            show,
+            categories: overview
+                .categories()
+                .into_iter()
+                .map(|(category, bytes)| (category, bytes, size(bytes)))
+                .collect(),
+            list: order.list,
+            rows: Vec::new(),
+            total,
+            total_text: size(total),
+            files_text: text::files(tree.usage(at).files, format).into(),
+            unreadable,
+            unreadable_below: unreadable_below(tree, at).len(),
+            words,
+            whole,
+            whole_name,
+            overview,
+        };
+        board.rows = board.rank(format);
+        Some(board)
+    }
+
+    fn rank(&self, format: &dyn Format) -> Vec<Row> {
+        let found = match self.list {
+            ListOf::Items => {
+                let items = self.overview.largest().iter();
+                items
+                    .map(|item| (item.size, item.node, item.category))
+                    .collect()
+            }
+            ListOf::Files => self.largest_files(),
+            ListOf::Folders => self.largest_folders(),
+        };
+        let mut rows = Vec::with_capacity(found.len());
+        // Most items are in the same few folders.
+        let mut folders: HashMap<NodeId, SharedString> = HashMap::new();
+        for (size, node, category) in found {
+            let folder = self.tree.parent(node).unwrap_or(NodeId::ROOT);
+            let folder = folders
+                .entry(folder)
+                .or_insert_with(|| self.path_of(folder))
+                .clone();
+            let mut key = Vec::new();
+            natural_key(self.tree.name(node), &mut key);
+            rows.push(Row {
+                node,
+                name: self.tree.display(node).into_owned().into(),
+                folder,
+                size_text: format.size(size).into(),
+                other_size: self.other_size(node).map(|bytes| format.size(bytes).into()),
+                category,
+                key,
+            });
+        }
+        rows
+    }
+
+    /// The bytes that a file counts for with this filter: the same rule as in `bex-scan`.
+    fn weight(&self, file: NodeId) -> u64 {
+        let size = self.show.by.of(self.tree.usage(file));
+        let old_enough = self.show.unchanged_since.is_none_or(|since| {
+            let modified = self.tree.modified(file);
+            modified != Time::UNKNOWN && modified < since
+        });
+        if old_enough && size >= self.show.at_least {
+            size
+        } else {
+            0
+        }
+    }
+
+    fn largest_files(&self) -> Vec<(u64, NodeId, Category)> {
+        let mut found = Vec::new();
+        self.tree.for_each_below(self.at, |node| {
+            if !self.tree.is_folder(node) {
+                let size = self.weight(node);
+                if size > 0 {
+                    found.push((size, node));
+                    // Sorting everything would take longer than the walk.
+                    if found.len() >= 64 * MOST_ROWS {
+                        keep_largest(&mut found);
+                    }
+                }
+            }
+        });
+        keep_largest(&mut found);
+        found
+            .into_iter()
+            .map(|(size, node)| (size, node, self.tree.category(node)))
+            .collect()
+    }
+
+    /// Every folder with what is in it, of the files that are shown.
+    fn largest_folders(&self) -> Vec<(u64, NodeId, Category)> {
+        let tree = &self.tree;
+        // Each folder comes before the ones in it, so adding up backwards adds each to the one around it once.
+        let mut found: Vec<(NodeId, usize, [u64; Category::ALL.len()])> =
+            vec![(self.at, 0, Default::default())];
+        let mut next = 0;
+        while next < found.len() {
+            let folder = found[next].0;
+            for node in tree.children(folder) {
+                if tree.is_folder(node) {
+                    found.push((node, next, Default::default()));
+                } else {
+                    found[next].2[tree.category(node) as usize] += self.weight(node);
+                }
+            }
+            next += 1;
+        }
+        for i in (1..found.len()).rev() {
+            let (_, around, shares) = found[i];
+            for (to, more) in found[around].2.iter_mut().zip(shares) {
+                *to += more;
+            }
+        }
+        let mut largest: Vec<_> = found
+            .iter()
+            .enumerate()
+            .skip(1)
+            .map(|(i, (_, _, shares))| (shares.iter().sum::<u64>(), i))
+            .filter(|(size, _)| *size > 0)
+            .collect();
+        largest.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        largest.truncate(MOST_ROWS);
+        let main = |shares: &[u64; Category::ALL.len()]| {
+            let best = (0..shares.len()).rev().max_by_key(|i| shares[*i]);
+            best.map_or(Category::Other, |i| Category::ALL[i])
+        };
+        largest
+            .into_iter()
+            .map(|(size, i)| (size, found[i].0, main(&found[i].2)))
+            .collect()
+    }
+
+    /// Name and size on a tile, for items and folders with a label.
+    pub fn words(&self, node: NodeId) -> Option<&Words> {
+        self.words.get(&node)
+    }
+
+    /// `C:\VMs`, or what comes nearest for something without an address.
+    pub fn path_of(&self, node: NodeId) -> SharedString {
+        match self.tree.location(node) {
+            Some(place) => place.to_string().into(),
+            None => self.tree.display(node).into_owned().into(),
+        }
+    }
+
+    /// The size that isn't shown, if it is much different.
+    fn other_size(&self, node: NodeId) -> Option<u64> {
+        let usage = self.tree.usage(node);
+        // S3 has no size on disk.
+        let differ = usage.on_disk > 0 && text::sizes_differ(usage.size, usage.on_disk);
+        let other = match self.show.by {
+            SizeBy::OnDisk => usage.size,
+            SizeBy::Content => usage.on_disk,
+        };
+        differ.then_some(other)
+    }
+
+    /// "11.9%" of what is shown.
+    pub fn share(&self, size: u64) -> String {
+        text::share(size, self.whole)
+    }
+
+    /// What there is to say about an item. Reads a few names of the tree and nothing else, so it is quick.
+    pub fn details(&self, node: NodeId, size: u64, format: &dyn Format) -> Details {
+        let folder = self.tree.parent(node).map(|folder| self.path_of(folder));
+        let other_size = self.other_size(node).map(|bytes| {
+            let size = format.size(bytes);
+            match self.show.by {
+                SizeBy::OnDisk => format!("Size {size}"),
+                SizeBy::Content => format!("Size on disk {size}"),
+            }
+            .into()
+        });
+        let modified = self.tree.modified(node);
+        Details {
+            name: self.tree.display(node).into_owned().into(),
+            folder: folder.unwrap_or_default(),
+            size: format.size(size).into(),
+            share: self.share(size).into(),
+            other_size,
+            // Of a folder it says when something was put in or taken out, which people take for something else.
+            modified: (modified.is_known() && !self.tree.is_folder(node))
+                .then(|| format!("Modified {}", format.date_time(modified)).into()),
+        }
+    }
+
+    /// The same for the tile of the small items of a folder.
+    pub fn details_of_rest(
+        &self,
+        folder: NodeId,
+        count: u32,
+        size: u64,
+        format: &dyn Format,
+    ) -> Details {
+        Details {
+            name: text::smaller_items(count, format).into(),
+            folder: self.path_of(folder),
+            size: format.size(size).into(),
+            share: self.share(size).into(),
+            other_size: None,
+            modified: None,
+        }
+    }
+
+    /// An item the way a list of files has it, for the preview and for deleting.
+    pub fn entry(&self, node: NodeId) -> Entry {
+        let tree = &self.tree;
+        let usage = tree.usage(node);
+        let mut entry = Entry::new(tree.name(node).to_name(), tree.kind(node));
+        // A folder's size is not known to a list of files, and these are what Properties calls size.
+        (entry.size, entry.allocated) = if tree.is_folder(node) {
+            (usage.size, Some(usage.on_disk))
+        } else {
+            (tree.size(node), Some(tree.on_disk(node)))
+        };
+        entry.modified = tree.modified(node);
+        entry.attrs = tree.attrs(node);
+        entry
+    }
+
+    /// Whether Windows itself uses a file, so that deleting it can't work.
+    pub fn is_in_use_by_windows(&self, node: NodeId) -> bool {
+        const FILES: [&str; 3] = ["pagefile.sys", "hiberfil.sys", "swapfile.sys"];
+        let on_drive = self.tree.parent(node) == Some(NodeId::ROOT)
+            && self.tree.root().local().is_some_and(|root| root.is_root());
+        let name = self.tree.name(node);
+        on_drive
+            && self.tree.kind(node) == Kind::File
+            && FILES
+                .into_iter()
+                .any(|file| name.eq_ignore_case(NameRef::new(file)))
+    }
+}
+
+/// The folders in a folder that couldn't be read, itself included.
+pub fn unreadable_below(tree: &Tree, folder: NodeId) -> Vec<(NodeId, ErrorKind)> {
+    let mut found = tree.unreadable();
+    if folder != NodeId::ROOT {
+        found.retain(|(node, _)| *node == folder || tree.ancestors(*node).any(|up| up == folder));
+    }
+    found
+}
+
+fn keep_largest(found: &mut Vec<(u64, NodeId)>) {
+    found.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    found.truncate(MOST_ROWS);
+}

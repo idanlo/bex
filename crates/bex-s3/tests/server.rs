@@ -872,10 +872,10 @@ fn encryption() {
     let other = s3.unsaved(&other, Some(Secret::new("testsecret")));
     assert_eq!(problem(other.stat(&at(""))), Problem::CertificateName);
     let missing = open(Trust::File(file("nope.pem").into())).stat(&at(""));
-    assert_eq!(problem(missing), Problem::Settings);
+    assert_eq!(problem(missing), Problem::NoCertificateFile);
     assert_eq!(
         problem(open(Trust::File(file("srv.key").into())).stat(&at(""))),
-        Problem::Settings
+        Problem::NotACertificate
     );
 }
 

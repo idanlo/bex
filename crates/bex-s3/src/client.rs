@@ -47,12 +47,16 @@ const CLOCK_TOLERANCE: i64 = 15 * 60;
 
 /// "S3 is busy. Still trying…" goes on for this long.
 const BUSY_PATIENCE: Duration = Duration::from_secs(5 * 60);
+/// The same for somebody who waits for the result of a test.
+const BUSY_PATIENCE_OF_A_TEST: Duration = Duration::from_secs(4);
 
 /// How patient a request is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pace {
     /// Somebody is looking at an empty pane.
     Browse,
+    /// Somebody is looking at a dialog, to learn whether the server answers. That it is busy is an answer.
+    Test,
     /// Part of a long transfer, which should survive a short loss of the network.
     Transfer,
     /// Tidies up behind the scenes, or can wait a little.
@@ -80,6 +84,13 @@ impl Call {
         Self {
             stop: stop.clone(),
             pace: Pace::Browse,
+        }
+    }
+
+    pub fn test(stop: &Stop) -> Self {
+        Self {
+            pace: Pace::Test,
+            ..Self::browse(stop)
         }
     }
 
@@ -118,7 +129,7 @@ impl Call {
 
     pub fn limits(&self) -> Limits {
         let (connect, silence) = match self.pace {
-            Pace::Browse => (5, 10),
+            Pace::Browse | Pace::Test => (5, 10),
             Pace::Transfer => (10, 30),
             Pace::Settle => (5, 15),
             Pace::Hurry => (2, 3),
@@ -139,10 +150,10 @@ impl Call {
             (Problem::Disconnected, Pace::Hurry) => (1, 50), // it may have been an old connection
             (_, Pace::Hurry) => (0, 0),
             (Problem::Busy, pace) => {
-                let patience = if pace == Pace::Settle {
-                    BUSY_PATIENCE / 10
-                } else {
-                    BUSY_PATIENCE
+                let patience = match pace {
+                    Pace::Settle => BUSY_PATIENCE / 10,
+                    Pace::Test => BUSY_PATIENCE_OF_A_TEST,
+                    _ => BUSY_PATIENCE,
                 };
                 (if busy < patience { u32::MAX } else { 0 }, 400)
             }
@@ -153,10 +164,13 @@ impl Call {
             (Problem::NoAnswer, Pace::Settle) => (1, 200),
             // The network can be gone for a moment. Somebody who looks at the pane wants to know at once.
             (
-                Problem::CantConnect | Problem::HostUnknown,
+                Problem::ConnectionRefused | Problem::CantConnect | Problem::HostUnknown,
                 Pace::Transfer | Pace::Slow | Pace::Begin,
             ) => (6, 500),
-            (Problem::CantConnect | Problem::HostUnknown, Pace::Settle) => (2, 500),
+            (
+                Problem::ConnectionRefused | Problem::CantConnect | Problem::HostUnknown,
+                Pace::Settle,
+            ) => (2, 500),
             _ => (0, 0),
         };
         (tries < most).then(|| {
@@ -357,7 +371,7 @@ pub(crate) struct Client {
     ready: Mutex<Option<Arc<Ready>>>,
     /// Where each bucket turned out to be.
     regions: Mutex<HashMap<String, String>>,
-    busy_since: Mutex<Option<Instant>>,
+    busy: Busy,
     secrets: Arc<dyn Secrets>,
     /// Aborts uploads, and tries again when the server can't be reached.
     cleaner: Worker,
@@ -373,6 +387,83 @@ struct Ready {
     region: String,
     in_host: bool,
     through_proxy: bool,
+}
+
+/// Tells somebody about a server that has been busy for long.
+pub(crate) struct Teller {
+    /// How long is long.
+    pub after: Duration,
+    pub tell: Box<dyn Fn(bool) + Send + Sync>,
+}
+
+/// Which requests the server has asked to come back later, and since when.
+#[derive(Default)]
+struct Busy {
+    state: Mutex<BusyState>,
+}
+
+#[derive(Default)]
+struct BusyState {
+    /// The start of each such request.
+    waiting: Vec<Instant>,
+    teller: Option<Arc<Teller>>,
+    told: bool,
+}
+
+/// One such request. It is over when this is dropped, however it ended.
+struct Waiting<'a> {
+    busy: &'a Busy,
+    start: Instant,
+}
+
+impl Busy {
+    fn begin(&self, start: Instant) -> Waiting<'_> {
+        self.state.lock().waiting.push(start);
+        Waiting { busy: self, start }
+    }
+
+    fn since(&self) -> Option<Instant> {
+        self.state.lock().waiting.iter().min().copied()
+    }
+
+    /// Waits before the next try, and says on the way that it has been long, when it has.
+    fn sleep(&self, pause: Duration, stop: &Stop) -> Result<()> {
+        let end = Instant::now() + pause;
+        let after = self.state.lock().teller.as_ref().map(|t| t.after);
+        if let (Some(after), Some(since)) = (after, self.since())
+            && since + after <= end
+        {
+            stop.sleep((since + after).saturating_duration_since(Instant::now()))?;
+            self.tell();
+        }
+        stop.sleep(end.saturating_duration_since(Instant::now()))
+    }
+
+    fn tell(&self) {
+        let mut state = self.state.lock();
+        if let Some(teller) = state.teller.clone()
+            && !state.told
+        {
+            state.told = true;
+            // Under the lock, so that nobody hears of the end before the beginning.
+            (teller.tell)(true);
+        }
+    }
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        let mut state = self.busy.state.lock();
+        if let Some(at) = state.waiting.iter().position(|s| *s == self.start) {
+            state.waiting.swap_remove(at);
+        }
+        if state.waiting.is_empty()
+            && std::mem::take(&mut state.told)
+            && let Some(teller) = &state.teller
+        {
+            (teller.tell)(false);
+        }
+    }
 }
 
 impl Client {
@@ -393,7 +484,7 @@ impl Client {
             around,
             ready: Mutex::default(),
             regions: Mutex::default(),
-            busy_since: Mutex::default(),
+            busy: Busy::default(),
             secrets,
             cleaner: Worker::new("bex-s3-cleanup"),
             pending,
@@ -423,7 +514,12 @@ impl Client {
 
     /// How long the server has been telling us to slow down. `None` if it isn't.
     pub fn busy_for(&self) -> Option<Duration> {
-        self.busy_since.lock().map(|since| since.elapsed())
+        self.busy.since().map(|since| since.elapsed())
+    }
+
+    /// Who is told that the server has been busy for long, and when that is over.
+    pub fn tell_when_busy(&self, teller: Arc<Teller>) {
+        self.busy.state.lock().teller = Some(teller);
     }
 
     /// The region requests for a bucket are signed for.
@@ -501,16 +597,12 @@ impl Client {
         let tls = TlsConfig::builder().provider(TlsProvider::NativeTls);
         let tls = match certificates {
             Some(path) => {
-                let bytes = std::fs::read(&path).map_err(|e| {
-                    wrong(format!(
-                        "can't read {}: {}",
-                        path.display(),
-                        wire::plain(&e)
-                    ))
-                })?;
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| Fault::new(Problem::NoCertificateFile, wire::plain(&e)))?;
                 let all = read_certificates(&bytes);
                 if all.is_empty() {
-                    return Err(wrong(format!("{} has no certificate", path.display())));
+                    let path = path.display().to_string();
+                    return Err(Fault::new(Problem::NotACertificate, path));
                 }
                 tls.root_certs(RootCerts::from(all))
             }
@@ -578,6 +670,7 @@ impl Client {
         };
         let mut failures: HashMap<std::mem::Discriminant<Problem>, u32> = HashMap::new();
         let (mut moved, mut renewed, mut unheard) = (false, false, false);
+        let mut busy = None;
         let start = Instant::now();
         loop {
             call.stop.check()?;
@@ -591,7 +684,6 @@ impl Client {
             let mut fault = match result {
                 Ok(value) => {
                     log::debug!("{} {bucket}/{}: {took} ms", request.method, request.key);
-                    *self.busy_since.lock() = None;
                     if request.bucket.is_some() {
                         self.regions
                             .lock()
@@ -620,7 +712,10 @@ impl Client {
                 fault.code
             );
             if ready.through_proxy
-                && matches!(fault.problem, Problem::HostUnknown | Problem::CantConnect)
+                && matches!(
+                    fault.problem,
+                    Problem::HostUnknown | Problem::ConnectionRefused | Problem::CantConnect
+                )
             {
                 fault.problem = Problem::Proxy; // the only one we connect to ourselves
             }
@@ -641,19 +736,20 @@ impl Client {
                 continue;
             }
             if fault.problem == Problem::Busy {
-                self.busy_since.lock().get_or_insert(start);
+                busy.get_or_insert_with(|| self.busy.begin(start));
             }
             let tries = failures
                 .entry(std::mem::discriminant(&fault.problem))
                 .or_default();
             let Some(pause) = call.pause(fault.problem, *tries, start.elapsed()) else {
-                if fault.problem == Problem::Busy {
-                    *self.busy_since.lock() = None;
-                }
                 return Err(fault);
             };
             *tries += 1;
-            call.stop.sleep(pause)?;
+            if fault.problem == Problem::Busy {
+                self.busy.sleep(pause, &call.stop)?;
+            } else {
+                call.stop.sleep(pause)?;
+            }
         }
     }
 
@@ -1301,20 +1397,20 @@ fn from_xml(status: u16, text: &str, skew: i64, region: Option<String>) -> Fault
     fault
 }
 
-/// All certificates of a file: text with one or more blocks, or a single one in binary.
+/// All certificates of a file: text with one or more blocks, or a single one in binary. What the system can't read as
+/// one is left out: it would fail later, with words about encryption.
 fn read_certificates(bytes: &[u8]) -> Vec<Certificate<'static>> {
     const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    let is_one = |c: &Certificate<'_>| native_tls::Certificate::from_der(c.der()).is_ok();
     let text = String::from_utf8_lossy(bytes);
     if !text.contains(BEGIN) {
-        return if bytes.first() == Some(&0x30) {
-            vec![Certificate::from_der(bytes).to_owned()]
-        } else {
-            Vec::new()
-        };
+        let one = Certificate::from_der(bytes).to_owned();
+        return Some(one).filter(is_one).into_iter().collect();
     }
     text.split(BEGIN)
         .skip(1)
         .filter_map(|block| Certificate::from_pem(format!("{BEGIN}{block}").as_bytes()).ok())
+        .filter(is_one)
         .collect()
 }
 

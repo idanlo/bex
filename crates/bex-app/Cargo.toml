@@ -20,7 +20,10 @@ bex-ops-ui.workspace = true
 bex-platform.workspace = true
 bex-preview-ui.workspace = true
 bex-s3.workspace = true
+bex-s3-ui.workspace = true
 bex-settings.workspace = true
+bex-storage-ui.workspace = true
+bex-terminal-ui.workspace = true
 bex-ui.workspace = true
 bex-workbench.workspace = true
 futures.workspace = true
@@ -37,6 +40,7 @@ gpui_platform.workspace = true
 bex-preview.workspace = true
 bex-scan.workspace = true
 bex-term.workspace = true
+gpui = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 
 [[bin]]

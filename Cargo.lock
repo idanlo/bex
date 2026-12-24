@@ -523,9 +523,12 @@ dependencies = [
  "bex-preview",
  "bex-preview-ui",
  "bex-s3",
+ "bex-s3-ui",
  "bex-scan",
  "bex-settings",
+ "bex-storage-ui",
  "bex-term",
+ "bex-terminal-ui",
  "bex-ui",
  "bex-workbench",
  "futures",
@@ -723,10 +726,12 @@ dependencies = [
  "hmac",
  "log",
  "md-5",
+ "native-tls",
  "parking_lot 0.12.5",
  "percent-encoding",
  "quick-xml 0.43.0",
  "rustix",
+ "schannel",
  "serde_json",
  "sha2",
  "tempfile",
@@ -737,6 +742,21 @@ dependencies = [
 [[package]]
 name = "bex-s3-ui"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bex-core",
+ "bex-platform",
+ "bex-s3",
+ "bex-settings",
+ "bex-ui",
+ "bex-workbench",
+ "futures",
+ "gpui",
+ "log",
+ "native-tls",
+ "parking_lot 0.12.5",
+ "tempfile",
+]
 
 [[package]]
 name = "bex-scan"
@@ -768,6 +788,18 @@ dependencies = [
 [[package]]
 name = "bex-storage-ui"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bex-core",
+ "bex-platform",
+ "bex-scan",
+ "bex-ui",
+ "bex-workbench",
+ "futures",
+ "gpui",
+ "log",
+ "serde_json",
+]
 
 [[package]]
 name = "bex-term"
@@ -787,6 +819,17 @@ dependencies = [
 [[package]]
 name = "bex-terminal-ui"
 version = "0.1.0"
+dependencies = [
+ "bex-core",
+ "bex-term",
+ "bex-ui",
+ "bex-workbench",
+ "futures",
+ "gpui",
+ "log",
+ "serde_json",
+ "smallvec",
+]
 
 [[package]]
 name = "bex-ui"
@@ -5414,8 +5457,6 @@ dependencies = [
 [[package]]
 name = "schannel"
 version = "0.1.31"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
 
 [[package]]
 name = "schemars"

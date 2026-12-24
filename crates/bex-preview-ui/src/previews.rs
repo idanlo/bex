@@ -636,6 +636,8 @@ impl Previews {
             None => View {
                 item: None,
                 preview: None,
+                preview_of: None,
+                outdated: None,
                 facts: &[],
                 state: State::Nothing,
             },

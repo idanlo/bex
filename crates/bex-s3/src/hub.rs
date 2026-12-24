@@ -20,7 +20,7 @@ use parking_lot::Mutex;
 
 use crate::{
     aws_files::Surroundings,
-    client::{Call, Client},
+    client::{Call, Client, Teller},
     parts::Pending,
     place::{Access, Place, Shared},
     problem::{Action, Fault, Problem},
@@ -46,6 +46,17 @@ use crate::{
 #[derive(Clone)]
 pub struct S3(Arc<Hub>);
 
+/// See [`S3::when_busy`].
+struct OnBusy {
+    after: Duration,
+    tell: Box<TellBusy>,
+}
+
+type TellBusy = dyn Fn(&ConnId, bool) + Send + Sync;
+
+/// So long a test of a connection may take. Somebody waits for it, with a button "Add anyway" if it fails.
+const TEST_PATIENCE: Duration = Duration::from_secs(25);
+
 struct Hub {
     store: Store<Connections>,
     secrets: Arc<dyn Secrets>,
@@ -53,6 +64,7 @@ struct Hub {
     open: Mutex<HashMap<ConnId, (Connection, Arc<Shared>)>>,
     /// Of all connections, saved or not.
     pending: Arc<Pending>,
+    on_busy: Mutex<Option<Arc<OnBusy>>>,
     clock_error: i64,
 }
 
@@ -108,6 +120,7 @@ impl S3 {
             around,
             open: Mutex::default(),
             pending: Arc::default(),
+            on_busy: Mutex::default(),
             clock_error,
         }))
     }
@@ -116,6 +129,29 @@ impl S3 {
     pub fn register(&self, backends: &Backends) {
         let this = self.clone();
         backends.register(Scheme::S3, move |at, _| Ok(Arc::new(this.place(at)?)));
+    }
+
+    /// Calls `tell` with `true` when the server of a saved connection has answered nothing but "come back later" for
+    /// `after`, and with `false` when that is over: it did answer, or nobody is asking any more. On the thread that asks,
+    /// so `tell` has to be quick. There is one such listener; the last one counts.
+    ///
+    /// Requests go on trying for some minutes by themselves. This is for "S3 is busy. Still trying…".
+    pub fn when_busy(&self, after: Duration, tell: impl Fn(&ConnId, bool) + Send + Sync + 'static) {
+        let tell = Box::new(tell);
+        *self.0.on_busy.lock() = Some(Arc::new(OnBusy { after, tell }));
+        for (conn, (_, shared)) in &*self.0.open.lock() {
+            self.listen(conn, shared);
+        }
+    }
+
+    fn listen(&self, conn: &ConnId, shared: &Shared) {
+        if let Some(on_busy) = self.0.on_busy.lock().clone() {
+            let conn = conn.clone();
+            shared.client.tell_when_busy(Arc::new(Teller {
+                after: on_busy.after,
+                tell: Box::new(move |busy| (on_busy.tell)(&conn, busy)),
+            }));
+        }
     }
 
     /// The saved connections, in the order of the navigation pane. Quick.
@@ -182,6 +218,7 @@ impl S3 {
             Some((with, shared)) if with == connection => shared.clone(),
             _ => {
                 let shared = self.shared(connection, None);
+                self.listen(conn, &shared);
                 open.insert(conn.clone(), (connection.clone(), shared.clone()));
                 shared
             }
@@ -300,7 +337,8 @@ impl S3 {
     }
 
     /// Tries a connection before it is saved: whether the server is there, the keys are right, and what they may do.
-    /// Leaves nothing behind. Blocks, at most for some 10 seconds if the server is silent.
+    /// Leaves nothing behind. Blocks: some 10 seconds if the server is silent, and never longer than 25 seconds, also when
+    /// it is busy or slow.
     ///
     /// Without `secret`, the one saved for the connection's id is used.
     pub fn test(
@@ -311,7 +349,7 @@ impl S3 {
     ) -> Result<Tested, Refused> {
         let connection = tidy(connection.clone());
         let place = self.unsaved(&connection, secret);
-        let result = place.test(&Stop::here().and(cancel));
+        let result = place.test(&Stop::here().and(cancel).within(TEST_PATIENCE));
         result.map_err(|(fault, action)| Refused {
             problem: fault.problem,
             text: fault
@@ -323,10 +361,10 @@ impl S3 {
 }
 
 impl Place {
-    fn test(&self, stop: &Stop) -> Result<Tested, (Fault, Action)> {
+    pub(crate) fn test(&self, stop: &Stop) -> Result<Tested, (Fault, Action)> {
         let connection = self.connection();
         let client = self.client();
-        let call = Call::browse(stop);
+        let call = Call::test(stop);
         let bucket = connection.bucket.as_str();
         let clearer = |fault: Fault| {
             let is_tls = matches!(
@@ -361,7 +399,7 @@ impl Place {
             _ => "".into(),
         };
         let access = self
-            .access(stop, &bucket.into(), &folder)
+            .access(&call, &bucket.into(), &folder)
             .map_err(|fault| (clearer(fault), Action::List))?;
         Ok(Tested {
             access,

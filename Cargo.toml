@@ -124,6 +124,8 @@ base64 = "0.23"
 percent-encoding = "2.3"
 # `poll` for a socket, without `unsafe`, on Windows and elsewhere.
 rustix = { version = "1.1", default-features = false, features = ["std", "event", "net"] }
+# What ureq uses for TLS on Windows. Named here for the check that it is the changed copy; see `[patch.crates-io]`.
+schannel = "0.1.31"
 
 # --- bex-scan ---------------------------------------------------------------
 hashbrown = { version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }
@@ -160,12 +162,18 @@ unicode-bidi = "0.3"
 # --- feature UI crates ------------------------------------------------------
 # bex-preview-ui: the browser control for HTML. Uses the `windows` that GPUI uses, and links its loader statically.
 webview2-com = "0.39"
+# bex-s3-ui: reads the certificate of a server that was refused, to say who made it. bex-s3: looks whether a file has a
+# certificate in it. The same one as under ureq.
+native-tls = "0.2.18"
 
 # --- bex-app, bex-cli -------------------------------------------------------
 png = "0.18" # for bex-cli, to look at icons and thumbnails. The version GPUI has
 
-# hayro with limits on memory and time, and fonts by name: third_party/hayro.md says what is changed and how to update.
 [patch.crates-io]
+# TLS on Windows, changed so that judging a certificate opens no connections (CLAUDE.md, rule 9).
+# See third_party/schannel/README.md.
+schannel = { path = "third_party/schannel" }
+# hayro with limits on memory and time, and fonts by name: third_party/hayro.md says what is changed and how to update.
 hayro = { path = "third_party/hayro" }
 hayro-syntax = { path = "third_party/hayro-syntax" }
 hayro-font = { path = "third_party/hayro-font" }

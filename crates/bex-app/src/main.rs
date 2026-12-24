@@ -16,6 +16,7 @@
 //! | `BEX_PERF` | `1` writes the times of the start and of opening folders to the log |
 //! | `BEX_THEME` | `light` or `dark` instead of what the settings say |
 //! | `BEX_LAYOUT` | Instead of the settings, with commas between: `top` or `side`, `collapsed` for side tabs without names, `preview` for the preview pane |
+//! | `BEX_STORAGE` | A place, for tests: a tab in front shows what takes up space there |
 //!
 //! What a variable asks for holds for this run and is not saved.
 #![windows_subsystem = "windows"]
@@ -23,15 +24,22 @@
 #[cfg(test)]
 mod guide;
 mod look;
+mod place;
 mod services;
+mod tabs;
 
-use std::sync::{Arc, OnceLock};
+use std::{
+    path::Path,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
+use bex_core::Location;
 use bex_platform::instance::{Done, Instance, Listener};
 use bex_settings::{Connections, DataFolder, FolderViews, Store, logger, perf};
 use bex_ui::{Theme, ThemeChoice, gallery::Gallery};
 use bex_workbench::{
-    LaunchRequest, OverlayStack, SavedFiles, ShellLayout, for_this_run, init_addresses, init_saved,
+    LaunchRequest, OpenIn, OverlayStack, SavedFiles, ShellLayout, for_this_run, init_addresses, init_saved,
     open_launched, open_session,
 };
 use futures::{
@@ -70,7 +78,7 @@ fn main() {
     log::info!("Bex {} starting", env!("CARGO_PKG_VERSION"));
     perf::mark("main");
     // The disk is asked while GPUI starts, and the main thread does not wait for either.
-    let journal = folder.journal();
+    let (journal, cache) = (folder.journal(), folder.cache());
     let (files, kept) = read_files(folder);
 
     let application = match application() {
@@ -100,7 +108,7 @@ fn main() {
                     if gallery {
                         open_gallery(cx);
                     } else {
-                        open_workbench(services, files.views, launch, cx);
+                        open_workbench(services, files.views, &cache, launch, cx);
                         if let Some(listener) = listener {
                             open_for_others(listener, cx);
                         }
@@ -115,6 +123,7 @@ fn main() {
         files.connections.flush();
         files.views.flush();
     }
+    bex_terminal_ui::wait_for_shells(Duration::from_secs(2));
     log::info!("Bex is done");
     logger::flush();
 }
@@ -204,6 +213,7 @@ fn open_for_others(listener: Listener, cx: &mut App) {
 fn open_workbench(
     services: Services,
     views: Store<FolderViews>,
+    cache: &Path,
     launch: LaunchRequest,
     cx: &mut App,
 ) {
@@ -221,6 +231,7 @@ fn open_workbench(
         |_, window, cx| bex_preview_ui::toggle_quick_look(window, cx),
         cx,
     );
+    tabs::init(&services, cache, cx);
     let opening = open_session(launch, cx);
     cx.spawn(async move |cx| {
         let window = match opening.await {
@@ -234,8 +245,12 @@ fn open_workbench(
         perf::mark("window created");
         // GPUI shows a window only after its first frame, so this is when the person sees it.
         window
-            .update(cx, |_, window, _| {
+            .update(cx, |_, window, cx| {
                 window.on_next_frame(|_, _| perf::mark("first frame"));
+                let storage = std::env::var("BEX_STORAGE").unwrap_or_default();
+                if let Ok(place) = Location::parse(&storage) {
+                    bex_storage_ui::show(place, OpenIn::NewTab, window, cx);
+                }
             })
             .ok();
     })
