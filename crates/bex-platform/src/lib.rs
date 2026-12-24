@@ -49,6 +49,7 @@ mod places;
 #[cfg(any(windows, test))]
 mod pool;
 pub mod process;
+mod programs;
 mod recycle_bin;
 mod secrets;
 mod shell;
@@ -70,6 +71,7 @@ pub use fast_ops::{AdminTask, FastOps, PARTIAL_SUFFIX};
 pub use format::Format;
 pub use images::{IconOf, Icons, Image, ThumbnailRequest, Thumbnails};
 pub use places::{Drive, DriveKind, KnownFolder, Places, VolumeInfo, VolumeProbe};
+pub use programs::{find_program, start_program};
 pub use recycle_bin::{Recyclable, RecycleBin, Recycled};
 pub use secrets::{Secret, Secrets};
 pub use shell::{App, MenuChoice, MenuItem, MenuTarget, NewContent, NewItem, OpenAs, Shell};

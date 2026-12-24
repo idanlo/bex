@@ -183,7 +183,7 @@ mod tests;
 mod window;
 mod workbench;
 
-pub use address::{AddressResolver, Destination, Suggestion, not_found};
+pub use address::{AddressResolver, Destination, Suggestion, find_folder, not_found};
 pub use addresses::init_addresses;
 pub use command::{
     Availability, BarItem, BarMenu, Command, CommandBarLayout, CommandScope, MenuBuilder,

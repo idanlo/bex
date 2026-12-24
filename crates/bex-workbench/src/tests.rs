@@ -7,6 +7,7 @@ use std::{
 
 use bex_core::{Entry, Kind, Location, NameRef};
 use bex_ui::{ControlExt as _, IconName, IconSource, Theme, ThemeChoice};
+use futures::channel::oneshot;
 use gpui::{
     AnyWindowHandle, App, AppContext as _, ClipboardKind, Context, DismissEvent, Entity, EntityId,
     EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, Modifiers,
@@ -2352,6 +2353,214 @@ fn suggestions_never_take_the_keyboard(cx: &mut TestAppContext) {
     fixture.keys("ctrl-t");
     assert_eq!(fixture.address(), None, "another tab has its own address");
     assert_eq!(fixture.overlays_drawn(), 0);
+}
+
+/// The texts that were asked about, and where the answers go.
+type Questions<T> = Rc<RefCell<Vec<(String, oneshot::Sender<T>)>>>;
+
+/// Answers when the test says so, as a slow server does.
+#[derive(Clone, Default)]
+struct SlowAddresses {
+    asked: Questions<Vec<Suggestion>>,
+    going: Questions<Destination>,
+}
+
+impl AddressResolver for SlowAddresses {
+    fn resolve(
+        &self,
+        text: &str,
+        _: Option<&Location>,
+        cx: &mut App,
+    ) -> Task<Result<Destination, SharedString>> {
+        let (sender, answer) = oneshot::channel();
+        self.going.borrow_mut().push((text.to_owned(), sender));
+        let text = text.to_owned();
+        cx.spawn(async move |_| answer.await.map_err(|_| not_found(&text)))
+    }
+    fn suggest(&self, text: &str, _: Option<&Location>, cx: &mut App) -> Task<Vec<Suggestion>> {
+        let (sender, answer) = oneshot::channel();
+        self.asked.borrow_mut().push((text.to_owned(), sender));
+        cx.spawn(async move |_| answer.await.unwrap_or_default())
+    }
+}
+
+impl SlowAddresses {
+    fn fixture(tabs: &[&str], cx: &mut TestAppContext) -> (Fixture, Self) {
+        let slow = Self::default();
+        let addresses = slow.clone();
+        let mut fixture = Fixture::with(tabs, cx, move |cx| {
+            register_address_resolver(addresses, cx);
+        });
+        // The waiting bar would move until there is an answer, and the window would not come to rest.
+        fixture.cx.update(|_, cx| cx.set_reduce_motion(true));
+        (fixture, slow)
+    }
+
+    /// Answers the last question, which was for this text. The ones before are not waited for any more.
+    fn answer(&self, text: &str, paths: &[&str], fixture: &mut Fixture) {
+        let (asked, sender) = self.asked.borrow_mut().pop().expect("a question");
+        assert_eq!(asked, text);
+        self.asked.borrow_mut().clear();
+        let paths = paths.iter().map(|path| suggestion(path)).collect();
+        assert!(sender.send(paths).is_ok(), "somebody waits for {text:?}");
+        fixture.settle();
+    }
+
+    /// Where Enter led to.
+    fn gone(&self) -> Vec<String> {
+        self.going.borrow().iter().map(|(t, _)| t.clone()).collect()
+    }
+}
+
+#[gpui::test]
+fn tab_waits_for_the_suggestions(cx: &mut TestAppContext) {
+    let (mut fixture, slow) = SlowAddresses::fixture(&["a"], cx);
+    fixture.keys("ctrl-l");
+    fixture.type_text("windows/sys");
+    fixture.keys("tab");
+    assert_eq!(fixture.address().as_deref(), Some("windows/sys"));
+    slow.answer(
+        "windows/sys",
+        &["windows/system32", "windows/systemapps"],
+        &mut fixture,
+    );
+    assert_eq!(fixture.address().as_deref(), Some("windows/system32"));
+    assert!(!fixture.shown("address.suggestions"));
+    // Nothing more to complete. The text is not thrown away for that.
+    fixture.keys("tab");
+    assert_eq!(fixture.address().as_deref(), Some("windows/system32"));
+
+    // There is no such folder.
+    fixture.type_text("/x");
+    fixture.keys("tab");
+    slow.answer("windows/system32/x", &[], &mut fixture);
+    assert_eq!(fixture.address().as_deref(), Some("windows/system32/x"));
+
+    // Another letter after Tab: the person goes on by hand.
+    fixture.type_text("y");
+    fixture.keys("tab");
+    fixture.type_text("z");
+    slow.answer(
+        "windows/system32/xyz",
+        &["windows/system32/xyz1"],
+        &mut fixture,
+    );
+    assert_eq!(fixture.address().as_deref(), Some("windows/system32/xyz"));
+
+    // Untouched, it is a field like others.
+    fixture.keys("escape ctrl-l tab");
+    assert_eq!(fixture.address(), None);
+}
+
+#[gpui::test]
+fn only_what_fits_the_text_can_be_taken(cx: &mut TestAppContext) {
+    let (mut fixture, slow) = SlowAddresses::fixture(&["a"], cx);
+    fixture.keys("ctrl-l");
+    fixture.type_text("windows/");
+    slow.answer(
+        "windows/",
+        &["windows/addins", "windows/system32"],
+        &mut fixture,
+    );
+    fixture.type_text("sys");
+    assert!(fixture.shown("address.suggestion:0"));
+    assert!(!fixture.shown("address.suggestion:1"), "addins is gone");
+    fixture.keys("tab");
+    assert_eq!(fixture.address().as_deref(), Some("windows/system32"));
+
+    // Nothing in the old list fits: there is no list until the answer comes.
+    fixture.keys("ctrl-a");
+    fixture.type_text("w");
+    slow.answer("w", &["windows"], &mut fixture);
+    fixture.type_text("x");
+    assert!(!fixture.shown("address.suggestions"));
+    fixture.keys("tab");
+    slow.answer("wx", &["wxyz"], &mut fixture);
+    assert_eq!(fixture.address().as_deref(), Some("wxyz"));
+}
+
+#[gpui::test]
+fn a_chosen_suggestion_stays_chosen(cx: &mut TestAppContext) {
+    let (mut fixture, slow) = SlowAddresses::fixture(&["a"], cx);
+    fixture.keys("ctrl-l");
+    fixture.type_text("w");
+    slow.answer("w", &["windows", "work", "world"], &mut fixture);
+    fixture.type_text("o");
+    fixture.keys("down down");
+    assert_eq!(
+        fixture.selected("address.suggestion:"),
+        "address.suggestion:1"
+    );
+    slow.answer("wo", &["wolf", "work", "world"], &mut fixture);
+    assert_eq!(
+        fixture.selected("address.suggestion:"),
+        "address.suggestion:2"
+    );
+    fixture.keys("enter");
+    assert_eq!(slow.gone(), ["world"]);
+    fixture.keys("escape");
+
+    // It is not even in the new list.
+    fixture.keys("ctrl-l");
+    fixture.type_text("w");
+    slow.answer("w", &["work"], &mut fixture);
+    fixture.type_text("o");
+    fixture.keys("down");
+    slow.answer("wo", &[], &mut fixture);
+    fixture.keys("enter");
+    assert_eq!(slow.gone(), ["world", "work"]);
+}
+
+#[gpui::test]
+fn a_separator_goes_on_inside_the_chosen_folder(cx: &mut TestAppContext) {
+    let (mut fixture, slow) = SlowAddresses::fixture(&["a"], cx);
+    for separator in ["\\", "/"] {
+        fixture.keys("ctrl-l");
+        fixture.type_text("C:/w");
+        slow.answer("C:/w", &["C:/windows", "C:/work"], &mut fixture);
+        fixture.keys("down down");
+        assert_eq!(fixture.address().as_deref(), Some("C:/w"), "not yet");
+        fixture.type_text(separator);
+        let inside = format!("C:/work{separator}");
+        assert_eq!(fixture.address().as_deref(), Some(inside.as_str()));
+        fixture.type_text("s");
+        slow.answer(&format!("{inside}s"), &[], &mut fixture);
+        // Without a choice it is only a letter.
+        fixture.type_text(separator);
+        assert_eq!(fixture.address(), Some(format!("{inside}s{separator}")));
+        fixture.keys("escape");
+    }
+}
+
+#[gpui::test]
+fn enter_shows_that_it_was_heard(cx: &mut TestAppContext) {
+    let (mut fixture, slow) = SlowAddresses::fixture(&["a"], cx);
+    fixture.keys("ctrl-l");
+    fixture.type_text("server/x");
+    slow.answer("server/x", &["server/xx"], &mut fixture);
+    assert!(!fixture.shown("address.waiting"));
+    fixture.keys("enter");
+    assert!(!fixture.shown("address.suggestions"));
+    // Most places are found at once, and a bar that comes and goes would only flicker.
+    assert!(!fixture.shown("address.waiting"));
+    let clock = fixture.cx.scheduler().clone();
+    clock.advance_clock(std::time::Duration::from_millis(300));
+    fixture.settle();
+    assert!(fixture.shown("address.waiting"));
+    // Again, because it takes long. That asks nobody a second time.
+    fixture.keys("enter");
+    assert_eq!(slow.gone(), ["server/x"]);
+    // Dropping the sender is "not found".
+    slow.going.borrow_mut().clear();
+    fixture.settle();
+    assert!(!fixture.shown("address.waiting"));
+    assert!(fixture.shown("address.error"));
+    fixture.keys("enter");
+    assert_eq!(slow.gone(), ["server/x"], "now it is a new question");
+    fixture.type_text("y");
+    clock.advance_clock(std::time::Duration::from_millis(300));
+    fixture.settle();
+    assert!(!fixture.shown("address.waiting"), "it is being changed");
 }
 
 #[gpui::test]

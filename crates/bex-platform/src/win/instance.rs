@@ -34,11 +34,13 @@ use windows::{
     core::HSTRING,
 };
 
-use crate::instance::{Done, Instance, done, listener};
+use crate::instance::{Answer, Done, Instance, PATIENCE, WINDOW_PATIENCE, done, listener};
 
 /// The longest message. Paths on a command line are shorter than this, and a stranger must not fill the memory.
 const LONGEST: u32 = 64 << 10;
-const TAKEN: u8 = 1;
+/// The answers: there will be a window, and then that it is there.
+const ACCEPTED: u8 = 1;
+const DONE: u8 = 2;
 
 /// `GENERIC_READ | GENERIC_WRITE`.
 const READ_WRITE: u32 = 0xC000_0000;
@@ -80,9 +82,9 @@ pub fn claim(key: &str, message: &[u8], patience: Duration) -> Instance {
     }
 }
 
-/// Sends the message and waits until a window is there.
+/// Sends the message and waits until a window is there, or until it is certain that there will be one.
 fn forward(name: &HSTRING, message: &[u8], patience: Duration) -> windows::core::Result<bool> {
-    let until = Instant::now() + patience;
+    let mut until = Instant::now() + patience;
     let mut pipe = loop {
         // SAFETY: as above. The server may learn who we are, but not act in our name.
         let opened = unsafe {
@@ -122,6 +124,7 @@ fn forward(name: &HSTRING, message: &[u8], patience: Duration) -> windows::core:
     }
     let message = &message[..message.len().min(LONGEST as usize)];
     pipe.write_all(message)?;
+    let mut accepted = false;
     // Reading would wait for as long as the other one hangs.
     while Instant::now() < until {
         let mut waiting = 0;
@@ -130,11 +133,14 @@ fn forward(name: &HSTRING, message: &[u8], patience: Duration) -> windows::core:
         if waiting > 0 {
             let mut answer = [0];
             pipe.read_exact(&mut answer)?;
-            return Ok(answer[0] == TAKEN);
+            match answer[0] {
+                ACCEPTED => (accepted, until) = (true, Instant::now() + WINDOW_PATIENCE),
+                answer => return Ok(answer == DONE),
+            }
         }
         thread::sleep(Duration::from_millis(5));
     }
-    Ok(false)
+    Ok(accepted)
 }
 
 impl Pipe {
@@ -157,14 +163,21 @@ impl Pipe {
                         let mut message = vec![0; LONGEST as usize];
                         if let Ok(length) = pipe.read(&mut message) {
                             message.truncate(length);
-                            let (done, waiting) = done();
+                            let (done, answers) = done();
                             on_message(message, done);
-                            if waiting.recv_timeout(crate::instance::PATIENCE).is_ok()
-                                && pipe.write_all(&[TAKEN]).is_ok()
-                            {
-                                // SAFETY: as above. Waits until the answer was read, or the other one is gone.
-                                unsafe { _ = FlushFileBuffers(handle) };
+                            let mut patience = PATIENCE;
+                            while let Ok(answer) = answers.recv_timeout(patience) {
+                                let byte = match answer {
+                                    Answer::Accepted => ACCEPTED,
+                                    Answer::Done => DONE,
+                                };
+                                if pipe.write_all(&[byte]).is_err() {
+                                    break;
+                                }
+                                patience = WINDOW_PATIENCE;
                             }
+                            // SAFETY: as above. Waits until the answers were read, or the other one is gone.
+                            unsafe { _ = FlushFileBuffers(handle) };
                         }
                     }
                 }

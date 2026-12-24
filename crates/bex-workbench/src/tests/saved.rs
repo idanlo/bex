@@ -173,12 +173,51 @@ fn closed_tabs_can_be_opened_again_after_a_restart(cx: &mut TestAppContext) {
     fixture.keys("ctrl-n");
     fixture.cx.update(|_, cx| {
         let windows = Workbench::all(cx);
-        assert!(windows[1].read(cx).has_closed_tabs());
+        assert!(windows[1].read(cx).has_closed_tabs(cx));
     });
     fixture.keys("ctrl-shift-t");
     assert_eq!(fixture.titles(), ["a", "c", "b"]);
     let state = fixture.cx.update(|_, cx| AppState::get(cx));
     assert!(state.closed_tabs.is_empty());
+}
+
+#[gpui::test]
+fn all_windows_share_the_closed_tabs(cx: &mut TestAppContext) {
+    let mut fixture = remembering(&["a", "b"], Settings::default(), State::default(), cx);
+    fixture.keys("ctrl-n");
+    let has = |fixture: &mut Fixture| -> Vec<bool> {
+        fixture.cx.update(|_, cx| {
+            let windows = Workbench::all(cx);
+            let has = windows.iter().map(|w| w.read(cx).has_closed_tabs(cx));
+            has.collect()
+        })
+    };
+    assert_eq!(has(&mut fixture), [false, false]);
+    fixture.keys("ctrl-2 ctrl-w");
+    assert_eq!(
+        has(&mut fixture),
+        [true, true],
+        "also in the one that was open"
+    );
+    let other = fixture.cx.update(|_, cx| Workbench::all(cx)[1].clone());
+    let window = fixture.cx.update(|_, cx| {
+        let windows = cx.windows();
+        let of_other = |window: &gpui::AnyWindowHandle| {
+            let found = window.update(cx, |_, window, cx| Workbench::of(window, cx));
+            found.ok().flatten() == Some(other.clone())
+        };
+        windows.into_iter().find(of_other).expect("its window")
+    });
+    window
+        .update(&mut fixture.cx, |_, window, cx| {
+            other.update(cx, |other, cx| other.reopen_closed_tab(window, cx));
+        })
+        .expect("a window");
+    fixture.settle();
+    assert_eq!(all_titles(&mut fixture), [vec!["a"], vec!["a", "b"]]);
+    assert_eq!(has(&mut fixture), [false, false]);
+    fixture.keys("ctrl-shift-t");
+    assert_eq!(fixture.titles(), ["a"], "it is not opened twice");
 }
 
 #[gpui::test]
