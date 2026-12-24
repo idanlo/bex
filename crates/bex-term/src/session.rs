@@ -230,6 +230,9 @@ impl Flag {
     }
 }
 
+/// Keys that wait are put together up to this much. A longer text, a paste, stays by itself.
+const PIECE: usize = 4096;
+
 /// How much is read at once. The pipe holds as much.
 const BUFFER: usize = 64 << 10;
 /// How much of it is read under one lock. The UI may be waiting for it.
@@ -702,7 +705,6 @@ impl Run {
     }
 
     fn send(self: &Arc<Self>, bytes: Vec<u8>) {
-        const PIECE: usize = 4096;
         let mut typed = self.typed.lock();
         match typed.waiting.last_mut() {
             Some(last) if last.len() + bytes.len() <= PIECE => last.extend(bytes),
@@ -741,6 +743,10 @@ impl Run {
                     if let Err(e) = to.write(&bytes) {
                         log::debug!("the terminal takes no more input: {e}");
                         return;
+                    }
+                    if bytes.len() > PIECE {
+                        // For when lines of a long paste are missed: from here on they are up to the console.
+                        log::debug!("all {} bytes of a paste went to the console", bytes.len());
                     }
                 }
             }
