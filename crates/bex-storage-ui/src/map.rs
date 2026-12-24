@@ -217,7 +217,12 @@ fn nearest(tiles: &[Tile], target: Target, tree: &Tree) -> Option<usize> {
     let around = tree
         .ancestors(item)
         .find_map(|folder| index_of(tiles, Target::Item(folder)));
-    around.or_else(|| {
+    around.or_else(|| own_tile(tiles, item, tree))
+}
+
+/// The tile that is all of an item: its own, or the group with it in the label. Below `Users\sam` is all of `Users`.
+fn own_tile(tiles: &[Tile], item: NodeId, tree: &Tree) -> Option<usize> {
+    index_of(tiles, Target::Item(item)).or_else(|| {
         tiles.iter().position(|tile| {
             tile.kind == TileKind::Group && tree.ancestors(tile.node).any(|up| up == item)
         })
@@ -712,6 +717,11 @@ impl MapView {
     /// Makes the next board come out of the one that is shown now, or go back into it.
     pub fn zoom_next(&mut self, zoom: Option<Zoom>) {
         self.laid.borrow_mut().next_zoom = zoom;
+    }
+
+    /// Whether an item has a tile or a label of its own on the map as it was drawn last.
+    pub fn has_tile(&self, node: NodeId, tree: &Tree) -> bool {
+        own_tile(&self.laid.borrow().tiles, node, tree).is_some()
     }
 
     /// What is drawn, and whether it is only stretched.

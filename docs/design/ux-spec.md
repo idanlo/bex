@@ -713,6 +713,8 @@ Files extracted from an archive that came from the internet keep that mark.
 
 - "Largest items" lists files and whole folders that matter by themselves, such as a repository or a recordings folder, and never both a folder and most of what it contains. It is the same selection as the map, and it is how the map works for keyboard and screen reader users.
 - Deleting a system file such as `pagefile.sys` is disabled: "Windows uses this file. Change its size in Windows Settings."
+- Only what is on the screen can be selected. An item that a filter hides, or that leaves the list without having a tile, isn't selected any more, and it isn't again when the filter goes.
+- Deleting a folder of which the filter hides a part asks first, for the Recycle Bin too: "Delete all of “Projects”?", "The filter hides 1,204 of the 1,206 files in this folder, 3.00 GB. All 1,206 will be deleted." with "Delete" and "Cancel", starting on Cancel. The same when there is no room for the list and the selected item has no tile: "Delete “notes.txt”?", "It has no tile of its own on the map. It's in C:\Work."
 - Folders it couldn't read are named: "2.2 GB in 3 folders couldn't be read." opens the list, with "Scan as administrator".
 - Hard links count once. Online-only files count for what they take on this drive.
 
