@@ -26,7 +26,7 @@ use numfmt::{NumberFormat, Region};
 use parking_lot::Mutex;
 
 use super::{
-    chunk::{COLUMNS, Chunk, ROWS},
+    chunk::{COLUMNS, Chunk, ROWS, widest},
     cost, csv,
     file::{self, File, Switch, settled},
     package::{Package, old_container},
@@ -509,6 +509,12 @@ impl TableDoc for SheetDoc {
         csv::gather(range, |number| sheet.chunks.get(number).cloned())
     }
 
+    fn widths(&self, sheet: usize, range: Range<u64>) -> Option<Vec<u16>> {
+        let sheets = self.sheets.lock();
+        let sheet = sheets.get(sheet)?;
+        widest(csv::chunks_of(range).map(|number| sheet.chunks.get(number).cloned()))
+    }
+
     fn fetch(&self, sheet: usize, range: Range<u64>, cancel: &Cancel) -> Result<(), Fail> {
         while !self.has(sheet, range.end)? {
             // Every call starts at the top of the sheet, so each goes twice as far as the one before.
@@ -653,7 +659,7 @@ impl<'a> Filler<'a> {
     fn keep(&mut self, more: bool) {
         self.kept = true;
         let mut chunk = std::mem::take(&mut self.chunk);
-        chunk.shrink();
+        chunk.finish();
         let mut sheets = self.doc.sheets.lock();
         let Some(sheet) = sheets.get_mut(self.sheet) else {
             return;

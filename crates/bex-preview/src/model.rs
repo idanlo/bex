@@ -303,6 +303,10 @@ pub trait TableDoc: Send + Sync {
     /// The rows of `range` in a sheet, or `None` if not all of them are in memory. Quick.
     fn rows(&self, sheet: usize, range: Range<u64>) -> Option<Arc<[TableRow]>>;
 
+    /// How wide each column has to be for the rows of `range` and those that were read together with them, in the unit
+    /// of [`Sheet::widths`]. `None` if not all of them are in memory. Quick.
+    fn widths(&self, sheet: usize, range: Range<u64>) -> Option<Vec<u16>>;
+
     /// Loads `range` of a sheet, as far as it exists. Blocks.
     fn fetch(&self, sheet: usize, range: Range<u64>, cancel: &Cancel) -> Result<(), Fail>;
 
@@ -335,7 +339,8 @@ pub struct Sheet {
     pub complete: bool,
     /// Reading stopped at a limit, of rows or of memory: say "First 100,000 rows", with the number in `rows`.
     pub capped: bool,
-    /// A width for each column, in characters of the widest of the first rows.
+    /// A width for each column, in characters: what the widest cell of the first rows needs. Rows further down can need
+    /// more: see [`TableDoc::widths`].
     pub widths: Arc<[u16]>,
     /// What lies over its cells and is not in here.
     pub left_out: LeftOut,

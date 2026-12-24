@@ -14,7 +14,7 @@ use memchr::{memchr, memchr3};
 use parking_lot::Mutex;
 
 use super::{
-    chunk::{Chunk, ROWS},
+    chunk::{Chunk, ROWS, widest},
     encoding,
 };
 use crate::{
@@ -157,8 +157,8 @@ impl CsvDoc {
             chunks: Mutex::default(),
         };
         doc.fetch(0, 0..1, cancel)?;
-        let first = doc.chunks.lock().front().map(|(_, chunk)| chunk.widths());
-        doc.widths = first.unwrap_or_default().into();
+        let first = doc.find(0);
+        doc.widths = first.map_or_else(Arc::default, |chunk| chunk.widths().into());
         Ok(doc)
     }
 
@@ -232,7 +232,7 @@ impl CsvDoc {
             });
             chunk.end_row();
         }
-        chunk.shrink();
+        chunk.finish();
         Ok(chunk)
     }
 
@@ -272,6 +272,11 @@ impl TableDoc for CsvDoc {
         gather(range, |number| self.find(number))
     }
 
+    fn widths(&self, sheet: usize, range: Range<u64>) -> Option<Vec<u16>> {
+        (sheet == 0).then_some(())?;
+        widest(chunks_of(range).map(|number| self.find(number)))
+    }
+
     fn fetch(&self, sheet: usize, range: Range<u64>, cancel: &Cancel) -> Result<(), Fail> {
         if sheet != 0 {
             return Err(Fail::Damaged);
@@ -280,8 +285,7 @@ impl TableDoc for CsvDoc {
         self.index_to(range.end.next_multiple_of(ROWS as u64), cancel, &mut || {})?;
         let rows = self.index.lock().rows;
         let end = range.end.min(rows);
-        let wanted =
-            (range.start.min(end) / ROWS as u64) as usize..end.div_ceil(ROWS as u64) as usize;
+        let wanted = chunks_of(range.start.min(end)..end);
         for number in wanted.clone() {
             if self.find(number).is_some() {
                 continue;
@@ -327,6 +331,11 @@ impl TableDoc for CsvDoc {
             .sum();
         chunks + self.index.lock().starts.capacity() * size_of::<u64>() + self.converted
     }
+}
+
+/// The numbers of the chunks that have these rows.
+pub fn chunks_of(range: Range<u64>) -> Range<usize> {
+    (range.start / ROWS as u64) as usize..range.end.div_ceil(ROWS as u64) as usize
 }
 
 /// The rows of a range from the chunks that have them. `None` if one is missing.
@@ -690,6 +699,28 @@ mod tests {
         assert!(doc.byte_len() < 1 << 20);
         cancel.cancel();
         assert!(matches!(doc.fetch(0, 0..9, &cancel), Err(Fail::Cancelled)));
+    }
+
+    #[test]
+    fn rows_further_down_say_what_they_need() {
+        let mut text = String::from("id,amount,customer\n");
+        for i in 1..=400 {
+            let amount = if i > 300 { "12346078.00" } else { "5.00" };
+            text += &format!("{i},{amount},Customer {i}\n");
+        }
+        let doc = open(text);
+        let cancel = Cancel::new();
+        assert_eq!(&*doc.sheets()[0].widths, [3, 7, 12]);
+        assert_eq!(doc.widths(0, 0..40), Some(vec![3, 7, 12]));
+        assert_eq!(doc.widths(0, 240..280), None, "not read yet");
+        doc.fetch(0, 240..280, &cancel).unwrap();
+        // With all that was read together with them, also where they themselves are narrow.
+        assert_eq!(doc.widths(0, 256..257), Some(vec![3, 11, 12]));
+        assert_eq!(doc.widths(0, 240..280), Some(vec![3, 11, 12]));
+        // The start is as it was: a table that is open does not change by itself.
+        assert_eq!(&*doc.sheets()[0].widths, [3, 7, 12]);
+        assert_eq!(doc.widths(0, 0..0), Some(vec![]));
+        assert_eq!(doc.widths(1, 0..1), None);
     }
 
     /// Keeps all that was read, like a file in an archive.

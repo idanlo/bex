@@ -268,6 +268,28 @@ fn large_sheets_are_read_as_needed() {
 }
 
 #[test]
+fn rows_further_down_say_what_they_need() {
+    let mut rows = String::new();
+    for i in 1..=400 {
+        let amount = if i > 300 { "12346078" } else { "5" };
+        _ = write!(
+            rows,
+            r#"<row r="{i}"><c r="A{i}"><v>{i}</v></c><c r="B{i}" s="1"><v>{amount}</v></c></row>"#
+        );
+    }
+    let doc = load(xlsx(&[("a", "", &rows)]), "a.xlsx", &Cancel::new()).unwrap();
+    // 5.00 EUR
+    assert_eq!(&*doc.sheets()[0].widths, [3, 8]);
+    doc.read_to_end(0, &Cancel::new(), &mut || {}).unwrap();
+    assert_eq!(texts(&*doc, 0, 399..400), [["400", "12,346,078.00 EUR"]]);
+    assert_eq!(doc.widths(0, 0..40), Some(vec![3, 8]));
+    assert_eq!(doc.widths(0, 250..257), Some(vec![3, 17]));
+    assert_eq!(doc.widths(0, 399..400), Some(vec![3, 17]));
+    assert_eq!(doc.widths(0, 512..513), None);
+    assert_eq!(doc.widths(1, 0..1), None);
+}
+
+#[test]
 fn sheets_end_at_a_limit() {
     let far = r#"<row r="1"><c r="A1"><v>1</v></c></row><row r="1048576"><c r="XFD1048576"><v>2</v></c></row>"#;
     let doc = load(
