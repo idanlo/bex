@@ -5,8 +5,10 @@ use alacritty_terminal::{
     grid::Dimensions,
     index::{Column, Line, Point},
     selection::SelectionRange,
-    term::cell::Flags,
+    term::cell::{Cell, Flags},
 };
+
+use crate::limits::WRITTEN;
 
 /// One line as the program wrote it, however many rows it takes. Reused from line to line.
 #[derive(Default)]
@@ -34,14 +36,30 @@ pub(crate) enum Lines {
     /// The console of Windows 10 ends every row it draws, also in the middle of a line that is too long for the window.
     /// So a row that is full to its last cell is taken for one that goes on, as xterm.js does there. A line that is just
     /// as long as the window is wide gets the next one appended; without this, every longer one would be cut.
+    ///
+    /// A row can also end in the space between two words. The console writes that one, but often it also fills up a line
+    /// that is a little shorter than the window. So it has to be a single space with text on both sides, and not after
+    /// the dots with which PowerShell cuts a table: the rows of those are just one cell short.
     Guessed,
 }
 
 impl Lines {
     fn go_on<T>(self, term: &Term<T>, line: Line) -> bool {
-        let last = &term.grid()[line][term.last_column()];
-        let full = !last.c.is_whitespace() || last.flags.contains(Flags::WIDE_CHAR_SPACER);
-        wraps(term, line) || self == Self::Guessed && full && line < term.bottommost_line()
+        if wraps(term, line) || self == Self::Seen || line >= term.bottommost_line() {
+            return wraps(term, line);
+        }
+        let cells = &term.grid()[line][..];
+        let holds =
+            |cell: &Cell| !cell.c.is_whitespace() || cell.flags.contains(Flags::WIDE_CHAR_SPACER);
+        match cells {
+            [.., last] if holds(last) => true,
+            [before @ .., word, last] if last.flags.contains(WRITTEN) => {
+                let dots = before.iter().rev().take_while(|cell| cell.c == '.').count();
+                let cut = word.c == '…' || word.c == '.' && dots >= 2;
+                holds(word) && !cut && holds(&term.grid()[line + 1i32][Column(0)])
+            }
+            _ => false,
+        }
     }
 }
 
