@@ -17,8 +17,9 @@ use bex_scan::{
 };
 use bex_ui::{Theme, ThemeChoice};
 use bex_workbench::{
-    Availability, Command, CommandScope, MenuEntry, NavigateTo, OpenIn, TabItem as _, TabRequest,
-    WindowRequest, Workbench, open_window, register_action, register_command,
+    AppSettings, Availability, Command, CommandScope, MenuEntry, NavigateTo, OpenIn, SelectedItem,
+    TabEvent, TabItem, TabRequest, TabSelection, WindowRequest, Workbench, open_window,
+    register_action, register_command,
 };
 use gpui::{
     AnyWindowHandle, App, Entity, Global, Modifiers, TestAppContext,
@@ -32,9 +33,9 @@ const MB: u64 = 1 << 20;
 
 actions!(storage_tests, [Delete, DeletePermanently]);
 
-/// What was to be deleted, and whether for good.
+/// What was to be deleted, and whether for good. And what the question about the last one has to say.
 #[derive(Default)]
-struct Asked(Vec<(String, bool)>);
+struct Asked(Vec<(String, bool)>, Option<String>);
 
 impl Global for Asked {}
 
@@ -56,9 +57,12 @@ fn register_files_commands(cx: &mut App) {
     }
     fn ask(workbench: &Entity<Workbench>, for_good: bool, window: &Window, cx: &mut App) {
         let scope = workbench.read(cx).command_scope(window, cx);
-        let items = scope.selection(cx).items();
+        let selection = scope.selection(cx);
+        let items = selection.items();
         let items = items.iter().map(|it| (it.location.to_string(), for_good));
-        cx.global_mut::<Asked>().0.extend(items);
+        let asked = cx.global_mut::<Asked>();
+        asked.0.extend(items);
+        asked.1 = selection.warning.map(|warning| warning.to_string());
     }
     register_action(
         |_: &Delete, workbench, window, cx| ask(workbench, false, window, cx),
@@ -231,6 +235,12 @@ impl Fixture {
     }
 
     fn availability(&mut self, command: &str) -> Availability {
+    /// What whoever deletes was told to say in the question.
+    fn warning(&mut self) -> Option<String> {
+        self.cx
+            .update(|_, cx| std::mem::take(&mut cx.global_mut::<Asked>().1))
+    }
+
         self.cx.update(|window, cx| {
             let workbench = Workbench::of(window, cx).expect("a workbench");
             let scope = workbench.read(cx).command_scope(window, cx);
@@ -715,17 +725,6 @@ fn a_folder_that_is_gone_can_be_looked_for_again(cx: &mut TestAppContext) {
     assert_eq!(fixture.picked(), Some(new.to_string()));
 }
 
-#[gpui::test]
-fn a_folder_that_could_not_be_read_can_be_tried_again(cx: &mut TestAppContext) {
-    let disk = disk();
-    let private = at(r"C:\Users\sam\Videos");
-    disk.refuse(&private, Some(ErrorKind::AccessDenied));
-    let mut fixture = Fixture::on(disk, cx, Some(r"C:\"));
-    fixture.finish();
-    fixture.go(r"C:\Users\sam\Videos");
-    fixture.wait("the folder", |tab, _| tab.making.is_none());
-    assert!(fixture.has("storage.message"));
-    fixture.disk.refuse(&private, None);
 /// The scan keeps what it knows of a place that doesn't answer. Of one that is gone, a map would be a lie.
 #[gpui::test]
 fn a_rescan_says_when_the_place_is_gone(cx: &mut TestAppContext) {
@@ -783,6 +782,17 @@ fn a_rescan_says_when_the_place_is_gone(cx: &mut TestAppContext) {
 }
 
     fixture.click("storage.tryagain");
+#[gpui::test]
+fn a_folder_that_could_not_be_read_can_be_tried_again(cx: &mut TestAppContext) {
+    let disk = disk();
+    let private = at(r"C:\Users\sam\Videos");
+    disk.refuse(&private, Some(ErrorKind::AccessDenied));
+    let mut fixture = Fixture::on(disk, cx, Some(r"C:\"));
+    fixture.finish();
+    fixture.go(r"C:\Users\sam\Videos");
+    fixture.wait("the folder", |tab, _| tab.making.is_none());
+    assert!(fixture.has("storage.message"));
+    fixture.disk.refuse(&private, None);
     fixture.wait("its files", |tab, cx| {
         tab.board(cx).is_some_and(|board| board.total > 0)
     });
@@ -1003,30 +1013,55 @@ fn a_folder_goes_with_what_the_filter_hides_only_after_a_question(cx: &mut TestA
     fixture.press("delete");
     assert_eq!(fixture.asked(), [(machines, false)]);
     // This one has a report too.
+    assert_eq!(fixture.warning(), None);
     let sam = r"C:\Users\sam".to_owned();
-    for (keys, for_good) in [("delete", false), ("shift-delete", true)] {
-        fixture.select(&sam);
-        fixture.press(keys);
-        assert!(fixture.has("dialog.delete"));
-        assert!(fixture.asked().is_empty());
-        // Enter alone is "Cancel".
-        fixture.press("enter");
+    fixture.select(&sam);
+    fixture.press("delete");
+    assert!(fixture.has("dialog.delete"));
+    assert!(fixture.asked().is_empty());
+    // Enter alone is "Cancel".
+    fixture.press("enter");
+    assert!(!fixture.has("dialog.delete"));
+    assert!(fixture.asked().is_empty());
+    fixture.press("delete");
+    fixture.click("dialog.primary");
+    assert_eq!(fixture.asked(), [(sam.clone(), false)]);
+    assert_eq!(fixture.warning(), None, "it is said already");
+    // The answer was for once.
+    fixture.press("delete");
+    assert!(fixture.has("dialog.delete"));
+    fixture.press("escape");
+    assert!(fixture.asked().is_empty());
+
+    // For good there is a question anyway. It says this too, so there is no other one before it.
+    let hides = "The filter hides 1 of the 3 files in this folder, 50.0 MB. All 3 will be deleted.";
+    for _ in 0..2 {
+        fixture.press("shift-delete");
         assert!(!fixture.has("dialog.delete"));
-        assert!(fixture.asked().is_empty());
-        fixture.press(keys);
-        fixture.click("dialog.primary");
-        assert_eq!(fixture.asked(), [(sam.clone(), for_good)]);
-        // The answer was for once.
-        fixture.press(keys);
-        assert!(fixture.has("dialog.delete"));
-        fixture.press("escape");
-        assert!(fixture.asked().is_empty());
+        assert_eq!(fixture.asked(), [(sam.clone(), true)]);
+        assert_eq!(fixture.warning().as_deref(), Some(hides));
     }
     // Without the filter it is all there to see.
+    // And if the settings say so for the Recycle Bin.
+    let confirm = |yes: bool, fixture: &mut Fixture| {
+        fixture.cx.update(|_, cx| {
+            AppSettings::update(cx, |settings| settings.confirm_recycle = yes);
+        });
+    };
+    confirm(true, &mut fixture);
+    fixture.press("delete");
+    assert!(!fixture.has("dialog.delete"));
+    assert_eq!(fixture.asked(), [(sam.clone(), false)]);
+    assert_eq!(fixture.warning().as_deref(), Some(hides));
+    confirm(false, &mut fixture);
+
     fixture.filter(0, 0);
     assert_eq!(fixture.picked().as_ref(), Some(&sam));
     fixture.press("delete");
-    assert_eq!(fixture.asked(), [(sam, false)]);
+    assert_eq!(fixture.asked(), [(sam.clone(), false)]);
+    fixture.press("shift-delete");
+    assert_eq!(fixture.asked(), [(sam, true)]);
+    assert_eq!(fixture.warning(), None);
 }
 
 /// A narrow window has no room for the list, and with it goes the row of what is selected.
