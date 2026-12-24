@@ -2913,7 +2913,7 @@ THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 This text is for 1 piece:
 
-  WebView2 loader, SDK 1.0.3650.58
+  WebView2 loader, SDK 1.0.3800.47
       https://www.nuget.org/packages/Microsoft.Web.WebView2
       Finds the browser that draws HTML files in the preview pane. The crate webview2-com-sys brings it.
       Copyright (C) Microsoft Corporation. All rights reserved.
@@ -2995,7 +2995,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 This text is for 1 piece:
 
-  WebView2 loader, SDK 1.0.3650.58
+  WebView2 loader, SDK 1.0.3800.47
       https://www.nuget.org/packages/Microsoft.Web.WebView2
       Finds the browser that draws HTML files in the preview pane. The crate webview2-com-sys brings it.
       Copyright (c) 2011 The ANTLR Project All rights reserved.

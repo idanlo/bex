@@ -7,7 +7,7 @@
 #   crate       the part comes with this crate, and leaves with it
 
 [[part]]
-name = "WebView2 loader, SDK 1.0.3650.58"
+name = "WebView2 loader, SDK 1.0.3800.47"
 where = "https://www.nuget.org/packages/Microsoft.Web.WebView2"
 what = "Finds the browser that draws HTML files in the preview pane. The crate webview2-com-sys brings it."
 licence = "BSD-3-Clause"
