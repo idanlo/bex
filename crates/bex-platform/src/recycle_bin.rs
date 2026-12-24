@@ -1,6 +1,10 @@
 //! The recycle bin.
 
-use bex_core::{error::Result, job::JobCtl, path::LocalPath};
+use bex_core::{
+    error::{Error, Result},
+    job::JobCtl,
+    path::LocalPath,
+};
 
 /// What became of one item that was to be recycled.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,4 +46,20 @@ pub trait RecycleBin: Send + Sync {
     ///
     /// Fails with `AlreadyExists` if something else has the name now.
     fn restore(&self, items: &[Recycled]) -> Result<Vec<Result<()>>>;
+
+    /// Makes room for items that [`recycle`](Self::recycle) may not touch, and returns the place for each. The caller then
+    /// moves them there with [`FastOps::as_administrator`](crate::FastOps::as_administrator). They end up in the bin of
+    /// this person, whoever the administrator is.
+    ///
+    /// Refuses the same items as `recycle`, with the same errors. A place that stays empty has to be given back with
+    /// [`forget`](Self::forget).
+    fn make_room(&self, items: &[LocalPath], job: &JobCtl) -> Result<Vec<Result<LocalPath>>> {
+        let _ = (items, job);
+        Err(Error::unsupported())
+    }
+
+    /// Clears up after an item that never came to its place in the bin, or that somebody has moved out of there.
+    fn forget(&self, place: &LocalPath) {
+        let _ = place;
+    }
 }
