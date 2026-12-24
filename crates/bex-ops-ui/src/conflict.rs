@@ -69,10 +69,10 @@ impl Choice {
 
     /// What is safest: only a newer file replaces.
     fn suggested(conflict: &Conflict) -> Self {
-        match conflict.age() {
+        match conflict.is_worth_replacing() {
             _ if conflict.from_this_job => Self::KeepBoth,
-            Age::Newer => Self::Replace,
-            _ => Self::Skip,
+            true => Self::Replace,
+            false => Self::Skip,
         }
     }
 }

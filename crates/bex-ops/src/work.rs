@@ -126,6 +126,9 @@ pub(crate) struct Item {
     fresh: bool,
     /// An attempt broke off after something was written. It can have been complete, and only the answer was lost.
     begun: bool,
+    /// The connection broke during an attempt. Before anything was written there can be an empty file, which nobody has
+    /// told us about.
+    broke_off: bool,
     /// What is at the target is of such an attempt.
     leftover: bool,
     /// It has its name in [`Placed`].
@@ -165,6 +168,7 @@ impl Item {
             old: None,
             fresh: false,
             begun: false,
+            broke_off: false,
             leftover: false,
             claimed: false,
             twin: false,
@@ -206,7 +210,7 @@ impl Item {
     pub fn rename_target(&mut self) {
         // What was known is about another name.
         (self.replace, self.old, self.twin) = (false, None, false);
-        (self.begun, self.leftover) = (false, false);
+        (self.begun, self.broke_off, self.leftover) = (false, false, false);
         let is_folder = self.is_folder();
         let name = match self.naming {
             Naming::AsIs => self.wanted.clone(),
@@ -789,8 +793,11 @@ impl Inner {
             item.act = Act::Walk;
             return Ok(Next::Again);
         }
-        let is_complete = old.size == item.entry.size || old.size == 0;
-        if item.begun && folders == (false, false) && is_complete {
+        let is_leftover = match old.size {
+            0 => item.begun || item.broke_off,
+            size => item.begun && size == item.entry.size,
+        };
+        if is_leftover && folders == (false, false) {
             // Our own, of an attempt whose answer was lost. It isn't somebody's newer file.
             if item.old.is_some() {
                 (item.replace, item.old, item.fresh) = (true, Some(old), true);
@@ -822,7 +829,7 @@ impl Inner {
         item.old = Some(conflict.old.clone());
         match rule {
             OnConflict::Replace => {}
-            OnConflict::ReplaceOlder if conflict.age() == crate::Age::Newer => {}
+            OnConflict::ReplaceOlder if conflict.is_worth_replacing() => {}
             OnConflict::ReplaceOlder => return Ok(Next::Skip),
             _ => {
                 item.twin = is_ours;
@@ -865,6 +872,8 @@ impl Inner {
         } else {
             let mut begun = false;
             let copied = transfer::copy(self, item, &sides, &target, &mut begun);
+            let is_offline = |e: &Error| e.kind() == ErrorKind::Offline;
+            item.broke_off |= copied.as_ref().is_err_and(is_offline);
             item.begun |= begun
                 && copied
                     .as_ref()

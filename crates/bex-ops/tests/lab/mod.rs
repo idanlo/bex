@@ -42,6 +42,8 @@ pub struct Crowd {
     pub before_copy: Mutex<Option<Box<Meanwhile>>>,
     /// Called with the target when a file is complete there. An error is what the engine gets to hear.
     pub after_copy: Mutex<Option<Box<Afterwards>>>,
+    /// The connection breaks when the first copy to a target that ends like this has made its file and written nothing.
+    pub breaks_at: Mutex<Option<&'static str>>,
 }
 
 pub type Meanwhile = dyn FnMut(&Location) + Send;
@@ -170,6 +172,11 @@ impl FastOps for MemFast {
             meanwhile(&from);
         }
         let entry = self.0.stat(&from)?;
+        let breaks = |name: &mut &str| to.to_string().ends_with(*name);
+        if self.1.breaks_at.lock().unwrap().take_if(breaks).is_some() {
+            self.0.add_file(&to, "");
+            return Err(ErrorKind::Offline.into());
+        }
         self.1.during(entry.size, || {
             self.write(&from, &to, &entry, replace, job, progress)
         })

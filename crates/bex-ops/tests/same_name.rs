@@ -81,6 +81,66 @@ fn one_loses_its_answer(from: &str, to: &str, moves: bool, rule: OnConflict) {
     }
 }
 
+/// The connection breaks when the new file is there and still empty.
+#[test]
+fn a_connection_that_breaks_early_leaves_no_empty_file() {
+    std::thread::scope(|scope| {
+        for (rule, moves) in RULES.into_iter().flat_map(|r| [(r, true), (r, false)]) {
+            scope.spawn(move || {
+                let lab = Lab::new(true);
+                lab.file(r"C:\in\a.txt", "content");
+                *lab.crowd.breaks_at.lock().unwrap() = Some("a.txt");
+                let items = [at(r"C:\in\a.txt")];
+                let request = match moves {
+                    true => Request::move_to(items, at(r"D:\out")),
+                    false => Request::copy(items, at(r"D:\out")),
+                };
+                let outcome = lab.run(request.on_conflict(rule));
+                let what = format!("{rule:?}, moves {moves}: {outcome:?}");
+                assert_eq!((outcome.items, outcome.skipped), (1, 0), "{what}");
+                let there = texts(&lab, r"D:\out");
+                assert_eq!(there, [("a.txt".into(), "content".into())], "{what}");
+            });
+        }
+    });
+}
+
+/// What Bex or the PC leaves behind when it stops in the middle of a copy.
+#[test]
+fn an_empty_file_is_not_kept_as_the_newer_one() {
+    let lab = Lab::new(true);
+    lab.dated(r"C:\in\a.txt", "content", 10);
+    lab.dated(r"C:\in\b.txt", "older", 10);
+    lab.dated(r"D:\out\a.txt", "", 20);
+    lab.dated(r"D:\out\b.txt", "newer", 20);
+    let request = || Request::copy([at(r"C:\in\a.txt"), at(r"C:\in\b.txt")], at(r"D:\out"));
+    let job = lab.engine.start(request());
+    for question in lab.asks(&job) {
+        let Ask::Conflict(conflict) = &question.ask else {
+            panic!("{question:?}");
+        };
+        let is_empty = conflict.old.size == 0;
+        let expected = if is_empty {
+            Answer::Replace
+        } else {
+            Answer::Skip
+        };
+        assert_eq!(conflict.suggested(), expected);
+    }
+    job.cancel();
+    lab.ends(&job);
+    let outcome = lab.run(request().on_conflict(OnConflict::ReplaceOlder));
+    assert_eq!((outcome.items, outcome.skipped), (1, 1), "{outcome:?}");
+    let there = texts(&lab, r"D:\out");
+    assert_eq!(
+        there,
+        [
+            ("a.txt".into(), "content".into()),
+            ("b.txt".into(), "newer".into())
+        ]
+    );
+}
+
 /// Also when it was a file that the person wanted to have replaced.
 #[test]
 fn a_lost_answer_while_replacing() {

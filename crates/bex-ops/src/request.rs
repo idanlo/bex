@@ -289,12 +289,20 @@ impl Conflict {
         }
     }
 
+    /// Whether "replace older" replaces the one that is there: it is older, or it is empty. When Bex or the PC stops in
+    /// the middle of a copy, empty files with today's date can stay behind. Taken for newer ones, they would be kept
+    /// instead of what was to be copied.
+    pub fn is_worth_replacing(&self) -> bool {
+        let is_empty = self.old.size == 0 && self.new.size > 0 && !self.old.attrs.is_link();
+        is_empty || self.age() == Age::Newer
+    }
+
     /// What the dialog starts with: replace what is older, otherwise skip. Two items of one job are both wanted.
     pub fn suggested(&self) -> Answer {
-        match self.age() {
+        match self.is_worth_replacing() {
             _ if self.from_this_job => Answer::KeepBoth,
-            Age::Newer => Answer::Replace,
-            _ => Answer::Skip,
+            true => Answer::Replace,
+            false => Answer::Skip,
         }
     }
 }

@@ -24,7 +24,7 @@ use crate::{
     engine::RunExternal,
     job::{Inner, JobId, Phase},
     journal::Record,
-    request::{Age, Answer, Ask, OnConflict, OnError, Outcome, Problem, Question, QuestionId},
+    request::{Answer, Ask, OnConflict, OnError, Outcome, Problem, Question, QuestionId},
     work::{Folder, Item},
 };
 
@@ -734,7 +734,7 @@ pub(crate) fn decided(ask: &Ask, answer: Answer, for_all: bool) -> Answer {
         Answer::Replace | Answer::ReplaceOlder if for_all && conflict.from_this_job => {
             Answer::KeepBoth
         }
-        Answer::ReplaceOlder if conflict.age() == Age::Newer => Answer::Replace,
+        Answer::ReplaceOlder if conflict.is_worth_replacing() => Answer::Replace,
         Answer::ReplaceOlder => Answer::Skip,
         answer => answer,
     }
