@@ -15,14 +15,14 @@ first. Write down the number of each step that goes wrong, with a photo or a scr
 
 This list is for version 0.1.1 or newer: Settings, About says which one you have. In the packages before it, which all call
 themselves 0.1.0, steps 2, 4, 6 and 12 are known to go wrong, step 8 does where the server has a certificate of a public
-authority, and steps 23 to 32 are about things that they don't have.
+authority, and steps 23 to 38 are about things that they don't have.
 
 First press Windows+R, type `winver`, press Enter, and note the version and the build, such as "22H2, 19045.6456".
 
 | | Do this | Right | Wrong |
 | --- | --- | --- | --- |
 | 1 | Double-click `bex.exe` | A window opens. The very first time it can take 5 to 12 seconds | A box about an "entry point" that "could not be located": photograph all of it, it names what is missing |
-| 2 | Put a colourful window behind Bex and look at the bar with the tabs. Then click the window behind, and look again | Plain light grey, or nearly black in the dark theme | You see what is behind. If so: Windows Settings, Personalization, Colors, turn "Transparency effects" off, and say whether that helps |
+| 2 | Put a colourful window behind Bex and look at the bar with the tabs. Then click the window behind, and look again | Plain light grey, or nearly black in the dark theme | You see what is behind. If so: in Bex, Settings, Appearance, "Window background", choose "Solid", and say whether that helps. If not: Windows Settings, Personalization, Colors, turn "Transparency effects" off. Say also whether you sit at that PC or use it through Remote Desktop |
 | 3 | Look at all the small pictures in the row of buttons above the files, and at minimize, maximize and close at the top right | Each is a picture | An empty little box, or a gap, instead of one. Which? |
 | 4 | Click a `.zip` file once, then right-click it. Look at the picture beside "Extract" | A page or folder with an arrow | An empty box |
 | 5 | Open a terminal tab, type `dir`, press Enter. Then type `ping -t localhost`, press Enter, wait a little, and close the tab while it runs | Text appears as you type, and the tab closes within a second | Nothing appears, strange characters stand in front of the line, or Bex hangs |
@@ -42,7 +42,7 @@ First press Windows+R, type `winver`, press Enter, and note the version and the 
 **If S3 refuses the certificate.** Open the same address in Edge, click the lock, and look at who issued the certificate at
 the top of its path. A public name, such as DigiCert, Sectigo or GlobalSign: tell us, Bex should accept it. The company's
 own name: press Windows+R, `certlm.msc`, and look for it under Trusted Root Certification Authorities. If it isn't there,
-that is the reason, and IT can add it.
+that is the reason, and IT can add it. With 0.1.1, do steps 30 to 38 as well.
 
 **With more time**
 
@@ -55,20 +55,31 @@ that is the reason, and IT can add it.
 | 22 | Command Prompt and PowerShell: go to another folder with `cd` | The name of the tab follows | It stays |
 
 **New in 0.1.1.** If you came for one of the four things you asked for, do its steps first: the bar at the top is 2 and 23,
-the pins are 24 and 25, Windows+E is 26, and the certificate is 27.
+the pins are 24 to 27, Windows+E is 28 and 29, and the certificate is 30 to 38.
 
 | | Do this | Right | Wrong |
 | --- | --- | --- | --- |
 | 23 | Settings, About, "Copy diagnostic info" | It says "Window background solid: Windows is older than Windows 11 22H2" | Anything else about the background |
 | 24 | Compare Bex's Pinned with Quick access in File Explorer. Pin a folder there, and click on Bex | The same folders, those with a pin mark, and the new one within two seconds | Missing ones, or folders that are only often used |
 | 25 | The same on a PC where a pinned folder is on a server that is switched off | The other pins appear | None appear |
-| 26 | Turn on "Open Bex with Win+E". Press Windows+E, and click File Explorer on the taskbar. Turn it off and do both again | With it on, Windows+E opens Bex. With it off, both open File Explorer | An error box, or File Explorer doesn't come back. We don't know yet what the taskbar button does while it is on: write it down |
-| 27 | An S3 location with a certificate that is refused: "Show certificate…", compare the SHA-256 with another PC, "Trust this certificate", restart Bex | It opens without asking again | It asks each time, or gives no reason |
+| 26 | On a PC with Clover: compare Bex's Pinned with the bookmarks in Clover | Those that are folders are there. More than ten that are in no bookmark folder sit in one closed row, "Clover bookmarks" | None are there |
+| 27 | If pins or bookmarks are missing: Settings, About, "Copy diagnostic info", and send it. It names no folder of yours | A line "Quick access has 19 items: 6 pinned", and one that says which part of Clover's folder isn't there | No such line, or all items "don't say" whether they are pinned |
+| 28 | Ask IT first. Then Settings, Startup, turn on "Open Bex with Win+E". Press Windows+E, and click File Explorer on the taskbar. Turn it off and do both again | With it on, Windows+E opens a new window of Bex. With it off, both open File Explorer | An error box, or File Explorer doesn't come back. We don't know yet what the taskbar button does on Windows 10 while it is on: write it down |
+| 29 | With it on: open File Explorer from Start, and with "Open in File Explorer" in the menu of the three dots in Bex. Turn it off again before `bex.exe` is deleted or moved away | File Explorer opens, both times | Bex opens, or nothing |
+| 30 | Open the S3 location that was refused before | Files are listed, or a sentence says why not and has buttons | Only "isn't trusted" without "Show certificate…", or an endless "Connecting…" |
+| 31 | Press "Show certificate…" | A window with the server's name, Windows' reason with a number in brackets, and a SHA-256 | No window, or empty rows |
+| 32 | Press "Copy details" and paste into Notepad. That text is what we need if S3 still fails: it has no keys, no passwords and nothing from a bucket | The first line names Windows 10.0.19045, and "This PC offered" has TLS 1.2 without TLS 1.3 | Nothing is pasted, the version of Windows is missing, or TLS 1.3 is in the list |
+| 33 | Compare the SHA-256 with IT, or with another PC, and press "Trust this certificate" | The files appear at once, and still do after Bex was closed and opened | It asks again for the same SHA-256 |
+| 34 | Copy a file from that location to the PC, and one back | Both arrive | "The certificate of … isn't trusted", although it was trusted a moment ago |
+| 35 | Take the trust away: right-click the location, Properties, "Forget". Close Bex and open the location again | It is refused as before | Files are still listed |
+| 36 | If the tab says "this PC doesn't have the certificate of whoever issued it": open the same address in Edge | Edge may show no warning, because it fetches the missing certificate. Bex fetches nothing, and says so. IT should let the server send its whole chain | Edge refuses it too: write down what it says |
+| 37 | "Choose certificate…" with a file from IT: one `.pem` that holds the company's root certificate and the one in between | Files are listed | "one in between is missing, or it is the wrong file": the file has only the root, or belongs to another server |
+| 38 | If the tab says "Can't make a secure connection": press "Copy details" on that page | "The server ended it" or "Windows says" has a reason, and there is no button to trust anything | The pane at the left says "Not trusted" for it |
 
 **Before you measure with the benchmark kit**: the build from `winver` should be 19045.3448 or higher. Below that, and on
 LTSC 2019, Windows can't say how much memory is private, and "0.0 MB private" in the table of an older kit means "not
 known". With such a kit, don't click into the black window while it runs: Windows 10 then holds the program until a key is
-pressed. The kit's branch cured both on 24 December at 16:00.
+pressed. Kits from 24 December 16:20 on have neither fault.
 
 ## What differs, and what Bex does
 
@@ -81,7 +92,7 @@ pressed. The kit's branch cured both on 24 December at 16:00.
 | WebView2, for web pages | Comes with Edge, Office or an update. A PC without internet may have none or an old one. Bex needs about version 114 (June 2023) | Shows the source of the page and says why below it. The version is in `bex.log` | Microsoft's pages on distribution and versioning; `win/webview.rs` |
 | Terminal: `CreatePseudoConsole` | The console is an older one. It ends every row it draws, says nothing of full-screen programs or the mouse, and keeps `ESC[3J` to itself | Rows that are full to the last cell are joined for copying, search and links. Asked by a sequence that the newer console sends first (`ESC[?9001h`), not by the version of Windows. The rest: next section | `conhost.exe` and its symbols of 22H2; Microsoft's source |
 | Closing a terminal | `ClosePseudoConsole` waits until the output has been read (it doesn't on 24H2) | One thread reads to the end while another closes | Documentation, source |
-| TLS for S3 | TLS 1.2 at most. A server that only speaks 1.3 can't be reached | Asks for 1.3 where Windows has it | Documentation |
+| TLS for S3 | TLS 1.2 at most. A server that only speaks 1.3 can't be reached | Asks for 1.3 from build 20348 on, where it is finished. Otherwise it says what IT has to change on the server | Documentation. Seen on Windows 11 with TLS 1.3 switched off |
 | Public root certificates | Windows, 10 and 11, puts one into the PC's store when it is first needed | Lets Windows look among those inside `crypt32.dll`, without going online (below) | `crypt32.dll` of 22H2 and 24H2 |
 | `CopyFile2` with sparse copy and compressed traffic | The first is refused, on 1809 both | Copies again without them. A sparse file arrives at its full size | `kernelbase.dll` of both |
 | Deleting with `FileDispositionInfoEx` | There | Older way where a server refuses it | Documentation, source |
