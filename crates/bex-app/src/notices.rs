@@ -162,7 +162,7 @@ mod tests {
         press("settings.nav:about");
         assert!(!press("settings.licences"), "it opened");
         let file = temp.path().join("Bex").join(NAME);
-        assert_eq!(*shell.0.lock().unwrap(), [file.clone()]);
+        assert_eq!(*shell.0.lock().unwrap(), std::slice::from_ref(&file));
         assert_eq!(fs::read_to_string(file).unwrap(), TEXT);
         assert!(press("settings.licences"), "the dialog says why not");
     }

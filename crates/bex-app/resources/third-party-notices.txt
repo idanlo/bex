@@ -5,7 +5,7 @@ colouring source code, fonts and tables. Each belongs to its authors and comes u
 file has those licences and notices, as they ask for. Where a piece offers a choice of licences, the one that
 is used here is named.
 
-GPUI, which draws the window, is in section 1, with its compiled shaders. The only fonts inside Bex are the
+GPUI, which draws the window, is in section 2, with its compiled shaders. The only fonts inside Bex are the
 substitutes for PDF files, from PDFium: see hayro-font in section 32. The letters and signs in the window are
 Windows' own fonts, and the app icon was drawn for Bex.
 

@@ -421,7 +421,9 @@ def write(licences, notices):
     out = []
     say = lambda *lines: out.extend(lines)
     number = len({id(part) for _, _, parts, _ in licences for part, *_ in parts.values()} | {id(p) for e in notices for p in e[1]})
-    say("THIRD-PARTY NOTICES", "", *HEAD.format(number=number, last=len(licences) + 1).splitlines(), "")
+    gpui = next(n for n, (_, _, parts, _) in enumerate(licences, 1) if any(p.name.startswith("gpui ") for p, *_ in parts.values()))
+    head = HEAD.format(number=number, gpui=gpui, last=len(licences) + 1)
+    say("THIRD-PARTY NOTICES", "", *head.splitlines(), "")
     for index, (name, _, parts, _) in enumerate(licences, 1):
         say(f"{index:4}  {name}, for {count(len(parts))}")
     say(f"{len(licences) + 1:4}  Further notices", "")
@@ -452,7 +454,7 @@ colouring source code, fonts and tables. Each belongs to its authors and comes u
 file has those licences and notices, as they ask for. Where a piece offers a choice of licences, the one that
 is used here is named.
 
-GPUI, which draws the window, is in section 1, with its compiled shaders. The only fonts inside Bex are the
+GPUI, which draws the window, is in section {gpui}, with its compiled shaders. The only fonts inside Bex are the
 substitutes for PDF files, from PDFium: see hayro-font in section {last}. The letters and signs in the window are
 Windows' own fonts, and the app icon was drawn for Bex.
 
