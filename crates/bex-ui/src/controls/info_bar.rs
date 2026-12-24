@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
+    AnyElement, App, FocusHandle, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 
@@ -34,6 +34,7 @@ pub struct InfoBar {
     title: Option<SharedString>,
     action: Option<AnyElement>,
     close: Option<(SharedString, PressHandler)>,
+    close_stop: Option<FocusHandle>,
 }
 
 impl InfoBar {
@@ -50,6 +51,7 @@ impl InfoBar {
             title: None,
             action: None,
             close: None,
+            close_stop: None,
         }
     }
 
@@ -73,6 +75,12 @@ impl InfoBar {
         handler: impl Fn(&super::Press, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.close = Some((name.into(), Rc::new(handler)));
+        self
+    }
+
+    /// Makes the button that closes it a stop for the keyboard. Keep the handle: one of `focus_handle().tab_stop(true)`.
+    pub fn close_stop(mut self, handle: &FocusHandle) -> Self {
+        self.close_stop = Some(handle.clone());
         self
     }
 }
@@ -163,10 +171,14 @@ impl RenderOnce for InfoBar {
                 )
             })
             .when_some(self.close, |bar, (name, close)| {
+                let button = IconButton::new(format!("{}.close", self.id), IconName::Close, name);
                 bar.child(
-                    IconButton::new(format!("{}.close", self.id), IconName::Close, name)
-                        .size(line, line)
-                        .on_press(move |press, window, cx| close(press, window, cx)),
+                    match &self.close_stop {
+                        Some(stop) => button.track_focus(stop),
+                        None => button,
+                    }
+                    .size(line, line)
+                    .on_press(move |press, window, cx| close(press, window, cx)),
                 )
             })
     }

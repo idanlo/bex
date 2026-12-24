@@ -16,6 +16,8 @@ pub(crate) const TLS_1_3: u16 = 0x0304;
 /// What was heard.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Greeting {
+    /// How Windows was asked for encryption: the structure, and its number if it refused the newer one.
+    pub asked_with: Option<(&'static str, Option<u32>)>,
     /// The versions this PC offers, in its order. Empty until it has said something.
     pub offered: Vec<u16>,
     /// The cipher suites it offers.
@@ -64,6 +66,12 @@ impl Listener {
                 (greeting.offered, greeting.suites) = (versions, suites);
             }
         });
+    }
+
+    #[cfg_attr(not(windows), expect(dead_code))]
+    pub fn asked_with(&self, structure: &'static str, newer_refused: Option<u32>) {
+        let heard = &mut *self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        heard.greeting.asked_with = Some((structure, newer_refused));
     }
 
     pub fn received(&self, bytes: &[u8]) {

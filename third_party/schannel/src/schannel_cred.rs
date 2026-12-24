@@ -14,7 +14,7 @@ use crate::bindings::{
     ALG_SID_MD5, ALG_SID_RC2, ALG_SID_RC4, ALG_SID_RC5, ALG_SID_RSA_ANY, ALG_SID_SHA1,
     ALG_SID_SHA_256, ALG_SID_SHA_384, ALG_SID_SHA_512, ALG_TYPE_ANY, ALG_TYPE_BLOCK, ALG_TYPE_DH,
     ALG_TYPE_DSS, ALG_TYPE_ECDH, ALG_TYPE_RSA, ALG_TYPE_STREAM, CERT_CONTEXT, HCERTSTORE,
-    OSVERSIONINFOW, SCHANNEL_CRED, SCHANNEL_CRED_VERSION, SCH_CREDENTIALS_VERSION,
+    OSVERSIONINFOW, SEC_E_ALGORITHM_MISMATCH, SCHANNEL_CRED, SCHANNEL_CRED_VERSION, SCH_CREDENTIALS_VERSION,
     SCH_CRED_NO_DEFAULT_CREDS, SCH_USE_STRONG_CRYPTO, SECPKG_CRED_INBOUND, SECPKG_CRED_OUTBOUND,
     SEC_E_OK, SP_PROT_SSL3_CLIENT, SP_PROT_SSL3_SERVER, SP_PROT_TLS1_0_CLIENT,
     SP_PROT_TLS1_0_SERVER, SP_PROT_TLS1_1_CLIENT, SP_PROT_TLS1_1_SERVER, SP_PROT_TLS1_2_CLIENT,
@@ -174,6 +174,16 @@ pub struct Builder {
     supported_algorithms: Option<Vec<Algorithm>>,
     enabled_protocols: Option<Vec<Protocol>>,
     certs: Vec<CertContext>,
+    spoil_newer: bool,
+}
+
+/// Bex: how Windows was asked for a credential.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct AskedWith {
+    /// The name of the structure that it took.
+    pub structure: &'static str,
+    /// What it said to `SCH_CREDENTIALS`, if it was asked with that first and refused.
+    pub newer_refused: Option<i32>,
 }
 
 impl Builder {
@@ -208,14 +218,62 @@ impl Builder {
         self
     }
 
+    /// Bex: for tests only. Gives the newer structure a version that Windows doesn't know, so that it refuses it.
+    #[doc(hidden)]
+    pub fn spoil_newer(&mut self) -> &mut Builder {
+        self.spoil_newer = true;
+        self
+    }
+
     /// Creates a new `SchannelCred`.
+    ///
+    /// Bex: asks with `SCH_CREDENTIALS` where Windows has it (10 1809 and later). If it doesn't take that, it is asked
+    /// once more with `SCHANNEL_CRED`, which every Windows knows and which can do TLS 1.2 at most.
+    /// [`SchannelCred::asked_with`] says how it went.
     pub fn acquire(&self, direction: Direction) -> io::Result<SchannelCred> {
+        // The newer one has no place for a list of algorithms.
+        let has_newer =
+            self.supported_algorithms.is_none() && verify_min_os_build(10, 17763).is_some();
+        let mut newer_refused = None;
+        if has_newer {
+            match self.acquire_with(true, direction) {
+                Ok(handle) => {
+                    let asked = AskedWith {
+                        structure: "SCH_CREDENTIALS",
+                        newer_refused: None,
+                    };
+                    return Ok(unsafe { SchannelCred::from_inner(handle, asked) });
+                }
+                Err(code) => newer_refused = Some(code),
+            }
+        }
+        match self.acquire_with(false, direction) {
+            Ok(handle) => {
+                let asked = AskedWith {
+                    structure: "SCHANNEL_CRED",
+                    newer_refused,
+                };
+                Ok(unsafe { SchannelCred::from_inner(handle, asked) })
+            }
+            // Of two reasons, the first is the one that was not expected.
+            Err(code) => Err(io::Error::from_raw_os_error(newer_refused.unwrap_or(code))),
+        }
+    }
+
+    fn acquire_with(&self, newer: bool, direction: Direction) -> Result<SecHandle, i32> {
         let mut enabled_protocols: u32 = 0;
         if let Some(ref enable_list) = self.enabled_protocols {
             enabled_protocols = enable_list
                 .iter()
                 .map(|p| p.dword(direction))
                 .fold(0, |acc, p| acc | p);
+        }
+        if !newer && enabled_protocols != 0 {
+            // `SCHANNEL_CRED` has no TLS 1.3. Nothing left would mean "whatever Windows likes", which can be older.
+            enabled_protocols &= !((SP_PROT_TLS1_3_CLIENT | SP_PROT_TLS1_3_SERVER) as u32);
+            if enabled_protocols == 0 {
+                return Err(SEC_E_ALGORITHM_MISMATCH);
+            }
         }
 
         unsafe {
@@ -234,14 +292,15 @@ impl Builder {
             if let Some(ref supported_algorithms) = self.supported_algorithms {
                 cred_data.cSupportedAlgs = supported_algorithms.len() as u32;
                 cred_data.palgSupportedAlgs = supported_algorithms.as_ptr() as *mut _;
-            } else if verify_min_os_build(10, 17763).is_some() {
-                // If no algorithms specified and should be supported, use new SCH_CREDENTIALS interface which supports TLS1.3.
-                // Although we check for win10 build 17763 above, I have only seen this work on win 11.
+            } else if newer {
                 if enabled_protocols != 0 {
                     tls_param.grbitDisabledProtocols = !enabled_protocols;
                 }
                 // TODO: support something to select tls13-ciphers
                 cred_data2.dwVersion = SCH_CREDENTIALS_VERSION as u32;
+                if self.spoil_newer {
+                    cred_data2.dwVersion = u32::MAX;
+                }
                 cred_data2.dwFlags = (SCH_USE_STRONG_CRYPTO | SCH_CRED_NO_DEFAULT_CREDS) as u32;
                 cred_data2.cCreds = certs.len() as u32;
                 cred_data2.paCred = certs.as_mut_ptr() as _;
@@ -270,8 +329,8 @@ impl Builder {
                 &mut handle,
                 ptr::null_mut(),
             ) {
-                SEC_E_OK => Ok(SchannelCred::from_inner(handle)),
-                err => Err(io::Error::from_raw_os_error(err)),
+                SEC_E_OK => Ok(handle),
+                err => Err(err),
             }
         }
     }
@@ -281,7 +340,7 @@ impl Builder {
 #[derive(Clone)]
 pub struct SchannelCred(Arc<RawCredHandle>);
 
-struct RawCredHandle(SecHandle);
+struct RawCredHandle(SecHandle, AskedWith);
 
 impl Drop for RawCredHandle {
     fn drop(&mut self) {
@@ -297,8 +356,13 @@ impl SchannelCred {
         Builder::new()
     }
 
-    unsafe fn from_inner(inner: SecHandle) -> SchannelCred {
-        SchannelCred(Arc::new(RawCredHandle(inner)))
+    unsafe fn from_inner(inner: SecHandle, asked: AskedWith) -> SchannelCred {
+        SchannelCred(Arc::new(RawCredHandle(inner, asked)))
+    }
+
+    /// Bex: how Windows was asked for it.
+    pub fn asked_with(&self) -> AskedWith {
+        self.0 .1
     }
 
     pub(crate) fn as_inner(&self) -> SecHandle {

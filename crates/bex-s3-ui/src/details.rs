@@ -11,9 +11,23 @@ use gpui::{App, ClipboardItem, ClipboardKind};
 use crate::{commands::note, state::on_thread};
 
 /// Copies them. `said` is the sentence that the person sees, and `address` the server's, for when nothing else is known.
-pub(crate) fn copy(evidence: Option<Arc<Evidence>>, address: String, said: String, cx: &mut App) {
+/// `decided` is what was decided about certificates there: [`bex_s3::by_itself`].
+pub(crate) fn copy(
+    evidence: Option<Arc<Evidence>>,
+    address: String,
+    said: String,
+    decided: String,
+    cx: &mut App,
+) {
     // It reads bex.exe, to say which one it is.
-    let writing = on_thread(move || Ok(bex_s3::details(evidence.as_deref(), &address, &said)));
+    let writing = on_thread(move || {
+        let decided = if cfg!(windows) {
+            decided.replace('\n', "\r\n")
+        } else {
+            decided
+        };
+        Ok(bex_s3::details(evidence.as_deref(), &address, &said) + &decided)
+    });
     cx.spawn(async move |cx| match writing.await {
         Ok(text) => cx.update(|cx| {
             cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(text));

@@ -31,13 +31,16 @@
 //! # For the tab that lists files
 //!
 //! - [`trouble`]: the sentence for an error of a listing, and the buttons below it. [`follow`] does what a button says.
+//! - [`notice`]: a line above a list that works, about the certificate of its server. [`answer_notice`] does what its buttons
+//!   say.
 //! - [`waiting`]: the same while a listing still runs, when the server has been busy for long.
 //! - [`title`] and [`address`]: what a tab and its address bar call a place. A saved location has a name of its own.
 //! - [`menu_entries`]: "Copy S3 URI", "Copy link" and "Properties", for the context menu.
 //! - [`storage_class_name`]: what the column "Storage class" says.
 //! - [`open_address`]: finds the saved location for an address somebody typed.
 //! - [`PlacesEvent`]: a location has other settings now, so its tabs have to read again, maybe somewhere else:
-//!   [`Saved::place_for`]. Or somebody got through to it, and a tab that shows an error can try again: [`is_back`].
+//!   [`Saved::place_for`]. Or somebody got through to it, and a tab that shows an error can try again: [`is_back`]. Or a
+//!   certificate is being fetched for it, and its tabs have something else to say.
 
 mod certificate;
 mod combo;
@@ -45,6 +48,8 @@ mod commands;
 mod details;
 mod dialog;
 mod explain;
+#[cfg(test)]
+mod fetch_tests;
 mod form;
 mod properties;
 mod section;
@@ -56,7 +61,8 @@ use bex_core::{
     error::{Error, ErrorKind},
     location::{ConnId, Scheme},
 };
-use bex_s3::Problem;
+use bex_s3::{Cause, Offer, Problem, ServerCertificate, Verdict};
+use bex_settings::{AcceptedCertificate, UnknownCertificate};
 use bex_ui::IconName;
 use bex_workbench::{
     Address, Crumb, Dialog, NewTabEntry, OpenIn, TabRequest, Workbench, register_nav_section,
@@ -64,7 +70,8 @@ use bex_workbench::{
 };
 use gpui::{App, AppContext as _, SharedString, Window};
 
-use certificate::Decision;
+use certificate::{Decision, Question};
+use state::Fetching;
 
 pub use bex_s3::Action;
 pub use commands::{
@@ -148,8 +155,18 @@ pub fn remove_location(conn: &ConnId, window: &mut Window, cx: &mut App) {
 pub struct Trouble {
     /// What to say.
     pub text: SharedString,
-    /// The buttons to show below it, the main one first. See [`follow`].
+    /// The buttons to show below it, the main one first. See [`Self::label`] and [`follow`].
     pub remedies: Vec<Remedy>,
+    /// For [`Remedy::FetchCertificate`]: whom that asks for what, and the certificate that leads there.
+    fetch: Option<(Offer, std::sync::Arc<ServerCertificate>)>,
+}
+
+impl Trouble {
+    /// What the button for one of the remedies says. The one that fetches a certificate names the server it asks, so a
+    /// caller that finds another text when it is pressed must not go on.
+    pub fn label(&self, remedy: Remedy) -> SharedString {
+        remedy.label(self.fetch.as_ref().map(|(offer, _)| offer))
+    }
 }
 
 /// Explains an error of the S3 backend. `None` for errors that came from elsewhere.
@@ -168,9 +185,10 @@ pub fn trouble(error: &Error, at: &Location, action: Action, cx: &App) -> Option
     };
     let places = places(cx).read(cx);
     let shown = places.s3.refused_certificate(&connection.conn_id());
-    let (mut text, remedies) = explain::browsing(
+    let saved = places.connections();
+    let (mut text, mut remedies) = explain::browsing(
         problem,
-        (&connection, &places.connections()),
+        (&connection, &saved),
         bucket,
         action,
         shown.as_deref(),
@@ -178,11 +196,51 @@ pub fn trouble(error: &Error, at: &Location, action: Action, cx: &App) -> Option
     );
     if problem == Problem::Tls {
         let evidence = places.s3.unencrypted(&connection.conn_id());
-        text = explain::not_encrypted(text, evidence.as_deref());
+        let is_plain = |e: &std::sync::Arc<bex_s3::Evidence>| e.cause() == Cause::NotEncrypted;
+        let warning = evidence
+            .as_ref()
+            .filter(|e| is_plain(e))
+            .and_then(|_| explain::unencrypted_now(&connection, &saved));
+        text = warning.unwrap_or_else(|| explain::not_encrypted(text, evidence.as_deref()));
+    }
+    let shown = shown.filter(|_| problem.is_about_certificate());
+    let mut fetch = None;
+    if let Some(shown) = shown {
+        let offer = explain::offer(&shown).filter(|_| remedies.contains(&Remedy::FetchCertificate));
+        let fetching = places
+            .fetching(&connection.conn_id())
+            .filter(|_| offer.is_some());
+        let failed = match fetching {
+            Some(Fetching::Running { from, .. }) => {
+                return Some(Trouble {
+                    text: explain::fetching(from).into(),
+                    remedies: vec![Remedy::Stop],
+                    fetch: None,
+                });
+            }
+            Some(Fetching::Failed {
+                shown: of,
+                from,
+                why,
+            }) if *of == shown.sha256 => Some((from.clone(), *why)),
+            // Bex has tried by itself.
+            _ => offer
+                .as_ref()
+                .and_then(|offer| Some((offer.host(), places.s3.unfetched(&shown)?))),
+        };
+        (text, remedies) = explain::refused(
+            (text, remedies),
+            &shown,
+            (&connection, &saved),
+            failed.as_ref().map(|(from, why)| (&**from, *why)),
+            places.s3.rules().unknown,
+        );
+        fetch = offer.map(|offer| (offer, shown));
     }
     Some(Trouble {
         text: text.into(),
         remedies,
+        fetch,
     })
 }
 
@@ -196,6 +254,7 @@ pub fn waiting(at: &Location, cx: &App) -> Option<Trouble> {
     places.is_busy(&connection.conn_id()).then(|| Trouble {
         text: explain::BUSY.into(),
         remedies: vec![Remedy::Stop],
+        fetch: None,
     })
 }
 
@@ -209,10 +268,29 @@ pub fn is_back(error: &Error, at: &Location, cx: &App) -> bool {
             .is_some_and(|connection| places.reach(&connection.conn_id()) == Reach::Online)
 }
 
-/// Does what a button of a [`Trouble`] says. False for what only the caller can do: trying again, stopping, and opening a
-/// terminal.
-pub fn follow(remedy: Remedy, at: &Location, window: &mut Window, cx: &mut App) -> bool {
+/// Does what a button of a [`Trouble`] says. False for what only the caller can do: trying again, stopping a listing, and
+/// opening a terminal.
+pub fn follow(
+    trouble: &Trouble,
+    remedy: Remedy,
+    at: &Location,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
     match remedy {
+        Remedy::FetchCertificate | Remedy::FetchAgain => {
+            let conn = places(cx).read(cx).connection_of(at).map(|c| c.conn_id());
+            if let (Some(conn), Some((offer, shown))) = (conn, &trouble.fetch) {
+                fetch_certificate(conn, offer.clone(), shown, window, cx);
+            }
+            true
+        }
+        Remedy::Stop => {
+            let conn = places(cx).read(cx).connection_of(at).map(|c| c.conn_id());
+            conn.is_some_and(|conn| {
+                places(cx).update(cx, |places, cx| places.stop_fetching(&conn, cx))
+            })
+        }
         Remedy::EditLocation => {
             let connection = places(cx).read(cx).connection_of(at);
             if let Some(connection) = connection {
@@ -242,6 +320,185 @@ pub fn follow(remedy: Remedy, at: &Location, window: &mut Window, cx: &mut App) 
     }
 }
 
+/// Asks the server that `offer` names, which the person has just read on the button they pressed, for the certificate
+/// that is missing. What comes is saved with the location, and its tabs read again: then Windows judges the server anew.
+fn fetch_certificate(
+    conn: ConnId,
+    offer: Offer,
+    shown: &ServerCertificate,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let from = offer.host();
+    let entity = places(cx);
+    let by_windows = entity
+        .read(cx)
+        .connections()
+        .get(&conn)
+        .is_some_and(|c| c.trust == bex_settings::Trust::System);
+    let fetching = entity.update(cx, |places, cx| places.fetch(&conn, offer, shown, cx));
+    window
+        .spawn(cx, async move |cx| {
+            let Some(fetched) = fetching.await else {
+                return;
+            };
+            cx.update(|window, cx| {
+                if fetched.certificates.is_empty() {
+                    return;
+                }
+                if fetched.verdict == Some(Verdict::Trusted) {
+                    commands::note(explain::completed(&from, by_windows), cx);
+                }
+                // Also when it isn't trusted: it is the way to the next one, or to the sentence that says why not.
+                let certificates = fetched.certificates;
+                change(move |s3| s3.keep_fetched(&conn, certificates), window, cx);
+            })
+            .ok();
+        })
+        .detach();
+}
+
+/// Something to know about a place that works: a line above its list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notice {
+    /// What it is about: the certificate. The same notice again has the same.
+    pub about: SharedString,
+    /// What to say.
+    pub text: SharedString,
+    /// The buttons behind it.
+    pub buttons: Vec<NoticeButton>,
+    /// Whether the person can close it. It doesn't come back then.
+    pub closes: bool,
+    certificate: Option<AcceptedCertificate>,
+}
+
+/// A button of a [`Notice`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeButton {
+    /// "Show certificate…".
+    ShowCertificate,
+    /// "Don't trust it": forgets it, and ends the connection.
+    Distrust,
+}
+
+impl NoticeButton {
+    /// What it says.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ShowCertificate => "Show certificate\u{2026}",
+            Self::Distrust => "Don't trust it",
+        }
+    }
+}
+
+/// What there is to know about a place: that Bex has remembered the certificate of its server by itself, until somebody
+/// closes that line, or that it is just fetching one. `None` if there is nothing. Ask again on [`PlacesEvent::Reach`] and
+/// [`PlacesEvent::Saved`].
+pub fn notice(at: &Location, cx: &App) -> Option<Notice> {
+    let places = places(cx).read(cx);
+    let connection = places.connection_of(at)?;
+    let conn = connection.conn_id();
+    let reach = places.reach(&conn);
+    if places.s3.is_checking(&conn) {
+        // Most answers are there before anybody could read that.
+        let is_slow =
+            !matches!(reach, Reach::Connecting(since) if since.elapsed() < state::PATIENCE);
+        return is_slow.then(|| Notice {
+            about: "checking".into(),
+            text: explain::CHECKING.into(),
+            buttons: Vec::new(),
+            closes: false,
+            certificate: None,
+        });
+    }
+    // The page says what is wrong then, and that may be another certificate.
+    if matches!(reach, Reach::Trouble(problem)
+        if problem.is_about_certificate() || matches!(problem, Problem::Tls | Problem::PlainHttp))
+    {
+        return None;
+    }
+    let untold = |one: &&AcceptedCertificate| {
+        one.by_itself.is_some() && !connection.told.contains(&one.sha256)
+    };
+    let one = connection.accepted.iter().rfind(untold)?;
+    Some(Notice {
+        about: one.sha256.clone().into(),
+        text: explain::remembered(one).into(),
+        buttons: match places.s3.remembered(one) {
+            Some(_) => vec![NoticeButton::ShowCertificate, NoticeButton::Distrust],
+            None => vec![NoticeButton::Distrust],
+        },
+        closes: true,
+        certificate: Some(one.clone()),
+    })
+}
+
+/// Does what a button of a [`Notice`] says. `None`: the person has closed it.
+pub fn answer_notice(
+    notice: &Notice,
+    button: Option<NoticeButton>,
+    at: &Location,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let entity = places(cx);
+    let Some(connection) = entity.read(cx).connection_of(at) else {
+        return;
+    };
+    let conn = connection.conn_id();
+    let Some(one) = notice.certificate.clone() else {
+        return;
+    };
+    match button {
+        None => entity.update(cx, |places, cx| {
+            places.s3.told(&conn, &one.sha256);
+            cx.emit(PlacesEvent::Reach);
+            cx.notify();
+        }),
+        Some(NoticeButton::Distrust) => {
+            change(move |s3| s3.forget_accepted(&conn, &one), window, cx);
+        }
+        Some(NoticeButton::ShowCertificate) => {
+            let places = entity.read(cx);
+            let Some(shown) = places.s3.remembered(&one) else {
+                return;
+            };
+            let format = places.format.clone();
+            let said = (
+                notice.text.to_string(),
+                decided(&places.s3, &connection, Some(&shown)),
+            );
+            let decide = move |decision: Decision, window: &mut Window, cx: &mut App| {
+                if decision == Decision::Distrust {
+                    change(move |s3| s3.forget_accepted(&conn, &one), window, cx);
+                }
+            };
+            let question = (Question::Distrust, &certificate::Known::Nothing);
+            certificate::show(shown, question, said, &*format, decide, window, cx);
+        }
+    }
+}
+
+/// What was decided about certificates in a location, and what Bex couldn't fetch, for "Copy details".
+pub(crate) fn decided(
+    s3: &bex_s3::S3,
+    connection: &bex_settings::Connection,
+    shown: Option<&ServerCertificate>,
+) -> String {
+    let failed =
+        shown.and_then(|shown| Some((explain::offer(shown)?.from(), s3.unfetched(shown)?)));
+    let failed = failed.as_ref().map(|(from, why)| (&**from, *why));
+    bex_s3::by_itself(connection, failed)
+}
+
+/// Whether anybody may trust a certificate in front of it.
+pub(crate) fn question(s3: &bex_s3::S3) -> Question {
+    match s3.rules().unknown {
+        UnknownCertificate::Refuse => Question::Nothing,
+        UnknownCertificate::Remember | UnknownCertificate::Ask => Question::Trust,
+    }
+}
+
 /// Copies what is known about a connection that was made without getting as far as a certificate.
 fn copy_details(at: &Location, cx: &mut App) {
     let entity = places(cx);
@@ -254,8 +511,9 @@ fn copy_details(at: &Location, cx: &mut App) {
         Problem::Tls.explain(&connection, &connection.bucket, Action::List),
         evidence.as_deref(),
     );
+    let decided = decided(&places.s3, &connection, None);
     let address = connection.endpoint.unwrap_or_default();
-    details::copy(evidence, address, said, cx);
+    details::copy(evidence, address, said, decided, cx);
 }
 
 /// Asks for the file with the certificates that a saved location should trust, and saves it with that.
@@ -298,6 +556,8 @@ fn show_certificate(at: &Location, window: &mut Window, cx: &mut App) {
         Some(&*shown),
         &*format,
     );
+    let said = (said, decided(&places.s3, &connection, Some(&shown)));
+    let question = question(&places.s3);
     let decided = shown.clone();
     let decide = move |decision: Decision, window: &mut Window, cx: &mut App| match decision {
         Decision::Trust => {
@@ -305,8 +565,18 @@ fn show_certificate(at: &Location, window: &mut Window, cx: &mut App) {
             change(accepting, window, cx);
         }
         Decision::ChooseFile => choose_certificate(connection, window, cx),
+        Decision::Fetch(offer) => fetch_certificate(conn, offer, &decided, window, cx),
+        Decision::Distrust => {}
     };
-    certificate::show(shown, &known, said, &*format, decide, window, cx);
+    certificate::show(
+        shown,
+        (question, &known),
+        said,
+        &*format,
+        decide,
+        window,
+        cx,
+    );
 }
 
 /// Changes a saved location, and says so if that didn't work.

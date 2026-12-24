@@ -83,6 +83,11 @@ impl Reports {
         }
     }
 
+    /// Something else about a location is different now.
+    pub fn tell(&self) {
+        _ = self.changed.unbounded_send(());
+    }
+
     /// The location was changed or removed. What was known about it isn't true any more.
     pub fn forget(&self, conn: &ConnId) {
         self.reach.lock().remove(conn);
