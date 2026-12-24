@@ -49,7 +49,7 @@ Three rules follow from the table, and they apply to every crate:
 | App manifest | Bex embeds its own (GPUI's `windows-manifest` feature stays off) | We need `longPathAware` and our icon. **Without a manifest the exe does not start** (`STATUS_ENTRYPOINT_NOT_FOUND`: Common Controls v6 is missing) |
 | C runtime | Static (`+crt-static`) | One exe, no redistributable to install |
 | Async | Blocking code on our own threads. No Tokio anywhere | Windows file I/O blocks; every decoder we use blocks |
-| S3 client | Our own blocking client on `ureq` 3 with `native-tls` (research/terminal-s3.md, tested against two servers) | Uses the Windows certificate store, so company proxies and private CAs work; no async runtime. This replaces the Tokio suggestions in research/gpui.md and research/preview.md |
+| S3 client | Our own blocking client on `ureq` 3 with `native-tls` (research/terminal-s3.md, tested against two servers) | Uses the Windows certificate store, so company proxies and private CAs work; no async runtime. The `schannel` below it is our copy in `third_party/schannel`: the published one lets Windows go online to judge a certificate. This replaces the Tokio suggestions in research/gpui.md and research/preview.md |
 | One backend interface | `Backend` in `bex-core` (section 4). Local disk, S3 and archives all implement it | The UI asks what a location can do (`caps`), never what it is |
 | Quick Look | A panel drawn inside the window, above the list. Not a second window | The list keeps the keyboard, so arrows keep working with no focus hand-off. This overrides research/preview.md |
 | Menus, dialogs, tooltips | Drawn inside the window by GPUI | They are clipped to the window; accepted for v1. "Show more options" opens the real shell menu |

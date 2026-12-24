@@ -868,8 +868,10 @@ fn why_not(error: &Error, place: &Location, cx: &App) -> Option<(String, Vec<&'s
 ```
 
 - `title(at, cx)` and `address(at, cx)` are what a tab and its address bar call a place: a saved location has a name.
-- Subscribe to `places(cx)`: after `PlacesEvent::Saved` a location has other settings, so read again. After
-  `PlacesEvent::Reach` ask `is_back(error, at, cx)`, and refresh a tab that shows an error.
+- Subscribe to `places(cx)`. After `PlacesEvent::Saved(saved)` a location has other settings: read again, at
+  `saved.place_for(at)`, which is another place when the person has corrected a wrong bucket. After `PlacesEvent::Reach`
+  ask `is_back(error, at, cx)`, and refresh a tab that shows an error; and while a listing runs, `waiting(at, cx)`, which
+  has the sentence and the "Stop" for a server that is busy for more than 30 seconds.
 - `menu_entries(scope, cx)` are its lines for a row's context menu, `storage_class_name` the text of that column.
 - `demo.rs` is a plain list of an S3 place, and shows all of this in use. It is the tab for `s3://` until the Files tab
   serves those places: its order is 150, because Storage (200) can show a bucket too and would get it otherwise.
