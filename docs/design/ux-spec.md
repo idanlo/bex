@@ -688,6 +688,7 @@ A server is trusted when Windows accepts its certificate. When Windows refuses i
 | After a renewal | Asks again | Goes on |
 
 - Both can be set. A connection is then accepted by whichever fits. IT's own remedy is better than either: the authority's certificate in every PC's Windows store, and Bex never asks.
+- In the location's dialog the result has "Show certificate…" and "Choose certificate…", which opens the file. In a tab the second button is "Edit location".
 - "Show certificate…" opens the certificate that was refused, titled "Certificate of s3.dc1.example.internal": Shown by, Issued to, For, Issued by, Valid, Windows' reason, SHA-256 with a copy button. "Trust this certificate", "Choose file…" and "Cancel". The keyboard starts on "Cancel".
 - Below it: "Trust it only if it is your company's. If it isn't, somebody between this PC and the server can read and change everything you transfer. When unsure, ask IT for the SHA-256 fingerprint and compare the two." and "If IT gave you the certificate of whoever issued it, choose that file instead. Then every server with a certificate from there is trusted in this location, also after a renewal."
 - The trust button is only there, in front of the certificate, and not beside the error. What is trusted is the certificate on the screen: Bex doesn't connect again to fetch it.
