@@ -5,14 +5,15 @@
 //! the status bar and plain dialogs do.
 
 use std::{
+    collections::{HashMap, HashSet},
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use bex_core::{
-    Location, Name,
-    dir::{Change, Notice, Slot, Snapshot},
+    Location, Name, NameRef,
+    dir::{Change, LoadState, Notice, Slot, Snapshot},
 };
 use bex_ops::{Direction, Job, JobKind, OnConflict, Outcome, Phase, ProblemKind, Request, Source};
 use bex_platform::{FilesOnClipboard, OpenAs};
@@ -31,9 +32,10 @@ use gpui::{
 use crate::{
     commands::{Redo, Undo},
     elsewhere,
+    search::by_folder,
     shared::Shared,
     tab::FilesTab,
-    words,
+    words::{self, NoBin},
 };
 
 /// "Moved 12 items" stays this long.
@@ -255,13 +257,20 @@ fn show_everywhere(job: &Job, outcome: &Outcome, then: &Then, cx: &mut App) {
     if complete && matches!(then, Then::Renamed(_)) {
         return; // the tab says it itself. Reading the folder again would move the row away
     }
+    let gone = if complete {
+        gone(job, then)
+    } else {
+        Vec::new() // which of them are, the disk says
+    };
     let tabs = Shared::tabs(cx);
-    for tab in &tabs {
-        let tab = tab.read(cx);
-        let Some(listing) = &tab.listing else {
-            continue;
-        };
+    for listing in tabs.iter().flat_map(|tab| tab.read(cx).listings()) {
         let here = listing.location();
+        if listing.tally.is_some() {
+            for (folder, changes) in &gone {
+                listing.dir.apply_in(folder, changes.clone());
+            }
+            continue;
+        }
         if !outcome.folders.iter().any(|folder| folder.is_same(here)) {
             continue;
         }
@@ -279,31 +288,35 @@ fn show_everywhere(job: &Job, outcome: &Outcome, then: &Then, cx: &mut App) {
         if !new.is_empty() {
             listing.dir.notice(new);
         }
-        match then {
-            Then::AfterDelete(before, slots) if complete => {
-                let gone = |slot: &Slot| {
-                    let item = before.item(*slot)?;
-                    let there = item.folder.is_same(here);
-                    there.then(|| Change::Removed(item.name.to_name(), None))
-                };
-                listing.dir.apply(slots.iter().filter_map(gone).collect());
-            }
-            Then::Pasted(files) if complete && job.about().kind == JobKind::Move => {
-                let gone = files.paths.iter().filter_map(|path| {
-                    let folder = Location::Local(path.parent()?);
-                    let name = path.file_name()?.to_name();
-                    folder.is_same(here).then_some(Change::Removed(name, None))
-                });
-                listing.dir.apply(gone.collect());
-            }
-            _ => {}
+        for (folder, changes) in &gone {
+            listing.dir.apply_in(folder, changes.clone());
         }
+    }
+}
+
+/// What a job that did everything took away, by folder.
+fn gone(job: &Job, then: &Then) -> Vec<(Location, Vec<Change>)> {
+    match then {
+        Then::AfterDelete(before, slots) => by_folder(slots.iter().filter_map(|slot| {
+            let item = before.item(*slot)?;
+            let gone = Change::Removed(item.name.to_name(), None);
+            Some((item.folder.clone(), gone))
+        })),
+        Then::Pasted(files) if job.about().kind == JobKind::Move => {
+            by_folder(files.paths.iter().filter_map(|path| {
+                let gone = Change::Removed(path.file_name()?.to_name(), None);
+                Some((Location::Local(path.parent()?), gone))
+            }))
+        }
+        _ => Vec::new(),
     }
 }
 
 /// New items that are to be selected as soon as the list has them.
 pub(crate) struct Expected {
     names: Vec<Name>,
+    /// One of the names that was not there the last time. Until it is, the others need not be looked for.
+    missing: usize,
     edit: bool,
     /// How often the person had chosen something by then. If they chose since, theirs counts.
     choices: usize,
@@ -315,6 +328,71 @@ pub(crate) struct Leaving {
     slots: Vec<Slot>,
     over: bool,
     choices: usize,
+}
+
+/// The rows that have these names, from the top down. Otherwise which of the names is not there; asked again, that one
+/// is looked for first.
+///
+/// The folder is walked once, however many names there are: an archive can bring tens of thousands.
+pub(crate) fn rows_of(
+    snapshot: &Snapshot,
+    names: &[Name],
+    missing: usize,
+) -> Result<Vec<usize>, usize> {
+    if names.len() <= 2 {
+        let rows = names.iter().enumerate().map(|(index, name)| {
+            let row = snapshot.find(name.as_ref());
+            row.ok_or(index)
+        });
+        let mut rows = rows.collect::<Result<Vec<usize>, usize>>()?;
+        rows.sort_unstable();
+        rows.dedup();
+        return Ok(rows);
+    }
+    if names.len() > snapshot.len() {
+        return Err(missing);
+    }
+    if let Some(name) = names.get(missing)
+        && snapshot.find(name.as_ref()).is_none()
+    {
+        return Err(missing);
+    }
+    let mut wanted: HashMap<&[u8], usize> = names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| (name.as_bytes(), index))
+        .collect();
+    let mut rows = Vec::with_capacity(names.len());
+    for (row, item) in snapshot.rows(0..snapshot.len()).enumerate() {
+        if wanted.remove(item.name.as_bytes()).is_some() {
+            rows.push(row);
+        }
+    }
+    if !wanted.is_empty() {
+        // What was there before keeps its own spelling when something is put over it.
+        let lower = |name: NameRef<'_>| name.display().to_lowercase();
+        let mut others: HashMap<String, usize> = wanted
+            .into_values()
+            .map(|index| (lower(names[index].as_ref()), index))
+            .collect();
+        for (row, item) in snapshot.rows(0..snapshot.len()).enumerate() {
+            if others.remove(&lower(item.name)).is_some() {
+                rows.push(row);
+            }
+        }
+        if let Some(&index) = others.values().max() {
+            return Err(index);
+        }
+        rows.sort_unstable();
+        rows.dedup();
+    }
+    Ok(rows)
+}
+
+/// Whether one of these items is still in the list.
+pub(crate) fn shows_any(snapshot: &Snapshot, slots: &[Slot]) -> bool {
+    let slots: HashSet<Slot> = slots.iter().copied().collect();
+    snapshot.slots().iter().any(|slot| slots.contains(slot))
 }
 
 impl FilesTab {
@@ -390,6 +468,11 @@ impl FilesTab {
                     leaving.over = true;
                 }
                 self.items_left(cx);
+                // Nobody watches all the folders that results are in.
+                let all = outcome.problem_count == 0 && !outcome.cancelled && outcome.skipped == 0;
+                if !all && self.results.is_some() {
+                    self.search_again(true, cx);
+                }
             }
             Then::Open(how) => {
                 if let [file] = &outcome.results[..] {
@@ -415,6 +498,7 @@ impl FilesTab {
             return;
         }
         self.expected = Some(Expected {
+            missing: names.len() - 1, // most often the last one to arrive
             names,
             edit,
             choices,
@@ -434,24 +518,27 @@ impl FilesTab {
         let Some(listing) = self.ready() else {
             return;
         };
-        let snapshot = listing.snapshot.clone();
-        let mut rows: Vec<usize> = Vec::with_capacity(expected.names.len());
-        for name in &expected.names {
-            match snapshot.find(name.as_ref()) {
-                Some(row) => rows.push(row),
-                None => return, // not yet
+        let rows = match rows_of(&listing.snapshot, &expected.names, expected.missing) {
+            Ok(rows) => rows,
+            Err(missing) => {
+                if let Some(expected) = &mut self.expected {
+                    expected.missing = missing;
+                }
+                return; // not yet
             }
-        }
+        };
         let edit = expected.edit;
         self.expected = None;
-        rows.sort_unstable();
+        let Some(&first) = rows.first() else {
+            return;
+        };
         self.change_selection(cx, |selection, snapshot| {
-            selection.select(snapshot, rows[0]);
-            for row in rows.iter().skip(1) {
-                selection.set_rows(snapshot, *row..*row + 1, true);
+            selection.select(snapshot, first);
+            for &row in &rows[1..] {
+                selection.set_rows(snapshot, row..row + 1, true);
             }
         });
-        self.show_row(rows[0]);
+        self.show_row(first);
         if edit {
             self.in_window(cx, |tab, window, cx| tab.start_rename(window, cx));
         }
@@ -470,10 +557,7 @@ impl FilesTab {
             return;
         };
         let snapshot = &listing.snapshot;
-        let still_there = leaving
-            .slots
-            .iter()
-            .any(|slot| snapshot.row_of(*slot).is_some());
+        let still_there = shows_any(snapshot, &leaving.slots);
         if still_there && !leaving.over {
             return;
         }
@@ -511,11 +595,18 @@ impl FilesTab {
             .collect()
     }
 
-    /// The folder on the screen, if things can be put in it.
+    /// The folder on the screen, if things can be put in it. Results are not a folder.
     pub(crate) fn writable(&self) -> Option<&Location> {
+        self.changeable().filter(|_| self.results.is_none())
+    }
+
+    /// The open folder, if the items on the screen can be changed.
+    pub(crate) fn changeable(&self) -> Option<&Location> {
         let listing = self.ready()?;
+        let there = !matches!(listing.snapshot.state(), LoadState::Failed(_));
         let at = listing.location();
-        (matches!(at, Location::Local(_)) || elsewhere::takes_files(at)).then_some(at)
+        let takes = matches!(at, Location::Local(_)) || elsewhere::takes_files(at);
+        (there && takes).then_some(at)
     }
 
     pub(crate) fn new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -534,11 +625,13 @@ impl FilesTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(folder) = self.writable() else {
+        let Some(folder) = self.ready().filter(|_| self.changeable().is_some()) else {
             return;
         };
-        let has_no_bin = folder.local().is_none();
-        let permanently = permanently || has_no_bin;
+        let no_bin = crate::network::no_bin(folder);
+        // Shift+Delete has said it already.
+        let why = no_bin.filter(|why| !permanently || *why == NoBin::S3);
+        let permanently = permanently || no_bin.is_some();
         let items = self.sources(cx);
         let Some(first) = items.first().and_then(|item| item.entry.clone()) else {
             return;
@@ -555,7 +648,8 @@ impl FilesTab {
             })
             .sum::<Option<u64>>()
             .map(|size| format.size(size));
-        let (title, button) = words::delete_question(&first, items.len(), size, permanently);
+        let items_count = items.len();
+        let (title, button) = words::delete_question(&first, items_count, size, permanently);
         let tab = cx.weak_entity();
         let mut dialog = Dialog::new("delete", title, button)
             .for_tab(cx.entity_id())
@@ -566,11 +660,7 @@ impl FilesTab {
                 }
             });
         if permanently {
-            let message = if has_no_bin {
-                "S3 has no Recycle Bin. You can't undo this."
-            } else {
-                "You can't undo this."
-            };
+            let message = words::cannot_undo_delete(why, items_count);
             dialog = dialog.message(message).start_on_cancel();
         }
         show_dialog(dialog, window, cx);

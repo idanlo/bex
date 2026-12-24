@@ -105,6 +105,11 @@ impl SavedFiles {
         self.settings.get()
     }
 
+    /// What Bex remembered, for the same.
+    pub fn state(&self) -> Arc<State> {
+        self.state.get()
+    }
+
     /// Writes what is not on disk yet, and waits for it. For the end of Bex: a setting can be changed right before the
     /// last window closes, and then nobody waits half a second.
     pub fn flush(&self) {

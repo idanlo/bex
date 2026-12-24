@@ -16,8 +16,10 @@ use gpui::{
 use crate::{
     elsewhere,
     listing::Listing,
+    places::{Places, drive_of},
     shared::Shared,
     tab::{FilesTab, Slow},
+    words,
 };
 
 /// What a button below a message does.
@@ -29,6 +31,8 @@ pub(crate) enum Answer {
     GoToDownloads,
     GoHome,
     CopyDetails,
+    SearchSubfolders,
+    SignIn,
     /// A button of [`crate::elsewhere::Trouble`], with its number.
     Elsewhere(&'static str, usize),
 }
@@ -42,6 +46,8 @@ impl Answer {
             Self::GoToDownloads => "Go to Downloads",
             Self::GoHome => "Go home",
             Self::CopyDetails => "Copy details",
+            Self::SearchSubfolders => "Search subfolders",
+            Self::SignIn => "Sign in",
             Self::Elsewhere(name, _) => name,
         }
     }
@@ -71,12 +77,25 @@ pub(crate) fn message(
     search: Option<&str>,
     cx: &App,
 ) -> Option<Message> {
+    if let Some(message) = crate::network::needs_sign_in(listing, cx) {
+        return Some(message);
+    }
     let snapshot = &listing.snapshot;
     match snapshot.state() {
         LoadState::Failed(error) => {
             let at = listing.location();
             let theirs = elsewhere::of(at, cx).and_then(|e| e.trouble(error, at, cx));
-            return Some(theirs.map_or_else(|| failed(at, error), their_words));
+            let places = Shared::of(cx).places.read(cx);
+            return Some(theirs.map_or_else(|| failed(at, error, places), their_words));
+        }
+        LoadState::Loading
+            if snapshot.is_empty() && slow == Slow::Text && listing.tally.is_some() =>
+        {
+            let what = listing.location().title();
+            return Some(Message::new(
+                format!("Still searching “{what}”\u{2026}"),
+                &[Answer::Stop],
+            ));
         }
         LoadState::Loading if snapshot.is_empty() && slow == Slow::Text => {
             let what = waits_for(listing.location());
@@ -86,6 +105,9 @@ pub(crate) fn message(
             ));
         }
         LoadState::Loading => return None,
+        LoadState::Stopped if snapshot.is_empty() && listing.tally.is_some() => {
+            return Some(Message::new("The search was stopped.", &[Answer::TryAgain]));
+        }
         LoadState::Stopped if snapshot.is_empty() => {
             return Some(Message::new("Loading was stopped.", &[Answer::TryAgain]));
         }
@@ -95,10 +117,7 @@ pub(crate) fn message(
         return None;
     }
     if let Some(search) = search {
-        return Some(Message::new(
-            format!("No items match \u{201C}{}\u{201D}.", search.trim()),
-            &[],
-        ));
+        return Some(crate::search::nothing_found(listing, search));
     }
     Some(match snapshot.hidden() {
         0 => Message::new("This folder is empty.", &[]),
@@ -119,7 +138,7 @@ fn their_words(trouble: elsewhere::Trouble) -> Message {
 }
 
 /// The server, the drive or the folder that takes so long.
-fn waits_for(location: &Location) -> String {
+pub(crate) fn waits_for(location: &Location) -> String {
     match location.local() {
         Some(path) => match path.server() {
             Some(server) => format!(r"\\{}", server.display()),
@@ -129,21 +148,21 @@ fn waits_for(location: &Location) -> String {
     }
 }
 
-fn failed(location: &Location, error: &Error) -> Message {
-    let name = location.title();
+fn failed(location: &Location, error: &Error, places: &Places) -> Message {
+    // A drive that is not there explains it, whatever Windows says about the folder.
+    let drive = drive_of(location);
+    if let Some(name) = drive.as_ref().and_then(|root| places.name_of_removed(root)) {
+        return Message::new(format!("{name} was removed."), &[Answer::GoHome]);
+    }
+    let name = places.title(location);
+    let drive = drive.map_or(name.clone(), |root| places.title(&Location::Local(root)));
     let on_server = location.local().is_some_and(|path| path.is_unc());
     match (error.kind(), error.reason()) {
         (_, Some(Reason::NoDisk)) => {
-            let drive = location.local().map_or(name, |path| {
-                path.root().display().trim_end_matches('\\').to_owned()
-            });
-            Message::new(
-                format!("There's no disk in drive ({drive})."),
-                &[Answer::TryAgain],
-            )
+            Message::new(format!("There's no disk in {drive}."), &[Answer::TryAgain])
         }
         (_, Some(Reason::Locked)) => {
-            Message::new(format!("{name} is locked."), &[Answer::TryAgain])
+            Message::new(format!("{drive} is locked."), &[Answer::TryAgain])
         }
         (_, Some(Reason::Damaged)) => Message::new(
             "Windows can't read this folder. The drive may be damaged.",
@@ -160,9 +179,10 @@ fn failed(location: &Location, error: &Error) -> Message {
                 &[Answer::GoToDownloads, Answer::TryAgain],
             )
         },
-        (ErrorKind::AccessDenied, _) => {
-            Message::new("You don't have permission to open this folder.", &[])
-        }
+        (ErrorKind::AccessDenied, _) => Message::new(
+            "You don't have permission to open this folder.",
+            &[Answer::TryAgain],
+        ),
         (ErrorKind::Offline, _) if on_server => Message {
             more: Some("Check the network or VPN.".into()),
             ..Message::new(
@@ -179,7 +199,7 @@ fn failed(location: &Location, error: &Error) -> Message {
             &[Answer::TryAgain],
         ),
         _ => Message {
-            more: Some(details(error)),
+            more: words::system(error),
             ..Message::new(
                 "Something went wrong opening this folder.",
                 &[Answer::TryAgain, Answer::CopyDetails],
@@ -188,7 +208,8 @@ fn failed(location: &Location, error: &Error) -> Message {
     }
 }
 
-/// The system's own words and the code, for somebody who can do something with them.
+/// Everything that is known, for somebody who can do something with it. Not for a message: it has our own word for the
+/// kind of error in it.
 pub(crate) fn details(error: &Error) -> String {
     error.to_string()
 }
@@ -276,6 +297,11 @@ impl FilesTab {
                 });
             }
             Answer::TryAgain => self.try_again(cx),
+            Answer::SearchSubfolders => {
+                self.scope = bex_workbench::SearchScope::Subfolders;
+                self.search_again(false, cx);
+            }
+            Answer::SignIn => self.sign_in(window, cx),
             Answer::Stop => _ = self.stop_loading(cx),
             Answer::ShowHidden => {
                 AppSettings::update(cx, |settings| settings.show_hidden = true);
@@ -319,6 +345,8 @@ pub(crate) fn status(listing: &Listing, searching: bool, cx: &App) -> Vec<Shared
     };
     match snapshot.state() {
         LoadState::Failed(_) => return Vec::new(),
+        LoadState::Loading if searching => count.push_str(", searching\u{2026}"),
+        _ if crate::search::is_full(listing) => count = format!("First {count}"),
         LoadState::Loading if snapshot.is_empty() => return Vec::new(),
         LoadState::Loading => count.push_str(", loading\u{2026}"),
         LoadState::Partial => count = format!("First {count}, more when you scroll"),

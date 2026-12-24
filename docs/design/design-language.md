@@ -535,11 +535,14 @@ Hover `subtle-fill-color-secondary`, pressed `subtle-fill-color-tertiary`.
 | Size | 92, right-aligned | 48 |
 | Storage class (S3) | 148 | 48 |
 
-The resize zone is 8 px wide, centered on the divider.
+The resize zone is 8 px wide, centered on the divider. These widths, and the smallest of Name, grow with Windows' text size.
+
+While nobody has set widths, Type gives up its room first: it shrinks to 96 once Name would get narrower than 200, and is
+left out below that. Widths that somebody set stay, and the list scrolls sideways when they need more room than there is.
 
 ### List row
 
-Margin 4 left, 16 right (the scroll bar's lane). Cells have 8 px side padding. Icon 16, gap 8. Name in `text-fill-color-primary`, other columns in `text-fill-color-secondary`.
+Margin 4 left, 40 right: 24 that belong to the folder, for its menu and for the selection rectangle in a full list, and the scroll bar's lane of 16. Cells have 8 px side padding. Icon 16, gap 8. Name in `text-fill-color-primary`, other columns in `text-fill-color-secondary`.
 
 | State | Look |
 | --- | --- |

@@ -855,13 +855,14 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | **List** | | | |
 | `files` | "Files". Description: the folder's path | `List` | List |
 | `files.row:0` and on | File name. Description: "PDF Document, 3.61 MB, modified 12/23/2026 8:55 AM" and "cut" when it is | `ListItem`, selected, position and size of set | ListItem |
-| `files.row:0.name`, `.modified`, `.type`, `.size` | The text in that column | `Label` | Text |
+| `files.row:0.name`, `.modified`, `.type`, `.size`, in search results also `.folder` | The text in that column | `Label` | Text |
 | `files.group:Today` | "Today, 4 items" | `Button`, expanded | Button |
-| `files.header.name`, `.modified`, `.type`, `.size` | "Name", and so on. Description: "Sorted, ascending" | `ColumnHeader` | DataItem |
+| `files.header.name`, `.modified`, `.type`, `.size`, in search results also `.folder` | "Name", and so on. Description: "Sorted, ascending" | `ColumnHeader` | DataItem |
 | `files.rename` | "Rename". Value: the text | `TextInput` | Edit |
 | `files.message` | The empty or error text | `Label` | Text |
 | `files.message.action:0` | The button's text | `Button` | Button |
 | `files.scroll` | "Vertical scroll bar" | `ScrollBar` | ScrollBar |
+| `files.scroll.across` | "Horizontal scroll bar", when the columns need more room than there is | `ScrollBar` | ScrollBar |
 | `files.loading` | "Loading" | `ProgressIndicator` | ProgressBar |
 | **Preview and Quick Look** | | | |
 | `preview`, `quicklook` | "Preview of report.pdf", "Quick Look, report.pdf" | `Region`, `Dialog` | Group, Window |

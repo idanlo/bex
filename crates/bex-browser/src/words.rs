@@ -1,6 +1,6 @@
 //! What Bex says about operations (ux-spec.md, section 13).
 
-use bex_core::{Entry, Location, entry::Kind};
+use bex_core::{Entry, Error, Location, entry::Kind};
 use bex_ops::{About, Direction, JobKind, Outcome, Phase, Problem, ProblemKind, Status};
 use gpui::SharedString;
 
@@ -119,6 +119,31 @@ pub(crate) fn running(about: &About, status: &Status) -> SharedString {
     format!("{doing} {what}{percent}").into()
 }
 
+/// Why something can't go to the Recycle Bin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoBin {
+    /// On a share or a network drive.
+    Network,
+    /// On a stick, for example.
+    Drive,
+    S3,
+}
+
+/// What the question before deleting for good says below its title.
+pub(crate) fn cannot_undo_delete(why: Option<NoBin>, count: usize) -> String {
+    let they = if count == 1 { "It's" } else { "They're" };
+    match why {
+        None => "You can't undo this.".into(),
+        Some(NoBin::Network) => {
+            format!("{they} on a network drive, which has no Recycle Bin. You can't undo this.")
+        }
+        Some(NoBin::Drive) => {
+            format!("{they} on a drive that has no Recycle Bin. You can't undo this.")
+        }
+        Some(NoBin::S3) => "S3 has no Recycle Bin. You can't undo this.".into(),
+    }
+}
+
 /// The question before deleting, and its button.
 pub(crate) fn delete_question(
     first: &Entry,
@@ -206,8 +231,27 @@ pub(crate) fn problem(about: &About, problem: &Problem) -> String {
                 JobKind::Extract => "extract",
                 JobKind::Compress => "compress",
             };
-            format!("Couldn't {failed} {name}. Windows says: {}", problem.error)
+            match system(&problem.error) {
+                Some(text) => format!("Couldn't {failed} {name}. Windows says: {text}"),
+                None => format!("Couldn't {failed} {name}."),
+            }
         }
+    }
+}
+
+/// What the system says about an error, with its code last: "The parameter is incorrect. (0x80070057)".
+pub(crate) fn system(error: &Error) -> Option<String> {
+    let text = error.text().map(str::trim).filter(|text| !text.is_empty());
+    let code = error.code().map(|code| match code {
+        // As Explorer writes them, and as they are found on the web.
+        0..=0xFFFF => format!("0x{:08X}", 0x8007_0000 | code),
+        code => format!("0x{code:08X}"),
+    });
+    match (text, code) {
+        (Some(text), Some(code)) => Some(format!("{text} ({code})")),
+        (Some(text), None) => Some(text.to_owned()),
+        (None, Some(code)) => Some(format!("Error {code}")),
+        (None, None) => None,
     }
 }
 

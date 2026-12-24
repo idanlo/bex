@@ -2,8 +2,12 @@
 //!
 //! ```ignore
 //! bex_workbench::init(cx);
-//! bex_browser::init(BrowserServices { platform, backends, dirs, ops, archives, settings, state, views }, cx);
+//! let services = BrowserServices { platform, backends, dirs, ops, archives, settings, state, views };
+//! bex_browser::init(services, cx);
 //! ```
+//!
+//! At the start of Bex, [`Ahead::start`] reads the first folder and the drives on another thread while GPUI starts, and
+//! [`Ahead::hand_over`] gives them to `init`: the first window then opens with its rows. It is optional.
 //!
 //! After that the workbench opens folders by itself: `Workbench::open_location(location, select, open_in, ..)` finds
 //! the `files` kind, and everything about the current tab is in [`bex_workbench::TabItem`].
@@ -16,7 +20,6 @@
 //! | The operations flyout and its dialogs | [`set_operations_ui`]. Without it this crate asks and reports with plain dialogs |
 //! | More entries for the folders and drives of the navigation pane | [`set_place_menu`] |
 //! | What only the owner of S3 places knows | [`set_elsewhere`] |
-//! | The column header | `header::header` is the only place that draws it. A control reads [`FilesTab::columns`] and calls [`FilesTab::sort_by`] and [`FilesTab::set_column_width`] |
 //! | Settings and state | `AppSettings` and `AppState` of the workbench. Open folders follow them by themselves |
 //!
 //! # Threads
@@ -26,6 +29,7 @@
 //!
 //! Ownership and boundaries: see `docs/architecture.md`, section 3.
 
+mod ahead;
 mod clipboard;
 mod commands;
 mod context_menu;
@@ -41,19 +45,22 @@ mod listing;
 mod messages;
 mod mouse;
 mod nav;
+mod network;
 mod places;
 mod questions;
 mod rename;
 mod rows;
+mod search;
 mod shared;
 mod tab;
 #[cfg(test)]
 mod tests;
+mod tips;
 mod words;
 mod work;
 
+pub use ahead::Ahead;
 pub use elsewhere::{Elsewhere, Trouble, set_elsewhere};
-pub use header::ColumnLayout;
 pub use shared::{
     BrowserServices, PlaceMenu, QuickLook, set_place_menu, set_quick_look, settings_changed,
 };
@@ -70,12 +77,14 @@ use gpui::{App, AppContext as _};
 /// navigation pane. What the address bar understands is `bex_workbench::init_addresses`.
 ///
 /// Call it once, after `bex_workbench::init`. Quick: the drives and known folders are asked for on a worker thread.
+/// What was read before there was an [`App`] is handed over before this: see [`Ahead`].
 pub fn init(services: BrowserServices, cx: &mut App) {
     shared::install(services, cx);
     commands::register(cx);
     rename::register(cx);
     work::register(cx);
     drops::register(cx);
+    network::register(cx);
     register_tab_kind(
         TabKind::new(KIND, 0, |request, workbench, window, cx| {
             let request = request.clone();

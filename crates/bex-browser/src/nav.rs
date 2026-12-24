@@ -12,8 +12,11 @@ use bex_workbench::{
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Task, Window};
 
 use crate::{
+    clipboard::copy_as_path,
     commands::{Subfolder, subfolders},
+    context_menu::show_properties,
     icons::IconHandle,
+    network,
     places::Places,
     shared::Shared,
 };
@@ -241,7 +244,10 @@ impl NavSection for Section {
         cx: &mut Context<Self>,
     ) -> Vec<MenuEntry> {
         let Some(location) = self.find(id, cx).filter(|_| id != self.kind.id()) else {
-            return Vec::new();
+            return match self.kind {
+                Kind::ThisPc => vec![network::map_drive_entry()],
+                _ => Vec::new(),
+            };
         };
         let open = |id: &'static str, name: &'static str, open_in: OpenIn| {
             let (workbench, location) = (workbench.downgrade(), location.clone());
@@ -260,6 +266,8 @@ impl NavSection for Section {
             open("openinnewtab", "Open in new tab", OpenIn::Background),
             open("openinnewwindow", "Open in new window", OpenIn::NewWindow),
         ];
+        let drives = self.places.read(cx).drives();
+        entries.extend(network::disconnect_entry(&location, drives));
         let pinned = self.places.read(cx).is_pinned(&location);
         let (places, at) = (self.places.clone(), location.clone());
         entries.push(MenuEntry::Separator);
@@ -276,12 +284,32 @@ impl NavSection for Section {
                 })
                 .into(),
         );
+        if let Location::Local(path) = &location {
+            let copied = path.clone();
+            entries.push(
+                MenuItem::new("copypath", "Copy as path")
+                    .icon(IconName::CopyTo)
+                    .on_choose(move |window, cx| {
+                        copy_as_path(std::slice::from_ref(&copied), window, cx);
+                    })
+                    .into(),
+            );
+        }
         if let Some(more) = &Shared::of(cx).place_menu {
             let more = more(&location);
             if !more.is_empty() {
                 entries.push(MenuEntry::Separator);
                 entries.extend(more);
             }
+        }
+        if let Location::Local(path) = location {
+            entries.push(MenuEntry::Separator);
+            entries.push(
+                MenuItem::new("properties", "Properties")
+                    .icon(IconName::Info)
+                    .on_choose(move |window, cx| show_properties(vec![path.clone()], window, cx))
+                    .into(),
+            );
         }
         entries
     }
