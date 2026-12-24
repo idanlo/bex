@@ -1,6 +1,6 @@
 //! Rows of a table, packed: one text for many cells instead of an allocation for each.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 
 use crate::model::{Cell, TableRow};
 
@@ -18,6 +18,8 @@ pub struct Chunk {
     ends: Vec<u32>,
     /// Where each row's cells end in `ends`.
     rows: Vec<u32>,
+    /// See [`widths`](Self::widths).
+    widths: Vec<u16>,
 }
 
 impl Chunk {
@@ -90,20 +92,16 @@ impl Chunk {
             .unwrap_or(0) as u32
     }
 
-    /// The widest cell of each column in characters, letters of double width counting twice.
-    pub fn widths(&self) -> Vec<u16> {
-        let mut widths = vec![0; self.columns() as usize];
-        for row in 0..self.len() {
-            for (width, (text, _)) in widths.iter_mut().zip(self.cells(row)) {
-                let wide = |c: char| if c as u32 >= 0x1100 { 2 } else { 1 };
-                *width = text.chars().map(wide).sum::<u16>().max(*width);
-            }
-        }
-        widths
+    /// How much room each column needs for its widest cell, in characters: see [`room`]. Known once it is
+    /// [finished](Self::finish).
+    pub fn widths(&self) -> &[u16] {
+        &self.widths
     }
 
     pub fn byte_len(&self) -> usize {
-        self.text.capacity() + (self.ends.capacity() + self.rows.capacity()) * size_of::<u32>()
+        self.text.capacity()
+            + (self.ends.capacity() + self.rows.capacity()) * size_of::<u32>()
+            + self.widths.capacity() * size_of::<u16>()
     }
 
     /// What it will hold once it has shrunk.
@@ -111,12 +109,58 @@ impl Chunk {
         self.text.len() + (self.ends.len() + self.rows.len()) * size_of::<u32>()
     }
 
-    /// Gives back the room that was reserved for more.
-    pub fn shrink(&mut self) {
+    /// No more rows come: measures the columns, and gives back the memory that was reserved for more.
+    pub fn finish(&mut self) {
+        let mut widths = vec![0; self.columns() as usize];
+        for row in 0..self.len() {
+            for (width, (text, _)) in widths.iter_mut().zip(self.cells(row)) {
+                *width = room(text).max(*width);
+            }
+        }
+        self.widths = widths;
         self.text.shrink_to_fit();
         self.ends.shrink_to_fit();
         self.rows.shrink_to_fit();
     }
+}
+
+/// How much room a text needs, in characters of 0.53 em: a digit of Segoe UI, or a small letter with those that are
+/// narrower. Letters of double width count twice, and what is mostly capitals, `m` or `%` counts for more than its number
+/// of characters: "SUMMARY" does not fit where "invoice" does.
+fn room(text: &str) -> u16 {
+    let (mut count, mut quarters) = (0u16, 0u16);
+    for c in text.chars() {
+        let (one, wide) = match c {
+            'i' | 'j' | 'l' | 'I' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' | '`' | ' ' => (1, 2),
+            'r' | 't' | 'f' | 'J' | '(' | ')' | '[' | ']' | '{' | '}' | '/' | '\\' | '"' | '*' => {
+                (1, 3)
+            }
+            'M' | 'W' | 'm' | '%' | '@' | '&' => (1, 7),
+            'A'..='Z' | 'w' | '+' | '=' | '<' | '>' | '~' | '#' => (1, 5),
+            c if c as u32 >= 0x1100 => (2, 8),
+            _ => (1, 4),
+        };
+        count += one;
+        quarters += wide;
+    }
+    // A cell has at most `LONGEST` characters.
+    count.max(quarters.div_ceil(4))
+}
+
+/// What the columns of several chunks need: [`TableDoc::widths`](crate::model::TableDoc::widths).
+pub fn widest(chunks: impl IntoIterator<Item = Option<Arc<Chunk>>>) -> Option<Vec<u16>> {
+    let mut widest = Vec::new();
+    for chunk in chunks {
+        let chunk = chunk?;
+        let widths = chunk.widths();
+        if widest.len() < widths.len() {
+            widest.resize(widths.len(), 0);
+        }
+        for (widest, width) in widest.iter_mut().zip(widths) {
+            *widest = (*widest).max(*width);
+        }
+    }
+    Some(widest)
 }
 
 /// A cell is shown on one line, and not without end.
@@ -139,6 +183,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn capitals_need_more_room() {
+        let needs = |texts: &[(&str, u16)]| {
+            for (text, letters) in texts {
+                assert_eq!(room(text), *letters, "{text}");
+            }
+        };
+        needs(&[("", 0), ("12346078.00", 11), ("-1,234.50", 9)]);
+        needs(&[
+            ("Customer 400", 12),
+            ("illicit", 7),
+            ("漢字", 4),
+            ("דנה", 3),
+        ]);
+        needs(&[("SUMMARY", 10), ("mmmm", 7), ("100%", 5)]);
+        assert_eq!(usize::from(room(&"W".repeat(LONGEST))), LONGEST * 7 / 4);
+    }
+
+    #[test]
     fn packs_rows() {
         let mut chunk = Chunk::default();
         chunk.cell("a", false);
@@ -159,6 +221,8 @@ mod tests {
         assert!(texts(1).is_empty() && texts(9).is_empty());
         assert_eq!(texts(2), ["two lines 漢字"]);
         assert!(chunk.row(0)[2].numeric && !chunk.row(0)[0].numeric);
+        assert!(chunk.widths().is_empty());
+        chunk.finish();
         assert_eq!(chunk.widths(), [14, 0, 3]);
 
         let used = chunk.used();

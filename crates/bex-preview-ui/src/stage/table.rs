@@ -1,6 +1,6 @@
 //! Sheets and CSV files. Only the cells on the screen are drawn. The head row stays, and so do the numbers of the rows.
 
-use std::{ops::Range, sync::Arc};
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 use bex_preview::{
     FileKind,
@@ -8,23 +8,33 @@ use bex_preview::{
     text::is_rtl,
 };
 use bex_ui::{
-    ActiveTheme as _, ControlExt as _, LIST, Label, ScrollPane, Scrollbar, TypeExt as _, metrics,
+    ActiveTheme as _, ControlExt as _, LIST, Label, ScrollPane, Scrollbar, Splitter, TypeExt as _,
+    list_text_width, metrics,
 };
 use gpui::{
-    AnyElement, Bounds, ContentMask, Context, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Role, ScrollEvent, SharedString, Size,
-    StatefulInteractiveElement as _, Styled as _, TextAlign, TextRun, Window, canvas, div, fill,
-    point, prelude::FluentBuilder as _, px, size,
+    AnyElement, Bounds, ContentMask, Context, Font, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Role, ScrollEvent, ShapedLine, SharedString, Size,
+    StatefulInteractiveElement as _, Styled as _, TextAlign, TextRun, TruncateFrom, Window, canvas,
+    div, fill, point, prelude::FluentBuilder as _, px, size,
 };
 
 use super::{Stage, kind_of, scroll::Rows};
 use crate::{previews::Previews, words};
 
 const CELL_PADDING: Pixels = px(8.);
+/// What is written in a cell can go on over the padding at its end, up to this far from the line.
+const END: Pixels = px(2.);
 /// A letter of 12 px Segoe UI is this wide on average. The engine counts letters.
 const LETTER: f32 = 6.4;
+/// The end of a text that is cut.
+const DOTS: &str = "…";
+/// Wider only if there is room that no other column needs.
 const WIDEST: Pixels = px(320.);
 const NARROWEST: Pixels = px(48.);
+/// The letters of a column that nothing is known of.
+const USUAL: u16 = 8;
+/// The widths between which the line after a column can be dragged.
+const DRAGGED: Range<Pixels> = px(16.)..px(4000.);
 
 #[derive(Default)]
 pub(super) struct TableView {
@@ -37,9 +47,107 @@ pub(super) struct TableView {
     to_end: Option<f64>,
     /// The last rows that were there, so that the grid does not go blank while others are read.
     kept: Option<(usize, Range<u64>, Arc<[TableRow]>)>,
+    /// What each column needs, in letters, for the rows that have been on the screen and those that were read with them.
+    letters: Vec<u16>,
+    /// The columns whose width somebody chose, in pixels of a text of the usual size. `None`: as wide as its widest cell.
+    chosen: BTreeMap<usize, Option<Pixels>>,
 }
 
 impl TableView {
+    /// Makes the columns as wide as these rows need. They never get narrower again: a table whose columns follow every
+    /// row on the screen would not stand still.
+    fn grow(&mut self, letters: &[u16]) -> bool {
+        // The columns that these rows have and those before did not were drawn as the usual one.
+        let usual = if self.letters.is_empty() { 0 } else { USUAL };
+        let mut grown = self.letters.len() < letters.len();
+        if grown {
+            self.letters.resize(letters.len(), usual);
+        }
+        for (has, needs) in self.letters.iter_mut().zip(letters) {
+            grown |= *has < *needs;
+            *has = (*has).max(*needs);
+        }
+        grown
+    }
+
+    /// Where each of the columns starts, and at the end where the last one ends. `digit`: how wide one is in the
+    /// font that is there, which can be more than the engine counted on. `room`: how wide all columns together can be
+    /// without a bar at the bottom.
+    fn lefts(&self, columns: u32, scale: f32, digit: Pixels, room: Pixels) -> Vec<Pixels> {
+        let mut widths = Vec::with_capacity(columns as usize);
+        // The columns that are not as wide as they should be, with what is missing.
+        let mut short = Vec::new();
+        for column in 0..columns as usize {
+            let letters = self.letters.get(column).copied().unwrap_or(USUAL);
+            let text = px(LETTER * scale) * f32::from(letters) + CELL_PADDING * 2.;
+            let number = digit * f32::from(letters) + CELL_PADDING + END + px(1.);
+            let needs = text.round().max(number.ceil());
+            widths.push(match self.chosen.get(&column) {
+                Some(Some(chosen)) => (*chosen * scale).round(),
+                Some(None) => needs.max(DRAGGED.start),
+                None => {
+                    let most = (WIDEST * scale).round();
+                    if needs > most {
+                        short.push((needs - most, column));
+                    }
+                    needs.clamp((NARROWEST * scale).round(), most)
+                }
+            });
+        }
+        // The one that lacks the least first: what it leaves is for the others.
+        let mut free = room - widths.iter().copied().sum::<Pixels>();
+        short.sort_by(|a, b| a.0.as_f32().total_cmp(&b.0.as_f32()));
+        for (at, (lacks, column)) in short.iter().enumerate() {
+            let gets = (free / (short.len() - at) as f32).floor().min(*lacks);
+            if gets <= px(0.) {
+                break;
+            }
+            widths[*column] += gets;
+            free -= gets;
+        }
+        let mut left = px(0.);
+        let mut lefts = vec![left];
+        lefts.extend(widths.into_iter().map(|width| {
+            left += width;
+            left
+        }));
+        lefts
+    }
+
+    /// The columns got wider, and the first one whose start is on the screen stays where it is. `view`: how much of the
+    /// columns can be seen. `hidden`: how much of a mirrored sheet was and is out of sight.
+    fn stay(
+        &mut self,
+        before: &[Pixels],
+        now: &[Pixels],
+        view: Pixels,
+        hidden: Option<[Pixels; 2]>,
+    ) {
+        let scrolled = match hidden {
+            Some([before, _]) => self.scrolled_left(before),
+            None => -self.rows.handle.offset().x,
+        };
+        let next = before.partition_point(|left| *left < scrolled);
+        let column = match before.get(next) {
+            Some(left) if *left < scrolled + view => next,
+            // One column is all that can be seen.
+            _ => next.saturating_sub(1),
+        };
+        let start = |lefts: &[Pixels]| lefts.get(column).copied().unwrap_or_default();
+        let scrolled = scrolled + start(now) - start(before);
+        let x = match hidden {
+            Some([_, hidden]) => {
+                self.hidden = Some(hidden);
+                scrolled - hidden
+            }
+            None => -scrolled,
+        };
+        let handle = &self.rows.handle;
+        if handle.offset().x != x {
+            handle.set_offset(point(x, handle.offset().y));
+        }
+    }
+
     /// Home and End.
     pub fn go_to_end(&mut self, end: bool) {
         self.rows.scroll_to(if end { f64::MAX } else { 0. });
@@ -88,20 +196,6 @@ fn letters(mut column: usize) -> String {
     name.iter().rev().map(|letter| *letter as char).collect()
 }
 
-/// Where each column starts, and at the end where the last one ends.
-fn lefts(sheet: &Sheet, scale: f32) -> Vec<Pixels> {
-    let mut left = px(0.);
-    let mut lefts = Vec::with_capacity(sheet.columns as usize + 1);
-    for column in 0..sheet.columns as usize {
-        lefts.push(left);
-        let letters = sheet.widths.get(column).copied().unwrap_or(8);
-        let wide = px(f32::from(letters) * LETTER * scale) + CELL_PADDING * 2.;
-        left += wide.clamp(NARROWEST * scale, WIDEST * scale).round();
-    }
-    lefts.push(left);
-    lefts
-}
-
 pub(super) fn render(
     stage: &mut Stage,
     doc: Arc<dyn TableDoc>,
@@ -125,8 +219,8 @@ pub(super) fn render(
     });
     let left_out =
         words::left_out(sheet.left_out).map(|text| line_below(stage, "left_out", text.into(), cx));
-    let rows = Stage::in_room(cx, move |stage, room, _, cx| {
-        grid(stage, doc, at, sheet, room, cx)
+    let rows = Stage::in_room(cx, move |stage, room, window, cx| {
+        grid(stage, doc, at, sheet, room, window, cx)
     });
     div()
         .size_full()
@@ -146,6 +240,7 @@ fn grid(
     at: usize,
     sheet: Sheet,
     room: Size<Pixels>,
+    window: &Window,
     cx: &mut Context<Stage>,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -162,7 +257,7 @@ fn grid(
     let style = LIST.scaled(text_scale);
     let row_height = (px(24.) * text_scale).round();
     let skipped = u64::from(!is_sheet);
-    let lefts = lefts(&sheet, text_scale);
+    let digit = list_text_width(&"0".into(), &theme.fonts, window) * zoom;
     let numbers = if is_sheet {
         let digits = sheet.rows.max(1).ilog10() as f32 + 1.;
         (px(digits.max(2.) * 7. * text_scale) + CELL_PADDING * 2.).round()
@@ -174,20 +269,53 @@ fn grid(
     let mirrored = is_sheet && sheet.right_to_left;
     // The scroll bar lies over the right edge, where such a sheet has its numbers.
     let fits = count as f32 * row_height <= room.height - row_height - metrics::SCROLLBAR_LANE;
-    let lane = match mirrored && !fits {
-        true => metrics::SCROLLBAR_LANE,
-        false => px(0.),
+    let lane = match fits {
+        true => px(0.),
+        false => metrics::SCROLLBAR_LANE,
     };
-    let wide = numbers + lane + lefts.last().copied().unwrap_or_default();
+    let free = room.width - numbers - lane;
+    let wide = |lefts: &[Pixels]| {
+        let columns = numbers + lefts.last().copied().unwrap_or_default();
+        // The end of the last column comes out from under the bar, where the columns are scrolled anyway.
+        match mirrored || columns > room.width {
+            true => columns + lane,
+            false => columns,
+        }
+    };
+    let hidden = |lefts: &[Pixels]| (wide(lefts) - room.width).max(px(0.));
 
     let view = &mut stage.table;
     view.rows.height = row_height;
     view.rows.count = count;
-    view.rows.view = (ScrollPane::view(room, wide).height - row_height).max(px(0.));
-    let top = view.top(sheet.complete);
-    let many = view.rows.rows_visible();
-    let first = top.floor() as u64 + skipped;
-    let visible = first..(first + many.ceil() as u64 + 1).min(sheet.rows);
+    view.grow(&sheet.widths);
+    let mut lefts = view.lefts(sheet.columns, text_scale, digit, free);
+    let mut at_end = false;
+    let (top, visible) = loop {
+        let height = ScrollPane::view(room, wide(&lefts)).height;
+        view.rows.view = (height - row_height).max(px(0.));
+        let mut top = view.top(sheet.complete);
+        if at_end {
+            // The columns got so wide that there is a bar at the bottom now.
+            view.rows.scroll_to(f64::MAX);
+            top = view.rows.top();
+        }
+        let first = top.floor() as u64 + skipped;
+        let last = first + view.rows.rows_visible().ceil() as u64 + 1;
+        let visible = first..last.min(sheet.rows);
+        // Wider cells come into view, and those that were read with them follow. The columns get wider before the first
+        // of them is drawn.
+        let needs = doc.widths(at, visible.clone());
+        if !needs.is_some_and(|needs| view.grow(&needs)) {
+            break (top, visible);
+        }
+        at_end = view.rows.is_at_end();
+        let now = view.lefts(sheet.columns, text_scale, digit, free);
+        let hidden = mirrored.then(|| [hidden(&lefts), hidden(&now)]);
+        view.stay(&lefts, &now, room.width - lane - numbers, hidden);
+        lefts = now;
+    };
+    let first = visible.start;
+    let wide = wide(&lefts);
     if stage.leads(cx) {
         let to_end = stage.table.to_end.is_some();
         let goes_on = stage.previews.update(cx, |previews, _| {
@@ -216,6 +344,30 @@ fn grid(
         true => -stage.table.scrolled_left((wide - room.width).max(px(0.))),
         false => handle.offset().x,
     };
+    let dividers = dividers(
+        stage,
+        &lefts,
+        |x| match mirrored {
+            true => room.width - lane - numbers - x - offset,
+            false => numbers + x + offset,
+        },
+        match mirrored {
+            true => px(0.)..room.width - lane - numbers,
+            false => numbers..room.width,
+        },
+        mirrored,
+        text_scale,
+        row_height,
+        |column| {
+            let head = head.as_ref().and_then(|head| head.get(column));
+            match head.filter(|_| !is_sheet) {
+                Some(cell) => format!("Resize {}", cell.text),
+                None => format!("Resize column {}", letters(column)),
+            }
+        },
+        cx,
+    );
+    let theme = cx.theme();
     let colors = theme.colors;
     let font = theme.fonts.small.clone();
     let strong = {
@@ -249,12 +401,12 @@ fn grid(
             };
             let write = |text: &str,
                          cell: Bounds<Pixels>,
-                         right: bool,
+                         numeric: bool,
                          bold: bool,
                          dim: bool,
                          window: &mut Window,
                          cx: &mut gpui::App| {
-                // A cell is one line here. What does not fit is cut off at the cell's edge.
+                // A cell is one line here.
                 let text: SharedString = match text.find(['\n', '\r']) {
                     Some(_) => text.replace(['\n', '\r'], " ").into(),
                     None => text.to_owned().into(),
@@ -263,27 +415,19 @@ fn grid(
                     return;
                 }
                 let cut_at_left = mirrored && is_rtl(&text);
-                let run = TextRun {
-                    len: text.len(),
-                    font: if bold { strong.clone() } else { font.clone() },
-                    color: if dim {
-                        colors.text_fill_color_secondary
-                    } else {
-                        colors.text_fill_color_primary
-                    },
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
+                let font = if bold { &strong } else { &font };
+                let color = match dim {
+                    true => colors.text_fill_color_secondary,
+                    false => colors.text_fill_color_primary,
                 };
-                let line = window
-                    .text_system()
-                    .shape_line(text, style.size, &[run], None);
+                let most = cell.size.width - CELL_PADDING - END;
+                let line = whole_or_marked(text, numeric, most, font, style.size, color, window);
                 let space = cell.size.width - CELL_PADDING * 2.;
                 // In a sheet from right to left all texts are at the right, as in Excel, and the start of one that is
                 // cut off is what has to be seen.
                 let shift = match space - line.width() {
                     room if room < px(0.) && !cut_at_left => px(0.),
-                    room if right || mirrored => room,
+                    room if numeric || mirrored => room,
                     _ => px(0.),
                 };
                 let at = point(
@@ -319,7 +463,14 @@ fn grid(
                         let at = row_bounds(number);
                         for column in columns.clone() {
                             let Some(cell) = row.get(column) else { break };
-                            let place = cell_at(column, at.top());
+                            let mut place = cell_at(column, at.top());
+                            if cell.numeric {
+                                // Where the edge of the view goes through the column it would cut digits off too. The
+                                // number stands in what can be seen of its cell, whole or as `#`.
+                                let (from, to) = (place.left(), place.right());
+                                place.origin.x = from.max(left_edge);
+                                place.size.width = to.min(right_edge) - place.origin.x;
+                            }
                             write(&cell.text, place, cell.numeric, false, false, window, cx);
                         }
                     }
@@ -423,13 +574,120 @@ fn grid(
                 .absolute()
                 .inset_0()
                 .on_scroll(cx.listener(wheel)),
-        );
+        )
+        .children(dividers);
     ScrollPane::new(content, Scrollbar::vertical(stage.id("scroll"), &handle))
         .across(
             Scrollbar::horizontal(stage.id("scroll_across"), &handle),
             wide,
         )
         .into_any_element()
+}
+
+/// What is drawn for a cell with `most` room. A number is there whole or not at all: one that lost its last digits looks
+/// like a smaller one, so there are only `#` as in Excel. Text ends with dots.
+fn whole_or_marked(
+    text: SharedString,
+    numeric: bool,
+    most: Pixels,
+    font: &Font,
+    font_size: Pixels,
+    color: Hsla,
+    window: &Window,
+) -> ShapedLine {
+    let shape = |text: SharedString| {
+        let run = TextRun {
+            len: text.len(),
+            font: font.clone(),
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window
+            .text_system()
+            .shape_line(text, font_size, &[run], None)
+    };
+    let line = shape(text);
+    if line.width() <= most {
+        return line;
+    }
+    if numeric {
+        let one = shape("#".into()).width().max(px(1.));
+        return shape("#".repeat(((most / one) as usize).max(1)).into());
+    }
+    let mut wrapper = window.text_system().line_wrapper(font.clone(), font_size);
+    // It measures letter by letter, which can be a part of a pixel less than the whole line.
+    let cut = wrapper.truncation_range(&line.text, most - px(1.), DOTS, TruncateFrom::End);
+    let Some(cut) = cut else { return line };
+    let kept = &line.text[..cut.start];
+    // The dots belong to the end of a Hebrew text, which is at its left.
+    let last = kept
+        .char_indices()
+        .rfind(|(_, letter)| letter.is_alphabetic());
+    let mark = match last {
+        Some((at, _)) if is_rtl(&kept[at..]) => "\u{200F}",
+        _ => "",
+    };
+    shape(format!("{kept}{DOTS}{mark}").into())
+}
+
+/// The lines between the columns, to drag in the row at the top. A double click makes the column before one as wide as its
+/// widest cell.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "all of it is where the columns are"
+)]
+fn dividers(
+    stage: &Stage,
+    lefts: &[Pixels],
+    place: impl Fn(Pixels) -> Pixels,
+    between: Range<Pixels>,
+    mirrored: bool,
+    scale: f32,
+    height: Pixels,
+    name: impl Fn(usize) -> String,
+    cx: &Context<Stage>,
+) -> Vec<AnyElement> {
+    let columns = lefts.windows(2).enumerate();
+    columns
+        .map(|(column, edges)| (column, edges[1] - edges[0], place(edges[1])))
+        .filter(|(.., x)| (between.start..=between.end).contains(x))
+        .map(|(column, width, x)| {
+            let choose =
+                move |width: Option<Pixels>, stage: &mut Stage, cx: &mut Context<Stage>| {
+                    stage.table.chosen.insert(column, width);
+                    cx.notify();
+                };
+            let (dragged, reset) = (cx.weak_entity(), cx.weak_entity());
+            let splitter = Splitter::new(
+                stage.id(&format!("column:{column}.resize")),
+                name(column),
+                width,
+                DRAGGED.start * scale,
+                DRAGGED.end * scale,
+            )
+            .on_resize(move |width, _, cx| {
+                let width = Some(width / scale);
+                dragged
+                    .update(cx, |stage, cx| choose(width, stage, cx))
+                    .ok();
+            })
+            .on_reset(move |_, cx| {
+                reset.update(cx, |stage, cx| choose(None, stage, cx)).ok();
+            });
+            div()
+                .absolute()
+                .top_0()
+                .h(height)
+                .left(x - metrics::RESIZE_ZONE / 2.)
+                .child(match mirrored {
+                    true => splitter.pane_after(),
+                    false => splitter,
+                })
+                .into_any_element()
+        })
+        .collect()
 }
 
 /// Says what somebody would miss who takes the grid for the whole sheet, or the source of a page for the page.
@@ -516,6 +774,10 @@ fn wheel(stage: &mut Stage, event: &ScrollEvent, window: &mut Window, cx: &mut C
         let rows = &mut stage.table.rows;
         let view = rows.handle.bounds().size;
         let distance = event.delta.pixel_delta(window.line_height(), view).y;
+        if distance == px(0.) {
+            // Sideways: that is for the columns.
+            return;
+        }
         let distance = distance / rows.height.max(px(1.));
         rows.scroll_by(f64::from(-distance));
         cx.stop_propagation();
@@ -551,6 +813,110 @@ mod tests {
         // It has been there.
         view.rows.count = 8_000;
         assert_eq!(view.top(true), 6_990.);
+    }
+
+    #[test]
+    fn columns_grow_and_take_the_room_that_is_free() {
+        let mut view = TableView::default();
+        let digit = 6.5;
+        let widths = |view: &TableView, room: f32| -> Vec<f32> {
+            let lefts = view.lefts(3, 1., px(digit), px(room));
+            lefts
+                .windows(2)
+                .map(|edges| (edges[1] - edges[0]).as_f32())
+                .collect()
+        };
+        assert!(view.grow(&[3, 7]));
+        // The third one was found later, and nothing is known of it.
+        assert_eq!(widths(&view, 900.), [48., 61., 67.]);
+        assert!(!view.grow(&[3, 7]) && !view.grow(&[1]));
+        assert!(view.grow(&[1, 11, 4]));
+        assert_eq!(widths(&view, 900.), [48., 86., 67.]);
+        // A long text has 320 pixels, and more only where nobody else needs them.
+        assert!(view.grow(&[0, 0, 100]));
+        assert_eq!(widths(&view, 100.), [48., 86., 320.]);
+        assert_eq!(widths(&view, 500.), [48., 86., 366.]);
+        assert_eq!(widths(&view, 2000.), [48., 86., 661.]);
+        // Two of them: the shorter one gets all it lacks, the other the rest.
+        assert!(view.grow(&[0, 60, 0]));
+        assert_eq!(widths(&view, 1000.), [48., 401., 551.]);
+        // Somebody drags the lines. A double click shows everything.
+        view.chosen.insert(1, Some(px(30.)));
+        view.chosen.insert(2, None);
+        assert_eq!(widths(&view, 100.), [48., 30., 661.]);
+        assert!(view.grow(&[0, 90, 0]));
+        assert_eq!(widths(&view, 100.), [48., 30., 661.]);
+    }
+
+    #[test]
+    fn the_first_column_on_the_screen_stays_when_columns_grow() {
+        let lefts = |lefts: [f32; 4]| lefts.map(px);
+        let (before, now) = (lefts([0., 50., 100., 200.]), lefts([0., 80., 150., 290.]));
+        let across = |view: &TableView| view.rows.handle.offset().x;
+        // At the start nothing moves.
+        let mut view = TableView::default();
+        view.stay(&before, &now, px(100.), None);
+        assert_eq!(across(&view), px(0.));
+        // 40 pixels of the second column can be seen, and then comes the third.
+        view.rows.handle.set_offset(point(px(-60.), px(-5.)));
+        view.stay(&before, &now, px(100.), None);
+        assert_eq!(view.rows.handle.offset(), point(px(-110.), px(-5.)));
+        // Nothing but the second one, without its first 10 pixels.
+        view.rows.handle.set_offset(point(px(-60.), px(0.)));
+        view.stay(&before, &now, px(30.), None);
+        assert_eq!(across(&view), px(-90.));
+        // The same in a sheet from right to left, in a pane of 100 pixels.
+        let mut view = TableView::default();
+        assert_eq!(view.scrolled_left(px(100.)), px(0.));
+        view.stay(&before, &now, px(100.), Some([px(100.), px(190.)]));
+        assert_eq!(across(&view), px(-190.));
+        assert_eq!(view.scrolled_left(px(190.)), px(0.));
+        view.rows.handle.set_offset(point(px(-130.), px(0.)));
+        let next = lefts([0., 80., 170., 310.]);
+        view.stay(&now, &next, px(100.), Some([px(190.), px(210.)]));
+        assert_eq!(view.scrolled_left(px(210.)), px(60.));
+        view.rows.handle.set_offset(point(px(-110.), px(0.)));
+        view.stay(&now, &next, px(100.), Some([px(210.), px(210.)]));
+        assert_eq!(view.scrolled_left(px(210.)), px(120.));
+    }
+
+    #[gpui::test]
+    fn a_number_is_whole_or_not_there(cx: &mut gpui::TestAppContext) {
+        let mut cx = cx.add_empty_window();
+        cx.update(|window, _| {
+            let shown = |text: &str, numeric, most: Pixels| {
+                let font = gpui::font("Segoe UI");
+                let text = text.to_owned().into();
+                let color = gpui::black();
+                let line = whole_or_marked(text, numeric, most, &font, px(12.), color, window);
+                (line.text.to_string(), line.width())
+            };
+            let all = px(10_000.);
+            for text in ["12346078.00", "-1,234.50", "24/12/2026 10:15", "12.50%"] {
+                let (whole, width) = shown(text, true, all);
+                assert_eq!(whole, text);
+                assert_eq!(shown(text, true, width).0, text);
+                for less in 1..width.as_f32() as u32 {
+                    let most = width - px(less as f32);
+                    let (marked, width) = shown(text, true, most);
+                    assert!(marked.bytes().all(|c| c == b'#'), "{marked}");
+                    assert!(width <= most || marked == "#");
+                }
+            }
+            let long = "Delivered to the back door";
+            let (whole, width) = shown(long, false, all);
+            assert_eq!(whole, long);
+            let (cut, less) = shown(long, false, width / 2.);
+            assert!(cut.ends_with(DOTS) && long.starts_with(cut.trim_end_matches(DOTS)));
+            assert!(cut.len() > 8 && less <= width / 2.);
+            // A Hebrew text loses its last letters, and the dots stand with them.
+            let hebrew = "חברת ההובלות של הצפון";
+            let (cut, _) = shown(hebrew, false, shown(hebrew, false, all).1 / 2.);
+            assert!(
+                cut.ends_with("…\u{200F}") && cut.starts_with("חברת"),
+                "{cut}"
+            );
+        });
     }
 
     #[test]

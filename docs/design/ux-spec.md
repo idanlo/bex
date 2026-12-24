@@ -452,6 +452,7 @@ Shows the focused item when one is selected. Terminal, Storage and Settings tabs
 | An archive | Its list of files |
 | A sheet of more than 100,000 rows | The first of them, and "First 100,000 rows" below |
 | A Word document with a table of more than 400,000 cells | The first rows of it, and "First 6,349 rows" below them, in the text. A row that holds more than a few pages of text has its cells cut, with "…" at the end |
+| A sheet or CSV file | A column is as wide as the widest cell of the rows seen so far, and up to 320 px while others need the room. It gets wider when rows with wider cells come into view, and what is at the start of the view stays where it is. A number or date that does not fit is shown as "####", never without its first or last digits, also where the edge of the view goes through its column; text ends with "…". Drag the line between two columns in the top row to resize, double-click it to fit |
 | An XLSX sheet saved right to left | Mirrored as in Excel: column A and the row numbers at the right, the sideways scroll bar starts at the right |
 | An Excel sheet with charts or pictures on it | Its cells, and "Charts are not shown.", "Pictures are not shown." or "Charts and pictures are not shown." below. A chart that has a sheet of its own is said below every sheet |
 | A web page, on a PC without Microsoft Edge WebView2 (Windows 11 has it, Windows 10 not always) | Its source, and "The source of the page. Showing the page needs Microsoft Edge WebView2, which this PC doesn't have." below. If there is one that fails: "The source of the page. Microsoft Edge WebView2 didn't start or is too old to show the page." |
@@ -933,6 +934,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `preview.first_only`, `quicklook.first_only` | "First 100,000 rows" | `Label` | Text |
 | `preview.left_out`, `quicklook.left_out` | "Charts are not shown." | `Label` | Text |
 | `preview.no_browser`, `quicklook.no_browser` | The sentence below the source of a web page | `Label` | Text |
+| `preview.column:1.resize`, `quicklook.column:1.resize` | "Resize amount" in a CSV file, "Resize column B" in a sheet. Value: the width | `Splitter` | Separator |
 | **Menus** | | | |
 | `menu` | "Context menu", or the button's name | `Menu` | Menu |
 | `menu.open`, `menu.quicklook`, `menu.extracthere`, … | The item's text | `MenuItem` | MenuItem |
