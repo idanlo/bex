@@ -1,8 +1,9 @@
 # The Windows VMs: run and drive Bex
 
 Bex is **built on the Mac** (`tools/build-win`, see [`../architecture.md`](../architecture.md) section 9) and run in
-Windows 11 ARM64 VMs (24H2, build 26100) under VMPal, driven through the `mcp__vmpal__*` tools. There are four
-identical VMs, called lanes. Take one with `tools/vm/lane acquire`, which prints its id, and give it back with
+Windows 11 ARM64 VMs (24H2, build 26100) under VMPal, driven through the `mcp__vmpal__*` tools. There are six
+VMs, called lanes: lane 1 is the person's own VM, and lanes 2 to 6 are copies of it for testing (5 and 6 since
+2026-12-24, with 4 GB of memory instead of 6). Take lane 1 only when no other is free, and change none of its settings. Take one with `tools/vm/lane acquire`, which prints its id, and give it back with
 `tools/vm/lane release <n>`. Never use a VM you have not acquired.
 
 Everything below was run on 2026-12-23 unless it says otherwise.
@@ -10,7 +11,7 @@ Everything below was run on 2026-12-23 unless it says otherwise.
 | | |
 | --- | --- |
 | VM id | Whatever `tools/vm/lane acquire` printed (pass it as `vm` to every tool) |
-| Hardware | 4 vCPU, 6 GB, 1440x900 at 100% and 120 Hz, "VMPal VirtIO GPU 3D" (Direct3D feature level 12_1) |
+| Hardware | 4 vCPU, 6 GB (lanes 5 and 6: 4 GB), 1440x900 at 100% and 120 Hz, "VMPal VirtIO GPU 3D" (Direct3D feature level 12_1) |
 | `Z:\bex-out\<stage>\` | What `tools/build-win` staged on the Mac (`~/.cache/bex/out/<stage>/`), read-only |
 | `Z:\bex\tools\vm\run.ps1` | Starts a staged build: copies it to `C:\dev\run\<stage>`, empty data folder, launches it |
 | `C:\dev\launch.ps1` | What `run.ps1` uses to start a GUI app on the desktop (below) |
@@ -96,10 +97,10 @@ The exe cannot be relinked while it runs, so kill it before building.
 
 ## Clipboard and locks
 
-- **Lanes 2, 3 and 4 do not share their clipboard with the Mac, and that stays so**: leave the setting off, it is not
+- **Lanes 2 to 6 do not share their clipboard with the Mac, and that stays so**: leave the setting off, it is not
   something to clean up. With it on, a copy in one VM reaches the Mac, where somebody works, and from there the other
   VMs. Lane 1 is the person's own VM and does share its clipboard: run tests that copy, cut or read the clipboard on
-  lane 2, 3 or 4 (`tools/vm/lane acquire --lane <n>`), and do not change lane 1's settings.
+  lanes 2 to 6 (`tools/vm/lane acquire --lane <n>`), and do not change lane 1's settings.
 - A lane's lock counts as abandoned after 15 minutes, and somebody else takes it. During a longer run call
   `tools/vm/lane touch <n>` every few minutes, and look at `tools/vm/lane status` before you clean up: by then the VM can
   be somebody else's. Stop only the processes you started, by id, not every `bex-cli.exe`.
