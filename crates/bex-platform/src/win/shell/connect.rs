@@ -15,6 +15,7 @@ use windows::{
             WNetConnectionDialog,
         },
         Storage::FileSystem::GetLogicalDrives,
+        UI::WindowsAndMessaging::SetForegroundWindow,
     },
     core::{PCWSTR, PWSTR},
 };
@@ -67,6 +68,7 @@ pub fn sign_in(owner: Owner, place: &LocalPath) -> Result<()> {
             CONNECT_INTERACTIVE | CONNECT_PROMPT,
         )
     };
+    back_to(owner);
     match result {
         ERROR_ALREADY_ASSIGNED => Ok(()),
         result => done(result),
@@ -78,7 +80,9 @@ pub fn map_drive(owner: Owner) -> Result<()> {
     /// The window was closed without mapping anything.
     const CLOSED: WIN32_ERROR = WIN32_ERROR(u32::MAX);
     // SAFETY: shows a window, and returns when it is closed.
-    match unsafe { WNetConnectionDialog(window(owner), RESOURCETYPE_DISK.0) } {
+    let result = unsafe { WNetConnectionDialog(window(owner), RESOURCETYPE_DISK.0) };
+    back_to(owner);
+    match result {
         CLOSED => Err(Error::new(ErrorKind::Cancelled)),
         result => done(result),
     }
@@ -90,6 +94,15 @@ pub fn disconnect(drive: &LocalPath, anyway: bool) -> Result<()> {
     let name = wide(&format!("{letter}:"));
     // SAFETY: the text ends with a zero and lives until the call returns.
     done(unsafe { WNetCancelConnection2W(pcwstr(&name), CONNECT_UPDATE_PROFILE, anyway) })
+}
+
+/// Windows' window belongs to another thread than ours, and when it closes the desktop gets the keyboard instead of Bex:
+/// what is typed next would open something there.
+fn back_to(owner: Owner) {
+    if let Some(window) = window_or_none(owner) {
+        // SAFETY: only names the window. If it is gone by now, nothing happens.
+        let _ = unsafe { SetForegroundWindow(window) };
+    }
 }
 
 fn done(result: WIN32_ERROR) -> Result<()> {
