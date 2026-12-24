@@ -74,10 +74,9 @@ fn settings() -> windows::core::Result<Look> {
 }
 
 fn caret_blink() -> Option<Duration> {
-    const NEVER: u32 = u32::MAX;
-    // SAFETY: takes nothing, and only reads a setting of the session.
+    // SAFETY: takes nothing and only reads a setting of the session.
     match unsafe { GetCaretBlinkTime() } {
-        0 | NEVER => None,
+        0 | u32::MAX => None,
         milliseconds => Some(Duration::from_millis(milliseconds.into())),
     }
 }

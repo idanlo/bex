@@ -1,69 +1,64 @@
-//! One of each engine, made before the first window.
+//! One of each service, made before the first window.
 //!
-//! The crates with a window get theirs from here through their `init`. `docs/building-on-the-foundation.md` shows how
-//! each engine is used.
+//! This is the only place that knows how the engines are put together. A feature crate takes what it needs as parameters
+//! of its `init`.
+
+use std::path::PathBuf;
 
 use bex_archive::Archives;
 use bex_core::{backend::Backends, dir::DirEngine};
 use bex_ops::{Engine, Setup};
-use bex_platform::Services;
 use bex_s3::S3;
-use bex_settings::{Connections, DataFolder, Store};
+use bex_settings::{Connections, Store};
 
-/// Everything that works without a window, wired together. Cheap to clone: the clones are the same engines.
-///
-/// Settings and window state are not here. They belong to `bex-workbench`.
+/// What the features get. Cheap to clone: the clones are the same engines.
 #[derive(Clone)]
 #[cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "taken by the crates with a window, which are merged after the engines"
+        reason = "the features that take the other engines are merged after them"
     )
 )]
-pub struct Engines {
-    /// What Windows does for us.
-    pub services: Services,
-    /// Opens any location: disks and shares, the inside of archives, S3.
+pub struct Services {
+    /// Windows.
+    pub platform: bex_platform::Services,
+    /// Opens any place: disks and shares, the inside of archives, S3.
     pub backends: Backends,
-    /// Archives, and passwords for them.
+    /// Opens folders and keeps them in order.
+    pub folders: DirEngine,
+    /// Copies, moves, deletes and undoes.
+    pub operations: Engine,
+    /// Extracts and makes archives, and keeps their passwords.
     pub archives: Archives,
     /// S3 with the saved connections.
     pub s3: S3,
-    /// The saved S3 connections.
+    /// Those connections, to change them.
     pub connections: Store<Connections>,
-    /// Lists folders, sorts and filters them, and keeps them up to date.
-    pub dirs: DirEngine,
-    /// Copies, moves, deletes and undoes.
-    pub ops: Engine,
 }
 
-impl Engines {
-    /// Blocks for the time of reading one small file. Starts no thread and asks nothing of Windows.
-    pub fn new(folder: &DataFolder) -> Self {
-        let services = Services::new();
+impl Services {
+    /// Asks nothing of Windows, touches no disk and starts no thread. `journal` is the folder for undoing.
+    pub fn new(
+        platform: bex_platform::Services,
+        connections: Store<Connections>,
+        journal: PathBuf,
+    ) -> Self {
         let backends = Backends::new();
         bex_platform::register_disks(&backends);
-        let archives = Archives::new(services.places.clone());
+        let archives = Archives::new(platform.places.clone());
         archives.register(&backends);
-        let connections = folder.store::<Connections>();
-        let s3 = S3::new(connections.clone(), services.secrets.clone());
+        let s3 = S3::new(connections.clone(), platform.secrets.clone());
         s3.register(&backends);
-        let journal = Some(folder.journal());
         Self {
-            dirs: DirEngine::new(backends.clone(), services.sort_keyer.clone()),
-            ops: Engine::new(Setup::new(backends.clone(), &services, journal)),
-            services,
+            folders: DirEngine::new(backends.clone(), platform.sort_keyer.clone()),
+            operations: Engine::new(Setup::new(backends.clone(), &platform, Some(journal))),
+            platform,
             backends,
             archives,
             s3,
             connections,
         }
-    }
-
-    /// Writes what is not on the disk yet, and waits for it. For the end of Bex.
-    pub fn flush(&self) {
-        self.connections.flush();
     }
 }
 
@@ -81,8 +76,8 @@ mod tests {
 
     use super::*;
 
-    /// A copy that `ops` makes, listed by `dirs`; a zip of it, listed through `backends`; and an S3 location, which asks
-    /// for a connection and not for a backend.
+    /// A copy that `operations` makes, listed by `folders`; a zip of it, listed through `backends`; and an S3 location,
+    /// which asks for a connection and not for a backend.
     #[test]
     fn every_engine_answers() {
         let folder = tempfile::tempdir().unwrap();
@@ -91,20 +86,24 @@ mod tests {
         fs::create_dir(folder.path().join("in")).unwrap();
         fs::create_dir(folder.path().join("out")).unwrap();
         fs::write(folder.path().join("in/report.txt"), "text").unwrap();
-        let engines = Engines::new(&DataFolder::at(folder.path().join("data")));
+        let services = Services::new(
+            bex_platform::Services::fallback(),
+            Store::in_memory(Connections::default()),
+            folder.path().join("journal"),
+        );
 
-        let job = engines
-            .ops
+        let job = services
+            .operations
             .start(Request::copy([at("in/report.txt")], at("out")));
         assert!(job.wait_for(Duration::from_secs(20)).is_over());
         assert_eq!(job.status().phase, Phase::Finished);
-        assert_eq!(names(&engines, at("out")), ["report.txt"]);
+        assert_eq!(names(&services, at("out")), ["report.txt"]);
 
         let zip = path("out.zip");
-        engines
+        services
             .archives
             .create_zip(
-                &engines.backends,
+                &services.backends,
                 &[at("out")],
                 &zip,
                 &Default::default(),
@@ -112,22 +111,21 @@ mod tests {
             )
             .unwrap();
         let inside = Location::Local(zip).enter_archive();
-        assert_eq!(names(&engines, inside), ["out"]);
+        assert_eq!(names(&services, inside), ["out"]);
 
         let nowhere = Location::parse("s3://nobody-has-this/").unwrap();
-        assert!(engines.s3.connections().connections.is_empty());
-        let error = engines.backends.for_location(&nowhere).err().unwrap();
+        assert!(services.s3.connections() == services.connections.get());
+        let error = services.backends.for_location(&nowhere).err().unwrap();
         assert!(
             error.to_string().contains("no saved S3 location"),
             "{error}"
         );
-        engines.flush();
     }
 
-    fn names(engines: &Engines, at: Location) -> Vec<String> {
+    fn names(services: &Services, at: Location) -> Vec<String> {
         let (tell, told) = channel();
-        let dir = engines
-            .dirs
+        let dir = services
+            .folders
             .open(at, ViewOptions::default(), move || _ = tell.send(()));
         while *dir.snapshot().state() == LoadState::Loading {
             told.recv_timeout(Duration::from_secs(20)).unwrap();

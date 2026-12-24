@@ -61,8 +61,8 @@ pub struct Look {
     pub transparency: bool,
     /// "Text size", from 1.0 to 2.25.
     pub text_scale: f32,
-    /// How long a text caret stays on, and off. `None` when it must not blink. Windows doesn't announce changes of it:
-    /// they are noticed together with the next change of something else.
+    /// How long the text caret shows and then hides. `None`: it doesn't blink. Windows has no event for this one, so it
+    /// is right again after another change or the next start.
     pub caret_blink: Option<Duration>,
 }
 
@@ -74,6 +74,6 @@ pub trait System: Send + Sync {
     /// Energy saver is on: stop optional work such as thumbnails and indexing. Quick.
     fn battery_saver(&self) -> bool;
 
-    /// Calls back when anything in [`Look`] or [`battery_saver`](Self::battery_saver) changes.
+    /// Calls back when anything in [`Look`] or [`battery_saver`](Self::battery_saver) changes. Returns at once.
     fn on_change(&self, changed: Changed) -> Result<Registration>;
 }
