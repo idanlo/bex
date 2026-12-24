@@ -205,7 +205,11 @@ pub fn computer(data: &Path) -> Vec<Fact> {
     add("Disk under the test data", disk(data));
     let build = text(HKEY_LOCAL_MACHINE, VERSION, w!("CurrentBuild")).unwrap_or_default();
     let patch = number(HKEY_LOCAL_MACHINE, VERSION, w!("UBR")).unwrap_or(0);
-    let release = text(HKEY_LOCAL_MACHINE, VERSION, w!("DisplayVersion")).unwrap_or_default();
+    // The first one is there from 20H2 on.
+    let release = [w!("DisplayVersion"), w!("ReleaseId")]
+        .into_iter()
+        .find_map(|name| text(HKEY_LOCAL_MACHINE, VERSION, name))
+        .unwrap_or_default();
     let edition = text(HKEY_LOCAL_MACHINE, VERSION, w!("EditionID")).unwrap_or_default();
     // Windows 11 still calls itself Windows 10 in here.
     let windows = if build.parse::<u32>().unwrap_or(0) >= 22_000 {
@@ -437,6 +441,16 @@ fn power() -> String {
     } else {
         w!("ActiveOverlayAcPowerScheme")
     };
+    let plan = text(HKEY_LOCAL_MACHINE, key, w!("ActivePowerScheme")).unwrap_or_default();
+    let (plan, has_modes) = match plan.to_lowercase().as_str() {
+        "381b4222-f694-41f0-9685-ff5bb260df2e" => ("Balanced", true),
+        "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c" => ("High performance", false),
+        "a1841308-3541-4fab-bc81-f71556f20b4a" => ("Power saver", false),
+        "e9a42b02-d5df-448d-aa00-03f14749eb61" => ("Ultimate performance", false),
+        "" => ("unknown", true),
+        // Often made from Balanced by the maker of the PC or by the company, and then the mode counts.
+        _ => ("one that Windows does not come with", true),
+    };
     let mode = match text(HKEY_LOCAL_MACHINE, key, name)
         .unwrap_or_default()
         .to_lowercase()
@@ -453,7 +467,12 @@ fn power() -> String {
     } else {
         "on mains"
     };
-    format!("{supply}, power mode: {mode}")
+    // The mode is a slider within the plan Balanced. With the others Windows keeps it but does not follow it.
+    if has_modes {
+        format!("{supply}, power plan: {plan}, power mode: {mode}")
+    } else {
+        format!("{supply}, power plan: {plan}")
+    }
 }
 
 /// What Windows' own security centre says. It names no product, and neither does this.
@@ -518,13 +537,33 @@ pub fn version(file: &Path) -> Option<String> {
         }
         let info = &*at.cast::<VS_FIXEDFILEINFO>();
         let (high, low) = (info.dwFileVersionMS, info.dwFileVersionLS);
+        let mut first = (high >> 16, high & 0xffff);
+        // Of its own files Windows says 6.2, the number of Windows 8, to a program that does not name Windows 10 in a
+        // manifest. Only these two numbers are changed, and there was no 6.2 with a build above 9200.
+        if first == (6, 2) && low >> 16 >= 10_240 {
+            first = (10, 0);
+        }
         Some(format!(
             "{}.{}.{}.{}",
-            high >> 16,
-            high & 0xffff,
+            first.0,
+            first.1,
             low >> 16,
             low & 0xffff
         ))
+    }
+}
+
+/// Explorer's version, with a word about the number that is not the one of the Windows it belongs to.
+pub fn explorer_version(file: &Path) -> String {
+    let version = version(file).unwrap_or_else(|| "unknown".into());
+    let build = text(HKEY_LOCAL_MACHINE, VERSION, w!("CurrentBuild")).unwrap_or_default();
+    if version.starts_with("10.0.19041.") && build != "19041" {
+        format!(
+            "{version} (the version of explorer.exe; from 2004 to 22H2 the files of Windows 10 all say 19041, whatever \
+             the build of Windows is)"
+        )
+    } else {
+        version
     }
 }
 

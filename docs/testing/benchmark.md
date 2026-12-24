@@ -30,7 +30,8 @@ The kit compares **Bex**, **File Explorer** and, if the person names them, other
    engines of that table get four counted runs, and the table says so. A quick run (`--quick`) has four counted runs for
    everything, smaller files and no folder of 10,000 files. It says so at the top and is not for publishing. A row whose
    highest run is more than one and a half times its lowest is marked "unsteady". The short table at the top of the results
-   names no winner when a row is unsteady or when the ranges of two programs overlap.
+   names no winner when the ranges of two programs overlap. When a row is unsteady it can say who was lower in every run,
+   but that no number should be quoted.
 5. **Every scenario is in the results**, also where Bex is slower and where a program failed. A failed run is written as
    "failed" with the reason and never left out silently. If one part can't be measured at all, that is written too and the
    others still have their turn.
@@ -65,6 +66,11 @@ than the measured, the run has failed and no picture of it is kept.
 - **Settled** is the last copy that differed, after which nothing changed for 1,000 ms. These 1,000 ms are not in the number.
   For a start this is called "last change", because it is mostly the end of the fade, an animation of Windows, and not of the
   program's work.
+- **A list that only seemed settled.** A program could put its list in order after more than a second of rest, and its
+  time would then be too low. So in the first two rounds the kit looks once more two seconds later: if more than one pixel in
+  a hundred has changed, the run has failed. In the rounds after that every run has to end with the picture that was there at
+  that second look (for starts and for opening folders). A list that still changes after 30 seconds is a failed run too, and
+  no key or click is sent while something still moves. Other programs than Bex and Explorer get no second look.
 - A time is taken when a copy is complete, so it can be too large by one look. It can also be too small by about one picture:
   the copy is what Windows has put together, a moment before the display shows it. The table has the usual time between two
   looks and the longest one of the scenario ("looked every"), and a "±" beside every time under 100 ms. Differences smaller
@@ -135,12 +141,18 @@ such readings would measure the kit. Explorer is therefore read once in a run of
 window, and then with its first one, which shows the 100,000 files. The results have the whole process and the growth. Neither
 is the "true" memory of one window. Whoever wants more readings restarts the PC and runs the kit again.
 
+The private part of the memory is the number in Task Manager. Windows 10 says it only in 22H2 with the update of
+September 2023, and in 1809 not at all. The kit looks at what Windows has filled in, and where the number is missing the
+table says "not available on this Windows" for every program. The memory that Windows has promised a program ("committed") is
+known everywhere and stands in the short table then.
+
 Memory on the graphics card is in neither number. On many PCs it is ordinary memory. Bex draws everything through Direct3D, so
 its true use is higher than its number.
 
 For the processor time there is a row with Explorer's process while Bex's window is in front of Explorer's, and a note with what
-the process did before the kit had opened any window. If a person has set "Launch
-folder windows in a separate process", the process is the one that the window lives in. Bex is one program with one window,
+the process of the desktop did before the kit had opened any window. If a person has set "Launch folder windows in a separate
+process", the process is the one that the window lives in, and "more than before" says that it can't be compared: that
+process was not there before. Bex is one program with one window,
 and everything it starts itself is counted.
 
 ## The test data
@@ -167,9 +179,16 @@ The antivirus of the PC stays as it is, as it would be for a person.
   seconds. That is in every idle number from such a VM, so none of them should be quoted.
 - **Only what is named here** was compared. A folder of pictures, a slow server, a hard disk or a busy PC can turn out differently.
 
+## Windows 10
+
+The kit uses nothing that Windows 10 1809 lacks, but it was tried on Windows 11 only. What is known to differ: the private
+memory (above); Explorer's file has the version 10.0.19041 on every Windows 10 from 2004 to 22H2; `tar.exe`, which makes the
+zips that are extracted, is an older one, so the zip tables of a PC with Windows 10 and one with Windows 11 are not about the
+same zip; and the console stops a program when somebody clicks in its text, which the kit turns off while it runs.
+
 ## Repeating a run
 
-The kit is a folder with `BexBench.exe`, `Run benchmark.cmd` and `README.txt`; `bex.exe` is copied into it. A normal run takes
+The kit is a folder with `BexBench.exe`, `Run benchmark.cmd`, `Quick look.cmd` and `README.txt`; `bex.exe` is copied into it. A normal run takes
 15 to 20 minutes. `BexBench.exe --help` lists the options. The versions and SHA-256 sums of `bex.exe` and of the kit are
 in the results.
 

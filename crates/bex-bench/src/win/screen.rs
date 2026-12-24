@@ -112,6 +112,8 @@ pub struct Seen {
     pub every: f64,
     /// The longest time without a look.
     pub longest: f64,
+    /// It came to rest. If not, the last change is only the one before the kit gave up.
+    pub is_settled: bool,
     width: usize,
 }
 
@@ -209,6 +211,7 @@ fn follow(
     let area = camera.area;
     let (mut changes, mut gaps) = (Vec::<Change>::new(), Vec::new());
     let (mut before, mut changed) = (Instant::now(), None);
+    let mut is_settled = false;
     loop {
         stop::check()?;
         let picture = camera.take()?;
@@ -232,6 +235,7 @@ fn follow(
         }
         let good = !until.filled || changes.last().is_some_and(|change| change.filled);
         if good && changed.is_some_and(|at| now - at >= until.quiet) {
+            is_settled = true;
             break;
         }
         if now - start >= until.most {
@@ -242,6 +246,7 @@ fn follow(
     Ok(Seen {
         every: gaps.get(gaps.len() / 2).copied().unwrap_or(0.0),
         longest: gaps.last().copied().unwrap_or(0.0),
+        is_settled,
         width: area.w as usize,
         changes,
     })

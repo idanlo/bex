@@ -14,6 +14,13 @@ SOURCE="crates/bex-bench/kit"
 BEX_BENCH_COMMIT="$(git rev-parse --short=12 HEAD)"
 [ -z "$(git status --porcelain -uno)" ] || BEX_BENCH_COMMIT="$BEX_BENCH_COMMIT with changes"
 export BEX_BENCH_COMMIT
+# The licences of the libraries inside. Bex's own list has them all as long as the kit uses nothing that Bex does not.
+NOTICES="crates/bex-app/resources/third-party-notices.txt"
+crates_of() {
+  cargo tree --locked "$@" --target x86_64-pc-windows-msvc -e normal,build --prefix none -f '{p}' | awk '{print $1, $2}' | sort -u
+}
+OTHERS="$(comm -23 <(crates_of -p bex-bench) <(crates_of -p bex-app -p bex-cli) | grep -v '^bex-bench ' || true)"
+[ -z "$OTHERS" ] || { printf 'bench-kit: not in %s:\n%s\n' "$NOTICES" "$OTHERS" >&2; exit 1; }
 PACK=""
 if [ "${1:-}" = --pack ]; then PACK=1; shift; fi
 for KIND in ${1:-x64 arm64}; do
@@ -35,6 +42,7 @@ for KIND in ${1:-x64 arm64}; do
     sed 's/$/\r/' "$SOURCE/$FILE" > "$TO/$FILE"
   done
   sed 's/$/\r/' docs/testing/benchmark.md > "$TO/Method.txt"
+  sed 's/$/\r/' "$NOTICES" > "$TO/Third-party notices.txt"
   if [ "$KIND" = x64 ]; then
     python3 -I - "$TO/BexBench.exe" "$HOME" <<'CHECK'
 import os, re, struct, sys

@@ -19,7 +19,9 @@ use windows::{
                 JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation,
                 QueryInformationJobObject, SetInformationJobObject,
             },
-            ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2},
+            ProcessStatus::{
+                GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX, PROCESS_MEMORY_COUNTERS_EX2,
+            },
             Threading::*,
             WindowsProgramming::{QueryProcessCycleTime, QueryThreadCycleTime},
         },
@@ -362,8 +364,8 @@ fn quoted(word: Vec<u16>) -> Vec<u16> {
 pub struct Memory {
     /// In memory now, with what they share with other programs.
     pub working_set: u64,
-    /// The part of it that is theirs alone. The number in Task Manager.
-    pub private: u64,
+    /// The part of it that is theirs alone. The number in Task Manager. Not every Windows says it.
+    pub private: Option<u64>,
     /// What Windows has promised them, in memory or not.
     pub committed: u64,
 }
@@ -375,20 +377,38 @@ fn open(id: u32) -> Option<Owned> {
         .map(Owned)
 }
 
-pub fn memory(ids: &[u32]) -> Memory {
-    let mut all = Memory::default();
+/// Nothing when Windows says nothing about any of them.
+///
+/// The private part is new: Windows 10 has it only in 22H2 with the update of September 2023, and 1809 never got it. An
+/// older Windows fills in what it knows, writes that smaller size into `cb`, and calls it a success.
+pub fn memory(ids: &[u32]) -> Option<Memory> {
+    let mut all: Option<Memory> = None;
+    let new = size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+    let size = if super::pretends("old memory") {
+        size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32
+    } else {
+        new
+    };
     for process in ids.iter().filter_map(|id| open(*id)) {
         let mut counters = PROCESS_MEMORY_COUNTERS_EX2 {
-            cb: size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
+            cb: size,
             ..Default::default()
         };
         // SAFETY: the longer structure starts with the shorter one, and its size says which one it is.
         if unsafe { GetProcessMemoryInfo(process.0, (&raw mut counters).cast(), counters.cb) }
             .is_ok()
         {
-            all.working_set += counters.WorkingSetSize as u64;
-            all.private += counters.PrivateWorkingSetSize as u64;
-            all.committed += counters.PrivateUsage as u64;
+            let private = counters.PrivateWorkingSetSize as u64;
+            let private = (counters.cb >= new && private > 0).then_some(private);
+            let before = all.unwrap_or(Memory {
+                private: Some(0),
+                ..Memory::default()
+            });
+            all = Some(Memory {
+                working_set: before.working_set + counters.WorkingSetSize as u64,
+                private: before.private.zip(private).map(|(a, b)| a + b),
+                committed: before.committed + counters.PrivateUsage as u64,
+            });
         }
     }
     all

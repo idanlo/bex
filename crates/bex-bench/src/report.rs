@@ -88,6 +88,8 @@ pub struct Row {
     pub highest: Option<f64>,
     /// Why runs have no number.
     pub failed: Vec<String>,
+    /// Why there can't be a number on this PC. No run failed then.
+    pub missing: Option<String>,
     /// Milliseconds between two looks at the screen, in the middle of all runs.
     pub looked_every: Option<f64>,
     /// The longest time between two looks in any run.
@@ -133,6 +135,20 @@ impl Row {
         self.failed.push(why.into());
     }
 
+    /// This number does not exist on this PC.
+    pub fn is_missing(&mut self, why: &str) {
+        self.missing = Some(why.into());
+    }
+
+    /// What stands in place of the median when there is none.
+    fn without_number(&self) -> String {
+        match (&self.missing, self.failed.first()) {
+            (Some(why), _) => why.clone(),
+            (None, Some(why)) => format!("failed: {why}"),
+            (None, None) => "-".into(),
+        }
+    }
+
     /// The runs differ too much for their middle to say anything: the highest is more than one and a half times the
     /// lowest, beyond what two looks at the screen explain.
     fn is_unsteady(&self) -> bool {
@@ -160,15 +176,22 @@ fn verdict(bex: &Row, explorer: &Row) -> &'static str {
     let (Some(a), Some(b)) = (bex.median, explorer.median) else {
         return "failed, see below";
     };
-    if bex.is_unsteady() || explorer.is_unsteady() {
-        return "too unsteady to compare";
-    }
     let range = |row: &Row| (row.lowest.unwrap_or(0.0), row.highest.unwrap_or(0.0));
     let ((low, high), (other_low, other_high)) = (range(bex), range(explorer));
     let look = bex
         .looked_every
         .unwrap_or(0.0)
         .max(explorer.looked_every.unwrap_or(0.0));
+    if bex.is_unsteady() || explorer.is_unsteady() {
+        // The numbers jump about, but who was faster may be plain all the same.
+        return if high + look < other_low {
+            "Bex lower in every run, but unsteady: quote no number"
+        } else if other_high + look < low {
+            "File Explorer lower in every run, but unsteady: quote no number"
+        } else {
+            "too unsteady to compare"
+        };
+    }
     if low <= other_high && other_low <= high {
         "the ranges overlap: no clear difference"
     } else if (a - b).abs() < look {
@@ -296,10 +319,12 @@ impl Report {
                 let mut rows = scenario.rows.iter();
                 rows.find(|row| row.program == *program && row.what == *what)
             };
-            let number = |row: &Row| {
-                row.median.map_or("failed".into(), |median| {
+            let number = |row: &Row| match (row.median, &row.missing) {
+                (Some(median), _) => {
                     format!("{}{} {}", show(median), row.about(), scenario.unit.name())
-                })
+                }
+                (None, Some(why)) => cell(why),
+                (None, None) => "failed".into(),
             };
             for line in &scenario.summary {
                 let (bex, explorer) = (find(&line.bex), find(&line.explorer));
@@ -357,8 +382,7 @@ impl Scenario {
                     row.about(),
                     if row.is_unsteady() { " unsteady" } else { "" }
                 ),
-                None if row.failed.is_empty() => "-".into(),
-                None => format!("failed: {}", cell(&row.failed[0])),
+                None => cell(&row.without_number()),
             };
             let _ = writeln!(
                 out,
@@ -534,6 +558,38 @@ mod tests {
     }
 
     #[test]
+    fn a_number_that_this_windows_does_not_have_is_no_zero() {
+        let mut scenario = Scenario {
+            title: "Memory".into(),
+            unit: Unit::Megabytes,
+            ..Scenario::default()
+        };
+        let why = "not available on this Windows";
+        for program in ["Bex", "File Explorer"] {
+            scenario.row(program, "private").is_missing(why);
+        }
+        scenario.summary.push(Line {
+            task: "Private memory".into(),
+            bex: ("Bex".into(), "private".into()),
+            explorer: ("File Explorer".into(), "private".into()),
+        });
+        let report = Report {
+            scenarios: vec![scenario],
+            ..Report::default()
+        };
+        let text = report.to_markdown();
+        assert!(
+            text.contains(&format!("| Private memory | {why} | {why} |")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("| Bex | private | {why} | - |")),
+            "{text}"
+        );
+        assert!(!text.contains("0.0") && !text.contains("failed:"), "{text}");
+    }
+
+    #[test]
     fn the_short_table_claims_no_more_than_the_runs() {
         let row = |values: &[f64]| {
             let mut row = Row::new("x", "y");
@@ -550,7 +606,14 @@ mod tests {
         assert_eq!(verdict(&steady, &row(&[200.0, 210.0])), "Bex lower");
         assert_eq!(verdict(&steady, &row(&[50.0, 55.0])), "File Explorer lower");
         assert!(verdict(&steady, &row(&[108.0, 120.0])).contains("overlap"));
-        assert!(verdict(&steady, &row(&[200.0, 900.0])).contains("unsteady"));
+        assert_eq!(
+            verdict(&steady, &row(&[200.0, 900.0])),
+            "Bex lower in every run, but unsteady: quote no number"
+        );
+        assert_eq!(
+            verdict(&steady, &row(&[108.0, 900.0])),
+            "too unsteady to compare"
+        );
         assert!(verdict(&steady, &row(&[])).contains("failed"));
         let mut short = row(&[18.0, 19.0]);
         short.looked(16.7, 30.0);

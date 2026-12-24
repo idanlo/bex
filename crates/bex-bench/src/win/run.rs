@@ -1,6 +1,7 @@
 //! A run: makes the data, measures the parts in turn, writes the results, cleans up.
 
 use std::{
+    collections::HashMap,
     ffi::OsString,
     fs::{self, File},
     io::{self, Read},
@@ -21,6 +22,7 @@ use windows::Win32::{
 };
 
 use super::{
+    console,
     desktop::{self, Sheet, Window},
     engines,
     explorer::{self, Column, List},
@@ -42,6 +44,11 @@ const FOLDERS: [&str; 3] = ["a 1000 files", "b 10000 files", "c 100000 files"];
 /// So long without a change means that a list is settled.
 const QUIET: Duration = Duration::from_millis(1000);
 const PATIENCE: Duration = Duration::from_secs(30);
+/// How much later the kit looks once more, whether a settled list really was one.
+const LATER: Duration = Duration::from_secs(2);
+/// Two pictures of the same list: up to this part of the pixels may differ (a frame around a row, a new icon). A list in
+/// another order differs in more.
+const SAME_LIST: f64 = 0.01;
 /// If one engine takes longer than this for a single run, all of them get four counted runs instead of eight.
 const SLOW: f64 = 20_000.0;
 const TOO_LONG: &str = "it did not finish in four minutes";
@@ -56,6 +63,8 @@ const COMMIT: &str = match option_env!("BEX_BENCH_COMMIT") {
 };
 
 pub fn main(options: Options) -> ExitCode {
+    // Before the first line is printed: from then on a click could stop it.
+    let steady = console::Steady::new();
     // SAFETY: the first calls of the process: how it sees pixels, and COM for this thread.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -73,6 +82,7 @@ pub fn main(options: Options) -> ExitCode {
             1
         }
     };
+    drop(steady);
     stop::cleaned();
     if facts::owns_console() {
         println!("\nPress Enter to close this window.");
@@ -97,6 +107,7 @@ fn run(options: &Options) -> Result<(), Fail> {
     };
     let share = options.share.as_ref().map(|folder| folder.join("BexBench"));
     let keep = ["results"];
+    let _parents = Parents::of([Some(&folder), share.as_ref()]);
     if options.clean {
         for folder in [Some(&folder), share.as_ref()]
             .into_iter()
@@ -161,6 +172,28 @@ fn run(options: &Options) -> Result<(), Fail> {
     removed.and(share_removed)?;
     println!("Done.");
     Ok(())
+}
+
+/// Folders that were not there yet when the kit was given a place in them. Dropping this removes them again, if nothing
+/// is in them.
+struct Parents(Vec<PathBuf>);
+
+impl Parents {
+    fn of<const N: usize>(folders: [Option<&PathBuf>; N]) -> Self {
+        let above = folders.into_iter().flatten().flat_map(|folder| {
+            let above = folder.ancestors().skip(1);
+            above.take_while(|folder| fs::symlink_metadata(folder).is_err())
+        });
+        Self(above.map(PathBuf::from).collect())
+    }
+}
+
+impl Drop for Parents {
+    fn drop(&mut self) {
+        for folder in &self.0 {
+            let _ = fs::remove_dir(folder);
+        }
+    }
 }
 
 /// Who is measured.
@@ -244,6 +277,8 @@ struct Bench<'a> {
     busy: f64,
     /// Whether somebody listened to accessibility events, and whether there was a screen reader, before the run.
     listeners: (bool, bool),
+    /// How the list of a program looks at rest, by program and folder, as it was after the second look.
+    at_rest: HashMap<String, Vec<u32>>,
 }
 
 impl<'a> Bench<'a> {
@@ -348,6 +383,7 @@ impl<'a> Bench<'a> {
             alone: None,
             busy: 0.0,
             listeners: facts::listeners(),
+            at_rest: HashMap::new(),
         })
     }
 
@@ -527,7 +563,17 @@ impl<'a> Bench<'a> {
         let bex_version = version(bex);
         let mut facts = vec![
             Fact::new("Bex", format!("{bex_version}, SHA-256 {}", sha256(bex)?)),
-            Fact::new("File Explorer", version(&self.contenders[1].exe)),
+            Fact::new(
+                "File Explorer",
+                facts::explorer_version(&self.contenders[1].exe),
+            ),
+            Fact::new(
+                "Windows' tar.exe",
+                format!(
+                    "{}. It makes the zips that all programs extract",
+                    version(&process::system_folder().join("tar.exe"))
+                ),
+            ),
             Fact::new(
                 "This kit",
                 format!(
@@ -581,6 +627,12 @@ impl<'a> Bench<'a> {
         }
         .into();
         let warnings = &mut self.report.warnings;
+        if !super::pretended().is_empty() {
+            warnings.push(format!(
+                "This run was a test of the kit itself (BEX_BENCH_PRETEND={}). Its numbers and its failures are not real.",
+                super::pretended()
+            ));
+        }
         if self.options.quick {
             warnings.push(
                 "A quick run: four runs for each number instead of eight, smaller files, and no folder of 10,000 files. \
@@ -741,11 +793,7 @@ impl<'a> Bench<'a> {
             }
             Ok(())
         };
-        let until = Until {
-            quiet: QUIET,
-            most: PATIENCE,
-            filled: true,
-        };
+        let until = until_settled();
         // Nobody knows where a program that the kit does not know opens its window.
         let mut seen = if who.kind == Kind::Other {
             act()?;
@@ -782,6 +830,9 @@ impl<'a> Bench<'a> {
                 "no rows showed up in the watched part of the window in 30 seconds",
             ));
         }
+        if !seen.is_settled {
+            return Err(Fail::new(RESTLESS));
+        }
         if !seen.is_only_of(&[window, self.sheet.window()]) || !window.covers(watched) {
             return Err(Fail::new(COVERED));
         }
@@ -802,6 +853,63 @@ impl<'a> Bench<'a> {
             Ok(())
         } else {
             Err(Fail::new(PANE))
+        }
+    }
+
+    /// Whether the end that the kit saw was the end. A program can show a list and put it in order later, and if that takes
+    /// longer than the quiet after which the kit stops looking, the time is too low, in favour of that program. In the
+    /// first two rounds the kit looks again two seconds later. After that every run has to end with the same picture.
+    ///
+    /// `known` names what is always the same list. Without it, for sorting, there is only the second look.
+    fn look_again(
+        &mut self,
+        who: &Contender,
+        window: Window,
+        seen: &Seen,
+        round: usize,
+        known: Option<&str>,
+    ) -> Result<(), Fail> {
+        // Where the list of a program is that the kit does not know, only the one who looked knew.
+        let Some(last) = seen.changes.last().filter(|_| who.kind != Kind::Other) else {
+            return Ok(());
+        };
+        let known = known.map(|list| format!("{}, {list}", who.name));
+        if round < 2 {
+            rest(LATER)?;
+            let watched = self.watched(who);
+            let (now, _) = screen::look(watched)?;
+            if !window.covers(watched) {
+                return Err(Fail::new(COVERED));
+            }
+            let is_same = screen::difference(&last.picture, &now) <= SAME_LIST;
+            if let Some(known) = known {
+                self.at_rest.insert(known, now);
+            }
+            return if is_same {
+                Ok(())
+            } else {
+                Err(Fail::new(CAME_LATER))
+            };
+        }
+        let at_rest = known.and_then(|known| self.at_rest.get(&known));
+        match at_rest {
+            Some(at_rest) if screen::difference(at_rest, &last.picture) > SAME_LIST => {
+                Err(Fail::new(NOT_AT_REST))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Waits until nothing moves in the list of this program. An input that is sent earlier would measure what was still
+    /// going on.
+    fn quiet(&self, who: &Contender) -> Result<(), Fail> {
+        let (still, most) = (Duration::from_millis(300), Duration::from_secs(10));
+        if screen::settle(self.watched(who), still, most)? {
+            Ok(())
+        } else {
+            Err(Fail::new(
+                "the list did not come to rest in ten seconds, so nothing was sent to it",
+            ))
         }
     }
 
@@ -862,27 +970,34 @@ impl<'a> Bench<'a> {
         memory
             .notes
             .push(format!("{BEX} is a new program in every run."));
-        let line = |what: &str| Line {
-            task: format!("Private memory, {files} files open: {what}"),
-            bex: (BEX.into(), "private".into()),
-            explorer: (EXPLORER.into(), what.into()),
+        let line = |kind: &str, what: &str| Line {
+            task: format!("Memory, {files} files open: {kind}, {what}"),
+            bex: (BEX.into(), kind.into()),
+            explorer: (EXPLORER.into(), format!("{kind}, {what}")),
         };
-        memory.summary = vec![
-            line("private, with its first window"),
-            line("private, more than before"),
-        ];
+        let (with, more) = ("with its first window", "more than before");
+        memory.summary = vec![line("private", with), line("private", more)];
 
         self.sheet.window().front()?;
         let Some(shell) = shell_process() else {
             return Err(Fail::new("the process of the desktop was not found"));
         };
+        let read = |id| process::memory(&[id]).ok_or_else(|| Fail::new(NO_MEMORY));
+        // A Windows that does not know the private part says zero, and zero never moves.
+        let moves = |memory: &process::Memory| memory.private.unwrap_or(memory.committed);
         // Making the data may have woken it.
-        let (mut before, start) = (process::memory(&[shell]), Instant::now());
+        let (mut before, start) = (read(shell)?, Instant::now());
+        if before.private.is_none() {
+            // The number that every Windows says stands in the short table as well then.
+            let lines = [line("committed", with), line("committed", more)];
+            memory.summary.extend(lines);
+            memory.notes.insert(0, NO_PRIVATE_NOTE.into());
+        }
         let mut steady = 0;
         while steady < 4 && start.elapsed() < Duration::from_secs(30) {
             rest(Duration::from_millis(700))?;
-            let now = process::memory(&[shell]);
-            steady = if now.private.abs_diff(before.private) < 1 << 19 {
+            let now = read(shell)?;
+            steady = if moves(&now).abs_diff(moves(&before)) < 1 << 19 {
                 steady + 1
             } else {
                 0
@@ -894,47 +1009,93 @@ impl<'a> Bench<'a> {
         rest(slice)?;
         let used = (process::cycles(&[shell]) - cycles) as f64 / process::cycles_per_ms();
         self.alone = Some(used / start.elapsed().as_secs_f64());
-        before = process::memory(&[shell]);
+        before = read(shell)?;
 
         let folder = self.home.join("open").join(FOLDERS[2]);
         let window = self.plain_explorer_window(&folder)?;
         remember(&self.explorer_was, window);
         window.place(self.place);
-        screen::settle(self.list, QUIET, PATIENCE)?;
-        rest(Duration::from_millis(2000))?;
         let process = window.process();
-        let now = process::memory(&[process]);
+        let now = self.wait_for_rows().and_then(|()| {
+            rest(Duration::from_millis(2000))?;
+            read(process)
+        });
         window.close_and_wait(Duration::from_secs(5));
+        let now = match now {
+            Ok(now) => now,
+            Err(e) if e.stopped => return Err(e),
+            Err(e) => {
+                // Bex's memory is still worth reading.
+                for what in [
+                    "private, with its first window",
+                    "private, more than before",
+                ] {
+                    memory.row(EXPLORER, what).fail(&e.why);
+                }
+                self.memory = Some(memory);
+                return Ok(());
+            }
+        };
 
         let mb = |bytes: u64| bytes as f64 / f64::from(1 << 20);
         let turn = Turn {
             warm_up: false,
             place: 1,
         };
-        let mut add = |what: &str, value: f64| memory.row(EXPLORER, what).add(turn, value);
-        if process == shell {
-            add("private, before any window", mb(before.private));
-            add("private, with its first window", mb(now.private));
-            add(
-                "private, more than before",
-                mb(now.private) - mb(before.private),
-            );
-            add("working set, with its first window", mb(now.working_set));
-            add("committed, with its first window", mb(now.committed));
-            add(
-                "committed, more than before",
-                mb(now.committed) - mb(before.committed),
-            );
+        let mut add = |what: &str, value: Option<f64>| {
+            let row = memory.row(EXPLORER, what);
+            match value {
+                Some(value) => row.add(turn, value),
+                None => row.is_missing(NO_PRIVATE),
+            }
+        };
+        let is_one = process == shell;
+        let private = |of: process::Memory| of.private.map(mb);
+        if is_one {
+            add("private, before any window", private(before));
+        }
+        add("private, with its first window", private(now));
+        if is_one {
+            let more = now.private.zip(before.private);
+            let more = more.map(|(now, before)| mb(now) - mb(before));
+            add("private, more than before", more);
+        }
+        add(
+            "working set, with its first window",
+            Some(mb(now.working_set)),
+        );
+        add("committed, with its first window", Some(mb(now.committed)));
+        if is_one {
+            let more = mb(now.committed) - mb(before.committed);
+            add("committed, more than before", Some(more));
         } else {
-            add("private, with its first window", mb(now.private));
-            add("working set, with its first window", mb(now.working_set));
-            add("committed, with its first window", mb(now.committed));
+            for what in ["private, more than before", "committed, more than before"] {
+                memory.row(EXPLORER, what).is_missing(NOT_ONE);
+            }
             memory.notes.push(format!(
-                "On this PC {EXPLORER} has its folder windows in a process of their own, apart from the desktop."
+                "On this PC {EXPLORER} has its folder windows in a process of their own, apart from the desktop (\"Launch \
+                 folder windows in a separate process\" in its options). That process is new with its first window, so \
+                 there is nothing it was before, and its number is not the one that a PC with the usual setting gives."
             ));
         }
         self.memory = Some(memory);
         Ok(())
+    }
+
+    /// Waits until a folder is there and at rest, where nothing is measured but something is read right after.
+    fn wait_for_rows(&self) -> Result<(), Fail> {
+        let start = Instant::now();
+        while !screen::look(self.list)?.1 {
+            if start.elapsed() > PATIENCE {
+                return Err(Fail::new("no rows showed up in the window in 30 seconds"));
+            }
+            rest(Duration::from_millis(50))?;
+        }
+        if screen::settle(self.list, QUIET, PATIENCE)? {
+            Ok(())
+        } else {
+            Err(Fail::new(RESTLESS))
+        }
     }
 
     /// Details view, sorted by name, for the test folders only, and the window where Bex's is. Explorer remembers both.
@@ -984,14 +1145,6 @@ impl<'a> Bench<'a> {
             self.report.warnings.push(format!(
                 "Nothing was measured in File Explorer's windows: {why}."
             ));
-        }
-        if self.strays {
-            self.report.warnings.push(
-                "File Explorer opens its windows on this PC at a place of its own. So for the start in a folder the kit \
-                 moved each new window to the common place as soon as it was on the screen. That is in Explorer's number, \
-                 and without it the number could be a little lower."
-                    .into(),
-            );
         }
         Ok(())
     }
@@ -1095,6 +1248,13 @@ impl<'a> Bench<'a> {
             ..Scenario::default()
         };
         scenario.notes.push(already_running());
+        if self.strays {
+            scenario.notes.push(format!(
+                "{EXPLORER} opens its windows on this PC at a place of its own. So the kit moved each new window to the \
+                 common place as soon as it was on the screen. That is in {EXPLORER}'s number, and without it the number \
+                 could be a little lower."
+            ));
+        }
         scenario.notes.push(
             "A new window fades in: that is an animation of Windows, and the last change is mostly its end, not the end of \
              the program's work. If a program puts its list in order meanwhile, the fade hides it."
@@ -1117,7 +1277,12 @@ impl<'a> Bench<'a> {
         for round in 0..self.rounds {
             for (place, index) in self.order(round, contenders.len()).into_iter().enumerate() {
                 let (who, turn) = (&contenders[index], turn(round, place));
-                match self.launch(who, &path) {
+                let list = format!("start in {files}");
+                let launched = self.launch(who, &path).and_then(|(open, seen)| {
+                    self.look_again(who, open.window, &seen, round, Some(&list))?;
+                    Ok((open, seen))
+                });
+                match launched {
                     Ok((open, seen)) => {
                         add_start(&mut scenario, &who.name, turn, &seen);
                         if who.kind == Kind::Bex {
@@ -1135,15 +1300,24 @@ impl<'a> Bench<'a> {
                             self.keep_pictures("start", who, &seen);
                         }
                         if let (Some(memory), true) = (&mut memory, who.kind != Kind::Explorer) {
-                            rest(Duration::from_millis(2000))?;
-                            let now = process::memory(&open.processes());
-                            for (what, bytes) in [
-                                ("private", now.private),
-                                ("working set", now.working_set),
-                                ("committed", now.committed),
-                            ] {
-                                let mb = bytes as f64 / f64::from(1 << 20);
-                                memory.row(&who.name, what).add(turn, mb);
+                            if round >= 2 {
+                                rest(LATER)?; // before that the second look took as long
+                            }
+                            let mb = |bytes: u64| bytes as f64 / f64::from(1 << 20);
+                            if let Some(now) = process::memory(&open.processes()) {
+                                let row = memory.row(&who.name, "private");
+                                match now.private {
+                                    Some(private) => row.add(turn, mb(private)),
+                                    None => row.is_missing(NO_PRIVATE),
+                                }
+                                for (what, bytes) in [
+                                    ("working set", now.working_set),
+                                    ("committed", now.committed),
+                                ] {
+                                    memory.row(&who.name, what).add(turn, mb(bytes));
+                                }
+                            } else {
+                                memory.row(&who.name, "private").fail(NO_MEMORY);
                             }
                         }
                     }
@@ -1242,7 +1416,12 @@ impl<'a> Bench<'a> {
                     let turn = turn(round, place);
                     let files = thousands(self.amounts.folders[folder]);
                     let failed = format!("{files} files: settled");
-                    match self.open_once(who, open, folder) {
+                    let list = format!("{title}, {files}");
+                    let opened = self.open_once(who, open, folder).and_then(|seen| {
+                        self.look_again(who, open.window, &seen, round, Some(&list))?;
+                        Ok(seen)
+                    });
+                    match opened {
                         Ok(seen) => {
                             let [first, settled] = first_and_settled(&seen);
                             for (what, at) in [("settled", settled), ("first rows", first)] {
@@ -1312,7 +1491,7 @@ impl<'a> Bench<'a> {
             input::press(window, &[VK_DOWN])?;
         }
         input::pause(250);
-        screen::settle(watched, Duration::from_millis(300), Duration::from_secs(10))?;
+        self.quiet(who)?;
         if screen::look(watched)?.1 {
             return Err(Fail::new(
                 "the parent folder was not on the screen before Enter",
@@ -1321,17 +1500,16 @@ impl<'a> Bench<'a> {
         if !window.covers(watched) {
             return Err(Fail::new(COVERED));
         }
-        let until = Until {
-            quiet: QUIET,
-            most: PATIENCE,
-            filled: true,
-        };
-        let seen = screen::watch(watched, until, || input::press(window, &[VK_RETURN]))?;
+        let enter = || input::press(window, &[VK_RETURN]);
+        let seen = screen::watch(watched, until_settled(), enter)?;
         if !seen.is_only_of(&[window]) || !window.covers(watched) {
             return Err(Fail::new(COVERED));
         }
         if !seen.changes.iter().any(|change| change.filled) {
             return Err(Fail::new("no rows showed up in 30 seconds after Enter"));
+        }
+        if !seen.is_settled {
+            return Err(Fail::new(RESTLESS));
         }
         let title = window.title();
         if !title.contains(FOLDERS[folder]) {
@@ -1358,7 +1536,7 @@ impl<'a> Bench<'a> {
             stop::check()?;
             input::pause(20);
         }
-        screen::settle(watched, Duration::from_millis(300), Duration::from_secs(10)).map(|_| ())
+        self.quiet(who)
     }
 
     /// Clicks on the column headers of the largest folder.
@@ -1439,7 +1617,13 @@ impl<'a> Bench<'a> {
                         Column::Name => "by name",
                     };
                     let looks = &mut known[index];
-                    match self.sort_once(who, open, column, headers[at], looks, at) {
+                    let sorted = self
+                        .sort_once(who, open, column, headers[at], looks, at)
+                        .and_then(|seen| {
+                            self.look_again(who, open.window, &seen, round, None)?;
+                            Ok(seen)
+                        });
+                    match sorted {
                         Ok(seen) => {
                             let last = seen.changes.last().map_or(0.0, |change| change.at);
                             for (what, at) in
@@ -1485,16 +1669,11 @@ impl<'a> Bench<'a> {
         window.front()?;
         input::point_at(at.0, at.1)?;
         input::pause(300);
-        screen::settle(watched, Duration::from_millis(300), Duration::from_secs(10))?;
+        self.quiet(who)?;
         if !window.covers(watched) {
             return Err(Fail::new(COVERED));
         }
-        let until = Until {
-            quiet: QUIET,
-            most: PATIENCE,
-            filled: true,
-        };
-        let seen = screen::watch(watched, until, || input::click(window))?;
+        let seen = screen::watch(watched, until_settled(), || input::click(window))?;
         if !seen.is_only_of(&[window]) || !window.covers(watched) {
             return Err(Fail::new(COVERED));
         }
@@ -1503,6 +1682,9 @@ impl<'a> Bench<'a> {
                 "a click on the header changed nothing in 30 seconds",
             ));
         };
+        if !seen.is_settled {
+            return Err(Fail::new(RESTLESS));
+        }
         if who.kind == Kind::Explorer {
             if List::of(window)?.sorted_by()?.0 != Some(column) {
                 return Err(Fail::new("the click did not hit the right header"));
@@ -1616,13 +1798,19 @@ impl<'a> Bench<'a> {
             }
         }
         rest(Duration::from_secs(3))?;
+        // The process with Explorer's window: nearly always the one of the desktop too.
+        let explorer = contenders.iter().zip(&windows);
+        let explorer = explorer
+            .filter(|(who, _)| who.kind == Kind::Explorer)
+            .find_map(|(_, open)| Some(open.as_ref()?.window.process()));
+        let is_one = explorer.is_none_or(|process| Some(process) == shell);
         for round in 0..self.rounds {
             for (place, index) in self.order(round, contenders.len()).into_iter().enumerate() {
                 let (who, Some(open)) = (&contenders[index], &windows[index]) else {
                     continue;
                 };
                 let read = || {
-                    let behind = shell
+                    let behind = explorer
                         .filter(|_| who.kind == Kind::Bex)
                         .map_or(0, |id| process::cycles(&[id]));
                     (process::cycles(&open.processes()), behind)
@@ -1642,7 +1830,7 @@ impl<'a> Bench<'a> {
                     Ok((own, behind)) => {
                         let turn = turn(round, place);
                         scenario.row(&who.name, OPEN).add(turn, own);
-                        if who.kind == Kind::Bex && shell.is_some() {
+                        if who.kind == Kind::Bex && explorer.is_some() {
                             scenario.row(EXPLORER, BEHIND).add(turn, behind);
                         }
                     }
@@ -1651,12 +1839,19 @@ impl<'a> Bench<'a> {
                 }
             }
         }
-        scenario.notes.push(format!(
-            "{EXPLORER} is counted as the whole process its windows live in, which is also the desktop and the taskbar."
-        ));
+        scenario.notes.push(if is_one {
+            format!(
+                "{EXPLORER} is counted as the whole process its windows live in, which is also the desktop and the taskbar."
+            )
+        } else {
+            format!(
+                "On this PC {EXPLORER} has its folder windows in a process of their own. That one is counted, without the \
+                 desktop and the taskbar."
+            )
+        });
         if let Some(alone) = self.alone {
             scenario.notes.push(format!(
-                "{EXPLORER}'s process before the kit had opened any window of it: {:.1} ms in {seconds} seconds (counted \
+                "The process of the desktop and the taskbar, before the kit had opened any window of {EXPLORER}: {:.1} ms in {seconds} seconds (counted \
                  once, at the start of the run).",
                 alone * seconds
             ));
@@ -2096,8 +2291,12 @@ impl<'a> Bench<'a> {
         // Nothing has put Explorer's window in place before, because that would warm it up.
         self.strays = true;
         for (place, who) in contenders.iter().enumerate() {
-            match self.launch(who, &folder) {
-                Ok((_, seen)) => add_start(&mut scenario, &who.name, turn(1, place), &seen),
+            let launched = self.launch(who, &folder).and_then(|(open, seen)| {
+                self.look_again(who, open.window, &seen, 0, None)?;
+                Ok(seen)
+            });
+            match launched {
+                Ok(seen) => add_start(&mut scenario, &who.name, turn(1, place), &seen),
                 Err(e) if e.stopped => return Err(e),
                 Err(e) => scenario.row(&who.name, CLEAR).fail(&e.why),
             }
@@ -2201,6 +2400,18 @@ impl<'a> Bench<'a> {
 const COVERED: &str = "another window lay over the watched part of the screen, or came up there";
 const PANE: &str = "another pane of File Explorer covers a part of the watched rectangle. Close its preview or details pane \
                     (Alt+P, Alt+Shift+P), make its navigation pane narrower, and run again";
+const RESTLESS: &str =
+    "the list was still changing after 30 seconds, so there is no end to measure";
+const CAME_LATER: &str = "the list changed once more after it had been quiet for a second, so the time that was seen is too low";
+const NOT_AT_REST: &str =
+    "the list was not the same at the end as in the first runs, so it may not have been finished";
+const NO_MEMORY: &str = "Windows did not say how much memory the program uses";
+const NO_PRIVATE: &str = "not available on this Windows";
+const NO_PRIVATE_NOTE: &str = "This Windows does not say how much of a program's memory belongs to it alone: Windows 10 \
+                               does so in 22H2 from the update of September 2023 on, 1809 (LTSC 2019) never. So there is \
+                               no private memory in this table, for no program. \"Committed\" is known on every Windows and \
+                               can be compared; the number in Task Manager is another one.";
+const NOT_ONE: &str = "can't be compared: its windows are in a process of their own";
 const GAVE_UP: &str = "not tried again after two runs that did not finish in time";
 /// What a start is measured to, above all.
 const CLEAR: &str = "rows fully visible";
@@ -2234,6 +2445,19 @@ fn wait_for_closed_explorer() -> Result<(), Fail> {
             ));
         }
         rest(Duration::from_millis(300))?;
+    }
+}
+
+fn until_settled() -> Until {
+    let is_hasty = super::pretends("slow list");
+    Until {
+        quiet: if is_hasty {
+            Duration::from_millis(30)
+        } else {
+            QUIET
+        },
+        most: PATIENCE,
+        filled: true,
     }
 }
 

@@ -28,8 +28,8 @@ WHAT YOU DO
 
 A normal run takes 15 to 20 minutes, longer on a slow disk. As long as the times
 in the black window move on, it is working. One part can take several minutes.
-To stop it, click the black window (it is on the taskbar) and press Ctrl+C. It
-then cleans up and ends.
+To stop it, click the black window (it is on the taskbar) and press Ctrl+C. If
+nothing happens, press Ctrl+C once more. It then cleans up and ends.
 
 If a blue window says "Windows protected your PC": the programs have no
 signature. Click "More info", then "Run anyway". If there is no such button, or
@@ -54,18 +54,54 @@ BEFORE YOU PUBLISH A NUMBER
 - Do two normal runs, each after a restart. Publish only what is about the same
   in both (within a fifth).
 - Read the warnings at the top of results.md (the lines that begin with ">")
-  and get rid of what they name, then run again. Two of them can stay, but then
-  publish them with the numbers: that File Explorer opens its windows at a place
-  of its own, and that a program asks others for the elements of their windows
-  (security and remote control programs do that too).
+  and get rid of what they name, then run again. One of them can stay, but then
+  publish it with the numbers: that a program asks others for the elements of
+  their windows (security and remote control programs do that too).
 - Don't quote a row that says "unsteady" or "failed", or a line of the short
-  table that says "too unsteady to compare" or "the ranges overlap".
+  table that says "too unsteady to compare" or "the ranges overlap". Where it
+  says "lower in every run, but unsteady" you can say who was faster, but not
+  by how much.
 - Times under about 100 ms are only good to one picture of the display. Say
   "about 20 ms against about 130 ms", not "six times faster".
 - Say what was measured: results.md says it above every table.
 - Look through results.md and the pictures yourself. The kit takes out user
   name, computer name, folders and share names, and writes no address or serial
   number, but you know best what may leave your company.
+
+
+ON WINDOWS 10
+
+The kit is made for Windows 10 as well, from version 1809 on, but it was tried on
+Windows 11 only. So run "Quick look.cmd" first and look at its results.
+
+What is different there:
+
+- Memory. "Private memory" exists only in Windows 10 22H2 with the update of
+  September 2023 or a newer one. To see what you have, press Windows+R, type
+  winver and press Enter: 19045.3448 or higher has it. Without it the table says
+  "not available on this Windows" for both programs. Then compare "committed",
+  and call it that: it is not the number in Task Manager.
+- File Explorer has no tabs there and can have a ribbon. If its rows in "Opening a
+  folder" say "the parent folder was not on the screen before Enter", fold the
+  ribbon up (Ctrl+F1 in any window of File Explorer) and run again.
+- The version of File Explorer is 10.0.19041 and something, also when Windows says
+  19045. That is right: they are the same Windows.
+- Windows' own tar.exe is an older one. It makes the zips that all programs
+  extract, so don't compare the zip tables of two PCs with different Windows. Its
+  version is in the results.
+- If the title of the black window begins with "Select" (or that word in your
+  language), a click has stopped it before the kit had started: press Esc.
+
+What to look at in the results the first time:
+
+- "failed". The kit writes it where it could not be sure: when File Explorer did not
+  show the folder as asked, when a list never came to rest, or when a list changed
+  again after it had seemed finished. The reason stands beside it. If one program
+  has it often, don't publish that table, and send the folder back.
+- "Making a zip of one file": File Explorer's zip folder should have a number.
+- The pictures. They should show rows of text with icons, in the same order in both
+  programs. If they are grey, black or half drawn, the kit can't read this PC's
+  screen, and none of the times means anything.
 
 
 OTHER WAYS TO RUN IT
@@ -111,6 +147,8 @@ type one of these lines and press Enter:
 
 WHAT IT DOES TO THE PC
 
+- While it runs, a click in the black window does not select text there. That is
+  put back at the end.
 - It makes one folder, %LOCALAPPDATA%\BexBench, with about 120,000 test files in
   it, and removes it at the end. Before it deletes anything it checks that it is
   inside that folder. Without a mark of its own in a folder it refuses to use it.
@@ -144,3 +182,6 @@ HOW IT MEASURES
 
 results.md says for every number what the clock measured. The whole method is in
 Method.txt, beside this file. Publish it with the numbers.
+
+"Third-party notices.txt" has the licences of the free software that is inside
+Bex. What is inside BexBench.exe is a part of that list.
