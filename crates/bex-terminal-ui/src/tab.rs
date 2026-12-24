@@ -56,7 +56,7 @@ const TEXT_SIZES: std::ops::RangeInclusive<u8> = 8..=36;
 /// A command that takes longer than this is asked about when the tab closes, so its name is looked up then.
 pub(crate) const LONG_COMMAND: Duration = Duration::from_millis(500);
 /// While there is output, a shell that doesn't tell what it does is looked at again this often.
-const LOOK_AGAIN: Duration = Duration::from_secs(2);
+pub(crate) const LOOK_AGAIN: Duration = Duration::from_secs(2);
 /// While output arrives, matches are counted again this often. Counting reads the whole history.
 pub(crate) const COUNT_AGAIN: Duration = Duration::from_millis(250);
 
@@ -94,7 +94,8 @@ pub struct TerminalTab {
     pub(crate) counting: Option<Task<()>>,
     /// What the shell said last about what it does.
     activity: Activity,
-    /// It says when a command starts and when it is done. Otherwise [`Self::programs`] is all there is to know.
+    /// It has said so since the last Enter: when a command starts, and when it is done. Otherwise [`Self::programs`] is
+    /// all there is to know.
     tells: bool,
     /// Programs that run in the terminal besides the shell.
     programs: Vec<String>,
@@ -265,8 +266,8 @@ impl TerminalTab {
             let before = std::mem::replace(&mut self.activity, session.activity());
             self.tells |= match self.activity {
                 Activity::Running => true,
-                // A quick command has run and ended by now. Of that only the news is left.
-                Activity::Prompt => before == Activity::Prompt,
+                // From one prompt to the next: a quick command has run by now, and only the news is left of it.
+                Activity::Prompt => before != Activity::Unknown,
                 Activity::Unknown => false,
             };
             if self.tells && self.activity == Activity::Prompt {
@@ -395,7 +396,10 @@ impl TerminalTab {
 
     /// Bytes are on their way to the shell that may start a program.
     pub(crate) fn enter_was_typed(&mut self, cx: &mut Context<Self>) {
-        if !self.tells {
+        // A shell that tells does it again long before anybody looks. But PSReadLine, which does that for PowerShell,
+        // can be gone from one line to the next.
+        if self.activity != Activity::Running {
+            self.tells = false;
             self.look_for_programs(cx);
         }
     }

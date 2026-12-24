@@ -15,7 +15,7 @@ use gpui::{
 };
 
 use super::*;
-use crate::tab::{COUNT_AGAIN, LONG_COMMAND};
+use crate::tab::{COUNT_AGAIN, LONG_COMMAND, LOOK_AGAIN};
 
 /// A window with terminals that show what they are fed. The first is in front.
 struct Fixture {
@@ -580,6 +580,23 @@ fn a_program_of_a_shell_that_tells_nothing_is_asked_about(cx: &mut TestAppContex
     runs(&[]);
     fixture.feed("\r\n\x1b]133;D;0\x07\x1b]133;A\x07PS> ");
     fixture.wait(LONG_COMMAND);
+    assert_eq!(fixture.asks_before_closing(), None);
+
+    // One that tells is not looked at for a quick command.
+    let before = LOOKS.load(Ordering::SeqCst);
+    fixture.press("enter");
+    fixture.feed("\r\n\x1b]133;C\x07");
+    fixture.feed("done\r\n\x1b]133;D;0\x07\x1b]133;A\x07PS> ");
+    fixture.wait(Duration::from_secs(5));
+    assert_eq!(LOOKS.load(Ordering::SeqCst), before);
+    // And when it stops telling, it is.
+    fixture.press("enter");
+    runs(&["ping"]);
+    fixture.wait(LONG_COMMAND);
+    assert!(fixture.asks_before_closing().is_some());
+    runs(&[]);
+    fixture.feed("\r\n\x1b]133;D;0\x07\x1b]133;A\x07PS> ");
+    fixture.wait(LOOK_AGAIN);
     assert_eq!(fixture.asks_before_closing(), None);
 
     // An editor in Linux: Windows doesn't know its name.
