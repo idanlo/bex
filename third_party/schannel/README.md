@@ -14,12 +14,12 @@ more flags (`CHAIN_FLAGS`), so that Windows opens no connection of its own insid
 `CERT_CHAIN_DISABLE_AUTH_ROOT_AUTO_UPDATE` was a third one until 24 December 2026, and must not come back. Its name says
 "update", but it also hides the public authorities that Windows was shipped with (in `crypt32.dll`) until some other
 program has needed them. Good certificates of Sectigo, DigiCert, Amazon and others were refused on PCs where that had not
-happened. Without it, and with the two above, Windows asks nobody: no DNS question and no connection was seen while public
-and private chains were judged, also when Windows had no list of authorities at all, while the same without
-`CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL` went to `ctldl.windowsupdate.com` at once (`docs/research/terminal-s3.md`; an earlier look is in
-`docs/testing/windows-10.md`). Like any
-program that asks, Bex then has Windows add the authority to the PC's own store. Where a company has set the policy "Turn off
-Automatic Root Certificates Update" those authorities stay hidden, for every program.
+happened. Without it, and with the two above, Windows asks nobody: no DNS question and no connection was seen while
+public and private chains were judged, also when Windows had no list of authorities at all, while the same without
+`CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL` went to `ctldl.windowsupdate.com` at once (`docs/research/terminal-s3.md`; an
+earlier look is in `docs/testing/windows-10.md`). Like any program that asks, Bex then has Windows add the authority to
+the PC's own store. Where a company has set the policy "Turn off Automatic Root Certificates Update" those authorities
+stay hidden, for every program.
 
 A certificate is trusted when the server sent the certificates between it and a root, or Windows has them, and the root
 is installed in Windows or is the file the person chose. `bex-s3` and `bex-s3-ui` say in words what is missing.
