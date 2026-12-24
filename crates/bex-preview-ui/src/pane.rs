@@ -243,6 +243,7 @@ impl Render for PreviewPane {
         let several = matches!(previews.subject(), Subject::Several(_));
         let framed = kind.is_framed();
         let page = self.stage.read(cx).page();
+        let page = page.filter(|_| kind == Kind::Pages);
 
         let fact_height = FACT_HEIGHT * theme.fonts.scale;
         let reserved = fact_height * FACTS as f32 + PADDING * 2.;
@@ -306,11 +307,11 @@ impl Render for PreviewPane {
                 cx,
             ))
             .on_action(Self::on_stage::<actions::First>(
-                |stage, cx| stage.to_end(false, cx),
+                |stage, cx| stage.go_to_end(false, cx),
                 cx,
             ))
             .on_action(Self::on_stage::<actions::Last>(
-                |stage, cx| stage.to_end(true, cx),
+                |stage, cx| stage.go_to_end(true, cx),
                 cx,
             ))
             .on_action(Self::on_stage::<actions::LineUp>(

@@ -54,6 +54,10 @@ pub(crate) fn register(cx: &mut App) {
             .icon(IconName::QuickLook)
             .enabled(|scope, cx| !scope.selection(cx).is_empty()),
         Command::new("quicklook.full_screen", "Full screen", ToggleFullScreen).internal(),
+        // While a password is typed Quick Look's other keys are for the field.
+        Command::new("quicklook.close", "Close", ToggleQuickLook)
+            .key("escape", "QuickLookField")
+            .internal(),
         Command::new("quicklook.previous", "Previous item", Previous)
             .key("left", IN_PANE)
             .internal(),

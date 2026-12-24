@@ -332,14 +332,18 @@ impl Render for QuickLook {
         let stage = self.stage.read(cx);
         let scrolls = stage.can_scroll();
         let copies = stage.has_selection();
-        let place = stage.page().map(|(page, count)| {
-            let name = if stage.shows_slides() {
-                "Slide"
-            } else {
-                "Page"
-            };
-            format!("{name} {} of {count}", page + 1)
-        });
+        let typing = stage.is_typing(window, cx);
+        let place = stage
+            .page()
+            .filter(|_| kind == Kind::Pages)
+            .map(|(page, count)| {
+                let name = if stage.shows_slides() {
+                    "Slide"
+                } else {
+                    "Page"
+                };
+                format!("{name} {} of {count}", page + 1)
+            });
         let paged = place.is_some();
         let position = several.map(|(at, count)| format!("Item {} of {count}", at + 1).into());
         let framed = kind.is_framed();
@@ -356,7 +360,12 @@ impl Render for QuickLook {
         let label = format!("Quick Look, {name}");
         let header = self.header(name, position, window, cx).into_any_element();
         div()
-            .key_context(context::QUICK_LOOK)
+            // A password may have a space in it, which would close the panel.
+            .key_context(if typing {
+                "QuickLookField"
+            } else {
+                context::QUICK_LOOK
+            })
             .track_focus(&self.focus)
             .w(size.width)
             .h(size.height)
@@ -411,11 +420,11 @@ impl Render for QuickLook {
                         cx,
                     ))
                     .on_action(Self::on_stage::<actions::First>(
-                        |stage, cx| stage.to_end(false, cx),
+                        |stage, cx| stage.go_to_end(false, cx),
                         cx,
                     ))
                     .on_action(Self::on_stage::<actions::Last>(
-                        |stage, cx| stage.to_end(true, cx),
+                        |stage, cx| stage.go_to_end(true, cx),
                         cx,
                     ))
             })

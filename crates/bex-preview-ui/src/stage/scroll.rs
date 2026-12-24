@@ -13,6 +13,8 @@ pub(crate) struct Rows {
     pub handle: ScrollHandle,
     pub count: u64,
     pub height: Pixels,
+    /// The space above and below the rows together.
+    pub around: Pixels,
     top: f64,
     told: Pixels,
 }
@@ -20,6 +22,10 @@ pub(crate) struct Rows {
 impl Rows {
     fn view(&self) -> f64 {
         f64::from(self.handle.bounds().size.height.as_f32())
+    }
+
+    fn space_around(&self) -> f64 {
+        f64::from(self.around.as_f32())
     }
 
     fn all(&self) -> f64 {
@@ -37,11 +43,12 @@ impl Rows {
     }
 
     fn hidden(&self) -> f64 {
-        (self.all() - self.view()).max(0.) / f64::from(self.height.as_f32().max(1.))
+        (self.all() + self.space_around() - self.view()).max(0.)
+            / f64::from(self.height.as_f32().max(1.))
     }
 
     fn hidden_space(&self) -> f64 {
-        (self.all().min(MOST) - self.view()).max(0.)
+        (self.all().min(MOST) + self.space_around() - self.view()).max(0.)
     }
 
     /// The first row on the screen, with the part of it that is above the edge. Call it while drawing.

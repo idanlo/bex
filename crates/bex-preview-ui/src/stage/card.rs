@@ -7,9 +7,9 @@ use bex_preview::{
 };
 use bex_ui::{ActiveTheme as _, Button, ControlExt as _, IconName, TextField, TypeExt as _};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Pixels, Role, SharedString, Styled as _, Window,
-    canvas, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Role,
+    SharedString, Styled as _, Window, canvas, div, px,
 };
 
 use super::Stage;
@@ -23,10 +23,18 @@ pub(super) struct CardView {
     password: Option<Entity<TextField>>,
 }
 
+impl CardView {
+    /// Whether the password is being typed.
+    pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
+        let field = self.password.as_ref();
+        field.is_some_and(|field| field.focus_handle(cx).is_focused(window))
+    }
+}
+
 /// Nothing to show: nothing is selected, or it is not there yet. Then only the icon, and the rest a moment later.
 pub(super) fn waiting(
     stage: &mut Stage,
-    _: State,
+    state: State,
     window: &mut Window,
     cx: &mut Context<Stage>,
 ) -> AnyElement {
@@ -48,6 +56,10 @@ pub(super) fn waiting(
         Say::Nothing => message(None, "Select a file to preview it.".into(), &[], stage, cx),
         Say::One(entry) => {
             let icon = icon(stage, Some(&entry), large(stage.place), window, cx);
+            // A folder says how much is in it, below.
+            if state == State::Ready && !entry.kind.is_container() {
+                return message(Some(icon), words::no_preview(&entry), &[], stage, cx);
+            }
             centred().child(icon).into_any_element()
         }
         Say::Several(count) => {

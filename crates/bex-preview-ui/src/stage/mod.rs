@@ -21,6 +21,7 @@ use bex_ui::{
     ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, ControlExt as _, ProgressBar, ThemeMode,
     metrics,
 };
+use bex_workbench::{Pane, Workbench};
 use gpui::{
     AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, Render, Role, ScrollDelta, ScrollEvent, SharedString, Styled as _, Subscription,
@@ -124,6 +125,8 @@ pub(crate) struct Stage {
     previews: Entity<Previews>,
     /// What the positions below belong to: the item, and the kind of its content.
     seen: (u64, Kind),
+    /// The page that the frame around this knows of.
+    told: Option<(usize, usize)>,
     area: BoundsProbe,
     picture: picture::PictureView,
     pages: pages::PagesView,
@@ -144,6 +147,7 @@ impl Stage {
             place,
             previews,
             seen: Default::default(),
+            told: None,
             area: BoundsProbe::new(),
             picture: Default::default(),
             pages: Default::default(),
@@ -180,6 +184,11 @@ impl Stage {
     pub fn page(&self) -> Option<(usize, usize)> {
         (self.kind() == Kind::Pages && self.pages.count > 1)
             .then_some((self.pages.current, self.pages.count))
+    }
+
+    /// Whether a password is being typed.
+    pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
+        self.card.is_typing(window, cx)
     }
 
     pub fn has_selection(&self) -> bool {
@@ -255,7 +264,7 @@ impl Stage {
     }
 
     /// Home and End.
-    pub fn to_end(&mut self, end: bool, cx: &mut Context<Self>) {
+    pub fn go_to_end(&mut self, end: bool, cx: &mut Context<Self>) {
         match self.kind() {
             Kind::Text => self.text.rows.scroll_to(if end { f64::MAX } else { 0. }),
             Kind::Table => self.table.rows.scroll_to(if end { f64::MAX } else { 0. }),
@@ -386,6 +395,16 @@ impl Render for Stage {
             self.seen.1 = Kind::Web;
         } else if state != State::Previous && self.seen != (generation, shown.kind()) {
             self.seen = (generation, shown.kind());
+            if self.card.is_typing(window, cx) {
+                // The password was right, and its field goes away.
+                window.defer(cx, |window, cx| {
+                    if let Some(workbench) = Workbench::of(window, cx) {
+                        workbench.update(cx, |workbench, cx| {
+                            workbench.focus_pane(Pane::Content, window, cx);
+                        });
+                    }
+                });
+            }
             self.picture = Default::default();
             self.pages.reset(cx);
             self.text = Default::default();
@@ -413,6 +432,14 @@ impl Render for Stage {
             }
             Shown::Card(info, picture) => card::render(self, *info, picture, window, cx),
         };
+        // The page number is drawn before the pages are. When it turns out to be another one, it is drawn again.
+        if self.told != self.page() {
+            self.told = self.page();
+            let this = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                this.update(cx, |_, cx| cx.notify()).ok();
+            });
+        }
         let previews = self.previews.clone();
         div()
             .size_full()
@@ -439,7 +466,7 @@ pub(crate) const PADDING: Pixels = metrics::SPACE_M;
 
 /// The kind of a file by its name, for what depends on it before there is any content.
 fn kind_of(entry: &bex_core::Entry) -> FileKind {
-    FileKind::from_name(&entry.name.display().to_string())
+    FileKind::from_name(&entry.name.display())
 }
 
 /// Device pixels of a length on the screen.

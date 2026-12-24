@@ -118,7 +118,7 @@ pub(super) fn render(
     };
     let handle = stage.table.rows.handle.clone();
     let offset = handle.offset().x;
-    let colors = theme.colors.clone();
+    let colors = theme.colors;
     let font = theme.fonts.small.clone();
     let strong = {
         let mut font = font.clone();

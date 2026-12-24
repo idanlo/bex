@@ -112,7 +112,7 @@ pub(super) fn render(
     let place = stage.place;
     let state = stage.blocks.list.clone();
     let count = blocks.len();
-    let flow = list(state.clone(), move |at, window, cx| {
+    let flow = list(state.clone(), move |at, _, cx| {
         let (Some(block), Some(this)) = (blocks.get(at), this.upgrade()) else {
             return div().into_any_element();
         };
@@ -123,7 +123,7 @@ pub(super) fn render(
                 zoom,
                 pictures: &mut stage.blocks.pictures,
             };
-            let content = look.block(block, at, window);
+            let content = look.block(block, at);
             div()
                 .w_full()
                 .flex()
@@ -203,7 +203,7 @@ impl Look<'_> {
         self.zoom * self.theme.fonts.scale
     }
 
-    fn block(&mut self, block: &Block, at: usize, window: &mut Window) -> AnyElement {
+    fn block(&mut self, block: &Block, at: usize) -> AnyElement {
         let colors = &self.theme.colors;
         match block {
             Block::Heading(level, rich) => {
@@ -263,7 +263,7 @@ impl Look<'_> {
             }
             Block::InItem { depth, block } => div()
                 .pl(px(20.) * (f32::from((*depth).min(8)) + 1.2) * self.zoom)
-                .child(self.block(block, at + 1, window))
+                .child(self.block(block, at + 1))
                 .into_any_element(),
             Block::Quote(blocks) => div()
                 .mb(px(8.) * self.zoom)
@@ -274,7 +274,7 @@ impl Look<'_> {
                 .children(
                     blocks
                         .iter()
-                        .map(|block| self.block(block, at + 1, window))
+                        .map(|block| self.block(block, at + 1))
                         .collect::<Vec<_>>(),
                 )
                 .into_any_element(),

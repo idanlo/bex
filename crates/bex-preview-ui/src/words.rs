@@ -38,6 +38,20 @@ pub(crate) fn type_of(entry: &Entry) -> SharedString {
     }
 }
 
+/// Text that is written to be read, which is broken at the edge. Code and logs are not.
+pub(crate) fn is_prose(entry: &Entry) -> bool {
+    const PROSE: [&str; 8] = ["txt", "text", "md", "markdown", "nfo", "eml", "srt", "vtt"];
+    extension(entry).is_none_or(|own| PROSE.iter().any(|prose| own.eq_ignore_ascii_case(prose)))
+}
+
+/// What is said about a file whose content gave nothing to show, such as a sound without a cover.
+pub(crate) fn no_preview(entry: &Entry) -> SharedString {
+    match extension(entry) {
+        Some(extension) => format!("No preview for .{extension} files.").into(),
+        None => "No preview for this file.".into(),
+    }
+}
+
 /// Why there is no preview.
 pub(crate) fn reason(
     reason: &CardReason,
@@ -45,10 +59,6 @@ pub(crate) fn reason(
     format: &dyn Format,
 ) -> SharedString {
     match reason {
-        CardReason::NoPreview => match entry.and_then(extension) {
-            Some(extension) => format!("No preview for .{extension} files.").into(),
-            None => "No preview for this file.".into(),
-        },
         CardReason::NeedsPassword(false) => "This file is protected with a password.".into(),
         CardReason::NeedsPassword(true) => "The password isn't correct.".into(),
         CardReason::Damaged => "This file is damaged or not what its name says.".into(),
@@ -65,7 +75,7 @@ pub(crate) fn reason(
         CardReason::Blocked(by) => format!("{by} doesn't allow a preview of this file.").into(),
         CardReason::ReadFailed(why) => format!("This file can't be read. {why}").into(),
         CardReason::Empty => "This file is empty.".into(),
-        _ => "No preview for this file.".into(),
+        _ => entry.map_or("No preview for this file.".into(), no_preview),
     }
 }
 
