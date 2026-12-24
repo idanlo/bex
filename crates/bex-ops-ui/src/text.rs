@@ -4,7 +4,7 @@
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use bex_core::{Location, NameRef, Progress, Time, sort::natural_key};
+use bex_core::{ErrorKind, Location, NameRef, Progress, Time, sort::natural_key};
 use bex_ops::{
     About, Age, Conflict, Direction, JobKind, Outcome, Phase, Problem, ProblemKind, Status,
 };
@@ -551,7 +551,14 @@ pub(crate) fn problem(
                 }
                 (Some(text), None) => format!("{start} {text}."),
                 (None, Some(code)) => format!("{start} Windows gives the error 0x{code:08X}."),
-                (None, None) => start,
+                (None, None) => match problem.error.kind() {
+                    ErrorKind::NotFound => {
+                        let missing = problem.error.location().unwrap_or(&problem.at);
+                        format!("{start} Bex can't find {}.", quoted(missing))
+                    }
+                    ErrorKind::Unsupported => format!("{start} This location can't do that."),
+                    _ => start,
+                },
             }
         }
     }
@@ -842,6 +849,12 @@ mod tests {
         assert_eq!(
             say(&lost),
             r"Lost the connection to \\files01. 812 of 1,914 items were copied."
+        );
+        let mut missing = wrong(ProblemKind::Other);
+        missing.error = bex_core::Error::new(ErrorKind::NotFound).at(&at(r"P:\releases"));
+        assert_eq!(
+            say(&missing),
+            "Couldn't copy “plan.docx”. Bex can't find “releases”."
         );
         let mut other = wrong(ProblemKind::Other);
         assert_eq!(
