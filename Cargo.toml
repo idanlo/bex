@@ -72,6 +72,23 @@ memchr = "2.8"
 # --- bex-scan ---------------------------------------------------------------
 
 # --- bex-preview ------------------------------------------------------------
+# The pipeline, pictures, text, trees, cards. `image`, `resvg` and `usvg` are the versions GPUI uses. The archive
+# readers are the ones docs/research/engines.md pins, shared with bex-archive.
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff", "ico"] }
+resvg = { version = "0.51", default-features = false, features = ["text", "raster-images"] }
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
+encoding_rs = "0.8.44"
+chardetng = "1.0"
+syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy"] }
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
+zip = { version = "=9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64", "aes-crypto", "bzip2", "lzma", "xz", "ppmd"] }
+sevenz-rust2 = { version = "=0.30.0", default-features = false, features = ["aes256", "bzip2", "ppmd", "deflate"] }
+tar = { version = "0.4.47", default-features = false }
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs", "runtime_detection"] }
+bzip2 = "0.6.1"
+lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz", "optimization"] }
+ruzstd = "0.9.1"
+crossbeam-utils = "0.8"
 
 # --- bex-term ---------------------------------------------------------------
 

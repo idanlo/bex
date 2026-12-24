@@ -8,6 +8,8 @@
 //! | [`model`] | What previews are made of besides pixels: lines, blocks, tables, trees, cards |
 //! | [`source`] | Byte sources, and `Read + Seek` over one |
 //! | [`registry`] | The list of providers |
+//! | [`pipeline`] | From a selected item to something to draw: threads, timing, cache |
+//! | [`image`], [`html`], [`text`], [`tree`], [`card`] | Providers: pictures, web pages, text and hex, archives and folders, everything else |
 //!
 //! Several people work in this crate at once. Each adds modules under their own comment below and in
 //! [`registry`], and keeps out of the others' folders.
@@ -24,6 +26,17 @@ pub mod source;
 // --- slides ---
 
 // --- the pipeline, pictures, text, trees, cards ---
+pub mod card;
+mod fonts;
+pub mod html;
+pub mod image;
+pub mod pipeline;
+#[cfg(test)]
+mod testing;
+pub mod text;
+pub mod tree;
+#[cfg(windows)]
+mod win;
 
 pub use api::{
     Bitmap, ByteSource, Cancel, Content, Cost, Fail, FileKind, Identity, Key, PagedDoc, Provider,
