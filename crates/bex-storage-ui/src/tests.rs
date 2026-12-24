@@ -99,6 +99,18 @@ fn disk() -> MemBackend {
     disk
 }
 
+/// Another folder, `C:\Work\2025\notes`, that has no tile of its own on the map of the drive: `2025` has one.
+fn disk_with_notes() -> MemBackend {
+    let disk = disk();
+    for i in 0..40 {
+        let file = at(&format!(r"C:\Work\2025\notes\{i}.txt"));
+        disk.add_file(&file, "");
+        disk.edit(&file, |entry| entry.size = 5 * MB);
+        disk.add_file(&at(&format!(r"C:\Work\2026\{i}.txt")), "");
+    }
+    disk
+}
+
 impl Fixture {
     fn new(cx: &mut TestAppContext, place: Option<&str>) -> Self {
         Self::on(disk(), cx, place)
@@ -195,6 +207,22 @@ impl Fixture {
             .clone()
             .update(&mut self.cx, |tab, cx| tab.set_filter(tab.filter, by, cx));
         self.wait("the board", |tab, _| tab.making.is_none());
+    }
+
+    fn filter(&mut self, at_least: u64, years: i64) {
+        let filter = super::Filter { at_least, years };
+        self.tab
+            .clone()
+            .update(&mut self.cx, |tab, cx| tab.set_filter(filter, tab.by, cx));
+        self.wait("the filter", |tab, _| tab.making.is_none());
+    }
+
+    /// The texts at the left of the status bar.
+    fn status(&mut self) -> Vec<String> {
+        self.cx.read(|cx| {
+            let texts = self.tab.read(cx).status(cx).into_iter();
+            texts.map(|text| text.text.to_string()).collect()
+        })
     }
 
     fn asked(&mut self) -> Vec<(String, bool)> {
@@ -803,6 +831,146 @@ fn a_category_and_a_filter_leave_less(cx: &mut TestAppContext) {
     assert_eq!(fixture.rows(), ["test.vhdx"]);
 }
 
+/// What isn't on the screen must never be deleted.
+#[gpui::test]
+fn what_the_filter_hides_is_not_selected_any_more(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx, Some(r"C:\"));
+    fixture.finish();
+    // A file that is too small, one that is too new, and a folder of which nothing is left.
+    for (item, at_least, years) in [
+        (r"C:\Users\sam\report.docx", 100 * MB, 0),
+        (r"C:\VMs\build.vhdx", 0, 3),
+        (r"C:\Windows", 1024 * MB, 0),
+    ] {
+        fixture.filter(0, 0);
+        fixture.select(item);
+        assert_eq!(fixture.picked().as_deref(), Some(item));
+        assert_eq!(fixture.status().len(), 2);
+        fixture.filter(at_least, years);
+        assert_eq!(fixture.picked(), None, "{item}");
+        assert_eq!(fixture.status().len(), 1, "nothing is selected");
+        assert!(!fixture.availability("files.delete").is_enabled());
+        fixture.press("delete");
+        fixture.press("shift-delete");
+        assert!(!fixture.has("dialog.delete"));
+        // It isn't selected behind the person's back when it is there again.
+        fixture.filter(0, 0);
+        assert_eq!(fixture.picked(), None, "{item}");
+        assert!(fixture.asked().is_empty(), "{item}");
+    }
+    // What is still there stays selected.
+    let build = r"C:\VMs\build.vhdx";
+    fixture.select(build);
+    fixture.filter(1024 * MB, 0);
+    assert_eq!(fixture.picked().as_deref(), Some(build));
+    fixture.press("delete");
+    assert_eq!(fixture.asked(), [(build.to_owned(), false)]);
+}
+
+/// The list beside the map can hold items without a tile of their own. Another list has other rows.
+#[gpui::test]
+fn what_leaves_the_list_is_not_selected_any_more(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::on(disk_with_notes(), cx, Some(r"C:\"));
+    fixture.finish();
+    fixture.click("storage.largest.folders");
+    fixture.wait("the list", |tab, _| tab.making.is_none());
+    let notes = r"C:\Work\2025\notes".to_owned();
+    assert_eq!(fixture.rows()[7], "notes");
+    fixture.click("storage.largest.row:7");
+    assert_eq!(fixture.picked().as_ref(), Some(&notes));
+    fixture.press("delete");
+    assert_eq!(fixture.asked(), [(notes, false)]);
+    // The ring is around all of `2025` then.
+    fixture.click("storage.largest.items");
+    fixture.wait("the list", |tab, _| tab.making.is_none());
+    assert_eq!(fixture.picked(), None);
+    fixture.press("delete");
+    assert!(fixture.asked().is_empty());
+
+    // A folder with its name in a label is on the map, whatever the list has.
+    fixture.click("storage.largest.folders");
+    fixture.wait("the list", |tab, _| tab.making.is_none());
+    fixture.click("storage.largest.row:1");
+    fixture.click("storage.largest.items");
+    fixture.wait("the list", |tab, _| tab.making.is_none());
+    assert_eq!(fixture.picked().as_deref(), Some(r"C:\Users"));
+
+    // The filter is for the list too.
+    fixture.click("storage.largest.folders");
+    fixture.wait("the list", |tab, _| tab.making.is_none());
+    fixture.click("storage.largest.row:4");
+    assert_eq!(fixture.picked().as_deref(), Some(r"C:\Windows"));
+    fixture.filter(1024 * MB, 0);
+    assert_eq!(fixture.rows(), ["VMs", "Users", "sam", "Videos"]);
+    assert_eq!(fixture.picked(), None);
+}
+
+#[gpui::test]
+fn a_folder_goes_with_what_the_filter_hides_only_after_a_question(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx, Some(r"C:\"));
+    fixture.finish();
+    fixture.filter(1024 * MB, 0);
+    // Everything in this one is on the map.
+    let machines = r"C:\VMs".to_owned();
+    fixture.select(&machines);
+    fixture.press("delete");
+    assert_eq!(fixture.asked(), [(machines, false)]);
+    // This one has a report too.
+    let sam = r"C:\Users\sam".to_owned();
+    for (keys, for_good) in [("delete", false), ("shift-delete", true)] {
+        fixture.select(&sam);
+        fixture.press(keys);
+        assert!(fixture.has("dialog.delete"));
+        assert!(fixture.asked().is_empty());
+        // Enter alone is "Cancel".
+        fixture.press("enter");
+        assert!(!fixture.has("dialog.delete"));
+        assert!(fixture.asked().is_empty());
+        fixture.press(keys);
+        fixture.click("dialog.primary");
+        assert_eq!(fixture.asked(), [(sam.clone(), for_good)]);
+        // The answer was for once.
+        fixture.press(keys);
+        assert!(fixture.has("dialog.delete"));
+        fixture.press("escape");
+        assert!(fixture.asked().is_empty());
+    }
+    // Without the filter it is all there to see.
+    fixture.filter(0, 0);
+    assert_eq!(fixture.picked().as_ref(), Some(&sam));
+    fixture.press("delete");
+    assert_eq!(fixture.asked(), [(sam, false)]);
+}
+
+/// The preview pane takes the room of the list, and with it the row of what is selected.
+#[gpui::test]
+fn an_item_without_a_tile_or_a_row_goes_only_after_a_question(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::on(disk_with_notes(), cx, Some(r"C:\"));
+    fixture.finish();
+    fixture.click("storage.largest.folders");
+    fixture.wait("the list", |tab, _| tab.making.is_none());
+    fixture.click("storage.largest.row:7");
+    fixture.cx.simulate_resize(size(px(1000.), px(700.)));
+    fixture.draw();
+    fixture.rest();
+    assert!(!fixture.has("storage.largest"));
+    let notes = r"C:\Work\2025\notes".to_owned();
+    // The pane shows it, so it stays selected.
+    assert_eq!(fixture.picked().as_ref(), Some(&notes));
+    fixture.press("delete");
+    assert!(fixture.has("dialog.delete"));
+    assert!(fixture.asked().is_empty());
+    fixture.click("dialog.primary");
+    assert_eq!(fixture.asked(), [(notes.clone(), false)]);
+    // The other command has a question of its own, with the name in it.
+    fixture.press("shift-delete");
+    assert!(!fixture.has("dialog.delete"));
+    assert_eq!(fixture.asked(), [(notes, true)]);
+    // What has a tile is on the screen.
+    fixture.press("home delete");
+    assert_eq!(fixture.asked(), [(r"C:\VMs\build.vhdx".to_owned(), false)]);
+}
+
 #[gpui::test]
 fn the_lists_hold_folders_and_files(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(cx, Some(r"C:\"));
@@ -933,14 +1101,7 @@ fn the_mouse_zooms_and_comes_to_rest(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn coming_out_of_a_deep_folder_selects_what_has_the_ring(cx: &mut TestAppContext) {
-    let disk = disk();
-    for i in 0..40 {
-        let file = at(&format!(r"C:\Work\2025\notes\{i}.txt"));
-        disk.add_file(&file, "");
-        disk.edit(&file, |entry| entry.size = 5 * MB);
-        disk.add_file(&at(&format!(r"C:\Work\2026\{i}.txt")), "");
-    }
-    let mut fixture = Fixture::on(disk, cx, Some(r"C:\Work\2025\notes"));
+    let mut fixture = Fixture::on(disk_with_notes(), cx, Some(r"C:\Work\2025\notes"));
     fixture.finish();
     fixture.go(r"C:\");
     fixture.finish();
