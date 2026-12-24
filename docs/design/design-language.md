@@ -518,7 +518,7 @@ its own there, because it does something else than the row.
 
 - **Rest, hover, selected:** transparent, `subtle-fill-color-secondary`, `subtle-fill-color-secondary`. Selected also has the 3 x 16 indicator, radius 2, `accent-fill-color-default`, at the left edge. The indicator doesn't slide.
 - **Section header:** same row, 6 px extra space above, chevron and label. The label is regular weight.
-- **Drive:** 36 high. First line: name, then free space in `text-fill-color-secondary`, right-aligned. Second line: a 3 px meter, 3 px below.
+- **Drive:** 36 high. First line: name, then free space in `text-fill-color-secondary`, right-aligned. Second line: a 3 px meter, 3 px below. A name that is too long is cut before its letter, never in it: "projects (\\file… (P:)". The free space goes before the name is cut, because the meter shows it too. "Not connected" goes when less than 64 px would be left for the name (more with larger text), and the crossed-out icon stays. The tooltip has the whole name.
 - **Meter:** track `control-alt-fill-color-quarternary`, fill `accent-fill-color-default`, and `system-fill-color-critical` when 90% or more is used. Color is not the only signal: the free space is written above it.
 - **Divider to the list:** none. The content layer's edge is enough. An 8 px wide zone over it resizes the pane.
 

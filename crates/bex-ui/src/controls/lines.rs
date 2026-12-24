@@ -1,9 +1,11 @@
 //! Text of several rows with file names in it: the titles and messages of dialogs, tooltips, info bars.
 
+use std::{borrow::Cow, cell::Cell, ops::Range, rc::Rc};
+
 use gpui::{
-    App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, IndentAdjustment,
-    InspectorElementId, IntoElement, LayoutId, LineFragment, Pixels, RenderOnce, ShapedLine,
-    SharedString, Style, TextStyle, WhiteSpace, Window, px, size,
+    App, AvailableSpace, Bounds, Element, ElementId, FontWeight, GlobalElementId, HighlightStyle,
+    IndentAdjustment, InspectorElementId, IntoElement, LayoutId, LineFragment, Pixels, RenderOnce,
+    ShapedLine, SharedString, Style, StyledText, TextStyle, WhiteSpace, Window, px, size,
 };
 use unicode_bidi::{BidiClass, BidiInfo, Level, bidi_class};
 
@@ -23,24 +25,54 @@ const RIGHT_TO_LEFT: char = '\u{200F}';
 #[derive(IntoElement)]
 pub struct Sentence {
     text: SharedString,
+    strong: Range<usize>,
+    has_paths: bool,
 }
 
 impl Sentence {
     /// The text, with a `\n` where a row has to end.
     pub fn new(text: impl Into<SharedString>) -> Self {
-        Self { text: text.into() }
+        Self {
+            text: text.into(),
+            strong: 0..0,
+            has_paths: false,
+        }
+    }
+
+    /// Makes a part of the text bold: these bytes.
+    pub fn strong(mut self, part: Range<usize>) -> Self {
+        self.strong = part;
+        self
+    }
+
+    /// For a text that can have a path in it. The names in a path follow each other from left to right, also when they
+    /// are Hebrew, and its backslashes stay where they are. Without this two Hebrew names side by side are one piece that
+    /// is read from the right.
+    pub fn paths(mut self) -> Self {
+        self.has_paths = true;
+        self
     }
 }
 
 impl RenderOnce for Sentence {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         if has_right_to_left(&self.text) {
-            Rows { text: self.text }.into_any_element()
-        } else {
-            self.text.into_any_element()
+            return Rows { text: self.into() }.into_any_element();
         }
+        if self.strong.is_empty() {
+            return self.text.into_any_element();
+        }
+        let strong = HighlightStyle {
+            font_weight: Some(STRONG),
+            ..HighlightStyle::default()
+        };
+        StyledText::new(self.text)
+            .with_highlights([(self.strong, strong)])
+            .into_any_element()
     }
 }
+
+const STRONG: FontWeight = FontWeight::SEMIBOLD;
 
 fn has_right_to_left(text: &str) -> bool {
     let right_to_left = |letter| {
@@ -52,8 +84,50 @@ fn has_right_to_left(text: &str) -> bool {
     !text.is_ascii() && text.chars().any(right_to_left)
 }
 
+/// The text with a mark behind the backslashes and slashes in it, so that the names around them are pieces of their own.
+fn mark_paths(text: &str) -> String {
+    let separates = |letter: &char| matches!(letter, '\\' | '/');
+    let mut marked = String::with_capacity(text.len());
+    let mut letters = text.chars().peekable();
+    while let Some(letter) = letters.next() {
+        marked.push(letter);
+        if separates(&letter) && !letters.peek().is_some_and(separates) {
+            marked.push(LEFT_TO_RIGHT);
+        }
+    }
+    marked
+}
+
+/// A row as it is drawn.
+struct Row {
+    text: SharedString,
+    /// How many bytes of it are marks in front of the letters.
+    in_front: usize,
+    /// The letters in the paragraph.
+    letters: Range<usize>,
+}
+
+impl Row {
+    /// Where a part of the paragraph is in this row. The marks go with the letters they stand at.
+    fn part(&self, part: &Range<usize>) -> Range<usize> {
+        let letters = &self.letters;
+        let (start, end) = (part.start.max(letters.start), part.end.min(letters.end));
+        if start >= end {
+            return 0..0;
+        }
+        let at = |place: usize| place - letters.start + self.in_front;
+        let start = if start == letters.start { 0 } else { at(start) };
+        let end = if end == letters.end {
+            self.text.len()
+        } else {
+            at(end)
+        };
+        start..end
+    }
+}
+
 /// Cuts a paragraph into the rows that begin at `cuts`, each as a text that is drawn correctly on its own.
-fn cut(paragraph: &str, cuts: impl IntoIterator<Item = usize>) -> Vec<SharedString> {
+fn cut(paragraph: &str, cuts: impl IntoIterator<Item = usize>) -> Vec<Row> {
     let levels = BidiInfo::new(paragraph, Some(Level::ltr())).levels;
     // Digits and punctuation look at the letters around them. Where a Hebrew name is cut, these are in the other row, and
     // the mark takes their place.
@@ -67,12 +141,19 @@ fn cut(paragraph: &str, cuts: impl IntoIterator<Item = usize>) -> Vec<SharedStri
         if within_name(start) {
             row.push(RIGHT_TO_LEFT);
         }
-        row.push_str(paragraph[start..end].trim_end());
+        let in_front = row.len();
+        let letters = paragraph[start..end].trim_end();
+        row.push_str(letters);
         if within_name(end) {
             row.push(RIGHT_TO_LEFT);
         }
+        let letters = start..start + letters.len();
         start = end;
-        row.into()
+        Row {
+            text: row.into(),
+            in_front,
+            letters,
+        }
     };
     cuts.into_iter().chain([paragraph.len()]).map(row).collect()
 }
@@ -80,6 +161,8 @@ fn cut(paragraph: &str, cuts: impl IntoIterator<Item = usize>) -> Vec<SharedStri
 /// The look of the text around an element. Measuring happens after the elements around it have been left, so it is kept.
 struct Look {
     style: TextStyle,
+    /// The same for the bold part.
+    strong: TextStyle,
     font_size: Pixels,
     row_height: Pixels,
 }
@@ -90,35 +173,63 @@ impl Look {
         Self {
             font_size: style.font_size.to_pixels(window.rem_size()),
             row_height: window.pixel_snap(style.line_height_in_pixels(window.rem_size())),
+            strong: TextStyle {
+                font_weight: STRONG,
+                ..style.clone()
+            },
             style,
         }
     }
 
+    /// The row with its bold part. `strong` is a part of the paragraph.
+    fn shape(&self, row: Row, strong: &Range<usize>, window: &Window) -> ShapedLine {
+        let strong = row.part(strong);
+        let text = row.text;
+        let runs: Vec<_> = [
+            (strong.start, &self.style),
+            (strong.len(), &self.strong),
+            (text.len() - strong.end, &self.style),
+        ]
+        .into_iter()
+        .filter(|(len, _)| *len > 0)
+        .map(|(len, style)| style.to_run(len))
+        .collect();
+        window
+            .text_system()
+            .shape_line(text, self.font_size, &runs, None)
+    }
+
+    /// The rows, and whether there are more of them than the text has by itself.
     fn rows(
         &self,
-        text: &str,
+        text: &Marked,
         width: Option<Pixels>,
         window: &Window,
         cx: &App,
-    ) -> Vec<ShapedLine> {
+    ) -> (Vec<ShapedLine>, bool) {
         let width = width.filter(|_| self.style.white_space == WhiteSpace::Normal);
-        let shape = |row: SharedString| {
-            let run = self.style.to_run(row.len());
-            window
-                .text_system()
-                .shape_line(row, self.font_size, &[run], None)
-        };
         let mut rows = Vec::new();
-        for paragraph in text.split('\n') {
-            let whole = cut(paragraph, []).into_iter().map(shape);
-            let whole: Vec<_> = whole.collect();
+        let mut wraps = false;
+        let mut start = 0;
+        for paragraph in text.text.split('\n') {
+            let strong = text.strong.start.saturating_sub(start)
+                ..text.strong.end.saturating_sub(start).min(paragraph.len());
+            start += paragraph.len() + 1;
+            let shape = |row| self.shape(row, &strong, window);
+            let whole: Vec<_> = cut(paragraph, []).into_iter().map(shape).collect();
             match width {
                 Some(width) if whole.iter().any(|row| row.width() > width) => {
-                    let mut wrapper = cx
-                        .text_system()
-                        .line_wrapper(self.style.font(), self.font_size);
-                    let text = [LineFragment::text(paragraph)];
-                    let cuts = wrapper.wrap_line(&text, width, IndentAdjustment::NoIndent);
+                    wraps = true;
+                    // Bold letters are the wider ones: what has room in bold has room.
+                    let style = if strong.is_empty() {
+                        &self.style
+                    } else {
+                        &self.strong
+                    };
+                    let mut wrapper = cx.text_system().line_wrapper(style.font(), self.font_size);
+                    let words = text.words(paragraph);
+                    let words = [LineFragment::text(&words)];
+                    let cuts = wrapper.wrap_line(&words, width, IndentAdjustment::NoIndent);
                     rows.extend(
                         cut(paragraph, cuts.map(|cut| cut.ix))
                             .into_iter()
@@ -129,17 +240,69 @@ impl Look {
             }
         }
         rows.truncate(self.style.line_clamp.unwrap_or(usize::MAX));
-        rows
+        (rows, wraps)
+    }
+}
+
+/// The text of a [`Sentence`] with what its paths need.
+#[derive(Clone)]
+struct Marked {
+    text: SharedString,
+    strong: Range<usize>,
+    has_paths: bool,
+}
+
+impl From<Sentence> for Marked {
+    fn from(sentence: Sentence) -> Self {
+        let Sentence {
+            text,
+            strong,
+            has_paths,
+        } = sentence;
+        if !has_paths {
+            return Self {
+                text,
+                strong,
+                has_paths,
+            };
+        }
+        let before = mark_paths(&text[..strong.start]);
+        let bold = mark_paths(&text[strong.clone()]);
+        let after = mark_paths(&text[strong.end..]);
+        Self {
+            strong: before.len()..before.len() + bold.len(),
+            text: format!("{before}{bold}{after}").into(),
+            has_paths,
+        }
+    }
+}
+
+impl Marked {
+    /// The paragraph as it is asked for places where a row can end. The rules for text allow one between the two backslashes
+    /// of a server, and one between `C:` and the backslash behind it. So a letter stands for them there, one that is not
+    /// narrower.
+    fn words<'a>(&self, paragraph: &'a str) -> Cow<'a, str> {
+        if self.has_paths {
+            paragraph.replace('\\', "z").into()
+        } else {
+            paragraph.into()
+        }
+    }
+
+    /// Whether the places where rows end are worked out with letters that are wider than those that are drawn.
+    fn is_measured_wide(&self) -> bool {
+        self.has_paths || !self.strong.is_empty()
     }
 }
 
 /// A [`Sentence`] with Hebrew or Arabic in it.
 struct Rows {
-    text: SharedString,
+    text: Marked,
 }
 
 impl Element for Rows {
-    type RequestLayoutState = ();
+    /// The room that a bold text, or one with paths, was cut into rows for.
+    type RequestLayoutState = Rc<Cell<Option<Pixels>>>;
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
@@ -156,8 +319,10 @@ impl Element for Rows {
         _: Option<&InspectorElementId>,
         window: &mut Window,
         _: &mut App,
-    ) -> (LayoutId, ()) {
+    ) -> (LayoutId, Self::RequestLayoutState) {
         let (text, look) = (self.text.clone(), Look::now(window));
+        let cut_for = Self::RequestLayoutState::default();
+        let measured = cut_for.clone();
         let measure = move |known: gpui::Size<Option<Pixels>>,
                             room: gpui::Size<AvailableSpace>,
                             window: &mut Window,
@@ -166,13 +331,21 @@ impl Element for Rows {
                 AvailableSpace::Definite(width) => Some(width),
                 AvailableSpace::MinContent | AvailableSpace::MaxContent => None,
             });
-            let rows = look.rows(&text, width, window, cx);
+            let (rows, wraps) = look.rows(&text, width, window, cx);
             let widest = rows.iter().map(ShapedLine::width).fold(px(0.), Pixels::max);
+            let widest = match width {
+                // Painting works the rows out again. In less room than there was here, some would end sooner.
+                Some(width) if wraps && text.is_measured_wide() => {
+                    measured.set(Some(width));
+                    width.max(widest)
+                }
+                _ => widest,
+            };
             size(widest.ceil(), look.row_height * rows.len() as f32)
         };
         (
             window.request_measured_layout(Style::default(), measure),
-            (),
+            cut_for,
         )
     }
 
@@ -181,7 +354,7 @@ impl Element for Rows {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
-        _: &mut (),
+        _: &mut Self::RequestLayoutState,
         _: &mut Window,
         _: &mut App,
     ) {
@@ -192,7 +365,7 @@ impl Element for Rows {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _: &mut (),
+        cut_for: &mut Self::RequestLayoutState,
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
@@ -200,8 +373,13 @@ impl Element for Rows {
         let look = Look::now(window);
         // The layout rounds to whole pixels of the screen. Half a pixel less must not take a word to another row.
         let width = bounds.size.width + px(1.);
+        // Where a row ends is not where its letters end in these texts, so a pixel more can be room for another word.
+        let width = cut_for
+            .get()
+            .filter(|cut_for| (width - *cut_for).abs() <= px(2.))
+            .unwrap_or(width);
         let mut origin = bounds.origin;
-        for row in look.rows(&self.text, Some(width), window, cx) {
+        for row in look.rows(&self.text, Some(width), window, cx).0 {
             let (align, width) = (look.style.text_align, Some(bounds.size.width));
             if let Err(error) = row.paint(origin, look.row_height, align, width, window, cx) {
                 log::warn!("a row of text could not be drawn: {error}");
@@ -254,7 +432,7 @@ mod tests {
     fn a_sentence_that_begins_with_a_hebrew_name_runs_from_left_to_right() {
         let rows = cut("“דוח.zip” is protected.", []);
         assert_eq!(rows.len(), 1);
-        assert_eq!(seen(&rows[0]), "“חוד.zip” is protected.");
+        assert_eq!(seen(&rows[0].text), "“חוד.zip” is protected.");
     }
 
     #[test]
@@ -287,9 +465,98 @@ mod tests {
             ),
         ] {
             let rows = cut(text, [at(cut_at)]);
-            let rows: Vec<_> = rows.iter().map(|row| seen(row)).collect();
+            let rows: Vec<_> = rows.iter().map(|row| seen(&row.text)).collect();
             assert_eq!(rows, expected, "cut before {cut_at}");
         }
+    }
+
+    #[test]
+    fn a_path_is_one_piece_from_left_to_right() {
+        for (path, expected) in [
+            (r"C:\חוזה\דירה\הרצל.docx", r"C:\הזוח\הריד\לצרה.docx"),
+            (r"C:\חוזה 12\34 דירה", r"C:\12 הזוח\34 הריד"),
+            (r"\\שרת\מכירות\", r"\\תרש\תוריכמ\"),
+            // A drive on a share.
+            (
+                r"מכירות הצפון 2026 (\\10.77.0.1) (V:)",
+                r"2026 ןופצה תוריכמ (\\10.77.0.1) (V:)",
+            ),
+            (r"מכירות (\\שרת\צפון) (V:)", r"תוריכמ (\\תרש\ןופצ) (V:)"),
+            ("s3://bucket/חוזה/דירה/", "s3://bucket/הזוח/הריד/"),
+        ] {
+            let rows = cut(&mark_paths(path), []);
+            assert_eq!(seen(&rows[0].text), expected, "{path}");
+        }
+        assert_eq!(mark_paths(r"\\server"), "\\\\\u{200E}server");
+    }
+
+    #[test]
+    fn the_bold_part_goes_through_the_rows() {
+        let text = "1 file in חוזה הרצל תל אביב has the same name";
+        let at = |word: &str| text.find(word).expect("a word");
+        let strong = at("חוזה")..at(" has");
+        let bold = |cuts: &[usize]| -> Vec<String> {
+            let rows = cut(text, cuts.iter().copied());
+            let marks = [LEFT_TO_RIGHT, RIGHT_TO_LEFT];
+            rows.iter()
+                .map(|row| row.text[row.part(&strong)].replace(marks, ""))
+                .collect()
+        };
+        assert_eq!(bold(&[]), ["חוזה הרצל תל אביב"]);
+        assert_eq!(bold(&[at("תל"), at("has")]), ["חוזה הרצל", "תל אביב", ""]);
+        assert_eq!(
+            bold(&[at("חוזה"), at("same")]),
+            ["", "חוזה הרצל תל אביב", ""]
+        );
+    }
+
+    #[gpui::test]
+    fn the_rows_of_a_path_follow_its_words(cx: &mut TestAppContext) {
+        struct Empty;
+        impl Render for Empty {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+        let (before, path, after) = (
+            "1 file in ",
+            r"\\server\ops\דוח סיכום שנתי לקוחות\חשבוניות 2026 סיכום 1 סיכום 2",
+            " has the same name as a file you're copying.",
+        );
+        let text = format!("{before}{path}{after}");
+        let sentence = Sentence::new(text.clone())
+            .strong(before.len()..before.len() + path.len())
+            .paths();
+        let marked = Marked::from(sentence);
+        let marks = [LEFT_TO_RIGHT, RIGHT_TO_LEFT];
+        assert_eq!(
+            marked.text[marked.strong.clone()].replace(marks, ""),
+            path,
+            "the bold part"
+        );
+        let window = cx.add_window(|_, _| Empty);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        for width in [90., 140., 200., 300., 420.] {
+            let width = px(width);
+            let (rows, wraps) =
+                cx.update(|window, cx| Look::now(window).rows(&marked, Some(width), window, cx));
+            assert!(wraps);
+            for row in &rows {
+                // In tests a mark is as wide as a letter, and a row has up to three of its own.
+                let marks = row.width() / row.text.chars().count() as f32 * 3.;
+                assert!(row.width() - marks <= width, "{:?} in {width}", row.text);
+            }
+            let rows: Vec<_> = rows.iter().map(|row| row.text.replace(marks, "")).collect();
+            // All of it is there and nothing changed places.
+            assert_eq!(rows.concat().replace(' ', ""), text.replace(' ', ""));
+            if width >= px(200.) {
+                assert_eq!(rows.join(" "), text, "only cut where a word ends");
+            }
+        }
+        let (rows, wraps) =
+            cx.update(|window, cx| Look::now(window).rows(&marked, None, window, cx));
+        assert!(!wraps);
+        assert_eq!(rows.len(), 1);
     }
 
     #[test]

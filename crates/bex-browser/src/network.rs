@@ -33,7 +33,7 @@ use crate::{
     places::DriveInfo,
     shared::{Shared, measure_drives},
     tab::FilesTab,
-    words::NoBin,
+    words::{self, NoBin},
 };
 
 actions!(
@@ -326,16 +326,30 @@ async fn answer_of(asked: oneshot::Receiver<Result<()>>) -> Result<()> {
     asked.await.unwrap_or_else(|_| Err(Error::unsupported()))
 }
 
-/// Says why something didn't work, in Windows' words. Not when the person has changed their mind.
+/// Says why something didn't work. Not when the person has changed their mind.
 fn say(title: String, error: &Error, window: &mut Window, cx: &mut App) {
     if error.is_cancelled() {
         return;
     }
     log::warn!("{title}: {error}");
     let dialog = Dialog::new("network", title, "Close")
-        .message(format!("Windows says: {error}"))
+        .message(why(error))
         .without_cancel();
     show_dialog(dialog, window, cx);
+}
+
+/// Why something with a server didn't work, in Windows' words where they help.
+pub(crate) fn why(error: &Error) -> String {
+    /// `ERROR_SESSION_CREDENTIAL_CONFLICT`. Windows' own text names nothing that a person could look for.
+    const OTHER_USER: u32 = 1219;
+    if error.code() == Some(OTHER_USER) {
+        return "This PC is already connected to that server with another user name, and Windows allows only one at a time. Disconnect the network drives of that server and try again. If there are none, sign out of Windows first."
+            .into();
+    }
+    match words::system(error) {
+        Some(text) => format!("Windows says: {text}"),
+        None => "Windows doesn't say why.".into(),
+    }
 }
 
 /// "Map network drive…". The new drive shows up by itself, as any other does.

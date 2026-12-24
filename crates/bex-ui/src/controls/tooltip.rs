@@ -298,7 +298,7 @@ impl Render for TooltipLayer {
         div().children(watch).when_some(target, |layer, target| {
             let tip = tip_surface(&theme)
                 .control("tooltip", Role::Tooltip, target.text.clone())
-                .child(Sentence::new(target.text.clone()));
+                .child(Sentence::new(target.text.clone()).paths());
             let (corner, anchor, offset, side) = match target.placement {
                 TooltipPlacement::Below => (
                     Anchor::BottomCenter,
