@@ -119,6 +119,31 @@ pub(crate) fn running(about: &About, status: &Status) -> SharedString {
     format!("{doing} {what}{percent}").into()
 }
 
+/// Why something can't go to the Recycle Bin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoBin {
+    /// On a share or a network drive.
+    Network,
+    /// On a stick, for example.
+    Drive,
+    S3,
+}
+
+/// What the question before deleting for good says below its title.
+pub(crate) fn cannot_undo_delete(why: Option<NoBin>, count: usize) -> String {
+    let they = if count == 1 { "It's" } else { "They're" };
+    match why {
+        None => "You can't undo this.".into(),
+        Some(NoBin::Network) => {
+            format!("{they} on a network drive, which has no Recycle Bin. You can't undo this.")
+        }
+        Some(NoBin::Drive) => {
+            format!("{they} on a drive that has no Recycle Bin. You can't undo this.")
+        }
+        Some(NoBin::S3) => "S3 has no Recycle Bin. You can't undo this.".into(),
+    }
+}
+
 /// The question before deleting, and its button.
 pub(crate) fn delete_question(
     first: &Entry,

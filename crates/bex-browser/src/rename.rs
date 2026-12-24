@@ -16,7 +16,7 @@ use gpui::{
     Subscription, Window, actions,
 };
 
-use crate::{shared::Shared, tab::FilesTab, words, work::Then};
+use crate::{search::by_folder, shared::Shared, tab::FilesTab, words, work::Then};
 
 actions!(
     rename,
@@ -114,7 +114,7 @@ fn stem(name: &str, kind: Kind) -> Range<usize> {
 impl FilesTab {
     /// Puts a field over the name of the selected item.
     pub(crate) fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.writable().is_none() || self.renaming.is_some() {
+        if self.changeable().is_none() || self.renaming.is_some() {
             return;
         }
         let Some(listing) = self.ready() else {
@@ -264,7 +264,9 @@ impl FilesTab {
             return self.name_error(error, window, cx);
         }
         let taken = |renaming: &Renaming, tab: &Self| {
-            let snapshot = &tab.ready()?.snapshot;
+            // Results are in many folders, where the same name can be free. The engine finds out.
+            let listing = tab.ready().filter(|listing| listing.tally.is_none())?;
+            let snapshot = &listing.snapshot;
             let slot = snapshot.slot(snapshot.find(name.as_ref())?)?;
             // Another case of its own name is fine.
             (slot != renaming.slot).then_some(())
@@ -403,30 +405,36 @@ impl FilesTab {
 
     /// Shows new names now, and not when the disk reports them.
     fn show_new_names(&self, names: &[(Name, Name)], cx: &mut Context<Self>) {
-        let (Some(renaming), Some(listing)) = (&self.renaming, self.ready()) else {
+        let Some(renaming) = &self.renaming else {
             return;
         };
         let entries = std::iter::once(&renaming.item)
             .chain(&renaming.others)
-            .filter_map(|item| item.entry.as_ref());
-        let changes: Vec<Change> = entries
+            .filter_map(|item| Some((item.at.parent()?, item.entry.as_ref()?)));
+        let changes = entries
             .zip(names)
-            .filter(|(entry, (from, _))| entry.name == *from)
-            .map(|(entry, (from, to))| {
+            .filter(|((_, entry), (from, _))| entry.name == *from)
+            .map(|((folder, entry), (from, to))| {
                 let mut entry = entry.clone();
                 entry.name = to.clone();
-                Change::Renamed {
+                let change = Change::Renamed {
                     from: from.clone(),
                     to: entry,
+                };
+                (folder, change)
+            });
+        let show = |tab: &Self, folder: &Location, changes: &Vec<Change>| {
+            for listing in tab.listings() {
+                listing.dir.apply_in(folder, changes.clone());
+            }
+        };
+        for (folder, changes) in by_folder(changes) {
+            for tab in Shared::tabs(cx) {
+                if tab == cx.entity() {
+                    show(self, &folder, &changes);
+                } else {
+                    show(tab.read(cx), &folder, &changes);
                 }
-            })
-            .collect();
-        let here: &Location = listing.location();
-        for tab in Shared::tabs(cx) {
-            if tab == cx.entity() {
-                listing.dir.apply(changes.clone());
-            } else if let Some(listing) = &tab.read(cx).listing {
-                listing.dir.apply_in(here, changes.clone());
             }
         }
     }

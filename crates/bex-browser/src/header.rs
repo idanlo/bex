@@ -83,6 +83,9 @@ impl FilesTab {
                 Some(column)
             }));
         }
+        if let Some(results) = self.shown().filter(|listing| listing.tally.is_some()) {
+            crate::search::add_folder_column(&results.view, &mut columns);
+        }
         columns
     }
 

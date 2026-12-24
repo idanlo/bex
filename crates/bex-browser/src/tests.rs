@@ -780,6 +780,28 @@ mod files {
         assert_eq!(f.selected(), ["e.txt"]);
     }
 
+    /// Windows has no Recycle Bin there. One question says so before anything starts, and nothing asks again.
+    #[gpui::test]
+    fn deleting_on_a_share_is_for_good(cx: &mut TestAppContext) {
+        let mut f = Fixture::new(cx, r"\\nas\team\work", |disk| {
+            for letter in 'a'..='j' {
+                disk.add_file(&at(&format!(r"\\nas\team\work\{letter}.txt")), vec![0; 10]);
+            }
+        });
+        f.keys("ctrl-a delete");
+        f.keys("enter"); // starts on Cancel
+        assert!(f.exists(r"\\nas\team\work\a.txt"));
+        f.keys("delete");
+        f.keys("shift-tab"); // to "Delete permanently"
+        f.keys("enter");
+        f.until("they are gone", |tab| {
+            let listing = tab.listing.as_ref().expect("a folder");
+            listing.snapshot.is_empty()
+        });
+        assert!(!f.exists(r"\\nas\team\work\a.txt") && !f.exists(r"\\nas\team\work\j.txt"));
+        assert_eq!(f.status(), ["0 items"]);
+    }
+
     #[gpui::test]
     fn copies_arrive_and_are_selected(cx: &mut TestAppContext) {
         let mut f = Fixture::new(cx, r"C:\work", small);
@@ -890,5 +912,192 @@ mod files {
         assert!(!open(&mut f));
         f.keys("shift-f10");
         assert!(open(&mut f));
+    }
+}
+
+/// Searching below the open folder.
+mod searching {
+    use bex_workbench::SearchScope;
+
+    use super::*;
+
+    fn deep(disk: &MemBackend) {
+        small(disk);
+        disk.add_file(&at(r"C:\work\Chapter 0.md"), vec![0; 10]);
+        disk.add_file(&at(r"C:\work\sub\Chapter 1.md"), vec![0; 10]);
+        disk.add_file(&at(r"C:\work\sub\deeper\My chapter.md"), vec![0; 10]);
+        disk.add_file(&at(r"C:\work\hidden\Chapter 9.md"), vec![0; 10]);
+        disk.edit(&at(r"C:\work\hidden"), |entry| entry.attrs = Attrs::HIDDEN);
+    }
+
+    impl Fixture {
+        fn search(&mut self, query: Option<&str>) {
+            let (tab, query) = (self.tab.clone(), query.map(str::to_owned));
+            self.cx.update(|window, cx| {
+                tab.update(cx, |tab, cx| tab.search(query.as_deref(), window, cx));
+            });
+            self.until("the search is over", |tab| {
+                tab.results.as_ref().is_none_or(|search| {
+                    let results = tab.listing.as_ref().expect("results");
+                    !search.folder_shows && tab.old.is_none() && results.is_finished()
+                })
+            });
+        }
+
+        fn message(&mut self) -> Option<crate::messages::Message> {
+            self.tab.read_with(&self.cx, |tab, cx| {
+                let listing = tab.listing.as_ref().expect("a folder");
+                crate::messages::message(listing, tab.slow, tab.search.as_deref(), cx)
+            })
+        }
+    }
+
+    #[gpui::test]
+    fn finds_what_is_in_subfolders(cx: &mut TestAppContext) {
+        let mut f = Fixture::new(cx, r"C:\work", deep);
+        f.click(3, Modifiers::none());
+        let chosen = f.selected();
+        f.search(Some("chapter"));
+        assert_eq!(
+            f.names(),
+            ["Chapter 0.md", "Chapter 1.md", "My chapter.md"],
+            "the open folder first, and nothing from hidden folders"
+        );
+        assert_eq!(f.status(), ["3 results"]);
+        assert_eq!(f.place(), r"C:\work");
+        let state = f.tab.read_with(&f.cx, |tab, cx| tab.search_state(cx));
+        assert_eq!((state.found, state.running), (Some(3), false));
+        f.keys("down");
+        assert_eq!(f.selected(), ["Chapter 0.md"]);
+        f.keys("escape");
+        assert_eq!(f.names().len(), 13, "the folder is back");
+        assert_eq!(f.selected(), chosen, "with what was selected in it");
+        assert!(f.tab.read_with(&f.cx, |tab, _| tab.search.is_none()));
+    }
+
+    #[gpui::test]
+    fn results_can_be_deleted_where_they_are(cx: &mut TestAppContext) {
+        let mut f = Fixture::new(cx, r"C:\work", deep);
+        f.search(Some("chapter"));
+        f.keys("down down down");
+        assert_eq!(f.selected(), ["My chapter.md"]);
+        f.keys("shift-delete");
+        f.keys("shift-tab enter");
+        f.until("it is gone", |tab| {
+            tab.listing
+                .as_ref()
+                .is_some_and(|results| results.snapshot.len() == 2)
+        });
+        assert!(
+            f.disk
+                .stat(&at(r"C:\work\sub\deeper\My chapter.md"))
+                .is_err()
+        );
+        assert!(f.disk.stat(&at(r"C:\work\sub\Chapter 1.md")).is_ok());
+    }
+
+    #[gpui::test]
+    fn says_where_it_looked(cx: &mut TestAppContext) {
+        let mut f = Fixture::new(cx, r"C:\work", |disk| {
+            deep(disk);
+            disk.refuse(&at(r"C:\work\Zoo"), Some(ErrorKind::AccessDenied));
+        });
+        f.search(Some("nowhere"));
+        let message = f.message().expect("a message");
+        assert_eq!(message.text, "No items match “nowhere”.");
+        assert_eq!(
+            message.more.as_deref(),
+            Some("Subfolders were searched too. One folder couldn't be opened.")
+        );
+        let tab = f.tab.clone();
+        f.cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.set_search_scope(SearchScope::ThisFolder, window, cx);
+            });
+        });
+        f.search(Some("My"));
+        f.settle();
+        let message = f.message().expect("a message");
+        assert_eq!(
+            message.more.as_deref(),
+            Some("Only this folder was searched.")
+        );
+        let button =
+            f.cx.debug_bounds("files.message.action:0")
+                .expect("a button");
+        f.cx.simulate_click(button.center(), Modifiers::none());
+        f.until("it is found below", |tab| {
+            tab.listing
+                .as_ref()
+                .is_some_and(|results| results.snapshot.len() == 1)
+        });
+        assert_eq!(f.names(), ["My chapter.md"]);
+    }
+
+    #[gpui::test]
+    fn a_folder_among_the_results_opens(cx: &mut TestAppContext) {
+        let mut f = Fixture::new(cx, r"C:\work", deep);
+        f.search(Some("deeper"));
+        assert_eq!(f.names(), ["deeper"]);
+        f.keys("down enter");
+        f.loaded();
+        assert_eq!(f.place(), r"C:\work\sub\deeper");
+        assert_eq!(f.names(), ["My chapter.md"]);
+        f.navigate(NavigateTo::Back);
+        assert_eq!(f.place(), r"C:\work");
+        assert_eq!(f.names().len(), 13);
+    }
+}
+
+/// Places that are gone for a while.
+mod missing {
+    use super::*;
+
+    #[gpui::test]
+    fn a_folder_that_is_back_shows_when_the_tab_does(cx: &mut TestAppContext) {
+        let mut f = Fixture::new(cx, r"C:\work\new", small);
+        let failed = |tab: &FilesTab| {
+            tab.listing.as_ref().is_some_and(|listing| {
+                matches!(
+                    listing.snapshot.state(),
+                    bex_core::dir::LoadState::Failed(_)
+                )
+            })
+        };
+        assert!(f.tab.read_with(&f.cx, |tab, _| failed(tab)));
+        let back = |f: &mut Fixture| {
+            let tab = f.tab.clone();
+            f.cx.update(|window, cx| {
+                tab.update(cx, |tab, cx| {
+                    tab.set_active(false, window, cx);
+                    tab.set_active(true, window, cx);
+                });
+            });
+            f.settle();
+        };
+        back(&mut f);
+        assert!(f.tab.read_with(&f.cx, |tab, _| failed(tab)), "still gone");
+        f.disk.add_file(&at(r"C:\work\new\one.txt"), vec![0; 10]);
+        back(&mut f);
+        f.until("the folder is back", |tab| {
+            tab.listing
+                .as_ref()
+                .is_some_and(|listing| listing.snapshot.len() == 1)
+        });
+        assert!(f.tab.read_with(&f.cx, |tab, _| tab.sought.is_none()));
+    }
+
+    #[gpui::test]
+    fn a_share_offers_to_sign_in(cx: &mut TestAppContext) {
+        let f = Fixture::new(cx, r"\\nas\team", |disk| {
+            disk.add_dir(&at(r"\\nas\team"));
+            disk.refuse(&at(r"\\nas\team"), Some(ErrorKind::Auth));
+        });
+        let message = f.tab.read_with(&f.cx, |tab, cx| {
+            let listing = tab.listing.as_ref().expect("a folder");
+            crate::messages::message(listing, tab.slow, None, cx).expect("a message")
+        });
+        assert_eq!(message.text, r"\\nas needs a user name and password.");
+        assert_eq!(message.answers[0], crate::messages::Answer::SignIn);
     }
 }

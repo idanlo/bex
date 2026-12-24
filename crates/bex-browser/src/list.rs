@@ -49,7 +49,7 @@ impl FilesTab {
         let theme = cx.theme();
         let columns: Rc<[ColumnLayout]> = self.columns().into();
         let path: SharedString = self.place().to_string().into();
-        let Some(listing) = self.old.as_ref().or(self.listing.as_ref()) else {
+        let Some(listing) = self.shown() else {
             return div().into_any_element();
         };
         let (scroll, rows) = (listing.scroll.clone(), listing.snapshot.len());
@@ -124,9 +124,10 @@ impl FilesTab {
         let (services, icons) = (shared.services.clone(), shared.icons.clone());
         let show_extensions = services.settings.get().show_extensions;
         let icon_size = (metrics::ICON_SIZE * self.scale).round();
-        let Some(listing) = self.old.as_mut().or(self.listing.as_mut()) else {
+        let Some(listing) = self.shown_mut() else {
             return Vec::new();
         };
+        let within = (listing.tally.as_ref()).map(|_| listing.dir.location().clone());
         let Listing { rows, snapshot, .. } = listing;
         icons.update(cx, |icons, _| {
             let mut preparing = Preparing {
@@ -134,6 +135,7 @@ impl FilesTab {
                 icons,
                 icon_size: f32::from(icon_size) as u32,
                 show_extensions,
+                within: within.as_ref(),
             };
             let row =
                 |item| RowCache::get(rows, snapshot, item, |item| preparing.row(item)).clone();
@@ -154,7 +156,7 @@ impl FilesTab {
             listing.dir.load_more();
         }
         let prepared = self.prepare(range.clone(), cx);
-        let Some(listing) = self.old.as_ref().or(self.listing.as_ref()) else {
+        let Some(listing) = self.shown() else {
             return Vec::new();
         };
         let slot = |row: usize| listing.snapshot.slot(row);
@@ -233,6 +235,7 @@ fn render_row(
             "name" => (&row.name, &ids.name),
             "modified" => (&row.modified, &ids.modified),
             "type" => (&row.type_name, &ids.type_name),
+            "folder" => (&row.folder, &ids.folder),
             _ => (&row.size, &ids.size),
         };
         let cell = header::place(div(), column)

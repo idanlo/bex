@@ -41,10 +41,12 @@ mod listing;
 mod messages;
 mod mouse;
 mod nav;
+mod network;
 mod places;
 mod questions;
 mod rename;
 mod rows;
+mod search;
 mod shared;
 mod tab;
 #[cfg(test)]
@@ -76,6 +78,7 @@ pub fn init(services: BrowserServices, cx: &mut App) {
     rename::register(cx);
     work::register(cx);
     drops::register(cx);
+    network::register(cx);
     register_tab_kind(
         TabKind::new(KIND, 0, |request, workbench, window, cx| {
             let request = request.clone();

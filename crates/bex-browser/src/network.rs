@@ -1,0 +1,394 @@
+//! Shares and network drives: signing in, mapping and disconnecting them, and places that can't be reached at the moment.
+
+use std::{sync::Arc, time::Duration};
+
+use bex_core::{
+    Location,
+    dir::LoadState,
+    error::{Error, ErrorKind, Result},
+};
+use bex_platform::{DriveKind, Registration, Reply};
+use bex_ui::IconName;
+use bex_workbench::{
+    Command, Dialog, DialogAnswer, MenuEntry, MenuItem, register_action, register_command,
+    show_dialog,
+};
+use futures::{
+    StreamExt as _,
+    channel::{
+        mpsc::{self, UnboundedSender},
+        oneshot,
+    },
+    future::{Either, select},
+};
+use gpui::{App, AppContext as _, Context, SharedString, Task, Window, actions};
+
+use crate::{
+    commands::owner_of,
+    listing::Listing,
+    messages::{Answer, Message, waits_for},
+    places::DriveInfo,
+    shared::Shared,
+    tab::FilesTab,
+    words::NoBin,
+};
+
+actions!(
+    network,
+    [
+        /// Windows' own "Map network drive".
+        MapDrive,
+    ]
+);
+
+/// When a place is looked for after something has changed. A network has names and servers a while after it is there.
+const LOOKS: [Duration; 4] = [
+    Duration::ZERO,
+    Duration::from_secs(4),
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+];
+
+pub(crate) fn register(cx: &mut App) {
+    register_action(|_: &MapDrive, _, window, cx| map_drive(window, cx), cx);
+    register_command(
+        Command::new("network.map_drive", "Map network drive\u{2026}", MapDrive)
+            .icon(IconName::MapDrive),
+        cx,
+    );
+}
+
+/// Whether a place is on another computer. Asks nobody.
+fn is_remote(place: &Location, cx: &App) -> bool {
+    match place {
+        Location::Archive { file, .. } => is_remote(file, cx),
+        Location::Local(path) if path.is_unc() => true,
+        Location::Local(path) => {
+            let root = Location::Local(path.root());
+            let places = Shared::of(cx).places.read(cx);
+            let drive = places.drives().iter().find(|d| d.location.is_same(&root));
+            drive.is_some_and(|drive| drive.drive.kind == DriveKind::Network)
+        }
+        _ => false,
+    }
+}
+
+/// Why the Recycle Bin can't take what is in a folder, as far as that is known without asking the disk: Windows has one on
+/// fixed disks only. The engine finds out about the rest, such as a file that is larger than the bin.
+pub(crate) fn no_bin(folder: &Location, cx: &App) -> Option<NoBin> {
+    let Some(path) = folder.local() else {
+        return Some(NoBin::S3);
+    };
+    if path.is_unc() {
+        return Some(NoBin::Network);
+    }
+    let root = Location::Local(path.root());
+    let places = Shared::of(cx).places.read(cx);
+    let drive = places
+        .drives()
+        .iter()
+        .find(|drive| drive.location.is_same(&root))?;
+    match drive.drive.kind {
+        DriveKind::Network => Some(NoBin::Network),
+        DriveKind::Removable | DriveKind::Optical | DriveKind::Ram => Some(NoBin::Drive),
+        DriveKind::Fixed | DriveKind::Unknown => None,
+    }
+}
+
+/// What to say when another user name may open a share.
+pub(crate) fn needs_sign_in(listing: &Listing, cx: &App) -> Option<Message> {
+    /// This PC may not use a share without a user name.
+    const GUESTS_ARE_BLOCKED: u32 = 1272;
+    let (LoadState::Failed(error), place) = (listing.snapshot.state(), listing.location()) else {
+        return None;
+    };
+    let path = place.local()?;
+    let nobody = error.kind() == ErrorKind::Auth && error.reason().is_none()
+        || error.code() == Some(GUESTS_ARE_BLOCKED);
+    // Below the share the server knows who we are, and has said no.
+    let somebody_else = error.kind() == ErrorKind::AccessDenied && path.is_root();
+    if !(nobody || somebody_else) || !is_remote(place, cx) {
+        return None;
+    }
+    let text = if nobody {
+        format!("{} needs a user name and password.", waits_for(place))
+    } else {
+        "You don't have permission to open this folder.".into()
+    };
+    Some(Message {
+        text,
+        more: None,
+        answers: vec![Answer::SignIn, Answer::TryAgain],
+    })
+}
+
+/// A place that is looked for until it is there.
+pub(crate) struct Sought {
+    place: Location,
+    look: UnboundedSender<()>,
+    _network: Option<Registration>,
+    _task: Task<()>,
+}
+
+impl FilesTab {
+    /// After every attempt to show a place: starts to look for one that isn't there, and stops when it is. The message
+    /// stays on the screen meanwhile, since a server that is gone takes half a minute to say so.
+    pub(crate) fn seek(&mut self, cx: &mut Context<Self>) {
+        let Some(listing) = self
+            .listing
+            .as_ref()
+            .filter(|listing| listing.is_finished())
+        else {
+            return;
+        };
+        let place = listing.location();
+        let missing = place.local().is_some()
+            && matches!(listing.snapshot.state(), LoadState::Failed(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::Offline | ErrorKind::Auth));
+        if !missing {
+            self.sought = None;
+            return;
+        }
+        if matches!(&self.sought, Some(sought) if sought.place.is_same(place)) {
+            return;
+        }
+        let place = place.clone();
+        let (look, mut looks) = mpsc::unbounded();
+        let network = is_remote(&place, cx).then(|| {
+            let look = look.clone();
+            let changed = Arc::new(move || _ = look.unbounded_send(()));
+            let places = &Shared::of(cx).services.platform.places;
+            places
+                .on_network_changed(changed)
+                .inspect_err(|error| log::debug!("the network is not followed: {error}"))
+                .ok()
+        });
+        let backends = Shared::of(cx).services.backends.clone();
+        let at = place.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let mut waits = [].iter();
+            loop {
+                let again = match waits.next() {
+                    Some(&wait) => {
+                        let timer = cx.background_executor().timer(wait);
+                        match select(timer, looks.next()).await {
+                            Either::Left(_) => false,
+                            Either::Right((Some(()), _)) => true,
+                            Either::Right((None, _)) => return,
+                        }
+                    }
+                    None => match looks.next().await {
+                        Some(()) => true,
+                        None => return,
+                    },
+                };
+                if again {
+                    waits = LOOKS.iter();
+                    continue;
+                }
+                let (backends, place) = (backends.clone(), at.clone());
+                let looking = cx.background_spawn(async move {
+                    let found = backends.for_location(&place)?.stat(&place);
+                    found.map(drop)
+                });
+                if looking.await.is_ok() {
+                    waits = [].iter();
+                    this.update(cx, |tab, cx| tab.is_back(&at, cx)).ok();
+                }
+            }
+        });
+        self.sought = Some(Sought {
+            place,
+            look,
+            _network: network.flatten(),
+            _task: task,
+        });
+    }
+
+    /// Something has happened after which a place that wasn't there may be: the tab or the window came to the front,
+    /// or somebody signed in.
+    pub(crate) fn seek_again(&self) {
+        if let Some(sought) = &self.sought {
+            sought.look.unbounded_send(()).ok();
+        }
+    }
+
+    fn is_back(&mut self, place: &Location, cx: &mut Context<Self>) {
+        let failed = self.listing.as_ref().is_some_and(|listing| {
+            listing.location().is_same(place)
+                && matches!(listing.snapshot.state(), LoadState::Failed(_))
+        });
+        if failed {
+            self.try_again(cx);
+        }
+    }
+
+    /// "Sign in": Windows asks for the user name and the password in its own window.
+    pub(crate) fn sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let place = self.place().clone();
+        let Some(path) = place.local().cloned() else {
+            return;
+        };
+        let owner = owner_of(window);
+        let server = waits_for(&place);
+        let asked = ask(cx, |shell, reply| shell.sign_in(owner, path, reply));
+        cx.spawn_in(window, async move |tab, cx| {
+            let answer = answer_of(asked).await;
+            tab.update_in(cx, |tab, window, cx| match answer {
+                Ok(()) => {
+                    if tab.place().is_same(&place) {
+                        tab.try_again(cx);
+                    }
+                    let this = cx.entity();
+                    for other in Shared::tabs(cx) {
+                        if other != this {
+                            other.read(cx).seek_again();
+                        }
+                    }
+                }
+                Err(error) => say(format!("Can't connect to {server}"), &error, window, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+type Shell = dyn bex_platform::Shell;
+
+/// Asks Windows something that may show a window. The answer takes as long as the person does.
+fn ask(cx: &App, question: impl FnOnce(&Shell, Reply<()>)) -> oneshot::Receiver<Result<()>> {
+    let (reply, answer) = oneshot::channel();
+    let shell = &Shared::of(cx).services.platform.shell;
+    question(&**shell, Box::new(move |result| _ = reply.send(result)));
+    answer
+}
+
+async fn answer_of(asked: oneshot::Receiver<Result<()>>) -> Result<()> {
+    asked.await.unwrap_or_else(|_| Err(Error::unsupported()))
+}
+
+/// Says why something didn't work, in Windows' words. Not when the person has changed their mind.
+fn say(title: String, error: &Error, window: &mut Window, cx: &mut App) {
+    if error.is_cancelled() {
+        return;
+    }
+    log::warn!("{title}: {error}");
+    let dialog = Dialog::new("network", title, "Close")
+        .message(format!("Windows says: {error}"))
+        .without_cancel();
+    show_dialog(dialog, window, cx);
+}
+
+/// "Map network drive…". The new drive shows up by itself, as any other does.
+fn map_drive(window: &mut Window, cx: &mut App) {
+    let owner = owner_of(window);
+    let asked = ask(cx, |shell, reply| shell.map_drive(owner, reply));
+    window
+        .spawn(cx, async move |cx| {
+            let answer = answer_of(asked).await;
+            cx.update(|window, cx| match answer {
+                Ok(()) => {
+                    for tab in Shared::tabs(cx) {
+                        tab.read(cx).seek_again();
+                    }
+                }
+                Err(error) => say("Can't map a network drive".into(), &error, window, cx),
+            })
+            .ok();
+        })
+        .detach();
+}
+
+pub(crate) fn map_drive_entry() -> MenuEntry {
+    MenuItem::new("mapnetworkdrive", "Map network drive\u{2026}")
+        .icon(IconName::MapDrive)
+        .on_choose(map_drive)
+        .into()
+}
+
+/// "Disconnect", for a drive that is a share.
+pub(crate) fn disconnect_entry(place: &Location, drives: &[DriveInfo]) -> Option<MenuEntry> {
+    let drive = drives.iter().find(|drive| drive.location.is_same(place))?;
+    if drive.drive.kind != DriveKind::Network {
+        return None;
+    }
+    let (place, name) = (drive.location.clone(), drive.name.clone());
+    let entry = MenuItem::new("disconnect", "Disconnect")
+        .icon(IconName::Disconnect)
+        .on_choose(move |window, cx| {
+            disconnect(place.clone(), name.clone(), false, window, cx);
+        });
+    Some(entry.into())
+}
+
+/// Takes a drive letter away. `anyway`: also when files on it are open.
+fn disconnect(
+    drive: Location,
+    name: SharedString,
+    anyway: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    /// `ERROR_OPEN_FILES` and `ERROR_DEVICE_IN_USE`.
+    const IN_USE: [Option<u32>; 2] = [Some(2401), Some(2404)];
+    let Some(root) = drive.local().cloned() else {
+        return;
+    };
+    // A folder that is watched is an open file for Windows.
+    let on_it = {
+        let root = root.clone();
+        move |tab: &FilesTab| {
+            let place = tab.place().local();
+            place.is_some_and(|place| place.is_inside(&root))
+        }
+    };
+    for tab in Shared::tabs(cx) {
+        tab.update(cx, |tab, _| {
+            if on_it(tab)
+                && let Some(listing) = &mut tab.listing
+            {
+                listing.stop_watching();
+                listing.stale = true;
+            }
+        });
+    }
+    let asked = ask(cx, |shell, reply| shell.disconnect(root, anyway, reply));
+    window
+        .spawn(cx, async move |cx| {
+            let answer = answer_of(asked).await;
+            cx.update(|window, cx| {
+                // They say that the drive is gone, or go on as before.
+                for tab in Shared::tabs(cx) {
+                    tab.update(cx, |tab, cx| {
+                        if on_it(tab) {
+                            tab.watch_again(cx);
+                        }
+                    });
+                }
+                match answer {
+                    Err(error) if !anyway && IN_USE.contains(&error.code()) => {
+                        let dialog = Dialog::new(
+                            "disconnect",
+                            format!("Disconnect {name}?"),
+                            "Disconnect anyway",
+                        )
+                        .message(
+                            "Files on it are open. Changes in them that are not saved can be lost.",
+                        )
+                        .start_on_cancel()
+                        .on_answer(move |answer, window, cx| {
+                            if answer == DialogAnswer::Primary {
+                                disconnect(drive, name, true, window, cx);
+                            }
+                        });
+                        show_dialog(dialog, window, cx);
+                    }
+                    Err(error) => say(format!("Can't disconnect {name}"), &error, window, cx),
+                    Ok(()) => {}
+                }
+            })
+            .ok();
+        })
+        .detach();
+}

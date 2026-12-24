@@ -12,6 +12,7 @@ use gpui::{App, Context, MouseDownEvent, MouseUpEvent, Pixels, Point, Window, po
 
 use crate::{
     commands::{command_entries, owner_of, sort_menu, view_menu},
+    search::open_file_location,
     shared::Shared,
     tab::{FilesTab, is_archive_file},
     work::Then,
@@ -339,6 +340,7 @@ fn item_menu(
         separator(&mut entries);
     }
     entries.extend(command_entries(&["files.open"], scope, cx));
+    entries.extend(single.and_then(|item| open_file_location(tab, &item.location, cx)));
     if let Some(item) = single {
         if item.entry.kind.is_container() {
             entries.extend(command_entries(

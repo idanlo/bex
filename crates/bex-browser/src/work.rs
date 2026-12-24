@@ -31,9 +31,10 @@ use gpui::{
 use crate::{
     commands::{Redo, Undo},
     elsewhere,
+    search::by_folder,
     shared::Shared,
     tab::FilesTab,
-    words,
+    words::{self, NoBin},
 };
 
 /// "Moved 12 items" stays this long.
@@ -255,13 +256,20 @@ fn show_everywhere(job: &Job, outcome: &Outcome, then: &Then, cx: &mut App) {
     if complete && matches!(then, Then::Renamed(_)) {
         return; // the tab says it itself. Reading the folder again would move the row away
     }
+    let gone = if complete {
+        gone(job, then)
+    } else {
+        Vec::new() // which of them are, the disk says
+    };
     let tabs = Shared::tabs(cx);
-    for tab in &tabs {
-        let tab = tab.read(cx);
-        let Some(listing) = &tab.listing else {
-            continue;
-        };
+    for listing in tabs.iter().flat_map(|tab| tab.read(cx).listings()) {
         let here = listing.location();
+        if listing.tally.is_some() {
+            for (folder, changes) in &gone {
+                listing.dir.apply_in(folder, changes.clone());
+            }
+            continue;
+        }
         if !outcome.folders.iter().any(|folder| folder.is_same(here)) {
             continue;
         }
@@ -279,25 +287,27 @@ fn show_everywhere(job: &Job, outcome: &Outcome, then: &Then, cx: &mut App) {
         if !new.is_empty() {
             listing.dir.notice(new);
         }
-        match then {
-            Then::AfterDelete(before, slots) if complete => {
-                let gone = |slot: &Slot| {
-                    let item = before.item(*slot)?;
-                    let there = item.folder.is_same(here);
-                    there.then(|| Change::Removed(item.name.to_name(), None))
-                };
-                listing.dir.apply(slots.iter().filter_map(gone).collect());
-            }
-            Then::Pasted(files) if complete && job.about().kind == JobKind::Move => {
-                let gone = files.paths.iter().filter_map(|path| {
-                    let folder = Location::Local(path.parent()?);
-                    let name = path.file_name()?.to_name();
-                    folder.is_same(here).then_some(Change::Removed(name, None))
-                });
-                listing.dir.apply(gone.collect());
-            }
-            _ => {}
+        for (folder, changes) in &gone {
+            listing.dir.apply_in(folder, changes.clone());
         }
+    }
+}
+
+/// What a job that did everything took away, by folder.
+fn gone(job: &Job, then: &Then) -> Vec<(Location, Vec<Change>)> {
+    match then {
+        Then::AfterDelete(before, slots) => by_folder(slots.iter().filter_map(|slot| {
+            let item = before.item(*slot)?;
+            let gone = Change::Removed(item.name.to_name(), None);
+            Some((item.folder.clone(), gone))
+        })),
+        Then::Pasted(files) if job.about().kind == JobKind::Move => {
+            by_folder(files.paths.iter().filter_map(|path| {
+                let gone = Change::Removed(path.file_name()?.to_name(), None);
+                Some((Location::Local(path.parent()?), gone))
+            }))
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -390,6 +400,11 @@ impl FilesTab {
                     leaving.over = true;
                 }
                 self.items_left(cx);
+                // Nobody watches all the folders that results are in.
+                let all = outcome.problem_count == 0 && !outcome.cancelled && outcome.skipped == 0;
+                if !all && self.results.is_some() {
+                    self.search_again(true, cx);
+                }
             }
             Then::Open(how) => {
                 if let [file] = &outcome.results[..] {
@@ -511,8 +526,13 @@ impl FilesTab {
             .collect()
     }
 
-    /// The folder on the screen, if things can be put in it.
+    /// The folder on the screen, if things can be put in it. Results are not a folder.
     pub(crate) fn writable(&self) -> Option<&Location> {
+        self.changeable().filter(|_| self.results.is_none())
+    }
+
+    /// The open folder, if the items on the screen can be changed.
+    pub(crate) fn changeable(&self) -> Option<&Location> {
         let listing = self.ready()?;
         let at = listing.location();
         (matches!(at, Location::Local(_)) || elsewhere::takes_files(at)).then_some(at)
@@ -534,11 +554,13 @@ impl FilesTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(folder) = self.writable() else {
+        let Some(folder) = self.changeable() else {
             return;
         };
-        let has_no_bin = folder.local().is_none();
-        let permanently = permanently || has_no_bin;
+        let no_bin = crate::network::no_bin(folder, cx);
+        // Shift+Delete has said it already.
+        let why = no_bin.filter(|why| !permanently || *why == NoBin::S3);
+        let permanently = permanently || no_bin.is_some();
         let items = self.sources(cx);
         let Some(first) = items.first().and_then(|item| item.entry.clone()) else {
             return;
@@ -555,7 +577,8 @@ impl FilesTab {
             })
             .sum::<Option<u64>>()
             .map(|size| format.size(size));
-        let (title, button) = words::delete_question(&first, items.len(), size, permanently);
+        let items_count = items.len();
+        let (title, button) = words::delete_question(&first, items_count, size, permanently);
         let tab = cx.weak_entity();
         let mut dialog = Dialog::new("delete", title, button)
             .for_tab(cx.entity_id())
@@ -566,11 +589,7 @@ impl FilesTab {
                 }
             });
         if permanently {
-            let message = if has_no_bin {
-                "S3 has no Recycle Bin. You can't undo this."
-            } else {
-                "You can't undo this."
-            };
+            let message = words::cannot_undo_delete(why, items_count);
             dialog = dialog.message(message).start_on_cancel();
         }
         show_dialog(dialog, window, cx);

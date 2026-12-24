@@ -22,7 +22,7 @@ use gpui::{
     App, AppContext as _, Pixels, ScrollStrategy, Task, UniformListScrollHandle, point, px,
 };
 
-use crate::{rows::Row, shared::Shared};
+use crate::{rows::Row, search::Tally, shared::Shared};
 
 /// Rows whose texts and icons are kept ready. A few screens.
 const PREPARED: usize = 600;
@@ -89,6 +89,8 @@ pub(crate) struct Listing {
     watching: Arc<Watching>,
     watch: Option<Registration>,
     pub task: Option<Task<()>>,
+    /// These are the results of a search, and not what is in one folder.
+    pub tally: Option<Arc<Tally>>,
 }
 
 impl Listing {
@@ -128,8 +130,39 @@ impl Listing {
             watching,
             watch,
             task: None,
+            tally: None,
         };
         (listing, wakes)
+    }
+
+    /// The list for the results of a search, which somebody else finds. `wake` is what its directory wakes.
+    pub fn found(
+        dir: Dir,
+        view: FolderView,
+        tally: Arc<Tally>,
+        wake: UnboundedSender<Wake>,
+    ) -> Self {
+        Self {
+            snapshot: dir.snapshot(),
+            dir,
+            selection: Rc::default(),
+            rows: RowCache::new(PREPARED),
+            scroll: UniformListScrollHandle::new(),
+            view,
+            fresh: true,
+            restore: None,
+            unwatched: false,
+            stale: false,
+            types_asked: 0,
+            watching: Arc::new(Watching {
+                dir: OnceLock::new(),
+                active: AtomicBool::new(true),
+                wake,
+            }),
+            watch: None,
+            task: None,
+            tally: Some(tally),
+        }
     }
 
     pub fn location(&self) -> &Location {
