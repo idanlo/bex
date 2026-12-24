@@ -111,13 +111,18 @@ fn answer_others() {
     let _ = unsafe { PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE) };
 }
 
-/// The clipboard, open for this thread. Nobody else can use it meanwhile, so be quick.
-struct Open;
+/// The clipboard, open for a window of this thread. Nobody else can use it meanwhile, so be quick.
+///
+/// Always for a window: Windows lets everybody in at once who comes without one, and whoever closes it first closes it for
+/// the others, or empties it while they are reading.
+struct Open(#[expect(dead_code, reason = "lives until the clipboard is closed")] Window);
 
 impl Open {
-    fn new(owner: Option<HWND>, wait: Duration) -> Result<Self> {
+    fn new(owner: Owner, wait: Duration) -> Result<Self> {
+        let window = Window::of(owner)?;
         // SAFETY: closed again when the guard is dropped.
-        insist(wait, || unsafe { OpenClipboard(owner) }).map(|()| Self)
+        insist(wait, || unsafe { OpenClipboard(Some(window.handle)) })?;
+        Ok(Self(window))
     }
 
     /// A copy of the data in a format. Waits for the program it belongs to.
@@ -161,8 +166,7 @@ fn put(owner: Owner, formats: &[(u32, &[u8])]) -> Result<()> {
         .iter()
         .map(|(format, bytes)| Ok((*format, Global::new(bytes).map_err(error)?)))
         .collect::<Result<_>>()?;
-    let owner = Window::of(owner)?;
-    let _open = Open::new(Some(owner.handle), WAIT)?;
+    let _open = Open::new(owner, WAIT)?;
     // SAFETY: the clipboard is open. What it takes belongs to Windows, and what it refuses is freed.
     unsafe {
         EmptyClipboard().map_err(error)?;
@@ -240,7 +244,7 @@ fn were_moved(files: &FilesOnClipboard) -> Result<()> {
     if files.intent != FileIntent::Cut || !has(FILES) {
         return Ok(());
     }
-    let open = Open::new(None, WAIT_LONGER)?;
+    let open = Open::new(Owner::NONE, WAIT_LONGER)?;
     if open.files().as_ref() == Some(files) {
         // SAFETY: the clipboard is open, and has been since we looked.
         unsafe { EmptyClipboard() }.map_err(error)?;
@@ -385,7 +389,7 @@ impl Clipboard for WindowsClipboard {
             } else if let Some((_, files)) = ours.filter(|(number, _)| *number == sequence()) {
                 Ok(Some(files))
             } else {
-                Open::new(None, WAIT_LONGER).map(|open| open.files())
+                Open::new(Owner::NONE, WAIT_LONGER).map(|open| open.files())
             });
         });
     }
@@ -405,14 +409,13 @@ impl Clipboard for WindowsClipboard {
             }
             Ok(())
         };
-        let owner = Window::of(owner)?;
-        if let Ok(_open) = Open::new(Some(owner.handle), Duration::ZERO) {
+        if let Ok(_open) = Open::new(owner, Duration::ZERO) {
             return empty();
         }
         // Somebody is reading it, and may be waiting for an answer from this very thread. So another one waits.
         let (puts, before) = (self.puts.clone(), self.puts.load(Relaxed));
         self.worker.post(move || {
-            let emptied = Open::new(None, WAIT_LONGER).and_then(|_open| {
+            let emptied = Open::new(Owner::NONE, WAIT_LONGER).and_then(|_open| {
                 if puts.load(Relaxed) == before {
                     empty()?;
                 }
@@ -450,7 +453,7 @@ impl Clipboard for WindowsClipboard {
             if !has(TEXT) {
                 return reply(Ok(None));
             }
-            let bytes = Open::new(None, WAIT_LONGER).map(|open| open.get(TEXT));
+            let bytes = Open::new(Owner::NONE, WAIT_LONGER).map(|open| open.get(TEXT));
             reply(bytes.map(|bytes| {
                 let units: Vec<u16> = bytes?
                     .as_chunks()
@@ -515,7 +518,7 @@ mod tests {
     fn read_elsewhere() -> Receiver<Option<FilesOnClipboard>> {
         let ((open, is_open), (tx, rx)) = (channel(), channel());
         thread::spawn(move || {
-            let clipboard = Open::new(None, WAIT_LONGER).unwrap();
+            let clipboard = Open::new(Owner::NONE, WAIT_LONGER).unwrap();
             open.send(()).unwrap();
             let files = clipboard.files();
             drop(clipboard);
