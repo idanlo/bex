@@ -169,8 +169,22 @@ pub trait TabItem: Render + Focusable + EventEmitter<TabEvent> + Sized + 'static
     /// Searches. Called after every letter with what is in the box, and with `None` when the search is over: show the
     /// place again, with the selection it had.
     ///
-    /// Down and Enter in the box put the keyboard into the tab, where the first result should be focused.
+    /// Down and Enter in the box put the keyboard into the tab, where the first result should be focused, unless
+    /// [`TabItem::search_step`] says otherwise.
     fn search(&mut self, _query: Option<&str>, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    /// A key in the search box that leads to a result. For a tab that marks what it finds in place, as a terminal does:
+    /// go to the next match and return `true`. The keyboard then stays in the box, and only Esc leaves it.
+    ///
+    /// The default returns `false`: Enter and Down go to the results, and the other keys do nothing.
+    fn search_step(
+        &mut self,
+        _step: SearchStep,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> bool {
+        false
+    }
 
     /// Asked before the tab closes. A terminal that is running something wants to be asked about.
     ///
@@ -208,6 +222,19 @@ pub enum TabEvent {
     Status,
     /// The tab wants to be closed: its program ended. It is not asked again.
     CloseRequested,
+}
+
+/// A key in the search box, for [`TabItem::search_step`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchStep {
+    /// Enter or F3.
+    Next,
+    /// Shift+Enter or Shift+F3.
+    Previous,
+    /// The Up arrow.
+    Up,
+    /// The Down arrow.
+    Down,
 }
 
 /// How a place is called in the navigation pane: the same for every way of writing a path.
@@ -601,6 +628,7 @@ pub trait TabHandle: 'static {
     fn search_hint(&self, cx: &App) -> Option<SharedString>;
     fn search_text(&self, cx: &App) -> Option<SharedString>;
     fn search(&self, query: Option<&str>, window: &mut Window, cx: &mut App);
+    fn search_step(&self, step: SearchStep, window: &mut Window, cx: &mut App) -> bool;
     fn before_close(&self, window: &mut Window, cx: &mut App) -> CloseDecision;
     fn save_state(&self, cx: &App) -> Option<Value>;
     fn set_active(&self, active: bool, window: &mut Window, cx: &mut App);
@@ -722,6 +750,10 @@ impl<T: TabItem> TabHandle for Entity<T> {
 
     fn search(&self, query: Option<&str>, window: &mut Window, cx: &mut App) {
         self.update(cx, |tab, cx| tab.search(query, window, cx));
+    }
+
+    fn search_step(&self, step: SearchStep, window: &mut Window, cx: &mut App) -> bool {
+        self.update(cx, |tab, cx| tab.search_step(step, window, cx))
     }
 
     fn before_close(&self, window: &mut Window, cx: &mut App) -> CloseDecision {

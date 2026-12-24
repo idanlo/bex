@@ -23,6 +23,8 @@ use crate::{
 /// Everything that was registered.
 pub(crate) struct Registry {
     pub(crate) commands: HashMap<&'static str, Command>,
+    /// Their ids in the order they were registered. Where two have the same key, the later one gets it.
+    pub(crate) command_order: Vec<&'static str>,
     /// The guards of the commands that can be disabled, by command.
     pub(crate) guards: Vec<(&'static str, Guard)>,
     pub(crate) tab_kinds: Vec<TabKind>,
@@ -41,6 +43,7 @@ impl Default for Registry {
     fn default() -> Self {
         Self {
             commands: HashMap::new(),
+            command_order: Vec::new(),
             guards: Vec::new(),
             tab_kinds: Vec::new(),
             default_tab: None,
@@ -161,6 +164,8 @@ pub fn register_command(command: Command, cx: &mut App) {
     if command.has_condition() {
         registry.guards.push((command.id, command.guard.clone()));
     }
+    registry.command_order.retain(|id| *id != command.id);
+    registry.command_order.push(command.id);
     registry.commands.insert(command.id, command);
 }
 
