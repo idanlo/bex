@@ -5,11 +5,18 @@ use windows::{
     Win32::{
         Foundation::{NO_ERROR, WIN32_ERROR},
         NetworkManagement::WNet::{NET_CONNECT_FLAGS, WNetCancelConnection2W, WNetGetConnectionW},
+        Storage::FileSystem::GetLogicalDrives,
     },
     core::{PCWSTR, PWSTR},
 };
 
 use super::wide;
+
+/// The letters in use, one bit for each.
+pub fn letters() -> u32 {
+    // SAFETY: takes nothing and returns a number.
+    unsafe { GetLogicalDrives() }
+}
 
 /// Removes a drive letter if it stands for that share and nobody uses it.
 pub fn take_back(letter: char, share: &LocalPath) {
