@@ -66,6 +66,8 @@ actions!(
         OpenPalette,
         /// Shows the settings, in a tab.
         OpenSettings,
+        /// Shows this folder in File Explorer of Windows.
+        OpenInFileExplorer,
         /// Shows or hides the preview pane, in every window. In a window without room for it, runs `files.quick_look`.
         TogglePreview,
         /// Goes back in the current tab's history.

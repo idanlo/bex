@@ -11,8 +11,7 @@ use std::time::Duration;
 
 /// How long a second start waits for the first Bex to take its message. After that it opens its own window.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(3);
-/// How long it waits for the window once the message was taken. It ends either way then: it is only still there so that
-/// Windows lets the other process come to the front.
+/// How long it waits for [`Done::done`] once the message was taken. It ends either way then.
 pub(crate) const WINDOW_PATIENCE: Duration = Duration::from_secs(10);
 
 /// What this process is.
@@ -46,7 +45,8 @@ impl Done {
         self.0.try_send(Answer::Accepted).ok();
     }
 
-    /// The window is there.
+    /// The other process can end. It doesn't have to stay until the window is there: it passed its right to come to the
+    /// front on before it said anything.
     pub fn done(self) {
         self.0.try_send(Answer::Done).ok();
     }
@@ -68,8 +68,8 @@ impl Instance {
 
 impl Listener {
     /// Starts a thread, `bex-instance`, that waits for other starts and uses no processor time meanwhile. `on_message` is
-    /// called on it: send the message on to the main thread, call [`Done::accept`] there at once, and [`Done::done`] when
-    /// the window is there.
+    /// called on it: send the message on to the main thread, and call [`Done::accept`] and [`Done::done`] there at once. The
+    /// next start of Bex waits until then.
     pub fn serve(self, on_message: impl FnMut(Vec<u8>, Done) + Send + 'static) {
         #[cfg(windows)]
         self.0.serve(on_message);

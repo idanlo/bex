@@ -101,6 +101,31 @@ fn a_setting_applies_at_once(cx: &mut TestAppContext) {
     assert_eq!(fixture.settings().row_height, RowHeight::Default);
 }
 
+/// There is no registry on a Mac. What stands in for it is only used by this test.
+#[cfg(not(windows))]
+#[gpui::test]
+fn win_e_is_kept_by_windows(cx: &mut TestAppContext) {
+    use bex_platform::win_e::{Opens, opens, turn_off};
+    let mut fixture = Fixture::new(&["a"], cx);
+    let before = fixture.settings();
+    fixture.run("settings.open");
+    assert!(fixture.shown("settings.wine"));
+    fixture.click("settings.wine");
+    fixture.settle();
+    assert_eq!(opens().unwrap(), Opens::ThisBex);
+    // The page follows what was changed behind its back.
+    turn_off().unwrap();
+    fixture.keys("ctrl-1");
+    fixture.run("settings.open");
+    fixture.click("settings.wine");
+    fixture.settle();
+    assert_eq!(opens().unwrap(), Opens::ThisBex);
+    fixture.click("settings.wine");
+    fixture.settle();
+    assert_eq!(opens().unwrap(), Opens::FileExplorer);
+    assert_eq!(fixture.settings(), before, "it is not in Bex's own file");
+}
+
 #[gpui::test]
 fn the_window_is_painted_where_windows_draws_nothing(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["a"], cx);

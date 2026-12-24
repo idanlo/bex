@@ -2091,15 +2091,98 @@ fn set(key: &str, name: Option<&str>, v: &str) -> Result<()> {
 
 `"%1"` for a drive is `"C:\"`, and the usual argument parser turns that into `C:"`. Strip a trailing quote.
 
-### Win+E and becoming the default
+### Win+E
 
-The Files app sets these, all under `HKCU\Software\Classes`, each with an empty `DelegateExecute`: **[read]** in its `SetFilesAsDefault.reg`
+Since 24 December Bex can take it, when the person turns on "Open Bex with Win+E" (`bex_platform::win_e`). Tried on Windows 11 24H2 (26100.4349, ARM64) with `reg.exe` and a small program that logs how it was started.
 
-- `Folder\shell\open\command` and `Folder\shell\explore\command`: `"...\Launcher.exe" "%1"`
-- `CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command`: Win+E
+**How.** Explorer owns the key. At each press it starts the verb `opennewwindow` of its own class, and the person's part of the registry goes before that of Windows. Two values are enough **[ran]**:
 
-Do not ship this in version 1. If Bex is moved or uninstalled without cleaning up, **no folder opens anywhere in Windows**. If we add it: off by default, a separate small launcher that falls back to
-`explorer.exe`, and removal in the uninstaller and in settings. Folders that only Explorer can show (Control Panel, for example) must be passed on.
+```
+HKCU\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command
+    (Default)         REG_SZ    "C:\Tools\Bex\bex.exe"
+    DelegateExecute   REG_SZ    (empty: hides the one of Windows, which is File Explorer's class)
+```
+
+It holds from the next press on, and so does deleting it: no restart of Explorer, no sign-out, no administrator. On a clean Windows the key does not exist, and this puts any PC back: `reg delete "HKCU\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}" /f`
+
+**What else follows the key** **[ran]**, except where it says otherwise:
+
+| Opens the command | Still opens File Explorer |
+| --- | --- |
+| Win+E | File Explorer in Start; Win+X, then E |
+| The File Explorer button on the taskbar, when no File Explorer window is open | A folder from another program (`open`, `explore` and `opennewwindow` of the folder) |
+| `explorer` and `explorer.exe` without an argument, also from Win+R | `explorer.exe C:\folder`, `/select,file`, `/e`, `shell:MyComputerFolder` |
+| | `SHOpenFolderAndSelectItems`, which is "Open file location" of most programs |
+| | Control Panel, the Recycle Bin, This PC, a zip (each opened with ShellExecute, as a double-click or a browser does) |
+
+So a program that wants File Explorer must name a place: `explorer.exe` alone can open Bex, and from Bex that would be windows without end. "Open in File Explorer" does (`crates/bex-workbench/src/file_explorer.rs`).
+
+**When the program can't be started** **[ran]**
+
+| `bex.exe` is | A press gives |
+| --- | --- |
+| deleted, moved, or on a drive letter that is not there | At once a box of Explorer: title "Explorer.EXE", text "Application not found", button OK. The same at the next press. Now and then nothing at all: two presses of one test gave no box within 6 s, and 16 more, made in the same ways to find out why, all gave it within 0.2 s. The taskbar's button has another box: "This file does not have an app associated with it for performing this action..." |
+| on a server that doesn't answer | Nothing for 21 s, then the same box. Win+E works again at once when the key is removed |
+| slow (5 s to its window) | Nothing until the window comes, with the keyboard in it. A second press starts it a second time |
+
+**How fast** **[ran]**, release build, no accessibility client, from the key press until the new window is in front with the keyboard, Bex or Explorer already running. Two people measured it on two VMs, 12 and 5 presses each: Bex median 100 and 89 ms (79 to 142), File Explorer 356 and 188 ms (172 to 590). So about 0.1 s against 0.2 to 0.4 s. When Bex is not running, 0.2 to 0.5 s, now and then 0.9 to 1.4 s. With `bex.exe` itself on a network share a press took 1.4 s, because each one reads the program again: keep it on the PC's own disk.
+
+- The process that Windows starts hands over through the pipe and ends; it calls `AllowSetForegroundWindow` before it says anything, and that right outlives it. It need not stay until the window is there.
+- 20 presses in 2 s: with Bex running 11 to 20 new windows and at most 2 to 4 processes at a time; from nothing 7 to 17 windows and at most 5 to 12 processes, more of them the busier the PC. One process is left at the end each time. File Explorer made 13 windows of it. Presses that arrive while a window is on its way open no other.
+- A second press takes the right to the front away from the window that the first one is opening. So the press that opens nothing brings that window forward instead.
+- While Bex copies 20,000 small files a press can take 0.7 to 3.8 s, and 0.15 to 0.25 s again once it is done. Its main thread answers within 81 ms all the while, so the time goes before or beside it (the start of the second process, or the disk); which was not looked into. File Explorer took 0.5 to 1.3 s in such a test.
+- On another virtual desktop the new window opens there, and the desktop does not change.
+
+**The path** **[ran]**. Spaces, commas, Hebrew, `a=b;c&d^e` and a drive that is a share need only the quotes. Percent signs need nothing: Windows reads which program to start *before* it replaces `%1`, `%L`, `%V` and names of variables, so `100%Lab` and even `%TEMP%` as names of folders start the right program. Only the program's own command line is garbled (`...\100::{52205FD8-...}ab\bex.exe`), so ask `GetModuleFileName`, never `argv[0]`. Doubling the percent signs breaks it. A path of 310 characters gives "Application not found", with `\\?\` too; 210 works, and Bex refuses from 260 on. The current folder is `C:\Windows\System32`.
+
+**Why not `explorer.exe "C:\...\bex.exe"` as the command.** It is tempting: when `bex.exe` is gone, File Explorer opens (in Documents) instead of the box **[ran]**. But it takes about 290 ms longer at every press (median of 8: 622 against 328 ms with the test program), and a `bex.exe` that carries the mark of a download is stopped by SmartScreen, "Windows protected your PC", which the direct command is not **[ran]**. Starting programs through `explorer.exe` is also a known way to hide them (LOLBAS), which security software looks for **[docs]**.
+
+**The other ways**
+
+| | |
+| --- | --- |
+| `RegisterHotKey(MOD_WIN, 'E')` | Refused beside a running Explorer: error 1409, already registered **[ran]**. Explorer lets go of the key when `E` is in `DisabledHotkeys` (`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`), which it reads only when it starts as the shell ([Geoff Chappell](https://geoffchappell.com/notes/windows/shell/explorer/globalhotkeys.htm)) **[docs]**, not tried. Then the key works only while Bex runs, and does nothing at all otherwise |
+| A low-level keyboard hook | Not to be built. Every key pressed on the PC would pass through Bex, security software treats that as a key logger, and it works only while Bex runs |
+| Bex as the first button on the taskbar | Win+1 opens it. Changes nothing in Windows, and is the thing to recommend where the switch is not wanted |
+
+**Other versions of Windows.** Windows 10 has the same key: it is described for it since [2017](https://www.hexacorn.com/blog/?p=4480), with the same effect on `explorer.exe` without an argument, and the Files app writes the same two values **[docs]**. For Windows Server nothing was found; from 2016 on it has the shell of Windows 10, so the same is to be expected **[inferred]**. Directory Opus and FreeCommander offer Win+E too, each by a means of its own. The Files app also takes over `Folder\shell\open\command` and `explore`, for all folders. Bex must not: when the program is gone, **no folder opens anywhere in Windows**.
+
+**On a company PC**
+
+- No administrator is needed, and other people on the PC are not touched **[ran]**.
+- The policy "Turn off Windows Key hotkeys" (`NoWinKeys`) turns off Win+E altogether, for File Explorer and for Bex **[docs]**. "Prevent access to registry editing tools" stops `reg.exe`, not Bex **[ran]**: the line above then says "Registry editing has been disabled by your administrator", and the key stays. The way back there is any `bex.exe`: started from another folder it takes the key of one that is gone, and "off" removes it. Where AppLocker or App Control allows only known programs, `bex.exe` doesn't start at all, and this is no exception **[docs]**.
+- **Security software may report it.** A class of the person's own that goes before one of Windows is what attackers use to stay on a PC: MITRE lists it as [T1546.015](https://attack.mitre.org/techniques/T1546/015/), "COM hijacking", and Hexacorn describes this very key as such. Elastic's rule ["Component Object Model Hijacking"](https://www.elastic.co/guide/en/security/8.19/component-object-model-hijacking.html) reports every `DelegateExecute` written for a person, unless the program is signed by a known publisher or lies in `Program Files`; severity low **[docs]**. Bex is not signed, and the row in Settings says to ask IT first. Microsoft Defender in the VM (on, `C:\BexTest` not excluded) reported nothing **[ran]**; what a managed product with its own rules says is not known. So the IT department should hear of it before colleagues turn it on: which program (`bex.exe`), which key, and that a person does it with a switch.
+
+**What Bex keeps in the key.** `Bex.Exe`, `Bex.KeysMade`, and `Bex.Before` and `Bex.BeforeDelegateExecute` when another program had the key, all beside the two values. So the switch asks the registry and nothing else, "off" restores exactly what was there, and the one `reg delete` above removes every trace.
+
+**For the README of the package.** Both ways back are needed: `reg delete` is refused where the registry tools are blocked. Each was run as it is written here. "On if it is off" is for a `bex.exe` that was on a drive or server that doesn't answer: a new copy doesn't take the key from that one by itself.
+
+```
+OPENING BEX WITH WIN+E
+
+Settings, Startup, "Open Bex with Win+E" makes Win+E open Bex instead of File
+Explorer. It is off until you turn it on, and it is for you only, not for others
+on the same PC. The File Explorer button on the taskbar then opens Bex too. File
+Explorer itself stays in Start, and in Bex as "Open in File Explorer"
+(Ctrl+Shift+P). Keep bex.exe on the PC's own drive for this.
+
+On a company PC, ask your IT department before you turn it on. Security software
+may report it, because harmful programs use the same setting. What to tell them:
+bex.exe, which is not signed, writes the command for Win+E under
+HKEY_CURRENT_USER\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}
+and only when a person turns the switch on. If they object, pin Bex to the
+taskbar and drag it to the first place: Win+1 opens it, and nothing in Windows
+is changed.
+
+Turn the switch off before you delete bex.exe. If you forgot, Win+E does nothing
+or says "Application not found". Either of these puts it right:
+
+- Put bex.exe back into any folder and start it. In Settings, Startup, turn "Open
+  Bex with Win+E" on if it is off, and then off.
+- Or paste this line into a Command Prompt. It is refused where the company has
+  blocked the registry tools; use the first way there.
+  reg delete "HKCU\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}" /f
+```
 
 ### Startup
 
@@ -2348,7 +2431,7 @@ Starting `cmd.exe` took 10.5 ms, first output 11 ms, exit seen after 33 ms, resi
 | 7 | **Network numbers are from loopback.** Packets were counted, latency was not simulated | Test against a real NAS over Wi-Fi |
 | 8 | **Cold-cache times are unknown** for listings, icons and storage scans | Measure after reboot on a real PC |
 | 9 | **Undo that overwrites or deletes changed files** | Check size and date first. Never overwrite |
-| 10 | **Win+E takeover breaks Windows** if Bex goes away | Not in version 1 |
+| 10 | **Win+E finds nothing** when `bex.exe` is deleted while "Open Bex with Win+E" is on: a box says "Application not found", or nothing happens. Folders still open | The setting says so. A moved `bex.exe` puts its new path in at its next start. Any `bex.exe` puts Windows back with the switch, and so does one `reg delete` (section 14). Never take over `Folder\shell\open`: then no folder would open |
 
 ## Appendix A: imports
 

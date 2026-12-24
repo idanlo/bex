@@ -19,6 +19,7 @@ mod ole;
 pub mod places;
 pub mod process;
 pub mod programs;
+pub mod registry;
 pub mod secrets;
 pub mod shell;
 pub mod sort;

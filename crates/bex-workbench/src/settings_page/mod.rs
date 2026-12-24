@@ -4,6 +4,7 @@
 //! once the crate that obeys them is there; other crates add their own with [`register_settings_rows`].
 
 mod rows;
+mod win_e;
 
 pub use rows::{
     SettingRow, SettingsSection, Shell, register_settings_rows, set_shells, setting_is_obeyed,
@@ -90,7 +91,7 @@ struct SettingsPage {
     folder: Option<FolderField>,
     /// The page was drawn while new tabs opened something else than a folder.
     had_no_folder: bool,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 /// The line for a folder that new tabs open.
@@ -159,6 +160,7 @@ impl TabItem for SettingsPage {
     fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
         // While it was behind, a command may have changed something without telling.
         if active {
+            win_e::look(cx);
             cx.notify();
         }
     }
@@ -176,7 +178,8 @@ fn saved_folder(cx: &App) -> SharedString {
 type Shown = (SettingsSection, Vec<SettingRow>);
 
 impl SettingsPage {
-    fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        win_e::look(cx);
         Self {
             filter: SharedString::default(),
             focus_handle: cx.focus_handle(),
@@ -192,6 +195,12 @@ impl SettingsPage {
                 cx.observe_global::<AppSettings>(|_, cx| cx.notify()),
                 cx.observe_global::<ShellLayout>(|_, cx| cx.notify()),
                 cx.observe_global::<Added>(|_, cx| cx.notify()),
+                // Another program may have taken Win+E meanwhile.
+                cx.observe_window_activation(window, |_, window, cx| {
+                    if window.is_window_active() {
+                        win_e::look(cx);
+                    }
+                }),
             ],
         }
     }
