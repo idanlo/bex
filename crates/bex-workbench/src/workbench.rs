@@ -1,6 +1,9 @@
 //! [`Workbench`]: one window, its tabs, and where the keyboard is.
 
-use std::collections::{HashMap, VecDeque};
+use std::{
+    collections::{HashMap, VecDeque},
+    time::Duration,
+};
 
 use bex_core::{Location, Name};
 use bex_ui::{
@@ -126,6 +129,9 @@ enum CloseStep {
     Guard(usize),
 }
 
+/// So long after a window opened, other programs have done to its frame what they do to every window.
+const FRAMES_SETTLE: Duration = Duration::from_secs(2);
+
 /// One window.
 ///
 /// Get the one of a window with [`Workbench::of`]. Everything that changes tabs can be called at any time, also from
@@ -198,6 +204,12 @@ impl Workbench {
             }),
         ];
         subscriptions.extend(session);
+        // Programs that change the frames of others do it right after a window opens, while it is the active one.
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(FRAMES_SETTLE).await;
+            this.update_in(cx, Self::check_mica).ok();
+        })
+        .detach();
         let weak = this.downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             weak.upgrade()
@@ -1691,10 +1703,7 @@ impl Workbench {
     /// A program that changes the frames of other windows can take the Mica away, and nobody is told. The window is painted
     /// then until it is closed: asking again would only start a quarrel with that program.
     fn check_mica(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.on_mica
-            && window.is_window_active()
-            && !bex_platform::keeps_mica(crate::window::owner(window))
-        {
+        if self.on_mica && !bex_platform::keeps_mica(crate::window::owner(window)) {
             log::warn!("something took the Mica of a window away: its background is solid now");
             self.lost_mica = true;
             cx.notify();

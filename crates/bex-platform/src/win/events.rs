@@ -358,8 +358,10 @@ fn watch_look(window: HWND) -> windows::core::Result<Registration> {
     };
     let handler = || TypedEventHandler::new(move |_, _| changed());
     let colors = settings.ColorValuesChanged(&handler())?;
-    let animations =
-        settings.AnimationsEnabledChanged(&TypedEventHandler::new(move |_, _| changed()))?;
+    // New in Windows 10 2004. Server 2019 is older, and everything else has to be noticed there all the same.
+    let animations = settings
+        .AnimationsEnabledChanged(&TypedEventHandler::new(move |_, _| changed()))
+        .ok();
     let effects = settings.AdvancedEffectsEnabledChanged(&handler())?;
     let text = settings.TextScaleFactorChanged(&handler())?;
     let power = [GUID_POWER_SAVING_STATUS, ENERGY_SAVER_STATUS].map(|which| {
@@ -378,7 +380,9 @@ fn watch_look(window: HWND) -> windows::core::Result<Registration> {
         // SAFETY: registered above. It fails when that did, and does nothing then.
         let _ = unsafe { WTSUnRegisterSessionNotification(HWND(target as *mut c_void)) };
         let _ = settings.RemoveColorValuesChanged(colors);
-        let _ = settings.RemoveAnimationsEnabledChanged(animations);
+        if let Some(animations) = animations {
+            let _ = settings.RemoveAnimationsEnabledChanged(animations);
+        }
         let _ = settings.RemoveAdvancedEffectsEnabledChanged(effects);
         let _ = settings.RemoveTextScaleFactorChanged(text);
         for power in power.into_iter().filter(|&power| power != 0) {
