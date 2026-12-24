@@ -12,6 +12,7 @@ use windows::{
             ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
             Threading::{GetCurrentProcess, GetProcessTimes},
         },
+        UI::Input::KeyboardAndMouse::*,
     },
 };
 
@@ -46,4 +47,28 @@ pub fn memory() -> Option<Memory> {
         peak_working_set: counters.PeakWorkingSetSize as u64,
         committed: counters.PagefileUsage as u64,
     })
+}
+
+pub fn allow_to_front() {
+    /// A key that no keyboard has. With it in between, the tap on Alt doesn't open the menu of the program in front.
+    const NOTHING: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
+    let up = KEYEVENTF_KEYUP;
+    let keys = [
+        (VK_MENU, KEYBD_EVENT_FLAGS(0)),
+        (NOTHING, KEYBD_EVENT_FLAGS(0)),
+        (NOTHING, up),
+        (VK_MENU, up),
+    ]
+    .map(|(key, flags)| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: key,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    });
+    // SAFETY: complete keyboard events, with the size of one passed along.
+    unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
 }

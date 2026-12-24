@@ -37,3 +37,12 @@ pub fn memory() -> Option<Memory> {
     #[cfg(not(windows))]
     None
 }
+
+/// Lets a window of this process come up in front of the others, which Windows only allows a program that the person has
+/// just used. For tools that are started from a command line; Bex gets that right by being clicked.
+///
+/// It taps the Alt key, so it changes what the person is typing.
+pub fn allow_to_front() {
+    #[cfg(windows)]
+    crate::win::process::allow_to_front();
+}
