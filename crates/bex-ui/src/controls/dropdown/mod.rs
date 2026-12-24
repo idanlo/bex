@@ -15,7 +15,11 @@ use crate::{
     IconName, IconSource, Label, ThemeMode, TypeExt as _, focus_ring_shadows, metrics,
 };
 
-use super::{Menu, MenuEntry, MenuItem, MenuItemKind, ShowAs, menu::starts_with, reachable};
+use super::{
+    Menu, MenuEntry, MenuItem, MenuItemKind, ShowAs,
+    menu::{opens_choices, starts_with},
+    reachable,
+};
 
 /// Space between the text of the box and its left edge, and between the chevron and the right one, the border included.
 const PADDING_LEFT: Pixels = px(12.);
@@ -93,9 +97,9 @@ impl<T: Into<SharedString>> From<T> for Choice {
 /// }
 /// ```
 ///
-/// A click, Enter, Space, F4 and Alt+Down open the menu, with the current choice lying over the box. Closed, Up, Down,
-/// Home, End and the first letter of a name change the choice at once, as in Windows. It takes the keyboard when it is
-/// clicked.
+/// A click, Enter, Space, F4, Alt+Down and Alt+Up open the menu, with the current choice lying over the box. F4 and Alt
+/// with an arrow close it again and leave the choice as it was, like Esc. Closed, Up, Down, Home, End and the first letter
+/// of a name change the choice at once, as in Windows. It takes the keyboard when it is clicked.
 ///
 /// The box is as wide as its longest choice, and the menu at least as wide as the box. The owner keeps the choice: draw
 /// the dropdown again with the new one.
@@ -255,17 +259,14 @@ impl Picker {
     fn on_key(&self, event: &KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
-        if modifiers.control || modifiers.platform {
-            return false;
-        }
-        let key = keystroke.key.as_str();
-        if key == "f4" || (modifiers.alt && matches!(key, "down" | "up")) {
+        if opens_choices(keystroke) {
             self.open(true, window, cx);
             return true;
         }
-        if modifiers.alt {
+        if modifiers.control || modifiers.platform || modifiers.alt {
             return false;
         }
+        let key = keystroke.key.as_str();
         let last = self.choices.len().checked_sub(1);
         let to = match key {
             "down" => self.find(Some(self.current.map_or(0, |current| current + 1)), 1),

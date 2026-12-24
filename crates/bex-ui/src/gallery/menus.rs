@@ -130,12 +130,17 @@ fn long_menu() -> Vec<MenuEntry> {
         .collect()
 }
 
-/// The menus that one half of the gallery shows.
+/// The menus that one half of the gallery shows. The ones that a key opened have the focus ring.
 pub(super) fn panels(cx: &mut Context<Gallery>) -> Vec<Entity<Menu>> {
+    let still = |name, entries: Vec<MenuEntry>, by_keyboard, cx: &mut Context<Menu>| {
+        Menu::new(name, entries, cx)
+            .by_keyboard(by_keyboard)
+            .still()
+    };
     vec![
-        cx.new(|cx| Menu::new("File", file_menu(), cx)),
-        cx.new(|cx| Menu::new("View", view_menu(), cx).by_keyboard(true)),
-        cx.new(|cx| Menu::new("Sort", sort_menu(), cx)),
+        cx.new(|cx| still("File", file_menu(), true, cx)),
+        cx.new(|cx| still("View", view_menu(), true, cx)),
+        cx.new(|cx| still("Sort", sort_menu(), false, cx)),
         cx.new(|cx| {
             let choices = THEMES
                 .iter()
@@ -146,7 +151,10 @@ pub(super) fn panels(cx: &mut Context<Gallery>) -> Vec<Entity<Menu>> {
                         .into()
                 })
                 .collect();
-            Menu::new("Theme", choices, cx).choices(None, px(180.))
+            Menu::new("Theme", choices, cx)
+                .choices(Some(2), px(180.))
+                .by_keyboard(true)
+                .still()
         }),
     ]
 }

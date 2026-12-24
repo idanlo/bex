@@ -890,8 +890,8 @@ fn menus_open_choose_and_give_the_keyboard_back(cx: &mut TestAppContext) {
 
     open(&mut fixture, true);
     fixture.keys("up enter");
-    assert_eq!(chosen.get(), 11, "a disabled item does nothing");
-    fixture.keys("escape");
+    assert_eq!(chosen.get(), 11, "a disabled item is passed by");
+    fixture.keys("escape escape");
     assert_eq!(fixture.pane(), Some(Pane::Content));
 
     open(&mut fixture, false);

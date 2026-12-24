@@ -91,6 +91,8 @@ pub const MENU_ITEM_PADDING: Pixels = px(10.);
 pub const MENU_SHORTCUT_GAP: Pixels = px(24.);
 /// Height of a button in the row of verbs at the top of the file menu.
 pub const MENU_VERB_HEIGHT: Pixels = px(48.);
+/// From one button in the row of verbs to the next. Its shape is 4 px narrower.
+pub const MENU_VERB_WIDTH: Pixels = px(60.);
 /// Rows of a suggestion list before it scrolls.
 pub const SUGGESTION_ROWS: usize = 8;
 /// Smallest and largest width of a menu.

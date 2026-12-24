@@ -7,7 +7,7 @@ pub(super) mod tests;
 mod view;
 
 pub use view::Menu;
-pub(super) use view::starts_with;
+pub(super) use view::{opens_choices, starts_with};
 
 use std::rc::Rc;
 

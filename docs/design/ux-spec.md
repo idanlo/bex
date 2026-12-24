@@ -489,8 +489,8 @@ View ▸ · Sort by ▸ · Group by ▸ — Paste (Ctrl+V) · Undo move (Ctrl+Z)
 
 Tabs are in [section 7](#7-tabs), navigation pane items in [section 8](#8-navigation-pane).
 
-**Working a menu.** Up and Down move and wrap. Right or Enter opens a submenu, Left closes it. The first letter of an item chooses it, or moves between items with the same letter. A submenu opens after the pointer rests for 200 ms, or at once with a click. It stays open while the
-pointer crosses toward it. Clicking outside closes the menu, and that click does nothing else.
+**Working a menu.** Up and Down move and wrap, and pass greyed-out items by. Right or Enter opens a submenu, Left or Esc closes it and leaves the menu open. The first letter of an item chooses it, or moves between items with the same letter. A submenu opens after the pointer rests for 200 ms, or at once with a click. It stays open while the
+pointer crosses toward it. Clicking outside closes the menu, and that click does nothing else. A right-click outside closes it and opens the menu of what is there. In the list of a dropdown, F4 and Alt+Up or Alt+Down close it without changing the choice, as they open it.
 
 ## 13. File operations
 
