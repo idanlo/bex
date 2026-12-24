@@ -69,6 +69,7 @@ pub trait System: Send + Sync {
     /// Energy saver is on: stop optional work such as thumbnails and indexing. Quick.
     fn battery_saver(&self) -> bool;
 
-    /// Calls back when anything in [`Look`] or [`battery_saver`](Self::battery_saver) changes.
+    /// Calls back when anything in [`Look`] or [`battery_saver`](Self::battery_saver) changes. Registering returns at
+    /// once.
     fn on_change(&self, changed: Changed) -> Result<Registration>;
 }

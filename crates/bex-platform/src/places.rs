@@ -146,11 +146,11 @@ pub trait Places: Send + Sync {
     fn volume_info(&self, at: &LocalPath) -> Result<VolumeInfo>;
 
     /// Calls back when drives come, go, or get another disc or another name. Ask for everything again then: a disc can
-    /// be swapped without a letter changing.
+    /// be swapped without a letter changing. Registering returns at once, and ending it too.
     fn on_drives_changed(&self, changed: Changed) -> Result<Registration>;
 
     /// Calls back when the computer joins or leaves a network, also a VPN. Shares that didn't answer may do so now, and
-    /// the other way round. Call [`VolumeProbe::try_again`] and ask about network drives.
+    /// the other way round. Call [`VolumeProbe::try_again`] and ask about network drives. Registering returns at once.
     fn on_network_changed(&self, changed: Changed) -> Result<Registration> {
         let _ = changed;
         Err(Error::unsupported())
