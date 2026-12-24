@@ -153,7 +153,8 @@ impl DragItem {
 /// Files that are about to be dragged.
 #[derive(Clone, Debug)]
 pub struct Drag {
-    /// All of them, in the order of the list.
+    /// All of them, in the order of the list. Without any, only windows of Bex can take the drag, which know by
+    /// themselves what it is: something from a server that has no path.
     pub items: Vec<DragItem>,
     /// What targets may do with them. All three for ordinary files, `COPY` for what Bex put in a temporary folder.
     pub allowed: DropEffects,

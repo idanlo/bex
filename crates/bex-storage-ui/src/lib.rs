@@ -27,7 +27,8 @@
 //! | moved, copied, renamed, undid something, or watches a folder | [`folders_changed`] |
 //!
 //! "Delete", "Copy as path", "Properties" and Quick Look are the commands `files.*` of the Files tab. Whoever registers
-//! them has to look at the selection of the current tab, whatever its kind: this one has one item, or none.
+//! them has to look at the selection of the current tab, whatever its kind: this one has one item, or none. Both ways to
+//! delete pass this tab first, which asks when they would take something that isn't on the screen.
 //!
 //! # How it is built
 //!

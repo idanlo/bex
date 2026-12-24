@@ -67,6 +67,8 @@ pub(crate) struct TabStrip {
     frozen_width: Option<Pixels>,
     /// The room the tabs had when the strip was last drawn. With less of it the current tab can be out of sight.
     drawn_room: (Pixels, Pixels),
+    /// Where the tabs were when the arrangement last changed.
+    side_tabs: bool,
     /// Where the tab with the keyboard was drawn, for its menu.
     focused_bounds: BoundsProbe,
     menu: OpenMenu,
@@ -140,6 +142,7 @@ impl TabStrip {
             scroll_ends: ScrollEnds::default(),
             frozen_width: None,
             drawn_room: Default::default(),
+            side_tabs: ShellLayout::get(cx).side_tabs,
             focused_bounds: BoundsProbe::new(),
             menu: OpenMenu::new(|strip: &mut Self| &mut strip.menu, window, cx),
             drag: None,
@@ -157,7 +160,12 @@ impl TabStrip {
                 // The current tab is quieter while another window is in front.
                 cx.observe_window_activation(window, |_, _, cx| cx.notify()),
                 cx.observe_global::<ShellLayout>(|strip, cx| {
-                    strip.scroll.set_offset(Point::default());
+                    // The strip is drawn anew on the other side and brings the current tab into sight there. Any other
+                    // change, such as the width of a pane, leaves it scrolled as it is.
+                    let side_tabs = ShellLayout::get(cx).side_tabs;
+                    if std::mem::replace(&mut strip.side_tabs, side_tabs) != side_tabs {
+                        strip.scroll.set_offset(Point::default());
+                    }
                     cx.notify();
                 }),
             ],

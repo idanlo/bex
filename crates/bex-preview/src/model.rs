@@ -347,8 +347,11 @@ pub struct TreeSummary {
     pub packed: Option<u64>,
     /// Still being listed: ask again after the next notification.
     pub complete: bool,
-    /// Listing stopped early: "Showing the first 50,000 items".
+    /// There is more than these numbers say, because counting stopped early. Items that are counted without being
+    /// listed are no reason for it.
     pub cut: bool,
+    /// The folders were not looked into, so `size` is without what is in them: a folder on a network drive.
+    pub shallow: bool,
     /// Entries need a password to read, though their names were listed.
     pub encrypted: bool,
 }

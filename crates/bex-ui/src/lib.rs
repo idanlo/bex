@@ -15,6 +15,7 @@
 //! | A button in a bar | [`IconButton`] |
 //! | A button in a dialog or a page | [`Button`] |
 //! | One line of text that shortens | [`Label`] |
+//! | A text of several rows that can have a file name in it | [`Sentence`] |
 //! | One line of text to edit, a name to change, a search | [`TextField`], an entity, with a [`FieldLook`] |
 //! | On and off, one of a few | [`Checkbox`] in a dialog, [`Switch`] on a settings page, [`RadioGroup`] |
 //! | One of several choices | [`Dropdown`] |
@@ -189,8 +190,8 @@ pub use controls::{
     CaretStep, Checkbox, Choice, Column, ColumnHeader, ColumnHeaderEvent, ColumnWidth, DialogFrame,
     Divider, Dropdown, EditText, FieldLook, IconButton, InfoBar, Label, LazyEntries, Menu,
     MenuCommands, MenuEntry, MenuItem, MenuItemKind, MenuKey, MenuPlace, Meter, Press, ProgressBar,
-    ProgressRing, RadioGroup, ScrollPane, Scrollbar, Severity, Shorten, ShowAs, Splitter, Switch,
-    TextField, TextFieldEvent, TextMenuPlace, TooltipExt, TooltipLayer, TooltipPlacement,
+    ProgressRing, RadioGroup, ScrollPane, Scrollbar, Sentence, Severity, Shorten, ShowAs, Splitter,
+    Switch, TextField, TextFieldEvent, TextMenuPlace, TooltipExt, TooltipLayer, TooltipPlacement,
     name_from_left, name_without_extension,
 };
 pub use elevation::{Elevation, ElevationExt};

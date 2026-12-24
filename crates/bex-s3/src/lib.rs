@@ -21,6 +21,7 @@ mod sign;
 mod tests;
 mod time;
 mod tls;
+mod transit;
 mod upload;
 #[cfg(windows)]
 mod win;

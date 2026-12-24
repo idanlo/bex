@@ -140,6 +140,11 @@ pub(crate) fn in_s3(scope: &CommandScope, cx: &App) -> bool {
     tab_of(scope).is_some_and(|tab| matches!(tab.read(cx).place(), Location::S3 { .. }))
 }
 
+/// The tab shows the inside of an archive.
+pub(crate) fn in_archive(scope: &CommandScope, cx: &App) -> bool {
+    tab_of(scope).is_some_and(|tab| matches!(tab.read(cx).place(), Location::Archive { .. }))
+}
+
 fn can_download(scope: &CommandScope, cx: &App) -> Availability {
     if in_s3(scope, cx) {
         has_selection(scope, cx)
@@ -240,7 +245,7 @@ fn file_commands() -> Vec<Command> {
         Command::new("files.copy", "Copy", Copy)
             .icon(IconName::Copy)
             .enabled(|scope: &CommandScope, cx: &App| {
-                if on_disk(scope, cx).is_enabled() || in_s3(scope, cx) {
+                if on_disk(scope, cx).is_enabled() || in_s3(scope, cx) || in_archive(scope, cx) {
                     has_selection(scope, cx)
                 } else {
                     Availability::Disabled
@@ -261,7 +266,7 @@ fn file_commands() -> Vec<Command> {
             DeletePermanently,
         )
         .enabled(can_change),
-        Command::new("files.new_folder", "Folder", NewFolder)
+        Command::new("files.new_folder", "New folder", NewFolder)
             .icon(IconName::NewFolder)
             .enabled(can_add),
         Command::new("files.undo", "Undo", Undo)
@@ -367,6 +372,7 @@ pub(crate) fn register(cx: &mut App) {
     hand_on::<Delete>("files.delete", cx);
     hand_on::<DeletePermanently>("files.delete_permanently", cx);
     hand_on::<NewFolder>("files.new_folder", cx);
+    hand_on::<QuickLook>("files.quick_look", cx);
     for command in commands.into_iter().chain(file_commands()) {
         let command = or_the_one_before(command, cx);
         register_command(command, cx);

@@ -10,7 +10,10 @@ use std::{
     fmt,
     io::{ErrorKind, Read, Write},
     net::{SocketAddr, TcpStream, ToSocketAddrs},
-    sync::mpsc::{RecvTimeoutError, channel},
+    sync::{
+        Arc,
+        mpsc::{RecvTimeoutError, channel},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -30,7 +33,10 @@ use ureq::{
     },
 };
 
-use crate::problem::{Fault, Problem};
+use crate::{
+    problem::{Fault, Problem},
+    transit::Sending,
+};
 
 /// How long a wait goes on before it looks at the flags again. Costs a few wake-ups a second while a server is silent,
 /// and nothing otherwise.
@@ -161,6 +167,8 @@ pub(crate) struct Limits {
     pub connect: Duration,
     /// Without a single byte moving.
     pub silence: Duration,
+    /// Is told how much was sent.
+    pub sending: Option<Arc<Sending>>,
 }
 
 thread_local! {
@@ -187,6 +195,7 @@ impl Limits {
             stop: Stop::default(),
             connect: Duration::from_secs(5),
             silence: Duration::from_secs(30),
+            sending: None,
         })
     }
 }
@@ -410,7 +419,12 @@ impl Transport for Wire {
             limits.stop.check().map_err(carry)?;
             match (&self.stream).write(left) {
                 Ok(0) => return Err(std::io::Error::from(ErrorKind::WriteZero).into()),
-                Ok(sent) => left = &left[sent..],
+                Ok(sent) => {
+                    left = &left[sent..];
+                    if let Some(sending) = &limits.sending {
+                        sending.sent(sent);
+                    }
+                }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
                     wait(&self.stream, PollFlags::OUT, &limits, most)?;
                 }
