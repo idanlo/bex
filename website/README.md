@@ -16,10 +16,10 @@ Every measured speed is in the section marked `NUMBERS` in `public/index.html`. 
 its `style` (milliseconds); the text stands beside it. If a bar gets longer than 1,082 ms, change `--scale` in
 `public/css/site.css`. Change the sentence that says where they were measured as well.
 
-Two times stand elsewhere. The Storage picture (`img/storage.webp`) shows "Scanned 295,551 files in 3.4 seconds": take it
-again together with the numbers. And the paragraph beside the last download button says that the first start can take 5 to
-12 seconds, as the main README does. The same paragraph says that our own testing is on Windows 11: take that out once Bex
-has been seen working on Windows 10.
+Two times stand elsewhere. The Storage picture (`img/storage.webp`) shows "Scanned 280,233 files in 2.1 seconds", a test
+folder in a virtual machine, not the whole drive of the table: take it again together with the numbers. And the paragraph
+beside the last download button says that the first start can take 5 to 12 seconds, as the main README does. The same
+paragraph says that our own testing is on Windows 11: take that out once Bex has been seen working on Windows 10.
 
 ## Deploy
 
@@ -31,14 +31,9 @@ Both download buttons fetch `bex.exe` of the latest release directly
 `bex.exe`**, the x86-64 build, or the buttons break. The link "All files and checksums" at the foot leads to the release
 itself, which also has the zip with the README and the SHA-256 sums.
 
-**The first time, in this order,** because the buttons lead nowhere until there is a release:
-
-1. Make the repository public. The links to the source, the known problems and the download need that, and so does Pages
-   on a free account.
-2. Publish a release with the x86-64 `bex.exe` attached, clearly named. Do not mark it as a pre-release: GitHub's
-   "latest" address leaves those out.
-3. Open Settings, Pages, and under "Build and deployment" set Source to **GitHub Actions**. Nothing is published before
-   this. If the workflow ran earlier, it failed: start it again by hand.
+The repository is public, the first releases are out, and Pages is on since 24 December 2026 (Settings, Pages, Source:
+**GitHub Actions**). So a push to `dev` that changes the page is seen by everybody a minute or two later. Do not mark a
+release as a pre-release: GitHub's "latest" address leaves those out, and the buttons would go on fetching the one before.
 
 `public/404.html` is what GitHub shows for a wrong address. It can be asked for at any depth, so it carries its style with
 it and has the whole address of the page. `public/.nojekyll` tells GitHub to serve the files as they are.
@@ -51,9 +46,13 @@ it and has the whole address of the page. `public/.nojekyll` tells GitHub to ser
   changed file has another name.
 - `img/icon.svg`: `assets/icon.svg`. `favicon.svg` and `favicon-32.png`: the same icon as drawn for 32 pixels.
   `apple-touch-icon.png`: the icon on the ground colour of the page, for the home screen of a phone.
-- `img/*.webp`: from `docs/screenshots`, without loss (`cwebp -lossless -z 9`). `quick-look` is the Quick Look window cut
-  out of its screenshot without the strip of slides, where a test picture can be read. `s3` ends above the foot of the
-  window, where the test document names a city. The `-small` ones are cuts for phones: 520 by 624 pixels, Storage 494 by
-  592, the slide of Quick Look 704 by 422.
+- `img/*.webp`: without loss (`cwebp -lossless -z 9`). `folder`, `storage` and `terminal` are `main-window`, `storage` and
+  `terminal` of `docs/screenshots`. `s3` is a bucket on a server without a certificate, so that the line about certificates
+  of `docs/screenshots/s3-location.png` is not in it, cut at 1280 by 496. `quick-look` is the Quick Look window of a Bex
+  window of 914 by 738, cut to 826 by 567, so that the file's name is in its title bar. The `-small` ones are cuts for
+  phones: 520 by 624 pixels, Storage 494 by 592 (of a folder with more large files, so that there are more tiles to see),
+  the slide of `docs/screenshots/quick-look.png` 704 by 422.
+- In the pictures "This PC" and the Drives section of Home are closed: the test PCs have a drive that is named after the
+  virtual machine software, and Windows does not let that name be changed.
 - `card.png`: the picture for links shared in chats, 1200 by 630. It is `card.html` in this folder, photographed by Chrome
   without a window (`--headless=new --hide-scrollbars --window-size=1200,630 --screenshot=...`) and cut to 192 colours.

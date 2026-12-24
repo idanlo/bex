@@ -6,7 +6,7 @@ A file explorer for Windows 10 and 11. It has File Explorer's layout and keys, a
 previewing and copying files should not make you wait. A tab can be a folder, an S3 location, a map of what fills your
 disk, or a terminal.
 
-![The Bex window: folder tabs along the top, drives and pinned folders on the left, a folder of project files in the middle, and the preview pane on the right showing a Word document with headings, text and a table.](docs/screenshots/main-window.png)
+![The Bex window: tabs along the top, pinned folders on the left, a folder of project files in the middle, and the preview pane on the right showing a Word document with headings, text and a table.](docs/screenshots/main-window.png)
 *A project folder with the preview pane open on a Word file. The other tabs hold a second folder, a storage map and
 PowerShell.*
 
@@ -65,8 +65,9 @@ on the left, and Windows' own menu behind "Show more options".
 ![Bex in dark colours with its tabs in a column down the left side: three folders, a storage map and PowerShell. The preview pane shows a source file with coloured code.](docs/screenshots/side-tabs-dark.png)
 *Tabs down the side, in the dark theme. Bex follows Windows' light or dark setting, or keeps the one you choose.*
 
-![The Home page of Bex, with tiles for two drives and their free space, four pinned folders, and a list of recently opened files.](docs/screenshots/home.png)
-*Home: drives with their free space, pinned folders, and the files you opened last.*
+![The Home page of Bex, with four pinned folders as tiles and a list of recently opened files with their date, folder and size. The Drives section above them is closed.](docs/screenshots/home.png)
+*Home: pinned folders and the files you opened last. The drives with their free space are in the section above, closed
+here.*
 
 ### Look inside files without opening them
 
@@ -95,7 +96,7 @@ Ctrl+Z takes back a copy, a move, a rename or a delete to the Recycle Bin, until
 file that you chose to replace.
 
 ![A folder window with the File operations panel in the lower right corner: a copy of a folder of sensor logs, its progress bar, amount, speed, time left, and buttons to pause and cancel.](docs/screenshots/copy-progress.png)
-*A copy of 20,000 small files, a third of the way through.*
+*A copy of 20,000 small files, three quarters of the way through.*
 
 ### Open an archive like a folder
 
@@ -113,7 +114,7 @@ of files, and a list beside the map names the largest items. Double-click to go 
 you no longer need.
 
 ![The Storage tab: coloured tiles sized by disk use, a bar and legend with the kinds of files above them, and a list of the largest items on the right.](docs/screenshots/storage.png)
-*Storage on a test folder with 295,551 files. Colours show what they are, and the list on the right names the largest.*
+*Storage on a test folder with 280,233 files. Colours show what they are, and the list on the right names the largest.*
 
 ### Keep a terminal next to your folders
 
