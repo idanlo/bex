@@ -4,6 +4,19 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 
+/// When a row is "unsteady" and when it is "coarse": [`Row::spread`] in words. It stands in the results and in the method, and
+/// a test holds the three together, because a reader can check it with the numbers in the table.
+pub const RULE: &str = "A row is \"unsteady\" when its highest run is more than one and a half times its lowest plus an \
+                        allowance: for a time from the screen two looks at the screen (each of the two runs can be off by \
+                        one; \"looked every\" says how long one is), for every other number 2 ms or 2 MB. Don't quote such a \
+                        row. A row is \"coarse\" when its highest run is more than one and a half times its lowest and only \
+                        the allowance keeps it from being unsteady: the kit can't see such short times any finer. Say \
+                        \"about\", and compute nothing from it. The rule is the same for every program.";
+/// What to do about a program that asks others for their elements. The same words are in the README.
+pub const LISTENER: &str = "If you can close it, close it and run again. If you can't (security software does this too, and a \
+                            company may not let you close it), publish this warning with the numbers and leave out the rows \
+                            about doing nothing.";
+
 /// Everything that ends up in the files.
 #[derive(Default, Serialize)]
 pub struct Report {
@@ -33,6 +46,18 @@ pub struct Line {
     pub task: String,
     pub bex: (String, String),
     pub explorer: (String, String),
+    /// What to say in place of who is lower, where that would mislead.
+    pub remark: Option<String>,
+}
+
+/// How far the runs of a row lie apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Spread {
+    Steady,
+    /// Far apart for its length, but no further than the kit's own looks at the screen explain.
+    Coarse,
+    /// The runs differ too much for their middle to say anything.
+    Unsteady,
 }
 
 #[derive(Clone, Serialize)]
@@ -88,6 +113,8 @@ pub struct Row {
     pub highest: Option<f64>,
     /// Why runs have no number.
     pub failed: Vec<String>,
+    /// What a reader must know before quoting this very number.
+    pub caution: Option<String>,
     /// Why there can't be a number on this PC. No run failed then.
     pub missing: Option<String>,
     /// Milliseconds between two looks at the screen, in the middle of all runs.
@@ -149,14 +176,30 @@ impl Row {
         }
     }
 
-    /// The runs differ too much for their middle to say anything: the highest is more than one and a half times the
-    /// lowest, beyond what two looks at the screen explain.
-    fn is_unsteady(&self) -> bool {
-        match (self.lowest, self.highest) {
-            (Some(low), Some(high)) => {
-                high > low * 1.5 + 2.0 * self.looked_every.unwrap_or(1.0) && self.runs.len() > 1
-            }
-            _ => false,
+    /// [`RULE`]. The allowance is there because two runs of the same length can fall one look apart at each end: without
+    /// it one picture of the display against two would already be "unsteady", which would be about the display.
+    fn spread(&self) -> Spread {
+        let (Some(low), Some(high)) = (self.lowest, self.highest) else {
+            return Spread::Steady;
+        };
+        let allowance = 2.0 * self.looked_every.unwrap_or(1.0);
+        if self.runs.len() < 2 || high <= low * 1.5 {
+            Spread::Steady
+        } else if high <= low * 1.5 + allowance {
+            Spread::Coarse
+        } else {
+            Spread::Unsteady
+        }
+    }
+
+    /// What stands beside the median.
+    fn remark(&self) -> &'static str {
+        match self.spread() {
+            Spread::Unsteady => " unsteady",
+            Spread::Coarse => " coarse",
+            // Not a middle of anything.
+            Spread::Steady if self.runs.len() == 1 => " (one run)",
+            Spread::Steady => "",
         }
     }
 }
@@ -182,7 +225,8 @@ fn verdict(bex: &Row, explorer: &Row) -> &'static str {
         .looked_every
         .unwrap_or(0.0)
         .max(explorer.looked_every.unwrap_or(0.0));
-    if bex.is_unsteady() || explorer.is_unsteady() {
+    let is = |spread| bex.spread() == spread || explorer.spread() == spread;
+    if is(Spread::Unsteady) {
         // The numbers jump about, but who was faster may be plain all the same.
         return if high + look < other_low {
             "Bex lower in every run, but unsteady: quote no number"
@@ -196,10 +240,13 @@ fn verdict(bex: &Row, explorer: &Row) -> &'static str {
         "the ranges overlap: no clear difference"
     } else if (a - b).abs() < look {
         "less than one look at the screen apart"
-    } else if a < b {
-        "Bex lower"
     } else {
-        "File Explorer lower"
+        match (a < b, is(Spread::Coarse)) {
+            (true, false) => "Bex lower",
+            (true, true) => "Bex lower, coarse: say \"about\"",
+            (false, false) => "File Explorer lower",
+            (false, true) => "File Explorer lower, coarse: say \"about\"",
+        }
     }
 }
 
@@ -258,6 +305,11 @@ impl Report {
         serde_json::to_string_pretty(self).unwrap_or_default()
     }
 
+    /// The same page as [`Self::to_markdown`], to open with a double click and to publish.
+    pub fn to_html(&self) -> String {
+        crate::html::page(&self.to_markdown())
+    }
+
     pub fn to_markdown(&self) -> String {
         let mut out = String::new();
         let _ = writeln!(out, "# Bex benchmark results\n");
@@ -278,8 +330,7 @@ impl Report {
             "**How exact.** The screen is looked at again and again; `looked every` is the usual time between two looks \
              and the longest one. A time from the screen can be off by about one look and one picture of the display, so \
              smaller differences mean nothing, and no factor (\"so many times faster\") should be computed from a time \
-             under 100 ms: those have a \u{b1} beside them. `unsteady` stands beside a row whose highest run is more \
-             than one and a half times its lowest. Don't quote such a row.\n"
+             under 100 ms: those have a \u{b1} beside them.\n\n**How steady.** {RULE}\n"
         );
         self.write_summary(&mut out);
         for (title, facts) in [
@@ -335,6 +386,8 @@ impl Report {
                     bex.map_or("-".into(), number),
                     explorer.map_or("-".into(), number),
                     match (bex, explorer) {
+                        (Some(_), Some(_)) if line.remark.is_some() =>
+                            line.remark.as_deref().unwrap_or_default(),
                         (Some(bex), Some(explorer)) if scenario.unit == Unit::Milliseconds =>
                             verdict(bex, explorer),
                         (Some(_), Some(_)) => "see the notes there",
@@ -380,7 +433,10 @@ impl Scenario {
                     "**{}**{}{}",
                     show(median),
                     row.about(),
-                    if row.is_unsteady() { " unsteady" } else { "" }
+                    match &row.caution {
+                        Some(caution) => format!(" {}", cell(caution)),
+                        None => row.remark().into(),
+                    }
                 ),
                 None => cell(&row.without_number()),
             };
@@ -572,6 +628,7 @@ mod tests {
             task: "Private memory".into(),
             bex: ("Bex".into(), "private".into()),
             explorer: ("File Explorer".into(), "private".into()),
+            remark: None,
         });
         let report = Report {
             scenarios: vec![scenario],
@@ -589,19 +646,74 @@ mod tests {
         assert!(!text.contains("0.0") && !text.contains("failed:"), "{text}");
     }
 
+    fn row(values: &[f64]) -> Row {
+        let mut row = Row::new("x", "y");
+        let turn = Turn {
+            warm_up: false,
+            place: 1,
+        };
+        for value in values {
+            row.add(turn, *value);
+        }
+        row
+    }
+
+    /// The runs of a first-time user, who found rows that broke the rule as it was printed then.
     #[test]
-    fn the_short_table_claims_no_more_than_the_runs() {
-        let row = |values: &[f64]| {
-            let mut row = Row::new("x", "y");
-            for value in values {
-                let turn = Turn {
-                    warm_up: false,
-                    place: 1,
-                };
-                row.add(turn, *value);
-            }
+    fn the_printed_rule_is_the_one_that_is_applied() {
+        let seen = |low: f64, high: f64| {
+            let mut row = row(&[low, high]);
+            row.looked(17.0, 34.0);
             row
         };
+        for (low, high, is) in [
+            (24.0, 48.0, Spread::Coarse),    // 24 * 1.5 + 34 = 70
+            (42.0, 82.0, Spread::Coarse),    // 42 * 1.5 + 34 = 97
+            (87.0, 183.0, Spread::Unsteady), // 87 * 1.5 + 34 = 164.5
+            (30.0, 45.0, Spread::Steady),
+            (30.0, 79.1, Spread::Unsteady),
+        ] {
+            assert_eq!(seen(low, high).spread(), is, "{low} to {high}");
+        }
+        // Not from the screen: 2 ms.
+        assert_eq!(row(&[10.0, 16.9]).spread(), Spread::Coarse);
+        assert_eq!(row(&[10.0, 17.1]).spread(), Spread::Unsteady);
+        assert_eq!(row(&[10.0]).remark(), " (one run)");
+
+        let mut scenario = Scenario::default();
+        let mut one = seen(42.0, 82.0);
+        (one.program, one.what) = ("Bex".into(), "settled".into());
+        scenario.rows.push(one);
+        let report = Report {
+            scenarios: vec![scenario],
+            ..Report::default()
+        };
+        let text = report.to_markdown();
+        assert!(text.contains(RULE), "{text}");
+        assert!(
+            text.contains("**62** \u{b1} 17 coarse | 42 | 82 |"),
+            "{text}"
+        );
+        assert!(
+            report
+                .to_html()
+                .contains("<strong>62</strong> \u{b1} 17 coarse")
+        );
+    }
+
+    /// The results, the method and the README must not say different things.
+    #[test]
+    fn one_text_in_all_places() {
+        let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let method = flat(include_str!("../../../docs/testing/benchmark.md"));
+        let readme = flat(include_str!("../kit/README.txt"));
+        assert!(method.contains(RULE), "the rule in benchmark.md");
+        assert!(method.contains(LISTENER), "the listener in benchmark.md");
+        assert!(readme.contains(LISTENER), "the listener in the README");
+    }
+
+    #[test]
+    fn the_short_table_claims_no_more_than_the_runs() {
         let steady = row(&[100.0, 110.0, 105.0]);
         assert_eq!(verdict(&steady, &row(&[200.0, 210.0])), "Bex lower");
         assert_eq!(verdict(&steady, &row(&[50.0, 55.0])), "File Explorer lower");
@@ -615,6 +727,12 @@ mod tests {
             "too unsteady to compare"
         );
         assert!(verdict(&steady, &row(&[])).contains("failed"));
+        let mut jumps = row(&[24.0, 48.0]);
+        jumps.looked(17.0, 34.0);
+        assert_eq!(
+            verdict(&jumps, &row(&[200.0, 210.0])),
+            "Bex lower, coarse: say \"about\""
+        );
         let mut short = row(&[18.0, 19.0]);
         short.looked(16.7, 30.0);
         assert_eq!(short.about(), " \u{b1} 17");

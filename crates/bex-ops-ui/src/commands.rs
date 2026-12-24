@@ -4,7 +4,7 @@
 //! keyboard: the Files tab renames in the row instead of in a dialog.
 
 use bex_core::Location;
-use bex_ops::Source;
+use bex_ops::{Source, is_whole_drive};
 use bex_ui::IconName;
 use bex_workbench::{
     Command, CommandScope, TabSelection, Workbench, register_action, register_command,
@@ -46,6 +46,16 @@ fn has_files(scope: &CommandScope, cx: &App) -> bool {
     scope.selection(cx).count > 0 && scope.location(cx).as_ref().is_some_and(act::can_hold_files)
 }
 
+/// The same, and no whole drive or share among it: those are never moved, renamed or deleted.
+fn can_take_away(scope: &CommandScope, cx: &App) -> bool {
+    has_files(scope, cx) && !has_whole_drive(scope.selection(cx))
+}
+
+fn has_whole_drive(selection: TabSelection) -> bool {
+    let items = selection.items();
+    items.iter().any(|item| is_whole_drive(&item.location))
+}
+
 /// The place can take files.
 fn takes_files(scope: &CommandScope, cx: &App) -> bool {
     scope.location(cx).as_ref().is_some_and(act::can_hold_files)
@@ -71,9 +81,18 @@ fn sources(workbench: &Entity<Workbench>, cx: &App) -> Vec<Source> {
         .collect()
 }
 
+/// What Cut, Rename and Delete are about. Nothing when that has a whole drive in it: their keys work without asking
+/// whether the command is on.
+fn to_take_away(workbench: &Entity<Workbench>, cx: &App) -> Vec<Source> {
+    match has_whole_drive(selection(workbench, cx)) {
+        true => Vec::new(),
+        false => sources(workbench, cx),
+    }
+}
+
 fn delete(workbench: &Entity<Workbench>, how: Deletion, window: &mut Window, cx: &mut App) {
     let warning = selection(workbench, cx).warning;
-    act::delete_after_warning(sources(workbench, cx), how, warning, window, cx);
+    act::delete_after_warning(to_take_away(workbench, cx), how, warning, window, cx);
 }
 
 fn places(workbench: &Entity<Workbench>, cx: &App) -> Vec<Location> {
@@ -101,10 +120,14 @@ pub(crate) fn init(cx: &mut App) {
     command(
         Command::new("files.cut", "Cut", Cut)
             .icon(IconName::Cut)
-            .enabled(has_files),
+            .enabled(can_take_away),
         Cut,
         |workbench, window, cx| {
-            clipboard::cut_to_clipboard(&places(workbench, cx), window, cx);
+            let items = to_take_away(workbench, cx);
+            let places: Vec<_> = items.into_iter().map(|item| item.at).collect();
+            if !places.is_empty() {
+                clipboard::cut_to_clipboard(&places, window, cx);
+            }
         },
         cx,
     );
@@ -143,15 +166,15 @@ pub(crate) fn init(cx: &mut App) {
     command(
         Command::new("files.rename", "Rename", Rename)
             .icon(IconName::Rename)
-            .enabled(has_files),
+            .enabled(can_take_away),
         Rename,
-        |workbench, window, cx| act::ask_for_name(sources(workbench, cx), window, cx),
+        |workbench, window, cx| act::ask_for_name(to_take_away(workbench, cx), window, cx),
         cx,
     );
     command(
         Command::new("files.delete", "Delete", Delete)
             .icon(IconName::Delete)
-            .enabled(has_files),
+            .enabled(can_take_away),
         Delete,
         |workbench, window, cx| {
             delete(workbench, Deletion::ToRecycleBin, window, cx);
@@ -165,7 +188,7 @@ pub(crate) fn init(cx: &mut App) {
             DeletePermanently,
         )
         .icon(IconName::Delete)
-        .enabled(has_files),
+        .enabled(can_take_away),
         DeletePermanently,
         |workbench, window, cx| {
             delete(workbench, Deletion::Permanent, window, cx);

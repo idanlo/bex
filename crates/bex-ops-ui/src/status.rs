@@ -207,8 +207,9 @@ pub(crate) fn question_opened(
     cx: &mut App,
 ) {
     if let Some(button) = button_of(window, cx) {
-        button.update(cx, |button, _| {
+        button.update(cx, |button, cx| {
             button.question = Some(Question { job, dialog });
+            cx.notify();
             if by_itself {
                 button.attention.wait_for_it(window);
             } else {
@@ -430,6 +431,9 @@ impl Render for OperationsButton {
                 )
             })
             .child(div().tabular_digits().child(Label::new(words)))
+            .when(self.question.is_some(), |button| {
+                button.child(self.attention.listen())
+            })
             .on_click(cx.listener(|button, event: &gpui::ClickEvent, window, cx| {
                 let by = match event {
                     gpui::ClickEvent::Keyboard(_) => OpenedBy::Keyboard,

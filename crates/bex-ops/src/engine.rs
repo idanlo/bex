@@ -55,7 +55,13 @@ pub struct Setup {
     pub keep_history: bool,
     /// Instead of what suits the disk. For measuring.
     pub lanes: Option<Lanes>,
+    /// How long it takes the person to read that a step can't be undone. Until then, another undo doesn't count: it
+    /// would take back the step before, and nobody would have seen why.
+    pub reading: Duration,
 }
+
+/// See [`Setup::reading`]. Somebody who presses Ctrl+Z twice, or holds it down, is faster.
+const READING: Duration = Duration::from_secs(1);
 
 impl Setup {
     /// The usual setup: the services of this system, and journals in this folder.
@@ -67,6 +73,7 @@ impl Setup {
             journal,
             keep_history: false,
             lanes: None,
+            reading: READING,
         }
     }
 }
@@ -84,6 +91,7 @@ pub(crate) struct Shared {
     journal: Option<PathBuf>,
     keep_history: bool,
     lanes: Option<Lanes>,
+    reading: Duration,
     cleaned: Once,
     next: AtomicU64,
     /// The oldest first.
@@ -164,6 +172,7 @@ impl Engine {
             journal: setup.journal,
             keep_history: setup.keep_history,
             lanes: setup.lanes,
+            reading: setup.reading,
             cleaned: Once::new(),
             next: AtomicU64::new(1),
             jobs: Mutex::default(),
@@ -311,9 +320,14 @@ impl Engine {
         self.0.listeners.lock().push(Arc::new(listener));
     }
 
-    /// What Ctrl+Z would undo.
+    /// What Ctrl+Z is about: the last thing that was done, also when it can't be undone or still runs.
     pub fn next_undo(&self) -> Option<Undo> {
-        self.0.history.lock().undo.last().map(Record::public)
+        let running = self.0.running();
+        let history = self.0.history.lock();
+        match history.not_finished(running) {
+            Some((job, kind)) => Some(Undo { kind, job }),
+            None => history.undo.last().map(Record::public),
+        }
     }
 
     /// What Ctrl+Y would redo.
@@ -324,6 +338,10 @@ impl Engine {
     /// Undoes the latest job. If something has changed since, nothing is undone and the job ends with a
     /// [`ProblemKind::Changed`](crate::ProblemKind::Changed). If it can't be undone right now, for example because a
     /// server is away, the job ends with that problem and can be undone later. `None` if there is nothing to undo.
+    ///
+    /// **Never past the last thing that was done.** When that can't be undone at all, or still runs, the job does nothing
+    /// and ends with [`Outcome::no_undo`]. Only the next undo is about the step before, and not one that comes within
+    /// [`Setup::reading`]: that gives `None`.
     ///
     /// **One after the other.** While another undo or redo runs, this gives `None` too: it is remembered and starts by
     /// itself when that one has worked, and [`on_change`](Self::on_change) tells. The second Ctrl+Z needs the files where
@@ -448,7 +466,7 @@ impl Shared {
             if let Some(record) = job.0.undoes.lock().take() {
                 let is_undo = job.0.about.lock().direction == Direction::Undo;
                 let mut history = self.history.lock();
-                history.is_over(false);
+                history.is_over(false, false);
                 let old = history.add(record, is_undo);
                 drop(history);
                 if let Some(old) = old {
@@ -481,17 +499,32 @@ impl Shared {
 
     /// Undoes or redoes something, or remembers to do it after what is being undone now.
     fn take(self: &Arc<Self>, what: Take) -> Option<Job> {
+        let running = self.running();
         let (record, direction) = {
             let mut history = self.history.lock();
             if history.busy {
                 history.next.push_back(what);
                 return None;
             }
-            let found = history.take(what)?;
+            // Whoever names a job has seen which one it is.
+            if !matches!(what, Take::Job(_)) && history.is_being_told(self.reading) {
+                return None;
+            }
+            let found = history.take(what, running)?;
             history.busy = true;
             found
         };
         Some(self.take_back(record, direction))
+    }
+
+    /// The latest job that isn't over, but for those that take back another one.
+    fn running(&self) -> Option<(JobId, JobKind)> {
+        let jobs = self.jobs.lock();
+        let running = (jobs.iter().rev()).filter(|job| !job.0.state.lock().is_over());
+        running
+            .map(|job| (job.id(), job.about()))
+            .find(|(_, about)| about.direction == Direction::Forward)
+            .map(|(id, about)| (id, about.kind))
     }
 
     /// Goes on with what was asked for while something else was being undone.
@@ -677,17 +710,20 @@ impl Shared {
                 }
             }
             // It can't even be read any more.
-            (_, None) => self.history.lock().is_over(false),
+            (_, None) => self.history.lock().is_over(false, true),
             (direction, Some(undone)) => {
                 let is_undo = direction == Direction::Undo;
                 let changed = outcome
                     .problems
                     .iter()
                     .any(|problem| problem.kind == crate::ProblemKind::Changed);
-                let complete =
-                    !outcome.cancelled && outcome.skipped == 0 && outcome.problem_count == 0;
+                let gave_up = changed || outcome.no_undo.is_some();
+                let complete = !gave_up
+                    && !outcome.cancelled
+                    && outcome.skipped == 0
+                    && outcome.problem_count == 0;
                 let rest = match &record {
-                    _ if changed || complete => {
+                    _ if gave_up || complete => {
                         undone.remove();
                         None
                     }
@@ -702,7 +738,7 @@ impl Shared {
                     record.mark(!is_undo);
                     old.extend(self.history.lock().add(record, !is_undo));
                 }
-                self.history.lock().is_over(complete);
+                self.history.lock().is_over(complete, gave_up);
             }
         }
         old.into_iter().for_each(Record::remove);
@@ -746,6 +782,11 @@ impl Inner {
     /// Turns a request into work. Touches disks, so it runs on the job's thread.
     fn prepare(self: &Arc<Self>, what: What) -> Plan {
         let mut plan = Plan::default();
+        // Before anything is touched, and all of it: nobody chooses a share and three files and means that.
+        if let Some(at) = what.takes_whole_drive() {
+            self.state.lock().note(whole_drive(at));
+            return plan;
+        }
         let stage = |works, in_order| vec![Stage { works, in_order }];
         match what {
             What::Copy(items, to) => {
@@ -911,6 +952,7 @@ impl Inner {
                     .flatten()
                     .collect(),
                 folders: std::mem::take(&mut state.folders),
+                no_undo: state.no_undo,
                 undo,
                 not_undoable,
             }
@@ -940,6 +982,12 @@ impl Inner {
             self.state.lock().note(problem);
         }
     }
+}
+
+fn whole_drive(at: &Location) -> Problem {
+    let why = "a whole drive, share or bucket is never deleted, moved or renamed";
+    let error = Error::other(why).at(at);
+    Problem::new(crate::ProblemKind::WholeDrive, at.clone(), error)
 }
 
 fn item(source: Source, goal: Goal, act: Act) -> Item {
@@ -993,8 +1041,21 @@ impl External {
             } else {
                 self.job.record_tree(at);
             }
+        } else {
+            self.job.record(Step::InS3);
         }
         self.job.state.lock().results.push(Some(at.clone()));
+    }
+
+    /// Notes a file that took the place of another one, which is gone for good. An undo leaves it, because without it
+    /// nothing at all would have the name.
+    pub fn replaced(&self, at: &Location) {
+        self.job.record(Step::Lost {
+            at: Key(at.clone()),
+        });
+        if at.local().is_none() {
+            self.job.record(Step::InS3);
+        }
     }
 
     /// Asks the person, all of it in one dialog, and blocks until they have answered. Meanwhile the job counts as one

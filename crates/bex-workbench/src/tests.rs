@@ -2010,6 +2010,24 @@ fn a_double_click_never_answers_the_question_it_opened(cx: &mut TestAppContext) 
     assert_eq!(*answers.borrow(), [DialogAnswer::Cancel]);
 }
 
+/// Each click that comes too early puts the end of the pause off. Six of them last longer than one pause.
+#[gpui::test]
+fn a_row_of_clicks_never_answers_the_question_it_opened(cx: &mut TestAppContext) {
+    let time = std::time::Duration::from_millis(500);
+    let mut fixture = Fixture::new(&["a"], cx);
+    fixture.cx.update(|_, cx| set_double_click_time(time, cx));
+    fixture.click("tabs.tab:1");
+    let (_, answers) = show_form(&mut fixture, |dialog, _| dialog);
+    for _ in 0..6 {
+        fixture.wait(time * 3 / 10);
+        fixture.click("dialog.cancel");
+    }
+    assert_eq!(*answers.borrow(), [], "nobody has read it yet");
+    fixture.wait(time);
+    fixture.click("dialog.cancel");
+    assert_eq!(*answers.borrow(), [DialogAnswer::Cancel]);
+}
+
 /// The button is gone by the time of the second press, and what was behind it must not get that one.
 #[gpui::test]
 fn a_double_click_on_an_answer_goes_no_further(cx: &mut TestAppContext) {

@@ -625,6 +625,44 @@ fn an_administrator_who_says_no_changes_nothing() {
     assert_eq!((outcome.items, outcome.skipped), (0, 1));
 }
 
+/// The same while undoing: one prompt, one question for everything again, and the bin still has it all.
+#[test]
+fn an_undo_that_the_administrator_refuses_can_be_finished_later() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let lab = Lab::new(true);
+    let names = ["a.txt", "b.txt", "c.txt", "d.txt"];
+    for name in names {
+        lab.file(&format!(r"{LOCKED}\{name}"), name);
+    }
+    let before = lab.everything();
+    let answer = |job: &bex_ops::Job| {
+        let questions = lab.asks(job);
+        assert_eq!(questions.len(), names.len());
+        let yes = Answer::AsAdministrator(bex_platform::Owner::NONE);
+        let all = questions.iter().map(|asked| (asked.id, yes.clone()));
+        assert_eq!(job.answer_many(all), names.len());
+    };
+    let items = names.map(|name| at(&format!(r"{LOCKED}\{name}")));
+    let job = lab.engine.start(Request::recycle(items));
+    answer(&job);
+    lab.ends(&job);
+    let deleted = lab.everything();
+    assert!(lab.below(LOCKED).is_empty());
+
+    lab.crowd.refuses.store(true, Relaxed);
+    let undo = lab.engine.undo().expect("it can be undone");
+    answer(&undo);
+    lab.asks(&undo);
+    assert_eq!(lab.crowd.prompts.load(Relaxed), 2, "one for each answer");
+    assert_eq!(lab.everything(), deleted);
+
+    lab.crowd.refuses.store(false, Relaxed);
+    answer(&undo);
+    let outcome = lab.ends(&undo);
+    assert_eq!((outcome.items, outcome.skipped), (names.len() as u64, 0));
+    assert_eq!(lab.everything(), before);
+}
+
 /// The question names what is locked. Windows only says that it was refused.
 #[test]
 fn what_the_administrator_is_needed_for() {

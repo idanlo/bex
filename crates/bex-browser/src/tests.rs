@@ -1370,6 +1370,92 @@ mod files {
         assert_eq!(f.status(), ["0 items"]);
     }
 
+    /// The rows of a server are its shares. Del on one used to delete everything in it.
+    #[gpui::test]
+    fn shares_are_never_taken_away(cx: &mut TestAppContext) {
+        let mut f = Fixture::new(cx, r"\\nas", |disk| {
+            for letter in 'a'..='j' {
+                disk.add_file(&at(&format!(r"\\nas\team\{letter}.txt")), vec![0; 10]);
+            }
+        });
+        assert_eq!(f.names(), ["team"]);
+        f.click(0, Modifiers::none());
+        assert_eq!(f.selected(), ["team"]);
+        let enabled = |f: &mut Fixture, id: &str| {
+            f.cx.update(|window, cx| {
+                let workbench = Workbench::of(window, cx).expect("a workbench");
+                let scope = workbench.read(cx).command_scope(window, cx);
+                let command = bex_workbench::Command::find(id, cx).expect("the command");
+                command.availability(&scope, cx).is_enabled()
+            })
+        };
+        for id in [
+            "files.cut",
+            "files.rename",
+            "files.delete",
+            "files.delete_permanently",
+            "files.paste",
+            "files.new_folder",
+        ] {
+            assert!(!enabled(&mut f, id), "{id}");
+        }
+        for id in ["files.open", "files.copy", "files.copy_path"] {
+            assert!(enabled(&mut f, id), "{id}");
+        }
+        // The keys don't ask whether the command is on. A question would start on Cancel, or be confirmed here.
+        for keys in ["delete", "shift-delete", "ctrl-a delete"] {
+            f.keys(keys);
+            f.keys("shift-tab");
+            f.keys("enter");
+            f.settle();
+        }
+        assert!(f.exists(r"\\nas\team\a.txt") && f.exists(r"\\nas\team\j.txt"));
+    }
+
+    #[gpui::test]
+    fn shares_are_not_cut_renamed_or_dragged_away(cx: &mut TestAppContext) {
+        let mut f = Fixture::new(cx, r"\\nas", |disk| {
+            disk.add_file(&at(r"\\nas\team\a.txt"), vec![0; 10]);
+        });
+        f.click(0, Modifiers::none());
+        f.keys("f2");
+        assert!(f.field().is_none(), "no name to type");
+        f.keys("ctrl-x");
+        f.settle();
+        let has_cut = f.cx.update(|_, cx| {
+            let clipboard = crate::shared::Shared::of(cx).clipboard.clone();
+            clipboard.read(cx).has_cut()
+        });
+        assert!(!has_cut);
+
+        // From another program, onto a folder on the same share, where a drag would move.
+        let mut f = Fixture::new(cx, r"\\nas\team", |disk| {
+            disk.add_dir(&at(r"\\nas\team\sub"));
+        });
+        let scale = f.cx.update(|window, _| window.scale_factor());
+        let row = f.row(0);
+        let state = |shift| DragState {
+            x: f32::from(row.x * scale) as i32,
+            y: f32::from(row.y * scale) as i32,
+            shift,
+            ..DragState::default()
+        };
+        for path in [r"\\nas\other", r"D:\", r"\\nas"] {
+            for shift in [false, true] {
+                let answer = drag(
+                    &mut f,
+                    DropEvent::Enter {
+                        paths: vec![LocalPath::parse(path).expect("a path")],
+                        allowed: DropEffects::all(),
+                        state: state(shift),
+                    },
+                );
+                assert!(!answer.starts_with("Move"), "{path}: {answer}");
+                drag(&mut f, DropEvent::Leave);
+            }
+        }
+    }
+
     #[gpui::test]
     fn copies_arrive_and_are_selected(cx: &mut TestAppContext) {
         let mut f = Fixture::new(cx, r"C:\work", small);

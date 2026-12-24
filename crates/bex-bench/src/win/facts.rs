@@ -29,12 +29,13 @@ use windows::{
                 RegGetValueW,
             },
             SystemInformation::{
-                GetLocalTime, GetLogicalProcessorInformationEx, GetNativeSystemInfo,
-                GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX, RelationProcessorCore,
-                SYSTEM_INFO, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+                GetLocalTime, GetLogicalProcessorInformationEx, GetTickCount64,
+                GlobalMemoryStatusEx, IMAGE_FILE_MACHINE, IMAGE_FILE_MACHINE_ARM64, MEMORYSTATUSEX,
+                RelationProcessorCore, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
             },
             Threading::{
-                ALL_PROCESSOR_GROUPS, CreateMutexW, GetActiveProcessorCount, GetSystemTimes,
+                ALL_PROCESSOR_GROUPS, CreateMutexW, GetActiveProcessorCount, GetCurrentProcess,
+                GetSystemTimes, IsWow64Process2,
             },
         },
         UI::{
@@ -244,13 +245,11 @@ pub fn computer(data: &Path) -> Vec<Fact> {
 }
 
 fn translated() -> &'static str {
-    let mut info = SYSTEM_INFO::default();
-    // SAFETY: writes into `info`.
-    unsafe { GetNativeSystemInfo(&mut info) };
-    // 12: a processor of the ARM64 kind.
-    // SAFETY: both ways to read these four bytes are numbers.
-    let native = unsafe { info.Anonymous.Anonymous.wProcessorArchitecture.0 };
-    if native == 12 && std::env::consts::ARCH == "x86_64" {
+    let (mut this, mut native) = (IMAGE_FILE_MACHINE::default(), IMAGE_FILE_MACHINE::default());
+    // GetNativeSystemInfo would not do: to an Intel program on an ARM64 PC it says that the PC is an Intel one.
+    // SAFETY: writes into the two numbers, and the handle is the one that always means this process.
+    let asked = unsafe { IsWow64Process2(GetCurrentProcess(), &mut this, Some(&mut native)) };
+    if asked.is_ok() && native == IMAGE_FILE_MACHINE_ARM64 && std::env::consts::ARCH == "x86_64" {
         ", but this is an ARM64 PC: Windows translates it, and the times mean nothing"
     } else {
         ""
@@ -553,6 +552,38 @@ pub fn version(file: &Path) -> Option<String> {
     }
 }
 
+/// What a program's file says under Properties, Details, "Product version". For Bex that is the version and the build.
+pub fn product(file: &Path) -> Option<String> {
+    let name = HSTRING::from(file);
+    // SAFETY: the block has the size Windows asked for, and both answers lie in it and have the length that Windows says.
+    unsafe {
+        let size = GetFileVersionInfoSizeW(&name, None);
+        let mut block = vec![0u8; size as usize];
+        GetFileVersionInfoW(&name, None, size, block.as_mut_ptr().cast()).ok()?;
+        let ask = |what: &str| {
+            let (mut at, mut length) = (std::ptr::null_mut(), 0);
+            let there = VerQueryValueW(
+                block.as_ptr().cast(),
+                &HSTRING::from(what),
+                &mut at,
+                &mut length,
+            );
+            (there.as_bool() && !at.is_null() && length > 0).then_some((at, length as usize))
+        };
+        // The first language that it has.
+        let (at, length) = ask(r"\VarFileInfo\Translation")?;
+        if length < 4 {
+            return None;
+        }
+        let [language, page] = at.cast::<[u16; 2]>().read_unaligned();
+        let (at, length) = ask(&format!(
+            r"\StringFileInfo\{language:04x}{page:04x}\ProductVersion"
+        ))?;
+        let text = from_wide(std::slice::from_raw_parts(at.cast::<u16>(), length));
+        (!text.is_empty()).then_some(text)
+    }
+}
+
 /// Explorer's version, with a word about the number that is not the one of the Windows it belongs to.
 pub fn explorer_version(file: &Path) -> String {
     let version = version(file).unwrap_or_else(|| "unknown".into());
@@ -580,6 +611,14 @@ pub fn stay_awake() {
     unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) };
 }
 
+/// Somebody wants to stop: says so, and lets every loop of the kit know.
+pub fn stop_now() {
+    if !stop::asked() {
+        stop::ask();
+        eprintln!("\nStopping. Test data and windows are being removed, please wait.");
+    }
+}
+
 /// Ctrl+C, a closed console window, signing out: all of them let the kit clean up first.
 pub fn listen_for_stop() {
     // SAFETY: the handler only touches two flags.
@@ -588,7 +627,7 @@ pub fn listen_for_stop() {
 
 unsafe extern "system" fn stopping(event: u32) -> BOOL {
     if event == CTRL_C_EVENT {
-        eprintln!("\nStopping. Test data and windows are being removed, please wait.");
+        stop_now();
     }
     stop::ask();
     if event > 1 {

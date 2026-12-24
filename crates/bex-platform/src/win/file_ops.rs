@@ -698,6 +698,9 @@ fn set_raw<T>(file: HANDLE, class: FILE_INFO_BY_HANDLE_CLASS, info: &T) -> Resul
 
 /// Deletes a file, a link or an empty folder, by handle: one way for all three, and links are never followed.
 pub fn delete(path: &LocalPath, also_read_only: bool) -> Result<()> {
+    if path.is_root() {
+        return Err(Error::unsupported());
+    }
     let file = open(
         path,
         DELETE.0 | FILE_READ_ATTRIBUTES.0,
