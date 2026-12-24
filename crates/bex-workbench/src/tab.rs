@@ -550,6 +550,22 @@ pub enum CloseDecision {
         /// The button that closes it: "Close tab".
         confirm: SharedString,
     },
+    /// The same, with a third way: it closes by itself when what runs is over.
+    AskOrWait {
+        /// "2 operations are still running."
+        title: SharedString,
+        /// What closing now means for them.
+        message: SharedString,
+        /// The main button: "Finish, then close". For now everything stays open.
+        wait: SharedString,
+        /// Called after that button. Whoever asks also closes it when the time has come, with
+        /// [`Workbench::close_window`](crate::Workbench::close_window).
+        on_wait: fn(&mut Window, &mut App),
+        /// The button that closes it now: "Cancel them and close".
+        confirm: SharedString,
+        /// The button that changes nothing: "Keep Bex open".
+        stay: SharedString,
+    },
 }
 
 /// A tab that should exist: a kind, a place, and what the kind's factory needs besides.
