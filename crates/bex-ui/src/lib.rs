@@ -15,12 +15,16 @@
 //! | A button in a bar | [`IconButton`] |
 //! | A button in a dialog or a page | [`Button`] |
 //! | One line of text that shortens | [`Label`] |
-//! | One line of text to edit | [`TextField`], an entity |
-//! | On and off | [`Checkbox`] in a dialog, [`Switch`] on a settings page |
+//! | One line of text to edit, a name to change, a search | [`TextField`], an entity, with a [`FieldLook`] |
+//! | On and off, one of a few | [`Checkbox`] in a dialog, [`Switch`] on a settings page, [`RadioGroup`] |
+//! | The columns of a list, and the boxes of its rows | [`ColumnHeader`], an entity |
+//! | The way to a folder | [`BreadcrumbBar`], an entity |
 //! | A scroll bar | [`Scrollbar`] |
+//! | The look of a dialog | [`DialogFrame`]. To ask something, `bex_workbench::show_dialog` |
+//! | A message in a page, a small count | [`InfoBar`], [`Badge`] |
 //! | A tooltip on your own element | [`TooltipExt::tooltip_text`] |
 //! | A line, a usage bar, a pane edge to drag | [`Divider`], [`Meter`], [`Splitter`] |
-//! | Work in progress | [`ProgressBar`] |
+//! | Work in progress | [`ProgressBar`], [`ProgressRing`] |
 //! | One Tab stop for a row of controls | [`Roving`] |
 //!
 //! `bex.exe --gallery` shows every control in every state, light and dark side by side.
@@ -179,9 +183,12 @@ mod typography;
 pub use colors::{AccentRamp, Colors};
 pub use control::{BoundsProbe, BoundsProbeExt, ControlExt, FocusExt, focus_ring_shadows};
 pub use controls::{
-    Button, CaretStep, Checkbox, Divider, EditText, FieldLook, IconButton, Label, Meter, Press,
-    ProgressBar, Scrollbar, Shorten, ShowAs, Splitter, Switch, TextField, TextFieldEvent,
-    TextMenuPlace, TooltipExt, TooltipLayer, TooltipPlacement,
+    Badge, BadgeTone, Breadcrumb, BreadcrumbBar, BreadcrumbEvent, BreadcrumbMenu, Button,
+    CaretStep, Checkbox, Column, ColumnHeader, ColumnHeaderEvent, ColumnWidth, DialogFrame,
+    Divider, EditText, FieldLook, IconButton, InfoBar, Label, Meter, Press, ProgressBar,
+    ProgressRing, RadioGroup, Scrollbar, Severity, Shorten, ShowAs, Splitter, Switch, TextField,
+    TextFieldEvent, TextMenuPlace, TooltipExt, TooltipLayer, TooltipPlacement,
+    name_without_extension,
 };
 pub use elevation::{Elevation, ElevationExt};
 pub use icons::{Icon, IconName, IconSource};

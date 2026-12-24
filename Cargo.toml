@@ -152,6 +152,8 @@ alacritty_terminal = { version = "0.26", default-features = false }
 # --- bex-ui, bex-workbench --------------------------------------------------
 # What the person sees as one letter. GPUI uses the same version.
 unicode-segmentation = "1"
+# Which way a letter runs, for the caret in Hebrew and Arabic. GPUI uses the same version.
+unicode-bidi = "0.3"
 
 # --- feature UI crates ------------------------------------------------------
 

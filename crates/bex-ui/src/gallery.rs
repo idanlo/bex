@@ -5,16 +5,21 @@
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    KeyBinding, ParentElement as _, Pixels, Render, Role, ScrollHandle,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, Render, Role, ScrollHandle, StatefulInteractiveElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::{
-    ActiveTheme as _, Button, CaretStep, Checkbox, ControlExt as _, Divider, EditText, Elevation,
-    ElevationExt as _, FieldLook, Icon, IconButton, IconName, Label, Meter, ProgressBar, Scrollbar,
-    Shorten, ShowAs, Splitter, Switch, TextField, Theme, ThemeMode, ThemeScope, TooltipLayer,
-    TypeExt as _, metrics,
+    ActiveTheme as _, Button, Checkbox, ControlExt as _, Divider, Elevation, ElevationExt as _,
+    FieldLook, Icon, IconButton, IconName, Label, Meter, ProgressBar, ProgressRing, RadioGroup,
+    Scrollbar, Shorten, ShowAs, Splitter, Switch, TextField, Theme, ThemeMode, ThemeScope,
+    TooltipLayer, TypeExt as _, metrics,
 };
+
+mod live_fields;
+mod live_list;
+mod live_path;
+mod messages;
 
 /// The gallery's view. Put it in a window of its own.
 pub struct Gallery {
@@ -24,7 +29,12 @@ pub struct Gallery {
     splitter: Pixels,
     toggled: bool,
     fraction: f32,
-    field: Entity<TextField>,
+    live_fields: Vec<Entity<TextField>>,
+    live_list: Entity<live_list::LiveList>,
+    live_path: Entity<live_path::LivePath>,
+    choice: usize,
+    /// Shows the bar and the ring that move.
+    busy: bool,
     /// Fields keep a state, so each half needs its own.
     fields: [Vec<Entity<TextField>>; 2],
     scroll: [ScrollHandle; 2],
@@ -40,36 +50,20 @@ impl Gallery {
         // Follow Windows between light and dark.
         cx.observe_window_appearance(window, |_, _, cx| Theme::appearance_changed(cx))
             .detach();
-        // The gallery opens without a workbench, which binds these for everybody else.
-        let key =
-            |keys: &'static str, action: EditText| KeyBinding::new(keys, action, Some("TextField"));
-        cx.bind_keys([
-            key("left", EditText::Move(CaretStep::Left)),
-            key("right", EditText::Move(CaretStep::Right)),
-            key("shift-left", EditText::Select(CaretStep::Left)),
-            key("shift-right", EditText::Select(CaretStep::Right)),
-            key("home", EditText::Move(CaretStep::Start)),
-            key("end", EditText::Move(CaretStep::End)),
-            key("backspace", EditText::Erase(CaretStep::Left)),
-            key("delete", EditText::Erase(CaretStep::Right)),
-            key("ctrl-a", EditText::SelectAll),
-            key("ctrl-c", EditText::Copy),
-            key("ctrl-v", EditText::Paste),
-            key("ctrl-z", EditText::Undo),
-        ]);
-        let field = cx.new(|cx| {
-            TextField::new("gallery.live.field", "Name", window, cx)
-                .placeholder("Type here")
-                .with_text("Quarterly report.docx")
-        });
+        live_fields::bind_keys(cx);
+        let live_fields = live_fields::fields(window, cx);
         let fields = [ThemeMode::Light, ThemeMode::Dark].map(|mode| fields(mode, window, cx));
         Self {
             focus_handle,
             fraction: 0.4,
-            field,
+            live_fields,
+            live_list: cx.new(|cx| live_list::LiveList::new(window, cx)),
+            live_path: cx.new(|cx| live_path::LivePath::new(window, cx)),
+            choice: 0,
+            busy: false,
             fields,
             scroll: Default::default(),
-            stops: (0..9)
+            stops: (0..11)
                 .map(|_| cx.focus_handle().tab_index(0).tab_stop(true))
                 .collect(),
             splitter: SPLITTER_START,
@@ -91,13 +85,26 @@ impl Gallery {
                         .map(|field| div().w(px(220.)).child(field.clone())),
                 ),
             ),
-            section("Check boxes, switches, progress", toggles(mode)),
+            section("Check boxes and switches", toggles(mode)),
+            section("Radio buttons", messages::radios(mode)),
+            section("Progress and badges", messages::progress(mode)),
+            section("Messages", messages::bars(mode)),
+            section("Dialogs", messages::dialogs(mode)),
             section("Scroll bar", scrolling(mode, &self.scroll[index])),
             section("Text", text()),
             section("Lines, meters, elevation", surfaces()),
             section("Icons", icons()),
         ];
-        let live = live.then(|| self.live(cx));
+        let live = if live {
+            vec![
+                section("Live: try the pointer, Tab and the arrows", self.live(cx)),
+                section("Live: text", live_fields::show(&self.live_fields)),
+                section("Live: a path", self.live_path.clone()),
+                section("Live: 500,000 rows", self.live_list.clone()),
+            ]
+        } else {
+            Vec::new()
+        };
         ThemeScope::new(mode, Half { sections, live })
     }
 
@@ -148,7 +155,6 @@ impl Gallery {
                     .track_focus(&stop(3))
                     .on_press(|_, _, _| {}),
             )
-            .child(div().w(px(200.)).child(self.field.clone()))
             .child(
                 Checkbox::new("gallery.live.checkbox", "Preview", self.toggled)
                     .track_focus(&stop(5))
@@ -159,6 +165,41 @@ impl Gallery {
                     .track_focus(&stop(6))
                     .on_change(toggle(&this)),
             )
+            .child(
+                RadioGroup::new("gallery.live.tabs", "Tabs", Some(self.choice))
+                    .option("gallery.live.tabs.top", "Along the top")
+                    .option("gallery.live.tabs.side", "Down the side")
+                    .track_focus(&stop(8))
+                    .on_select({
+                        let this = this.clone();
+                        move |choice, _, cx| {
+                            this.update(cx, |this, cx| {
+                                this.choice = choice;
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                    }),
+            )
+            .child(
+                Button::new("gallery.live.busy", if self.busy { "Stop" } else { "Wait" })
+                    .track_focus(&stop(9))
+                    .on_press(cx.listener(|this, _, _, cx| {
+                        this.busy = !this.busy;
+                        cx.notify();
+                    })),
+            )
+            .when(self.busy, |live| {
+                live.child(ProgressRing::waiting("gallery.live.ring", "Example"))
+                    .child(
+                        ProgressRing::waiting("gallery.live.ring.small", "Example").size(px(16.)),
+                    )
+                    .child(
+                        div()
+                            .w(px(160.))
+                            .child(ProgressBar::waiting("gallery.live.waiting", "Example")),
+                    )
+            })
             .child(
                 Button::new("gallery.live.more", "More")
                     .track_focus(&stop(7))
@@ -274,7 +315,7 @@ impl Render for Gallery {
 #[derive(IntoElement)]
 struct Half {
     sections: Vec<Section>,
-    live: Option<gpui::AnyElement>,
+    live: Vec<Section>,
 }
 
 impl gpui::RenderOnce for Half {
@@ -295,9 +336,7 @@ impl gpui::RenderOnce for Half {
                 ThemeMode::Light => "Light",
                 ThemeMode::Dark => "Dark",
             }))
-            .when_some(self.live, |half, live| {
-                half.child(section("Live: try the pointer, Tab and the arrows", live))
-            })
+            .children(self.live)
             .children(self.sections)
     }
 }
@@ -500,11 +539,6 @@ fn toggles(mode: ThemeMode) -> impl IntoElement {
         .child(boxes(true))
         .child(Checkbox::new(format!("{prefix}.checkbox.mixed"), "mixed", false).mixed(true))
         .child(row().child(switches(false)).child(switches(true)))
-        .child(div().w(px(220.)).child(ProgressBar::new(
-            format!("{prefix}.progress"),
-            "Example",
-            0.42,
-        )))
 }
 
 fn scrolling(mode: ThemeMode, handle: &ScrollHandle) -> impl IntoElement {
