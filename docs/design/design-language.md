@@ -137,7 +137,7 @@ The breadcrumb always keeps the last folder. Earlier folders collapse, from the 
 The strip of tabs is Mica Alt, set through GPUI's `WindowBackgroundAppearance::MicaAltBackdrop`. Everything below the navigation row is opaque, as in
 File Explorer: names are read there all day, and the wallpaper must not tint them.
 
-1. **Backdrop.** Mica Alt. Tab strip and title bar. When it is unavailable (Windows 10, transparency off, battery saver, remote session), paint `solid-background-fill-color-base-alt`.
+1. **Backdrop.** Mica Alt. Tab strip and title bar. When it is unavailable (before Windows 11 22H2, Windows Server, transparency off, a contrast theme, battery saver, remote session) or the person chose "Solid" in Settings, paint `solid-background-fill-color-base-alt`: `Theme::mica` says which. Asking for Mica succeeds where Windows never draws it, and the strip is then see-through.
 2. **Commanding layer.** `layer-on-mica-base-alt-fill-color-default`, translucent. The selected tab and the navigation row are one continuous surface. **[source]** Microsoft's layering guidance for Mica Alt
 3. **Chrome.** `surface-chrome`, opaque. Command bar, navigation pane and status bar.
 4. **Content.** `surface-content`, opaque, with a 1 px `card-stroke-color-default` edge on the left, top and bottom and an 8 px top-left corner. List and preview pane. It is one step lighter than the chrome in both themes.
@@ -518,7 +518,7 @@ its own there, because it does something else than the row.
 
 - **Rest, hover, selected:** transparent, `subtle-fill-color-secondary`, `subtle-fill-color-secondary`. Selected also has the 3 x 16 indicator, radius 2, `accent-fill-color-default`, at the left edge. The indicator doesn't slide.
 - **Section header:** same row, 6 px extra space above, chevron and label. The label is regular weight.
-- **Drive:** 36 high. First line: name, then free space in `text-fill-color-secondary`, right-aligned. Second line: a 3 px meter, 3 px below.
+- **Drive:** 36 high. First line: name, then free space in `text-fill-color-secondary`, right-aligned. Second line: a 3 px meter, 3 px below. A name that is too long is cut before its letter, never in it: "projects (\\file… (P:)". The free space goes before the name is cut, because the meter shows it too. "Not connected" goes when less than 64 px would be left for the name (more with larger text), and the crossed-out icon stays. The tooltip has the whole name.
 - **Meter:** track `control-alt-fill-color-quarternary`, fill `accent-fill-color-default`, and `system-fill-color-critical` when 90% or more is used. Color is not the only signal: the free space is written above it.
 - **Divider to the list:** none. The content layer's edge is enough. An 8 px wide zone over it resizes the pane.
 

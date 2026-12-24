@@ -71,6 +71,11 @@ fn sources(workbench: &Entity<Workbench>, cx: &App) -> Vec<Source> {
         .collect()
 }
 
+fn delete(workbench: &Entity<Workbench>, how: Deletion, window: &mut Window, cx: &mut App) {
+    let warning = selection(workbench, cx).warning;
+    act::delete_after_warning(sources(workbench, cx), how, warning, window, cx);
+}
+
 fn places(workbench: &Entity<Workbench>, cx: &App) -> Vec<Location> {
     sources(workbench, cx)
         .into_iter()
@@ -149,7 +154,7 @@ pub(crate) fn init(cx: &mut App) {
             .enabled(has_files),
         Delete,
         |workbench, window, cx| {
-            act::delete(sources(workbench, cx), Deletion::ToRecycleBin, window, cx);
+            delete(workbench, Deletion::ToRecycleBin, window, cx);
         },
         cx,
     );
@@ -163,7 +168,7 @@ pub(crate) fn init(cx: &mut App) {
         .enabled(has_files),
         DeletePermanently,
         |workbench, window, cx| {
-            act::delete(sources(workbench, cx), Deletion::Permanent, window, cx);
+            delete(workbench, Deletion::Permanent, window, cx);
         },
         cx,
     );

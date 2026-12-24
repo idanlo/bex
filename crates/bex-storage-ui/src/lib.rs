@@ -238,11 +238,11 @@ fn can_show(place: &Location) -> bool {
     }
 }
 
-/// The selected folder, or else the place itself.
+/// The selected folder, drive, share or bucket, or else the place itself.
 fn place_to_show(scope: &CommandScope, cx: &App) -> Option<Location> {
     let selected = scope.selection(cx).single();
     selected
-        .filter(|item| item.entry.kind == bex_core::Kind::Folder)
+        .filter(|item| item.entry.kind.is_container())
         .map(|item| item.location)
         .or_else(|| scope.location(cx))
         .filter(can_show)

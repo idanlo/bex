@@ -2,7 +2,7 @@
 
 use std::{rc::Rc, sync::Arc, time::Duration};
 
-use bex_core::{Error, ErrorKind, Kind, Location, Time, backend::Backends};
+use bex_core::{Error, ErrorKind, Kind, Location, Scheme, Time, backend::Backends};
 use bex_platform::{Format, Places, VolumeInfo};
 use bex_scan::{NodeId, Phase, Saved, Scan, Show, SizeBy, Status};
 use bex_ui::{
@@ -10,7 +10,7 @@ use bex_ui::{
     metrics,
 };
 use bex_workbench::{
-    Address, BarItem, BarMenu, Command, CommandBarLayout, CommandScope, Crumb, Dialog,
+    Address, AppSettings, BarItem, BarMenu, Command, CommandBarLayout, CommandScope, Crumb, Dialog,
     DialogAnswer, History, HistoryEntry, MenuEntry, MenuItem, MenuItemKind, MenuOptions,
     NavigateTo, Navigation, OpenIn, Placement, SelectedItem, StatusText, TabEvent, TabItem,
     TabRequest, TabSelection, Workbench, show_dialog, show_menu,
@@ -88,6 +88,8 @@ struct Run {
     status: Status,
     /// All of the place was read once. What follows are updates.
     was_complete: bool,
+    /// The place isn't there any more, and nobody has found it again since. The scan still has the tree of what was there.
+    is_gone: bool,
     _follow: Task<()>,
 }
 
@@ -144,6 +146,8 @@ pub struct StorageTab {
     asking: Option<Task<()>>,
     /// The item that the person said to delete although not all of it is on the screen.
     agreed: Option<Location>,
+    /// What the question about that has to say, when somebody else asks it.
+    warning: Option<SharedString>,
     /// What to select once the board is there.
     pick_next: Option<Next>,
     is_active: bool,
@@ -262,6 +266,7 @@ impl StorageTab {
             picked: None,
             asking: None,
             agreed: None,
+            warning: None,
             pick_next,
             is_active: false,
             is_wide: true,
@@ -436,6 +441,7 @@ impl StorageTab {
             status: scan.status(),
             scan,
             was_complete,
+            is_gone: false,
             _follow: follow,
         });
         if was_complete {
@@ -464,6 +470,12 @@ impl StorageTab {
         let phase_changed = before.phase != run.status.phase;
         let is_complete = run.status.phase == Phase::Done;
         run.was_complete |= is_complete;
+        run.is_gone = match &run.status.phase {
+            Phase::Failed(error) => error.kind() == ErrorKind::NotFound,
+            // Trying again tells nothing before it is over.
+            Phase::Scanning | Phase::Updating => run.is_gone,
+            Phase::Done | Phase::Stopped => false,
+        };
         let root = run.scan.root().clone();
         if let Some(volume) = run.status.volume.clone() {
             self.drives
@@ -527,6 +539,14 @@ impl StorageTab {
         };
         if !self.is_active {
             self.is_stale = true;
+            return;
+        }
+        if run.is_gone {
+            // What was there would look as if it still were.
+            self.making = None;
+            self.make_again = false;
+            self.is_stale = false;
+            self.show_board(None, cx);
             return;
         }
         if self.making.is_some() {
@@ -643,11 +663,14 @@ impl StorageTab {
         let board = self.picture.read(cx).board();
         let by = board.map_or(self.by(), |board| board.show.by);
         // What is in use on a drive is about room. How many bytes the files have can't be compared with that.
-        let volume = self.volume(cx).filter(|_| by == SizeBy::OnDisk);
+        let volume = self
+            .volume(cx)
+            .filter(|_| by == SizeBy::OnDisk && !run.is_gone);
         let root = run.scan.root();
+        let has_map = board.is_some_and(|board| board.total > 0);
         let headline = match (&status.phase, &volume) {
             (Phase::Scanning, _) => format!("Scanning {}\u{2026}", self.name_of(root, cx)),
-            (Phase::Failed(_), _) => self.name_of(place, cx),
+            (Phase::Failed(_), _) if !has_map => self.name_of(place, cx),
             (_, Some(volume)) => {
                 let used = format.size(volume.total - volume.free);
                 format!("{used} used, {} free", format.size(volume.free))
@@ -667,9 +690,14 @@ impl StorageTab {
         let is_over = matches!(status.phase, Phase::Done | Phase::Stopped);
         let unreadable = board.map_or(0, |board| board.unreadable_below);
         let missing = text::unreadable(unreadable, format).filter(|_| is_over);
+        let facts = match &status.phase {
+            // The map is still there, so there is no message in its place.
+            Phase::Failed(error) if has_map => text::failure(&self.name_of(root, cx), error),
+            _ => text::facts(status, by, run.was_complete, Time::now(), format),
+        };
         let words = Words {
             headline: headline.into(),
-            facts: text::facts(status, by, run.was_complete, Time::now(), format).into(),
+            facts: facts.into(),
             missing: missing.map(Into::into),
             not_on_the_map: run
                 .was_complete
@@ -720,6 +748,7 @@ impl StorageTab {
         if !same {
             self.asking = None;
             self.agreed = None;
+            self.warning = None;
             cx.emit(TabEvent::Selection);
         }
     }
@@ -852,10 +881,17 @@ impl StorageTab {
         };
         let (node, item) = (picked.node, picked.item.location.clone());
         let agreed = self.agreed.take();
+        if agreed.is_some_and(|agreed| agreed.is_same(&item)) {
+            return cx.propagate();
+        }
+        self.warning = None;
         let has_hidden = board.is_filtered() && board.tree.is_folder(node);
-        // For good is only after a question that has the name in it.
-        let is_unseen = !for_good && !self.is_on_screen(node, &board, cx);
-        if !has_hidden && !is_unseen || agreed.is_some_and(|agreed| agreed.is_same(&item)) {
+        // Whoever deletes asks in these cases, with the name in the question. One is enough: that one also says what this
+        // tab has to say.
+        let is_asked_anyway =
+            for_good || item.scheme() == Scheme::S3 || AppSettings::get(cx).confirm_recycle;
+        let is_unseen = !is_asked_anyway && !self.is_on_screen(node, &board, cx);
+        if !has_hidden && !is_unseen {
             return cx.propagate();
         }
         let (action, format) = (action.boxed_clone(), self.format.clone());
@@ -877,6 +913,11 @@ impl StorageTab {
                 let Some((title, message)) = question else {
                     return this.delete(item, &*action, window, cx);
                 };
+                if is_asked_anyway {
+                    this.delete(item, &*action, window, cx);
+                    this.warning = Some(message.into());
+                    return;
+                }
                 let this = cx.weak_entity();
                 let dialog = Dialog::new("delete", title, "Delete")
                     .message(message)
@@ -1042,13 +1083,13 @@ impl StorageTab {
                     this.update(cx, |this, _| this.try_again()).ok();
                 })
         };
-        if let Phase::Failed(error) = &run.status.phase
-            && self
-                .picture
-                .read(cx)
-                .board()
-                .is_none_or(|board| board.total == 0)
-        {
+        let gone = Error::new(ErrorKind::NotFound);
+        let board = self.picture.read(cx).board();
+        let failed = match &run.status.phase {
+            Phase::Failed(error) if board.is_none_or(|board| board.total == 0) => Some(error),
+            _ => run.is_gone.then_some(&gone),
+        };
+        if let Some(error) = failed {
             let name = self.name_of(run.scan.root(), cx);
             let why = text::failure(&name, error);
             return Some(self.in_the_middle(why, None, Some(try_again()), cx));
@@ -1056,12 +1097,11 @@ impl StorageTab {
         if self.is_in(&Phase::Scanning) {
             return None;
         }
-        let Some(board) = self.picture.read(cx).board() else {
+        let Some(board) = board else {
             if !self.is_gone {
                 return None;
             }
             let name = self.name_of(place, cx);
-            let gone = Error::new(ErrorKind::NotFound);
             let why = text::failure(&name, &gone);
             return Some(self.in_the_middle(why, None, Some(try_again()), cx));
         };
@@ -1264,6 +1304,7 @@ impl TabItem for StorageTab {
         };
         let items = item.clone();
         TabSelection::new(Some(item), true, 1, move || vec![items.clone()])
+            .with_warning(self.warning.clone())
     }
 
     fn address(&self, cx: &App) -> Option<Address> {

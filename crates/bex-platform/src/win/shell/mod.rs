@@ -3,7 +3,7 @@
 //! | Thread | Does | Ends |
 //! | --- | --- | --- |
 //! | `bex-shell` | Icons, type names, lists of programs; hears about changes | With Bex |
-//! | `bex-shell-far` | Icons of what is on other computers | With Bex |
+//! | `bex-shell-far` | Icons of what is on other computers; the pins of other programs | With Bex |
 //! | `bex-thumbs`, two | Thumbnails | With Bex |
 //! | `bex-thumbs-far`, two | Thumbnails of what is on other computers | With Bex |
 //! | `bex-menu`, one per menu | The native context menu | After the command, or 30 s after it was prepared |
@@ -22,25 +22,33 @@ mod icons;
 mod items;
 mod launch;
 mod menu;
+mod quick_access;
 mod reach;
 mod templates;
 mod thumbs;
 
 use std::{
+    fs::File,
     sync::{Arc, LazyLock},
     time::{Duration, Instant},
     vec::IntoIter,
 };
 
-use bex_core::{error::Result, path::LocalPath};
+use bex_core::{
+    error::{ErrorKind, Result},
+    path::LocalPath,
+};
 use parking_lot::Mutex;
 
 pub use thumbs::WindowsThumbnails;
 
+use super::places::WindowsPlaces;
 use crate::{
-    App, Changed, ChosenFolder, FolderQuestion, IconOf, Icons, Image, MenuChoice, MenuItem,
-    MenuTarget, NewItem, OpenAs, Owner, Registration, Reply, Shell,
+    App, Changed, ChosenFolder, FolderQuestion, IconOf, Icons, Image, KnownFolder, MenuChoice,
+    MenuItem, MenuTarget, NewItem, OpenAs, OutsidePin, OutsidePins, Owner, PinSource, PinsVersion,
+    Places, Registration, Reply, Shell,
     hangs::WaitsFor,
+    pins,
     pool::{Answer, Lost, Pool, Turn},
     process,
 };
@@ -96,6 +104,56 @@ fn ask<T: 'static>(
         move || answer.send(question()),
         move |why| none.send(Err(why.error())),
     );
+}
+
+/// The pins of File Explorer or Clover ([`Places::outside_pins`]). Not on `bex-shell`, where the icons of the first folder
+/// would wait: the first look at Quick access loads parts of the shell.
+pub fn outside_pins(of: PinSource, known: Option<PinsVersion>, reply: Reply<Option<OutsidePins>>) {
+    let answer = Answer::new(reply);
+    let none = answer.clone();
+    let read = move || match of {
+        PinSource::Explorer => explorer_pins(known),
+        PinSource::Clover => {
+            let folder = WindowsPlaces
+                .known_folder(KnownFolder::LocalAppData)
+                .ok_or(ErrorKind::NotFound)?;
+            pins::read_clover(&folder.to_path_buf(), known)
+        }
+    };
+    FAR.post_or(
+        Turn::First,
+        move || answer.send(read()),
+        move |why| none.send(Err(why.error())),
+    );
+}
+
+/// Where Explorer keeps Quick access, below `%APPDATA%`. Its format is Explorer's own business: only its date is of
+/// interest here, to know when to ask Explorer again.
+const QUICK_ACCESS_FILE: &str =
+    r"Microsoft\Windows\Recent\AutomaticDestinations\f01b4d95cf55d32a.automaticDestinations-ms";
+
+fn explorer_pins(known: Option<PinsVersion>) -> Result<Option<OutsidePins>> {
+    // Before the question: what changes meanwhile then counts as new the next time.
+    let version = WindowsPlaces
+        .known_folder(KnownFolder::RoamingAppData)
+        .and_then(|folder| File::open(folder.to_path_buf().join(QUICK_ACCESS_FILE)).ok())
+        .and_then(|file| PinsVersion::of(&file).ok());
+    if version.is_some() && version == known {
+        return Ok(None);
+    }
+    let start = Instant::now();
+    let (folders, tally) = quick_access::pinned()?;
+    log::debug!("{} pins in Explorer, {:?}", folders.len(), start.elapsed());
+    let pin = |folder| OutsidePin {
+        folder,
+        name: None,
+        group: None,
+    };
+    Ok(Some(OutsidePins {
+        pins: folders.into_iter().map(pin).collect(),
+        version,
+        note: tally.note(),
+    }))
 }
 
 /// Runs something that may show a window, on a thread of its own.

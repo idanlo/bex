@@ -220,6 +220,11 @@ impl Work {
         cx.notify();
     }
 
+    /// Says something in the status bar for a while that is about no job.
+    pub fn tell(&mut self, text: SharedString, cx: &mut Context<Self>) {
+        self.say(text, None, cx);
+    }
+
     /// Asks what a job can't decide, once it has done everything else. One dialog at a time.
     fn ask_next(&mut self, cx: &mut Context<Self>) {
         if self.asking || self.started.is_some() {
@@ -268,6 +273,11 @@ fn show_everywhere(job: &Job, outcome: &Outcome, then: &Then, cx: &mut App) {
         Vec::new() // which of them are, the disk says
     };
     let tabs = Shared::tabs(cx);
+    if job.about().direction == Direction::Undo {
+        for tab in &tabs {
+            tab.read(cx).find_again(&outcome.folders, cx);
+        }
+    }
     for listing in tabs.iter().flat_map(|tab| tab.read(cx).listings()) {
         let here = listing.location();
         if listing.tally.is_some() {
@@ -627,7 +637,7 @@ impl FilesTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(folder) = self.ready().filter(|_| self.changeable().is_some()) else {
+        let Some(folder) = self.folder().filter(|_| self.changeable().is_some()) else {
             return;
         };
         let no_bin = crate::network::no_bin(folder);
@@ -790,7 +800,7 @@ impl Render for WorkStatus {
             .gap(metrics::SPACE_S)
             .type_list(&theme.fonts)
             .text_color(theme.colors.text_fill_color_secondary);
-        if work.started.is_some() {
+        if work.started.is_some() && work.said.is_none() {
             return line;
         }
         let running = work

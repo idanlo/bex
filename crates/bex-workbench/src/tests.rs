@@ -1963,6 +1963,63 @@ fn a_dialog_fades_for_the_mouse_and_not_for_the_keyboard(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn a_double_click_never_answers_the_question_it_opened(cx: &mut TestAppContext) {
+    let time = std::time::Duration::from_millis(500);
+    let mut fixture = Fixture::new(&["a"], cx);
+    fixture.cx.update(|_, cx| set_double_click_time(time, cx));
+    fixture.click("tabs.tab:1");
+    let (_, answers) = show_form(&mut fixture, |dialog, _| dialog);
+    fixture.click("dialog.cancel");
+    assert_eq!(*answers.borrow(), [], "nobody has read it yet");
+    assert!(fixture.shown("dialog.test"));
+    fixture.wait(time);
+    fixture.click("dialog.cancel");
+    assert_eq!(*answers.borrow(), [DialogAnswer::Cancel]);
+
+    // No click opened this one, so the pointer is not in the middle of anything.
+    fixture.keys("ctrl-1");
+    let (_, answers) = show_form(&mut fixture, |dialog, _| dialog);
+    fixture.click("dialog.cancel");
+    assert_eq!(*answers.borrow(), [DialogAnswer::Cancel]);
+}
+
+/// The button is gone by the time of the second press, and what was behind it must not get that one.
+#[gpui::test]
+fn a_double_click_on_an_answer_goes_no_further(cx: &mut TestAppContext) {
+    let time = std::time::Duration::from_millis(500);
+    let mut fixture = Fixture::new(&["a", "b"], cx);
+    fixture.cx.update(|_, cx| set_double_click_time(time, cx));
+    fixture.keys("ctrl-1");
+    let (_, answers) = show_form(&mut fixture, |dialog, _| dialog);
+    let button = fixture.center("dialog.cancel");
+    let behind = fixture.center("tabs.tab:2");
+    fixture.cx.simulate_click(button, Modifiers::none());
+    assert_eq!(*answers.borrow(), [DialogAnswer::Cancel]);
+    let second = |fixture: &mut Fixture| {
+        let button = MouseButton::Left;
+        let position = behind;
+        fixture.cx.simulate_event(MouseDownEvent {
+            button,
+            position,
+            click_count: 2,
+            ..Default::default()
+        });
+        fixture.cx.simulate_event(MouseUpEvent {
+            button,
+            position,
+            click_count: 2,
+            ..Default::default()
+        });
+        fixture.settle();
+    };
+    second(&mut fixture);
+    assert_eq!(fixture.active(), 0);
+    fixture.wait(time);
+    second(&mut fixture);
+    assert_eq!(fixture.active(), 1);
+}
+
+#[gpui::test]
 fn several_busy_tabs_ask_one_after_the_other(cx: &mut TestAppContext) {
     let tabs = ["a", "busy1", "b", "busy2", "busy3"];
     let mut fixture = Fixture::new(&tabs, cx);
@@ -3105,9 +3162,20 @@ impl NavSection for TestDrives {
             node.detail = Some("886 GB free".into());
             node
         };
+        let away = |letter: char, name: &str| {
+            let mut node = drive(letter, name);
+            node.meter = None;
+            node.detail = Some("Not connected".into());
+            node
+        };
         vec![
             drive('C', "Windows (C:)"),
             drive('P', r"names (\\fileserver.example.com\projects) (P:)"),
+            away('S', r"fdopen (\\10.77.0.1) (S:)"),
+            away(
+                'H',
+                "\u{5E6}\u{5D5}\u{5D5}\u{5EA} \u{5DE}\u{5DB}\u{5D9}\u{5E8}\u{5D5}\u{5EA} (H:)",
+            ),
         ]
     }
     fn set_expanded(&mut self, _: &SharedString, _: bool, _: &mut Window, _: &mut Context<Self>) {}
@@ -3157,6 +3225,49 @@ fn a_drive_never_loses_its_letter(cx: &mut TestAppContext) {
     assert!(letter.right() > row.right() - px(20.), "it uses the room");
     let detail = bounds("nav.drive:P.detail");
     assert!(detail.top() >= letter.bottom(), "below what is seen");
+}
+
+#[gpui::test]
+fn not_connected_is_never_printed_over_the_letter(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::with(&["a"], cx, |cx| {
+        let drives = cx.new(|_| TestDrives);
+        register_nav_section(1, drives, cx);
+    });
+    let rows = [
+        ("nav.drive:S", "nav.drive:S.letter", "nav.drive:S.detail"),
+        ("nav.drive:H", "nav.drive:H.letter", "nav.drive:H.detail"),
+    ];
+    for (width, scale, both) in [
+        (248., 1., true),
+        (248., 1.5, false),
+        (248., 2., false),
+        (480., 2., true),
+        (180., 1., false),
+        (180., 1.5, false),
+        (180., 2.25, false),
+    ] {
+        fixture.cx.update(|_, cx| {
+            ShellLayout::update(cx, |layout| layout.nav_width = px(width));
+            let look = bex_ui::SystemLook {
+                text_scale: scale,
+                ..bex_ui::SystemLook::default()
+            };
+            bex_ui::Theme::set_system(look, cx);
+        });
+        fixture.settle();
+        let mut bounds = |id: &'static str| fixture.cx.debug_bounds(id).expect(id);
+        for (row, letter, detail) in rows {
+            let (row, letter, detail) = (bounds(row), bounds(letter), bounds(detail));
+            let at = format!("{width} wide, text {scale}: {row:?} {letter:?} {detail:?}");
+            assert_eq!(letter.intersect(&row), letter, "{at}");
+            if both {
+                assert!(detail.left() >= letter.right(), "{at}");
+                assert_eq!(detail.intersect(&row), detail, "{at}");
+            } else {
+                assert!(detail.top() >= letter.bottom(), "{at}");
+            }
+        }
+    }
 }
 
 #[gpui::test]

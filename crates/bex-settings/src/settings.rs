@@ -11,6 +11,8 @@ use crate::{Document, Place};
 pub struct Settings {
     /// Light, dark, or as Windows is set.
     pub theme: Theme,
+    /// What is behind the tabs and the navigation pane.
+    pub window_background: WindowBackground,
     /// Height of a row in Details.
     pub row_height: RowHeight,
     /// Whether anything moves.
@@ -31,6 +33,10 @@ pub struct Settings {
     pub folder_sizes: bool,
     /// Ask before moving items to the recycle bin. Deleting permanently always asks.
     pub confirm_recycle: bool,
+    /// Show the folders that are pinned in File Explorer among the pinned ones.
+    pub explorer_pins: bool,
+    /// Show the bookmarks of Clover there too, on a PC that has Clover.
+    pub clover_bookmarks: bool,
 
     /// What a new tab shows.
     pub new_tab: NewTab,
@@ -58,6 +64,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: Theme::System,
+            window_background: WindowBackground::Automatic,
             row_height: RowHeight::Default,
             animation: Animation::System,
             tab_position: TabPosition::Top,
@@ -67,6 +74,8 @@ impl Default for Settings {
             show_protected: false,
             folder_sizes: true,
             confirm_recycle: false,
+            explorer_pins: true,
+            clover_bookmarks: true,
             new_tab: NewTab::Home,
             reopen_tabs: true,
             open_folders_from_other_apps: false,
@@ -95,6 +104,17 @@ pub enum Theme {
     Light,
     /// Always dark.
     Dark,
+}
+
+/// What is behind the tabs and the navigation pane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WindowBackground {
+    /// Mica where Windows draws it, and a plain colour everywhere else.
+    #[default]
+    Automatic,
+    /// Always a plain colour. For a PC where Windows says it draws Mica and doesn't.
+    Solid,
 }
 
 /// Height of a row in Details.

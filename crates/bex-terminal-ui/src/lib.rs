@@ -58,7 +58,7 @@ mod tests;
 
 use std::time::Duration;
 
-use bex_core::{Kind, Location, path::LocalPath};
+use bex_core::{Location, path::LocalPath};
 use bex_term::Shell;
 use bex_ui::IconName;
 use bex_workbench::{
@@ -266,11 +266,11 @@ fn current_folder(workbench: &Workbench, cx: &App) -> Option<LocalPath> {
     folder_of(&workbench.active_tab()?.location(cx)?)
 }
 
-/// The selected folder, or else the one that the tab shows.
+/// The selected folder, drive or share, or else the folder that the tab shows.
 fn folder_for(scope: &CommandScope, cx: &App) -> Option<LocalPath> {
     let selected = scope.selection(cx).single();
     selected
-        .filter(|item| item.entry.kind == Kind::Folder)
+        .filter(|item| item.entry.kind.is_container())
         .and_then(|item| folder_of(&item.location))
         .or_else(|| folder_of(&scope.location(cx)?))
 }

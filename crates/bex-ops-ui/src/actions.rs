@@ -90,18 +90,29 @@ pub fn move_to(items: Vec<Source>, to: Location, window: &Window, cx: &mut App) 
 /// Only the disk knows whether it has a Recycle Bin and how much that takes, so the engine finds out. What the bin takes
 /// goes there at once, and one question comes up for the rest.
 pub fn delete(items: Vec<Source>, how: Deletion, window: &mut Window, cx: &mut App) {
+    delete_after_warning(items, how, None, window, cx);
+}
+
+/// The same with something the person has to be told first. With that there is always a question.
+pub(crate) fn delete_after_warning(
+    items: Vec<Source>,
+    how: Deletion,
+    warning: Option<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     if items.is_empty() {
         return;
     }
     let is_in_s3 = items.iter().all(|item| item.at.scheme() == Scheme::S3);
     match how {
-        Deletion::Permanent => ask_before_deleting(items, None, window, cx),
+        Deletion::Permanent => ask_before_deleting(items, None, warning, window, cx),
         // That is known without asking anybody.
         Deletion::ToRecycleBin if is_in_s3 => {
-            ask_before_deleting(items, Some(NoBin::S3), window, cx);
+            ask_before_deleting(items, Some(NoBin::S3), warning, window, cx);
         }
-        Deletion::ToRecycleBin if AppSettings::get(cx).confirm_recycle => {
-            ask_before_recycling(items, window, cx);
+        Deletion::ToRecycleBin if AppSettings::get(cx).confirm_recycle || warning.is_some() => {
+            ask_before_recycling(items, warning, window, cx);
         }
         Deletion::ToRecycleBin => {
             start(Request::recycle(items), window, cx);
@@ -120,13 +131,23 @@ fn known_size(items: &[Source]) -> Option<u64> {
         .sum()
 }
 
-fn ask_before_deleting(items: Vec<Source>, why: Option<NoBin>, window: &mut Window, cx: &mut App) {
+fn ask_before_deleting(
+    items: Vec<Source>,
+    why: Option<NoBin>,
+    warning: Option<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let Some(operations) = model::get(cx) else {
         return;
     };
     let chosen: Vec<_> = items.iter().map(|item| item.at.clone()).collect();
     let (title, message) =
         text::delete_question(&chosen, known_size(&items), why, &operations.read(cx).words);
+    let message = match warning {
+        Some(warning) => format!("{warning} {message}"),
+        None => message,
+    };
     let dialog = Dialog::new("delete", title, "Delete permanently")
         .message(message)
         .start_on_cancel()
@@ -138,7 +159,12 @@ fn ask_before_deleting(items: Vec<Source>, why: Option<NoBin>, window: &mut Wind
     show_dialog(dialog, window, cx);
 }
 
-fn ask_before_recycling(items: Vec<Source>, window: &mut Window, cx: &mut App) {
+fn ask_before_recycling(
+    items: Vec<Source>,
+    warning: Option<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let Some(operations) = model::get(cx) else {
         return;
     };
@@ -146,12 +172,15 @@ fn ask_before_recycling(items: Vec<Source>, window: &mut Window, cx: &mut App) {
         [only] => text::quoted(&only.at),
         items => text::items(items.len() as u64, &operations.read(cx).words),
     };
-    let dialog = Dialog::new(
+    let mut dialog = Dialog::new(
         "delete",
         format!("Move {what} to the Recycle Bin?"),
         "Move to Recycle Bin",
-    )
-    .on_answer(move |answer, window, cx| {
+    );
+    if let Some(warning) = warning {
+        dialog = dialog.message(warning).start_on_cancel();
+    }
+    let dialog = dialog.on_answer(move |answer, window, cx| {
         if answer == DialogAnswer::Primary {
             start(Request::recycle(items), window, cx);
         }

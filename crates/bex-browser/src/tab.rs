@@ -11,13 +11,13 @@ use bex_core::{
     entry::Kind,
     error::ErrorKind,
 };
-use bex_platform::{IconOf, KnownFolder};
+use bex_platform::{DriveKind, IconOf, KnownFolder};
 use bex_settings::{FolderView, NewTab, Settings, perf};
 use bex_ui::{ActiveTheme as _, IconName, IconSource};
 use bex_workbench::{
     Address, AppState, CommandBarLayout, History, HistoryEntry, MenuEntry, NavigateTo, Navigation,
-    OpenIn, SearchScope, SearchState, SelectedItem, StatusText, TabEvent, TabItem, TabRequest,
-    TabSelection, Workbench,
+    OpenIn, SearchScope, SearchState, SearchStep, SelectedItem, StatusText, TabEvent, TabItem,
+    TabRequest, TabSelection, Workbench,
 };
 use gpui::{
     AnyWindowHandle, App, Context, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels,
@@ -66,6 +66,8 @@ struct Step {
     kept: Kept,
     /// What was selected on Home or This PC.
     thing: Option<SharedString>,
+    /// What was searched for when the person went on, probably to a result.
+    searched: Option<SharedString>,
 }
 
 impl Step {
@@ -74,6 +76,7 @@ impl Step {
             location,
             kept,
             thing: None,
+            searched: None,
         }
     }
 }
@@ -147,6 +150,8 @@ pub struct FilesTab {
     /// Physical pixels in one of ours, when it was drawn last.
     pub(crate) scale: f32,
     pub(crate) window: AnyWindowHandle,
+    /// The keyboard has come into the list from the search box, and the first result is still to be selected.
+    pub(crate) enters_results: bool,
     /// Grows with everything the person selects.
     pub(crate) choices: usize,
     pub(crate) expected: Option<Expected>,
@@ -238,6 +243,7 @@ impl FilesTab {
             row_height: cx.theme().sizes.row_height,
             scale: window.scale_factor(),
             window: window.window_handle(),
+            enters_results: false,
             choices: 0,
             expected: None,
             leaving: None,
@@ -348,7 +354,10 @@ impl FilesTab {
         match &mut self.listing {
             None => {
                 let places = Shared::of(cx).places.clone();
-                places.update(cx, |places, _| places.measure());
+                places.update(cx, |places, cx| {
+                    places.measure();
+                    places.look_outside(cx);
+                });
             }
             Some(listing) if matches!(listing.snapshot.state(), LoadState::Failed(_)) => {
                 self.try_again(cx);
@@ -370,8 +379,9 @@ impl FilesTab {
 
     /// Remembers how the current place looks.
     fn leave(&mut self, cx: &mut Context<Self>) {
+        self.history[self.current].searched = self.search.clone();
         if let Some(search) = self.results.take() {
-            // Back leads to the folder, as it was before the search.
+            // Back leads to the results, and Esc there to the folder as it was before the search.
             self.history[self.current].kept = search.folder.keep(self.row_height);
             search.folder.discard(cx);
             return;
@@ -388,7 +398,7 @@ impl FilesTab {
 
     /// Opens the place the history points to, and tells the window.
     fn arrive(&mut self, cx: &mut Context<Self>) {
-        self.search = None;
+        (self.search, self.enters_results) = (None, false);
         self.typed.forget();
         self.hide_tip(cx);
         self.pointer = mouse::Pointer::default();
@@ -403,6 +413,10 @@ impl FilesTab {
             AppState::update(cx, |state| state.visited(&location));
         }
         self.load(cx);
+        if let Some(searched) = self.history[self.current].searched.take() {
+            self.search = Some(searched);
+            self.search_again(false, cx);
+        }
         for event in [
             TabEvent::Title,
             TabEvent::Location,
@@ -594,6 +608,21 @@ impl FilesTab {
             self.slowly = None;
             self.slow = Slow::No;
         }
+        if finished {
+            let error = match listing.snapshot.state() {
+                LoadState::Failed(error) => Some(error.kind()),
+                _ => None,
+            };
+            let is_there = !matches!(error, Some(ErrorKind::NotFound | ErrorKind::Offline));
+            let at = listing.location().clone();
+            let places = Shared::of(cx).places.clone();
+            places.update(cx, |places, cx| {
+                places.was_opened(&at, is_there, cx);
+                if error == Some(ErrorKind::Other) {
+                    places.was_refused(&at, cx);
+                }
+            });
+        }
         if finished || !empty {
             self.drop_old(cx);
         }
@@ -609,6 +638,7 @@ impl FilesTab {
         self.follow_drive(false, cx);
         self.items_left(cx);
         self.items_arrived(cx);
+        self.select_first_result(cx);
         if finished {
             self.seek(cx);
             self.ask_if_locked(cx);
@@ -639,6 +669,12 @@ impl FilesTab {
         };
         let LoadState::Failed(error) = listing.snapshot.state() else {
             listing.drive_gone = false;
+            // The folder behind a letter of `subst` is still there without the letter, so nobody says that it has gone.
+            let root = crate::places::drive_of(listing.location()).filter(|_| changed);
+            let places = Shared::of(cx).places.read(cx);
+            if listing.is_finished() && root.is_some_and(|root| places.is_missing(&root)) {
+                self.refresh(cx);
+            }
             return;
         };
         let again = matches!(error.kind(), ErrorKind::NotFound | ErrorKind::Offline);
@@ -666,6 +702,7 @@ impl FilesTab {
     /// The selection, the focus or both were changed by the person.
     pub(crate) fn selection_changed(&mut self, cx: &mut Context<Self>) {
         self.choices += 1;
+        self.enters_results = false;
         self.opened_copy = None;
         self.hide_tip(cx);
         if let Some(listing) = &mut self.listing {
@@ -723,11 +760,13 @@ impl FilesTab {
         let arrivals = Shared::of(cx).places.read(cx).arrivals();
         if self.arrivals != arrivals {
             self.arrivals = arrivals;
+            self.icon = self.place_icon(cx);
             self.follow_drive(true, cx);
             self.read_recent(cx);
         }
         cx.emit(TabEvent::Title);
         cx.emit(TabEvent::Location);
+        cx.emit(TabEvent::Status); // Home counts the drives and the pins
         if self.active {
             cx.notify();
         }
@@ -843,8 +882,20 @@ impl FilesTab {
             Location::ThisPc => return IconHandle::new(IconName::Pc),
             Location::S3 { .. } => return IconHandle::new(IconName::Cloud),
             // The icon of a folder on a server is that server's business. It may not answer.
-            Location::Local(path) if !path.is_unc() => IconOf::Item(path.clone()),
-            Location::Local(_) => IconOf::Folder,
+            Location::Local(path) if path.is_unc() => IconOf::Folder,
+            Location::Local(path) => {
+                let root = path.root();
+                let places = Shared::of(cx).places.read(cx);
+                match places.drives().iter().find(|d| d.drive.root.is_same(&root)) {
+                    // So is that of a share with a letter. The drive itself looks as in the navigation pane, where a
+                    // drive that is not connected is crossed out.
+                    Some(drive) if drive.drive.kind == DriveKind::Network => match path.is_root() {
+                        true => return drive.icon.clone(),
+                        false => IconOf::Folder,
+                    },
+                    _ => IconOf::Item(path.clone()),
+                }
+            }
             Location::Archive { file, .. } => {
                 let name = file.file_name().unwrap_or_default();
                 let extension = String::from_utf8_lossy(name.as_ref().extension()).to_lowercase();
@@ -1074,6 +1125,18 @@ impl TabItem for FilesTab {
 
     fn search_state(&self, _: &App) -> SearchState {
         self.how_it_goes()
+    }
+
+    fn search_step(
+        &mut self,
+        step: SearchStep,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if matches!(step, SearchStep::Down | SearchStep::Next) {
+            self.enter_results(window, cx);
+        }
+        false // the box hands the keyboard over
     }
 
     fn set_search_scope(&mut self, scope: SearchScope, _: &mut Window, cx: &mut Context<Self>) {

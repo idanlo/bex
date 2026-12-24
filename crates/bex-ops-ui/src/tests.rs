@@ -599,6 +599,26 @@ fn without_a_recycle_bin_there_is_one_question(cx: &mut TestAppContext) {
     assert_eq!(fixture.notice().as_deref(), Some("Deleted 3 items"));
 }
 
+/// A tab that hides a part of what is deleted has that said, and never without a question.
+#[gpui::test]
+fn what_a_tab_warns_of_is_in_the_one_question(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    for how in [crate::Deletion::ToRecycleBin, crate::Deletion::Permanent] {
+        fixture.file("in/a.txt", "x", 1);
+        let items = vec![Source::from(location(&fixture.path("in/a.txt")))];
+        fixture.act(|window, cx| {
+            let warning = Some("The filter hides it.".into());
+            crate::actions::delete_after_warning(items, how, warning, window, cx);
+        });
+        fixture.work();
+        assert!(fixture.shown("dialog.delete"));
+        fixture.keys("enter");
+        fixture.work();
+        assert!(!fixture.shown("dialog.delete"));
+        assert_eq!(fixture.read("in/a.txt"), "x", "Enter alone is Cancel");
+    }
+}
+
 #[gpui::test]
 fn undoing_a_copy_without_a_recycle_bin_asks_first(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(cx);

@@ -1,9 +1,10 @@
 //! Opening windows.
 
-use bex_ui::metrics;
+use bex_platform::Owner;
+use bex_ui::{ActiveTheme as _, metrics};
 use gpui::{
-    App, AppContext as _, Bounds, Pixels, Point, Task, TitlebarOptions, WindowBackgroundAppearance,
-    WindowBounds, WindowHandle, WindowOptions, point, px, size,
+    App, AppContext as _, Bounds, Global, Pixels, Point, Task, TitlebarOptions, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
 
 use crate::{TabRequest, session, workbench::Workbench};
@@ -54,7 +55,7 @@ pub(crate) fn open(
             traffic_light_position: None,
         }),
         focus,
-        window_background: WindowBackgroundAppearance::MicaAltBackdrop,
+        window_background: background(mica(cx)),
         window_min_size: Some(size(metrics::WINDOW_MIN_WIDTH, metrics::WINDOW_MIN_HEIGHT)),
         ..WindowOptions::default()
     };
@@ -63,6 +64,42 @@ pub(crate) fn open(
         Workbench::fill(&workbench, &request, window, cx);
         workbench
     })
+}
+
+/// Another program took the Mica away from one of the windows. It does so with every window, and the person would see
+/// through each new one until Bex notices. So all of them are painted from then on, until Bex is closed: asking again
+/// would only start a quarrel with that program.
+struct MicaTaken;
+impl Global for MicaTaken {}
+
+/// Whether windows are on Mica: Windows draws it, the person wants it and nobody has taken it away.
+pub(crate) fn mica(cx: &App) -> bool {
+    cx.theme().mica() && !cx.has_global::<MicaTaken>()
+}
+
+pub(crate) fn mica_was_taken(cx: &mut App) {
+    cx.set_global(MicaTaken);
+    cx.refresh_windows();
+}
+
+/// What Windows draws behind the window. Without Mica that is nothing at all, and asking for it all the same leaves a
+/// window that the person sees through.
+pub(crate) fn background(mica: bool) -> WindowBackgroundAppearance {
+    if mica {
+        WindowBackgroundAppearance::MicaAltBackdrop
+    } else {
+        WindowBackgroundAppearance::Opaque
+    }
+}
+
+/// The handle of the window, for Windows.
+pub(crate) fn owner(window: &Window) -> Owner {
+    // Not for the whole file: `Window` has a method of its own with the same name.
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
+        Ok(RawWindowHandle::Win32(handle)) => Owner(handle.hwnd.get()),
+        _ => Owner::NONE,
+    }
 }
 
 /// Where a window goes that is opened beside this one: a step further, as Windows places a second one, so that both can

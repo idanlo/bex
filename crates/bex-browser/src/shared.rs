@@ -170,4 +170,6 @@ pub fn settings_changed(cx: &mut App) {
     for tab in Shared::tabs(cx) {
         tab.update(cx, |tab, cx| tab.settings_changed(cx));
     }
+    let places = Shared::of(cx).places.clone();
+    places.update(cx, |places, cx| places.settings_changed(cx));
 }

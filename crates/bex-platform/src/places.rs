@@ -8,13 +8,13 @@ use std::{
 };
 
 use bex_core::{
-    error::{Error, Result},
+    error::{Error, ErrorKind, Result},
     location::Location,
     path::LocalPath,
 };
 use parking_lot::Mutex;
 
-use crate::{Changed, LocalBackend, Registration, Reply};
+use crate::{Changed, LocalBackend, OutsidePins, PinSource, PinsVersion, Registration, Reply};
 
 /// Folders that Windows keeps track of. The person or OneDrive may have moved them anywhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -140,7 +140,7 @@ pub struct VolumeInfo {
 
 /// Where things are on this computer (windows-shell.md, section 11).
 ///
-/// Everything but [`on_drives_changed`](Self::on_drives_changed) **blocks**. Known folders and drives are answered from
+/// Everything but [`outside_pins`](Self::outside_pins) and [`on_drives_changed`](Self::on_drives_changed) **blocks**. Known folders and drives are answered from
 /// what Windows has in memory, without looking at a disk or asking a server, but the first question loads parts of the
 /// shell: 5 to 50 ms were measured for all of them, which is several frames. Ask on a worker thread when Bex starts,
 /// keep the answers, and ask for the drives again when they change.
@@ -166,6 +166,21 @@ pub trait Places: Send + Sync {
     fn on_network_changed(&self, changed: Changed) -> Result<Registration> {
         let _ = changed;
         Err(Error::unsupported())
+    }
+
+    /// **Asks** for the folders that another program keeps at hand. They are only read. None of them is looked at, so
+    /// servers that are off cost nothing, and some of the folders may be gone.
+    ///
+    /// With the version of an earlier answer, the answer is `None` if nothing has changed since. `NotFound` means that
+    /// the person doesn't have that program. After any other error it is worth asking again later.
+    fn outside_pins(
+        &self,
+        of: PinSource,
+        known: Option<PinsVersion>,
+        reply: Reply<Option<OutsidePins>>,
+    ) {
+        let _ = (of, known);
+        reply(Err(ErrorKind::NotFound.into()));
     }
 }
 

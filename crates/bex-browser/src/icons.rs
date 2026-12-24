@@ -108,7 +108,7 @@ impl Icons {
             Some(String::from_utf8_lossy(name.extension()).to_lowercase())
         };
         match of {
-            IconOf::Folder | IconOf::LinkArrow => None,
+            IconOf::Folder | IconOf::LinkArrow | IconOf::NetworkDrive { .. } => None,
             IconOf::Item(path) => extension(path)
                 .filter(|extension| IconOf::OWN_ICONS.contains(&extension.as_str()))
                 .and_then(|extension| known(IconOf::Extension(extension.into())))

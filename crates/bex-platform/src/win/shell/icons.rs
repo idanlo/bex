@@ -166,6 +166,10 @@ impl IconCache {
             IconOf::Extension(extension) => self.class(Class::Extension(extension.clone())),
             IconOf::Folder => self.class(Class::Folder),
             IconOf::LinkArrow => self.class(LINK_ARROW),
+            IconOf::NetworkDrive { connected } => self.class(Class::Stock(match connected {
+                true => SIID_DRIVENET.0,
+                false => SIID_DRIVENETDISABLED.0,
+            })),
             IconOf::Item(path) => {
                 if !self.stuck.contains(path) {
                     let found = self.item(path, waits)?;

@@ -74,7 +74,8 @@ impl FilesTab {
             described: window.is_a11y_active() || cfg!(test),
             row_count: rows,
         };
-        let list = message.is_none().then(|| {
+        let has_list = message.is_none();
+        let list = has_list.then(|| {
             uniform_list(
                 "files.rows",
                 rows,
@@ -145,8 +146,13 @@ impl FilesTab {
                                 .child(ProgressBar::waiting("files.loading", "Loading")),
                         )
                     })
-                    .child(Scrollbar::horizontal("files.scroll.across", &handle).shares_corner())
-                    .child(Scrollbar::for_list("files.scroll", &scroll).shares_corner()),
+                    // The handle still has the sizes of the rows that were there before a message.
+                    .when(has_list, |body| {
+                        body.child(
+                            Scrollbar::horizontal("files.scroll.across", &handle).shares_corner(),
+                        )
+                        .child(Scrollbar::for_list("files.scroll", &scroll).shares_corner())
+                    }),
             );
         // Beside the list and not in it: the keys of the list would come first.
         div()

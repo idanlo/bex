@@ -14,6 +14,7 @@ bex-core = { workspace = true }
 bitflags = { workspace = true }
 log = { workspace = true }
 parking_lot = { workspace = true }
+serde_json = { workspace = true } # Clover's bookmarks
 
 [target.'cfg(windows)'.dependencies]
 smallvec = { workspace = true }
@@ -25,6 +26,7 @@ windows = { workspace = true, features = [
     "Wdk_System_SystemServices",
     "Win32_Foundation",
     "Win32_Globalization",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",

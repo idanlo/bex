@@ -11,7 +11,7 @@ use bex_ui::{
 use bex_workbench::{
     AppState, OpenIn, SelectedItem, StatusText, TabEvent, TabSelection,
     actions::{ListMove, ListStep, MoveInList},
-    context,
+    context, place_name,
 };
 use gpui::{
     App, AppContext as _, Context, InteractiveElement as _, IntoElement, MouseButton,
@@ -22,7 +22,8 @@ use gpui::{
 
 use crate::{
     icons::IconHandle,
-    places::{DRIVE_ICON, DriveInfo, NEARLY_FULL, NOT_CONNECTED, PINNED_ICON, Pinned},
+    pins::{Pinned, source_text},
+    places::{DRIVE_ICON, DriveInfo, NEARLY_FULL, NOT_CONNECTED, PINNED_ICON},
     shared::Shared,
     tab::FilesTab,
     words,
@@ -125,7 +126,7 @@ impl Thing {
     fn id(&self) -> SharedString {
         match self {
             Self::Drive(drive) => format!("home.drive:{}", drive.letter).into(),
-            Self::Pinned(pinned) => format!("home.pinned:{}", pinned.name).into(),
+            Self::Pinned(pinned) => format!("home.pinned:{}", pinned.id).into(),
             Self::Recent(file, _) => format!("home.recent:{file}").into(),
         }
     }
@@ -312,6 +313,13 @@ impl FilesTab {
     fn choose(&mut self, thing: &Thing, cx: &mut Context<Self>) {
         self.page.select(Some(thing.id()));
         self.page_changed(cx);
+    }
+
+    pub(crate) fn choose_first_thing(&mut self, cx: &mut Context<Self>) {
+        if let Some(first) = self.things(cx).first() {
+            self.choose(first, cx);
+            self.show_thing(0);
+        }
     }
 
     fn page_changed(&mut self, cx: &mut Context<Self>) {
@@ -679,7 +687,10 @@ fn pressable(
             None if !drive.drive.connected => NOT_CONNECTED.into(),
             None => SharedString::default(),
         },
-        Thing::Pinned(pinned) => pinned.inside.clone(),
+        Thing::Pinned(pinned) => match pinned.source {
+            Some(source) => format!("{}, {}", pinned.inside, source_text(source)).into(),
+            None => pinned.inside.clone(),
+        },
         Thing::Recent(file, _) => file.to_string().into(),
     };
     div()
@@ -751,7 +762,7 @@ fn tile(
                 .child(
                     div()
                         .type_list(&theme.fonts)
-                        .child(Label::new(drive.name.clone())),
+                        .child(place_name(&thing.id(), &drive.name)),
                 )
                 .children(drive.space.as_ref().map(|space| {
                     Meter::new(space.used)
@@ -768,15 +779,22 @@ fn tile(
             (drive.icon_large.source(), DRIVE_ICON, texts)
         }
         Thing::Pinned(pinned) => {
+            let gone = pinned.unavailable;
             let texts = div()
                 .flex()
                 .flex_col()
                 .child(
                     div()
                         .type_list(&theme.fonts)
-                        .child(Label::new(pinned.name.clone())),
+                        .when(gone, |name| {
+                            name.text_color(colors.text_fill_color_disabled)
+                        })
+                        .child(place_name(&thing.id(), &pinned.name)), // it can be a drive
                 )
-                .child(secondary(pinned.inside.clone()));
+                .child(secondary(match gone {
+                    true => "Not available".into(),
+                    false => pinned.inside.clone(),
+                }));
             (pinned.icon_large.source(), PINNED_ICON, texts)
         }
         Thing::Recent(_, name) => (
