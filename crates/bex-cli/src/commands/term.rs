@@ -34,8 +34,8 @@ pub const COMMAND: Command = Command {
             flood: prints --mb N of numbered lines in large pieces, for bench and for other terminals.\n\
             keys: prints what a program gets of the keys that are pressed, until a Q. --raw: as bytes, as for \n\
             programs from Unix.\n\
-            check: starts the shell and tries everything the Terminal tab needs of it. --only keys, paste, prompts,\n\
-            limits or shares tries only that.\n\
+            check: starts the shell and tries everything the Terminal tab needs of it. --only keys, paste, long,\n\
+            prompts, limits or shares tries only that.\n\
             <shell> is an id such as pwsh, powershell or cmd, or a command line. It is the default without it.",
     run,
 };
