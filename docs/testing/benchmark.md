@@ -29,8 +29,8 @@ The kit compares **Bex**, **File Explorer** and, if the person names them, other
    of the other eight, and `results.json` has every single one. If one engine needs more than 20 seconds for a run, all
    engines of that table get four counted runs, and the table says so. A quick run (`--quick`) has four counted runs for
    everything, smaller files and no folder of 10,000 files. It says so at the top and is not for publishing. A row whose
-   highest run is more than one and a half times its lowest is marked "unsteady", and the short table at the top of the
-   results then names no winner; neither does it when the ranges of two programs overlap.
+   highest run is more than one and a half times its lowest is marked "unsteady". The short table at the top of the results
+   names no winner when a row is unsteady or when the ranges of two programs overlap.
 5. **Every scenario is in the results**, also where Bex is slower and where a program failed. A failed run is written as
    "failed" with the reason and never left out silently. If one part can't be measured at all, that is written too and the
    others still have their turn.

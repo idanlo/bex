@@ -53,8 +53,11 @@ BEFORE YOU PUBLISH A NUMBER
 
 - Do two normal runs, each after a restart. Publish only what is about the same
   in both (within a fifth).
-- There must be no warning at the top of results.md (the lines that begin
-  with ">").
+- Read the warnings at the top of results.md (the lines that begin with ">")
+  and get rid of what they name, then run again. Two of them can stay, but then
+  publish them with the numbers: that File Explorer opens its windows at a place
+  of its own, and that a program asks others for the elements of their windows
+  (security and remote control programs do that too).
 - Don't quote a row that says "unsteady" or "failed", or a line of the short
   table that says "too unsteady to compare" or "the ranges overlap".
 - Times under about 100 ms are only good to one picture of the display. Say
