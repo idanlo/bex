@@ -215,7 +215,7 @@ impl Render for Properties {
                         .aria_description(name)
                         .flex_1()
                         .min_w_0()
-                        .child(bex_ui::name_from_left(value)),
+                        .child(bex_ui::Sentence::new(value)),
                 )
         };
         let folder = is_folder(&self.location);

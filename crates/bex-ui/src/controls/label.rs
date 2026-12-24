@@ -14,7 +14,7 @@ pub enum Shorten {
 }
 
 /// The mark that says "from left to right". It has no width.
-const LEFT_TO_RIGHT: char = '\u{200E}';
+pub(super) const LEFT_TO_RIGHT: char = '\u{200E}';
 
 /// A file name as it is drawn. Without this the first letter decides the direction, and a Hebrew name has its extension at
 /// the left. Only for drawing: what is copied or read aloud is the name itself.
