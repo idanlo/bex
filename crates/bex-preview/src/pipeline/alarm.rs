@@ -153,7 +153,8 @@ mod tests {
     fn never_misses_a_moment() {
         let (tx, rx) = channel();
         let mut alarm = Alarm::new(move || tx.send(()).unwrap());
-        for i in 0..5000u64 {
+        // Windows rounds each wait up to 15 ms.
+        for i in 0..if cfg!(windows) { 200 } else { 5000 } {
             alarm.set(Some(Instant::now() + Duration::from_secs(9)));
             alarm.set(Some(Instant::now() + Duration::from_micros(i % 40)));
             rx.recv_timeout(Duration::from_secs(3)).unwrap();

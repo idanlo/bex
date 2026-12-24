@@ -5,7 +5,10 @@ use std::{ptr::null, sync::Arc};
 use parking_lot::Mutex;
 use windows::{
     Win32::{
-        Foundation::{WINCODEC_ERR_COMPONENTNOTFOUND, WINCODEC_ERR_UNKNOWNIMAGEFORMAT},
+        Foundation::{
+            WINCODEC_ERR_COMPONENTINITIALIZEFAILURE, WINCODEC_ERR_COMPONENTNOTFOUND,
+            WINCODEC_ERR_UNKNOWNIMAGEFORMAT,
+        },
         Graphics::Imaging::*,
         System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
     },
@@ -54,11 +57,14 @@ impl Problems<'_> {
             return fail;
         }
         let code = error.code();
-        // The HEIF and AV1 codecs are only wrappers: the video codec below them can be missing, and says so with an
-        // error of Media Foundation (0xC00Dxxxx).
+        // Windows knows the formats of the Store's codecs without having them, and then can't start them. HEIF and AVIF
+        // are only wrappers: the video codec below them can be missing, and says so with an error of Media Foundation
+        // (0xC00Dxxxx). Damaged files bring the same errors, so this only means that it may be the codec.
         let no_codec = matches!(
             code,
-            WINCODEC_ERR_COMPONENTNOTFOUND | WINCODEC_ERR_UNKNOWNIMAGEFORMAT
+            WINCODEC_ERR_COMPONENTNOTFOUND
+                | WINCODEC_ERR_UNKNOWNIMAGEFORMAT
+                | WINCODEC_ERR_COMPONENTINITIALIZEFAILURE
         ) || code.0 as u32 >> 16 == 0xC00D;
         log::debug!("WIC: {error}");
         if no_codec {

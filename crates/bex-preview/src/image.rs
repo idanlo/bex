@@ -142,6 +142,18 @@ fn codec(kind: FileKind) -> Option<&'static str> {
     })
 }
 
+/// Whether the codec for a kind is there, tried with a tiny picture that is known to be good. Its errors don't tell:
+/// a damaged file and a missing codec bring the same ones. `false` for kinds without such a picture.
+fn codec_works(kind: FileKind) -> bool {
+    let sample: &[u8] = match kind {
+        FileKind::Heif => include_bytes!("image/samples/hevc.heic"),
+        FileKind::Avif => include_bytes!("image/samples/av1.avif"),
+        _ => return false,
+    };
+    let sample: Arc<dyn ByteSource> = Arc::new(crate::source::MemSource::new(sample));
+    decode(&sample, kind, 0, (64, 64), &Cancel::new()).is_ok()
+}
+
 fn px(req: &Request) -> (u32, u32) {
     (req.key.px.0.into(), req.key.px.1.into())
 }
@@ -213,9 +225,8 @@ impl Provider for Pictures {
         match decode(&req.source, req.kind, req.key.part, px(req), &req.cancel) {
             Ok(picture) => emit(Content::Image(picture.bitmap)),
             Err(Fail::Unsupported) => {
-                let Some(codec) = codec(req.kind) else {
-                    return Err(Fail::Damaged);
-                };
+                let missing = codec(req.kind).filter(|_| !codec_works(req.kind));
+                let codec = missing.ok_or(Fail::Damaged)?;
                 emit(Content::Card(InfoCard {
                     reason: Some(CardReason::MissingCodec(codec.into())),
                     actions: vec![CardAction::ShowAsHex],
@@ -318,6 +329,42 @@ mod tests {
         assert_eq!(fit((0, 0), (0, 0)), (1, 1));
         let (w, h) = fit((60_000, 60_000), (65_535, 65_535));
         assert!(u64::from(w) * u64::from(h) <= MOST_OUTPUT + 20_000);
+    }
+
+    #[test]
+    fn a_missing_codec_and_a_damaged_file_are_different() {
+        use crate::testing::request;
+        let load = |req: &Request| {
+            let mut last = None;
+            let result = Pictures.load(Tier::Full, req, &mut |content| last = Some(content));
+            (last, result)
+        };
+        for (name, kind, sample) in [
+            (
+                "a.heic",
+                FileKind::Heif,
+                &include_bytes!("image/samples/hevc.heic")[..],
+            ),
+            (
+                "a.avif",
+                FileKind::Avif,
+                include_bytes!("image/samples/av1.avif"),
+            ),
+        ] {
+            let mut damaged = sample.to_vec();
+            damaged.truncate(sample.len() - 20);
+            damaged[sample.len() - 40..].fill(0x55);
+            let good = load(&request(sample.to_vec(), name, (100, 100)));
+            let damaged = load(&request(damaged, name, (100, 100)));
+            if codec_works(kind) {
+                assert!(matches!(good, (Some(Content::Image(_)), Ok(()))));
+                // Some decoders show a grey picture for it, but none may blame the codec.
+                assert!(!matches!(damaged, (Some(Content::Card(_)), _)), "{name}");
+            } else {
+                assert!(matches!(good, (Some(Content::Card(_)), Ok(()))));
+                assert!(matches!(damaged, (Some(Content::Card(_)), Ok(()))));
+            }
+        }
     }
 
     #[test]

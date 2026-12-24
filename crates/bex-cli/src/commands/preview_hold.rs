@@ -19,7 +19,8 @@ pub const COMMAND: Command = Command {
     name: "preview-hold",
     usage: "<folder> [--every MS] [--count N] [--px N|WxH] [--idle]",
     about: "Goes through the files of a folder as a held arrow key does, 33 ms for each, and counts what the preview\n\
-            pipeline did for it. --every 1000 is a person looking at each. --idle waits for the threads to end.",
+            pipeline did for it. --every 1000 is a person looking at each. --idle then stays on the last\n\
+            file until the cache has shrunk and the threads have ended.",
     run,
 };
 
@@ -165,7 +166,6 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
     writeln!(out, "memory: {}, {}", memory(), private())?;
     if idle {
         out.flush()?;
-        session.clear();
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(33) {
             if woken.recv_timeout(Duration::from_millis(500)).is_ok() {
@@ -175,7 +175,7 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
         }
         writeln!(
             out,
-            "after 33 s of nothing: stored {} bytes, {}, {}",
+            "after 33 s on the last one: stored {} bytes, {}, {}",
             session.stored_bytes(),
             memory(),
             private()

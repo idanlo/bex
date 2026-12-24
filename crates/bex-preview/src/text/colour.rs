@@ -3,7 +3,14 @@
 //! The grammars are Sublime Text's, as `bat` ships them, run by `syntect`. That takes about 2 ms for a kilobyte of
 //! dense code, so it always comes after the plain text.
 
-use std::{collections::HashMap, ops::Range, sync::Arc};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+};
 
 use parking_lot::Mutex;
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxSet};
@@ -11,29 +18,70 @@ use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxSet};
 use super::powershell::{self, Inside};
 use crate::{api::FileKind, model::Tone};
 
-static GRAMMARS: Mutex<Option<Arc<SyntaxSet>>> = Mutex::new(None);
-
-/// The grammars, shared by all files. Loaded in 1 to 2 ms.
-///
-/// They stay until [`forget`]: each compiles its patterns when it is first used, which takes up to 300 ms for the
-/// larger ones, and nobody should wait for that at every file.
-fn grammars() -> Arc<SyntaxSet> {
-    let mut loaded = GRAMMARS.lock();
-    let new = || Arc::new(two_face::syntax::extra_newlines());
-    loaded.get_or_insert_with(new).clone()
+/// The grammars and the languages that have been used, whose patterns take memory.
+struct Loaded {
+    set: Arc<SyntaxSet>,
+    used: Vec<usize>,
 }
 
-/// Gives back the memory of the grammars, some 10 MB, once no open file uses them.
+static GRAMMARS: Mutex<Option<Loaded>> = Mutex::new(None);
+
+/// Whether there is something to [`forget`], for the main thread, which must not wait for the lock.
+static LOADED: AtomicBool = AtomicBool::new(false);
+
+/// As many languages stay ready. TypeScript alone takes 100 MB, most others 10 to 40.
+const MOST_LANGUAGES: usize = 3;
+
+/// The grammars, shared by all files, to colour with number `language` of them. Loaded in 1 to 2 ms.
+///
+/// Each compiles its patterns when it is first used, which takes up to 300 ms for the larger ones. Nobody should wait
+/// for that at every file, so they stay until [`forget`]. The set is the same each time, so numbers of languages and
+/// states of parsers outlive it.
+fn grammars(language: Option<usize>) -> Arc<SyntaxSet> {
+    let mut slot = GRAMMARS.lock();
+    if let Some(language) = language
+        && let Some(loaded) = &*slot
+        && !loaded.used.contains(&language)
+        && loaded.used.len() >= MOST_LANGUAGES
+    {
+        *slot = None;
+    }
+    let loaded = slot.get_or_insert_with(|| Loaded {
+        set: Arc::new(two_face::syntax::extra_newlines()),
+        used: Vec::new(),
+    });
+    if let Some(language) = language
+        && !loaded.used.contains(&language)
+    {
+        loaded.used.push(language);
+    }
+    LOADED.store(true, Relaxed);
+    loaded.set.clone()
+}
+
+/// Whether grammars are in memory. Never waits.
+pub fn loaded() -> bool {
+    LOADED.load(Relaxed)
+}
+
+/// Gives back the memory of the grammars. They come back when a file needs them.
 pub fn forget() {
-    let old = GRAMMARS.lock().take();
-    drop(old); // after the lock: it is a lot of small pieces
+    let mut slot = GRAMMARS.lock();
+    let old = slot.take();
+    LOADED.store(false, Relaxed);
+    drop(slot);
+    if let Some(old) = old {
+        let (used, users) = (old.used.len(), Arc::strong_count(&old.set) - 1);
+        log::debug!("giving back the grammars of {used} languages, {users} in use");
+        drop(old); // after the lock: it is a lot of small pieces
+    }
 }
 
 /// A language.
 #[derive(Clone)]
 pub enum Syntax {
     /// One of the grammars, by its position in the set.
-    Grammar(Arc<SyntaxSet>, usize),
+    Grammar(usize),
     /// The one that people have on Windows and the set does not.
     PowerShell,
 }
@@ -60,7 +108,7 @@ impl Syntax {
             "jsx" => "tsx",
             other => other,
         };
-        let grammars = grammars();
+        let grammars = grammars(None);
         let first = || {
             let line = head.split(|&b| b == b'\n').next()?;
             std::str::from_utf8(&line[..line.len().min(200)]).ok()
@@ -80,24 +128,29 @@ impl Syntax {
             .syntaxes()
             .iter()
             .position(|s| std::ptr::eq(s, found))?;
-        Some(Self::Grammar(grammars, index))
+        Some(Self::Grammar(index))
     }
 
     /// Its name, for logs.
-    pub fn name(&self) -> &str {
+    pub fn name(&self) -> String {
         match self {
-            Self::Grammar(grammars, index) => {
-                grammars.syntaxes().get(*index).map_or("", |s| &s.name)
+            Self::Grammar(index) => {
+                let set = grammars(None);
+                let known = set.syntaxes().get(*index);
+                known.map_or_else(String::new, |s| s.name.clone())
             }
-            Self::PowerShell => "PowerShell",
+            Self::PowerShell => "PowerShell".into(),
         }
     }
 
     fn start(&self) -> Option<Parser> {
         Some(match self {
-            Self::Grammar(grammars, index) => {
-                let reference = grammars.syntaxes().get(*index)?;
-                Parser::Grammar(ParseState::new(reference), ScopeStack::new())
+            Self::Grammar(index) => {
+                let set = grammars(Some(*index));
+                Parser::Grammar(
+                    ParseState::new(set.syntaxes().get(*index)?),
+                    ScopeStack::new(),
+                )
             }
             Self::PowerShell => Parser::PowerShell(Inside::Nothing),
         })
@@ -142,6 +195,10 @@ impl Colours {
         let Some(mut parser) = self.states.get(at).cloned() else {
             return vec![Spans::new(); lines.len()];
         };
+        let grammars = match &self.syntax {
+            Syntax::Grammar(index) => Some(grammars(Some(*index))),
+            Syntax::PowerShell => None,
+        };
         let mut text = String::new();
         let spans = lines
             .iter()
@@ -149,8 +206,8 @@ impl Colours {
                 if line.cut {
                     return Spans::new(); // minified: takes for ever and nobody reads it
                 }
-                match (&mut parser, &self.syntax) {
-                    (Parser::Grammar(state, scopes), Syntax::Grammar(grammars, _)) => {
+                match (&mut parser, &grammars) {
+                    (Parser::Grammar(state, scopes), Some(grammars)) => {
                         text.clear();
                         text.push_str(&line.text);
                         text.push('\n');
@@ -394,5 +451,24 @@ mod tests {
         let lines = coloured("a.c", &text);
         assert_eq!(lines[150], [("inside".into(), Tone::Comment)]);
         assert!(has(&lines[201], "int", Tone::Keyword), "{:?}", lines[201]);
+    }
+
+    #[test]
+    fn goes_on_after_the_grammars_were_forgotten() {
+        let text = format!("/* start\n{}end */ int x;\n", "inside\n".repeat(200));
+        let source: Arc<dyn ByteSource> = Arc::new(MemSource::new(text.as_bytes()));
+        let syntax = Syntax::find("a.c", FileKind::Code, b"");
+        let file = TextFile::new(source, text.as_bytes(), syntax);
+        for page in 0..4 {
+            assert!(
+                file.colour(0..(page + 1) * 64, &Cancel::new(), || false)
+                    .unwrap()
+            );
+            forget();
+        }
+        let lines = file.lines(0..202);
+        let spans = |n: usize| lines[n].as_ref().unwrap().spans.to_vec();
+        assert_eq!(spans(150), [(0..6, Tone::Comment)]);
+        assert!(spans(201).contains(&(7..10, Tone::Keyword)));
     }
 }

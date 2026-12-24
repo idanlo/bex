@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) use colour::forget as forget_grammars;
+pub(crate) use colour::{forget as forget_grammars, loaded as has_grammars};
 pub use file::{TextFile, is_rtl};
 pub use hex::HexFile;
 

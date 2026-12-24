@@ -432,7 +432,14 @@ fn the_store_has_a_limit() {
     assert_eq!(stage.state(), State::Previous);
     stage.settle();
 
-    // Nobody has looked for a while.
+    // Somebody looks at it for a while.
+    stage.session.env.rules.idle_cache = 3 * 360_000;
+    stage.now = stage.session.idle_due.unwrap();
+    stage.pass(ms(0));
+    assert_eq!(stage.state(), State::Ready);
+    assert!(stage.session.stored_bytes() <= 3 * 360_000);
+
+    // Nobody does.
     stage.session.clear();
     stage.session.env.rules.idle_cache = 2 * 360_000;
     let due = stage.session.idle_due.unwrap();

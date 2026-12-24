@@ -80,6 +80,7 @@ pub struct Session<P> {
     resize_due: Option<Instant>,
     reload: Option<(Item, Instant)>,
     idle_due: Option<Instant>,
+    grammars_due: Option<Instant>,
 
     viewing: Option<Viewing>,
     /// The last one that ended, and how often it was asked for since. Stops a view from asking for ever.
@@ -133,6 +134,7 @@ impl<P: Clone> Session<P> {
             resize_due: None,
             reload: None,
             idle_due: None,
+            grammars_due: None,
             viewing: None,
             viewed: None,
             visible: 0..1,
@@ -180,6 +182,9 @@ impl<P: Clone> Session<P> {
         let mut changed = false;
         while let Ok(event) = self.events.try_recv() {
             changed |= self.take_in(event, now);
+            if crate::text::has_grammars() {
+                self.grammars_due = Some(now + self.env.rules.idle_grammars);
+            }
         }
         self.tick(now) || changed
     }
@@ -371,7 +376,7 @@ impl<P: Clone> Session<P> {
 
     fn show_at(&mut self, now: Instant, item: Item, near: Vec<Item>) {
         let rules = &self.env.rules;
-        self.idle_due = None;
+        self.idle_due = Some(now + rules.idle);
         let id = source::identity(&item.location, &item.entry);
         if let Some(current) = &self.current
             && current.task.item.location == item.location
@@ -1058,11 +1063,14 @@ impl<P: Clone> Session<P> {
             let limit = self.env.rules.thumbnails / 4;
             self.thumbs.shrink(limit, &mut self.dropped);
             let blocks = self.env.blocks.clone();
-            self.workers.chore(move || {
-                blocks.clear();
-                crate::text::forget_grammars();
-            });
+            self.workers.chore(move || blocks.clear());
+            self.grammars_due = None;
+            self.workers.chore(crate::text::forget_grammars);
             changed = true; // there are pictures to free
+        }
+        if is_due(self.grammars_due) {
+            self.grammars_due = None;
+            self.workers.chore(crate::text::forget_grammars);
         }
         if self.previous.is_some() && now >= self.hold_until() {
             self.retire_previous();
@@ -1205,6 +1213,7 @@ impl<P: Clone> Session<P> {
         let mut next = [
             self.ahead_due,
             self.idle_due,
+            self.grammars_due,
             self.reload.as_ref().map(|(_, due)| *due),
             None,
             None,
@@ -1213,18 +1222,18 @@ impl<P: Clone> Session<P> {
         ];
         if let Some(current) = &self.current {
             if current.stage == Stage::Done {
-                next[3] = self.resize_due;
+                next[4] = self.resize_due;
             }
             if let Stage::Due(due) = current.stage {
-                next[4] = Some(due);
+                next[5] = Some(due);
             }
             if self.is_empty() {
-                next[5] = [self.hold_until(), self.spinner_at()]
+                next[6] = [self.hold_until(), self.spinner_at()]
                     .into_iter()
                     .find(|at| *at > now);
             }
         }
-        next[6] = self.workers.check_at(now, self.env.rules.stuck);
+        next[7] = self.workers.check_at(now, self.env.rules.stuck);
         self.alarm.set(next.into_iter().flatten().min());
     }
 }

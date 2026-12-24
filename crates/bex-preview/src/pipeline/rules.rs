@@ -30,8 +30,10 @@ pub struct Rules {
     pub stuck: Duration,
     /// How many given-up threads there may be at once. When there are more, files are reported as taking too long.
     pub most_stuck: usize,
-    /// Threads end, and the cache shrinks, this long after the last preview.
+    /// Threads end, and the cache shrinks, this long after the last selection.
     pub idle: Duration,
+    /// What colouring code needs is given back after this long without any: up to 100 MB, for TypeScript.
+    pub idle_grammars: Duration,
     /// Bytes of finished previews that are kept for coming back to.
     pub cache: usize,
     /// The same after `idle`.
@@ -67,6 +69,7 @@ impl Default for Rules {
             stuck: ms(2000),
             most_stuck: 2,
             idle: ms(30_000),
+            idle_grammars: ms(10_000),
             cache: 96 << 20,
             idle_cache: 24 << 20,
             thumbnails: 16 << 20,
