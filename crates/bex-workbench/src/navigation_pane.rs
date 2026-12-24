@@ -942,6 +942,18 @@ impl Render for NavigationPane {
     }
 }
 
+/// Where the letter is in the name of a drive, with the space before it: "Projects (P:)", "DVD Drive (D:) SETUP".
+fn letter_in(name: &str) -> Option<Range<usize>> {
+    let start = name.rfind(" (").filter(|start| {
+        let mut rest = name[start + 2..].chars();
+        rest.next()
+            .is_some_and(|letter| letter.is_ascii_alphabetic())
+            && rest.next() == Some(':')
+            && rest.next() == Some(')')
+    })?;
+    Some(start..start + " (P:)".len())
+}
+
 /// The name of a place on one line, shortened where it is longer. People know a drive by its letter, so that is never what
 /// a long name loses. `id` is that of the control it is in.
 pub fn place_name(id: &SharedString, name: &SharedString) -> Div {
@@ -960,18 +972,6 @@ pub fn place_name(id: &SharedString, name: &SharedString) -> Div {
                 .child(name[letter.clone()].to_owned()),
         )
         .child(part(&name[letter.end..]))
-}
-
-/// Where the letter is in the name of a drive, with the space before it: "Projects (P:)", "DVD Drive (D:) SETUP".
-fn letter_in(name: &str) -> Option<Range<usize>> {
-    let start = name.rfind(" (").filter(|start| {
-        let mut rest = name[start + 2..].chars();
-        rest.next()
-            .is_some_and(|letter| letter.is_ascii_alphabetic())
-            && rest.next() == Some(':')
-            && rest.next() == Some(')')
-    })?;
-    Some(start..start + " (P:)".len())
 }
 
 /// What was typed to find a name. After a second without typing it starts over.
