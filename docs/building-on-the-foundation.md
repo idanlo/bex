@@ -881,8 +881,8 @@ fn why_not(error: &Error, place: &Location, cx: &App) -> Option<(String, Vec<&'s
 - Subscribe to `places(cx)`: after `PlacesEvent::Saved` a location has other settings, so read again. After
   `PlacesEvent::Reach` ask `is_back(error, at, cx)`, and refresh a tab that shows an error.
 - `menu_entries(scope, cx)` are its lines for a row's context menu, `storage_class_name` the text of that column.
-- `demo.rs` is a plain list of an S3 place, and shows all of this in use. It is the tab for `s3://` as long as no other
-  kind serves it.
+- `demo.rs` is a plain list of an S3 place, and shows all of this in use. It is the tab for `s3://` until the Files tab
+  serves those places: its order is 150, because Storage (200) can show a bucket too and would get it otherwise.
 
 ## A bex-cli command
 
