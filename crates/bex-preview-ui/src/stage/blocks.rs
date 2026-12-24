@@ -946,7 +946,9 @@ impl Look<'_> {
         let goes_on = canvas(
             move |bounds, window, _| {
                 let end = window.content_mask().bounds.bottom();
-                let is_cut = bounds.top() < end && bounds.bottom() > end;
+                // The line of the table's own bar is in the middle of its lane: until then there would be two.
+                let own_bar = bounds.bottom() - metrics::SCROLLBAR_LANE / 2.;
+                let is_cut = bounds.top() < end && own_bar > end;
                 if is_cut && table.max_offset().x > px(0.) {
                     *below.borrow_mut() = Some(table);
                 }
