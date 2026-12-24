@@ -36,6 +36,9 @@ pub struct State {
     /// Files that were opened, the latest first. Add with [`file_opened`](Self::file_opened).
     #[serde(deserialize_with = "skip_bad")]
     pub recent_files: Vec<RecentFile>,
+    /// Commands that were run from the command palette, by id, the latest first. Add with
+    /// [`command_used`](Self::command_used).
+    pub recent_commands: Vec<String>,
 }
 
 impl Document for State {
@@ -91,6 +94,8 @@ impl State {
     pub const RECENT_LOCATIONS: usize = 30;
     /// Remembered files.
     pub const RECENT_FILES: usize = 50;
+    /// Remembered commands.
+    pub const RECENT_COMMANDS: usize = 10;
 
     /// Remembers a tab that was closed.
     pub fn tab_closed(&mut self, tab: TabState) {
@@ -119,6 +124,13 @@ impl State {
             },
         );
         self.recent_files.truncate(Self::RECENT_FILES);
+    }
+
+    /// Puts a command at the top of the recent ones.
+    pub fn command_used(&mut self, id: &str) {
+        self.recent_commands.retain(|recent| recent != id);
+        self.recent_commands.insert(0, id.into());
+        self.recent_commands.truncate(Self::RECENT_COMMANDS);
     }
 }
 

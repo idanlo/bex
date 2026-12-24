@@ -32,6 +32,10 @@ const MOST_WAITING: usize = 10_000;
 /// Marks of [`perf`](crate::perf) are logged whatever the level is.
 pub(crate) const PERF: &str = "perf";
 
+/// Crates that log every byte they send at `trace`: keys, session tokens and passwords of proxies. At `debug` they
+/// leave those out. `BEX_LOG` can't ask for more.
+const TELL_SECRETS: [&str; 2] = ["ureq", "ureq_proto"];
+
 static LOGGER: OnceLock<Logger> = OnceLock::new();
 
 struct Logger {
@@ -221,19 +225,24 @@ impl Levels {
                 .strip_prefix(start)
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
         };
+        let most = match TELL_SECRETS.iter().any(|start| fits(start)) {
+            true => LevelFilter::Debug,
+            false => LevelFilter::Trace,
+        };
         let special = self
             .special
             .iter()
             .filter(|(start, _)| fits(start))
             .max_by_key(|(start, _)| start.len());
-        special.map_or(
+        let level = special.map_or(
             if target.starts_with("bex") {
                 self.ours
             } else {
                 self.others
             },
             |(_, level)| *level,
-        )
+        );
+        level.min(most)
     }
 
     fn most(&self) -> LevelFilter {
@@ -272,6 +281,17 @@ mod tests {
         assert_eq!(mixed.of("bex_platform_x"), LevelFilter::Info);
         assert_eq!(mixed.of("gpui"), LevelFilter::Debug);
         assert_eq!(mixed.most(), LevelFilter::Trace);
+    }
+
+    #[test]
+    fn secrets_stay_out_whatever_is_asked_for() {
+        let levels =
+            Levels::parse("trace,ureq=trace,ureq_proto=trace,ureq_proto::util=trace,gpui=trace");
+        assert_eq!(levels.of("ureq_proto::util"), LevelFilter::Debug);
+        assert_eq!(levels.of("ureq::run"), LevelFilter::Debug);
+        assert_eq!(levels.of("bex_s3::client"), LevelFilter::Trace);
+        assert_eq!(levels.of("gpui"), LevelFilter::Trace);
+        assert_eq!(Levels::parse("ureq=off").of("ureq::run"), LevelFilter::Off);
     }
 
     #[test]

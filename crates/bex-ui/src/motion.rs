@@ -1,4 +1,4 @@
-//! Durations, easing curves and the two entrance animations of `docs/design/design-language.md` section 10.
+//! Durations, easing curves and the entrance animations of `docs/design/design-language.md` section 10.
 //!
 //! Three rules decide everything here. Nothing moves in answer to a key press. Hover and press change on the
 //! next frame. Leaving is faster than arriving.
@@ -6,10 +6,10 @@
 //! Animations made with this module stop by themselves, so an idle window draws nothing, and they finish at
 //! once when Windows has "Animation effects" turned off ([`crate::Theme::set_system`]).
 
-use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, BoxShadow, Div, ElementId, IntoElement,
+    Animation, AnimationExt as _, AnyElement, BoxShadow, ElementId, IntoElement,
     ParentElement as _, Pixels, Styled, div,
 };
 
@@ -79,6 +79,104 @@ pub enum Side {
     Below,
 }
 
+impl Side {
+    /// How far below its place something starts that comes from here. Negative is above.
+    pub fn travel(self, distance: Pixels) -> Pixels {
+        match self {
+            Self::Above => -distance,
+            Self::Below => distance,
+        }
+    }
+}
+
+/// How far something that fades in has come.
+///
+/// Whoever shows a menu or a dialog keeps one of these for it and uses it for both animations. One that leaves before it
+/// has arrived then goes on from what is on the screen, and does not flash to its full strength first.
+#[derive(Clone, Debug)]
+pub struct Entrance(Rc<Cell<f32>>);
+
+impl Default for Entrance {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Entrance {
+    /// Of something that will fade in.
+    pub fn new() -> Self {
+        Self(Rc::new(Cell::new(0.)))
+    }
+
+    /// Of something that is there at once and may still fade out.
+    pub fn complete() -> Self {
+        Self(Rc::new(Cell::new(1.)))
+    }
+
+    /// The opacity it had in the last frame of its entrance, from 0 to 1.
+    pub fn progress(&self) -> f32 {
+        self.0.get()
+    }
+
+    /// Fades `element` in. With `travel` it starts that far below its place, see [`Side::travel`]; without, it stays
+    /// where it is and is laid out as if there were no animation.
+    ///
+    /// `id` and `shadow` are those of [`fade_in`].
+    pub fn fade_in<E: Styled + IntoElement + 'static>(
+        &self,
+        id: impl Into<ElementId>,
+        duration: Duration,
+        travel: Option<Pixels>,
+        shadow: Vec<BoxShadow>,
+        element: E,
+    ) -> AnyElement {
+        let progress = self.0.clone();
+        Moving {
+            element,
+            top: travel,
+        }
+        .with_animation(
+            id,
+            Animation::new(duration).with_easing(ease_out),
+            move |arriving, t| {
+                progress.set(t);
+                Moving {
+                    element: faded(arriving.element, t, &shadow),
+                    top: arriving.top.map(|top| top * (1. - t)),
+                }
+            },
+        )
+        .into_any_element()
+    }
+
+    /// Fades `element` out from where it has come to. `travel` is that of the entrance.
+    pub fn fade_out<E: Styled + IntoElement + 'static>(
+        &self,
+        id: impl Into<ElementId>,
+        duration: Duration,
+        travel: Option<Pixels>,
+        shadow: Vec<BoxShadow>,
+        element: E,
+    ) -> AnyElement {
+        let from = self.progress();
+        // It leaves without going back to where it came from.
+        let travel = travel.map(|travel| travel * (1. - from));
+        Moving {
+            element,
+            top: travel,
+        }
+        .with_animation(
+            id,
+            Animation::new(duration).with_easing(ease_out),
+            move |leaving, t| Moving {
+                element: faded(leaving.element, from * (1. - t), &shadow),
+                top: leaving.top,
+            },
+        )
+        .into_any_element()
+    }
+}
+
 /// Fades `element` in while it moves `distance` away from `from`.
 ///
 /// `id` must change when the overlay should animate again; an element that keeps its id animates once.
@@ -94,23 +192,7 @@ pub fn fade_in<E: Styled + IntoElement + 'static>(
     shadow: Vec<BoxShadow>,
     element: E,
 ) -> AnyElement {
-    let distance = match from {
-        Side::Above => -distance,
-        Side::Below => distance,
-    };
-    Moving {
-        element,
-        top: distance,
-    }
-    .with_animation(
-        id,
-        Animation::new(duration).with_easing(ease_out),
-        move |moving, t| Moving {
-            element: faded(moving.element, t, &shadow),
-            top: distance * (1. - t),
-        },
-    )
-    .into_any_element()
+    Entrance::new().fade_in(id, duration, Some(from.travel(distance)), shadow, element)
 }
 
 /// Fades `element` in where it is. For dialogs, which pass their shadow as in [`fade_in`], and for their smoke, which
@@ -121,30 +203,19 @@ pub fn fade_in_place<E: Styled + IntoElement + 'static>(
     shadow: Vec<BoxShadow>,
     element: E,
 ) -> AnyElement {
-    element
-        .with_animation(
-            id,
-            Animation::new(duration).with_easing(ease_out),
-            move |element, t| faded(element, t, &shadow),
-        )
-        .into_any_element()
+    Entrance::new().fade_in(id, duration, None, shadow, element)
 }
 
 /// Fades `element` out where it is. The caller removes it after `duration`: GPUI has no exit animations. The shadow
-/// goes first, for the reason given at [`fade_in`].
+/// goes first, for the reason given at [`fade_in`]. For something that may leave before it has arrived, use an
+/// [`Entrance`].
 pub fn fade_out<E: Styled + IntoElement + 'static>(
     id: impl Into<ElementId>,
     duration: Duration,
     shadow: Vec<BoxShadow>,
     element: E,
 ) -> AnyElement {
-    element
-        .with_animation(
-            id,
-            Animation::new(duration).with_easing(ease_out),
-            move |element, t| faded(element, 1. - t, &shadow),
-        )
-        .into_any_element()
+    Entrance::complete().fade_out(id, duration, None, shadow, element)
 }
 
 /// The element at `opacity`, with as much of its shadow as it can hide.
@@ -174,17 +245,24 @@ fn shadow_strength(opacity: f32) -> f32 {
     ((opacity - COVERS) / (1. - COVERS)).clamp(0., 1.)
 }
 
-/// An element with an offset that takes part in no layout.
+/// An element with an offset that takes part in no layout, or just the element.
 struct Moving<E> {
     element: E,
-    top: Pixels,
+    top: Option<Pixels>,
 }
 
 impl<E: IntoElement> IntoElement for Moving<E> {
-    type Element = Div;
+    type Element = AnyElement;
 
-    fn into_element(self) -> Div {
-        div().relative().top(self.top).child(self.element)
+    fn into_element(self) -> AnyElement {
+        match self.top {
+            Some(top) => div()
+                .relative()
+                .top(top)
+                .child(self.element)
+                .into_any_element(),
+            None => self.element.into_any_element(),
+        }
     }
 }
 

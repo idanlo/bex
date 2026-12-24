@@ -11,13 +11,13 @@ use std::{collections::HashMap, rc::Rc};
 use bex_core::Location;
 use gpui::{
     AnyView, App, AppContext as _, Div, Entity, EntityId, FocusHandle, Focusable, Global, Render,
-    SharedString, Stateful, WeakEntity, Window,
+    SharedString, Stateful, Task, WeakEntity, Window,
 };
 
 use crate::{
-    AddressResolver, CloseDecision, Command, NavSection, NewTabEntry, TabKind, TabRequest,
-    Workbench, address::PlainAddresses, command::Guard, keymap, navigation_pane::NavSectionHandle,
-    tab::ListEntries,
+    AddressResolver, CloseDecision, Command, Destination, NavSection, NewTabEntry, TabKind,
+    TabRequest, Workbench, address::PlainAddresses, addresses::AddressWords, command::Guard,
+    keymap, navigation_pane::NavSectionHandle, tab::ListEntries,
 };
 
 /// Everything that was registered.
@@ -34,6 +34,7 @@ pub(crate) struct Registry {
     pub(crate) status_items: Vec<StatusItem>,
     pub(crate) preview: Option<PreviewFactory>,
     pub(crate) addresses: Rc<dyn AddressResolver>,
+    pub(crate) address_words: Vec<AddressWords>,
     pub(crate) close_guards: Vec<(i32, CloseGuard)>,
     pub(crate) drop_targets: Option<DropTargets>,
     pub(crate) actions: Vec<AddActions>,
@@ -52,6 +53,7 @@ impl Default for Registry {
             status_items: Vec::new(),
             preview: None,
             addresses: Rc::new(PlainAddresses),
+            address_words: Vec::new(),
             close_guards: Vec::new(),
             drop_targets: None,
             actions: Vec::new(),
@@ -250,6 +252,22 @@ pub fn register_preview<V: PreviewView>(
 /// Sets what turns text in the address bar into places. Without one only full paths work, and nothing is suggested.
 pub fn register_address_resolver(resolver: impl AddressResolver, cx: &mut App) {
     cx.global_mut::<Registry>().addresses = Rc::new(resolver);
+}
+
+/// Gives text in the address bar a meaning that [`crate::init_addresses`] doesn't know. For the crate that owns `s3://`, or
+/// the names of the shells that are installed.
+///
+/// `words` is asked on the main thread when Enter is pressed: at once for text with `://` in it, for other text after it
+/// turned out to be no file and no folder. Return `None` for text that isn't yours. The error is a whole sentence for the
+/// person.
+pub fn register_address_words(
+    words: impl Fn(&str, Option<&Location>, &mut App) -> Option<Task<Result<Destination, SharedString>>>
+    + 'static,
+    cx: &mut App,
+) {
+    cx.global_mut::<Registry>()
+        .address_words
+        .push(Rc::new(words));
 }
 
 /// Adds a question to ask before a window closes: "2 file operations are still running."

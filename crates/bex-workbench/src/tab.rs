@@ -139,6 +139,16 @@ pub trait TabItem: Render + Focusable + EventEmitter<TabEvent> + Sized + 'static
         CommandBarLayout::default()
     }
 
+    /// Why a command that would be possible with what is selected isn't in this tab: "Windows uses this file." The person
+    /// reads it in the tooltip of the button and in the menu.
+    ///
+    /// For a tab that knows more about its items than the crate the command comes from. It is asked about commands that
+    /// have an [`enabled`](crate::Command::enabled) function, after that one said yes, and while drawing. Emit
+    /// [`TabEvent::Commands`] when the answer changes, unless the selection does too.
+    fn refusal(&self, _command: &str, _cx: &App) -> Option<SharedString> {
+        None
+    }
+
     /// The texts at the left of the status bar.
     fn status(&self, _cx: &App) -> Vec<StatusText> {
         Vec::new()
@@ -152,6 +162,12 @@ pub trait TabItem: Render + Focusable + EventEmitter<TabEvent> + Sized + 'static
         std::iter::successors(self.location(cx), Location::parent)
             .map(|location| nav_key(&location))
             .collect()
+    }
+
+    /// The tab is a page of its own, such as Settings: the navigation pane and the preview pane make way for it. It draws
+    /// down to the left edge of the window, and on the chrome's colour.
+    fn fills_window(&self) -> bool {
+        false
     }
 
     /// The search box's hint: "Search Downloads". `None` greys the box out.
@@ -172,6 +188,22 @@ pub trait TabItem: Render + Focusable + EventEmitter<TabEvent> + Sized + 'static
     /// Down and Enter in the box put the keyboard into the tab, where the first result should be focused, unless
     /// [`TabItem::search_step`] says otherwise.
     fn search(&mut self, _query: Option<&str>, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    /// How the search goes, and what the box offers besides the text. The box asks for it again after
+    /// [`TabEvent::Search`]. The default offers nothing.
+    fn search_state(&self, _cx: &App) -> SearchState {
+        SearchState::default()
+    }
+
+    /// The person chose where to search, out of [`SearchState::scopes`]. Search again if something is searched for, and
+    /// emit [`TabEvent::Search`].
+    fn set_search_scope(
+        &mut self,
+        _scope: SearchScope,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+    }
 
     /// A key in the search box that leads to a result. For a tab that marks what it finds in place, as a terminal does:
     /// go to the next match and return `true`. The keyboard then stays in the box, and only Esc leaves it.
@@ -220,8 +252,80 @@ pub enum TabEvent {
     Commands,
     /// The status text.
     Status,
+    /// [`TabItem::search_state`]. Emit [`TabEvent::Status`] too, when the count is in the status bar.
+    Search,
     /// The tab wants to be closed: its program ended. It is not asked again.
     CloseRequested,
+}
+
+/// Where a tab searches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SearchScope {
+    /// The folder and everything below it.
+    #[default]
+    Subfolders,
+    /// Only what is in the folder itself.
+    ThisFolder,
+    /// Every drive of this PC.
+    ThisPc,
+}
+
+impl SearchScope {
+    /// "This folder and subfolders".
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Subfolders => "This folder and subfolders",
+            Self::ThisFolder => "This folder only",
+            Self::ThisPc => "This PC",
+        }
+    }
+}
+
+/// How the search of a tab goes. See [`TabItem::search_state`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SearchState {
+    /// Where the person can choose to search, for the chevron in the box. Empty: there is nothing to choose.
+    pub scopes: Vec<SearchScope>,
+    /// The one of them that is chosen.
+    pub scope: SearchScope,
+    /// How many were found so far. `None` while nothing is searched for.
+    pub found: Option<usize>,
+    /// More may still be found.
+    pub running: bool,
+    /// Something short inside the box, for a tab whose results are not a list: "No matches", "3 of 12".
+    pub note: Option<SharedString>,
+}
+
+impl SearchState {
+    /// What the status bar says instead of the number of items: "214 results, searching\u{2026}". For
+    /// [`TabItem::status`].
+    pub fn status(&self) -> Option<StatusText> {
+        let found = self.found?;
+        let results = if found == 1 { "result" } else { "results" };
+        let count = with_commas(found);
+        let text = if self.running {
+            format!("{count} {results}, searching\u{2026}")
+        } else {
+            format!("{count} {results}")
+        };
+        Some(StatusText {
+            id: "count".into(),
+            text: text.into(),
+        })
+    }
+}
+
+/// 12482 as "12,482".
+fn with_commas(number: usize) -> String {
+    let digits = number.to_string();
+    let mut text = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
 }
 
 /// A key in the search box, for [`TabItem::search_step`].
@@ -542,6 +646,8 @@ pub struct TabKind {
     pub(crate) serves: Rc<dyn Fn(&Location) -> bool>,
     /// Its entries in the new-tab menu, asked for each time the menu opens.
     pub(crate) entries: Option<ListEntries>,
+    /// A window has one tab of it at most.
+    pub(crate) single: bool,
 }
 
 impl TabKind {
@@ -563,6 +669,7 @@ impl TabKind {
             }),
             serves: Rc::new(|_| false),
             entries: None,
+            single: false,
         }
     }
 
@@ -579,6 +686,12 @@ impl TabKind {
     /// saved S3 locations, there is [`crate::register_new_tab_entries`].
     pub fn entries(mut self, entries: impl Fn(&App) -> Vec<NewTabEntry> + 'static) -> Self {
         self.entries = Some(Rc::new(entries));
+        self
+    }
+
+    /// Keeps a window at one tab of this kind: opening another brings the one that is there to the front.
+    pub fn single(mut self) -> Self {
+        self.single = true;
         self
     }
 }
@@ -623,11 +736,15 @@ pub trait TabHandle: 'static {
     fn open_here(&self, request: &TabRequest, window: &mut Window, cx: &mut App) -> bool;
     fn crumb_menu(&self, crumb: usize, window: &mut Window, cx: &mut App) -> Task<Vec<MenuEntry>>;
     fn command_bar(&self, cx: &App) -> CommandBarLayout;
+    fn refusal(&self, command: &str, cx: &App) -> Option<SharedString>;
     fn status(&self, cx: &App) -> Vec<StatusText>;
     fn nav_keys(&self, cx: &App) -> Vec<SharedString>;
+    fn fills_window(&self, cx: &App) -> bool;
     fn search_hint(&self, cx: &App) -> Option<SharedString>;
     fn search_text(&self, cx: &App) -> Option<SharedString>;
     fn search(&self, query: Option<&str>, window: &mut Window, cx: &mut App);
+    fn search_state(&self, cx: &App) -> SearchState;
+    fn set_search_scope(&self, scope: SearchScope, window: &mut Window, cx: &mut App);
     fn search_step(&self, step: SearchStep, window: &mut Window, cx: &mut App) -> bool;
     fn before_close(&self, window: &mut Window, cx: &mut App) -> CloseDecision;
     fn save_state(&self, cx: &App) -> Option<Value>;
@@ -732,12 +849,20 @@ impl<T: TabItem> TabHandle for Entity<T> {
         self.read(cx).command_bar(cx)
     }
 
+    fn refusal(&self, command: &str, cx: &App) -> Option<SharedString> {
+        self.read(cx).refusal(command, cx)
+    }
+
     fn status(&self, cx: &App) -> Vec<StatusText> {
         self.read(cx).status(cx)
     }
 
     fn nav_keys(&self, cx: &App) -> Vec<SharedString> {
         self.read(cx).nav_keys(cx)
+    }
+
+    fn fills_window(&self, cx: &App) -> bool {
+        self.read(cx).fills_window()
     }
 
     fn search_hint(&self, cx: &App) -> Option<SharedString> {
@@ -750,6 +875,14 @@ impl<T: TabItem> TabHandle for Entity<T> {
 
     fn search(&self, query: Option<&str>, window: &mut Window, cx: &mut App) {
         self.update(cx, |tab, cx| tab.search(query, window, cx));
+    }
+
+    fn search_state(&self, cx: &App) -> SearchState {
+        self.read(cx).search_state(cx)
+    }
+
+    fn set_search_scope(&self, scope: SearchScope, window: &mut Window, cx: &mut App) {
+        self.update(cx, |tab, cx| tab.set_search_scope(scope, window, cx));
     }
 
     fn search_step(&self, step: SearchStep, window: &mut Window, cx: &mut App) -> bool {
@@ -808,6 +941,25 @@ mod tests {
             nav_key(&place(r"c:\users\sam\"))
         );
         assert_ne!(nav_key(&place("s3://b/A/")), nav_key(&place("s3://b/a/")));
+    }
+
+    #[test]
+    fn the_status_bar_counts_results() {
+        let status = |found, running| {
+            let state = SearchState {
+                found,
+                running,
+                ..Default::default()
+            };
+            state.status().map(|status| status.text.to_string())
+        };
+        assert_eq!(status(None, true), None);
+        assert_eq!(status(Some(1), false).as_deref(), Some("1 result"));
+        assert_eq!(
+            status(Some(1_214_000), true).as_deref(),
+            Some("1,214,000 results, searching\u{2026}")
+        );
+        assert_eq!(status(Some(0), false).as_deref(), Some("0 results"));
     }
 
     #[test]

@@ -18,6 +18,9 @@ use serde_json::{Value, json};
 
 use super::*;
 
+mod pages;
+mod saved;
+
 actions!(test_tab, [Rename, Delete, QuickLook, NextItem]);
 
 const KIND: &str = "test";
@@ -44,6 +47,7 @@ struct TestTab {
     busy: bool,
     selected: Option<String>,
     searched: Option<String>,
+    scope: SearchScope,
     /// It marks what it finds in place, and these are the steps from match to match.
     steps: Option<Vec<SearchStep>>,
     renamed: usize,
@@ -72,6 +76,7 @@ impl TestTab {
             busy: name.starts_with("busy"),
             selected: None,
             searched: None,
+            scope: SearchScope::default(),
             steps: None,
             renamed: 0,
             deleted: 0,
@@ -243,6 +248,10 @@ impl TabItem for TestTab {
             end: vec![BarItem::labelled("preview.toggle")],
         }
     }
+    fn refusal(&self, command: &str, _: &App) -> Option<SharedString> {
+        let is_in_use = self.selected.as_deref() == Some("pagefile.sys");
+        (command == "files.delete" && is_in_use).then(|| "Windows uses this file.".into())
+    }
     fn status(&self, _: &App) -> Vec<StatusText> {
         vec![StatusText {
             id: "count".into(),
@@ -259,6 +268,21 @@ impl TabItem for TestTab {
         self.searched = query.map(ToOwned::to_owned);
         cx.emit(TabEvent::Location);
     }
+    fn search_state(&self, _: &App) -> SearchState {
+        let folder = SearchScope::Subfolders;
+        SearchState {
+            scopes: vec![folder, SearchScope::ThisFolder, SearchScope::ThisPc],
+            scope: self.scope,
+            found: self.searched.as_ref().map(String::len),
+            running: self.busy,
+            note: (self.searched.as_deref() == Some("nothing")).then(|| "No matches".into()),
+        }
+    }
+    fn set_search_scope(&mut self, scope: SearchScope, _: &mut Window, cx: &mut Context<Self>) {
+        self.scope = scope;
+        cx.emit(TabEvent::Search);
+    }
+
     fn search_step(&mut self, step: SearchStep, _: &mut Window, _: &mut Context<Self>) -> bool {
         let steps = self.steps.as_mut();
         steps.map(|steps| steps.push(step)).is_some()
@@ -570,9 +594,29 @@ impl Fixture {
         self.cx.windows().len() == 1
     }
 
-    /// The accessibility tree as (automation id, role, name). `control` gives an element the same text as element id and
-    /// as automation id, and this dump shows only the first.
+    /// The accessibility tree as (automation id, role, name).
     fn accessibility(&mut self) -> Vec<(String, String, String)> {
+        let nodes = self.aria().into_iter();
+        nodes
+            .map(|(id, aria)| {
+                let text = |key: &str| aria[key].as_str().unwrap_or_default().to_owned();
+                (id, text("role"), text("label"))
+            })
+            .collect()
+    }
+
+    /// The id of the selected element among those whose id starts like this.
+    fn selected(&mut self, start: &str) -> String {
+        let mut nodes = self.aria().into_iter();
+        nodes
+            .find(|(id, aria)| id.starts_with(start) && aria["selected"] == Value::Bool(true))
+            .map(|(id, _)| id)
+            .unwrap_or_default()
+    }
+
+    /// What accessibility tools see of each element, by its automation id. `control` gives an element the same text as
+    /// element id and as automation id, and this dump shows only the first.
+    fn aria(&mut self) -> Vec<(String, Value)> {
         self.cx.simulate_accessibility_activation();
         self.cx.update(|window, _| window.refresh());
         self.settle();
@@ -588,8 +632,7 @@ impl Fixture {
             .filter_map(|node| {
                 let id = node["element_id"].as_str()?;
                 let id = id.strip_prefix("Name(\"")?.strip_suffix("\")")?;
-                let text = |key: &str| node["aria"][key].as_str().unwrap_or_default().to_owned();
-                Some((id.to_owned(), text("role"), text("label")))
+                Some((id.to_owned(), node["aria"].clone()))
             })
             .collect()
     }
@@ -897,8 +940,8 @@ fn menus_open_choose_and_give_the_keyboard_back(cx: &mut TestAppContext) {
 
     open(&mut fixture, true);
     fixture.keys("up enter");
-    assert_eq!(chosen.get(), 11, "a disabled item does nothing");
-    fixture.keys("escape");
+    assert_eq!(chosen.get(), 11, "a disabled item is passed by");
+    fixture.keys("escape escape");
     assert_eq!(fixture.pane(), Some(Pane::Content));
 
     open(&mut fixture, false);
@@ -914,6 +957,164 @@ fn menus_open_choose_and_give_the_keyboard_back(cx: &mut TestAppContext) {
             .cx
             .update(|window, cx| { OverlayStack::of(window, cx).read(cx).is_empty() })
     );
+}
+
+#[gpui::test]
+fn a_menu_opens_where_there_is_room(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    let mut open = |at: gpui::Point<Pixels>| {
+        fixture.cx.update(|window, cx| {
+            let entries = (0..10)
+                .map(|n| MenuItem::new(format!("item:{n}"), "Item").into())
+                .collect();
+            let options = MenuOptions {
+                name: "Test".into(),
+                placement: Placement::At(at),
+                by_keyboard: true,
+            };
+            show_menu(entries, options, window, cx);
+        });
+        fixture.settle();
+        let menu = fixture.cx.debug_bounds("menu").expect("it is open");
+        fixture.keys("escape");
+        assert!(!fixture.shown("menu"));
+        menu
+    };
+    let at = point(px(400.), px(300.));
+    assert_eq!(open(at).origin, at);
+    // The window is 1440 by 900.
+    let at = point(px(1400.), px(850.));
+    assert_eq!(
+        open(at).bottom_right(),
+        at,
+        "to the upper left of the pointer"
+    );
+    let menu = open(point(px(1400.), px(300.)));
+    assert_eq!((menu.right(), menu.top()), (px(1400.), px(300.)));
+}
+
+#[gpui::test]
+fn the_right_button_opens_the_next_menu(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a", "b", "c", "d"], cx);
+    let right = |fixture: &mut Fixture, id: &'static str| {
+        let at = fixture.center(id);
+        fixture
+            .cx
+            .simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        fixture.settle();
+        fixture
+            .cx
+            .simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        fixture.settle();
+        at
+    };
+    let first = right(&mut fixture, "tabs.tab:1");
+    let menu = fixture.cx.debug_bounds("menu").expect("the menu of a tab");
+    assert_eq!(menu.origin, first);
+    // Somewhere the first menu does not cover.
+    let second = right(&mut fixture, "tabs.tab:4");
+    let menu = fixture
+        .cx
+        .debug_bounds("menu")
+        .expect("the menu of the other");
+    assert_eq!(menu.origin, second);
+    // A tap: the button is up again before the window has drawn anything. It opens the menu of what is there too, and so
+    // does the next one.
+    for id in ["tabs.tab:1", "tabs.tab:4"] {
+        let at = fixture.center(id);
+        fixture.right_click(id);
+        let menu = fixture.cx.debug_bounds("menu").expect("the menu of a tap");
+        assert_eq!(menu.origin, at, "{id}");
+    }
+    fixture.keys("escape");
+    assert!(!fixture.shown("menu"));
+    assert_eq!(fixture.pane(), Some(Pane::Content));
+}
+
+#[gpui::test]
+fn a_menu_arrives_from_its_pointer_and_leaves_from_where_it_is(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    let open = |fixture: &mut Fixture, y: f32| {
+        fixture.cx.update(|window, cx| {
+            let options = MenuOptions {
+                name: "Test".into(),
+                placement: Placement::At(point(px(400.), px(y))),
+                by_keyboard: false,
+            };
+            show_menu(
+                vec![MenuItem::new("one", "One").into()],
+                options,
+                window,
+                cx,
+            );
+        });
+    };
+    let frames = |fixture: &mut Fixture, count: usize| {
+        for _ in 0..count {
+            fixture.cx.run_until_parked();
+            fixture.cx.platform_window().simulate_scheduled_frame();
+            fixture
+                .cx
+                .scheduler()
+                .advance_clock(std::time::Duration::from_millis(8));
+        }
+    };
+    let progress = |fixture: &mut Fixture| {
+        fixture
+            .cx
+            .update(|window, cx| OverlayStack::of(window, cx).read(cx).progress())
+    };
+    let bounds = |fixture: &mut Fixture| fixture.cx.debug_bounds("menu").expect("it is open");
+
+    // Below the pointer it comes down.
+    open(&mut fixture, 300.);
+    frames(&mut fixture, 4);
+    let halfway = progress(&mut fixture).expect("it is open");
+    assert!(halfway > 0.1 && halfway < 0.95, "{halfway}");
+    let above = bounds(&mut fixture);
+    assert!(above.top() < px(299.9), "{above:?}");
+
+    // A press outside while it does. The menu fades from there: it neither shows in full first nor jumps to its place.
+    fixture.cx.simulate_mouse_down(
+        point(px(1000.), px(700.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    frames(&mut fixture, 2);
+    assert_eq!(fixture.overlays_drawn(), 1);
+    let left = progress(&mut fixture).expect("it fades");
+    assert!(left >= halfway && left < 1., "{left}");
+    let leaving = bounds(&mut fixture).top();
+    assert!(leaving >= above.top() && leaving < px(300.), "{leaving:?}");
+    fixture.settle();
+    fixture.wait(std::time::Duration::from_millis(100));
+    assert_eq!(fixture.overlays_drawn(), 0);
+
+    // Above the pointer it comes up.
+    open(&mut fixture, 890.);
+    frames(&mut fixture, 4);
+    let below = bounds(&mut fixture);
+    assert!(below.bottom() > px(890.1), "{below:?}");
+    fixture.settle();
+    assert_eq!(bounds(&mut fixture).bottom(), px(890.));
+}
+
+#[gpui::test]
+fn a_menu_without_anything_in_it_does_not_open(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    let menu = fixture.cx.update(|window, cx| {
+        let options = MenuOptions {
+            name: "Test".into(),
+            placement: Placement::At(point(px(400.), px(300.))),
+            by_keyboard: true,
+        };
+        // None of the commands is there.
+        let entries = vec![MenuEntry::IconRow(Vec::new()), MenuEntry::Separator];
+        show_menu(entries, options, window, cx)
+    });
+    assert_eq!(menu, None);
+    fixture.settle();
+    assert_eq!(fixture.pane(), Some(Pane::Content));
 }
 
 #[gpui::test]
@@ -1201,6 +1402,34 @@ fn a_disabled_command_does_nothing_until_something_is_selected(cx: &mut TestAppC
     assert_eq!(fixture.current(|tab| tab.deleted), 2);
 }
 
+/// The command comes from one crate and the tab from another, which knows more about its items.
+#[gpui::test]
+fn a_tab_can_say_why_a_command_is_not_possible(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    let availability = |fixture: &mut Fixture, item: &str| {
+        fixture
+            .tab(0)
+            .update(&mut fixture.cx, |tab, cx| tab.select(item, cx));
+        fixture.settle();
+        fixture.keys("delete");
+        let workbench = fixture.workbench.clone();
+        fixture.cx.update(|window, cx| {
+            let scope = workbench.read(cx).command_scope(window, cx);
+            let delete = Command::find("files.delete", cx).expect("a command");
+            delete.availability(&scope, cx)
+        })
+    };
+    assert_eq!(
+        availability(&mut fixture, "pagefile.sys")
+            .reason()
+            .as_deref(),
+        Some("Windows uses this file.")
+    );
+    assert_eq!(fixture.current(|tab| tab.deleted), 0);
+    assert!(availability(&mut fixture, "report.pdf").is_enabled());
+    assert_eq!(fixture.current(|tab| tab.deleted), 1);
+}
+
 struct Noted {
     /// What was selected when it was made.
     text: SharedString,
@@ -1425,6 +1654,45 @@ fn the_keyboard_never_falls_through_a_dialog(cx: &mut TestAppContext) {
     fixture.keys("escape");
     assert!(!fixture.shown("dialog.test"));
     assert_eq!(fixture.pane(), Some(Pane::Content));
+}
+
+#[gpui::test]
+fn a_dialog_waits_until_it_is_ready(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    let ready = Rc::new(Cell::new(false));
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let (is_ready, told) = (ready.clone(), answers.clone());
+    let page = fixture.cx.update(|window, cx| {
+        let page = cx.new(|cx| Vanishing {
+            focus_handle: Some(cx.focus_handle()),
+        });
+        let dialog = Dialog::new("test", "New folder", "Create")
+            .content(page.clone())
+            .ready_when(move |_| is_ready.get())
+            .on_answer(move |answer, _, _| told.borrow_mut().push(answer));
+        show_dialog(dialog, window, cx);
+        page
+    });
+    fixture.settle();
+    fixture.cx.update(|window, cx| {
+        let handle = page.read(cx).focus_handle.clone().expect("it is there");
+        window.focus(&handle, cx);
+    });
+    fixture.settle();
+    fixture.keys("enter");
+    let button = fixture.center("dialog.primary");
+    fixture.cx.simulate_click(button, Modifiers::none());
+    fixture.settle();
+    assert!(fixture.shown("dialog.test"));
+    assert_eq!(*answers.borrow(), []);
+
+    ready.set(true);
+    page.update(&mut fixture.cx, |_, cx| cx.notify());
+    fixture.settle();
+    fixture.cx.simulate_click(button, Modifiers::none());
+    fixture.settle();
+    assert!(!fixture.shown("dialog.test"));
+    assert_eq!(*answers.borrow(), [DialogAnswer::Primary]);
 }
 
 #[gpui::test]

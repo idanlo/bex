@@ -20,7 +20,7 @@ parking_lot = { workspace = true }
 unicode-width = { workspace = true }
 
 [target.'cfg(not(windows))'.dependencies]
-rustix = { workspace = true }
+rustix = { workspace = true, features = ["fs"] } # only for tests on the Mac
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [

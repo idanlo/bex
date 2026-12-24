@@ -57,7 +57,7 @@ mod tests;
 
 use std::time::Duration;
 
-use bex_core::{Location, path::LocalPath};
+use bex_core::{Kind, Location, path::LocalPath};
 use bex_term::Shell;
 use bex_ui::IconName;
 use bex_workbench::{
@@ -75,6 +75,8 @@ actions!(
     [
         /// Opens a terminal in the folder of the current tab.
         NewTerminal,
+        /// Opens a terminal in the selected folder, or in the folder of the current tab.
+        OpenHere,
         /// Copies the selected text.
         Copy,
         /// Types what is on the clipboard.
@@ -142,6 +144,14 @@ pub fn init(cx: &mut App) {
         },
         cx,
     );
+    register_action(
+        |_: &OpenHere, workbench, window, cx| {
+            let scope = workbench.read(cx).command_scope(window, cx);
+            let folder = folder_for(&scope, cx);
+            open(folder, None, OpenIn::NewTab, window, cx);
+        },
+        cx,
+    );
     register_commands(cx);
     cx.spawn(async move |cx| {
         cx.background_executor().timer(LOOK_FOR_SHELLS_AFTER).await;
@@ -157,6 +167,11 @@ fn register_commands(cx: &mut App) {
         Command::new("terminal.new", "New terminal", NewTerminal)
             .icon(IconName::Add)
             .automation_id("commands.newterminal"),
+        Command::new("terminal.open_here", "Open in terminal", OpenHere)
+            .icon(IconName::Terminal)
+            .enabled(|scope, cx| {
+                scope.tab_as::<TerminalTab>().is_none() && folder_for(scope, cx).is_some()
+            }),
         Command::new("terminal.copy", "Copy", Copy)
             .icon(IconName::Copy)
             .enabled(move |scope, cx| {
@@ -234,6 +249,11 @@ pub fn shells(cx: &App) -> &[Shell] {
     shells::known(cx).unwrap_or_default()
 }
 
+/// Calls `then` with the shells of this computer once they are known, and again if they change.
+pub fn on_shells(then: impl Fn(&[Shell], &mut App) + 'static, cx: &mut App) {
+    shells::on_change(then, cx);
+}
+
 /// The folder a terminal opens in for a place: the place itself, or the folder of an archive. Others, such as S3, have
 /// none.
 fn folder_of(location: &Location) -> Option<LocalPath> {
@@ -246,6 +266,15 @@ fn folder_of(location: &Location) -> Option<LocalPath> {
 
 fn current_folder(workbench: &Workbench, cx: &App) -> Option<LocalPath> {
     folder_of(&workbench.active_tab()?.location(cx)?)
+}
+
+/// The selected folder, or else the one that the tab shows.
+fn folder_for(scope: &CommandScope, cx: &App) -> Option<LocalPath> {
+    let selected = scope.selection(cx).single();
+    selected
+        .filter(|item| item.entry.kind == Kind::Folder)
+        .and_then(|item| folder_of(&item.location))
+        .or_else(|| folder_of(&scope.location(cx)?))
 }
 
 /// The id, the name and the request for each shell. They open in the folder of the tab that is in front then.

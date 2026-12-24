@@ -79,12 +79,20 @@ pub const SEARCH_WIDTH: Pixels = px(240.);
 pub const MENU_ITEM_MARGIN_X: Pixels = px(4.);
 /// Space above and below the shape of a menu item, and at the top and the bottom of a menu.
 pub const MENU_ITEM_MARGIN_Y: Pixels = px(2.);
+/// Space above and below a line between groups of a menu.
+pub const MENU_SEPARATOR_MARGIN: Pixels = px(4.);
+/// How far a submenu reaches over the edge of its menu.
+pub const MENU_SUBMENU_OVERLAP: Pixels = px(5.);
+/// Width of the bar that marks the current choice of a dropdown.
+pub const MENU_CHOICE_BAR_WIDTH: Pixels = px(3.);
 /// Space inside the shape of a menu item, at both sides.
 pub const MENU_ITEM_PADDING: Pixels = px(10.);
 /// Smallest space between a menu item's label and its shortcut.
 pub const MENU_SHORTCUT_GAP: Pixels = px(24.);
 /// Height of a button in the row of verbs at the top of the file menu.
 pub const MENU_VERB_HEIGHT: Pixels = px(48.);
+/// From one button in the row of verbs to the next. Its shape is 4 px narrower.
+pub const MENU_VERB_WIDTH: Pixels = px(60.);
 /// Rows of a suggestion list before it scrolls.
 pub const SUGGESTION_ROWS: usize = 8;
 /// Smallest and largest width of a menu.
@@ -93,8 +101,12 @@ pub const MENU_MIN_WIDTH: Pixels = px(180.);
 pub const MENU_MAX_WIDTH: Pixels = px(456.);
 /// Smallest width of a dialog.
 pub const DIALOG_MIN_WIDTH: Pixels = px(320.);
+/// Smallest width of each of several buttons of a dialog: enough for "Delete permanently".
+pub const DIALOG_BUTTON_MIN_WIDTH: Pixels = px(148.);
 /// Largest width of a dialog.
 pub const DIALOG_MAX_WIDTH: Pixels = px(548.);
+/// Width of a dialog with a table in it: the files that are already there.
+pub const DIALOG_WIDE_WIDTH: Pixels = px(680.);
 /// Largest width of a tooltip. Longer text wraps.
 pub const TOOLTIP_MAX_WIDTH: Pixels = px(320.);
 /// Height of a usage meter in the navigation pane and of a progress bar.
@@ -114,15 +126,27 @@ pub const CHEVRON_SIZE: Pixels = px(12.);
 /// Size of caption button glyphs, tab close and other dismiss glyphs.
 pub const DISMISS_GLYPH_SIZE: Pixels = px(10.);
 
+/// From the left edge of a list to its rows and to the first column.
+pub const LIST_MARGIN_START: Pixels = px(4.);
+/// From the rows of a list to its right edge: the scroll bar's lane.
+pub const LIST_MARGIN_END: Pixels = SCROLLBAR_LANE;
+/// Smallest width of the Name column.
+pub const NAME_COLUMN_MIN_WIDTH: Pixels = px(160.);
+/// Smallest width of every other column.
+pub const COLUMN_MIN_WIDTH: Pixels = px(48.);
 /// Width of a scroll bar's lane. All of it takes the pointer.
 pub const SCROLLBAR_LANE: Pixels = px(16.);
-/// Thickness of a scroll bar's thumb.
+/// Thickness of a scroll bar's thumb under the pointer.
 pub const SCROLLBAR_THUMB: Pixels = px(6.);
+/// Thickness of a scroll bar's thumb while nobody uses it.
+pub const SCROLLBAR_THUMB_REST: Pixels = px(2.);
 /// Distance of the thumb from the edge of the pane.
 pub const SCROLLBAR_INSET: Pixels = px(3.);
 /// A thumb never gets shorter than this.
 pub const SCROLLBAR_THUMB_MIN: Pixels = px(30.);
-/// Side of a check box.
+/// Height of a badge.
+pub const BADGE_HEIGHT: Pixels = px(16.);
+/// Side of a check box and of a radio button.
 pub const CHECKBOX_SIZE: Pixels = px(20.);
 /// Width of a switch.
 pub const SWITCH_WIDTH: Pixels = px(40.);

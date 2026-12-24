@@ -44,7 +44,7 @@ pub const COMMAND: Command = Command {
 const LONG: Duration = Duration::from_secs(20);
 
 fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
-    let what = args.word().unwrap_or_default();
+    let what = args.word("what to do")?;
     let command = args.option::<String>("-c")?;
     let size = match args.option::<String>("--size")? {
         None => Size::new(100, 30),
@@ -64,7 +64,11 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
     };
     let (cells, megabytes) = (args.flag("--cells"), args.option("--mb")?.unwrap_or(100));
     let (raw, only) = (args.flag("--raw"), args.option::<String>("--only")?);
-    let wanted = args.word();
+    let wanted = if args.is_empty() {
+        None
+    } else {
+        Some(args.word("a shell")?)
+    };
     args.done()?;
 
     match what.as_str() {
