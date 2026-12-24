@@ -10,7 +10,7 @@ use bex_archive::ExtractOptions;
 use bex_browser::FilesTab;
 use bex_core::{
     Entry, LocalPath, Location,
-    dir::{Dir, ViewOptions},
+    dir::{Dir, SortBy, ViewOptions},
     error::{Error, Result},
     job::Cancel,
 };
