@@ -1,143 +1,10 @@
 //! With a real shell on the Mac, and without one for what the UI sees.
 
-use std::sync::{Condvar as StdCondvar, Mutex as StdMutex};
-
 use super::*;
-use crate::{
-    screen::{Cell, Row},
-    shells::{choose, installed},
-};
-
-/// Counts wakes, and lets a test wait for something.
-#[derive(Clone, Default)]
-struct Wakes(Arc<(StdMutex<usize>, StdCondvar)>);
-
-impl Wakes {
-    fn ring(&self) {
-        *self.0.0.lock().unwrap() += 1;
-        self.0.1.notify_all();
-    }
-
-    fn count(&self) -> usize {
-        *self.0.0.lock().unwrap()
-    }
-
-    /// Draws at every wake until something is so.
-    fn until(&self, session: &Session, what: &str, mut is: impl FnMut(&Session, &Screen) -> bool) {
-        let (mut screen, start) = (Screen::new(), Instant::now());
-        loop {
-            session.take_news();
-            session.update(&mut screen);
-            if is(session, &screen) {
-                return;
-            }
-            let text = screen.text();
-            assert!(
-                start.elapsed() < Duration::from_secs(10),
-                "no {what}:\n{text}"
-            );
-            let count = self.0.0.lock().unwrap();
-            drop(
-                self.0
-                    .1
-                    .wait_timeout(count, Duration::from_millis(20))
-                    .unwrap(),
-            );
-        }
-    }
-}
-
-fn start(command: Option<&str>) -> (Session, Wakes) {
-    let shells = installed();
-    let mut launch = Launch::new(choose(&shells, Some("sh")).unwrap().clone(), None);
-    launch.command = command.map(str::to_owned);
-    launch.environment = vec![("PS1".into(), Some("$ ".into()))];
-    let wakes = Wakes::default();
-    let ring = wakes.clone();
-    let session = Session::start(launch, Size::new(60, 10), Options::default(), move || {
-        ring.ring()
-    });
-    (session, wakes)
-}
+use crate::screen::{Cell, Row};
 
 fn detached(columns: u16, rows: u16) -> Session {
     Session::detached(Size::new(columns, rows), Options::default())
-}
-
-fn text(session: &Session) -> String {
-    let mut screen = Screen::new();
-    session.update(&mut screen);
-    screen.text()
-}
-
-#[test]
-#[cfg(not(windows))]
-fn runs_a_command_to_its_end() {
-    let (session, wakes) = start(Some("printf 'one\\ntwo'; exit 7"));
-    wakes.until(&session, "end", |session, _| {
-        matches!(session.status(), Status::Exited(_))
-    });
-    assert_eq!(session.status(), Status::Exited(7));
-    assert_eq!(text(&session), "one\ntwo");
-    assert!(session.wait_closed(Duration::from_secs(5)));
-    assert_eq!(session.process(), None);
-}
-
-#[test]
-#[cfg(not(windows))]
-fn types_resizes_and_starts_again() {
-    let (session, wakes) = start(None);
-    session.input("stty size\r"); // before it runs
-    wakes.until(&session, "size", |_, screen| {
-        screen.text().contains("10 60")
-    });
-    session.resize(Size::new(70, 12));
-    session.input("sleep 0.1; stty size\r");
-    wakes.until(&session, "new size", |_, screen| {
-        screen.text().contains("12 70")
-    });
-    session.input("sleep 100\r");
-    thread::sleep(Duration::from_millis(100));
-    session.input("\x03");
-    session.input("exit 3\r");
-    wakes.until(&session, "end", |session, _| {
-        session.status() == Status::Exited(3)
-    });
-
-    session.restart();
-    assert_eq!(text(&session), "");
-    session.input("echo again\r");
-    wakes.until(&session, "second run", |_, screen| {
-        screen.text().contains("\nagain") && screen.scroll().above > 0
-    });
-    session.close();
-    assert!(session.wait_closed(Duration::from_secs(5)));
-}
-
-#[test]
-#[cfg(not(windows))]
-fn says_what_is_missing() {
-    let launch = Launch::new(Shell::custom("Gone", "/no/such/shell"), None);
-    let session = Session::start(launch, Size::new(60, 10), Options::default(), || {});
-    assert!(session.wait_closed(Duration::from_secs(5)));
-    let Status::Failed(error) = session.status() else {
-        panic!("{:?}", session.status());
-    };
-    assert_eq!(error.kind(), bex_core::error::ErrorKind::NotFound);
-    assert_eq!(session.shell().program_name(), "shell");
-}
-
-/// The UI isn't woken for output that it hasn't come for yet.
-#[test]
-#[cfg(not(windows))]
-fn a_flood_wakes_once() {
-    let (session, wakes) = start(Some(
-        "i=0; while [ $i -lt 20000 ]; do echo line $i; i=$((i+1)); done",
-    ));
-    assert!(session.wait_closed(Duration::from_secs(20)));
-    // Once for the first output, once for the first news. The end came before anybody asked.
-    assert!(wakes.count() <= 2, "{} wakes", wakes.count());
-    assert!(text(&session).ends_with("line 19999"));
 }
 
 #[test]
@@ -323,21 +190,6 @@ fn finds() {
     session.find("", false);
     session.update(&mut screen);
     assert!((0..4).all(|row| screen.matches(row).next().is_none()) && !screen.has_selection());
-}
-
-/// Programs that draw a frame in one piece are shown in one piece, or after a while if they forget to end it.
-#[test]
-#[cfg(not(windows))]
-fn shows_unfinished_updates_after_a_while() {
-    let (session, wakes) = start(Some("printf 'a\\033[?2026hb'; sleep 1; printf c"));
-    wakes.until(&session, "a alone", |_, screen| screen.text() == "a");
-    let start = Instant::now();
-    wakes.until(&session, "b", |_, screen| screen.text() == "ab");
-    assert!(
-        start.elapsed() < Duration::from_millis(600),
-        "{:?}",
-        start.elapsed()
-    );
 }
 
 #[test]
@@ -539,6 +391,158 @@ fn survives_half_characters_and_scrolled_regions() {
     emulator.feed("abcde漢".as_bytes());
     emulator.select_all();
     assert_eq!(emulator.selected_text().as_deref(), Some("abcde漢"));
+}
+
+/// What happens with a real shell. On Windows `bex-cli term check` does this.
+#[cfg(not(windows))]
+mod with_a_shell {
+    use std::sync::{Condvar as StdCondvar, Mutex as StdMutex};
+
+    use super::*;
+    use crate::shells::{choose, installed};
+
+    /// Counts wakes, and lets a test wait for something.
+    #[derive(Clone, Default)]
+    struct Wakes(Arc<(StdMutex<usize>, StdCondvar)>);
+
+    impl Wakes {
+        fn ring(&self) {
+            *self.0.0.lock().unwrap() += 1;
+            self.0.1.notify_all();
+        }
+
+        fn count(&self) -> usize {
+            *self.0.0.lock().unwrap()
+        }
+
+        /// Draws at every wake until something is so.
+        fn until(
+            &self,
+            session: &Session,
+            what: &str,
+            mut is: impl FnMut(&Session, &Screen) -> bool,
+        ) {
+            let (mut screen, start) = (Screen::new(), Instant::now());
+            loop {
+                session.take_news();
+                session.update(&mut screen);
+                if is(session, &screen) {
+                    return;
+                }
+                let text = screen.text();
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "no {what}:\n{text}"
+                );
+                let count = self.0.0.lock().unwrap();
+                drop(
+                    self.0
+                        .1
+                        .wait_timeout(count, Duration::from_millis(20))
+                        .unwrap(),
+                );
+            }
+        }
+    }
+
+    fn start(command: Option<&str>) -> (Session, Wakes) {
+        let shells = installed();
+        let mut launch = Launch::new(choose(&shells, Some("sh")).unwrap().clone(), None);
+        launch.command = command.map(str::to_owned);
+        launch.environment = vec![("PS1".into(), Some("$ ".into()))];
+        let wakes = Wakes::default();
+        let ring = wakes.clone();
+        let session = Session::start(launch, Size::new(60, 10), Options::default(), move || {
+            ring.ring()
+        });
+        (session, wakes)
+    }
+
+    fn text(session: &Session) -> String {
+        let mut screen = Screen::new();
+        session.update(&mut screen);
+        screen.text()
+    }
+
+    #[test]
+    fn runs_a_command_to_its_end() {
+        let (session, wakes) = start(Some("printf 'one\\ntwo'; exit 7"));
+        wakes.until(&session, "end", |session, _| {
+            matches!(session.status(), Status::Exited(_))
+        });
+        assert_eq!(session.status(), Status::Exited(7));
+        assert_eq!(text(&session), "one\ntwo");
+        assert!(session.wait_closed(Duration::from_secs(5)));
+        assert_eq!(session.process(), None);
+    }
+
+    #[test]
+    fn types_resizes_and_starts_again() {
+        let (session, wakes) = start(None);
+        session.input("stty size\r"); // before it runs
+        wakes.until(&session, "size", |_, screen| {
+            screen.text().contains("10 60")
+        });
+        session.resize(Size::new(70, 12));
+        session.input("sleep 0.1; stty size\r");
+        wakes.until(&session, "new size", |_, screen| {
+            screen.text().contains("12 70")
+        });
+        session.input("sleep 100\r");
+        thread::sleep(Duration::from_millis(100));
+        session.input("\x03");
+        session.input("exit 3\r");
+        wakes.until(&session, "end", |session, _| {
+            session.status() == Status::Exited(3)
+        });
+
+        session.restart();
+        assert_eq!(text(&session), "");
+        session.input("echo again\r");
+        wakes.until(&session, "second run", |_, screen| {
+            screen.text().contains("\nagain") && screen.scroll().above > 0
+        });
+        session.close();
+        assert!(session.wait_closed(Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn says_what_is_missing() {
+        let launch = Launch::new(Shell::custom("Gone", "/no/such/shell"), None);
+        let session = Session::start(launch, Size::new(60, 10), Options::default(), || {});
+        assert!(session.wait_closed(Duration::from_secs(5)));
+        let Status::Failed(error) = session.status() else {
+            panic!("{:?}", session.status());
+        };
+        assert_eq!(error.kind(), bex_core::error::ErrorKind::NotFound);
+        assert_eq!(session.shell().program_name(), "shell");
+    }
+
+    /// The UI isn't woken for output that it hasn't come for yet.
+    #[test]
+    fn a_flood_wakes_once() {
+        let (session, wakes) = start(Some(
+            "i=0; while [ $i -lt 20000 ]; do echo line $i; i=$((i+1)); done",
+        ));
+        assert!(session.wait_closed(Duration::from_secs(20)));
+        // Once for the first output, once for the first news. The end came before anybody asked.
+        assert!(wakes.count() <= 2, "{} wakes", wakes.count());
+        assert!(text(&session).ends_with("line 19999"));
+    }
+
+    /// Programs that draw a frame in one piece are shown in one piece, or after a while if they forget to end it.
+    #[test]
+    fn shows_unfinished_updates_after_a_while() {
+        let (session, wakes) = start(Some("printf 'a\\033[?2026hb'; sleep 1; printf c"));
+        wakes.until(&session, "a alone", |_, screen| screen.text() == "a");
+        let start = Instant::now();
+        wakes.until(&session, "b", |_, screen| screen.text() == "ab");
+        assert!(
+            start.elapsed() < Duration::from_millis(600),
+            "{:?}",
+            start.elapsed()
+        );
+    }
 }
 
 mod whatever_happens {

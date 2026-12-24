@@ -7,7 +7,7 @@ use std::{
     io::{Read, Write},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     thread,
@@ -25,6 +25,7 @@ use crate::{
     palette::Palette,
     pty::{self, Alarm, Woken},
     screen::{Modes, Screen},
+    share::LentDrive,
     shells::{Launch, Shell, ShellKind},
 };
 
@@ -141,6 +142,10 @@ struct Run {
     writer: Worker,
     /// 0 while there is none.
     process: AtomicU32,
+    /// The folder on a share that the shell gets a drive letter for.
+    lends_drive: OnceLock<LocalPath>,
+    /// That letter, known from the first prompt on.
+    drive: OnceLock<Option<LentDrive>>,
     /// Everything of it is gone.
     over: Flag,
 }
@@ -335,10 +340,13 @@ impl Session {
             emulator.scroll(Scroll::Bottom);
             emulator.clear_selection();
         }
-        // Command Prompt doesn't say when a command starts, but it can only be after Enter.
-        if self.shared.launch.shell.kind == ShellKind::Cmd && bytes.contains(&b'\r') {
+        if bytes.contains(&b'\r') {
             self.shared.tell(|state| {
-                if state.activity == Activity::Prompt {
+                // The next prompt may be the one after this command, and what it printed has to stay.
+                state.clearing = None;
+                // Command Prompt doesn't say when a command starts, but it can only be after Enter.
+                let silent = self.shared.launch.shell.kind == ShellKind::Cmd;
+                if silent && state.activity == Activity::Prompt {
                     state.activity = Activity::Running;
                     state.news.activity = true;
                 }
@@ -574,8 +582,20 @@ impl Run {
             typed: Mutex::default(),
             writer: Worker::new("bex-term-write"),
             process: AtomicU32::new(0),
+            lends_drive: OnceLock::new(),
+            drive: OnceLock::new(),
             over: Flag::default(),
         })
+    }
+
+    /// The folder that a shell means, which may call a share by a letter it has only there.
+    fn meant(&self, folder: LocalPath) -> LocalPath {
+        let Some(share) = self.lends_drive.get() else {
+            return folder;
+        };
+        let drive = self.drive.get_or_init(|| LentDrive::find(share, &folder));
+        let meant = drive.as_ref().and_then(|drive| drive.on_share(&folder));
+        meant.unwrap_or(folder)
     }
 
     fn is_closing(&self) -> bool {
@@ -703,6 +723,9 @@ impl Shared {
             };
             start = launch.start();
         }
+        if let Some(folder) = start.lends_drive.take() {
+            let _ = run.lends_drive.set(folder);
+        }
         let pty = match pty::start(&start, size) {
             Ok(pty) => pty,
             Err(e) => return Status::Failed(e),
@@ -765,6 +788,9 @@ impl Shared {
         pty.console.close();
         if !read.wait(LAST_WORDS) {
             log::warn!("the output of a terminal hasn't ended with it");
+        }
+        if let Some(Some(drive)) = run.drive.get() {
+            drive.take_back();
         }
         // Without a code the session doesn't listen any more.
         Status::Exited(code.unwrap_or_default())
@@ -837,7 +863,7 @@ impl Shared {
             self.tell(|state| {
                 // What an earlier shell had to say must not get into the state of the next.
                 if !run.is_closing() {
-                    cleared = self.take_in(state, &mut effects);
+                    cleared = self.take_in(run, state, &mut effects);
                 }
             });
         }
@@ -850,14 +876,14 @@ impl Shared {
     }
 
     /// Returns whether the shell has just emptied its screen for [`Session::clear`].
-    fn take_in(&self, state: &mut State, effects: &mut Effects) -> bool {
+    fn take_in(&self, run: &Run, state: &mut State, effects: &mut Effects) -> bool {
         let shell = &self.launch.shell;
         let mut cleared = false;
         for mark in &effects.marks {
             let activity = state.activity;
             match mark {
                 Mark::Folder(reported) => {
-                    let folder = shell.folder(reported);
+                    let folder = shell.folder(reported).map(|folder| run.meant(folder));
                     if folder.is_some() && state.folder != folder {
                         state.folder = folder;
                         state.news.folder = true;
