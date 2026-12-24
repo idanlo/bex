@@ -191,7 +191,7 @@ pub use command::{
 };
 pub use keymap::context;
 pub use layout::ShellLayout;
-pub use navigation_pane::{NavNode, NavSection};
+pub use navigation_pane::{NavNode, NavSection, place_name};
 pub use overlay::{
     Dialog, DialogAnswer, LazyEntries, Menu, MenuEntry, MenuItem, MenuItemKind, MenuOptions,
     OverlayId, OverlayMotion, OverlayOptions, OverlayStack, Placement, set_double_click_time,

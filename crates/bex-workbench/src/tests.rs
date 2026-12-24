@@ -3162,9 +3162,20 @@ impl NavSection for TestDrives {
             node.detail = Some("886 GB free".into());
             node
         };
+        let away = |letter: char, name: &str| {
+            let mut node = drive(letter, name);
+            node.meter = None;
+            node.detail = Some("Not connected".into());
+            node
+        };
         vec![
             drive('C', "Windows (C:)"),
             drive('P', r"names (\\fileserver.example.com\projects) (P:)"),
+            away('S', r"fdopen (\\10.77.0.1) (S:)"),
+            away(
+                'H',
+                "\u{5E6}\u{5D5}\u{5D5}\u{5EA} \u{5DE}\u{5DB}\u{5D9}\u{5E8}\u{5D5}\u{5EA} (H:)",
+            ),
         ]
     }
     fn set_expanded(&mut self, _: &SharedString, _: bool, _: &mut Window, _: &mut Context<Self>) {}
@@ -3214,6 +3225,49 @@ fn a_drive_never_loses_its_letter(cx: &mut TestAppContext) {
     assert!(letter.right() > row.right() - px(20.), "it uses the room");
     let detail = bounds("nav.drive:P.detail");
     assert!(detail.top() >= letter.bottom(), "below what is seen");
+}
+
+#[gpui::test]
+fn not_connected_is_never_printed_over_the_letter(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::with(&["a"], cx, |cx| {
+        let drives = cx.new(|_| TestDrives);
+        register_nav_section(1, drives, cx);
+    });
+    let rows = [
+        ("nav.drive:S", "nav.drive:S.letter", "nav.drive:S.detail"),
+        ("nav.drive:H", "nav.drive:H.letter", "nav.drive:H.detail"),
+    ];
+    for (width, scale, both) in [
+        (248., 1., true),
+        (248., 1.5, false),
+        (248., 2., false),
+        (480., 2., true),
+        (180., 1., false),
+        (180., 1.5, false),
+        (180., 2.25, false),
+    ] {
+        fixture.cx.update(|_, cx| {
+            ShellLayout::update(cx, |layout| layout.nav_width = px(width));
+            let look = bex_ui::SystemLook {
+                text_scale: scale,
+                ..bex_ui::SystemLook::default()
+            };
+            bex_ui::Theme::set_system(look, cx);
+        });
+        fixture.settle();
+        let mut bounds = |id: &'static str| fixture.cx.debug_bounds(id).expect(id);
+        for (row, letter, detail) in rows {
+            let (row, letter, detail) = (bounds(row), bounds(letter), bounds(detail));
+            let at = format!("{width} wide, text {scale}: {row:?} {letter:?} {detail:?}");
+            assert_eq!(letter.intersect(&row), letter, "{at}");
+            if both {
+                assert!(detail.left() >= letter.right(), "{at}");
+                assert_eq!(detail.intersect(&row), detail, "{at}");
+            } else {
+                assert!(detail.top() >= letter.bottom(), "{at}");
+            }
+        }
+    }
 }
 
 #[gpui::test]

@@ -9,7 +9,7 @@ use bex_ui::{
     TooltipExt as _, TooltipPlacement, TypeExt as _, metrics,
 };
 use gpui::{
-    App, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
+    App, ClickEvent, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
     Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, WeakEntity, Window, canvas, div, point, prelude::FluentBuilder as _, px,
@@ -33,6 +33,9 @@ const HEADER_SPACE: Pixels = px(6.);
 const OVERSCAN: usize = 4;
 /// The pane's height before it was drawn once. Too much is better than a gap in the first frame.
 const ASSUMED_HEIGHT: Pixels = px(1200.);
+/// What the name of a drive keeps, with text of the usual size, before "Not connected" gives way to it: its letter and
+/// the beginning.
+const DRIVE_NAME_MIN: Pixels = px(64.);
 
 /// One row of the navigation pane, with the rows inside it.
 ///
@@ -52,7 +55,7 @@ pub struct NavNode {
     /// The icon. Section headers have none.
     pub icon: Option<IconSource>,
     /// Text at the right end: "71 GB free". Beside a `meter`, which says the same, it is shown only when the whole name
-    /// fits as well.
+    /// fits as well. The other text of a drive, "Not connected", goes when only its letter would be left of the name.
     pub detail: Option<SharedString>,
     /// What a screen reader adds: "71 GB free of 476 GB, 85% used". Also the row's tooltip, before the `source`.
     pub description: Option<SharedString>,
@@ -657,39 +660,28 @@ impl NavigationPane {
                 ))
             });
 
-        let label = match letter_in(&node.name) {
-            // People know a drive by its letter, so that is never what a long name loses.
-            Some(letter) => {
-                let part = |part: &str| Label::new(part.to_owned());
-                div()
-                    .flex()
-                    .child(part(&node.name[..letter.start]))
-                    .child(
-                        div()
-                            .debug_selector(|| format!("{}.letter", node.id))
-                            .flex_none()
-                            .whitespace_nowrap()
-                            .child(node.name[letter.clone()].to_owned()),
-                    )
-                    .child(part(&node.name[letter.end..]))
-            }
-            None => div().child(Label::new(node.name.clone())),
-        };
+        let is_drive = letter_in(&node.name).is_some();
+        let label = place_name(&node.id, &node.name);
         let name = div()
             .flex()
             .items_center()
             .gap(metrics::SPACE_S)
             .map(|line| {
                 let label = label.min_w_0();
-                if node.meter.is_none() {
-                    return line.child(label.flex_1());
-                }
-                // The meter shows the free space too, so its text goes before the name is cut: it wraps, and the second
-                // line is not seen.
+                // The meter shows the free space too, so its text goes before the name is cut. The icon shows that a
+                // drive is not connected, so that text goes before the letter has no room.
+                let label = match node.meter {
+                    Some(_) => label.flex_auto(),
+                    None if is_drive => label
+                        .flex_auto()
+                        .flex_basis(DRIVE_NAME_MIN * theme.fonts.scale),
+                    None => return line.child(label.flex_1()),
+                };
+                // What has no room wraps, and the second line is not seen.
                 line.flex_wrap()
                     .h(LIST.scaled(theme.fonts.scale).line_height)
                     .overflow_hidden()
-                    .child(label.flex_auto())
+                    .child(label)
             })
             .when_some(node.detail.clone(), |line, detail| {
                 line.child(
@@ -706,7 +698,9 @@ impl NavigationPane {
             Some(source) => format!("{}, {}", node.name, uncapitalized(source)).into(),
             None => node.name.clone(),
         };
-        let tip: Vec<&str> = [&node.description, &node.source]
+        // The name of a drive is often cut.
+        let whole = is_drive.then_some(&node.name);
+        let tip: Vec<&str> = [whole, node.description.as_ref(), node.source.as_ref()]
             .into_iter()
             .flatten()
             .map(SharedString::as_ref)
@@ -975,6 +969,26 @@ fn letter_in(name: &str) -> Option<Range<usize>> {
             && rest.next() == Some(')')
     })?;
     Some(start..start + " (P:)".len())
+}
+
+/// The name of a place on one line, shortened where it is longer. People know a drive by its letter, so that is never what
+/// a long name loses. `id` is that of the control it is in.
+pub fn place_name(id: &SharedString, name: &SharedString) -> Div {
+    let Some(letter) = letter_in(name) else {
+        return div().child(Label::new(name.clone()));
+    };
+    let part = |part: &str| Label::new(part.to_owned());
+    div()
+        .flex()
+        .child(part(&name[..letter.start]))
+        .child(
+            div()
+                .debug_selector(|| format!("{id}.letter"))
+                .flex_none()
+                .whitespace_nowrap()
+                .child(name[letter.clone()].to_owned()),
+        )
+        .child(part(&name[letter.end..]))
 }
 
 /// What was typed to find a name. After a second without typing it starts over.

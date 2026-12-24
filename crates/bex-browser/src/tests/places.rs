@@ -4,13 +4,14 @@ use std::collections::HashMap;
 
 use bex_core::{Location, dir::Notice, error::Result, path::LocalPath};
 use bex_platform::{
-    Changed, Drive, DriveKind, KnownFolder, OutsidePins, PinSource, PinsVersion, Places,
+    Changed, Drive, DriveKind, IconOf, KnownFolder, OutsidePins, PinSource, PinsVersion, Places,
     Registration, Reply, VolumeInfo, WatchEvent, Watcher,
 };
+use bex_ui::IconSource;
 use parking_lot::Mutex;
 
 use super::*;
-use crate::tips::Part;
+use crate::{shared::Shared, tips::Part};
 
 type OnEvent = Arc<dyn Fn(WatchEvent) + Send + Sync>;
 
@@ -70,6 +71,7 @@ impl Watching {
 /// The drives that the test says there are.
 #[derive(Clone, Default)]
 pub(super) struct Drives {
+    /// A small letter: Windows remembers the drive, and it is not connected.
     letters: Arc<Mutex<Vec<char>>>,
     /// Of 100 GB, on each of them. `None`: they don't answer.
     free: Arc<Mutex<Option<u64>>>,
@@ -95,15 +97,19 @@ impl Places for Drives {
 
     fn drives(&self) -> Vec<Drive> {
         let drive = |letter: &char| Drive {
-            root: LocalPath::parse(&format!(r"{letter}:\")).expect("a path"),
-            kind: match letter {
+            root: LocalPath::parse(&format!(r"{}:\", letter.to_ascii_uppercase())).expect("a path"),
+            kind: match letter.to_ascii_uppercase() {
                 'E' => DriveKind::Removable,
-                'N' => DriveKind::Network,
+                'N' | 'L' => DriveKind::Network,
                 _ => DriveKind::Fixed,
             },
-            remote: None,
+            remote: letter.eq_ignore_ascii_case(&'L').then(|| {
+                let share =
+                    r"\\fileserver.example.com\projects\2026\north\\u{5E6}\u{5D5}\u{5D5}\u{5EA}";
+                LocalPath::parse(share).expect("a path")
+            }),
             label: None,
-            connected: true,
+            connected: letter.is_ascii_uppercase(),
         };
         self.letters.lock().iter().map(drive).collect()
     }
@@ -587,6 +593,98 @@ fn a_network_drive_on_home_can_be_disconnected(cx: &mut TestAppContext) {
     f.keys("escape");
     f.press("home.drive:D", MouseButton::Right);
     assert!(f.shows("menu.open") && !f.shows("menu.disconnect"));
+}
+
+#[test]
+fn a_refused_sign_in_is_told_in_plain_words() {
+    let refused = |code, text| {
+        crate::network::why(&bex_core::error::Error::from_windows(code).with_text(text))
+    };
+    assert_eq!(
+        refused(1326, "The user name or password is incorrect."),
+        "Windows says: The user name or password is incorrect. (0x8007052E)"
+    );
+    let other_user = refused(1219, "Multiple connections to a server");
+    assert!(
+        other_user
+            .starts_with("This PC is already connected to that server with another user name"),
+        "{other_user}"
+    );
+}
+
+/// Which picture an icon shows.
+fn id_of(icon: IconSource) -> gpui::ImageId {
+    match icon {
+        IconSource::Image(image) => image.id,
+        IconSource::Glyph(name) => panic!("{name:?} instead of a picture"),
+    }
+}
+
+#[gpui::test]
+fn a_drive_that_is_connected_is_no_longer_crossed_out(cx: &mut TestAppContext) {
+    let (mut f, drives) = home(cx);
+    // Windows' picture of a network drive, and the one of a drive that is not connected.
+    let picture = |f: &mut Fixture, connected| {
+        let source = f.cx.update(|_, cx| {
+            let shared = Shared::of(cx);
+            let (icons, places) = (shared.icons.clone(), shared.places.clone());
+            let size = (16. * places.read(cx).scale()).round() as u32;
+            let of = IconOf::NetworkDrive { connected };
+            icons.update(cx, |icons, _| icons.get(of, size)).source()
+        });
+        id_of(source)
+    };
+    let icon = |f: &mut Fixture| id_of(f.tab.read_with(&f.cx, |tab, cx| tab.icon(cx)));
+    let nothing = picture(&mut f, true);
+    let (mut plain, mut crossed_out) = (nothing, nothing);
+    for _ in 0..4000 {
+        (plain, crossed_out) = (picture(&mut f, true), picture(&mut f, false));
+        if plain != nothing && crossed_out != nothing {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+        f.settle();
+    }
+    assert!(plain != nothing && crossed_out != nothing && plain != crossed_out);
+    drives.set("CDl");
+    f.until("the drive is there", |_| true);
+    let tab = f.tab.clone();
+    let go = |f: &mut Fixture, to: &str| {
+        let to = at(to);
+        f.cx.update(|_, cx| tab.update(cx, |tab, cx| tab.go(to, None, cx)));
+        f.settle();
+    };
+    go(&mut f, r"L:\");
+    assert_eq!(icon(&mut f), crossed_out);
+    drives.set("CDL");
+    f.until("the drive is connected", |_| true);
+    assert_eq!(icon(&mut f), plain);
+    // Its folders look like folders, whatever their server says.
+    go(&mut f, r"L:\team");
+    assert_ne!(icon(&mut f), plain);
+}
+
+#[gpui::test]
+fn a_long_name_on_home_keeps_the_letter_of_its_drive(cx: &mut TestAppContext) {
+    let (mut f, drives) = home(cx);
+    drives.set("CDl");
+    f.until("the drive is there", |_| true);
+    for scale in [1., 1.5, 2.25] {
+        f.cx.update(|_, cx| {
+            let look = bex_ui::SystemLook {
+                text_scale: scale,
+                ..bex_ui::SystemLook::default()
+            };
+            bex_ui::Theme::set_system(look, cx);
+        });
+        f.settle();
+        f.settle();
+        let tile = f.cx.debug_bounds("home.drive:L").expect("a tile");
+        let letter = f.cx.debug_bounds("home.drive:L.letter").expect("a letter");
+        assert!(letter.size.width > px(0.));
+        assert_eq!(letter.intersect(&tile), letter, "text {scale}");
+        assert!(letter.right() > tile.right() - px(20.), "it uses the room");
+    }
 }
 
 #[gpui::test]
