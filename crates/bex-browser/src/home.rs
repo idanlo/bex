@@ -789,7 +789,7 @@ fn tile(
                         .when(gone, |name| {
                             name.text_color(colors.text_fill_color_disabled)
                         })
-                        .child(Label::new(pinned.name.clone())),
+                        .child(place_name(&thing.id(), &pinned.name)), // it can be a drive
                 )
                 .child(secondary(match gone {
                     true => "Not available".into(),

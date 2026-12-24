@@ -669,6 +669,19 @@ fn a_long_name_on_home_keeps_the_letter_of_its_drive(cx: &mut TestAppContext) {
     let (mut f, drives) = home(cx);
     drives.set("CDl");
     f.until("the drive is there", |_| true);
+    let pinned = f.cx.update(|_, cx| {
+        let drive = at(r"L:\");
+        crate::pins::set_pinned(&drive, true, cx);
+        let pins = Shared::of(cx).places.read(cx).pinned();
+        let pin = pins.iter().find(|pin| pin.location.is_same(&drive));
+        format!("home.pinned:{}", pin.expect("a pin").id)
+    });
+    let pinned_letter = format!("{pinned}.letter");
+    // GPUI wants names that stay.
+    let tiles: [(&'static str, &'static str); 2] = [
+        ("home.drive:L", "home.drive:L.letter"),
+        (pinned.leak(), pinned_letter.leak()),
+    ];
     for scale in [1., 1.5, 2.25] {
         f.cx.update(|_, cx| {
             let look = bex_ui::SystemLook {
@@ -679,11 +692,13 @@ fn a_long_name_on_home_keeps_the_letter_of_its_drive(cx: &mut TestAppContext) {
         });
         f.settle();
         f.settle();
-        let tile = f.cx.debug_bounds("home.drive:L").expect("a tile");
-        let letter = f.cx.debug_bounds("home.drive:L.letter").expect("a letter");
-        assert!(letter.size.width > px(0.));
-        assert_eq!(letter.intersect(&tile), letter, "text {scale}");
-        assert!(letter.right() > tile.right() - px(20.), "it uses the room");
+        for (tile, letter) in tiles {
+            let tile = f.cx.debug_bounds(tile).expect("a tile");
+            let letter = f.cx.debug_bounds(letter).expect("a letter");
+            assert!(letter.size.width > px(0.));
+            assert_eq!(letter.intersect(&tile), letter, "text {scale}");
+            assert!(letter.right() > tile.right() - px(20.), "it uses the room");
+        }
     }
 }
 
