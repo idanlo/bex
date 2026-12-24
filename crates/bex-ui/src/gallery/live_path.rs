@@ -30,14 +30,14 @@ impl LivePath {
         let bars = ["wide", "narrow"].map(|name| {
             let bar = cx.new(|cx| {
                 let mut bar = BreadcrumbBar::new(format!("gallery.live.path.{name}"));
-                bar.set_crumbs(PATH.map(Breadcrumb::new).to_vec(), window, cx);
+                bar.set_crumbs(PATH.map(Breadcrumb::new).to_vec(), cx);
                 bar
             });
             cx.subscribe_in(&bar, window, |this, bar, event, window, cx| {
                 this.said = match event {
                     BreadcrumbEvent::Open { index, event } => {
                         let crumbs = PATH[..=*index].iter().copied().map(Breadcrumb::new);
-                        bar.update(cx, |bar, cx| bar.set_crumbs(crumbs.collect(), window, cx));
+                        bar.update(cx, |bar, cx| bar.set_crumbs(crumbs.collect(), cx));
                         format!("Open {index}, Ctrl {}", event.modifiers().control)
                     }
                     BreadcrumbEvent::Menu { index, press } => {
@@ -52,7 +52,7 @@ impl LivePath {
                     }
                     BreadcrumbEvent::Edit => {
                         bar.update(cx, |bar, cx| {
-                            bar.set_crumbs(PATH.map(Breadcrumb::new).to_vec(), window, cx);
+                            bar.set_crumbs(PATH.map(Breadcrumb::new).to_vec(), cx);
                         });
                         "Edit".to_owned()
                     }

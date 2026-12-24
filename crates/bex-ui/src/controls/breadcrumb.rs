@@ -135,18 +135,12 @@ impl BreadcrumbBar {
     }
 
     /// The folders from the outermost to the one the person is in.
-    pub fn set_crumbs(&mut self, crumbs: Vec<Breadcrumb>, window: &Window, cx: &mut Context<Self>) {
+    pub fn set_crumbs(&mut self, crumbs: Vec<Breadcrumb>, cx: &mut Context<Self>) {
         if self.crumbs == crumbs {
             return;
         }
         self.crumbs = crumbs;
         self.open_menu = None;
-        // The next visit with the keyboard starts at the folder that is open.
-        if let Some(last) = self.crumbs.len().checked_sub(1)
-            && !self.roving.contains_focus(window)
-        {
-            self.roving.set_current(&self.part_id(Part::Crumb(last)));
-        }
         cx.notify();
     }
 
@@ -373,6 +367,11 @@ impl BreadcrumbBar {
         }
         let ids: Vec<_> = parts.into_iter().map(|part| self.part_id(part)).collect();
         self.roving.set_items(ids, window, cx);
+        // Each visit with the keyboard starts at the folder that is open.
+        if let Some(last) = self.crumbs.len().checked_sub(1) {
+            self.roving
+                .rest_on(&self.part_id(Part::Crumb(last)), window);
+        }
 
         let hidden = shown.start;
         let hidden_open = self.open_menu == Some(BreadcrumbMenu::Hidden);
@@ -553,7 +552,7 @@ mod tests {
             .detach();
             bar.update(cx, |bar, cx| {
                 let crumbs = ["This PC", "Local Disk (C:)", "Users", "sam"].map(Breadcrumb::new);
-                bar.set_crumbs(crumbs.to_vec(), window, cx);
+                bar.set_crumbs(crumbs.to_vec(), cx);
             });
         });
         settle(&mut cx);
@@ -572,11 +571,17 @@ mod tests {
             window.focus(&handle, cx);
         });
         settle(&mut cx);
-        for key in ["home", "enter", "right", "enter", "right", "down", "menu"] {
+        // It starts at the folder that is open.
+        for key in [
+            "enter", "home", "enter", "right", "enter", "right", "down", "menu",
+        ] {
             cx.simulate_keystrokes(key);
             settle(&mut cx);
         }
-        assert_eq!(take(), ["open 0", "menu 0", "menu 1", "context Some(1)"]);
+        assert_eq!(
+            take(),
+            ["open 3", "open 0", "menu 0", "menu 1", "context Some(1)"]
+        );
 
         // Without room the first ones go behind a button, and the last one stays.
         cx.simulate_resize(size(px(130.), px(100.)));

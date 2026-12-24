@@ -148,7 +148,7 @@ impl RenderOnce for Checkbox {
                 Toggled::Mixed => square.child(div().w(px(8.)).h(px(1.)).bg(glyph)),
             });
 
-        div()
+        let line = div()
             .control(self.id, Role::CheckBox, self.name.clone())
             .aria_toggled(self.value)
             .group(group)
@@ -175,7 +175,10 @@ impl RenderOnce for Checkbox {
             .when_some(
                 self.on_change.filter(|_| !self.disabled),
                 |line, on_change| line.on_click(move |_, window, cx| on_change(next, window, cx)),
-            )
+            );
+        // In a column this wrapper is as wide as the column. The box and its text, which take the click and the ring, are
+        // not.
+        div().flex().flex_none().child(line)
     }
 }
 

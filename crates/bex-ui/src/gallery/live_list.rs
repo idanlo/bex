@@ -162,6 +162,8 @@ impl Render for LiveList {
         let this = cx.weak_entity();
         let width = self.header.read(cx).row_width();
         let base = self.rows.0.borrow().base_handle.clone();
+        let wide = width + metrics::LIST_MARGIN_START + metrics::LIST_MARGIN_END
+            > base.bounds().size.width;
         div()
             .flex()
             .flex_col()
@@ -188,9 +190,7 @@ impl Render for LiveList {
                                 })
                                 .size_full()
                                 // The last row ends above the bar.
-                                .when(base.max_offset().x > px(0.), |list| {
-                                    list.pb(metrics::SCROLLBAR_LANE)
-                                })
+                                .when(wide, |list| list.pb(metrics::SCROLLBAR_LANE))
                                 .with_horizontal_sizing_behavior(
                                     ListHorizontalSizingBehavior::Unconstrained,
                                 )
