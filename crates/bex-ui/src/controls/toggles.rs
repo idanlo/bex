@@ -3,20 +3,64 @@
 use std::rc::Rc;
 
 use gpui::{
-    Animation, AnimationExt as _, App, ElementId, FocusHandle, InteractiveElement as _,
+    Animation, AnimationExt as _, App, ElementId, FocusHandle, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Toggled, Window, div,
-    prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, Styled, Toggled, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::{
-    ActiveTheme as _, ControlExt as _, FocusExt as _, Icon, IconName, TypeExt as _,
+    ActiveTheme as _, Colors, ControlExt as _, FocusExt as _, Icon, IconName, TypeExt as _,
     focus_ring_shadows, metrics, motion,
 };
 
-use super::{ShowAs, reachable, room_for_ring};
+use super::{CHOICE, ShowAs, reachable, room_for_ring};
 
 type ChangeHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
+/// The fills of a check box, a radio button and a switch. WinUI has the same ones for all three.
+pub(super) struct Fills {
+    pub(super) rest: Hsla,
+    pub(super) hover: Hsla,
+    pub(super) pressed: Hsla,
+    pub(super) border: Hsla,
+}
+
+impl Fills {
+    pub(super) fn of(on: bool, disabled: bool, colors: &Colors) -> Self {
+        let none = colors.subtle_fill_color_transparent;
+        let all = |fill: Hsla, border: Hsla| Self {
+            rest: fill,
+            hover: fill,
+            pressed: fill,
+            border,
+        };
+        match (disabled, on) {
+            (true, true) => all(colors.accent_fill_color_disabled, none),
+            (true, false) => all(none, colors.control_strong_stroke_color_disabled),
+            (false, true) => Self {
+                rest: colors.accent_fill_color_default,
+                hover: colors.accent_fill_color_secondary,
+                pressed: colors.accent_fill_color_tertiary,
+                border: none,
+            },
+            (false, false) => Self {
+                rest: colors.control_alt_fill_color_secondary,
+                hover: colors.control_alt_fill_color_tertiary,
+                pressed: colors.control_alt_fill_color_quarternary,
+                border: colors.control_strong_stroke_color_default,
+            },
+        }
+    }
+
+    /// The fill of a control that is drawn in one state for the gallery.
+    pub(super) fn shown(&self, state: ShowAs) -> Hsla {
+        match state {
+            ShowAs::Hovered => self.hover,
+            ShowAs::Pressed => self.pressed,
+            ShowAs::Live | ShowAs::Focused => self.rest,
+        }
+    }
+}
 
 /// A choice that takes effect with the rest of a dialog: "Do this for all conflicts".
 ///
@@ -80,7 +124,7 @@ impl Checkbox {
         self
     }
 
-    /// Called with what the value should become: a click on the box or its text, Space, Enter.
+    /// Called with what the value should become: a click on the box or its text, Space, and Enter outside a dialog.
     pub fn on_change(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
         self.on_change = Some(Rc::new(handler));
         self
@@ -95,39 +139,15 @@ impl RenderOnce for Checkbox {
         let next = self.value != Toggled::True;
         let group = SharedString::from(format!("{}.group", self.id));
         let focus_handle = reachable(self.focus_handle, self.disabled, window);
-        let (fill, hover, border, glyph) = if self.disabled {
-            let fill = if on {
-                colors.accent_fill_color_disabled
-            } else {
-                colors.subtle_fill_color_transparent
-            };
-            let border = if on {
-                colors.subtle_fill_color_transparent
-            } else {
-                colors.control_strong_stroke_color_disabled
-            };
-            (
-                fill,
-                fill,
-                border,
-                colors.text_on_accent_fill_color_disabled,
-            )
-        } else if on {
-            (
-                colors.accent_fill_color_default,
-                colors.accent_fill_color_secondary,
-                colors.subtle_fill_color_transparent,
-                colors.text_on_accent_fill_color_primary,
-            )
+        let fills = Fills::of(on, self.disabled, &colors);
+        let glyph = if self.disabled {
+            colors.text_on_accent_fill_color_disabled
         } else {
-            (
-                colors.control_alt_fill_color_secondary,
-                colors.control_alt_fill_color_tertiary,
-                colors.control_strong_stroke_color_default,
-                colors.text_on_accent_fill_color_primary,
-            )
+            colors.text_on_accent_fill_color_primary
         };
+        let glyph_pressed = colors.text_on_accent_fill_color_secondary;
         let square = div()
+            .id("box")
             .flex()
             .flex_none()
             .items_center()
@@ -135,13 +155,20 @@ impl RenderOnce for Checkbox {
             .size(metrics::CHECKBOX_SIZE)
             .rounded(metrics::CONTROL_CORNER_RADIUS)
             .border_1()
-            .border_color(border)
-            .bg(fill)
-            .text_color(glyph)
-            .when(!self.disabled, |square| {
-                square.group_hover(group.clone(), |style| style.bg(hover))
+            .border_color(fills.border)
+            .bg(fills.shown(self.show_as))
+            .text_color(if self.show_as == ShowAs::Pressed {
+                glyph_pressed
+            } else {
+                glyph
             })
-            .when(self.show_as == ShowAs::Hovered, |square| square.bg(hover))
+            .when(!self.disabled, |square| {
+                square
+                    .group_hover(group.clone(), |style| style.bg(fills.hover))
+                    .group_active(group.clone(), |style| {
+                        style.bg(fills.pressed).text_color(glyph_pressed)
+                    })
+            })
             .map(|square| match self.value {
                 Toggled::False => square,
                 Toggled::True => square.child(Icon::new(IconName::Check).size(px(12.))),
@@ -151,6 +178,7 @@ impl RenderOnce for Checkbox {
         let line = div()
             .control(self.id, Role::CheckBox, self.name.clone())
             .aria_toggled(self.value)
+            .key_context(CHOICE)
             .group(group)
             .flex()
             .flex_none()
@@ -268,31 +296,12 @@ impl RenderOnce for Switch {
             (knob.changes, knob.slides)
         });
 
-        let (fill, hover, border, knob_color) = match (self.disabled, on) {
-            (true, true) => (
-                colors.accent_fill_color_disabled,
-                colors.accent_fill_color_disabled,
-                colors.subtle_fill_color_transparent,
-                colors.text_on_accent_fill_color_disabled,
-            ),
-            (true, false) => (
-                colors.subtle_fill_color_transparent,
-                colors.subtle_fill_color_transparent,
-                colors.control_strong_stroke_color_disabled,
-                colors.text_fill_color_disabled,
-            ),
-            (false, true) => (
-                colors.accent_fill_color_default,
-                colors.accent_fill_color_secondary,
-                colors.subtle_fill_color_transparent,
-                colors.text_on_accent_fill_color_primary,
-            ),
-            (false, false) => (
-                colors.control_alt_fill_color_secondary,
-                colors.control_alt_fill_color_tertiary,
-                colors.control_strong_stroke_color_default,
-                colors.text_fill_color_secondary,
-            ),
+        let fills = Fills::of(on, self.disabled, &colors);
+        let knob_color = match (self.disabled, on) {
+            (true, true) => colors.text_on_accent_fill_color_disabled,
+            (true, false) => colors.text_fill_color_disabled,
+            (false, true) => colors.text_on_accent_fill_color_primary,
+            (false, false) => colors.text_fill_color_secondary,
         };
         // Both ends keep the knob the same distance from the edge, 4 px with the border.
         let (off_at, on_at) = (
@@ -303,14 +312,13 @@ impl RenderOnce for Switch {
         let group = SharedString::from(format!("{}.group", self.id));
         let live = !self.disabled && self.show_as == ShowAs::Live;
         // WinUI's sizes: the knob grows under the pointer and stretches when pressed, away from the edge it is at.
-        let grown = move |style: StyleRefinement, width: f32| {
+        fn grown<S: Styled>(knob: S, width: f32, on: bool) -> S {
             let more = px(width) - metrics::SWITCH_KNOB;
-            style
-                .w(px(width))
+            knob.w(px(width))
                 .h(px(14.))
                 .top(px(2.))
                 .ml(if on { px(1.) - more } else { px(-1.) })
-        };
+        }
         let circle = div()
             .id("knob")
             .absolute()
@@ -318,9 +326,14 @@ impl RenderOnce for Switch {
             .size(metrics::SWITCH_KNOB)
             .rounded_full()
             .bg(knob_color)
+            .map(|knob| match self.show_as {
+                ShowAs::Hovered => grown(knob, 14., on),
+                ShowAs::Pressed => grown(knob, 17., on),
+                ShowAs::Live | ShowAs::Focused => knob,
+            })
             .when(live, |knob| {
-                knob.group_hover(group.clone(), move |style| grown(style, 14.))
-                    .group_active(group.clone(), move |style| grown(style, 17.))
+                knob.group_hover(group.clone(), |style| grown(style, 14., on))
+                    .group_active(group.clone(), |style| grown(style, 17., on))
             });
         let circle = if slides {
             circle
@@ -337,6 +350,7 @@ impl RenderOnce for Switch {
         div()
             .control(self.id, Role::Switch, self.name)
             .aria_toggled(Toggled::from(on))
+            .key_context(CHOICE)
             .group(group)
             .relative()
             .flex_none()
@@ -344,12 +358,13 @@ impl RenderOnce for Switch {
             .h(metrics::SWITCH_HEIGHT)
             .rounded(metrics::SWITCH_HEIGHT / 2.)
             .border_1()
-            .border_color(border)
-            .bg(fill)
+            .border_color(fills.border)
+            .bg(fills.shown(self.show_as))
             .when(!self.disabled, |switch| {
-                switch.hover(|style| style.bg(hover))
+                switch
+                    .hover(|style| style.bg(fills.hover))
+                    .active(|style| style.bg(fills.pressed))
             })
-            .when(self.show_as == ShowAs::Hovered, |switch| switch.bg(hover))
             .when(self.disabled, |switch| switch.aria_disabled(true))
             .when_some(focus_handle, |switch, handle| switch.track_focus(&handle))
             .focus_ring(&theme)

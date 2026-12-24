@@ -6,7 +6,7 @@ use gpui::{
     div, prelude::FluentBuilder as _, px,
 };
 
-use super::{ShowAs, reachable, room_for_ring};
+use super::{CHOICE, ShowAs, reachable, room_for_ring, toggles::Fills};
 use crate::{
     ActiveTheme as _, ControlExt as _, FocusExt as _, TypeExt as _, focus_ring_shadows, metrics,
 };
@@ -124,28 +124,7 @@ impl RenderOnce for RadioGroup {
             .map(|(index, (id, name, show_as))| {
                 let on = selected == Some(index);
                 let group = SharedString::from(format!("{id}.group"));
-                let (fill, hover, border) = match (self.disabled, on) {
-                    (true, true) => (
-                        colors.accent_fill_color_disabled,
-                        colors.accent_fill_color_disabled,
-                        colors.subtle_fill_color_transparent,
-                    ),
-                    (true, false) => (
-                        colors.subtle_fill_color_transparent,
-                        colors.subtle_fill_color_transparent,
-                        colors.control_strong_stroke_color_disabled,
-                    ),
-                    (false, true) => (
-                        colors.accent_fill_color_default,
-                        colors.accent_fill_color_secondary,
-                        colors.subtle_fill_color_transparent,
-                    ),
-                    (false, false) => (
-                        colors.control_alt_fill_color_secondary,
-                        colors.control_alt_fill_color_tertiary,
-                        colors.control_strong_stroke_color_default,
-                    ),
-                };
+                let fills = Fills::of(on, self.disabled, &colors);
                 let dot = if self.disabled {
                     colors.text_on_accent_fill_color_disabled
                 } else {
@@ -158,6 +137,7 @@ impl RenderOnce for RadioGroup {
                     _ => px(12.),
                 };
                 let circle = div()
+                    .id("circle")
                     .flex()
                     .flex_none()
                     .items_center()
@@ -165,14 +145,12 @@ impl RenderOnce for RadioGroup {
                     .size(metrics::CHECKBOX_SIZE)
                     .rounded_full()
                     .border_1()
-                    .border_color(border)
-                    .bg(if show_as == ShowAs::Hovered {
-                        hover
-                    } else {
-                        fill
-                    })
+                    .border_color(fills.border)
+                    .bg(fills.shown(show_as))
                     .when(!self.disabled, |circle| {
-                        circle.group_hover(group.clone(), |style| style.bg(hover))
+                        circle
+                            .group_hover(group.clone(), |style| style.bg(fills.hover))
+                            .group_active(group.clone(), |style| style.bg(fills.pressed))
                     })
                     .when(on, |circle| {
                         circle.child(div().id("dot").size(dot_size).rounded_full().bg(dot).when(
@@ -221,6 +199,7 @@ impl RenderOnce for RadioGroup {
             .collect::<Vec<_>>();
         div()
             .control(self.id, Role::RadioGroup, self.name)
+            .key_context(CHOICE)
             .flex()
             .flex_col()
             .items_start()
