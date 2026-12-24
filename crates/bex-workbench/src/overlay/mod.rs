@@ -25,7 +25,10 @@ pub use dialog::{Dialog, DialogAnswer, show_dialog};
 pub(crate) use menu::present as present_menu;
 pub use menu::{LazyEntries, Menu, MenuEntry, MenuItem, MenuItemKind, MenuOptions, show_menu};
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 use bex_ui::{
     ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, Elevation, MenuKey, TooltipLayer, metrics,
@@ -200,6 +203,9 @@ struct Layer {
     return_to: Option<FocusHandle>,
     /// A key opened it, so it does not fade in.
     at_once: bool,
+    /// Until then a press can be the second one of a double click whose first one opened this question. Nobody has read it
+    /// yet, so such a press answers nothing.
+    unread_until: Option<Instant>,
     entrance: Entrance,
     /// Where it was drawn last.
     drawn_at: BoundsProbe,
@@ -237,6 +243,9 @@ pub struct OverlayStack {
     layers: Vec<Layer>,
     next_id: usize,
     repeat: Option<Repeat>,
+    /// Until then the second press of a double click can belong to a first one that answered a question. It would open what
+    /// happens to be behind the button.
+    answered_until: Option<Instant>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -246,6 +255,18 @@ struct Stacks {
     window_closed: Option<Subscription>,
 }
 impl Global for Stacks {}
+
+/// How far apart two clicks may be to make a double click.
+#[derive(Clone, Copy, Default)]
+struct DoubleClickTime(Duration);
+impl Global for DoubleClickTime {}
+
+/// Says how far apart two clicks may be to make a double click. For that long a question doesn't listen to the pointer after
+/// a click opened it, or the second half of a double click would answer what nobody has read. Without this call it listens
+/// at once.
+pub fn set_double_click_time(time: Duration, cx: &mut App) {
+    cx.set_global(DoubleClickTime(time));
+}
 
 /// Opens `view` above the window and gives it the keyboard, unless `options` say otherwise.
 pub fn show_overlay<V: ManagedView>(
@@ -289,6 +310,7 @@ impl OverlayStack {
             layers: Vec::new(),
             next_id: 0,
             repeat: None,
+            answered_until: None,
             _subscriptions: [
                 cx.observe_window_activation(window, |stack, window, cx| {
                     if !window.is_window_active() {
@@ -329,7 +351,9 @@ impl OverlayStack {
             return_to = window.focused(cx);
             window.focus(&focus, cx);
         }
-        let at_once = options.motion == OverlayMotion::Dialog && window.last_input_was_keyboard();
+        let is_question = options.motion == OverlayMotion::Dialog;
+        let at_once = is_question && window.last_input_was_keyboard();
+        let unread_until = (is_question && !at_once).then(|| Self::double_click_over(cx));
         self.layers.push(Layer {
             id,
             focus,
@@ -339,6 +363,7 @@ impl OverlayStack {
             container: cx.focus_handle(),
             return_to,
             at_once,
+            unread_until,
             entrance: if at_once {
                 Entrance::complete()
             } else {
@@ -350,6 +375,12 @@ impl OverlayStack {
         });
         cx.notify();
         id
+    }
+
+    /// When a double click that begins now is over at the latest.
+    fn double_click_over(cx: &App) -> Instant {
+        let time = cx.try_global::<DoubleClickTime>().copied();
+        cx.background_executor().now() + time.unwrap_or_default().0
     }
 
     /// Closes one overlay at once and gives the keyboard back.
@@ -523,6 +554,9 @@ impl OverlayStack {
             OverlayMotion::Menu => Some(motion::DURATION_MENU_OUT),
             OverlayMotion::Dialog => Some(motion::DURATION_DIALOG_OUT),
         };
+        if self.layers[index].options.motion == OverlayMotion::Dialog && reason == Reason::Fades {
+            self.answered_until = Some(Self::double_click_over(cx));
+        }
         let layer = &mut self.layers[index];
         // Someone else may have taken the keyboard on purpose since then. Leave it there.
         let had_focus = layer.container.contains_focused(window, cx)
@@ -823,6 +857,39 @@ impl OverlayStack {
         .size_0()
     }
 
+    /// Keeps a press from a question that opened a moment ago, and from what is behind one that was just answered: see
+    /// [`Layer::unread_until`] and [`OverlayStack::answered_until`].
+    fn catch_press(cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let stack = cx.weak_entity();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                window.on_mouse_event(move |press: &MouseDownEvent, phase, window, cx| {
+                    let now = cx.background_executor().now();
+                    let is_early = |stack: &Self| {
+                        let top = stack.layers.iter().rfind(|layer| !layer.closing);
+                        let unread_until = top.and_then(|layer| layer.unread_until);
+                        let answered_until = stack.answered_until.filter(|_| press.click_count > 1);
+                        [unread_until, answered_until]
+                            .into_iter()
+                            .flatten()
+                            .any(|until| now < until)
+                    };
+                    if phase == DispatchPhase::Capture
+                        && stack
+                            .read_with(cx, |stack, _| is_early(stack))
+                            .unwrap_or(false)
+                    {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+
     /// Tab inside an overlay. It goes around instead of leaving.
     fn cycle_focus(
         &mut self,
@@ -883,6 +950,7 @@ impl Render for OverlayStack {
                 stack.absolute().top_0().left_0().size_full()
             })
             .child(Self::catch_release(cx))
+            .child(Self::catch_press(cx))
             .children(layers)
     }
 }

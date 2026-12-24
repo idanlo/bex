@@ -6,7 +6,7 @@ use std::{
 };
 
 use bex_core::{
-    Entry, ErrorKind, Location, Scheme, Time,
+    Entry, ErrorKind, Kind, Location, Scheme, Time,
     backend::Backends,
     testing::{Gate, MemBackend, Op, at},
 };
@@ -15,26 +15,28 @@ use bex_scan::{
     Phase, SizeBy,
     map::{Rect, Tile, TileKind},
 };
-use bex_ui::{Theme, ThemeChoice};
+use bex_ui::{IconName, IconSource, Theme, ThemeChoice};
 use bex_workbench::{
-    Availability, Command, CommandScope, MenuEntry, NavigateTo, OpenIn, TabItem as _, TabRequest,
-    WindowRequest, Workbench, open_window, register_action, register_command,
+    AppSettings, Availability, Command, CommandScope, MenuEntry, NavigateTo, OpenIn, SelectedItem,
+    TabEvent, TabItem, TabRequest, TabSelection, WindowRequest, Workbench, open_window,
+    register_action, register_command,
 };
 use gpui::{
-    AnyWindowHandle, App, Entity, Global, Modifiers, TestAppContext,
-    TestBackgroundExecutorExt as _, VisualTestContext, Window, actions, px, size,
+    AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    Global, IntoElement, Modifiers, Render, SharedString, TestAppContext,
+    TestBackgroundExecutorExt as _, VisualTestContext, Window, actions, div, px, size,
 };
 
 use super::{StorageTab, menu_entries};
-use crate::{Shared, cache::Cache, picture::Target};
+use crate::{Shared, cache::Cache, picture::Target, place_to_show};
 
 const MB: u64 = 1 << 20;
 
 actions!(storage_tests, [Delete, DeletePermanently]);
 
-/// What was to be deleted, and whether for good.
+/// What was to be deleted, and whether for good. And what the question about the last one has to say.
 #[derive(Default)]
-struct Asked(Vec<(String, bool)>);
+struct Asked(Vec<(String, bool)>, Option<String>);
 
 impl Global for Asked {}
 
@@ -56,9 +58,12 @@ fn register_files_commands(cx: &mut App) {
     }
     fn ask(workbench: &Entity<Workbench>, for_good: bool, window: &Window, cx: &mut App) {
         let scope = workbench.read(cx).command_scope(window, cx);
-        let items = scope.selection(cx).items();
+        let selection = scope.selection(cx);
+        let items = selection.items();
         let items = items.iter().map(|it| (it.location.to_string(), for_good));
-        cx.global_mut::<Asked>().0.extend(items);
+        let asked = cx.global_mut::<Asked>();
+        asked.0.extend(items);
+        asked.1 = selection.warning.map(|warning| warning.to_string());
     }
     register_action(
         |_: &Delete, workbench, window, cx| ask(workbench, false, window, cx),
@@ -228,6 +233,12 @@ impl Fixture {
     fn asked(&mut self) -> Vec<(String, bool)> {
         self.cx
             .update(|_, cx| std::mem::take(&mut cx.global_mut::<Asked>().0))
+    }
+
+    /// What whoever deletes was told to say in the question.
+    fn warning(&mut self) -> Option<String> {
+        self.cx
+            .update(|_, cx| std::mem::take(&mut cx.global_mut::<Asked>().1))
     }
 
     fn availability(&mut self, command: &str) -> Availability {
@@ -715,6 +726,62 @@ fn a_folder_that_is_gone_can_be_looked_for_again(cx: &mut TestAppContext) {
     assert_eq!(fixture.picked(), Some(new.to_string()));
 }
 
+/// The scan keeps what it knows of a place that doesn't answer. Of one that is gone, a map would be a lie.
+#[gpui::test]
+fn a_rescan_says_when_the_place_is_gone(cx: &mut TestAppContext) {
+    let place = r"C:\VMs";
+    let mut fixture = Fixture::new(cx, Some(place));
+    fixture.finish();
+    let headline = fixture.headline();
+    fixture.press("home");
+    assert!(fixture.picked().is_some());
+
+    // The server or the drive doesn't answer: the map stays, with the reason above it.
+    fixture.disk.refuse(&at(place), Some(ErrorKind::Offline));
+    fixture.run("storage.rescan");
+    let failed = |tab: &StorageTab, _: &App| {
+        let phase = tab.run.as_ref().map(|run| &run.status.phase);
+        matches!(phase, Some(Phase::Failed(_))) && tab.making.is_none()
+    };
+    fixture.wait("it fails", failed);
+    assert_eq!(fixture.headline(), headline);
+    assert_eq!(
+        fixture.facts(),
+        "Can't reach VMs. Check the network or VPN."
+    );
+    assert!(!fixture.has("storage.message"));
+
+    // Somebody has renamed it.
+    fixture.disk.refuse(&at(place), Some(ErrorKind::NotFound));
+    fixture.run("storage.rescan");
+    fixture.wait("it is gone", |tab, cx| {
+        failed(tab, cx) && tab.board(cx).is_none()
+    });
+    assert!(fixture.has("storage.message"));
+    assert_eq!(fixture.picked(), None);
+    assert_eq!(fixture.facts(), "");
+    let run = |tab: &StorageTab| tab.run.as_ref().is_some_and(|run| run.is_gone);
+    let calls = fixture.disk.calls(Op::List);
+    let disk = fixture.disk.clone();
+    fixture.click("storage.tryagain");
+    fixture.wait("it is looked for", |tab, cx| {
+        assert!(
+            tab.board(cx).is_none(),
+            "the old map is not shown meanwhile"
+        );
+        disk.calls(Op::List) > calls && failed(tab, cx)
+    });
+    assert!(fixture.has("storage.tryagain"));
+
+    // And back.
+    fixture.disk.refuse(&at(place), None);
+    fixture.click("storage.tryagain");
+    fixture.wait("the folder", |tab, cx| !run(tab) && tab.board(cx).is_some());
+    fixture.finish();
+    assert_eq!(fixture.headline(), headline);
+    assert!(!fixture.has("storage.message"));
+}
+
 #[gpui::test]
 fn a_folder_that_could_not_be_read_can_be_tried_again(cx: &mut TestAppContext) {
     let disk = disk();
@@ -946,31 +1013,56 @@ fn a_folder_goes_with_what_the_filter_hides_only_after_a_question(cx: &mut TestA
     fixture.select(&machines);
     fixture.press("delete");
     assert_eq!(fixture.asked(), [(machines, false)]);
+    assert_eq!(fixture.warning(), None);
     // This one has a report too.
     let sam = r"C:\Users\sam".to_owned();
-    for (keys, for_good) in [("delete", false), ("shift-delete", true)] {
-        fixture.select(&sam);
-        fixture.press(keys);
-        assert!(fixture.has("dialog.delete"));
-        assert!(fixture.asked().is_empty());
-        // Enter alone is "Cancel".
-        fixture.press("enter");
+    fixture.select(&sam);
+    fixture.press("delete");
+    assert!(fixture.has("dialog.delete"));
+    assert!(fixture.asked().is_empty());
+    // Enter alone is "Cancel".
+    fixture.press("enter");
+    assert!(!fixture.has("dialog.delete"));
+    assert!(fixture.asked().is_empty());
+    fixture.press("delete");
+    fixture.click("dialog.primary");
+    assert_eq!(fixture.asked(), [(sam.clone(), false)]);
+    assert_eq!(fixture.warning(), None, "it is said already");
+    // The answer was for once.
+    fixture.press("delete");
+    assert!(fixture.has("dialog.delete"));
+    fixture.press("escape");
+    assert!(fixture.asked().is_empty());
+
+    // For good there is a question anyway. It says this too, so there is no other one before it.
+    let hides = "The filter hides 1 of the 3 files in this folder, 50.0 MB. All 3 will be deleted.";
+    for _ in 0..2 {
+        fixture.press("shift-delete");
         assert!(!fixture.has("dialog.delete"));
-        assert!(fixture.asked().is_empty());
-        fixture.press(keys);
-        fixture.click("dialog.primary");
-        assert_eq!(fixture.asked(), [(sam.clone(), for_good)]);
-        // The answer was for once.
-        fixture.press(keys);
-        assert!(fixture.has("dialog.delete"));
-        fixture.press("escape");
-        assert!(fixture.asked().is_empty());
+        assert_eq!(fixture.asked(), [(sam.clone(), true)]);
+        assert_eq!(fixture.warning().as_deref(), Some(hides));
     }
+    // And if the settings say so for the Recycle Bin.
+    let confirm = |yes: bool, fixture: &mut Fixture| {
+        fixture.cx.update(|_, cx| {
+            AppSettings::update(cx, |settings| settings.confirm_recycle = yes);
+        });
+    };
+    confirm(true, &mut fixture);
+    fixture.press("delete");
+    assert!(!fixture.has("dialog.delete"));
+    assert_eq!(fixture.asked(), [(sam.clone(), false)]);
+    assert_eq!(fixture.warning().as_deref(), Some(hides));
+    confirm(false, &mut fixture);
+
     // Without the filter it is all there to see.
     fixture.filter(0, 0);
     assert_eq!(fixture.picked().as_ref(), Some(&sam));
     fixture.press("delete");
-    assert_eq!(fixture.asked(), [(sam, false)]);
+    assert_eq!(fixture.asked(), [(sam.clone(), false)]);
+    fixture.press("shift-delete");
+    assert_eq!(fixture.asked(), [(sam, true)]);
+    assert_eq!(fixture.warning(), None);
 }
 
 /// A narrow window has no room for the list, and with it goes the row of what is selected.
@@ -1221,4 +1313,81 @@ fn one_folder_can_be_read_again(cx: &mut TestAppContext) {
     fixture.wait("the other one", |tab, _| {
         knows(tab, r"C:\Users\sam\new.iso")
     });
+}
+
+/// A tab of another kind: a list, somewhere, with one item selected.
+struct List {
+    at: Location,
+    item: SelectedItem,
+    focus: FocusHandle,
+}
+
+impl EventEmitter<TabEvent> for List {}
+
+impl Focusable for List {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for List {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+impl TabItem for List {
+    fn kind(&self) -> &'static str {
+        "list"
+    }
+
+    fn title(&self, _: &App) -> SharedString {
+        self.at.title().into()
+    }
+
+    fn icon(&self, _: &App) -> IconSource {
+        IconName::Folder.into()
+    }
+
+    fn location(&self, _: &App) -> Option<Location> {
+        Some(self.at.clone())
+    }
+
+    fn selection(&self, _: &App) -> TabSelection {
+        let item = self.item.clone();
+        TabSelection::new(Some(item.clone()), true, 1, move || vec![item.clone()])
+    }
+}
+
+/// "Show in Storage" is for everything that has items in it, wherever it is listed.
+#[gpui::test]
+fn drives_and_shares_can_be_shown_like_folders(cx: &mut TestAppContext) {
+    let shown = |list: Location, item: &str, kind: Kind| {
+        cx.update(|cx| {
+            let item = SelectedItem {
+                location: at(item),
+                entry: Entry::new("item", kind),
+            };
+            let tab = cx.new(|cx| List {
+                at: list,
+                item,
+                focus: cx.focus_handle(),
+            });
+            let scope = CommandScope {
+                tab: Some(Box::new(tab)),
+                preview_shown: false,
+            };
+            place_to_show(&scope, cx).map(|place| place.to_string())
+        })
+    };
+    let some = |place: &str| Some(place.to_owned());
+    let (drive, mapped, share) = (r"C:\", r"X:\", r"\\server\projects");
+    assert_eq!(shown(Location::Home, drive, Kind::Drive), some(drive));
+    assert_eq!(shown(Location::ThisPc, mapped, Kind::Drive), some(mapped));
+    assert_eq!(shown(at(r"\\server"), share, Kind::Share), some(share));
+    let (folder, file) = (r"C:\VMs", r"C:\VMs\a.txt");
+    assert_eq!(shown(at(drive), folder, Kind::Folder), some(folder));
+    // For a file it is the folder that the tab shows, if it shows one.
+    assert_eq!(shown(at(folder), file, Kind::File), some(folder));
+    assert_eq!(shown(Location::Home, file, Kind::File), None);
 }

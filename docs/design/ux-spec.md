@@ -569,6 +569,7 @@ Files without a conflict are copied first. Then one dialog asks about the rest.
 
 - Delete moves to the Recycle Bin without asking, unless the setting says to: "Move 12 items to the Recycle Bin?" with "Move to Recycle Bin" and "Cancel".
 - Shift+Delete always asks. One item: "Delete “report.pdf” permanently? You can't undo this." Several: "Delete 12 items (148 MB) permanently? You can't undo this." Buttons "Delete permanently" and "Cancel". Focus starts on Cancel.
+- For the double-click time after a click opened a dialog, the dialog ignores the pointer: the second half of a double click must not answer a question that nobody has read. Nor does the second half of a double click on an answer reach what was behind the button.
 - Where there is no Recycle Bin, one question for all of them: "Delete 12 items permanently? They're on a network drive, which has no Recycle Bin. You can't undo this." Other reasons: "It's on a drive that has no Recycle Bin." "It's too large for the Recycle Bin." "It's in S3, which has no Recycle Bin." and, for several reasons, "The Recycle Bin can't take them." Same buttons, and focus starts on Cancel. What the Recycle Bin does take goes there without waiting for the answer.
 
 ### Problems
@@ -741,8 +742,9 @@ Files extracted from an archive that came from the internet keep that mark.
 - "Largest items" lists files and whole folders that matter by themselves, such as a repository or a recordings folder, and never both a folder and most of what it contains. It is the same selection as the map, and it is how the map works for keyboard and screen reader users.
 - Deleting a system file such as `pagefile.sys` is disabled: "Windows uses this file. Change its size in Windows Settings."
 - Only what is on the screen can be selected. An item that a filter hides, or that leaves the list without having a tile, isn't selected any more, and it isn't again when the filter goes.
-- Deleting a folder of which the filter hides a part asks first, for the Recycle Bin too: "Delete all of “Projects”?", "The filter hides 1,204 of the 1,206 files in this folder, 3.00 GB. All 1,206 will be deleted." with "Delete" and "Cancel", starting on Cancel. The same when there is no room for the list and the selected item has no tile: "Delete “notes.txt”?", "It has no tile of its own on the map. It's in C:\Work."
+- Deleting a folder of which the filter hides a part asks first, for the Recycle Bin too: "Delete all of “Projects”?", "The filter hides 1,204 of the 1,206 files in this folder, 3.00 GB. All 1,206 will be deleted." with "Delete" and "Cancel", starting on Cancel. Where there is a question anyway, there is only that one, and it says this first: for Shift+Delete, in S3, and when the settings ask before the Recycle Bin: "Delete “Projects” permanently?", "The filter hides 1,204 of the 1,206 files in this folder, 3.00 GB. All 1,206 will be deleted. You can't undo this." The same when there is no room for the list and the selected item has no tile: "Delete “notes.txt”?", "It has no tile of its own on the map. It's in C:\Work."
 - Folders it couldn't read are named: "2.2 GB in 3 folders couldn't be read." opens the list, with "Scan as administrator".
+- When the place isn't there any more, a rescan takes the map away and says so, with "Try again" (section 20). When it can't be read for another reason, the map stays, and the reason stands beside the headline: "Can't reach projects. Check the network or VPN."
 - Hard links count once. Online-only files count for what they take on this drive.
 
 ## 18. Settings

@@ -378,6 +378,9 @@ pub struct TabSelection {
     pub focused_is_selected: bool,
     /// How many are selected.
     pub count: usize,
+    /// What a person has to be told before all of it is deleted, because the tab doesn't show it: "The filter hides 12 of
+    /// the 13 files in this folder." Whoever deletes puts it into the question, and asks also where it wouldn't without.
+    pub warning: Option<SharedString>,
     items: Option<Rc<dyn Fn() -> Vec<SelectedItem>>>,
 }
 
@@ -394,8 +397,15 @@ impl TabSelection {
             focused,
             focused_is_selected,
             count,
+            warning: None,
             items: Some(Rc::new(items)),
         }
+    }
+
+    /// Adds what a question before a deletion has to say. See [`TabSelection::warning`].
+    pub fn with_warning(mut self, warning: Option<SharedString>) -> Self {
+        self.warning = warning;
+        self
     }
 
     /// For a tab that shows an open folder of `bex_core::dir`. It keeps both handles and copies no item but the focused
@@ -412,6 +422,7 @@ impl TabSelection {
             }),
             focused_is_selected: focus.is_some_and(|slot| selection.contains(slot)),
             count: selection.len(),
+            warning: None,
             items: Some(Rc::new(move || {
                 selection
                     .selected_rows(&snapshot)
