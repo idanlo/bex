@@ -243,6 +243,9 @@ pub struct OverlayStack {
     layers: Vec<Layer>,
     next_id: usize,
     repeat: Option<Repeat>,
+    /// Until then the second press of a double click can belong to a first one that answered a question. It would open what
+    /// happens to be behind the button.
+    answered_until: Option<Instant>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -307,6 +310,7 @@ impl OverlayStack {
             layers: Vec::new(),
             next_id: 0,
             repeat: None,
+            answered_until: None,
             _subscriptions: [
                 cx.observe_window_activation(window, |stack, window, cx| {
                     if !window.is_window_active() {
@@ -349,10 +353,7 @@ impl OverlayStack {
         }
         let is_question = options.motion == OverlayMotion::Dialog;
         let at_once = is_question && window.last_input_was_keyboard();
-        let unread_until = (is_question && !at_once).then(|| {
-            let time = cx.try_global::<DoubleClickTime>().copied();
-            cx.background_executor().now() + time.unwrap_or_default().0
-        });
+        let unread_until = (is_question && !at_once).then(|| Self::double_click_over(cx));
         self.layers.push(Layer {
             id,
             focus,
@@ -374,6 +375,12 @@ impl OverlayStack {
         });
         cx.notify();
         id
+    }
+
+    /// When a double click that begins now is over at the latest.
+    fn double_click_over(cx: &App) -> Instant {
+        let time = cx.try_global::<DoubleClickTime>().copied();
+        cx.background_executor().now() + time.unwrap_or_default().0
     }
 
     /// Closes one overlay at once and gives the keyboard back.
@@ -547,6 +554,9 @@ impl OverlayStack {
             OverlayMotion::Menu => Some(motion::DURATION_MENU_OUT),
             OverlayMotion::Dialog => Some(motion::DURATION_DIALOG_OUT),
         };
+        if self.layers[index].options.motion == OverlayMotion::Dialog && reason == Reason::Fades {
+            self.answered_until = Some(Self::double_click_over(cx));
+        }
         let layer = &mut self.layers[index];
         // Someone else may have taken the keyboard on purpose since then. Leave it there.
         let had_focus = layer.container.contains_focused(window, cx)
@@ -847,21 +857,27 @@ impl OverlayStack {
         .size_0()
     }
 
-    /// Keeps a press from a question that opened a moment ago: see [`Layer::unread_until`].
+    /// Keeps a press from a question that opened a moment ago, and from what is behind one that was just answered: see
+    /// [`Layer::unread_until`] and [`OverlayStack::answered_until`].
     fn catch_press(cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let stack = cx.weak_entity();
         canvas(
             |_, _, _| {},
             move |_, _, window, _| {
-                window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
+                window.on_mouse_event(move |press: &MouseDownEvent, phase, window, cx| {
                     let now = cx.background_executor().now();
-                    let is_unread = |stack: &Self| {
+                    let is_early = |stack: &Self| {
                         let top = stack.layers.iter().rfind(|layer| !layer.closing);
-                        top.is_some_and(|layer| layer.unread_until.is_some_and(|until| now < until))
+                        let unread_until = top.and_then(|layer| layer.unread_until);
+                        let answered_until = stack.answered_until.filter(|_| press.click_count > 1);
+                        [unread_until, answered_until]
+                            .into_iter()
+                            .flatten()
+                            .any(|until| now < until)
                     };
                     if phase == DispatchPhase::Capture
                         && stack
-                            .read_with(cx, |stack, _| is_unread(stack))
+                            .read_with(cx, |stack, _| is_early(stack))
                             .unwrap_or(false)
                     {
                         window.prevent_default();
