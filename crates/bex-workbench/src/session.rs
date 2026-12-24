@@ -397,7 +397,7 @@ fn open_others(windows: Vec<WindowState>, screens: Vec<Bounds<Pixels>>, cx: &mut
 
 /// A window that was opened behind the others is not the one that was used last.
 fn move_back(
-    windows: &mut Vec<(WindowId, AnyWindowHandle, WindowState)>,
+    windows: &mut [(WindowId, AnyWindowHandle, WindowState)],
     opened: AnyWindowHandle,
     to: usize,
 ) {
