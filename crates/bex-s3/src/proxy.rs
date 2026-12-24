@@ -1,16 +1,64 @@
 //! Which proxy to use, if any.
 
+use bex_platform::Secret;
 use bex_settings::Proxy as Setting;
 
 use crate::problem::{Fault, Problem, Result};
+
+/// An address with a sign-in, `http://user:password@host:80`: the part up to the user, `user:password`, and the host.
+fn parts(address: &str) -> Option<(&str, &str, &str)> {
+    let is_scheme = |text: &&str| text.bytes().all(|b| b.is_ascii_alphanumeric());
+    let scheme = address.split_once("://").map(|(scheme, _)| scheme);
+    let start = scheme
+        .filter(is_scheme)
+        .map_or(0, |scheme| scheme.len() + 3);
+    // The last one: somebody may type a password with an `@` in it as it is.
+    let end = address[start..].rfind('@')? + start;
+    Some((&address[..start], &address[start..end], &address[end + 1..]))
+}
+
+/// Takes the password out of an address. The user stays in it, and says that there is one.
+pub(crate) fn split_password(address: &str) -> (String, Option<String>) {
+    match parts(address).and_then(|(scheme, sign_in, host)| {
+        let (user, password) = sign_in.split_once(':')?;
+        Some((format!("{scheme}{user}@{host}"), password.to_owned()))
+    }) {
+        Some((address, password)) => (address, Some(password)),
+        None => (address.to_owned(), None),
+    }
+}
+
+/// Without user and password, for messages.
+pub(crate) fn without_sign_in(address: &str) -> String {
+    parts(address).map_or_else(
+        || address.to_owned(),
+        |(scheme, _, host)| format!("{scheme}{host}"),
+    )
+}
+
+/// The setting with the password that `saved` has, if there is a user without one.
+pub(crate) fn with_password(
+    setting: &Setting,
+    saved: impl FnOnce() -> Result<Option<Secret>>,
+) -> Result<Setting> {
+    if let Setting::Url(address) = setting
+        && let Some((scheme, user, host)) = parts(address).filter(|p| !p.1.contains(':'))
+        && let Some(password) = saved()?
+    {
+        let password = password.reveal();
+        return Ok(Setting::Url(format!("{scheme}{user}:{password}@{host}")));
+    }
+    Ok(setting.clone())
+}
 
 /// The proxy for a server, or `None` to go there directly. Blocks: finding Windows' proxy can mean running a script from
 /// the company's network.
 pub(crate) fn choose(setting: &Setting, url: &str, is_amazon: bool) -> Result<Option<ureq::Proxy>> {
     let made = |address: &str| {
-        ureq::Proxy::new(address)
-            .map(Some)
-            .map_err(|_| Fault::new(Problem::Settings, format!("{address} is not a proxy")))
+        ureq::Proxy::new(address).map(Some).map_err(|_| {
+            let address = without_sign_in(address);
+            Fault::new(Problem::Settings, format!("{address} is not a proxy"))
+        })
     };
     match setting {
         Setting::None => Ok(None),
@@ -159,6 +207,47 @@ mod tests {
             assert!(!is_exempt(host, list), "{host}");
         }
         assert!(!is_exempt("a.b", ""));
+    }
+
+    #[test]
+    fn passwords_come_out_and_go_back_in() {
+        for (whole, bare, password, host) in [
+            (
+                "http://me:pw@p:80",
+                "http://me@p:80",
+                Some("pw"),
+                "http://p:80",
+            ),
+            ("me:pw@p", "me@p", Some("pw"), "p"),
+            ("me:a:b@c://d@p", "me@p", Some("a:b@c://d"), "p"),
+            ("http://:pw@p", "http://@p", Some("pw"), "http://p"),
+            ("http://me:@p", "http://me@p", Some(""), "http://p"),
+            ("http://me@p:80", "http://me@p:80", None, "http://p:80"),
+            ("http://p:80", "http://p:80", None, "http://p:80"),
+            ("p:80", "p:80", None, "p:80"),
+            ("", "", None, ""),
+        ] {
+            let split = split_password(whole);
+            assert_eq!((split.0.as_str(), split.1.as_deref()), (bare, password));
+            assert_eq!(without_sign_in(whole), host);
+            let saved = || Ok(password.map(Secret::new));
+            let again = with_password(&Setting::Url(bare.into()), saved).unwrap();
+            assert_eq!(again, Setting::Url(whole.into()));
+        }
+        // One that was just typed counts, and not the saved one.
+        let typed = Setting::Url("http://me:new@p".into());
+        let nobody_asks = || panic!("not needed");
+        assert_eq!(with_password(&typed, nobody_asks).unwrap(), typed);
+        let error = choose(
+            &Setting::Url("http://me:pw@bad host".into()),
+            "https://s3.example",
+            false,
+        );
+        let error = format!("{:?}", error.unwrap_err());
+        assert!(
+            error.contains("bad host") && !error.contains("pw"),
+            "{error}"
+        );
     }
 
     #[test]

@@ -5,6 +5,7 @@ use std::{
     fmt::Write as _,
     hash::{BuildHasher, RandomState},
     sync::Arc,
+    time::Duration,
 };
 
 use bex_core::{
@@ -14,15 +15,16 @@ use bex_core::{
     location::{ConnId, Location, Scheme},
 };
 use bex_platform::{Secret, Secrets};
-use bex_settings::{Connection, Connections, SignIn, Store};
+use bex_settings::{Connection, Connections, Proxy, SignIn, Store};
 use parking_lot::Mutex;
 
 use crate::{
     aws_files::Surroundings,
     client::{Call, Client},
+    parts::Pending,
     place::{Access, Place, Shared},
     problem::{Action, Fault, Problem},
-    secret_name,
+    proxy, proxy_secret_name, secret_name,
     wire::Stop,
 };
 
@@ -49,6 +51,8 @@ struct Hub {
     secrets: Arc<dyn Secrets>,
     around: Surroundings,
     open: Mutex<HashMap<ConnId, (Connection, Arc<Shared>)>>,
+    /// Of all connections, saved or not.
+    pending: Arc<Pending>,
     clock_error: i64,
 }
 
@@ -103,6 +107,7 @@ impl S3 {
             secrets,
             around,
             open: Mutex::default(),
+            pending: Arc::default(),
             clock_error,
         }))
     }
@@ -118,17 +123,47 @@ impl S3 {
         self.0.store.get()
     }
 
-    /// Finds the saved connection for a location that was typed as `s3://bucket/…`. Returns the location as it is if
-    /// there is none, or if it has one already. Quick.
+    /// Finds the saved connection for a location that was typed as `s3://bucket/…`: the one for that bucket, or one for
+    /// all buckets that has it in its list. A single connection for all buckets gets those too that aren't known yet.
+    ///
+    /// Returns the location as it is if there is none, or if it has one already. Also if several connections for all
+    /// buckets could be meant: then only the person knows. Quick, and asks no server.
     pub fn resolve(&self, at: &Location) -> Location {
         match at {
             Location::S3 { conn, bucket, .. } if conn.is_unresolved() && !bucket.is_empty() => {
                 let all = self.connections();
                 let own = all.connections.iter().find(|c| *c.bucket == **bucket);
-                own.map_or_else(|| at.clone(), |c| at.with_conn(&c.conn_id()))
+                own.or_else(|| self.for_all_buckets(&all, bucket))
+                    .map_or_else(|| at.clone(), |c| at.with_conn(&c.conn_id()))
             }
             _ => at.clone(),
         }
+    }
+
+    fn for_all_buckets<'a>(&self, all: &'a Connections, bucket: &str) -> Option<&'a Connection> {
+        let general: Vec<_> = all
+            .connections
+            .iter()
+            .filter(|c| c.bucket.is_empty())
+            .collect();
+        let open = self.0.open.lock();
+        let has = |c: &&&Connection| {
+            let open = open.get(&c.conn_id());
+            open.is_some_and(|(_, shared)| shared.has_listed(bucket))
+        };
+        let having: Vec<_> = general.iter().filter(has).collect();
+        match (having.as_slice(), general.as_slice()) {
+            ([one], _) => Some(**one),
+            ([], [only]) => Some(only),
+            _ => None,
+        }
+    }
+
+    /// Waits until everything that goes on in the background has ended, at most so long, and says whether it has: parts
+    /// of cancelled uploads are being removed from their servers. Call it before the program ends, or they stay there
+    /// and cost money. Returns at once when there is nothing.
+    pub fn settle(&self, most: Duration) -> bool {
+        self.0.pending.wait(most)
     }
 
     /// Opens a location. Quick, and says nothing about whether it can be reached. Fails if no saved connection has it.
@@ -161,6 +196,7 @@ impl S3 {
             typed,
             hub.secrets.clone(),
             hub.around.clone(),
+            hub.pending.clone(),
             hub.clock_error,
         )))
     }
@@ -177,8 +213,20 @@ impl S3 {
     ///
     /// `secret` is for [`SignIn::AccessKey`]; `None` keeps the one that is saved. Blocks for some milliseconds, because
     /// secrets go to Windows. `AlreadyExists` if another connection has the name.
+    ///
+    /// The password of a proxy, `http://user:password@proxy:8080`, goes to Windows too. The address is saved as
+    /// `http://user@proxy:8080`, and keeps its password for as long as it stays like that. An endpoint can't have a
+    /// sign-in, and is refused.
     pub fn save(&self, connection: Connection, secret: Option<&Secret>) -> Result<Connection> {
         let mut connection = tidy(connection);
+        if connection
+            .endpoint
+            .as_ref()
+            .is_some_and(|e| e.contains('@'))
+        {
+            let why = "an endpoint can't have a user or a password";
+            return Err(Fault::new(Problem::Settings, why).into());
+        }
         let all = self.connections();
         let is_taken = all
             .connections
@@ -197,10 +245,24 @@ impl S3 {
             (SignIn::AccessKey(_), None) => {}
             _ => {
                 // One from before. It's only untidy if it stays.
-                if let Err(e) = self.0.secrets.delete(&name) {
-                    log::debug!("can't remove the secret of {}: {e}", connection.id);
-                }
+                self.forget(&name);
             }
+        }
+        let name = proxy_secret_name(&connection.id);
+        let password = match &mut connection.proxy {
+            Proxy::Url(address) => {
+                let (bare, password) = proxy::split_password(address);
+                *address = bare;
+                password
+            }
+            _ => None,
+        };
+        let old = all.get(&connection.conn_id());
+        match password {
+            Some(password) => self.0.secrets.set(&name, &Secret::new(password))?,
+            None if old.is_some_and(|old| old.proxy == connection.proxy) => {}
+            // It was for another proxy or another person.
+            None => self.forget(&name),
         }
         self.0.store.update(|all| {
             let old = all.connections.iter_mut().find(|c| c.id == connection.id);
@@ -214,12 +276,20 @@ impl S3 {
         Ok(connection)
     }
 
-    /// Forgets a connection and its secret. The bucket stays as it is. Blocks like [`save`](Self::save).
+    /// Removes a secret that isn't needed any more. It's only untidy if it stays.
+    fn forget(&self, name: &str) {
+        if let Err(e) = self.0.secrets.delete(name) {
+            log::debug!("can't remove the secret {name}: {e}");
+        }
+    }
+
+    /// Forgets a connection and its secrets. The bucket stays as it is. Blocks like [`save`](Self::save).
     pub fn remove(&self, id: &ConnId) -> Result<()> {
         self.0
             .store
             .update(|all| all.connections.retain(|c| c.conn_id() != *id));
         self.0.open.lock().remove(id);
+        self.forget(&proxy_secret_name(id.as_str()));
         self.0.secrets.delete(&secret_name(id.as_str()))
     }
 
@@ -291,7 +361,7 @@ impl Place {
             _ => "".into(),
         };
         let access = self
-            .access(stop, bucket, &folder)
+            .access(stop, &bucket.into(), &folder)
             .map_err(|fault| (clearer(fault), Action::List))?;
         Ok(Tested {
             access,
@@ -340,6 +410,9 @@ fn describe(access: Access, connection: &Connection) -> String {
 /// As people meant it.
 fn tidy(mut connection: Connection) -> Connection {
     let trim = |text: &mut String| *text = text.trim().to_owned();
+    if let Proxy::Url(address) = &mut connection.proxy {
+        trim(address);
+    }
     trim(&mut connection.name);
     trim(&mut connection.region);
     trim(&mut connection.bucket);

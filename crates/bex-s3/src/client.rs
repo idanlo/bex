@@ -26,6 +26,7 @@ use crate::{
     address::Server,
     aws_files::Surroundings,
     keys::Keys,
+    parts::Pending,
     problem::{Fault, Problem, Result},
     proxy,
     sign::{self, Credentials, Scope, ToSign},
@@ -54,11 +55,14 @@ pub(crate) enum Pace {
     Browse,
     /// Part of a long transfer, which should survive a short loss of the network.
     Transfer,
-    /// Must be finished once it has begun, such as creating or aborting an upload. Doesn't look at the flags.
+    /// Tidies up behind the scenes, or can wait a little.
     Settle,
     /// Somebody has cancelled and waits. If it doesn't work now, it is done later.
     Hurry,
-    /// A copy of a moderate size, by the server. Not stopped once it has begun.
+    /// Begins an upload. Not sent again when no answer comes: each one that arrives makes an upload of its own, and
+    /// the id of the first would never be known.
+    Begin,
+    /// A copy of a moderate size, by the server.
     Copy,
     /// The server works for minutes before it answers: copying large parts, putting parts together.
     Slow,
@@ -86,32 +90,30 @@ impl Call {
         }
     }
 
-    pub fn settle() -> Self {
-        Self {
-            stop: Stop::default(),
-            pace: Pace::Settle,
-        }
-    }
-
-    pub fn hurry() -> Self {
-        Self {
-            pace: Pace::Hurry,
-            ..Self::settle()
-        }
-    }
-
-    pub fn copy() -> Self {
-        Self {
-            pace: Pace::Copy,
-            ..Self::settle()
-        }
-    }
-
     pub fn slow(stop: &Stop) -> Self {
         Self {
             pace: Pace::Slow,
             ..Self::browse(stop)
         }
+    }
+
+    pub fn settle(stop: &Stop) -> Self {
+        Self {
+            pace: Pace::Settle,
+            ..Self::browse(stop)
+        }
+    }
+
+    /// One that nobody can stop. See [`wire::see_through`].
+    fn unstoppable(pace: Pace) -> Self {
+        Self {
+            stop: Stop::default(),
+            pace,
+        }
+    }
+
+    pub fn hurry() -> Self {
+        Self::unstoppable(Pace::Hurry)
     }
 
     pub fn limits(&self) -> Limits {
@@ -120,6 +122,7 @@ impl Call {
             Pace::Transfer => (10, 30),
             Pace::Settle => (5, 15),
             Pace::Hurry => (2, 3),
+            Pace::Begin => (10, 60),
             Pace::Copy => (5, 60),
             Pace::Slow => (10, 15 * 60),
         };
@@ -143,13 +146,16 @@ impl Call {
                 };
                 (if busy < patience { u32::MAX } else { 0 }, 400)
             }
-            (Problem::Disconnected | Problem::ServerError, Pace::Transfer) => (6, 200),
+            (Problem::Disconnected | Problem::ServerError, Pace::Transfer | Pace::Slow) => (6, 200),
             (Problem::Disconnected | Problem::ServerError, _) => (4, 100),
             // Waiting for nothing has taken long enough already.
             (Problem::NoAnswer, Pace::Transfer) => (3, 200),
             (Problem::NoAnswer, Pace::Settle) => (1, 200),
             // The network can be gone for a moment. Somebody who looks at the pane wants to know at once.
-            (Problem::CantConnect | Problem::HostUnknown, Pace::Transfer) => (6, 500),
+            (
+                Problem::CantConnect | Problem::HostUnknown,
+                Pace::Transfer | Pace::Slow | Pace::Begin,
+            ) => (6, 500),
             (Problem::CantConnect | Problem::HostUnknown, Pace::Settle) => (2, 500),
             _ => (0, 0),
         };
@@ -317,7 +323,11 @@ impl Head {
             .headers
             .iter()
             .filter(|(name, _)| kept(name.as_str()))
-            .filter_map(|(name, value)| Some((name.to_string(), value.to_str().ok()?.to_owned())))
+            // Not `to_str`, which takes only ASCII: some servers send names in Hebrew as they are.
+            .filter_map(|(name, value)| {
+                let value = std::str::from_utf8(value.as_bytes()).ok()?;
+                Some((name.to_string(), value.to_owned()))
+            })
             .collect();
         Self {
             size: answer.number("content-length").unwrap_or(0),
@@ -348,8 +358,10 @@ pub(crate) struct Client {
     /// Where each bucket turned out to be.
     regions: Mutex<HashMap<String, String>>,
     busy_since: Mutex<Option<Instant>>,
-    /// Aborts uploads that couldn't be aborted at once.
+    secrets: Arc<dyn Secrets>,
+    /// Aborts uploads, and tries again when the server can't be reached.
     cleaner: Worker,
+    pending: Arc<Pending>,
     /// Pretends that the PC's clock is wrong by so many seconds. For tests.
     clock_error: i64,
 }
@@ -370,18 +382,21 @@ impl Client {
         typed: Option<Secret>,
         secrets: Arc<dyn Secrets>,
         around: Surroundings,
+        pending: Arc<Pending>,
         clock_error: i64,
     ) -> Self {
         let name = crate::secret_name(&connection.id);
         let sign_in = connection.sign_in.clone();
         Self {
-            keys: Keys::new(sign_in, name, typed, secrets, around.clone()),
+            keys: Keys::new(sign_in, name, typed, secrets.clone(), around.clone()),
             connection,
             around,
             ready: Mutex::default(),
             regions: Mutex::default(),
             busy_since: Mutex::default(),
+            secrets,
             cleaner: Worker::new("bex-s3-cleanup"),
+            pending,
             clock_error,
         }
     }
@@ -392,6 +407,11 @@ impl Client {
 
     pub fn cleaner(&self) -> &Worker {
         &self.cleaner
+    }
+
+    /// What is still being tidied up, for all connections together.
+    pub fn pending(&self) -> &Arc<Pending> {
+        &self.pending
     }
 
     /// Whether the server is known to refuse a request whose condition isn't met. Older ones ignore conditions and
@@ -501,7 +521,16 @@ impl Client {
 
         let (example, _) = server.place(&region, None, "", false);
         let scheme = if server.is_https() { "https" } else { "http" };
-        let proxy = proxy::choose(&c.proxy, &format!("{scheme}://{example}/"), is_amazon)?;
+        let setting = proxy::with_password(&c.proxy, || {
+            let name = crate::proxy_secret_name(&c.id);
+            self.secrets.get(&name).map_err(|e| {
+                Fault::new(
+                    Problem::Proxy,
+                    format!("can't read the proxy's password: {e}"),
+                )
+            })
+        })?;
+        let proxy = proxy::choose(&setting, &format!("{scheme}://{example}/"), is_amazon)?;
         let through_proxy = proxy.is_some();
         let config = Agent::config_builder()
             .tls_config(tls.build())
@@ -548,7 +577,7 @@ impl Client {
             sign::sha256_hex(request.body)
         };
         let mut failures: HashMap<std::mem::Discriminant<Problem>, u32> = HashMap::new();
-        let (mut moved, mut renewed) = (false, false);
+        let (mut moved, mut renewed, mut unheard) = (false, false, false);
         let start = Instant::now();
         loop {
             call.stop.check()?;
@@ -576,6 +605,12 @@ impl Client {
             if fault.is_cancelled() {
                 return Err(fault);
             }
+            fault.unheard = unheard;
+            // A gateway that says 502 or 504 has given up waiting. The server behind it may not have.
+            unheard |= matches!(
+                fault.problem,
+                Problem::Disconnected | Problem::NoAnswer | Problem::ServerError
+            );
             log::debug!(
                 "{} {bucket}/{}: {:?} {} {} after {took} ms",
                 request.method,
@@ -653,7 +688,8 @@ impl Client {
             }
         }
         for (name, value) in &request.headers {
-            builder = builder.header(&**name, value);
+            // As bytes: a text would have to be ASCII, and metadata isn't always.
+            builder = builder.header(&**name, value.as_bytes());
         }
         if let Some(keys) = keys {
             let date = time::amz_date(self.now());
@@ -696,11 +732,11 @@ impl Client {
             limits.apply(|| ready.agent.run(message))
         };
         let response = response.map_err(wire::fault)?;
-        self.receive(response, limits)
+        self.receive(response, limits, keys.is_some())
     }
 
     /// Tells answers from refusals.
-    fn receive(&self, response: Response<Body>, limits: Limits) -> Result<Answer> {
+    fn receive(&self, response: Response<Body>, limits: Limits, signed: bool) -> Result<Answer> {
         let (parts, body) = response.into_parts();
         let status = parts.status.as_u16();
         let answer = Answer {
@@ -721,7 +757,8 @@ impl Client {
         let text = read_text(body, &limits).unwrap_or_default();
         limits.stop.check()?;
         let mut fault = from_xml(status, &text, skew, region);
-        if fault.problem == Problem::NoAccess && skew.abs() > CLOCK_TOLERANCE {
+        // Without a signature nobody looks at our clock.
+        if signed && fault.problem == Problem::NoAccess && skew.abs() > CLOCK_TOLERANCE {
             fault.problem = Problem::ClockWrong { seconds: skew };
         }
         if fault.problem == Problem::WrongRegion && fault.message.is_empty() {
@@ -745,8 +782,8 @@ impl Client {
             })
     }
 
-    pub fn create_bucket(&self, bucket: &str) -> Result<()> {
-        let ready = self.ready(&Stop::default())?;
+    pub fn create_bucket(&self, call: &Call, bucket: &str) -> Result<()> {
+        let ready = self.ready(&call.stop)?;
         let body = if ready.server == Server::Amazon && ready.region != "us-east-1" {
             format!(
                 "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
@@ -760,12 +797,12 @@ impl Client {
         if !body.is_empty() {
             request = request.body(body.as_bytes());
         }
-        self.run(&Call::settle(), &request, |answer| answer.text().map(drop))
+        self.run(call, &request, |answer| answer.text().map(drop))
     }
 
-    pub fn delete_bucket(&self, bucket: &str) -> Result<()> {
+    pub fn delete_bucket(&self, call: &Call, bucket: &str) -> Result<()> {
         let request = Request::new("DELETE", Some(bucket), "");
-        self.run(&Call::settle(), &request, |answer| answer.text().map(drop))
+        self.run(call, &request, |answer| answer.text().map(drop))
     }
 
     /// Whether the bucket keeps old versions of objects. `None` if we may not know.
@@ -802,17 +839,33 @@ impl Client {
         if let Some(after) = after {
             request = request.query("continuation-token", after);
         }
-        self.run(call, &request, |answer| answer.parse(xml::parse_page))
+        let page = self.run(call, &request, |answer| answer.parse(xml::parse_page))?;
+        if after.is_some() && page.next.as_deref() == after {
+            // It would go on for ever.
+            return Err(Fault::new(Problem::NotS3, "the same page comes again"));
+        }
+        Ok(page)
     }
 
     pub fn head_bucket(&self, call: &Call, bucket: &str) -> Result<()> {
         self.run(call, &Request::new("HEAD", Some(bucket), ""), |_| Ok(()))
     }
 
+    /// Everything about an object. A refusal says why, which takes a second request: an answer to `HEAD` has no body, so
+    /// it can't. A listing can, and finds new keys and the right region on the way if that is what is missing.
     pub fn head(&self, call: &Call, bucket: &str, key: &str) -> Result<Head> {
-        self.run(call, &Request::new("HEAD", Some(bucket), key), |answer| {
-            Ok(Head::from(&answer))
-        })
+        let head = || {
+            self.run(call, &Request::new("HEAD", Some(bucket), key), |answer| {
+                Ok(Head::from(&answer))
+            })
+        };
+        match head() {
+            Err(fault) if matches!(fault.status, 400 | 401 | 403) && fault.code.is_empty() => {
+                self.list(call, bucket, key, false, 1, None)?;
+                head()
+            }
+            result => result,
+        }
     }
 
     /// The bytes from `start` up to `end`, or up to the end. `etag` makes it fail if the object was replaced. The
@@ -863,18 +916,33 @@ impl Client {
         }
         match result {
             Err(fault) if only_new && fault.problem == Problem::Changed => {
-                // A first try can have got through without its answer reaching us. Then this is our own object.
-                let ours = format!("\"{}\"", sign::hex(&Md5::digest(body)));
-                let there = self.head(&Call::settle(), bucket, key).unwrap_or_default();
-                if there.etag == ours && there.size == body.len() as u64 && !body.is_empty() {
+                let ours = sign::hex(&Md5::digest(body));
+                if self.got_through(call, &fault, (bucket, key), Some(ours))? {
                     return Ok(());
                 }
-                Err(Fault {
-                    problem: Problem::AlreadyExists,
-                    ..fault
-                })
+                Err(taken(fault))
             }
             result => result,
+        }
+    }
+
+    /// Whether an earlier try of a refused request was carried out, although its answer never reached us. Then the
+    /// object is there, and it is ours: its ETag says so. An object of somebody else can be of the same size, so nothing
+    /// less will do.
+    fn got_through(
+        &self,
+        call: &Call,
+        fault: &Fault,
+        (bucket, key): (&str, &str),
+        ours: Option<String>,
+    ) -> Result<bool> {
+        let Some(ours) = ours.filter(|_| fault.unheard) else {
+            return Ok(false);
+        };
+        match self.head(&Call::browse(&call.stop), bucket, key) {
+            Ok(there) => Ok(bare(&there.etag) == ours),
+            Err(fault) if fault.is_cancelled() => Err(fault),
+            Err(_) => Ok(false),
         }
     }
 
@@ -895,7 +963,7 @@ impl Client {
         &self,
         call: &Call,
         bucket: &str,
-        keys: &[String],
+        keys: &[&String],
     ) -> Result<Vec<(String, Fault)>> {
         let body = xml::delete_request(keys);
         let request = Request::new("POST", Some(bucket), "")
@@ -910,21 +978,42 @@ impl Client {
             .collect())
     }
 
-    /// Copies an object of up to 5 GB within the server. Everything that belongs to it comes along, but its storage
-    /// class only if it is given.
+    /// Copies an object of up to 5 GB within the server. Everything that belongs to it comes along. `only_new` refuses
+    /// with [`Problem::AlreadyExists`] if the key is taken, where the server can do that. Can't be stopped.
     pub fn copy(
         &self,
-        call: &Call,
         from: (&str, &str),
         to: (&str, &str),
-        storage_class: &str,
+        source_head: &Head,
+        only_new: bool,
     ) -> Result<()> {
-        let mut request =
-            Request::new("PUT", Some(to.0), to.1).header("x-amz-copy-source", source(from));
-        if !storage_class.is_empty() {
-            request = request.header("x-amz-storage-class", storage_class);
+        let call = Call::unstoppable(Pace::Copy);
+        let copy = |only_new: bool| {
+            let mut request =
+                Request::new("PUT", Some(to.0), to.1).header("x-amz-copy-source", source(from));
+            if !source_head.storage_class.is_empty() {
+                // The only thing that doesn't come along by itself.
+                request = request.header("x-amz-storage-class", &*source_head.storage_class);
+            }
+            if only_new {
+                request = request.header("if-none-match", "*");
+            }
+            self.run(&call, &request, |answer| answer.text().map(drop))
+        };
+        let mut result = copy(only_new);
+        if only_new && matches!(&result, Err(f) if f.problem == Problem::Unsupported) {
+            result = copy(false); // most servers, and Amazon for some years
         }
-        self.run(call, &request, |answer| answer.text().map(drop))
+        match result {
+            Err(fault) if only_new && fault.problem == Problem::Changed => {
+                let ours = bare(&source_head.etag).to_owned();
+                if self.got_through(&call, &fault, to, Some(ours))? {
+                    return Ok(());
+                }
+                Err(taken(fault))
+            }
+            result => result,
+        }
     }
 
     /// The tags of an object, as a query string.
@@ -944,13 +1033,13 @@ impl Client {
         })
     }
 
-    /// Starts an upload in parts and returns its id. Can't be cancelled: the server might have made it, and we would
-    /// not know its id to remove it.
+    /// Starts an upload in parts and returns its id. Can't be stopped: the server might have made it, and we would not
+    /// know its id to remove it. See [`Multipart`](crate::parts::Multipart).
     pub fn create_upload(&self, bucket: &str, key: &str, making: &Making) -> Result<String> {
         let request = Request::new("POST", Some(bucket), key)
             .query("uploads", "")
             .making(making);
-        self.run(&Call::settle(), &request, |answer| {
+        self.run(&Call::unstoppable(Pace::Begin), &request, |answer| {
             let id = answer.parse(|xml| xml::find(xml, "UploadId"))?;
             id.filter(|id| !id.is_empty())
                 .ok_or_else(|| Fault::new(Problem::NotS3, "the upload has no id"))
@@ -1002,15 +1091,17 @@ impl Client {
         })
     }
 
-    /// Puts the parts together. The object appears under its key only now. Not cancelled either: it is all or nothing
-    /// at this point.
+    /// Puts the parts together. The object appears under its key only now. Can't be stopped either: the server goes on,
+    /// whether we listen or not.
+    ///
+    /// When it fails, the parts are still there.
     pub fn complete_upload(
         &self,
         (bucket, key, id): (&str, &str, &str),
         etags: &[String],
-        size: u64,
         only_new: bool,
     ) -> Result<()> {
+        let call = Call::unstoppable(Pace::Slow);
         let body = xml::complete_request(etags);
         let complete = |only_new: bool| {
             let mut request = Request::new("POST", Some(bucket), key)
@@ -1019,30 +1110,21 @@ impl Client {
             if only_new {
                 request = request.header("if-none-match", "*");
             }
-            self.run(&Call::slow(&Stop::default()), &request, |answer| {
-                answer.text().map(drop)
-            })
+            self.run(&call, &request, |answer| answer.text().map(drop))
         };
         let mut result = complete(only_new);
         if only_new && matches!(&result, Err(f) if f.problem == Problem::Unsupported) {
             result = complete(false); // an older server
         }
         let Err(fault) = result else { return Ok(()) };
-        if matches!(fault.problem, Problem::NotFound | Problem::Changed) {
-            // A first try can have got through without us hearing of it. What it made has the number of parts in its tag.
-            let there = self.head(&Call::settle(), bucket, key).unwrap_or_default();
-            let parts = format!("-{}\"", etags.len());
-            if there.size == size && size > 0 && there.etag.ends_with(&parts) {
-                return Ok(());
-            }
+        // There is no such upload, or the key is taken now. Both can be our own doing.
+        let maybe_ours = matches!(fault.problem, Problem::NotFound | Problem::Changed);
+        if maybe_ours && self.got_through(&call, &fault, (bucket, key), whole_etag(etags))? {
+            return Ok(());
         }
-        Err(if fault.problem == Problem::Changed {
-            Fault {
-                problem: Problem::AlreadyExists,
-                ..fault
-            }
-        } else {
-            fault
+        Err(match fault.problem {
+            Problem::Changed => taken(fault),
+            _ => fault,
         })
     }
 
@@ -1166,6 +1248,29 @@ fn etag(answer: &Answer) -> String {
     answer.header("etag").unwrap_or_default().to_owned()
 }
 
+/// An ETag without its quotes. Some servers leave them out in one place and not in another.
+pub(crate) fn bare(etag: &str) -> &str {
+    etag.trim().trim_matches('"')
+}
+
+/// The ETag of an object made of these parts: the MD5 of their MD5s, and how many there are. `None` if the server's tags
+/// are something else, as they are for objects encrypted with a key of one's own.
+fn whole_etag(parts: &[String]) -> Option<String> {
+    let mut all = Md5::new();
+    for part in parts {
+        all.update(sign::unhex(bare(part)).filter(|md5| md5.len() == 16)?);
+    }
+    Some(format!("{}-{}", sign::hex(&all.finalize()), parts.len()))
+}
+
+/// The condition of a request wasn't met because something has the name.
+fn taken(fault: Fault) -> Fault {
+    Fault {
+        problem: Problem::AlreadyExists,
+        ..fault
+    }
+}
+
 fn source((bucket, key): (&str, &str)) -> String {
     format!("/{}/{}", sign::encode_path(bucket), sign::encode_path(key))
 }
@@ -1211,4 +1316,30 @@ fn read_certificates(bytes: &[u8]) -> Vec<Certificate<'static>> {
         .skip(1)
         .filter_map(|block| Certificate::from_pem(format!("{BEGIN}{block}").as_bytes()).ok())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_etag_of_parts() {
+        // Two parts, "hello" and "world": md5(md5("hello") + md5("world")).
+        let parts = [
+            "\"5d41402abc4b2a76b9719d911017c592\"".to_owned(),
+            "7D793037A0760186574B0282F2F435E7".to_owned(),
+        ];
+        assert_eq!(
+            whole_etag(&parts).as_deref(),
+            Some("065947336a2f2a95ba8899f3675c3be6-2")
+        );
+        for bad in [
+            "",
+            "abc",
+            "zz41402abc4b2a76b9719d911017c592",
+            "5d41402abc4b2a76b9719d911017c592-3",
+        ] {
+            assert_eq!(whole_etag(&[bad.to_owned()]), None, "{bad:?}");
+        }
+    }
 }

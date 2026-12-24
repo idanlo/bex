@@ -51,6 +51,17 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
         .collect()
 }
 
+pub(crate) fn unhex(text: &str) -> Option<Vec<u8>> {
+    let digits: Option<Vec<u8>> = text.chars().map(|c| Some(c.to_digit(16)? as u8)).collect();
+    let digits = digits.filter(|digits| digits.len() % 2 == 0)?;
+    Some(
+        digits
+            .chunks(2)
+            .map(|pair| pair[0] << 4 | pair[1])
+            .collect(),
+    )
+}
+
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
@@ -96,11 +107,17 @@ impl Scope<'_> {
     }
 }
 
+/// A header's value as it is signed. It is sent unchanged, but several spaces in a row count as one.
+fn canonical_value(value: &str) -> String {
+    let words: Vec<_> = value.trim().split(' ').filter(|w| !w.is_empty()).collect();
+    words.join(" ")
+}
+
 fn signature(keys: &Credentials, scope: &Scope, what: &ToSign) -> String {
     let headers: String = what
         .headers
         .iter()
-        .map(|(name, value)| format!("{name}:{}\n", value.trim()))
+        .map(|(name, value)| format!("{name}:{}\n", canonical_value(value)))
         .collect();
     let canonical = format!(
         "{}\n{}\n{}\n{headers}\n{}\n{}",
@@ -254,6 +271,15 @@ mod tests {
             ),
             "{got}"
         );
+    }
+
+    #[test]
+    fn spaces_in_a_row_count_as_one() {
+        let sign = |note| sign("/k", "", &[("host", "h"), ("x-amz-meta-note", note)]);
+        assert_eq!(sign("Report  2026   (final)"), sign("Report 2026 (final)"));
+        assert_eq!(sign("  a b "), sign("a b"));
+        assert_ne!(sign("a b"), sign("ab"));
+        assert_eq!(canonical_value(""), "");
     }
 
     #[test]

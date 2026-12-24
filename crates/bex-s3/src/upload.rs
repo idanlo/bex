@@ -11,7 +11,6 @@ use bex_core::{
     backend::{Sink, WriteOpts},
     error::{Error, Result},
     job::Cancel,
-    worker::Worker,
 };
 use crossbeam_channel::{Receiver, SendTimeoutError, Sender, bounded, unbounded};
 use parking_lot::Mutex;
@@ -19,6 +18,7 @@ use parking_lot::Mutex;
 use crate::{
     client::{Call, Client, Making},
     names,
+    parts::{Multipart, Started},
     problem::{Fault, Problem},
     wire::Stop,
 };
@@ -51,9 +51,10 @@ pub(crate) struct Upload {
     parts: Option<Parts>,
 }
 
-/// An upload in parts that the server knows about.
+/// The parts on their way.
 struct Parts {
-    id: String,
+    /// `None` once it is complete.
+    upload: Option<Multipart>,
     count: u32,
     jobs: Option<Sender<(u32, Vec<u8>)>>,
     waiting: Receiver<(u32, Vec<u8>)>,
@@ -135,13 +136,11 @@ impl Upload {
     fn send_part(&mut self, stop: &Stop) -> Result<(), Fault> {
         if self.parts.is_none() {
             self.check_free(stop)?;
-            stop.check()?;
-            let id = self
-                .client
-                .create_upload(&self.bucket, &self.key, &self.making)?;
+            let upload =
+                Multipart::begin(&self.client, &self.bucket, &self.key, &self.making, stop)?;
             let (jobs, waiting) = bounded(0);
             self.parts = Some(Parts {
-                id,
+                upload: Some(upload),
                 count: 0,
                 jobs: Some(jobs),
                 waiting,
@@ -150,17 +149,17 @@ impl Upload {
                 shared: Arc::default(),
             });
         }
-        let Some(parts) = &mut self.parts else {
+        let Some((parts, upload)) = self.parts.as_mut().and_then(|parts| {
+            let started = parts.upload.as_ref()?.started().clone();
+            Some((parts, started))
+        }) else {
             return Ok(());
         };
         let size = self.buffer.capacity().max(PART);
         let most = (MEMORY / size).clamp(1, PARALLEL);
         if parts.workers.len() < most && parts.spare.1.is_empty() {
             let worker = Work {
-                client: self.client.clone(),
-                bucket: self.bucket.clone(),
-                key: self.key.clone(),
-                id: parts.id.clone(),
+                upload,
                 stop: self.stop.and(&parts.shared.abandoned),
                 waiting: parts.waiting.clone(),
                 spare: parts.spare.0.clone(),
@@ -261,15 +260,13 @@ impl Upload {
         if etags.len() != parts.count as usize || etags.iter().any(String::is_empty) {
             return Err(Fault::new(Problem::NotS3, "a part has no ETag"));
         }
-        stop.check()?;
-        self.client.complete_upload(
-            (&self.bucket, &self.key, &parts.id),
-            &etags,
-            self.written,
-            !self.replace,
-        )?;
-        self.parts = None; // nothing to abort any more
-        Ok(())
+        let Some(upload) = parts.upload.take() else {
+            return Ok(());
+        };
+        if !self.client.checks_conditions() {
+            self.check_free(&stop)?; // the first look can be hours ago
+        }
+        upload.complete(etags, !self.replace, &stop)
     }
 }
 
@@ -285,10 +282,7 @@ impl Parts {
 }
 
 struct Work {
-    client: Arc<Client>,
-    bucket: Arc<str>,
-    key: String,
-    id: String,
+    upload: Arc<Started>,
     stop: Stop,
     waiting: Receiver<(u32, Vec<u8>)>,
     spare: Sender<Vec<u8>>,
@@ -302,8 +296,8 @@ impl Work {
             if self.shared.fault.lock().is_some() {
                 return;
             }
-            let upload = (&*self.bucket, self.key.as_str(), self.id.as_str());
-            match self.client.upload_part(&call, upload, number, &part) {
+            let (client, names) = (&self.upload.client, self.upload.names());
+            match client.upload_part(&call, names, number, &part) {
                 Ok(etag) => {
                     let mut etags = self.shared.etags.lock();
                     let at = number as usize - 1;
@@ -341,81 +335,13 @@ impl Sink for Upload {
     }
 }
 
-impl Drop for Upload {
-    /// Leaves no parts on the server: they cost money, and no listing shows them.
+impl Drop for Parts {
+    /// Stops the workers. Then `upload` goes, and with it the parts on the server.
     fn drop(&mut self) {
-        let Some(mut parts) = self.parts.take() else {
-            return;
-        };
-        parts.shared.abandoned.cancel();
-        parts.jobs = None;
-        parts.join();
-        let left = Leftover {
-            client: self.client.clone(),
-            bucket: self.bucket.clone(),
-            key: std::mem::take(&mut self.key),
-            id: parts.id,
-        };
-        abandon(left);
+        self.shared.abandoned.cancel();
+        self.jobs = None;
+        self.join();
     }
-}
-
-/// An upload that has to go.
-pub(crate) struct Leftover {
-    pub client: Arc<Client>,
-    pub bucket: Arc<str>,
-    pub key: String,
-    pub id: String,
-}
-
-impl Leftover {
-    fn remove(&self, call: &Call) -> Result<(), Fault> {
-        let upload = (&*self.bucket, self.key.as_str(), self.id.as_str());
-        let mut gone = Ok(());
-        for _ in 0..3 {
-            self.client.abort_upload(call, upload)?;
-            // A part that was still arriving can survive: Amazon says to look and to do it again.
-            gone = match self.client.upload_exists(call, upload) {
-                Ok(false) => return Ok(()),
-                Ok(true) => Err(Fault::new(Problem::Other, "the upload is still there")),
-                // It may not list parts, or can't. There is no more to be learned.
-                Err(fault) if fault.status != 0 => return Ok(()),
-                Err(fault) => Err(fault),
-            };
-        }
-        gone
-    }
-}
-
-/// Aborts an upload now. If the server can't be reached, nobody has to wait for it: it is tried again later.
-pub(crate) fn abandon(left: Leftover) {
-    if let Err(fault) = left.remove(&Call::hurry()) {
-        let error = Error::from(fault);
-        log::warn!(
-            "can't abort the upload to {}: {error}. Trying again later.",
-            left.key
-        );
-        let worker = left.client.cleaner().clone();
-        retry(worker, left, &[1, 5, 30, 120, 600]);
-    }
-}
-
-fn retry(worker: Worker, left: Leftover, pauses: &'static [u64]) {
-    let Some((pause, more)) = pauses.split_first() else {
-        log::error!(
-            "the upload to {} stays on the server with the parts it has: {}",
-            left.key,
-            left.id
-        );
-        return;
-    };
-    let again = worker.clone();
-    worker.post_after(Duration::from_secs(*pause), move || {
-        match left.remove(&Call::settle()) {
-            Ok(()) => log::info!("aborted the upload to {}", left.key),
-            Err(_) => retry(again, left, more),
-        }
-    });
 }
 
 #[cfg(test)]

@@ -13,7 +13,7 @@ use bex_core::{error::Error, job::Cancel};
 use parking_lot::{Condvar, Mutex};
 
 use crate::{
-    client::{Call, Client, Stream},
+    client::{Call, Client, Stream, bare},
     problem::{Fault, Problem, Result},
     wire::Stop,
 };
@@ -169,11 +169,13 @@ pub(crate) struct Download {
 }
 
 impl Download {
-    /// Waits for the beginning of the answer, so that an error comes here and not with the first read.
+    /// Waits for the beginning of the answer, so that an error comes here and not with the first read. `version` is the
+    /// ETag that the object must have.
     pub fn open(
         client: Arc<Client>,
         bucket: Arc<str>,
         key: String,
+        version: Option<&str>,
         range: Option<Range<u64>>,
     ) -> Result<Self> {
         let stop = Stop::here();
@@ -182,14 +184,19 @@ impl Download {
             client,
             bucket,
             key,
-            etag: None,
+            etag: version.map(|version| format!("\"{version}\"")),
         };
         // An empty range is asked for one byte: that tells whether the object is there.
         let wanted = end.max(start.saturating_add(1));
         let mut first = Body::new(start, wanted.min(start.saturating_add(FIRST)));
         let size = match first.open(&source, &stop) {
             Ok(found) => {
-                source.etag = found.etag;
+                let now = found.etag.as_deref().map(bare);
+                if version.is_some() && now.is_some() && now != version {
+                    // A server that doesn't know the condition.
+                    return Err(Fault::new(Problem::Changed, "another version is there"));
+                }
+                source.etag = found.etag.or(source.etag);
                 if found.is_all {
                     first.end = wanted;
                 }
