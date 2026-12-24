@@ -46,17 +46,25 @@ pub trait TooltipExt:
         let text = text.into();
         let probe = BoundsProbe::new();
         let target = probe.clone();
-        self.probe_bounds(&probe)
-            .on_hover(move |hovered, window, cx| {
-                let layer = TooltipLayer::of(window, cx);
-                layer.update(cx, |layer, cx| {
-                    if *hovered {
-                        layer.enter(id.clone(), text.clone(), target.bounds(), placement, cx);
-                    } else {
-                        layer.leave(&id, cx);
-                    }
+        // An element takes one `on_hover`, and that one belongs to whoever uses this: menu items highlight with it.
+        // So the tooltip listens on a sheet of its own over the element, which lets everything through.
+        let sheet =
+            div()
+                .id("tooltip")
+                .absolute()
+                .inset_0()
+                .on_hover(move |hovered, window, cx| {
+                    let layer = TooltipLayer::of(window, cx);
+                    layer.update(cx, |layer, cx| {
+                        if *hovered {
+                            layer.enter(id.clone(), text.clone(), target.bounds(), placement, cx);
+                        } else {
+                            layer.leave(&id, cx);
+                        }
+                    });
                 });
-            })
+        self.probe_bounds(&probe)
+            .child(sheet)
             // Pressing a control answers the question the tooltip was about to.
             .capture_any_mouse_down(|_, window, cx| {
                 TooltipLayer::of(window, cx).update(cx, |layer, cx| {
