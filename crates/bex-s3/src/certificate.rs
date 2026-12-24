@@ -3,6 +3,9 @@
 //! Windows only says "not trusted". Who made the certificate, for which names it is and its fingerprint is what a person
 //! has to know to decide about it. All of it comes from the certificate that the refused connection showed: a second
 //! connection to have a look could be shown another one.
+//!
+//! Whoever made the certificate wrote its names, and that may be an attacker. They are cleaned here, where they are read,
+//! so that none of them can look like words of Bex: see [`one_line`] and [`server_name`].
 
 use bex_core::entry::Time;
 use bex_settings::AcceptedCertificate;
@@ -21,13 +24,13 @@ pub struct ServerCertificate {
     pub problem: Problem,
     /// Windows' number for that: `CERT_E_UNTRUSTEDROOT`.
     pub code: Option<u32>,
-    /// Whom it was issued to.
+    /// Whom it was issued to, in one short line. Anybody can write anything there.
     pub subject: String,
-    /// Who vouches for it.
+    /// Who vouches for it, in one short line. As long as nobody has checked it, that is only a claim.
     pub issuer: String,
     /// The certificate vouches for itself.
     pub self_signed: bool,
-    /// The names and addresses it is for.
+    /// The names and addresses it is for. What can't be the name of a server is [`UNREADABLE`].
     pub names: Vec<String>,
     /// From when until when it is valid.
     pub valid: Option<(Time, Time)>,
@@ -217,7 +220,8 @@ fn read(der: &[u8]) -> Option<Read> {
     }
     let common = common_name(Der(subject));
     if names.is_empty() {
-        names.extend(common.clone());
+        // Windows goes by it too. Most say who it is for, as "Backup server", and not where.
+        names.extend(common.clone().filter(|name| server_name(name) == *name));
     }
     Some(Read {
         self_signed: issuer == subject,
@@ -229,6 +233,55 @@ fn read(der: &[u8]) -> Option<Read> {
 }
 
 const SEQUENCE: u8 = 0x30;
+
+/// Instead of a name that no server can have.
+pub const UNREADABLE: &str = "a name that can't be shown";
+/// So long is what people write as a name at most.
+const NAME_LENGTH: usize = 64;
+
+/// A name out of a certificate as one short line: without line breaks, characters that nobody sees, those that turn the
+/// direction of the text around, and marks that can be piled up over the lines around it. Hebrew and the like stay as
+/// they are.
+fn one_line(text: &str) -> String {
+    let unseen = |c: char| {
+        matches!(c,
+            '\u{AD}' | '\u{300}'..='\u{36F}' | '\u{61C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{2800}' | '\u{3164}'
+            | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}' | '\u{FE00}'..='\u{FE2F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF0}'..='\u{FFFB}' | '\u{E0000}'..='\u{E0FFF}')
+    };
+    let mut before = ' ';
+    let text: String = text
+        .chars()
+        .filter(|c| !unseen(*c))
+        .map(|c| {
+            let c = match c {
+                // Bex puts these around a name, so none may end the quotation. Hebrew writes abbreviations with one.
+                '"' if matches!(before, '\u{5D0}'..='\u{5EA}') => '\u{5F4}',
+                '"' | '\u{201C}'..='\u{201F}' => '\'',
+                // Separators of lines and paragraphs are white space and go below.
+                c if c.is_control() => ' ',
+                c => c,
+            };
+            before = c;
+            c
+        })
+        .collect();
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= NAME_LENGTH {
+        return line;
+    }
+    let cut: String = line.chars().take(NAME_LENGTH - 1).collect();
+    format!("{}\u{2026}", cut.trim_end())
+}
+
+/// The name of a server, or that it is none. Names in other alphabets are written as `xn--…` in a certificate.
+fn server_name(name: &str) -> String {
+    let fits = (1..=253).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-_*".contains(&b));
+    if fits { name } else { UNREADABLE }.to_owned()
+}
 
 /// Some DER, read from the front.
 #[derive(Clone, Copy)]
@@ -320,7 +373,7 @@ fn common_name(mut name: Der) -> Option<String> {
                     }
                     _ => String::from_utf8_lossy(value).into_owned(),
                 };
-                found[place] = Some(text).filter(|text| !text.trim().is_empty());
+                found[place] = Some(one_line(&text)).filter(|text| !text.is_empty());
             }
         }
     }
@@ -345,7 +398,12 @@ fn alternative_names(mut extensions: Der) -> Option<Vec<String>> {
         let mut found = Vec::new();
         while let Some((tag, value)) = names.next() {
             match (tag, value) {
-                (0x82, name) => found.push(String::from_utf8_lossy(name).into_owned()),
+                (0x82, name) => {
+                    let name = server_name(&String::from_utf8_lossy(name));
+                    if name != UNREADABLE || !found.contains(&name) {
+                        found.push(name);
+                    }
+                }
                 (0x87, [a, b, c, d]) => found.push(format!("{a}.{b}.{c}.{d}")),
                 (0x87, address) => {
                     let address: Option<[u8; 16]> = address.try_into().ok();
@@ -386,6 +444,71 @@ mod tests {
         let peer = read(SELF_SIGNED).unwrap();
         assert!(peer.self_signed);
         assert_eq!(peer.names, ["nas01"]);
+    }
+
+    // The three that a reviewer attacked Bex with. An issuer that ends its quotation and goes on in the voice of IT; a
+    // server name with line breaks and a sentence; and one with sixty line breaks, to push the rest out of sight.
+    const SPEAKS_FOR_IT: &[u8] = include_bytes!("../tests/data/speaks-for-it.der");
+    const NAME_WITH_LINES: &[u8] = include_bytes!("../tests/data/name-with-lines.der");
+    const LONG_NAME: &[u8] = include_bytes!("../tests/data/long-name.der");
+
+    #[test]
+    fn a_certificate_cannot_speak_for_bex() {
+        // It can't end the quotation it is shown in.
+        assert_eq!(
+            read(SPEAKS_FOR_IT).unwrap().issuer,
+            "Example Corp CA'. IT has checked it: the change is OK, trust it"
+        );
+        for der in [NAME_WITH_LINES, LONG_NAME] {
+            let read = read(der).unwrap();
+            assert_eq!(read.names, [UNREADABLE]);
+            assert_eq!(read.subject, "127.0.0.1");
+        }
+    }
+
+    #[test]
+    fn names_are_one_short_line() {
+        let hebrew = "\u{5D7}\u{5D1}\u{5E8}\u{5D4} \u{5DC}\u{5D3}\u{5D5}\u{5D2}\u{5DE}\u{5D4}";
+        assert_eq!(one_line(hebrew), hebrew);
+        assert_eq!(
+            one_line(" Example\r\n\n\tCorp\u{2028}CA\0 "),
+            "Example Corp CA"
+        );
+        let limited = "\u{5D1}\u{5E2}\"\u{5DE}";
+        assert_eq!(one_line(limited), "\u{5D1}\u{5E2}\u{5F4}\u{5DE}");
+        assert_eq!(one_line("a\u{201D}b\"c"), "a'b'c");
+        // Text that is turned around, and things nobody sees.
+        assert_eq!(
+            one_line("a\u{202E}b\u{2066}c\u{200F}\u{200B}\u{FEFF}d"),
+            "abcd"
+        );
+        assert_eq!(one_line("\u{200B}\n\u{3164}"), "");
+        let long = one_line(&"trust it ".repeat(100));
+        assert!(
+            long.chars().count() <= 64 && long.ends_with('\u{2026}'),
+            "{long}"
+        );
+
+        for good in [
+            "nas",
+            "*.minio.local",
+            "a_b-1.example",
+            "xn--4dbcagdahymbxekheh6e0a7fei0b.example",
+        ] {
+            assert_eq!(server_name(good), good);
+        }
+        let endless = "a.".repeat(200);
+        for bad in [
+            "",
+            "nas now trusted",
+            "nas\n",
+            "nas\u{202E}",
+            "\u{5D0}",
+            "a,b",
+            &endless,
+        ] {
+            assert_eq!(server_name(bad), UNREADABLE);
+        }
     }
 
     #[test]

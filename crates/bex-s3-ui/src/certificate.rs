@@ -8,7 +8,7 @@ use std::sync::Arc;
 use bex_core::entry::Time;
 use bex_platform::Format;
 use bex_s3::{CertificateFault, ServerCertificate};
-use bex_settings::AcceptedCertificate;
+use bex_settings::{AcceptedCertificate, Connection, Connections};
 use bex_ui::{ActiveTheme as _, ControlExt as _, IconButton, IconName, TypeExt as _, metrics};
 use bex_workbench::{Dialog, DialogAnswer, show_dialog};
 use gpui::{
@@ -23,10 +23,11 @@ const LABEL_WIDTH: Pixels = px(112.);
 /// So many bytes of a fingerprint are in a line: half of it.
 const IN_A_LINE: usize = 16;
 
-const CHANGED: &str = "This isn't the certificate you trusted before. The server may have a new one, or somebody is \
-    between this PC and the server. Ask IT which it is before you trust it.";
+const WHICH: &str = "The server may have a new one, or somebody is between this PC and the server. Ask IT which it is \
+    before you trust it.";
 const MEANING: &str = "Trust it only if it is your company's. If it isn't, somebody between this PC and the server can \
-    read and change everything you transfer. When unsure, ask IT for the SHA-256 fingerprint and compare the two.";
+    read and change everything you transfer. Anybody can make a certificate with these names, so ask IT for the \
+    SHA-256 fingerprint and compare the two.";
 const FILE: &str = "If IT gave you the certificate of whoever issued it, choose that file instead. Then every server with \
     a certificate from there is trusted in this location, also after a renewal.";
 
@@ -39,27 +40,103 @@ pub(crate) enum Decision {
     ChooseFile,
 }
 
-/// Opens the certificate. `before` is what was accepted in this location until now.
+/// What this PC knows about an address that now shows a certificate which is refused.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Known {
+    /// Nothing that speaks against it: it's the first one, or one that was seen before.
+    Nothing,
+    /// Another one was trusted in this location.
+    Trusted(AcceptedCertificate),
+    /// Another one is trusted for the address in the location with this name.
+    TrustedIn(String, AcceptedCertificate),
+    /// Windows accepted another one.
+    Vouched,
+}
+
+/// Looks for another certificate of the same address. Accepting counts for one location only, and so does forgetting,
+/// but that the server had another certificate until now is worth knowing in all of them.
+pub(crate) fn known(
+    shown: &ServerCertificate,
+    connection: &Connection,
+    saved: &Connections,
+) -> Known {
+    let here = |one: &&AcceptedCertificate| one.address == shown.address;
+    let same = |one: &AcceptedCertificate| one.sha256 == shown.sha256;
+    // The location's own list comes from `connection`: it may be open in its dialog, and other there than on the disk.
+    if let Some(before) = connection.accepted.iter().rfind(here) {
+        return if connection.accepted.iter().filter(here).any(same) {
+            Known::Nothing
+        } else {
+            Known::Trusted(before.clone())
+        };
+    }
+    let others = || saved.connections.iter().filter(|c| c.id != connection.id);
+    if others().any(|c| c.accepted.iter().filter(here).any(same)) {
+        return Known::Nothing;
+    }
+    if let Some((name, before)) =
+        others().find_map(|c| Some((c.name.clone(), c.accepted.iter().rfind(here)?.clone())))
+    {
+        return Known::TrustedIn(name, before);
+    }
+    let mut vouched = saved.vouched_at(&shown.address).peekable();
+    // The same one can be refused later: it is too old by now, or its authority isn't in Windows any more.
+    if vouched.peek().is_some() && !vouched.any(|sha256| sha256 == shown.sha256) {
+        return Known::Vouched;
+    }
+    Known::Nothing
+}
+
+impl Known {
+    /// That this is another certificate, and what that can mean. `of` is what the sentence calls the server.
+    pub fn warning(&self, of: &str) -> Option<String> {
+        let what = match self {
+            Self::Nothing => return None,
+            Self::Trusted(_) => {
+                format!("The certificate of {of} isn't the one you trusted before.")
+            }
+            Self::TrustedIn(name, _) => format!(
+                "The certificate of {of} isn't the one that is trusted for this address in the location {name}."
+            ),
+            Self::Vouched => format!(
+                "Until now Windows trusted the certificate of {of}. Now the server shows another one."
+            ),
+        };
+        Some(format!("{what} {WHICH}"))
+    }
+
+    fn before(&self) -> Option<&AcceptedCertificate> {
+        match self {
+            Self::Trusted(before) | Self::TrustedIn(_, before) => Some(before),
+            Self::Nothing | Self::Vouched => None,
+        }
+    }
+}
+
+/// Opens the certificate.
 pub(crate) fn show(
     certificate: Arc<ServerCertificate>,
-    before: &[AcceptedCertificate],
+    known: &Known,
     format: &dyn Format,
     on_decision: impl FnOnce(Decision, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
     let title = format!("Certificate of {}", certificate.host());
-    let changed = has_changed(&certificate, before);
-    let lines = lines(&certificate, Time::now(), format);
+    let changed = known.warning(certificate.host()).map(Into::into);
+    let mut lines = lines(&certificate, Time::now(), format);
+    lines.extend(known.before().map(|before| before_line(before, format)));
+    let view = cx.new(|_| Details { lines, changed });
     let fingerprint = certificate.fingerprint();
-    let view = cx.new(|cx| Details {
-        lines,
-        changed,
+    let decisive = cx.new(|cx| Decisive {
         fingerprint,
         copy: cx.focus_handle().tab_index(0).tab_stop(true),
     });
     let dialog = Dialog::new("s3certificate", title, "Trust this certificate")
         .content(view)
+        // Whoever made the certificate decides how much there is to read above.
+        .pinned(decisive)
+        .cancel_is_main(*known != Known::Nothing)
         .wide()
         .secondary("Choose file\u{2026}")
         // Enter alone must not trust anybody.
@@ -72,20 +149,14 @@ pub(crate) fn show(
     show_dialog(dialog, window, cx);
 }
 
-/// Whether another certificate was accepted for this address before.
-pub(crate) fn has_changed(certificate: &ServerCertificate, before: &[AcceptedCertificate]) -> bool {
-    before
-        .iter()
-        .any(|one| one.address == certificate.address && one.sha256 != certificate.sha256)
-}
-
 /// The end of the automation id, the name, and what it says.
 type Line = (&'static str, &'static str, SharedString);
 
 fn lines(certificate: &ServerCertificate, now: Time, format: &dyn Format) -> Vec<Line> {
+    // In quotation marks, because whoever made the certificate says so and not Bex.
     let or_unknown = |text: &str| match text {
         "" => SharedString::from("It doesn't say."),
-        text => text.to_owned().into(),
+        text => format!("\u{201C}{text}\u{201D}").into(),
     };
     let mut lines = vec![
         ("address", "Shown by", certificate.address.clone().into()),
@@ -112,6 +183,7 @@ fn lines(certificate: &ServerCertificate, now: Time, format: &dyn Format) -> Vec
         .into_iter()
         .map(|fault| in_words(fault, certificate, format))
         .collect();
+    // Nothing in this line is out of the certificate but its dates.
     if let (Some(first), Some(code)) = (reasons.first_mut(), certificate.code) {
         // For whoever looks it up: the words of Windows itself are in the log.
         *first = format!("{first} (0x{code:08X})");
@@ -120,39 +192,53 @@ fn lines(certificate: &ServerCertificate, now: Time, format: &dyn Format) -> Vec
     lines
 }
 
-/// What is wrong with a certificate, as a sentence about "it".
+/// The certificate that was trusted until now, for IT to compare.
+fn before_line(before: &AcceptedCertificate, format: &dyn Format) -> Line {
+    let mut text = broken(&bex_s3::fingerprint(&before.sha256));
+    let day = |seconds| format.date(Time::from_unix(seconds, 0));
+    let dates: Vec<String> = [
+        before
+            .valid_until
+            .map(|until| format!("valid until {}", day(until))),
+        before
+            .accepted_on
+            .map(|on| format!("trusted on {}", day(on))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !dates.is_empty() {
+        text = format!("{text}\n{}", dates.join(", "));
+    }
+    ("before", "Trusted before", text.into())
+}
+
+/// What is wrong with a certificate, as a sentence about "it". Without its names: whoever made it chose them, and these
+/// are the words of Bex.
 pub(crate) fn in_words(
     fault: CertificateFault,
     certificate: &ServerCertificate,
     format: &dyn Format,
 ) -> String {
-    let issuer = match certificate.issuer.as_str() {
-        "" => "Whoever issued it".to_owned(),
-        issuer => format!("\u{201C}{issuer}\u{201D}"),
-    };
     let (from, until) = certificate.valid.unwrap_or_default();
     match fault {
         CertificateFault::SelfSigned => {
             "The server made it itself (self-signed), so nobody else vouches for it.".into()
         }
-        CertificateFault::UnknownAuthority => {
-            format!("It was issued by {issuer}, which this PC doesn't trust.")
+        CertificateFault::UnknownAuthority => "This PC doesn't trust whoever issued it.".into(),
+        CertificateFault::IssuerMissing => {
+            "Neither the server nor Windows has the certificate of whoever issued it.".into()
         }
-        CertificateFault::IssuerMissing => format!(
-            "It was issued by {issuer}, and neither the server nor Windows has the certificate of that issuer."
-        ),
-        CertificateFault::OtherName => format!(
-            "It is for {}, not for {}.",
-            list(&certificate.names),
-            certificate.host()
-        ),
+        CertificateFault::OtherName => {
+            format!("It is for another name, not for {}.", certificate.host())
+        }
         CertificateFault::Expired => format!("It expired on {}.", format.date(until)),
         CertificateFault::NotYetValid => format!(
             "It isn't valid before {}. Check the clock of this PC.",
             format.date(from)
         ),
         CertificateFault::Revoked => {
-            format!("{issuer} has withdrawn it. Somebody may have stolen its key.")
+            "Whoever issued it has withdrawn it. Somebody may have stolen its key.".into()
         }
         CertificateFault::Distrusted => "Windows is set to distrust it.".into(),
         CertificateFault::Damaged => "Its signature is wrong: somebody may have changed it.".into(),
@@ -187,9 +273,15 @@ pub(crate) fn in_full(accepted: &AcceptedCertificate, format: &dyn Format) -> St
     )
 }
 
+/// What the certificate says, and what speaks against it.
 struct Details {
     lines: Vec<Line>,
-    changed: bool,
+    /// That it is another one than before.
+    changed: Option<SharedString>,
+}
+
+/// What a person has to see to decide: the fingerprint, and what trusting means. Always in sight, above the buttons.
+struct Decisive {
     fingerprint: String,
     copy: FocusHandle,
 }
@@ -201,27 +293,63 @@ fn broken(fingerprint: &str) -> String {
     lines.join("\n")
 }
 
+fn label(name: &'static str, cx: &App) -> Div {
+    div()
+        .flex_none()
+        .w(LABEL_WIDTH)
+        .text_color(cx.theme().colors.text_fill_color_secondary)
+        .child(name)
+}
+
 impl Render for Details {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let colors = theme.colors;
-        let name = |name: &'static str| -> Div {
-            div()
-                .flex_none()
-                .w(LABEL_WIDTH)
-                .text_color(colors.text_fill_color_secondary)
-                .child(name)
-        };
         let rows = self.lines.iter().map(|(id, label, value)| {
-            div().flex().gap(metrics::SPACE_M).child(name(label)).child(
-                div()
-                    .control(format!("s3.certificate.{id}"), Role::Label, value.clone())
-                    .aria_description(*label)
-                    .flex_1()
-                    .min_w_0()
-                    .child(value.clone()),
-            )
+            // The names are short already. This is for a font that makes them long.
+            let is_theirs = matches!(*id, "subject" | "names" | "issuer");
+            let value = div()
+                .control(format!("s3.certificate.{id}"), Role::Label, value.clone())
+                .aria_description(*label)
+                .flex_1()
+                .min_w_0()
+                .when(is_theirs, |view| view.line_clamp(2))
+                .when(*id == "before", |view| view.type_terminal(&theme.fonts))
+                .child(value.clone());
+            div()
+                .flex()
+                .gap(metrics::SPACE_M)
+                .child(self::label(label, cx))
+                .child(value)
         });
+        div()
+            .flex()
+            .flex_col()
+            .gap(metrics::SPACE_S)
+            .type_body(&theme.fonts)
+            .children(self.changed.clone().map(|changed| {
+                div()
+                    .control("s3.certificate.changed", Role::Alert, changed.clone())
+                    .px(metrics::SPACE_M)
+                    .py(metrics::SPACE_S)
+                    .rounded(metrics::CONTROL_CORNER_RADIUS)
+                    .bg(colors.system_fill_color_critical_background)
+                    .child(changed)
+            }))
+            .children(rows)
+            .child(
+                div()
+                    .control("s3.certificate.file", Role::Label, FILE)
+                    .pt(metrics::SPACE_S)
+                    .text_color(colors.text_fill_color_secondary)
+                    .child(FILE),
+            )
+    }
+}
+
+impl Render for Decisive {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
         let fingerprint = SharedString::from(self.fingerprint.clone());
         let copied = fingerprint.clone();
         div()
@@ -229,23 +357,11 @@ impl Render for Details {
             .flex_col()
             .gap(metrics::SPACE_S)
             .type_body(&theme.fonts)
-            .when(self.changed, |view| {
-                view.child(
-                    div()
-                        .control("s3.certificate.changed", Role::Alert, CHANGED)
-                        .px(metrics::SPACE_M)
-                        .py(metrics::SPACE_S)
-                        .rounded(metrics::CONTROL_CORNER_RADIUS)
-                        .bg(colors.system_fill_color_critical_background)
-                        .child(CHANGED),
-                )
-            })
-            .children(rows)
             .child(
                 div()
                     .flex()
                     .gap(metrics::SPACE_M)
-                    .child(name("SHA-256"))
+                    .child(label("SHA-256", cx))
                     .child(
                         div()
                             .control("s3.certificate.sha256", Role::Label, fingerprint.clone())
@@ -267,14 +383,7 @@ impl Render for Details {
             .child(
                 div()
                     .control("s3.certificate.meaning", Role::Label, MEANING)
-                    .pt(metrics::SPACE_S)
                     .child(MEANING),
-            )
-            .child(
-                div()
-                    .control("s3.certificate.file", Role::Label, FILE)
-                    .text_color(colors.text_fill_color_secondary)
-                    .child(FILE),
             )
     }
 }

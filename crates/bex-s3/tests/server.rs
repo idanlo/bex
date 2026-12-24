@@ -739,13 +739,13 @@ fn problems_have_names() {
     let good = test(&|_| {}, "testsecret").unwrap();
     assert_eq!(
         good.text,
-        "Connected. The bucket is readable. Uploading and deleting are allowed."
+        "Connected, without encryption. The bucket is readable. Uploading and deleting are allowed."
     );
     assert_eq!(good.region, "us-east-1");
     let all = test(&|c| c.bucket.clear(), "testsecret").unwrap();
     assert_eq!(
         (all.buckets, all.text.as_str()),
-        (Some(1), "Connected. There is 1 bucket.")
+        (Some(1), "Connected, without encryption. There is 1 bucket.")
     );
 
     let bad = |change: &dyn Fn(&mut Connection), secret: &str| test(change, secret).unwrap_err();

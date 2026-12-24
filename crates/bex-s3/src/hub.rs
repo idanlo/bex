@@ -26,6 +26,7 @@ use crate::{
     place::{Access, Place, Shared},
     problem::{Action, Fault, Problem},
     proxy, proxy_secret_name, secret_name,
+    tls::Vouched,
     wire::Stop,
 };
 
@@ -221,7 +222,7 @@ impl S3 {
         let shared = match open.get(conn) {
             Some((with, shared)) if with == connection => shared.clone(),
             _ => {
-                let shared = self.shared(connection, None);
+                let shared = self.shared(connection, None, Some(self.vouched(connection)));
                 self.listen(conn, &shared);
                 open.insert(conn.clone(), (connection.clone(), shared.clone()));
                 shared
@@ -230,7 +231,25 @@ impl S3 {
         Ok(Place::new(shared, bucket.clone()))
     }
 
-    fn shared(&self, connection: &Connection, typed: Option<Secret>) -> Arc<Shared> {
+    /// Remembers what Windows accepts at a saved location. That trusts nothing: see [`Connections::vouched`].
+    fn vouched(&self, connection: &Connection) -> Vouched {
+        let store = self.0.store.clone();
+        // Amazon's certificates are nobody's to decide about, and each bucket there has an address of its own.
+        let is_ours = connection.endpoint.is_some();
+        Vouched(Arc::new(move |address, sha256| {
+            // Asked for every connection, so it must cost nothing when there is nothing new.
+            if is_ours && !store.get().vouched_at(address).any(|one| one == sha256) {
+                store.update(|all| all.vouch(address, sha256));
+            }
+        }))
+    }
+
+    fn shared(
+        &self,
+        connection: &Connection,
+        typed: Option<Secret>,
+        vouched: Option<Vouched>,
+    ) -> Arc<Shared> {
         let hub = &self.0;
         Arc::new(Shared::new(Client::new(
             connection.clone(),
@@ -238,6 +257,7 @@ impl S3 {
             hub.secrets.clone(),
             hub.around.clone(),
             hub.pending.clone(),
+            vouched,
             hub.clock_error,
         )))
     }
@@ -246,7 +266,7 @@ impl S3 {
     pub fn unsaved(&self, connection: &Connection, secret: Option<Secret>) -> Place {
         let connection = tidy(connection.clone());
         let bucket = connection.bucket.as_str().into();
-        Place::new(self.shared(&connection, secret), bucket)
+        Place::new(self.shared(&connection, secret, None), bucket)
     }
 
     /// Adds a connection, or changes the one with the same id. An empty id gets a new one. Returns it as it was saved:
@@ -360,9 +380,7 @@ impl S3 {
 
     /// Forgets a connection and its secrets. The bucket stays as it is. Blocks like [`save`](Self::save).
     pub fn remove(&self, id: &ConnId) -> Result<()> {
-        self.0
-            .store
-            .update(|all| all.connections.retain(|c| c.conn_id() != *id));
+        self.0.store.update(|all| all.remove(id));
         self.0.open.lock().remove(id);
         self.forget(&proxy_secret_name(id.as_str()));
         self.0.secrets.delete(&secret_name(id.as_str()))
@@ -428,8 +446,8 @@ impl Place {
                 buckets: Some(buckets),
                 region: client.region("", stop).unwrap_or_default(),
                 text: match buckets {
-                    1 => "Connected. There is 1 bucket.".into(),
-                    _ => format!("Connected. There are {buckets} buckets."),
+                    1 => format!("{} There is 1 bucket.", connected(connection)),
+                    _ => format!("{} There are {buckets} buckets.", connected(connection)),
                 },
             });
         }
@@ -451,6 +469,16 @@ impl Place {
     }
 }
 
+/// Whoever reads "Connected" must not take it for "and nobody else can read it".
+fn connected(connection: &Connection) -> &'static str {
+    match &connection.endpoint {
+        Some(endpoint) if endpoint.to_ascii_lowercase().starts_with("http://") => {
+            "Connected, without encryption."
+        }
+        _ => "Connected.",
+    }
+}
+
 /// The sentence for a successful test.
 fn describe(access: Access, connection: &Connection) -> String {
     let who = match &connection.sign_in {
@@ -458,11 +486,15 @@ fn describe(access: Access, connection: &Connection) -> String {
         SignIn::None => "without signing in",
         _ => "for this access key",
     };
-    let mut text = String::from(if access.read == Some(false) {
-        "Connected. The bucket can be listed, but its objects can't be opened."
-    } else {
-        "Connected. The bucket is readable."
-    });
+    let mut text = format!(
+        "{} {}",
+        connected(connection),
+        if access.read == Some(false) {
+            "The bucket can be listed, but its objects can't be opened."
+        } else {
+            "The bucket is readable."
+        }
+    );
     // Writing to a `String` doesn't fail.
     let _ = match (access.write, access.delete) {
         (Some(true), Some(true)) => write!(text, " Uploading and deleting are allowed."),

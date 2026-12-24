@@ -35,7 +35,7 @@ use crate::{
     proxy,
     sign::{self, Credentials, Scope, ToSign},
     time,
-    tls::{Judge, Secure},
+    tls::{Judge, Secure, Vouched},
     transit::Sending,
     wire::{self, Dial, Later, Limits, Stop},
     xml::{self, OpenUpload, Page},
@@ -454,6 +454,7 @@ pub(crate) struct Client {
     pending: Arc<Pending>,
     /// The last certificate that was refused, for the person to look at.
     refused: Mutex<Option<Arc<ServerCertificate>>>,
+    vouched: Option<Vouched>,
     /// Pretends that the PC's clock is wrong by so many seconds. For tests.
     clock_error: i64,
 }
@@ -552,6 +553,7 @@ impl Client {
         secrets: Arc<dyn Secrets>,
         around: Surroundings,
         pending: Arc<Pending>,
+        vouched: Option<Vouched>,
         clock_error: i64,
     ) -> Self {
         let name = crate::secret_name(&connection.id);
@@ -568,6 +570,7 @@ impl Client {
             cleaner: Worker::new("bex-s3-cleanup"),
             pending,
             refused: Mutex::default(),
+            vouched,
             clock_error,
         }
     }
@@ -696,7 +699,7 @@ impl Client {
             }
             None => None,
         };
-        let judge = Judge::new(c.accepted.clone(), roots);
+        let judge = Judge::new(c.accepted.clone(), roots).telling(self.vouched.clone());
 
         let (example, _) = server.place(&region, None, "", false);
         let scheme = if server.is_https() { "https" } else { "http" };

@@ -372,9 +372,19 @@ impl Problem {
             }
             Self::CertificateExpired => write!(out, "The certificate for {host} has expired."),
             Self::Tls => write!(out, "Can't make a secure connection to {host}."),
+            // Somebody in between can answer like that too, so a server that is known gets no advice to follow them.
+            Self::PlainHttp
+                if !connection.accepted.is_empty()
+                    || matches!(connection.trust, Trust::File(_)) =>
+            {
+                write!(
+                    out,
+                    "{host} answers without encryption now. Somebody may be between this PC and the server. Ask IT."
+                )
+            }
             Self::PlainHttp => write!(
                 out,
-                "{host} doesn't use encryption. Start the endpoint with http:// and try again."
+                "{host} doesn't use encryption. If IT says that this is right, start the endpoint with http://. Then everybody on the network in between can read and change what is transferred."
             ),
             Self::Busy => write!(out, "S3 is busy. Try again in a few minutes."),
             Self::ServerError => write!(out, "{host} had a problem of its own. Try again."),

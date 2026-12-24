@@ -297,6 +297,7 @@ pub mod tests {
                 accepted: Vec::new(),
                 proxy: Default::default(),
             }],
+            ..Connections::default()
         };
         let services = Services::new(
             bex_platform::Services::fallback(),

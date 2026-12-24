@@ -169,7 +169,7 @@ pub fn trouble(error: &Error, at: &Location, action: Action, cx: &App) -> Option
     let shown = places.s3.refused_certificate(&connection.conn_id());
     let (text, remedies) = explain::browsing(
         problem,
-        &connection,
+        (&connection, &places.connections()),
         bucket,
         action,
         shown.as_deref(),
@@ -240,7 +240,8 @@ fn show_certificate(at: &Location, window: &mut Window, cx: &mut App) {
         return;
     };
     let format = places.format.clone();
-    let (decided, before) = (shown.clone(), connection.accepted.clone());
+    let known = certificate::known(&shown, &connection, &places.connections());
+    let decided = shown.clone();
     let decide = move |decision: Decision, window: &mut Window, cx: &mut App| match decision {
         Decision::Trust => {
             let accepting = move |s3: &bex_s3::S3| s3.accept(&conn, &decided);
@@ -263,7 +264,7 @@ fn show_certificate(at: &Location, window: &mut Window, cx: &mut App) {
                 .detach();
         }
     };
-    certificate::show(shown, &before, &*format, decide, window, cx);
+    certificate::show(shown, &known, &*format, decide, window, cx);
 }
 
 /// Changes a saved location, and says so if that didn't work.
@@ -392,6 +393,7 @@ mod tests {
         };
         bex_settings::Connections {
             connections: places.iter().enumerate().map(connection).collect(),
+            ..Default::default()
         }
     }
 

@@ -32,17 +32,42 @@ pub(crate) struct Judge {
     accepted: Vec<AcceptedCertificate>,
     /// Only what these have signed is trusted, instead of what Windows trusts. DER.
     roots: Option<Vec<Vec<u8>>>,
+    /// Hears of the ones that Windows accepts.
+    vouched: Option<Vouched>,
+}
+
+/// Is told the address and the SHA-256 of a certificate that Windows accepted. It has no say in the matter.
+#[derive(Clone)]
+pub(crate) struct Vouched(pub Arc<dyn Fn(&str, &str) + Send + Sync>);
+
+impl fmt::Debug for Vouched {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Vouched")
+    }
 }
 
 impl Judge {
     pub fn new(accepted: Vec<AcceptedCertificate>, roots: Option<Vec<Vec<u8>>>) -> Self {
-        Self { accepted, roots }
+        Self {
+            accepted,
+            roots,
+            vouched: None,
+        }
+    }
+
+    pub fn telling(mut self, vouched: Option<Vouched>) -> Self {
+        self.vouched = vouched;
+        self
     }
 
     /// `der` is the certificate that the server at `address` has shown, and `verdict` what Windows says about it. An error
     /// ends the connection, and carries the certificate for the person to look at.
     fn judge(&self, address: &str, der: &[u8], verdict: io::Result<()>) -> io::Result<()> {
         let Err(refusal) = verdict else {
+            // With a file of one's own, it wasn't Windows that decided.
+            if let (Some(Vouched(tell)), None) = (&self.vouched, &self.roots) {
+                tell(address, &sign::sha256_hex(der));
+            }
             return Ok(());
         };
         let sha256 = sign::sha256_hex(der);
@@ -233,7 +258,9 @@ mod system {
         if let Some(roots) = &roots {
             builder.cert_store(roots.clone());
         }
-        // Kept by the connection: a server can ask for a new handshake later, on whatever thread reads by then.
+        // Kept by the connection: a server with TLS 1.2 can ask for a new handshake later, on whatever thread reads by
+        // then. SChannel still has the first certificate when this is asked again, so that is the one judged again. Only
+        // who has the key of the first can ask for a new handshake.
         builder.verify_callback(move |found| {
             let mut verdict = found.result();
             // Windows trusts more than the ones that were chosen.
@@ -368,6 +395,27 @@ mod tests {
         }
         // What Windows trusts needs nobody's word.
         assert!(judge.judge("https://nas:443", OTHER, Ok(())).is_ok());
+
+        // It is only told of what Windows accepted, and decides nothing.
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let tell = {
+            let told = told.clone();
+            Vouched(Arc::new(move |address, sha256| {
+                told.lock()
+                    .unwrap()
+                    .push((address.to_owned(), sha256.to_owned()));
+            }))
+        };
+        let judge = Judge::new(vec![accepted(nas, SHOWN)], None).telling(Some(tell.clone()));
+        assert!(judge.judge(nas, OTHER, Ok(())).is_ok());
+        assert!(judge.judge(nas, SHOWN, refused()).is_ok());
+        assert!(judge.judge(nas, OTHER, refused()).is_err());
+        let with_file = Judge::new(Vec::new(), Some(Vec::new())).telling(Some(tell));
+        assert!(with_file.judge(nas, OTHER, Ok(())).is_ok());
+        assert_eq!(
+            *told.lock().unwrap(),
+            [(nas.to_owned(), sign::sha256_hex(OTHER))]
+        );
 
         // A piece of a fingerprint is none.
         for part in ["", "a", &accepted(nas, SHOWN).sha256[..32]] {

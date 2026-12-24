@@ -34,6 +34,7 @@ pub struct DialogFrame {
     message: Option<SharedString>,
     wide: bool,
     children: Vec<AnyElement>,
+    pinned: Option<AnyElement>,
     buttons: Vec<Button>,
 }
 
@@ -46,6 +47,7 @@ impl DialogFrame {
             message: None,
             wide: false,
             children: Vec::new(),
+            pinned: None,
             buttons: Vec::new(),
         }
     }
@@ -59,6 +61,12 @@ impl DialogFrame {
     /// Makes it [`metrics::DIALOG_WIDE_WIDTH`] wide, for a table.
     pub fn wide(mut self, wide: bool) -> Self {
         self.wide = wide;
+        self
+    }
+
+    /// What stays above the buttons while the rest scrolls: what nobody may answer without having seen.
+    pub fn pinned(mut self, element: impl IntoElement) -> Self {
+        self.pinned = Some(element.into_any_element());
         self
     }
 
@@ -225,7 +233,20 @@ impl RenderOnce for DialogFrame {
                                 )
                                 .child(Scrollbar::vertical("dialog.scroll", &scroll)),
                         )
-                    }),
+                    })
+                    .children(self.pinned.map(|pinned| {
+                        div()
+                            .flex_none()
+                            .px(metrics::SPACE_XL)
+                            .pb(metrics::SPACE_XL)
+                            .when(scrolls, |part| {
+                                part.pt(metrics::SPACE_M)
+                                    .border_t_1()
+                                    .border_color(colors.divider_stroke_color_default)
+                            })
+                            .type_body(&theme.fonts)
+                            .child(pinned)
+                    })),
             )
             .when(!self.buttons.is_empty(), |dialog| {
                 dialog.child(

@@ -5,7 +5,7 @@ use std::{fmt::Write as _, sync::Arc};
 use bex_core::{entry::Time, error::Error};
 use bex_platform::Format;
 use bex_s3::{Action, CertificateFault, Problem, Refused, ServerCertificate};
-use bex_settings::{Connection, Trust};
+use bex_settings::{Connection, Connections, Trust};
 
 use crate::{certificate, form};
 
@@ -50,10 +50,10 @@ impl Remedy {
 }
 
 /// The sentence for a folder that can't be shown, and its buttons (the table in ux-spec.md, section 15). `shown` is the
-/// certificate that was refused, if that is the problem.
+/// certificate that was refused, if that is the problem, and `saved` are all locations.
 pub(crate) fn browsing(
     problem: Problem,
-    connection: &Connection,
+    (connection, saved): (&Connection, &Connections),
     bucket: &str,
     action: Action,
     shown: Option<&ServerCertificate>,
@@ -64,7 +64,7 @@ pub(crate) fn browsing(
     } else {
         let text = problem.explain(connection, bucket, action);
         match shown.filter(|_| problem.is_about_certificate()) {
-            Some(shown) => refused_certificate(problem, text, connection, shown, format),
+            Some(shown) => refused_certificate(problem, text, connection, saved, shown, format),
             None => text,
         }
     };
@@ -126,6 +126,7 @@ pub(crate) struct Diagnosis {
 pub(crate) fn diagnose(
     refused: &Refused,
     connection: &Connection,
+    saved: &Connections,
     format: &dyn Format,
 ) -> Diagnosis {
     let endpoint = connection.endpoint.as_deref().unwrap_or_default();
@@ -147,7 +148,8 @@ pub(crate) fn diagnose(
             ) {
                 remedies.push(Remedy::ChooseCertificate);
             }
-            refused_certificate(problem, refused.text.clone(), connection, shown, format)
+            let text = refused.text.clone();
+            refused_certificate(problem, text, connection, saved, shown, format)
         }
         Problem::HostUnknown => format!(
             "This PC can't find a server named {host}. Check the spelling of the endpoint, or the network and VPN."
@@ -176,10 +178,17 @@ pub(crate) fn diagnose(
             remedies.push(Remedy::ChooseCertificate);
             refused.text.clone()
         }
-        Problem::PlainHttp => {
-            remedies.push(Remedy::UsePlainHttp);
-            format!("{address} doesn't use encryption, so the endpoint has to start with http://.")
-        }
+        Problem::PlainHttp => match encrypted_until_now(&address, connection, saved) {
+            Some(text) => {
+                format!("{text} Somebody may be between this PC and the server. Ask IT.")
+            }
+            None => {
+                remedies.push(Remedy::UsePlainHttp);
+                format!(
+                    "{address} doesn't use encryption, so the endpoint has to start with http://. Then everybody on the network in between can read and change what you transfer."
+                )
+            }
+        },
         Problem::ClockWrong { .. } => {
             remedies.push(Remedy::OpenTimeSettings);
             refused.text.clone()
@@ -221,30 +230,30 @@ pub(crate) fn diagnose(
     }
 }
 
-/// Why a certificate was refused, whom it is from, and what can be done. `text` is the sentence for the problem alone.
+/// Why a certificate was refused, and what can be done. `text` is the sentence for the problem alone.
 ///
-/// The same words in a tab and in the dialog: they are how a person finds out which of the many reasons it is.
+/// The same words in a tab and in the dialog: they are how a person finds out which of the many reasons it is. They
+/// quote nothing from the certificate but its dates, because whoever made it could go on in the voice of Bex, or send
+/// people to a server of their own. Its names are in front of the certificate only, each in a row of its own.
 fn refused_certificate(
     problem: Problem,
     text: String,
     connection: &Connection,
+    saved: &Connections,
     shown: &ServerCertificate,
     format: &dyn Format,
 ) -> String {
-    const LOOK: &str = " If you know this server, look at its certificate and trust it.";
+    const ASK: &str = " Ask IT whether this is the server's certificate before you trust it.";
     let host = shown.host();
-    if certificate::has_changed(shown, &connection.accepted) {
-        return format!(
-            "The certificate of {host} isn't the one you trusted before. The server may have a new one, or somebody is between this PC and the server. Ask IT which it is before you trust it."
-        );
+    if let Some(warning) = certificate::known(shown, connection, saved).warning(host) {
+        return warning;
     }
     let faults = shown.faults(Time::now());
     let first = faults.first().copied();
-    let in_words = |fault| certificate::in_words(fault, shown, format);
+    let by_windows = connection.trust == Trust::System;
     match (problem, first) {
-        (Problem::CertificateName, _) if !shown.names.is_empty() => format!(
-            "The certificate of this server is for {}, not for {host}. Use a name it is for in the endpoint, or look at the certificate and trust it.",
-            list(&shown.names)
+        (Problem::CertificateName, _) => format!(
+            "The certificate of this server is for another name, not for {host}. Ask IT which address to use for it."
         ),
         (Problem::CertificateExpired, Some(CertificateFault::NotYetValid)) => {
             let day = shown
@@ -255,36 +264,63 @@ fn refused_certificate(
             )
         }
         (Problem::CertificateExpired, _) if let Some((_, until)) = shown.valid => format!(
-            "The certificate for {host} expired on {}. Whoever runs the server has to renew it. If you know this server, you can look at the certificate and trust it until then.",
+            "The certificate for {host} expired on {}. Whoever runs the server has to renew it.{ASK}",
             format.date(until)
         ),
-        (Problem::CertificateIssuerMissing, _)
-            if !shown.issuer.is_empty() && connection.trust == Trust::System =>
-        {
-            format!(
-                "The certificate for {host} was issued by \u{201C}{}\u{201D}. Neither the server nor Windows has the certificate of that issuer.{LOOK}",
-                shown.issuer
-            )
-        }
-        // The sentence says already that nobody has the issuer's.
-        (Problem::CertificateIssuerMissing, _) if connection.trust == Trust::System => {
-            format!("{text}{LOOK}")
-        }
         (_, Some(CertificateFault::SelfSigned)) => {
-            format!("{text} The server made it itself: it is self-signed.{LOOK}")
+            format!("{text} The server made it itself: it is self-signed.{ASK}")
         }
+        (_, Some(CertificateFault::UnknownAuthority)) if by_windows => {
+            format!("{text} This PC doesn't know whoever issued it.{ASK}")
+        }
+        // The sentence says already what is missing.
         (_, Some(CertificateFault::UnknownAuthority | CertificateFault::IssuerMissing))
-        | (_, None) => {
-            let mut text = text;
-            if !shown.issuer.is_empty() {
-                // Writing to a `String` doesn't fail.
-                _ = write!(text, " It was issued by \u{201C}{}\u{201D}.", shown.issuer);
-            }
-            text + LOOK
-        }
+        | (_, None) => text + ASK,
         // Withdrawn, damaged and the like: no word that makes it sound harmless.
-        (_, Some(fault)) => format!("{text} {} Ask IT about it.", in_words(fault)),
+        (_, Some(fault)) => format!(
+            "{text} {} Ask IT about it.",
+            certificate::in_words(fault, shown, format)
+        ),
     }
+}
+
+/// The location that says `https://` for an address that now answers without encryption, and whether it is known to have
+/// used encryption. Somebody in between can answer like that too, and "Use http://" would then do what they want.
+fn encrypted_until_now(
+    address: &str,
+    connection: &Connection,
+    saved: &Connections,
+) -> Option<String> {
+    let here = format!("https://{}", address.to_ascii_lowercase());
+    let accepted = |c: &Connection| c.accepted.iter().any(|one| one.address == here);
+    let used = accepted(connection)
+        || saved.connections.iter().any(accepted)
+        || saved.vouched_at(&here).next().is_some();
+    if used {
+        return Some(format!(
+            "{address} answers without encryption now. It used encryption before."
+        ));
+    }
+    let is_https = |c: &Connection| c.endpoint.as_deref().is_some_and(form::is_https);
+    let is_this = |c: &Connection| !c.id.is_empty() && c.id == connection.id;
+    let asks_for_it = !connection.accepted.is_empty()
+        || matches!(connection.trust, Trust::File(_))
+        || saved.connections.iter().any(|c| is_this(c) && is_https(c));
+    if asks_for_it {
+        return Some(format!(
+            "{address} answers without encryption, but this location is set to use it."
+        ));
+    }
+    let same = |c: &&Connection| {
+        let endpoint = c.endpoint.as_deref().unwrap_or_default();
+        is_https(c)
+            && form::host_and_port(endpoint).is_some_and(|at| at.eq_ignore_ascii_case(address))
+    };
+    let other = saved.connections.iter().find(same)?;
+    Some(format!(
+        "{address} answers without encryption, but the location {} is set to use it.",
+        other.name
+    ))
 }
 
 /// What the server or the system said, without our word in front.
@@ -297,14 +333,20 @@ fn words(error: &Error) -> Option<&str> {
     (!words.is_empty()).then_some(words)
 }
 
-/// `a, b and c`, and at most four of them.
+/// `a, b and c`, and at most four of them. Of a long name the end counts: whose server it is stands there.
 pub(crate) fn list(names: &[String]) -> String {
-    match names {
+    const LONGEST: usize = 64;
+    let short = |name: &String| match name.char_indices().rev().nth(LONGEST - 1) {
+        Some((at, _)) if at > 0 => format!("\u{2026}{}", &name[at..]),
+        _ => name.clone(),
+    };
+    let shown = if names.len() > 4 { 3 } else { names.len() };
+    let more = names.len() - shown;
+    let names: Vec<String> = names[..shown].iter().map(short).collect();
+    match &names[..] {
         [] => String::new(),
         [one] => one.clone(),
-        many if many.len() > 4 => {
-            format!("{} and {} others", many[..3].join(", "), many.len() - 3)
-        }
+        many if more > 0 => format!("{} and {more} others", many.join(", ")),
         [most @ .., last] => format!("{} and {last}", most.join(", ")),
     }
 }
@@ -340,7 +382,12 @@ mod tests {
             certificate: shown.cloned().map(Arc::new),
         };
         let services = bex_platform::Services::fallback();
-        diagnose(&refused, connection, &*services.format)
+        diagnose(
+            &refused,
+            connection,
+            &Connections::default(),
+            &*services.format,
+        )
     }
 
     #[test]
@@ -428,14 +475,14 @@ mod tests {
         let untrusted = Problem::CertificateUntrusted;
         let (text, remedies) = say(untrusted, &nas, &shown(untrusted));
         assert!(
-            text.starts_with("The certificate for nas isn't trusted by Windows. It was issued by \u{201C}Example Corp Root CA\u{201D}."),
+            text.starts_with("The certificate for nas isn't trusted by Windows. This PC doesn't know whoever issued it. Ask IT whether"),
             "{text}"
         );
         assert_eq!(remedies, both);
 
         let missing = Problem::CertificateIssuerMissing;
         let (text, remedies) = say(missing, &nas, &shown(missing));
-        assert!(text.contains("Neither") && text.contains("Example Corp Root CA"));
+        assert!(text.contains("neither the server nor Windows"), "{text}");
         assert_eq!(remedies, both);
         // With a chosen certificate that isn't the issuer's, that one is the point.
         let chosen = Connection {
@@ -444,7 +491,6 @@ mod tests {
         };
         let (text, _) = say(missing, &chosen, &shown(missing));
         assert!(text.contains("C:\\ca.pem"), "{text}");
-        assert!(text.contains("Example Corp Root CA"));
 
         let itself = ServerCertificate {
             self_signed: true,
@@ -455,7 +501,7 @@ mod tests {
         let name = Problem::CertificateName;
         let (text, remedies) = say(name, &nas, &shown(name));
         assert!(
-            text.contains("is for minio.local and 10.0.0.7, not for nas"),
+            text.ends_with("not for nas. Ask IT which address to use for it."),
             "{text}"
         );
         // Trusting whoever issued it wouldn't help.
@@ -490,21 +536,170 @@ mod tests {
         let mut nas = connection("https://nas");
         nas.accepted = vec![before.accept()];
         let services = bex_platform::Services::fallback();
-        let say = |nas: &Connection| {
+        let mut saved = Connections::default();
+        let say = |nas: &Connection, saved: &Connections| {
             let now = shown(problem);
             let list = Action::List;
-            browsing(problem, nas, "b", list, Some(&now), &*services.format).0
+            let of = (nas, saved);
+            browsing(problem, of, "b", list, Some(&now), &*services.format).0
         };
-        assert!(say(&nas).contains("isn't the one you trusted before"));
+        assert!(say(&nas, &saved).contains("isn't the one you trusted before"));
         // One for another address is none for this one.
-        nas.accepted[0].address = "https://nas:9000".into();
-        assert!(!say(&nas).contains("trusted before"));
+        let before = std::mem::take(&mut nas.accepted).remove(0);
+        nas.accepted.push(bex_settings::AcceptedCertificate {
+            address: "https://nas:9000".into(),
+            ..before.clone()
+        });
+        assert!(!say(&nas, &saved).contains("before."));
+
+        // A second location for the same server says so too, although accepting counts for the first only.
+        nas.id = "second".into();
+        let reports = Connection {
+            id: "first".into(),
+            name: "Reports".into(),
+            accepted: vec![before.clone()],
+            ..nas.clone()
+        };
+        saved.connections = vec![reports, nas.clone()];
+        let text = say(&nas, &saved);
+        assert!(
+            text.contains("isn't the one that is trusted for this address in the location Reports. The server may"),
+            "{text}"
+        );
+        // This very one is trusted there.
+        let same = shown(problem).accept();
+        saved.connections[0].accepted.push(same);
+        assert!(!say(&nas, &saved).contains("Reports"));
+        // What was forgotten in the dialog is still saved, and no reason to warn.
+        saved.connections.remove(0);
+        saved.connections[0].accepted = vec![before];
+        assert!(!say(&nas, &saved).contains("trusted before"));
+
+        // Nobody ever had to accept anything, because Windows did.
+        saved.connections.clear();
+        saved.vouch("https://nas:443", &"cd".repeat(32));
+        let text = say(&nas, &saved);
+        assert!(
+            text.starts_with("Until now Windows trusted the certificate of nas. Now the server"),
+            "{text}"
+        );
+        // It is the same one, only that Windows refuses it now.
+        saved.vouch("https://nas:443", &shown(problem).sha256);
+        assert!(!say(&nas, &saved).contains("Until now"));
+    }
+
+    #[test]
+    fn no_sentence_repeats_what_the_certificate_says() {
+        let nas = connection("https://nas");
+        let services = bex_platform::Services::fallback();
+        for problem in [
+            Problem::CertificateUntrusted,
+            Problem::CertificateIssuerMissing,
+            Problem::CertificateName,
+            Problem::CertificateExpired,
+        ] {
+            for code in [
+                None,
+                Some(0x800B_010C),
+                Some(0x800B_0111),
+                Some(0x8009_6004),
+            ] {
+                let theirs = ServerCertificate {
+                    issuer: "ISSUER".into(),
+                    subject: "SUBJECT".into(),
+                    names: vec!["NAME".into()],
+                    code,
+                    ..shown(problem)
+                };
+                let mut said = say_of(problem, "", &nas, Some(&theirs)).text;
+                for fault in theirs.faults(Time::now()) {
+                    said += &certificate::in_words(fault, &theirs, &*services.format);
+                }
+                for word in ["ISSUER", "SUBJECT", "NAME", "If you know this server"] {
+                    assert!(!said.contains(word), "{said}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_server_that_was_encrypted_is_not_followed_to_http() {
+        let services = bex_platform::Services::fallback();
+        let say = |connection: &Connection, saved: &Connections| {
+            let refused = Refused {
+                problem: Problem::PlainHttp,
+                text: String::new(),
+                error: Error::other("x"),
+                certificate: None,
+            };
+            let found = diagnose(&refused, connection, saved, &*services.format);
+            let offers = found.remedies.contains(&Remedy::UsePlainHttp);
+            assert_eq!(offers, found.text.contains("http://"), "{}", found.text);
+            assert_ne!(offers, found.text.contains("Ask IT."), "{}", found.text);
+            (offers, found.text)
+        };
+        let new = connection("https://NAS:9000");
+        let mut saved = Connections::default();
+        assert!(say(&new, &saved).0, "only a location that is being added");
+
+        saved.vouch("https://nas:9000", "ab");
+        let (_, text) = say(&new, &saved);
+        assert!(text.contains("It used encryption before."), "{text}");
+        saved.vouched.clear();
+
+        let mut trusts = new.clone();
+        let mut accepted = shown(Problem::CertificateUntrusted).accept();
+        accepted.address = "https://nas:9000".into();
+        trusts.accepted = vec![accepted];
+        assert!(
+            say(&trusts, &saved)
+                .1
+                .contains("It used encryption before.")
+        );
+        let with_file = Connection {
+            trust: Trust::File("C:\\ca.pem".into()),
+            ..new.clone()
+        };
+        assert!(!say(&with_file, &saved).0);
+
+        // Saved with https://, here and in another location. Another server is no reason.
+        let first = Connection {
+            id: "first".into(),
+            name: "Reports".into(),
+            ..new.clone()
+        };
+        saved.connections = vec![first.clone()];
+        assert!(
+            say(&first, &saved)
+                .1
+                .contains("this location is set to use it")
+        );
+        assert!(
+            say(&new, &saved)
+                .1
+                .contains("the location Reports is set to use it")
+        );
+        assert!(say(&connection("https://other:9000"), &saved).0);
+        saved.connections[0].endpoint = Some("http://nas:9000".into());
+        assert!(say(&new, &saved).0);
+    }
+
+    #[test]
+    fn long_names_keep_their_end() {
+        let long = format!("{}.evil.example", "a".repeat(100));
+        let text = list(&[long, "nas".into()]);
+        assert!(text.starts_with('\u{2026}') && text.ends_with(".evil.example and nas"));
+        assert_eq!(text.chars().count(), 65 + " and nas".len());
+        let names: Vec<String> = (0..6).map(|n| n.to_string()).collect();
+        assert_eq!(list(&names), "0, 1, 2 and 3 others");
+        assert_eq!(list(&names[..4]), "0, 1, 2 and 3");
     }
 
     #[test]
     fn every_problem_of_a_folder_has_a_button() {
         let services = bex_platform::Services::fallback();
         let connection = connection("https://nas");
+        let saved = Connections::default();
         for problem in [
             Problem::WrongKey,
             Problem::CantConnect,
@@ -517,7 +712,7 @@ mod tests {
         ] {
             let (text, remedies) = browsing(
                 problem,
-                &connection,
+                (&connection, &saved),
                 "b",
                 Action::List,
                 None,
@@ -527,7 +722,7 @@ mod tests {
             let seen = shown(problem);
             let (_, remedies) = browsing(
                 problem,
-                &connection,
+                (&connection, &saved),
                 "b",
                 Action::List,
                 Some(&seen),
@@ -538,12 +733,12 @@ mod tests {
         }
         let nowhere = Connection {
             endpoint: None,
-            ..connection
+            ..connection.clone()
         };
         let settings = Problem::Settings;
         let (text, _) = browsing(
             settings,
-            &nowhere,
+            (&nowhere, &saved),
             "b",
             Action::List,
             None,

@@ -14,6 +14,10 @@ pub struct Connections {
     /// In the order of the navigation pane.
     #[serde(deserialize_with = "skip_bad")]
     pub connections: Vec<Connection>,
+    /// Certificates that Windows accepted, the last ones of each address. They trust nothing: they are how Bex can say
+    /// that a server had a good certificate until now, when the same address shows one that Windows refuses.
+    #[serde(deserialize_with = "skip_bad", skip_serializing_if = "Vec::is_empty")]
+    pub vouched: Vec<VouchedCertificate>,
 }
 
 impl Document for Connections {
@@ -123,6 +127,18 @@ pub struct AcceptedCertificate {
     pub accepted_on: Option<i64>,
 }
 
+/// A certificate that Windows accepted at an address. See [`Connections::vouched`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VouchedCertificate {
+    /// As in [`AcceptedCertificate`].
+    pub address: String,
+    /// As in [`AcceptedCertificate`].
+    pub sha256: String,
+}
+
+/// So many certificates are remembered for an address: machines behind one name can each have their own.
+const VOUCHED_PER_ADDRESS: usize = 8;
+
 /// How to get there.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -167,11 +183,93 @@ impl Connections {
     pub fn get(&self, id: &ConnId) -> Option<&Connection> {
         self.connections.iter().find(|c| c.id == id.as_str())
     }
+
+    /// The fingerprints of what Windows accepted at an address.
+    pub fn vouched_at(&self, address: &str) -> impl Iterator<Item = &str> {
+        self.vouched
+            .iter()
+            .filter(move |one| one.address == address)
+            .map(|one| &*one.sha256)
+    }
+
+    /// Remembers a certificate that Windows accepted. The oldest one of the address goes when there are too many.
+    pub fn vouch(&mut self, address: &str, sha256: &str) {
+        if self.vouched_at(address).any(|known| known == sha256) {
+            return;
+        }
+        if self.vouched_at(address).count() >= VOUCHED_PER_ADDRESS
+            && let Some(oldest) = self.vouched.iter().position(|one| one.address == address)
+        {
+            self.vouched.remove(oldest);
+        }
+        self.vouched.push(VouchedCertificate {
+            address: address.into(),
+            sha256: sha256.into(),
+        });
+    }
+
+    /// Forgets a location, and what Windows accepted at servers that no other location uses.
+    pub fn remove(&mut self, id: &ConnId) {
+        self.connections.retain(|c| c.id != id.as_str());
+        let hosts: Vec<String> = self
+            .connections
+            .iter()
+            .filter_map(|c| host(c.endpoint.as_deref()?))
+            .collect();
+        self.vouched.retain(|one| {
+            host(&one.address).is_some_and(|at| {
+                // A bucket can be in front of the endpoint's name.
+                hosts
+                    .iter()
+                    .any(|host| at == *host || at.ends_with(&format!(".{host}")))
+            })
+        });
+    }
+}
+
+/// `minio.local` of `https://MinIO.local:9000/x`.
+fn host(address: &str) -> Option<String> {
+    let (_, rest) = address.split_once("://")?;
+    let rest = rest.split('/').next()?;
+    let host = match rest.rsplit_once(':') {
+        Some((host, port)) if !port.contains(']') => host,
+        _ => rest,
+    };
+    Some(host.to_ascii_lowercase())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_windows_accepted_is_remembered_for_as_long_as_a_location_is_there() {
+        let nas = "https://nas:9000";
+        let mut all: Connections = serde_json::from_str(
+            r#"{"connections": [
+                {"id": "a", "name": "A", "region": "", "sign_in": "none", "endpoint": "https://NAS:9000"},
+                {"id": "b", "name": "B", "region": "", "sign_in": "none", "endpoint": "https://nas:9000/"},
+                {"id": "c", "name": "C", "region": "", "sign_in": "none", "endpoint": "https://other"}]}"#,
+        )
+        .unwrap();
+        assert!(!serde_json::to_string(&all).unwrap().contains("vouched"));
+        for sha256 in ["0", "0", "1", "2", "3", "4", "5", "6", "7", "8"] {
+            all.vouch(nas, sha256);
+        }
+        all.vouch("https://bucket.nas:9000", "9");
+        all.vouch("https://other:443", "a");
+        // Each once, and the oldest is gone.
+        let kept: Vec<_> = all.vouched_at(nas).collect();
+        assert_eq!(kept, ["1", "2", "3", "4", "5", "6", "7", "8"]);
+        let written = serde_json::to_string(&all).unwrap();
+        assert_eq!(serde_json::from_str::<Connections>(&written).unwrap(), all);
+
+        all.remove(&ConnId::new("a"));
+        assert_eq!(all.vouched.len(), 10, "B is there too");
+        all.remove(&ConnId::new("b"));
+        assert_eq!(all.vouched_at(nas).count(), 0);
+        assert_eq!(all.vouched.len(), 1);
+    }
 
     #[test]
     fn short_and_long_forms() {

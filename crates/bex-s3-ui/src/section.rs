@@ -192,7 +192,7 @@ impl S3Section {
                 let shown = places.s3.refused_certificate(&connection.conn_id());
                 let (text, _) = explain::browsing(
                     problem,
-                    &connection,
+                    (&connection, &places.connections()),
                     &connection.bucket,
                     action,
                     shown.as_deref(),

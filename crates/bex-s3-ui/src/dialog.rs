@@ -494,9 +494,13 @@ impl LocationDialog {
     fn test(&mut self, form: Form, then_save: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.outcome = None;
         self.tried = None;
-        let (s3, format) = {
+        let (s3, format, saved) = {
             let places = self.places.read(cx);
-            (places.s3.clone(), places.format.clone())
+            (
+                places.s3.clone(),
+                places.format.clone(),
+                places.connections(),
+            )
         };
         let cancel = Cancel::new();
         let connection = form.connection();
@@ -506,7 +510,7 @@ impl LocationDialog {
         let testing = on_thread(move || {
             Ok(s3.test(&connection, secret, &stop).map_err(|refused| {
                 log::info!("an S3 location failed its test: {}", refused.error);
-                explain::diagnose(&refused, &connection, &*format)
+                explain::diagnose(&refused, &connection, &saved, &*format)
             }))
         });
         let task = cx.spawn_in(window, async move |dialog, cx| {
@@ -666,6 +670,8 @@ impl LocationDialog {
         };
         let shown = shown.clone();
         let format = self.places.read(cx).format.clone();
+        let saved = self.places.read(cx).connections();
+        let known = certificate::known(&shown, &self.form(cx).connection(), &saved);
         let this = cx.weak_entity();
         let accepted = shown.clone();
         let decide = move |decision: Decision, window: &mut Window, cx: &mut App| {
@@ -679,7 +685,7 @@ impl LocationDialog {
             })
             .ok();
         };
-        certificate::show(shown, &self.accepted, &*format, decide, window, cx);
+        certificate::show(shown, &known, &*format, decide, window, cx);
     }
 
     fn forget_accepted(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
