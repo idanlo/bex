@@ -28,5 +28,9 @@ of quietly going online again.
 
 Left out: `src/test.rs`, which connects to sites on the internet.
 
+**Its version ends in `+bex.3`.** Raise that number with every change here. All checkouts share one target folder, and
+Cargo tells apart what they build from a crate outside of the workspace by nothing but its name and version: with the
+same number, a build can silently link the copy of another checkout.
+
 **To update:** copy the new version's `src/` and `Cargo.toml` here, make the change again (search for `Bex:`), and raise
 the version in the workspace `Cargo.toml`. `diff -r` of `src/` against the published crate shows nothing else.

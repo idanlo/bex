@@ -211,13 +211,19 @@ impl S3Places {
         secret: Option<Secret>,
         cx: &mut Context<Self>,
     ) -> Task<Result<Connection, Error>> {
+        self.change(move |s3| s3.save(connection, secret.as_ref()), cx)
+    }
+
+    /// Runs something that saves one location, and tells everybody.
+    pub(crate) fn change(
+        &mut self,
+        change: impl FnOnce(&S3) -> Result<Connection, Error> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Connection, Error>> {
         let (s3, store) = (self.s3.clone(), self.store.clone());
-        let before = self
-            .connections()
-            .get(&connection.conn_id())
-            .map(Connection::location);
+        let all = self.connections();
         let saving = on_thread(move || {
-            let saved = s3.save(connection, secret.as_ref());
+            let saved = change(&s3);
             store.flush();
             saved
         });
@@ -225,6 +231,7 @@ impl S3Places {
             let saved = saving.await?;
             this.update(cx, |places, cx| {
                 let conn = saved.conn_id();
+                let before = all.get(&conn).map(Connection::location);
                 places.reports.forget(&conn);
                 cx.emit(PlacesEvent::Saved(Saved {
                     conn,

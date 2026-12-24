@@ -756,7 +756,6 @@ dependencies = [
  "futures",
  "gpui",
  "log",
- "native-tls",
  "parking_lot 0.12.5",
  "tempfile",
 ]
@@ -5461,7 +5460,7 @@ dependencies = [
 
 [[package]]
 name = "schannel"
-version = "0.1.31"
+version = "0.1.31+bex.3"
 
 [[package]]
 name = "schemars"

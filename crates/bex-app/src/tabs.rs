@@ -294,6 +294,7 @@ pub mod tests {
                 sign_in: SignIn::None,
                 addressing: Default::default(),
                 trust: Default::default(),
+                accepted: Vec::new(),
                 proxy: Default::default(),
             }],
         };

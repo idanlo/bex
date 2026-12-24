@@ -189,7 +189,15 @@ impl S3Section {
                 } else {
                     Action::List
                 };
-                let (text, _) = explain::browsing(problem, &connection, &connection.bucket, action);
+                let shown = places.s3.refused_certificate(&connection.conn_id());
+                let (text, _) = explain::browsing(
+                    problem,
+                    &connection,
+                    &connection.bucket,
+                    action,
+                    shown.as_deref(),
+                    &*places.format,
+                );
                 node.detail = Some(explain::in_short(problem).into());
                 node.description = Some(text.into());
                 node.unavailable = true;

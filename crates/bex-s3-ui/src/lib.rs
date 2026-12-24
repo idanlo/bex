@@ -39,12 +39,12 @@
 //! - [`PlacesEvent`]: a location has other settings now, so its tabs have to read again, maybe somewhere else:
 //!   [`Saved::place_for`]. Or somebody got through to it, and a tab that shows an error can try again: [`is_back`].
 
+mod certificate;
 mod combo;
 mod commands;
 mod dialog;
 mod explain;
 mod form;
-mod peer;
 mod properties;
 mod section;
 mod state;
@@ -58,10 +58,12 @@ use bex_core::{
 use bex_s3::Problem;
 use bex_ui::IconName;
 use bex_workbench::{
-    Address, Crumb, NewTabEntry, OpenIn, TabRequest, Workbench, register_nav_section,
-    register_new_tab_entries,
+    Address, Crumb, Dialog, NewTabEntry, OpenIn, TabRequest, Workbench, register_nav_section,
+    register_new_tab_entries, show_dialog,
 };
 use gpui::{App, AppContext as _, SharedString, Window};
+
+use certificate::Decision;
 
 pub use bex_s3::Action;
 pub use commands::{
@@ -163,7 +165,16 @@ pub fn trouble(error: &Error, at: &Location, action: Action, cx: &App) -> Option
         Action::List if bucket.is_empty() => Action::ListBuckets,
         action => action,
     };
-    let (text, remedies) = explain::browsing(problem, &connection, bucket, action);
+    let places = places(cx).read(cx);
+    let shown = places.s3.refused_certificate(&connection.conn_id());
+    let (text, remedies) = explain::browsing(
+        problem,
+        &connection,
+        bucket,
+        action,
+        shown.as_deref(),
+        &*places.format,
+    );
     Some(Trouble {
         text: text.into(),
         remedies,
@@ -204,12 +215,79 @@ pub fn follow(remedy: Remedy, at: &Location, window: &mut Window, cx: &mut App) 
             }
             true
         }
+        Remedy::ShowCertificate => {
+            show_certificate(at, window, cx);
+            true
+        }
         Remedy::OpenTimeSettings => {
             cx.open_url("ms-settings:dateandtime");
             true
         }
         _ => false,
     }
+}
+
+/// Opens the certificate that the server of a place has shown and that was refused. Trusting it saves the location, and
+/// its tabs read again.
+fn show_certificate(at: &Location, window: &mut Window, cx: &mut App) {
+    let entity = places(cx);
+    let places = entity.read(cx);
+    let Some(connection) = places.connection_of(at) else {
+        return;
+    };
+    let conn = connection.conn_id();
+    let Some(shown) = places.s3.refused_certificate(&conn) else {
+        return;
+    };
+    let format = places.format.clone();
+    let (decided, before) = (shown.clone(), connection.accepted.clone());
+    let decide = move |decision: Decision, window: &mut Window, cx: &mut App| match decision {
+        Decision::Trust => {
+            let accepting = move |s3: &bex_s3::S3| s3.accept(&conn, &decided);
+            change(accepting, window, cx);
+        }
+        Decision::ChooseFile => {
+            let picking = dialog::pick_certificate(cx);
+            window
+                .spawn(cx, async move |cx| {
+                    let Some(path) = picking.await else { return };
+                    let with_file = bex_settings::Connection {
+                        trust: bex_settings::Trust::File(path),
+                        ..connection
+                    };
+                    cx.update(|window, cx| {
+                        change(move |s3| s3.save(with_file, None), window, cx);
+                    })
+                    .ok();
+                })
+                .detach();
+        }
+    };
+    certificate::show(shown, &before, &*format, decide, window, cx);
+}
+
+/// Changes a saved location, and says so if that didn't work.
+pub(crate) fn change(
+    change: impl FnOnce(&bex_s3::S3) -> bex_core::Result<bex_settings::Connection> + Send + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let changing = places(cx).update(cx, |places, cx| places.change(change, cx));
+    window
+        .spawn(cx, async move |cx| {
+            if let Err(error) = changing.await {
+                log::error!("can't change an S3 location: {error}");
+                let text = format!("Windows didn't save this location: {error}");
+                cx.update(|window, cx| {
+                    let dialog = Dialog::new("s3unsaved", "Nothing was changed", "Close")
+                        .message(text)
+                        .without_cancel();
+                    show_dialog(dialog, window, cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
 }
 
 /// What a tab at an S3 place is called: the last folder, or the name of the saved location at its start.

@@ -127,11 +127,18 @@ impl ServerCertificate {
         })
     }
 
-    /// The same certificate, accepted by a person now.
+    /// The same certificate, accepted by a person now. The log says so: it counts at once in a connection that is being
+    /// tested, also when nobody saves the location afterwards.
     pub fn accept(&self) -> AcceptedCertificate {
         let code = self
             .code
             .map_or_else(String::new, |code| format!(" (0x{code:08X})"));
+        log::warn!(
+            "the certificate {} at {} was trusted by the person at this PC. It was refused: {:?}{code}",
+            self.sha256,
+            self.address,
+            self.problem
+        );
         AcceptedCertificate {
             address: self.address.clone(),
             sha256: self.sha256.clone(),
