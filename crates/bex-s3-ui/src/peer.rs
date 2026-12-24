@@ -176,9 +176,8 @@ fn common_name(mut name: Der) -> Option<String> {
                 let text = match tag {
                     // BMPString: UTF-16, the big end first.
                     0x1E => {
-                        let units = value
-                            .chunks_exact(2)
-                            .map(|u| u16::from_be_bytes([u[0], u[1]]));
+                        let (units, _) = value.as_chunks::<2>();
+                        let units = units.iter().map(|unit| u16::from_be_bytes(*unit));
                         char::decode_utf16(units)
                             .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
                             .collect()

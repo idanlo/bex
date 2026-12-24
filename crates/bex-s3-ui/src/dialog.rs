@@ -204,6 +204,7 @@ impl LocationDialog {
             &fields.key_id,
         ] {
             subscriptions.push(cx.subscribe(text, Self::on_text));
+            subscriptions.push(select_when_tabbed_to(text, window, cx));
         }
         subscriptions.push(cx.subscribe(&fields.secret, Self::on_text));
 
@@ -631,6 +632,21 @@ impl LocationDialog {
         self.fields.secret = field;
         cx.notify();
     }
+}
+
+/// As in Windows' own dialogs: who comes with Tab writes over what is there, who clicks puts the caret somewhere in it.
+fn select_when_tabbed_to(
+    field: &Entity<TextField>,
+    window: &mut Window,
+    cx: &mut Context<LocationDialog>,
+) -> Subscription {
+    let handle = field.read(cx).focus_handle(cx);
+    let field = field.downgrade();
+    cx.on_focus(&handle, window, move |_, window, cx| {
+        if window.last_input_was_keyboard() {
+            field.update(cx, |field, cx| field.select_all(cx)).ok();
+        }
+    })
 }
 
 fn new_secret(

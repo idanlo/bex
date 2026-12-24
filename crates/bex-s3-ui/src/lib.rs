@@ -34,7 +34,8 @@
 //! - [`title`] and [`address`]: what a tab and its address bar call a place. A saved location has a name of its own.
 //! - [`menu_entries`]: "Copy S3 URI", "Copy link" and "Properties", for the context menu.
 //! - [`open_address`]: finds the saved location for an address somebody typed.
-//! - [`PlacesEvent`]: a location has other settings now, so its tabs have to read again.
+//! - [`PlacesEvent`]: a location has other settings now, so its tabs have to read again. Or somebody got through to it,
+//!   and a tab that shows an error can try again: [`is_back`].
 
 mod combo;
 mod commands;
@@ -50,7 +51,7 @@ mod watched;
 
 use bex_core::{
     Location,
-    error::Error,
+    error::{Error, ErrorKind},
     location::{ConnId, Scheme},
 };
 use bex_s3::Problem;
@@ -166,6 +167,16 @@ pub fn trouble(error: &Error, at: &Location, action: Action, cx: &App) -> Option
         text: text.into(),
         remedies,
     })
+}
+
+/// Whether a listing that failed is worth another try, because somebody got through to its location since. For tabs that
+/// show an error: ask on [`PlacesEvent::Reach`], and refresh.
+pub fn is_back(error: &Error, at: &Location, cx: &App) -> bool {
+    let places = places(cx).read(cx);
+    matches!(error.kind(), ErrorKind::Offline | ErrorKind::Auth)
+        && places
+            .connection_of(at)
+            .is_some_and(|connection| places.reach(&connection.conn_id()) == Reach::Online)
 }
 
 /// Does what a button of a [`Trouble`] says. False for what only the caller can do: trying again, and opening a terminal.

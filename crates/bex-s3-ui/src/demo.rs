@@ -27,12 +27,12 @@ use futures::{StreamExt as _, channel::mpsc::unbounded};
 use gpui::{
     App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    ParentElement as _, Pixels, Render, Role, ScrollStrategy, SharedString, Stateful,
+    ParentElement as _, Pixels, Render, Role, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
     WeakEntity, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 
-use crate::{Action, PlacesEvent, Remedy, add_location, follow, places, title, trouble};
+use crate::{Action, PlacesEvent, Remedy, add_location, follow, is_back, places, title, trouble};
 
 const KIND: &str = "s3-demo";
 /// Rows from the end at which the next part of a large folder is loaded.
@@ -128,6 +128,17 @@ impl DemoTab {
                 self.history = vec![None];
                 self.current = 0;
                 self.open(cx);
+            }
+            PlacesEvent::Reach => {
+                let back = self.snapshot.as_ref().is_some_and(|snapshot| {
+                    let LoadState::Failed(error) = snapshot.state() else {
+                        return false;
+                    };
+                    self.at().is_some_and(|at| is_back(error, at, cx))
+                });
+                if back && let Some(dir) = &self.dir {
+                    dir.refresh();
+                }
             }
             _ => {}
         }
@@ -253,7 +264,7 @@ impl DemoTab {
         rows: Range<usize>,
         _: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Vec<Stateful<Div>> {
+    ) -> Vec<Div> {
         let theme = cx.theme();
         let colors = theme.colors;
         let Some(snapshot) = self.snapshot.clone() else {
@@ -277,14 +288,14 @@ impl DemoTab {
                         .text_color(colors.text_fill_color_secondary)
                         .child(Label::new(text))
                 };
-                div()
+                let row = div()
                     .control(format!("files.row:{row}"), Role::ListItem, name.clone())
                     .aria_selected(selected)
+                    .w_full()
                     .flex()
                     .items_center()
                     .gap(metrics::SPACE_S)
                     .h(theme.sizes.row_height)
-                    .mx(metrics::SPACE_XS)
                     .px(metrics::SPACE_S)
                     .rounded(metrics::CONTROL_CORNER_RADIUS)
                     .hover(|style| style.bg(colors.subtle_fill_color_secondary))
@@ -323,7 +334,10 @@ impl DemoTab {
                         if event.click_count() == 2 {
                             tab.open_selected(cx);
                         }
-                    }))
+                    }));
+                // The list gives a row its width only when the row asks for all of it, and the space at both ends is not
+                // the row's.
+                div().w_full().px(metrics::SPACE_XS).child(row)
             })
             .collect()
     }
@@ -495,7 +509,7 @@ impl TabItem for DemoTab {
         true
     }
 
-    fn status(&self, _: &App) -> Vec<StatusText> {
+    fn status(&self, cx: &App) -> Vec<StatusText> {
         let Some(snapshot) = &self.snapshot else {
             return Vec::new();
         };
@@ -503,7 +517,14 @@ impl TabItem for DemoTab {
         let text = match snapshot.state() {
             LoadState::Loading => format!("{count} objects, loading more\u{2026}"),
             LoadState::Partial => format!("{count} objects, more when you scroll"),
-            LoadState::Failed(_) => "Not everything is here".into(),
+            // What was there before stays in the list, so this is the only place that says why it isn't newer.
+            LoadState::Failed(error) if snapshot.total() > 0 => {
+                let trouble = self
+                    .at()
+                    .and_then(|at| trouble(error, at, Action::List, cx));
+                trouble.map_or_else(|| error.to_string(), |trouble| trouble.text.to_string())
+            }
+            LoadState::Failed(_) => return Vec::new(),
             _ => format!("{count} items"),
         };
         vec![StatusText {

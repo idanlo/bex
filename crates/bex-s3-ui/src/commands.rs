@@ -79,7 +79,7 @@ pub(crate) fn init(cx: &mut App) {
             .enabled(in_s3),
         Command::new("s3.copy_uri", "Copy S3 URI", CopyAddress)
             .icon(IconName::Link)
-            .enabled(|scope, cx| has_address(scope, cx)),
+            .enabled(has_address),
         Command::new("s3.link_hour", "Copy link for 1 hour", CopyLinkForHour)
             .icon(IconName::Share)
             .enabled(one_object),
