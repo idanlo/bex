@@ -4,21 +4,26 @@ use std::{
     borrow::Cow, cell::RefCell, cmp::Ordering, collections::HashMap, ops::Range, rc::Rc, sync::Arc,
 };
 
+use bex_platform::Format;
 use bex_preview::{
     Bitmap,
-    model::{Align, Block, Marker, Rich, RunStyle},
+    model::{Align, Block, Marker, Rich, RunStyle, column_weights},
 };
-use bex_ui::{ActiveTheme as _, Scrollbar, Theme, ThemeMode, metrics};
+use bex_ui::{ActiveTheme as _, ControlExt as _, Scrollbar, Theme, ThemeMode, metrics};
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, ClipboardKind, Context, CursorStyle, Font, FontStyle,
     FontWeight, Hsla, InteractiveElement as _, IntoElement, ListAlignment, ListState, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, StyledText, TextLayout,
-    TextRun, UnderlineStyle, Window, canvas, div, list, prelude::FluentBuilder as _, px,
+    MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, StyledText,
+    TextLayout, TextRun, UnderlineStyle, Window, canvas, div, list, prelude::FluentBuilder as _,
+    px,
 };
 
 use super::{Stage, mark, word_around};
-use crate::previews::{Pic, Place};
+use crate::{
+    previews::{Pic, Place, Previews},
+    words,
+};
 
 /// Longer lines are hard to follow.
 const WIDEST: Pixels = px(720.);
@@ -65,7 +70,17 @@ impl BlocksView {
         for (_, picture) in std::mem::take(&mut self.pictures).into_values() {
             cx.drop_image(picture.image, None);
         }
+        self.show(None, cx);
         *self = Self::default();
+    }
+
+    fn show(&mut self, blocks: Option<Arc<[Block]>>, cx: &App) {
+        if let Some(old) = std::mem::replace(&mut self.blocks, blocks) {
+            // This may be the last to hold them, and freeing hundreds of thousands of cells takes a while.
+            cx.background_executor()
+                .spawn(async move { drop(old) })
+                .detach();
+        }
     }
 
     pub fn select_all(&mut self) {
@@ -130,7 +145,7 @@ fn pieces<'a>(block: &'a Block, out: &mut Vec<Piece<'a>>) {
         Block::Heading(_, rich) | Block::Paragraph(rich) | Block::ListItem { text: rich, .. } => {
             add(rich.text.as_str().into(), "\n");
         }
-        Block::Code(_, code) => add(shown_code(code).into(), "\n"),
+        Block::Code(_, code) => add(shown_code(code, true).into(), "\n"),
         Block::Table { rows, .. } => {
             for row in rows {
                 for (at, cell) in row.iter().enumerate() {
@@ -141,12 +156,35 @@ fn pieces<'a>(block: &'a Block, out: &mut Vec<Piece<'a>>) {
         }
         Block::Quote(inside) => inside.iter().for_each(|block| pieces(block, out)),
         Block::InItem { block, .. } => pieces(block, out),
+        // The next part goes on in the same line, or this one ends with its line break.
+        Block::Part {
+            block, last: false, ..
+        } => match &**block {
+            Block::Heading(_, rich)
+            | Block::Paragraph(rich)
+            | Block::ListItem { text: rich, .. } => {
+                add(rich.text.as_str().into(), "");
+            }
+            Block::Code(_, code) => add(shown_code(code, false).into(), ""),
+            block => pieces(block, out),
+        },
+        Block::Part { block, .. } => pieces(block, out),
         _ => {}
     }
 }
 
-fn shown_code(code: &str) -> String {
-    code.trim_end().replace('\t', "    ")
+/// Code as it is drawn. The end of it is only trimmed where nothing follows.
+fn shown_code(code: &str, last: bool) -> String {
+    let code = if last { code.trim_end() } else { code };
+    code.replace('\t', "    ")
+}
+
+/// A text without the line break at its end, which would be drawn as an empty line before what follows in the next part.
+fn until_break(text: &str, last: bool) -> &str {
+    match text.strip_suffix('\n') {
+        Some(text) if !last => text,
+        _ => text,
+    }
 }
 
 /// The text, until it is as long as `most`.
@@ -247,6 +285,21 @@ fn drag(stage: &mut Stage, event: &MouseMoveEvent, _: &mut Window, cx: &mut Cont
     cx.notify();
 }
 
+/// How high the parts of a long table are, for the scroll bar as long as most of them have not been drawn. `None` for a
+/// document that is something else than one table.
+fn usual_height(blocks: &[Block]) -> Option<Pixels> {
+    let rows = blocks.iter().filter_map(|block| match block {
+        Block::Part { block, .. } => match &**block {
+            Block::Table { rows, .. } => Some(rows.len()),
+            _ => None,
+        },
+        _ => None,
+    });
+    let (parts, rows) = rows.fold((0, 0), |(parts, all), rows| (parts + 1, all + rows));
+    // One line of text with its space and its edge.
+    (parts > blocks.len() / 2).then(|| px(28.) * (rows as f32 / parts as f32))
+}
+
 pub(super) fn render(
     stage: &mut Stage,
     blocks: Arc<[Block]>,
@@ -264,10 +317,13 @@ pub(super) fn render(
         // Pictures arrive later, in a second list of the same blocks. The place in the text stays.
         if count == blocks.len() {
             view.list.remeasure();
+        } else if let Some(height) = usual_height(&blocks) {
+            view.list
+                .reset_with_uniform_height(blocks.len(), height * zoom);
         } else {
             view.list.reset(blocks.len());
         }
-        view.blocks = Some(blocks.clone());
+        view.show(Some(blocks.clone()), cx);
     }
     if view.zoom != zoom {
         view.zoom = zoom;
@@ -285,6 +341,8 @@ pub(super) fn render(
         };
         this.update(cx, |stage, cx| {
             let theme = cx.theme();
+            let format = Previews::environment(cx).services.format.clone();
+            let note_id = stage.id("first_only");
             let mut look = Look {
                 theme: &theme,
                 zoom,
@@ -293,6 +351,8 @@ pub(super) fn render(
                 texts: 0,
                 selection,
                 drawn: stage.blocks.drawn.clone(),
+                format,
+                note_id,
             };
             let content = look.block(block, at);
             div()
@@ -392,6 +452,22 @@ struct Look<'a> {
     texts: usize,
     selection: Option<(At, At)>,
     drawn: Rc<RefCell<Vec<Drawn>>>,
+    format: Arc<dyn Format>,
+    note_id: SharedString,
+}
+
+/// Which ends of a block are in what is drawn. The space around it is only there, and the parts of a long one touch.
+#[derive(Clone, Copy)]
+struct Ends {
+    first: bool,
+    last: bool,
+}
+
+impl Ends {
+    const BOTH: Self = Self {
+        first: true,
+        last: true,
+    };
 }
 
 impl Look<'_> {
@@ -435,7 +511,32 @@ impl Look<'_> {
     }
 
     fn block(&mut self, block: &Block, at: usize) -> AnyElement {
+        match block {
+            Block::Part {
+                block,
+                first,
+                last,
+                columns,
+            } => {
+                let ends = Ends {
+                    first: *first,
+                    last: *last,
+                };
+                self.part(block, at, ends, columns.as_deref())
+            }
+            block => self.part(block, at, Ends::BOTH, None),
+        }
+    }
+
+    fn part(
+        &mut self,
+        block: &Block,
+        at: usize,
+        ends: Ends,
+        columns: Option<&[f32]>,
+    ) -> AnyElement {
         let colors = &self.theme.colors;
+        let Ends { first, last } = ends;
         match block {
             Block::Heading(level, rich) => {
                 let size = match level {
@@ -446,14 +547,14 @@ impl Look<'_> {
                 };
                 let above = if at == 0 { 0. } else { 14. };
                 div()
-                    .pt(px(above) * self.zoom)
-                    .pb(px(6.) * self.zoom)
-                    .child(self.rich(rich, size, FontWeight::SEMIBOLD))
+                    .when(first, |text| text.pt(px(above) * self.zoom))
+                    .when(last, |text| text.pb(px(6.) * self.zoom))
+                    .child(self.rich(rich, size, FontWeight::SEMIBOLD, last))
                     .into_any_element()
             }
             Block::Paragraph(rich) => div()
-                .pb(px(8.) * self.zoom)
-                .child(self.rich(rich, 14., FontWeight::NORMAL))
+                .when(last, |text| text.pb(px(8.) * self.zoom))
+                .child(self.rich(rich, 14., FontWeight::NORMAL, last))
                 .into_any_element(),
             Block::ListItem {
                 depth,
@@ -461,6 +562,8 @@ impl Look<'_> {
                 text,
             } => {
                 let sign: SharedString = match marker {
+                    // Its place stays, so that the text goes on where it did before.
+                    _ if !first => "".into(),
                     Marker::Bullet => {
                         ["\u{2022}", "\u{25E6}", "\u{25AA}"][usize::from(*depth) % 3].into()
                     }
@@ -481,14 +584,14 @@ impl Look<'_> {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(self.rich(text, 14., FontWeight::NORMAL));
+                        .child(self.rich(text, 14., FontWeight::NORMAL, last));
                 let inset = px(20.) * f32::from((*depth).min(8)) * self.zoom;
                 div()
                     .flex()
                     .when(text.rtl, |row| row.flex_row_reverse().pr(inset))
                     .when(!text.rtl, |row| row.pl(inset))
                     .gap(px(4.) * self.zoom)
-                    .pb(px(4.) * self.zoom)
+                    .when(last, |row| row.pb(px(4.) * self.zoom))
                     .child(sign)
                     .child(words)
                     .into_any_element()
@@ -498,7 +601,7 @@ impl Look<'_> {
                 .child(self.block(block, at + 1))
                 .into_any_element(),
             Block::Quote(blocks) => div()
-                .mb(px(8.) * self.zoom)
+                .when(last, |quote| quote.mb(px(8.) * self.zoom))
                 .pl(px(12.) * self.zoom)
                 .border_l_2()
                 .border_color(colors.control_strong_stroke_color_default)
@@ -512,7 +615,7 @@ impl Look<'_> {
                 .into_any_element(),
             Block::Code(_, code) => {
                 let size = px(13.) * self.scale();
-                let code = shown_code(code);
+                let code = until_break(&shown_code(code, last), last).to_owned();
                 let run = TextRun {
                     len: code.len(),
                     font: self.theme.fonts.mono.clone(),
@@ -521,10 +624,17 @@ impl Look<'_> {
                     underline: None,
                     strikethrough: None,
                 };
+                let inset = px(10.) * self.zoom;
                 div()
-                    .mb(px(8.) * self.zoom)
-                    .p(px(10.) * self.zoom)
-                    .rounded(metrics::CONTROL_CORNER_RADIUS)
+                    .px(inset)
+                    .when(first, |code| {
+                        code.pt(inset).rounded_t(metrics::CONTROL_CORNER_RADIUS)
+                    })
+                    .when(last, |code| {
+                        code.pb(inset)
+                            .mb(px(8.) * self.zoom)
+                            .rounded_b(metrics::CONTROL_CORNER_RADIUS)
+                    })
                     .bg(colors.subtle_fill_color_secondary)
                     .text_size(size)
                     .line_height((size * 1.4).round())
@@ -536,7 +646,20 @@ impl Look<'_> {
                 rows,
                 header_rows,
                 rtl,
-            } => self.table(rows, *header_rows, *rtl),
+            } => match columns {
+                Some(columns) => self.table(rows, *header_rows, *rtl, columns, ends),
+                None => self.table(rows, *header_rows, *rtl, &column_weights(rows), ends),
+            },
+            Block::FirstRows(rows) => {
+                let text = words::first_rows(*rows, self.format.as_ref());
+                div()
+                    .pb(px(12.) * self.zoom)
+                    .text_size(px(12.) * self.scale())
+                    .text_color(colors.text_fill_color_secondary)
+                    .child(text.clone())
+                    .control(self.note_id.clone(), Role::Label, text)
+                    .into_any_element()
+            }
             Block::Picture { bitmap, size, .. } => {
                 // Points of the page: 96 of the screen are 72 of them.
                 let wide = px(size.0 * 4. / 3.) * self.zoom;
@@ -611,30 +734,25 @@ impl Look<'_> {
             .into_any_element()
     }
 
-    fn table(&mut self, rows: &[Vec<Rich>], header_rows: u8, rtl: bool) -> AnyElement {
+    fn table(
+        &mut self,
+        rows: &[Vec<Rich>],
+        header_rows: u8,
+        rtl: bool,
+        columns: &[f32],
+        ends: Ends,
+    ) -> AnyElement {
         let colors = &self.theme.colors;
-        let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
-        // Shared out by how much is in them, so that a column of numbers does not get as much as one of sentences.
-        let weights: Vec<f32> = (0..columns)
-            .map(|column| {
-                let longest = rows
-                    .iter()
-                    .take(60)
-                    .filter_map(|row| row.get(column))
-                    .map(|cell| cell.text.chars().count());
-                (longest.max().unwrap_or(1) as f32).clamp(4., 40.)
-            })
-            .collect();
         let edge = colors.control_stroke_color_default;
         div()
-            .mb(px(12.) * self.zoom)
+            .when(ends.last, |table| table.mb(px(12.) * self.zoom))
             .w_full()
-            .border_t_1()
+            .when(ends.first, |table| table.border_t_1())
             .border_l_1()
             .border_color(edge)
             .children(rows.iter().enumerate().map(|(number, row)| {
                 let head = number < usize::from(header_rows);
-                let cells = weights.iter().enumerate();
+                let cells = columns.iter().enumerate();
                 let cells: Vec<_> = cells
                     .map(|(column, weight)| {
                         let mut cell = div()
@@ -652,7 +770,10 @@ impl Look<'_> {
                         } else {
                             FontWeight::NORMAL
                         };
-                        cell.children(row.get(column).map(|text| self.rich(text, 13., strength)))
+                        cell.children(
+                            row.get(column)
+                                .map(|text| self.rich(text, 13., strength, true)),
+                        )
                     })
                     .collect();
                 div()
@@ -664,11 +785,13 @@ impl Look<'_> {
             .into_any_element()
     }
 
-    fn rich(&mut self, rich: &Rich, size: f32, weight: FontWeight) -> AnyElement {
+    /// `last`: nothing of this text comes after it.
+    fn rich(&mut self, rich: &Rich, size: f32, weight: FontWeight, last: bool) -> AnyElement {
         let size = px(size) * self.scale();
-        let plain = |look: &Self| vec![look.run(rich.text.len(), &RunStyle::default(), weight)];
+        let text = until_break(&rich.text, last);
+        let plain = |look: &Self| vec![look.run(text.len(), &RunStyle::default(), weight)];
         let runs = self
-            .runs(&rich.text, &rich.runs, weight)
+            .runs(text, &rich.runs, weight)
             .unwrap_or_else(|| plain(self));
         let to_right = match rich.align {
             Align::End => !rich.rtl,
@@ -676,13 +799,13 @@ impl Look<'_> {
             Align::Center => false,
         };
         // An empty one is as high as any.
-        let (text, runs) = if rich.text.is_empty() {
+        let (text, runs) = if text.is_empty() {
             (
                 " ".to_owned(),
                 vec![self.run(1, &RunStyle::default(), weight)],
             )
         } else {
-            (rich.text.clone(), runs)
+            (text.to_owned(), runs)
         };
         div()
             .w_full()
@@ -834,6 +957,152 @@ mod tests {
         assert_eq!(selected_text(&blocks, ((0, 0, 1), (0, 0, 3))), "");
         assert_eq!(selected_text(&blocks, ((0, 0, 2), (9, 9, 90))), "\u{5dc}\n");
         assert_eq!(selected_text(&blocks, ((5, 0, 2), (9, 9, 90))), "");
+    }
+
+    /// Blocks below each other, drawn like those of a list, and the places of their texts.
+    struct Drawing {
+        blocks: Vec<Block>,
+        drawn: Rc<RefCell<Vec<Drawn>>>,
+    }
+
+    impl Render for Drawing {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = cx.theme();
+            self.drawn.borrow_mut().clear();
+            let blocks = self.blocks.iter().enumerate().map(|(number, block)| {
+                Look {
+                    theme: &theme,
+                    zoom: 1.,
+                    pictures: &mut HashMap::new(),
+                    number,
+                    texts: 0,
+                    selection: None,
+                    drawn: self.drawn.clone(),
+                    format: bex_platform::Services::new().format,
+                    note_id: "first_only".into(),
+                }
+                .block(block, 1)
+            });
+            let blocks: Vec<_> = blocks.collect();
+            div()
+                .w(px(500.))
+                .children(blocks.into_iter().map(|block| div().w_full().child(block)))
+        }
+    }
+
+    /// Where the texts of these blocks are drawn.
+    fn places(blocks: Vec<Block>, cx: &mut TestAppContext) -> Vec<Bounds<Pixels>> {
+        cx.update(|cx| Theme::init(ThemeChoice::Light, cx));
+        let drawn = Rc::default();
+        let of = Rc::clone(&drawn);
+        let (_, cx) = cx.add_window_view(move |_, _| Drawing { blocks, drawn: of });
+        cx.run_until_parked();
+        drawn.borrow().iter().map(|drawn| drawn.bounds).collect()
+    }
+
+    /// The pieces as parts of one block.
+    fn parts(pieces: Vec<Block>, columns: Option<Arc<[f32]>>) -> Vec<Block> {
+        let end = pieces.len() - 1;
+        let pieces = pieces.into_iter().enumerate();
+        let part = |(at, block)| Block::Part {
+            block: Box::new(block),
+            first: at == 0,
+            last: at == end,
+            columns: columns.clone(),
+        };
+        pieces.map(part).collect()
+    }
+
+    #[test]
+    fn a_document_that_is_one_long_table_has_a_usual_height() {
+        let table = Block::Table {
+            rows: vec![vec![rich("a")]; 10],
+            header_rows: 0,
+            rtl: false,
+        };
+        let mut blocks = parts(vec![table; 3], None);
+        assert_eq!(usual_height(&blocks), Some(px(280.)));
+        blocks.extend(vec![Block::Rule; 4]);
+        assert_eq!(usual_height(&blocks), None);
+        assert_eq!(usual_height(&[]), None);
+    }
+
+    #[gpui::test]
+    fn parts_are_drawn_where_the_whole_block_would_be(cx: &mut TestAppContext) {
+        let rows: Vec<Vec<Rich>> = (0..9)
+            .map(|row| vec![rich(&"long ".repeat(row * 4)), rich("b"), rich("7")])
+            .collect();
+        let table = |rows: &[Vec<Rich>], header_rows| Block::Table {
+            rows: rows.to_vec(),
+            header_rows,
+            rtl: false,
+        };
+        let after = || Block::Paragraph(rich("after"));
+        let whole = places(vec![table(&rows, 1), after()], cx);
+        assert_eq!(whole.len(), 28);
+        let pieces = vec![
+            table(&rows[..2], 1),
+            table(&rows[2..7], 0),
+            table(&rows[7..], 0),
+        ];
+        let mut pieces = parts(pieces, Some(column_weights(&rows).into()));
+        pieces.push(after());
+        assert_eq!(places(pieces, cx), whole);
+
+        // Texts that were taken apart after a line break. The first letter and what comes after it all stay in place.
+        type Make = fn(&str) -> Block;
+        let makes: [Make; 4] = [
+            |text| Block::Paragraph(rich(text)),
+            |text| Block::Code(None, text.into()),
+            |text| Block::Quote(vec![Block::Code(None, text.into())]),
+            |text| Block::ListItem {
+                depth: 1,
+                marker: Marker::Bullet,
+                text: rich(text),
+            },
+        ];
+        for make in makes {
+            let whole = places(vec![make("one\ntwo\n\nfour"), after()], cx);
+            let pieces = match make("") {
+                // What is quoted has parts of its own.
+                Block::Quote(_) => {
+                    let code = |text: &str| Block::Code(None, text.into());
+                    let inside = parts(vec![code("one\ntwo\n"), code("\nfour")], None);
+                    let quotes = inside.into_iter().map(|block| Block::Quote(vec![block]));
+                    parts(quotes.collect(), None)
+                }
+                _ => parts(vec![make("one\ntwo\n"), make("\nfour")], None),
+            };
+            let pieces = places([pieces, vec![after()]].concat(), cx);
+            assert_eq!(whole.len(), 2);
+            assert_eq!(pieces.len(), 3);
+            assert_eq!(pieces[0].origin, whole[0].origin);
+            assert_eq!(pieces[0].bottom(), pieces[1].top());
+            assert_eq!(pieces[1].bottom(), whole[0].bottom());
+            assert_eq!(pieces[2], whole[1]);
+        }
+    }
+
+    #[test]
+    fn what_is_selected_over_parts_is_copied_as_one() {
+        let paragraph = |text| Block::Paragraph(rich(text));
+        let code = |text: &str| Block::Code(None, text.into());
+        let mut blocks = parts(
+            vec![
+                paragraph("one two "),
+                paragraph("three\n"),
+                paragraph("four"),
+            ],
+            None,
+        );
+        blocks.extend(parts(vec![code("a\tb\n"), code("  c\n")], None));
+        let all = "one two three\nfour\na    b\n  c\n";
+        assert_eq!(selected_text(&blocks, ((0, 0, 0), (usize::MAX, 0, 0))), all);
+        assert_eq!(text_of(&blocks, usize::MAX), all);
+        assert_eq!(
+            selected_text(&blocks, ((0, 0, 4), (2, 0, 2))),
+            "two three\nfo"
+        );
     }
 
     struct Document(ListState);

@@ -7,7 +7,7 @@ use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd,
 };
 
-use super::{encoding, rich::starts_rtl};
+use super::{encoding, parts::apart, rich::starts_rtl};
 use crate::{
     api::{Content, Cost, Fail, FileKind, Provider, Reach, Request, Tier},
     model::{Align, Block, Marker, Rich, RunStyle},
@@ -47,7 +47,7 @@ impl Provider for MarkdownProvider {
         let bytes = read_whole(&*req.source, &req.cancel)?;
         let (encoding, mark) = encoding::detect(&bytes);
         let (text, _) = encoding.decode_without_bom_handling(&bytes[mark..]);
-        emit(Content::Blocks(parse(&text).into()));
+        emit(Content::Blocks(apart(parse(&text))));
         Ok(())
     }
 }

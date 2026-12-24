@@ -17,7 +17,7 @@ use styles::Styles;
 
 pub(super) use reader::{link_of, symbol};
 
-use super::{cost, file::settled, package::Package, picture};
+use super::{cost, file::settled, package::Package, parts::apart, picture};
 use crate::{
     api::{Bitmap, Content, Cost, Fail, FileKind, Provider, Request, Tier},
     model::Block,
@@ -73,7 +73,7 @@ fn load(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> {
     {
         let mut xml = package.main_xml(&main)?.ok_or(Fail::Damaged)?;
         let read = reader.document(&mut xml, &mut flow, &mut |blocks| {
-            emit(Content::Blocks(blocks.into()));
+            emit(Content::Blocks(apart(blocks.to_vec())));
         });
         match read {
             Ok(()) => {}
@@ -97,10 +97,10 @@ fn load(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> {
     }
     let Flow { mut blocks, wanted } = flow;
     if !wanted.is_empty() {
-        emit(Content::Blocks(blocks.as_slice().into()));
+        emit(Content::Blocks(apart(blocks.clone())));
         pictures(&mut package, req, &mut blocks, wanted, emit)?;
     }
-    emit(Content::Blocks(blocks.into()));
+    emit(Content::Blocks(apart(blocks)));
     Ok(())
 }
 
@@ -150,7 +150,7 @@ fn pictures(
             place => *place = block,
         }
         if shown.elapsed().as_millis() > 150 {
-            emit(Content::Blocks((&*blocks).into()));
+            emit(Content::Blocks(apart(blocks.to_vec())));
             shown = Instant::now();
         }
     }

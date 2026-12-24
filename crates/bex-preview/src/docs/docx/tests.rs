@@ -322,12 +322,18 @@ fn damaged_and_cancelled() {
 
 #[test]
 fn tables_and_texts_end_at_a_limit() {
-    let texts = |blocks: &[Block]| {
-        let tables = blocks.iter().filter_map(|block| match block {
-            Block::Table { rows, .. } => Some((rows.len(), rows[0].len())),
+    let size = |blocks: &[Block]| {
+        // The table comes in parts of a few rows.
+        let rows = blocks.iter().filter_map(|block| match block {
+            Block::Part { block, .. } => match &**block {
+                Block::Table { rows, .. } => Some(rows),
+                _ => None,
+            },
             _ => None,
         });
-        (tables.collect::<Vec<_>>(), blocks.last().cloned())
+        let widths: Vec<usize> = rows.flatten().map(Vec::len).collect();
+        assert!(widths.iter().all(|width| *width == widths[0]));
+        (widths.len(), widths[0])
     };
     let row = |span: usize, text: &str| {
         format!(
@@ -339,16 +345,19 @@ fn tables_and_texts_end_at_a_limit() {
     let wide = format!("<w:tbl>{}</w:tbl>{after}", row(63, "x").repeat(40_000));
     let all = blocks(&wide);
     let most = reader::MOST_CELLS / 63;
-    assert_eq!(texts(&all).0, [(most, 63)]);
-    let line = |all: &[Block], from_end: usize| text(&all[all.len() - 1 - from_end]).text.clone();
-    assert_eq!((line(&all, 1), line(&all, 0)), ("…".into(), "after".into()));
+    assert_eq!(size(&all), (most, 63));
+    let [.., note, last] = &all[..] else {
+        panic!("{all:?}");
+    };
+    assert_eq!(*note, Block::FirstRows(most as u64));
+    assert_eq!(text(last).text, "after");
     // One wide row makes all the others wide.
     let late = format!(
         "<w:tbl>{}{}</w:tbl>{after}",
         row(1, "x").repeat(100_000),
         row(63, "y")
     );
-    assert_eq!(texts(&blocks(&late)).0, [(100_000, 1)]);
+    assert_eq!(size(&blocks(&late)), (100_000, 1));
     let held: usize = all.iter().map(Block::byte_len).sum();
     assert!(held < 64 << 20, "{held}");
 }

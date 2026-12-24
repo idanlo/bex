@@ -8,6 +8,7 @@
 //! | [`markdown`] | Markdown, as the same blocks |
 //! | [`rtf`] | RTF, as the same blocks |
 //! | `file`, `package`, `xml` | Office's zip container and the XML in it |
+//! | `parts` | Takes long blocks apart, so that they are quick to draw |
 //! | `encoding`, `picture`, `rich`, `chunk` | What several of these need |
 
 mod chunk;
@@ -17,6 +18,7 @@ mod encoding;
 mod file;
 pub mod markdown;
 mod package;
+mod parts;
 mod picture;
 mod rich;
 pub mod rtf;

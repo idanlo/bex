@@ -393,6 +393,11 @@ fn print(
                 writeln!(out, "{pad}    {}", cells.join(" | "))?;
             }
         }
+        Block::Part { block, .. } => {
+            writeln!(out, "{pad}PART")?;
+            print(context, block, depth, pictures)?;
+        }
+        Block::FirstRows(rows) => writeln!(out, "{pad}FIRST {rows} ROWS")?,
         Block::Picture { bitmap, size, alt } => {
             pictures.count += 1;
             writeln!(

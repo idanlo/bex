@@ -58,6 +58,11 @@ pub(crate) fn no_preview(entry: &Entry) -> SharedString {
 /// What is said about a Word, Excel or PowerPoint file while "Preview Office files" is off.
 pub(crate) const OFFICE_IS_OFF: &str = "Office previews are turned off in Settings.";
 
+/// What is said below a table that has more rows than are shown.
+pub(crate) fn first_rows(rows: u64, format: &dyn Format) -> SharedString {
+    format!("First {} rows", format.number(rows)).into()
+}
+
 /// What is said below the cells of a sheet that has more on it than cells.
 pub(crate) fn left_out(what: LeftOut) -> Option<&'static str> {
     match (what.charts, what.pictures) {
