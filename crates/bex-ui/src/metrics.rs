@@ -134,7 +134,9 @@ pub const SCROLLBAR_THUMB_REST: Pixels = px(2.);
 pub const SCROLLBAR_INSET: Pixels = px(3.);
 /// A thumb never gets shorter than this.
 pub const SCROLLBAR_THUMB_MIN: Pixels = px(30.);
-/// Side of a check box.
+/// Height of a badge.
+pub const BADGE_HEIGHT: Pixels = px(16.);
+/// Side of a check box and of a radio button.
 pub const CHECKBOX_SIZE: Pixels = px(20.);
 /// Width of a switch.
 pub const SWITCH_WIDTH: Pixels = px(40.);

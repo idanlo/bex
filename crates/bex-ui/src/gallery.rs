@@ -6,16 +6,19 @@
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Render, Role, ScrollHandle, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::{
     ActiveTheme as _, Button, Checkbox, ControlExt as _, Divider, Elevation, ElevationExt as _,
-    FieldLook, Icon, IconButton, IconName, Label, Meter, ProgressBar, Scrollbar, Shorten, ShowAs,
-    Splitter, Switch, TextField, Theme, ThemeMode, ThemeScope, TooltipLayer, TypeExt as _, metrics,
+    FieldLook, Icon, IconButton, IconName, Label, Meter, ProgressBar, ProgressRing, RadioGroup,
+    Scrollbar, Shorten, ShowAs, Splitter, Switch, TextField, Theme, ThemeMode, ThemeScope,
+    TooltipLayer, TypeExt as _, metrics,
 };
 
 mod live_fields;
+mod live_list;
+mod messages;
 
 /// The gallery's view. Put it in a window of its own.
 pub struct Gallery {
@@ -26,6 +29,10 @@ pub struct Gallery {
     toggled: bool,
     fraction: f32,
     live_fields: Vec<Entity<TextField>>,
+    live_list: Entity<live_list::LiveList>,
+    choice: usize,
+    /// Shows the bar and the ring that move.
+    busy: bool,
     /// Fields keep a state, so each half needs its own.
     fields: [Vec<Entity<TextField>>; 2],
     scroll: [ScrollHandle; 2],
@@ -48,9 +55,12 @@ impl Gallery {
             focus_handle,
             fraction: 0.4,
             live_fields,
+            live_list: cx.new(|cx| live_list::LiveList::new(window, cx)),
+            choice: 0,
+            busy: false,
             fields,
             scroll: Default::default(),
-            stops: (0..9)
+            stops: (0..11)
                 .map(|_| cx.focus_handle().tab_index(0).tab_stop(true))
                 .collect(),
             splitter: SPLITTER_START,
@@ -72,7 +82,11 @@ impl Gallery {
                         .map(|field| div().w(px(220.)).child(field.clone())),
                 ),
             ),
-            section("Check boxes, switches, progress", toggles(mode)),
+            section("Check boxes and switches", toggles(mode)),
+            section("Radio buttons", messages::radios(mode)),
+            section("Progress and badges", messages::progress(mode)),
+            section("Messages", messages::bars(mode)),
+            section("Dialogs", messages::dialogs(mode)),
             section("Scroll bar", scrolling(mode, &self.scroll[index])),
             section("Text", text()),
             section("Lines, meters, elevation", surfaces()),
@@ -82,6 +96,7 @@ impl Gallery {
             vec![
                 section("Live: try the pointer, Tab and the arrows", self.live(cx)),
                 section("Live: text", live_fields::show(&self.live_fields)),
+                section("Live: 500,000 rows", self.live_list.clone()),
             ]
         } else {
             Vec::new()
@@ -146,6 +161,41 @@ impl Gallery {
                     .track_focus(&stop(6))
                     .on_change(toggle(&this)),
             )
+            .child(
+                RadioGroup::new("gallery.live.tabs", "Tabs", Some(self.choice))
+                    .option("gallery.live.tabs.top", "Along the top")
+                    .option("gallery.live.tabs.side", "Down the side")
+                    .track_focus(&stop(8))
+                    .on_select({
+                        let this = this.clone();
+                        move |choice, _, cx| {
+                            this.update(cx, |this, cx| {
+                                this.choice = choice;
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                    }),
+            )
+            .child(
+                Button::new("gallery.live.busy", if self.busy { "Stop" } else { "Wait" })
+                    .track_focus(&stop(9))
+                    .on_press(cx.listener(|this, _, _, cx| {
+                        this.busy = !this.busy;
+                        cx.notify();
+                    })),
+            )
+            .when(self.busy, |live| {
+                live.child(ProgressRing::waiting("gallery.live.ring", "Example"))
+                    .child(
+                        ProgressRing::waiting("gallery.live.ring.small", "Example").size(px(16.)),
+                    )
+                    .child(
+                        div()
+                            .w(px(160.))
+                            .child(ProgressBar::waiting("gallery.live.waiting", "Example")),
+                    )
+            })
             .child(
                 Button::new("gallery.live.more", "More")
                     .track_focus(&stop(7))
@@ -485,11 +535,6 @@ fn toggles(mode: ThemeMode) -> impl IntoElement {
         .child(boxes(true))
         .child(Checkbox::new(format!("{prefix}.checkbox.mixed"), "mixed", false).mixed(true))
         .child(row().child(switches(false)).child(switches(true)))
-        .child(div().w(px(220.)).child(ProgressBar::new(
-            format!("{prefix}.progress"),
-            "Example",
-            0.42,
-        )))
 }
 
 fn scrolling(mode: ThemeMode, handle: &ScrollHandle) -> impl IntoElement {

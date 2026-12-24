@@ -1,27 +1,36 @@
 //! Controls. Each file is one control, built the way the crate documentation describes.
 
+mod badge;
 mod button;
 mod column_header;
 mod dialog_frame;
 mod divider;
 mod icon_button;
+mod info_bar;
 mod label;
 mod meter;
 mod progress_bar;
+mod progress_ring;
+mod radio;
 mod scrollbar;
 mod splitter;
 mod text_field;
 mod toggles;
 mod tooltip;
+mod waiting;
 
+pub use badge::{Badge, BadgeTone};
 pub use button::Button;
 pub use column_header::{Column, ColumnHeader, ColumnHeaderEvent, ColumnWidth};
 pub use dialog_frame::DialogFrame;
 pub use divider::Divider;
 pub use icon_button::IconButton;
+pub use info_bar::{InfoBar, Severity};
 pub use label::{Label, Shorten};
 pub use meter::Meter;
 pub use progress_bar::ProgressBar;
+pub use progress_ring::ProgressRing;
+pub use radio::RadioGroup;
 pub use scrollbar::Scrollbar;
 pub use splitter::Splitter;
 pub use text_field::{
