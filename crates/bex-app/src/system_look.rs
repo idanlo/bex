@@ -1,112 +1,52 @@
-//! The accent colour, the text size, and the animation and transparency switches of Windows, now and whenever they
-//! change.
-//!
-//! `UISettings` answers in about 2 ms the first time and it is COM, so a thread of its own asks. Later changes arrive on
-//! threads of Windows. This moves to `bex-platform` when that crate exists.
+//! Gives the look of Windows to the theme, now and whenever it changes.
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
-use anyhow::Result;
+use bex_platform::{Look, Rgb, System};
 use bex_ui::{AccentRamp, SystemLook, Theme};
 use futures::{StreamExt as _, channel::mpsc};
-use gpui::{App, Hsla, rgb};
-use windows::{
-    Foundation::TypedEventHandler,
-    UI::ViewManagement::{UIColorType, UISettings},
-    Win32::UI::WindowsAndMessaging::GetCaretBlinkTime,
-};
+use gpui::{App, AppContext as _, Hsla, rgb};
 
 /// Applies the look and keeps following it.
-pub fn follow(cx: &mut App) {
-    let (sender, mut looks) = mpsc::unbounded::<SystemLook>();
-    let spawned = std::thread::Builder::new()
-        .name("bex-look".into())
-        .spawn(move || match watch(sender) {
-            // The settings object has to live as long as its events are wanted: as long as Bex.
-            Ok(settings) => std::mem::forget(settings),
-            Err(error) => log::warn!("cannot read the accent colour: {error:#}"),
-        });
-    if let Err(error) = spawned {
-        log::warn!("cannot read the accent colour: {error}");
-        return;
+pub fn follow(system: Arc<dyn System>, cx: &mut App) {
+    let (tell, mut changes) = mpsc::unbounded::<()>();
+    // The look at the start is fetched like every later one. Nobody can have closed the channel yet.
+    let _ = tell.unbounded_send(());
+    let listening = system.on_change(Arc::new(move || {
+        // The receiver is gone only when Bex is closing.
+        let _ = tell.unbounded_send(());
+    }));
+    if let Err(error) = &listening {
+        log::warn!("changes of the look of Windows are not noticed: {error}");
     }
     cx.spawn(async move |cx| {
-        while let Some(mut look) = looks.next().await {
-            // One change in Settings arrives as several events. Only the last one matters.
-            while let Ok(newer) = looks.try_recv() {
-                look = newer;
-            }
-            cx.update(|cx| Theme::set_system(look, cx));
+        let _listening = listening; // ends with this task
+        while changes.next().await.is_some() {
+            // One change in Settings arrives as several events.
+            while changes.try_recv().is_ok() {}
+            let system = system.clone();
+            // The first answer takes some milliseconds.
+            let look = cx.background_spawn(async move { system.look() }).await;
+            cx.update(|cx| Theme::set_system(for_theme(&look), cx));
         }
     })
     .detach();
 }
 
-fn watch(sender: mpsc::UnboundedSender<SystemLook>) -> Result<Arc<UISettings>> {
-    let settings = Arc::new(UISettings::new()?);
-    let send = {
-        let settings = Arc::downgrade(&settings);
-        move || {
-            if let Some(settings) = settings.upgrade() {
-                match read(&settings) {
-                    // The receiver is gone only when Bex is closing.
-                    Ok(look) => _ = sender.unbounded_send(look),
-                    Err(error) => log::warn!("cannot read the accent colour: {error:#}"),
-                }
-            }
-        }
-    };
-    send();
-    let on_colors = send.clone();
-    settings.ColorValuesChanged(&TypedEventHandler::new(move |_, _| {
-        on_colors();
-        Ok(())
-    }))?;
-    let on_animations = send.clone();
-    settings.AnimationsEnabledChanged(&TypedEventHandler::new(move |_, _| {
-        on_animations();
-        Ok(())
-    }))?;
-    let on_text = send.clone();
-    settings.TextScaleFactorChanged(&TypedEventHandler::new(move |_, _| {
-        on_text();
-        Ok(())
-    }))?;
-    settings.AdvancedEffectsEnabledChanged(&TypedEventHandler::new(move |_, _| {
-        send();
-        Ok(())
-    }))?;
-    Ok(settings)
-}
-
-fn read(settings: &UISettings) -> Result<SystemLook> {
-    let color = |kind| -> Result<Hsla> {
-        let color = settings.GetColorValue(kind)?;
-        let value = u32::from_be_bytes([0, color.R, color.G, color.B]);
-        Ok(rgb(value).into())
-    };
-    Ok(SystemLook {
+fn for_theme(look: &Look) -> SystemLook {
+    let color =
+        |Rgb(red, green, blue)| -> Hsla { rgb(u32::from_be_bytes([0, red, green, blue])).into() };
+    SystemLook {
         accent: AccentRamp {
-            base: color(UIColorType::Accent)?,
-            light_2: color(UIColorType::AccentLight2)?,
-            light_3: color(UIColorType::AccentLight3)?,
-            dark_1: color(UIColorType::AccentDark1)?,
-            dark_2: color(UIColorType::AccentDark2)?,
+            base: color(look.accent.base),
+            light_2: color(look.accent.light2),
+            light_3: color(look.accent.light3),
+            dark_1: color(look.accent.dark1),
+            dark_2: color(look.accent.dark2),
         },
-        reduced_motion: !settings.AnimationsEnabled()?,
-        transparency: settings.AdvancedEffectsEnabled()?,
-        text_scale: settings.TextScaleFactor()? as f32,
-        caret_blink: caret_blink(),
-    })
-}
-
-/// Half a blink. `None` when the caret does not blink. There is no event for it: it is right again after another change
-/// or the next start.
-fn caret_blink() -> Option<Duration> {
-    const NEVER: u32 = u32::MAX;
-    // SAFETY: It takes nothing and only reads a setting of the session.
-    match unsafe { GetCaretBlinkTime() } {
-        0 | NEVER => None,
-        milliseconds => Some(Duration::from_millis(milliseconds.into())),
+        reduced_motion: !look.animations,
+        transparency: look.transparency,
+        text_scale: look.text_scale,
+        caret_blink: look.caret_blink,
     }
 }

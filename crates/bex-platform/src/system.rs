@@ -1,5 +1,7 @@
 //! How Windows is set to look and behave.
 
+use std::time::Duration;
+
 use bex_core::error::Result;
 
 use crate::{Changed, Registration};
@@ -59,6 +61,9 @@ pub struct Look {
     pub transparency: bool,
     /// "Text size", from 1.0 to 2.25.
     pub text_scale: f32,
+    /// How long a text caret stays on, and off. `None` when it must not blink. Windows doesn't announce changes of it:
+    /// they are noticed together with the next change of something else.
+    pub caret_blink: Option<Duration>,
 }
 
 /// Settings of Windows (windows-shell.md, section 13).

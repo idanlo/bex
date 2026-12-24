@@ -12,20 +12,27 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+bex-archive.workspace = true
 bex-core.workspace = true
+bex-ops.workspace = true
+bex-platform.workspace = true
+bex-s3.workspace = true
+bex-settings.workspace = true
 bex-ui.workspace = true
 bex-workbench.workspace = true
+futures.workspace = true
 gpui.workspace = true
 log.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-futures.workspace = true
 gpui_platform_windows.workspace = true
-windows = { workspace = true, features = ["UI_ViewManagement", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(not(windows))'.dependencies]
 gpui_platform.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [[bin]]
 name = "bex"

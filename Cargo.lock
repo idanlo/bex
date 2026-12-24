@@ -514,7 +514,12 @@ name = "bex-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bex-archive",
  "bex-core",
+ "bex-ops",
+ "bex-platform",
+ "bex-s3",
+ "bex-settings",
  "bex-ui",
  "bex-workbench",
  "futures",
@@ -523,7 +528,7 @@ dependencies = [
  "gpui_platform_windows",
  "log",
  "serde_json",
- "windows",
+ "tempfile",
 ]
 
 [[package]]

@@ -17,10 +17,10 @@
 //!   channel that a `cx.spawn` task waits on. A reply that is dropped without being called means the service went away.
 //! - **Blocks**: call it on a worker thread.
 //!
-//! # State of the Windows side
+//! # Not on Windows
 //!
-//! Services whose field in [`Services::new`] is [`Unsupported`] are interfaces waiting for their implementation: every
-//! call answers `ErrorKind::Unsupported`. `grep -n Unsupported src/lib.rs` lists them.
+//! [`Services::fallback`] works anywhere, for tests and for a look at the UI on a Mac. Dragging files, the recycle bin
+//! and the watcher have no plain version: there every call answers `ErrorKind::Unsupported`.
 
 #![warn(missing_docs)]
 

@@ -9,20 +9,22 @@
 //! | Variable | |
 //! | --- | --- |
 //! | `BEX_DATA_DIR` | Where settings and logs go. `%LOCALAPPDATA%\Bex` when it is not set |
-//! | `BEX_LOG` | `error`, `warn`, `info`, `debug` or `trace`. `info` when it is not set |
+//! | `BEX_LOG` | `error`, `warn`, `info`, `debug` or `trace`, also for one crate: `info,bex_platform=trace`. `info` when it is not set |
+//! | `BEX_PERF` | `1` writes how long things take to the log |
 //! | `BEX_THEME` | `light` or `dark` instead of what Windows says |
 //! | `BEX_LAYOUT` | For tests until there are settings, with commas between: `side` or `collapsed` puts the tabs down the side, `preview` shows the preview pane |
 #![windows_subsystem = "windows"]
 
-mod logging;
+mod engines;
 mod placeholder;
-#[cfg(windows)]
 mod system_look;
 
-use std::time::Instant;
+use std::{thread, time::Instant};
 
+use bex_settings::{DataFolder, logger, perf};
 use bex_ui::{Theme, ThemeChoice, gallery::Gallery};
 use bex_workbench::{ShellLayout, WindowRequest, open_window};
+use engines::Engines;
 use gpui::{
     App, AppContext as _, Application, Bounds, QuitMode, TitlebarOptions, Window, WindowBounds,
     WindowOptions, px, size,
@@ -30,7 +32,15 @@ use gpui::{
 
 fn main() {
     let started = Instant::now();
-    logging::init();
+    bex_platform::process::init();
+    perf::init(bex_platform::process::age());
+    let folder = DataFolder::open();
+    logger::init(&folder);
+    // Made while Windows and GPUI get ready, so that nobody waits for the file that is read.
+    let engines = thread::Builder::new().name("bex-start".into()).spawn({
+        let folder = folder.clone();
+        move || Engines::new(&folder)
+    });
     log::info!("Bex {} starting", env!("CARGO_PKG_VERSION"));
     let gallery = std::env::args()
         .skip(1)
@@ -40,6 +50,7 @@ fn main() {
         Err(error) => {
             // There is no window to say it in.
             log::error!("cannot start: {error:#}");
+            logger::flush();
             std::process::exit(1);
         }
     };
@@ -47,14 +58,24 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             log::debug!("platform ready after {:?}", started.elapsed());
+            perf::mark("platform ready");
+            let engines = engines.ok().and_then(|starting| starting.join().ok());
+            let engines = engines.unwrap_or_else(|| Engines::new(&folder));
             Theme::init(theme_choice(), cx);
-            #[cfg(windows)]
-            system_look::follow(cx);
+            system_look::follow(engines.services.system.clone(), cx);
             if gallery {
                 open_gallery(cx);
             } else {
                 open_workbench(started, cx);
             }
+            cx.on_app_quit(move |cx| {
+                let engines = engines.clone();
+                cx.background_spawn(async move {
+                    engines.flush();
+                    logger::flush();
+                })
+            })
+            .detach();
         });
 }
 
@@ -105,6 +126,7 @@ fn log_first_frame(started: Instant, window: &Window) {
             "first frame {} ms after main",
             started.elapsed().as_millis()
         );
+        perf::mark("first frame");
     });
 }
 
