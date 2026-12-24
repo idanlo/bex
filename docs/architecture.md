@@ -292,6 +292,7 @@ every other task of the window until the drag ends (measured: 0 timer ticks in 2
 | `bex-settings`, `bex-log` | Writing the files of section 8 | Same as `bex-model` |
 | `bex-events` | Platform: drives, network, colours and file types that change | While somebody listens |
 | `bex-watch` | Platform: one per watched folder | Until its registration is dropped |
+| `bex-watch-stop` | Platform: gets a `bex-watch` out of a call to a server that doesn't answer | Until that call has ended |
 | `bex-clipboard` | Platform: reads the clipboard, because the program that owns it can be slow | For the read |
 | `bex-shell`, `bex-shell-far`, two `bex-thumbs` | Platform, COM single-threaded apartments: icons, type names, thumbnails | From first use, asleep between requests |
 | `bex-watchdog` | Platform: replaces a thread of the line above, or gives up a menu, that a call holds too long | While something is asked |
