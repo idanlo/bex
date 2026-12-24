@@ -1,6 +1,7 @@
 //! The settings page and the command palette.
 
-use bex_settings::{NewTab, RowHeight, TabPosition};
+use bex_settings::{NewTab, RowHeight, TabPosition, WindowBackground};
+use bex_ui::{ActiveTheme as _, SystemLook, Theme};
 use gpui::ClipboardItem;
 
 use super::*;
@@ -98,6 +99,80 @@ fn a_setting_applies_at_once(cx: &mut TestAppContext) {
     assert_eq!(fixture.settings().row_height, RowHeight::Comfortable);
     fixture.keys("down up up");
     assert_eq!(fixture.settings().row_height, RowHeight::Default);
+}
+
+#[gpui::test]
+fn the_window_is_painted_where_windows_draws_nothing(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    let on_mica = |fixture: &mut Fixture| {
+        fixture.settle();
+        let on_mica = |window: &mut Window, cx: &mut App| {
+            Workbench::of(window, cx).is_some_and(|workbench| workbench.read(cx).on_mica())
+        };
+        fixture.cx.update(on_mica)
+    };
+    let windows_says = |fixture: &mut Fixture, no_mica| {
+        fixture.cx.update(|_, cx| {
+            let system = SystemLook {
+                no_mica,
+                ..cx.theme().system
+            };
+            Theme::set_system(system, cx);
+        });
+    };
+    assert!(!on_mica(&mut fixture), "Windows has not said anything yet");
+    windows_says(&mut fixture, None);
+    assert!(on_mica(&mut fixture));
+
+    // The person ends it, whatever Windows says, and lets it come back.
+    fixture.run("settings.open");
+    fixture.click("settings.background");
+    fixture.click("menu.choice:1");
+    assert_eq!(
+        fixture.settings().window_background,
+        WindowBackground::Solid
+    );
+    assert!(!on_mica(&mut fixture));
+    fixture.keys("up");
+    assert!(on_mica(&mut fixture));
+
+    // Somebody takes the session over with Remote Desktop.
+    windows_says(&mut fixture, Some("this is a remote session"));
+    assert!(!on_mica(&mut fixture));
+}
+
+#[gpui::test]
+fn once_mica_was_taken_every_window_is_painted(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    let system = SystemLook {
+        no_mica: None,
+        ..fixture.cx.update(|_, cx| cx.theme().system)
+    };
+    fixture.cx.update(|_, cx| Theme::set_system(system, cx));
+    let on_mica = |fixture: &mut Fixture| {
+        fixture.settle();
+        // `settle` draws only the window of the fixture.
+        for window in fixture.cx.update(|_, cx| cx.windows()) {
+            fixture
+                .cx
+                .cx
+                .update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+                .expect("an open window");
+        }
+        let windows = fixture.cx.update(|_, cx| Workbench::all(cx));
+        let on_mica = |window: &Entity<Workbench>| {
+            fixture.cx.read_entity(window, |window, _| window.on_mica())
+        };
+        windows.iter().map(on_mica).collect::<Vec<_>>()
+    };
+    fixture.run("window.new");
+    assert_eq!(on_mica(&mut fixture), [true, true]);
+
+    // Not only the one where it was noticed, and not only those that are open.
+    fixture.cx.update(|_, cx| crate::window::mica_was_taken(cx));
+    assert_eq!(on_mica(&mut fixture), [false, false]);
+    fixture.run("window.new");
+    assert_eq!(on_mica(&mut fixture), [false, false, false]);
 }
 
 #[gpui::test]

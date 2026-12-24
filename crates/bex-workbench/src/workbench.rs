@@ -1,6 +1,9 @@
 //! [`Workbench`]: one window, its tabs, and where the keyboard is.
 
-use std::collections::{HashMap, VecDeque};
+use std::{
+    collections::{HashMap, VecDeque},
+    time::Duration,
+};
 
 use bex_core::{Location, Name};
 use bex_ui::{
@@ -126,6 +129,16 @@ enum CloseStep {
     Guard(usize),
 }
 
+/// The waits between the looks at the frame of a new window. Programs that change the frames of others do it right after
+/// the window opens, while it is the active one: most at once, some after a moment. Nobody looks any more after two
+/// seconds.
+const FRAME_LOOKS: [Duration; 4] = [
+    Duration::from_millis(100),
+    Duration::from_millis(200),
+    Duration::from_millis(400),
+    Duration::from_millis(1300),
+];
+
 /// One window.
 ///
 /// Get the one of a window with [`Workbench::of`]. Everything that changes tabs can be called at any time, also from
@@ -155,6 +168,8 @@ pub struct Workbench {
     overlays: Entity<OverlayStack>,
     tooltip: Entity<TooltipLayer>,
     nav_flyout: Option<OverlayId>,
+    /// What Windows was told to draw behind the window: Mica, or nothing.
+    on_mica: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -177,6 +192,7 @@ impl Workbench {
         let session = session::follow(&this, window, cx);
         let mut subscriptions = vec![
             cx.observe_global_in::<ShellLayout>(window, |_, _, cx| cx.notify()),
+            cx.observe_window_activation(window, Self::check_mica),
             // Windows went from light to dark or back.
             cx.observe_window_appearance(window, |_, _, cx| Theme::appearance_changed(cx)),
             // The tab decides which of its parts gets the keyboard; the area around it never keeps it.
@@ -193,6 +209,15 @@ impl Workbench {
             }),
         ];
         subscriptions.extend(session);
+        cx.spawn_in(window, async move |this, cx| {
+            for wait in FRAME_LOOKS {
+                cx.background_executor().timer(wait).await;
+                if this.update_in(cx, Self::check_mica).is_err() {
+                    return; // the window is closed
+                }
+            }
+        })
+        .detach();
         let weak = this.downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             weak.upgrade()
@@ -219,6 +244,8 @@ impl Workbench {
             overlays: OverlayStack::of(window, cx),
             tooltip: TooltipLayer::of(window, cx),
             nav_flyout: None,
+            // As `open_window` has just asked.
+            on_mica: crate::window::mica(cx),
             content_focus,
             preview_focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -1687,6 +1714,36 @@ impl Workbench {
             .fold(element, |element, (_, guard)| guard(element, weak.clone()))
     }
 
+    /// Whether Mica is behind the window. Asks Windows for it, or to stop drawing it, when that has changed.
+    fn follow_mica(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mica = crate::window::mica(cx);
+        if mica != self.on_mica {
+            self.on_mica = mica;
+            if mica {
+                window.set_background_appearance(crate::window::background(true));
+            } else {
+                // First the frame that is painted all over, or the person would see through the window until it is there.
+                cx.on_next_frame(window, |this, window, _| {
+                    window.set_background_appearance(crate::window::background(this.on_mica));
+                });
+            }
+        }
+        mica
+    }
+
+    /// Mica is behind this window. Otherwise it is painted all over.
+    pub(crate) fn on_mica(&self) -> bool {
+        self.on_mica
+    }
+
+    /// A program that changes the frames of other windows can take the Mica away, and nobody is told.
+    fn check_mica(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.on_mica && !bex_platform::keeps_mica(crate::window::owner(window)) {
+            log::warn!("something took the Mica of a window away: all are solid from now on");
+            crate::window::mica_was_taken(cx);
+        }
+    }
+
     /// Ctrl+N: another window at this location.
     fn new_window_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = self.active_tab().and_then(|tab| tab.to_request(cx));
@@ -1733,6 +1790,7 @@ pub(crate) fn default_tab(current: Option<&Location>, cx: &App) -> Option<TabReq
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let mica = self.follow_mica(window, cx);
         let layout = ShellLayout::get(cx);
         let fill = || StyleRefinement::default().size_full();
         let body = self.render_body(window, cx).into_any_element();
@@ -1800,8 +1858,8 @@ impl Render for Workbench {
             .relative()
             .type_list(&theme.fonts)
             .text_color(theme.colors.text_fill_color_primary)
-            // Mica is behind the window when Windows draws it. Without transparency effects it does not.
-            .when(!theme.system.transparency, |root| {
+            // Nothing is behind the window without Mica, not even black: the person would see what is below it.
+            .when(!mica, |root| {
                 root.bg(theme.colors.solid_background_fill_color_base_alt)
             })
             .child(main)

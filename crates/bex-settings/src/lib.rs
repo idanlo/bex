@@ -35,6 +35,8 @@ mod store;
 pub use connections::{Addressing, Connection, Connections, Proxy, SignIn, Trust};
 pub use folders::{Column, FolderView, FolderViews, ViewMode};
 pub use place::Place;
-pub use settings::{Animation, NewTab, PreviewLimit, RowHeight, Settings, TabPosition, Theme};
+pub use settings::{
+    Animation, NewTab, PreviewLimit, RowHeight, Settings, TabPosition, Theme, WindowBackground,
+};
 pub use state::{RecentFile, State, TabState, WindowState};
 pub use store::{DataFolder, Document, Store};

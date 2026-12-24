@@ -424,15 +424,8 @@ fn move_back(
 
 /// For Windows' own dialogs. It has none while something of the window is being updated.
 pub(crate) fn owner(window: AnyWindowHandle, cx: &mut App) -> Owner {
-    // Not for the whole file: `Window` has a method of its own with the same name.
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     window
-        .update(cx, |_, window, _| {
-            match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
-                Ok(RawWindowHandle::Win32(handle)) => Owner(handle.hwnd.get()),
-                _ => Owner::NONE,
-            }
-        })
+        .update(cx, |_, window, _| crate::window::owner(window))
         .unwrap_or(Owner::NONE)
 }
 

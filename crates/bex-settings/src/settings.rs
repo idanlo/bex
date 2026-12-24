@@ -11,6 +11,8 @@ use crate::{Document, Place};
 pub struct Settings {
     /// Light, dark, or as Windows is set.
     pub theme: Theme,
+    /// What is behind the tabs and the navigation pane.
+    pub window_background: WindowBackground,
     /// Height of a row in Details.
     pub row_height: RowHeight,
     /// Whether anything moves.
@@ -62,6 +64,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: Theme::System,
+            window_background: WindowBackground::Automatic,
             row_height: RowHeight::Default,
             animation: Animation::System,
             tab_position: TabPosition::Top,
@@ -101,6 +104,17 @@ pub enum Theme {
     Light,
     /// Always dark.
     Dark,
+}
+
+/// What is behind the tabs and the navigation pane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WindowBackground {
+    /// Mica where Windows draws it, and a plain colour everywhere else.
+    #[default]
+    Automatic,
+    /// Always a plain colour. For a PC where Windows says it draws Mica and doesn't.
+    Solid,
 }
 
 /// Height of a row in Details.

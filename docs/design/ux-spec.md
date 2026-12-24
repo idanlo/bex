@@ -752,6 +752,7 @@ A tab, opened with "Settings" in See more or the palette. Every change applies a
 | Section | Setting | Choices, default first | Explanation shown |
 | --- | --- | --- | --- |
 | Appearance | Theme | Use system setting · Light · Dark | |
+| | Window background | Automatic · Solid | "Automatic tints it with your wallpaper where Windows can. Choose Solid if you can see through it." |
 | | Row height | Default · Compact · Comfortable | "28 pixels. Compact is 24, comfortable is 32." |
 | | Animation | Use system setting · Off | "Follows Accessibility, Visual effects in Windows Settings." |
 | Tabs | Tab position | Along the top · Down the side | "You can also switch with Ctrl+Shift+Comma." |
@@ -778,6 +779,8 @@ A tab, opened with "Settings" in See more or the palette. Every change applies a
 | | Open-source software in Bex | "Open-source licences" opens the text in the program for text files | |
 
 "File name extensions" is on, unlike in Windows, because hiding them helps malware look like documents.
+
+"Window background" is about the strip with the tabs. "Automatic" is Mica where Windows is known to draw it, and a plain colour everywhere else: before Windows 11 22H2, on Windows Server, in a Remote Desktop session, with a contrast theme, without transparency effects and with battery saver (a PC that is plugged in may not tell Bex about energy saver; Windows then draws a plain colour of its own). Bex follows a change of any of these while it runs. "Solid" is the plain colour everywhere, for a PC that says it draws Mica and doesn't. The window is never see-through.
 
 ## 19. Status bar
 
@@ -963,7 +966,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `home.drive:C`, `home.pinned:Downloads` | As in the navigation pane | `ListItem` | ListItem |
 | `palette`, `palette.input`, `palette.row:0` | "Command palette", "Type a command or folder", the row's text | `Dialog`, `TextInput`, `ListItem` | Window, Edit, ListItem |
 | `settings.nav:appearance` | "Appearance" | `ListItem`, selected | ListItem |
-| `settings.theme`, `.rowheight`, `.animation`, `.newtab`, `.shell` | The setting's name | `ComboBox` | ComboBox |
+| `settings.theme`, `.background`, `.rowheight`, `.animation`, `.newtab`, `.shell` | The setting's name | `ComboBox` | ComboBox |
 | `settings.explorerpins`, `.cloverbookmarks` | The setting's name | `Switch`, toggled | Button |
 | `settings.hiddenpins.show` | "Show again" | `Button` | Button |
 | `settings.extensions`, `.hidden`, `.foldersizes`, `.confirmdelete`, `.restore` | The setting's name | `Switch`, toggled | Button |
