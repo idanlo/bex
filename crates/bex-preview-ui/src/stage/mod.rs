@@ -10,6 +10,7 @@ mod strip;
 mod table;
 mod text;
 mod tree;
+mod whole;
 
 use std::{ops::Range, sync::Arc};
 

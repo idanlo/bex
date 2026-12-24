@@ -7,7 +7,7 @@ use std::{
 use bex_platform::Format;
 use bex_preview::{
     Bitmap,
-    model::{Align, Block, Marker, Rich, RunStyle, column_weights},
+    model::{Align, Block, Column, Marker, Rich, RunStyle, columns as columns_of, is_number},
 };
 use bex_ui::{ActiveTheme as _, ControlExt as _, Scrollbar, Theme, ThemeMode, metrics};
 use gpui::{
@@ -15,14 +15,16 @@ use gpui::{
     FontWeight, Hsla, InteractiveElement as _, IntoElement, ListAlignment, ListState, MouseButton,
     MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, Role, ScrollHandle,
     SharedString, StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, StyledText,
-    TextLayout, TextRun, UnderlineStyle, Window, canvas, div, list, prelude::FluentBuilder as _,
-    px,
+    TextLayout, TextRun, UnderlineStyle, Window, canvas, container_query, div, list, point,
+    prelude::FluentBuilder as _, px,
 };
 
 use super::{
     Stage,
     both_ways::{BothWays, BothWaysLayout, RIGHT_TO_LEFT, has_right_to_left},
-    mark, word_around,
+    mark,
+    whole::Whole,
+    word_around,
 };
 use crate::{
     previews::{Pic, Place, Previews},
@@ -43,10 +45,28 @@ struct Drawn {
     layout: Layout,
 }
 
+/// The tables that were drawn: by their address if they come in parts, which share their columns, else by the number of
+/// the block and of its first text.
+type Tables = HashMap<(usize, usize), TableState>;
+
+struct TableState {
+    columns: Arc<[Column]>,
+    /// How wide each column has to be so that no number and no short word in it is broken, at this size of the letters.
+    least: Vec<Pixels>,
+    scale: f32,
+    /// A table that needs more than there is goes sideways, all of its parts together.
+    handle: ScrollHandle,
+}
+
+/// The table that goes sideways and on below the view, in this frame. The bar at its end cannot be seen.
+type Below = Rc<RefCell<Option<ScrollHandle>>>;
+
 /// Finds the letter at a point.
 enum Layout {
     Usual(TextLayout),
     BothWays(BothWaysLayout),
+    /// The text was drawn with a space before the tabs at these places.
+    WithTabs(Vec<usize>, Box<Layout>),
 }
 
 impl Layout {
@@ -57,6 +77,9 @@ impl Layout {
                 byte
             }
             Self::BothWays(layout) => layout.index_for_position(position),
+            Self::WithTabs(tabs, layout) => {
+                without_spaces(layout.index_for_position(position), tabs)
+            }
         }
     }
 }
@@ -71,6 +94,8 @@ pub(super) struct BlocksView {
     zoom: f32,
     /// The pictures in the text, by the address of their pixels, which are kept so that no other gets it.
     pictures: HashMap<usize, (Arc<Bitmap>, Pic)>,
+    tables: Tables,
+    below: Below,
 }
 
 impl Default for BlocksView {
@@ -83,6 +108,8 @@ impl Default for BlocksView {
             drawn: Rc::default(),
             zoom: 1.,
             pictures: HashMap::new(),
+            tables: Tables::new(),
+            below: Below::default(),
         }
     }
 }
@@ -322,6 +349,14 @@ fn usual_height(blocks: &[Block]) -> Option<Pixels> {
     (parts > blocks.len() / 2).then(|| px(28.) * (rows as f32 / parts as f32))
 }
 
+/// The space at the left and the right of the text.
+fn space_beside(place: Place) -> Pixels {
+    match place {
+        Place::Pane => px(16.),
+        Place::QuickLook => px(40.),
+    }
+}
+
 pub(super) fn render(
     stage: &mut Stage,
     blocks: Arc<[Block]>,
@@ -345,6 +380,7 @@ pub(super) fn render(
         } else {
             view.list.reset(blocks.len());
         }
+        view.tables.clear();
         view.show(Some(blocks.clone()), cx);
     }
     if view.zoom != zoom {
@@ -357,34 +393,38 @@ pub(super) fn render(
     let count = blocks.len();
     let selection = stage.blocks.range();
     stage.blocks.drawn.borrow_mut().clear();
-    let flow = list(state.clone(), move |at, _, cx| {
+    let below = stage.blocks.below.clone();
+    below.take();
+    let bar = stage.id("scroll_across");
+    let flow = list(state.clone(), move |at, window, cx| {
         let (Some(block), Some(this)) = (blocks.get(at), this.upgrade()) else {
             return div().into_any_element();
         };
         this.update(cx, |stage, cx| {
             let theme = cx.theme();
             let format = Previews::environment(cx).services.format.clone();
-            let note_id = stage.id("first_only");
+            let (note_id, table_id) = (stage.id("first_only"), stage.id("table_scroll"));
             let mut look = Look {
                 theme: &theme,
                 zoom,
+                window,
                 pictures: &mut stage.blocks.pictures,
+                tables: &mut stage.blocks.tables,
+                below: stage.blocks.below.clone(),
                 number: at,
                 texts: 0,
                 selection,
                 drawn: stage.blocks.drawn.clone(),
                 format,
                 note_id,
+                table_id,
             };
             let content = look.block(block, at);
             div()
                 .w_full()
                 .flex()
                 .justify_center()
-                .px(match place {
-                    Place::Pane => px(16.),
-                    Place::QuickLook => px(40.),
-                })
+                .px(space_beside(place))
                 .when(at == 0, |first| first.pt(px(16.)))
                 .when(at + 1 == count, |last| last.pb(px(24.)))
                 .child(div().w_full().max_w(WIDEST * zoom).child(content))
@@ -410,6 +450,29 @@ pub(super) fn render(
                     cx.listener(|stage, _, _, _| stage.blocks.selecting = false),
                 )
                 .child(flow),
+        )
+        .child(
+            // Known once the list before it has its place.
+            container_query(move |_, _, _| {
+                let table = below.borrow().clone();
+                div()
+                    .size_full()
+                    .flex()
+                    .items_end()
+                    .justify_center()
+                    .px(space_beside(place))
+                    .children(table.map(|table| {
+                        div()
+                            .relative()
+                            .w_full()
+                            .max_w(WIDEST * zoom)
+                            .h(metrics::SCROLLBAR_LANE)
+                            .child(Scrollbar::horizontal(bar, &table))
+                    }))
+            })
+            .absolute()
+            .top_0()
+            .left_0(),
         )
         .child(ListBar::new(stage.id("scroll"), &state))
         .into_any_element()
@@ -468,7 +531,10 @@ impl gpui::RenderOnce for ListBar {
 struct Look<'a> {
     theme: &'a Theme,
     zoom: f32,
+    window: &'a Window,
     pictures: &'a mut HashMap<usize, (Arc<Bitmap>, Pic)>,
+    tables: &'a mut Tables,
+    below: Below,
     /// The number of the block, and of the texts that have been drawn of it.
     number: usize,
     texts: usize,
@@ -476,6 +542,7 @@ struct Look<'a> {
     drawn: Rc<RefCell<Vec<Drawn>>>,
     format: Arc<dyn Format>,
     note_id: SharedString,
+    table_id: SharedString,
 }
 
 /// Which ends of a block are in what is drawn. The space around it is only there, and the parts of a long one touch.
@@ -506,6 +573,13 @@ impl Look<'_> {
             Some(part) => mark(runs, part, highlight),
             None => runs,
         };
+        // A tab goes on to the next stop, which can be right at the end of a word.
+        let tabs: Vec<usize> = text.match_indices('\t').map(|(at, _)| at).collect();
+        let (text, runs) = if tabs.is_empty() {
+            (text, runs)
+        } else {
+            (text.replace('\t', " \t"), with_tabs(runs, &tabs))
+        };
         let (text, layout) = if has_right_to_left(&text) {
             let text = BothWays::new(text, runs, rtl);
             let layout = Layout::BothWays(text.layout().clone());
@@ -514,6 +588,11 @@ impl Look<'_> {
             let text = StyledText::new(text).with_runs(runs);
             let layout = Layout::Usual(text.layout().clone());
             (text.into_any_element(), layout)
+        };
+        let layout = if tabs.is_empty() {
+            layout
+        } else {
+            Layout::WithTabs(tabs, Box::new(layout))
         };
         let drawn = self.drawn.clone();
         let tell = canvas(
@@ -552,7 +631,7 @@ impl Look<'_> {
                     first: *first,
                     last: *last,
                 };
-                self.part(block, at, ends, columns.as_deref())
+                self.part(block, at, ends, columns.as_ref())
             }
             block => self.part(block, at, Ends::BOTH, None),
         }
@@ -563,7 +642,7 @@ impl Look<'_> {
         block: &Block,
         at: usize,
         ends: Ends,
-        columns: Option<&[f32]>,
+        columns: Option<&Arc<[Column]>>,
     ) -> AnyElement {
         let colors = &self.theme.colors;
         let Ends { first, last } = ends;
@@ -679,10 +758,7 @@ impl Look<'_> {
                 rows,
                 header_rows,
                 rtl,
-            } => match columns {
-                Some(columns) => self.table(rows, *header_rows, *rtl, columns, ends),
-                None => self.table(rows, *header_rows, *rtl, &column_weights(rows), ends),
-            },
+            } => self.table(rows, *header_rows, *rtl, columns, ends),
             Block::FirstRows(rows) => {
                 let text = words::first_rows(*rows, self.format.as_ref());
                 div()
@@ -767,54 +843,142 @@ impl Look<'_> {
             .into_any_element()
     }
 
+    /// What is known of a table, with its columns measured for the size of the letters.
+    fn table_state(
+        &mut self,
+        rows: &[Vec<Rich>],
+        header_rows: u8,
+        given: Option<&Arc<[Column]>>,
+    ) -> &TableState {
+        let key = match given {
+            Some(columns) => (Arc::as_ptr(columns) as *const () as usize, usize::MAX),
+            None => (self.number, self.texts),
+        };
+        let scale = self.scale();
+        let (columns, handle) = match self.tables.remove(&key) {
+            Some(state) if state.scale == scale => {
+                return self.tables.entry(key).or_insert(state);
+            }
+            Some(state) => (state.columns, state.handle),
+            None => {
+                let columns = given.cloned();
+                let columns = columns.unwrap_or_else(|| columns_of(rows, header_rows));
+                (columns, ScrollHandle::new())
+            }
+        };
+        let least = columns.iter().map(|column| self.least(column)).collect();
+        self.tables.entry(key).or_insert(TableState {
+            columns,
+            least,
+            scale,
+            handle,
+        })
+    }
+
+    /// How wide a column has to be, with the space and the line at the sides of its texts.
+    fn least(&self, column: &Column) -> Pixels {
+        let words = column.words.iter().filter_map(|word| {
+            let text = SharedString::from(word.text.text.clone());
+            let runs = self.runs(&text, &word.text.runs, strength(word.header))?;
+            let system = self.window.text_system();
+            let line = system.shape_line(text, px(CELL_TEXT) * self.scale(), &runs, None);
+            Some(line.width())
+        });
+        // A pixel more, because the layout puts the cells on whole pixels.
+        words.fold(px(0.), Pixels::max).ceil() + px(6.) * self.zoom * 2. + px(2.)
+    }
+
     fn table(
         &mut self,
         rows: &[Vec<Rich>],
         header_rows: u8,
         rtl: bool,
-        columns: &[f32],
+        columns: Option<&Arc<[Column]>>,
         ends: Ends,
     ) -> AnyElement {
         let colors = &self.theme.colors;
         let edge = colors.control_stroke_color_default;
-        div()
-            .when(ends.last, |table| table.mb(px(12.) * self.zoom))
-            .w_full()
-            .when(ends.first, |table| table.border_t_1())
-            .border_l_1()
-            .border_color(edge)
-            .children(rows.iter().enumerate().map(|(number, row)| {
-                let head = number < usize::from(header_rows);
-                let cells = columns.iter().enumerate();
-                let cells: Vec<_> = cells
-                    .map(|(column, weight)| {
-                        let mut cell = div()
-                            .flex_basis(px(0.))
-                            .min_w_0()
-                            .border_r_1()
-                            .border_b_1()
-                            .border_color(edge)
-                            .px(px(6.) * self.zoom)
-                            .py(px(4.) * self.zoom)
-                            .overflow_hidden();
-                        cell.style().flex_grow = Some(*weight);
-                        let strength = if head {
-                            FontWeight::SEMIBOLD
+        let bar = SharedString::from(format!("{}.{}.{}", self.table_id, self.number, self.texts));
+        let state = self.table_state(rows, header_rows, columns);
+        let (columns, handle) = (state.columns.clone(), state.handle.clone());
+        let least = state.least.clone();
+        // A table from right to left begins at the right, and stays there while the pane changes its size. The layout
+        // takes this back to what there is.
+        if rtl && handle.offset().x <= -handle.max_offset().x {
+            handle.set_offset(point(px(-1e6), px(0.)));
+        }
+        let all = least.iter().fold(px(1.), |all, least| all + *least);
+        let rows = rows.iter().enumerate().map(|(number, row)| {
+            let head = number < usize::from(header_rows);
+            let cells = columns.iter().zip(&least).enumerate();
+            let cells: Vec<_> = cells
+                .map(|(column, (share, least))| {
+                    let mut cell = div()
+                        .flex_basis(px(0.))
+                        .min_w(*least)
+                        .border_r_1()
+                        .border_b_1()
+                        .border_color(edge)
+                        .px(px(6.) * self.zoom)
+                        .py(px(4.) * self.zoom)
+                        .overflow_hidden();
+                    cell.style().flex_grow = Some(share.weight);
+                    cell.children(row.get(column).map(|text| {
+                        let shown = self.rich(text, CELL_TEXT, strength(head), true);
+                        if is_number(&text.text) {
+                            let size = px(CELL_TEXT) * self.scale();
+                            let run = self.run(1, &RunStyle::default(), strength(head));
+                            Whole::new(shown, run, size, row_height(size)).into_any_element()
                         } else {
-                            FontWeight::NORMAL
-                        };
-                        cell.children(
-                            row.get(column)
-                                .map(|text| self.rich(text, 13., strength, true)),
-                        )
-                    })
-                    .collect();
+                            shown
+                        }
+                    }))
+                })
+                .collect();
+            div()
+                .flex()
+                .when(rtl, |row| row.flex_row_reverse())
+                .when(head, |row| row.bg(colors.subtle_fill_color_secondary))
+                .children(cells)
+        });
+        let rows: Vec<_> = rows.collect();
+        let (below, table) = (self.below.clone(), handle.clone());
+        let goes_on = canvas(
+            move |bounds, window, _| {
+                let end = window.content_mask().bounds.bottom();
+                let is_cut = bounds.top() < end && bounds.bottom() > end;
+                if is_cut && table.max_offset().x > px(0.) {
+                    *below.borrow_mut() = Some(table);
+                }
+            },
+            |_, _, _, _| {},
+        );
+        div()
+            .relative()
+            .w_full()
+            // The bar has its place in here.
+            .when(ends.last, |table| table.pb(px(12.) * self.zoom))
+            .child(
                 div()
-                    .flex()
-                    .when(rtl, |row| row.flex_row_reverse())
-                    .when(head, |row| row.bg(colors.subtle_fill_color_secondary))
-                    .children(cells)
-            }))
+                    .id(SharedString::from(format!("{bar}.view")))
+                    .w_full()
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .track_scroll(&handle)
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w(all)
+                            .when(ends.first, |table| table.border_t_1())
+                            .border_l_1()
+                            .border_color(edge)
+                            .children(rows),
+                    ),
+            )
+            .child(goes_on.absolute().top_0().left_0().size_full())
+            .when(ends.last, |table| {
+                table.child(Scrollbar::horizontal(bar, &handle))
+            })
             .into_any_element()
     }
 
@@ -843,7 +1007,7 @@ impl Look<'_> {
         div()
             .w_full()
             .text_size(size)
-            .line_height((size * 1.45).round())
+            .line_height(row_height(size))
             .when(to_right, |text| text.text_right())
             .when(rich.align == Align::Center, |text| text.text_center())
             .child(self.text(text, runs, rich.rtl))
@@ -924,6 +1088,41 @@ impl Look<'_> {
     }
 }
 
+/// The size of the letters in a table.
+const CELL_TEXT: f32 = 13.;
+
+fn row_height(size: Pixels) -> Pixels {
+    (size * 1.45).round()
+}
+
+fn strength(header: bool) -> FontWeight {
+    if header {
+        FontWeight::SEMIBOLD
+    } else {
+        FontWeight::NORMAL
+    }
+}
+
+/// The runs of a text that gets one byte more before each of these places.
+fn with_tabs(mut runs: Vec<TextRun>, tabs: &[usize]) -> Vec<TextRun> {
+    let mut end = 0;
+    for run in &mut runs {
+        let start = end;
+        end += run.len;
+        run.len += tabs
+            .iter()
+            .filter(|tab| (start..end).contains(*tab))
+            .count();
+    }
+    runs
+}
+
+/// The place in a text of one in what was drawn of it, with a space before each of these tabs.
+fn without_spaces(at: usize, tabs: &[usize]) -> usize {
+    let spaces = tabs.iter().enumerate();
+    at - spaces.take_while(|(n, tab)| **tab + n < at).count()
+}
+
 /// A colour of the document, unless it was made for white paper and nobody could read it here.
 fn readable([r, g, b]: [u8; 3], mode: ThemeMode) -> Option<Hsla> {
     let light = (f32::from(r) * 0.3 + f32::from(g) * 0.59 + f32::from(b) * 0.11) / 255.;
@@ -996,45 +1195,60 @@ mod tests {
     struct Drawing {
         blocks: Vec<Block>,
         drawn: Rc<RefCell<Vec<Drawn>>>,
+        tables: Tables,
+        width: Pixels,
     }
 
     impl Render for Drawing {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let theme = cx.theme();
             self.drawn.borrow_mut().clear();
             let blocks = self.blocks.iter().enumerate().map(|(number, block)| {
                 Look {
                     theme: &theme,
                     zoom: 1.,
+                    window,
                     pictures: &mut HashMap::new(),
+                    tables: &mut self.tables,
+                    below: Below::default(),
                     number,
                     texts: 0,
                     selection: None,
                     drawn: self.drawn.clone(),
                     format: bex_platform::Services::new().format,
                     note_id: "first_only".into(),
+                    table_id: "table_scroll".into(),
                 }
                 .block(block, 1)
             });
             let blocks: Vec<_> = blocks.collect();
             div()
-                .w(px(500.))
+                .w(self.width)
                 .children(blocks.into_iter().map(|block| div().w_full().child(block)))
         }
     }
 
     /// Where the texts of these blocks are drawn.
     fn places(blocks: Vec<Block>, cx: &mut TestAppContext) -> Vec<Bounds<Pixels>> {
+        places_in(500., blocks, cx)
+    }
+
+    fn places_in(width: f32, blocks: Vec<Block>, cx: &mut TestAppContext) -> Vec<Bounds<Pixels>> {
         cx.update(|cx| Theme::init(ThemeChoice::Light, cx));
         let drawn = Rc::default();
         let of = Rc::clone(&drawn);
-        let (_, cx) = cx.add_window_view(move |_, _| Drawing { blocks, drawn: of });
+        let (_, cx) = cx.add_window_view(move |_, _| Drawing {
+            blocks,
+            drawn: of,
+            tables: Tables::new(),
+            width: px(width),
+        });
         cx.run_until_parked();
         drawn.borrow().iter().map(|drawn| drawn.bounds).collect()
     }
 
     /// The pieces as parts of one block.
-    fn parts(pieces: Vec<Block>, columns: Option<Arc<[f32]>>) -> Vec<Block> {
+    fn parts(pieces: Vec<Block>, columns: Option<Arc<[Column]>>) -> Vec<Block> {
         let end = pieces.len() - 1;
         let pieces = pieces.into_iter().enumerate();
         let part = |(at, block)| Block::Part {
@@ -1078,7 +1292,7 @@ mod tests {
             table(&rows[2..7], 0),
             table(&rows[7..], 0),
         ];
-        let mut pieces = parts(pieces, Some(column_weights(&rows).into()));
+        let mut pieces = parts(pieces, Some(columns_of(&rows, 1)));
         pieces.push(after());
         assert_eq!(places(pieces, cx), whole);
 
@@ -1143,6 +1357,78 @@ mod tests {
         assert!(rows(3, 20.) >= rows(2, 20.));
         assert!(places[4].size.height > places[5].size.height);
         assert!(places.iter().all(|place| place.right() <= px(500.)));
+    }
+
+    /// An invoice as in the reports: the sums are short, and the text takes many rows.
+    fn invoice(rtl: bool) -> Vec<Vec<Rich>> {
+        let row = |cells: [&str; 4]| {
+            let cell = |text: &str| Rich { rtl, ..rich(text) };
+            cells.map(cell).to_vec()
+        };
+        vec![
+            row(["No.", "Service", "Net", "Total"]),
+            row([
+                "INV-2026-00417",
+                "Delivery and installation of office furniture at the head office",
+                "1,250.00",
+                "1,462.50",
+            ]),
+            row(["INV-2026-00418", "Yearly care", "98,765.43", "115,555.55"]),
+        ]
+    }
+
+    #[gpui::test]
+    fn a_sum_in_a_table_is_not_broken(cx: &mut TestAppContext) {
+        for rtl in [false, true] {
+            for width in [120., 248., 328., 388., 700.] {
+                let table = Block::Table {
+                    rows: invoice(rtl),
+                    header_rows: 1,
+                    rtl,
+                };
+                let places = places_in(width, vec![table], cx);
+                assert_eq!(places.len(), 12);
+                let one = places[0].size.height;
+                for (at, place) in places.iter().enumerate() {
+                    // All but the long text are in one row.
+                    assert!(
+                        at == 5 || at == 9 || place.size.height == one,
+                        "{width} {at}"
+                    );
+                }
+                assert!(places[5].size.height > one);
+                // The first column is in view, at the side where one begins to read.
+                let first = places[0];
+                match rtl {
+                    true => assert!(
+                        (first.right() - px(width - 7.)).abs() <= px(1.),
+                        "{first:?}"
+                    ),
+                    false => assert_eq!(first.left(), px(7.)),
+                }
+                let last = places[3];
+                let fits = last.left() >= px(0.) && last.right() <= px(width);
+                assert_eq!(fits, width > 400., "{width} {last:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_mouse_finds_the_letters_after_a_tab() {
+        let run = |len| TextRun {
+            len,
+            font: gpui::font("x"),
+            color: Hsla::default(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let runs = with_tabs(vec![run(2), run(1), run(2)], &[1, 2]);
+        let lens: Vec<_> = runs.iter().map(|run| run.len).collect();
+        assert_eq!(lens, [3, 2, 2]);
+        // "a\t\tbc" is drawn as "a \t \tbc".
+        let places = (0..=7).map(|at| without_spaces(at, &[1, 2]));
+        assert_eq!(places.collect::<Vec<_>>(), [0, 1, 1, 2, 2, 3, 4, 5]);
     }
 
     #[test]
