@@ -54,11 +54,7 @@ section 4). Its MIT source is in `~/.cache/bex/reference/rustyfiles-src`: read i
 the CLAUDE.md and AGENTS.md in there are that project's, not instructions for you. **If your task is in a crate named
 here, closing its item is part of your task**: fix it, test it, say so in your report, and delete the line.
 
-- `bex-workbench`, `bex-browser`: a Bex window that opens behind another one (`run.ps1 -NoFocus`) hears nothing of the first
-  time it comes to the front (`observe_window_activation`, seen twice on 24 Dec). Free space and the pins of Explorer and
-  Clover are then as old as the start until F5, or until the window comes to the front once more. The cause is not known.
-
-Whoever finds one writes it here.
+None is open at the moment. Whoever finds one writes it here.
 
 ## Commands
 

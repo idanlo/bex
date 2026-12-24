@@ -89,7 +89,7 @@ pub use shell::{
 pub use system::{Accent, BackdropFacts, ContrastColors, Look, Rgb, System, which_windows};
 pub use unsupported::Unsupported;
 pub use watcher::{WatchEvent, Watcher};
-pub use window::{keeps_mica, place_behind};
+pub use window::{hear_first_front, keeps_mica, place_behind};
 pub use zone::ZoneMark;
 
 #[cfg(windows)]
