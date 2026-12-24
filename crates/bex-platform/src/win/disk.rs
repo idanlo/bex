@@ -131,7 +131,8 @@ impl LocalBackend {
     /// question is a trip.
     ///
     /// Data that Windows still has to write out takes nothing yet. After 200 MB went into a sparse file on a busy disk,
-    /// this said 0, then 41 MB two seconds later: that much was allocated, whichever way one asks.
+    /// this said 0, 99 MB ten seconds later, and all of it after 50 seconds: that much was allocated, whichever way one
+    /// asks. Once a program has flushed the file, the number is right at once.
     pub fn list_usage(
         &self,
         at: &Location,
