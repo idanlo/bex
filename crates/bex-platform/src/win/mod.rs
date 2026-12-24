@@ -6,6 +6,8 @@ mod drag_data;
 pub mod drag_drop;
 pub mod drag_window;
 mod events;
+pub mod file_operation;
+pub mod file_ops;
 pub mod format;
 mod item_list;
 mod ole;

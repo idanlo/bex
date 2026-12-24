@@ -472,6 +472,7 @@ name = "bex-cli"
 version = "0.1.0"
 dependencies = [
  "bex-core",
+ "bex-ops",
  "bex-platform",
  "bex-settings",
  "png",
@@ -492,6 +493,16 @@ dependencies = [
 [[package]]
 name = "bex-ops"
 version = "0.1.0"
+dependencies = [
+ "bex-core",
+ "bex-platform",
+ "log",
+ "parking_lot 0.12.5",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "bex-ops-ui"

@@ -3,6 +3,7 @@
 mod clip;
 mod drag;
 mod events;
+mod files;
 mod format;
 mod icon;
 mod list;
@@ -39,6 +40,14 @@ pub const COMMANDS: &[Command] = &[
     clip::COMMAND,
     drag::COMMAND,
     secret::COMMAND,
+    files::COPY,
+    files::MOVE,
+    files::DELETE,
+    files::RENAME,
+    files::MKDIR,
+    files::NEWFILE,
+    files::UNDO,
+    files::REDO,
 ];
 
 /// Milliseconds with one decimal more than anyone needs.

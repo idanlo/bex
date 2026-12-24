@@ -180,9 +180,18 @@ impl Shell for WindowsShell {
         act(reply, move || launch::reveal(&path));
     }
 
-    fn who_uses(&self, _: Vec<LocalPath>, reply: Reply<Vec<String>>) {
-        // Comes with the file operations, which ask the Restart Manager.
-        reply(Err(bex_core::Error::unsupported()));
+    fn who_uses(&self, files: Vec<LocalPath>, reply: Reply<Vec<String>>) {
+        act(reply, move || {
+            let mut programs = Vec::new();
+            for file in &files {
+                for program in crate::FastOps::used_by(&super::file_ops::WindowsFileOps, file) {
+                    if !programs.contains(&program) {
+                        programs.push(program);
+                    }
+                }
+            }
+            Ok(programs)
+        });
     }
 
     fn prepare_menu(&self, target: MenuTarget) {

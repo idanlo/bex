@@ -1,6 +1,7 @@
 //! Services for every system but Windows, from the standard library alone.
 
 mod disk;
+mod file_ops;
 mod shell;
 
 use std::{
@@ -17,6 +18,7 @@ use bex_core::{
 use parking_lot::Mutex;
 
 pub use disk::StdDisk;
+pub use file_ops::StdFileOps;
 pub use shell::{GenericIcons, GenericShell, NoThumbnails};
 
 use crate::{
