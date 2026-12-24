@@ -285,7 +285,7 @@ The user's own PC is most likely x86-64, so releases are built for both.
 
 ```
 cargo test --workspace                   tests on the Mac (pure logic and GPUI's headless test window)
-cargo clippy --workspace --all-targets   lints, on the Mac
+tools/clippy --workspace                 lints, warnings as errors, on the Mac
 cargo check --workspace --target aarch64-pc-windows-msvc     type-check the Windows code
 tools/build-win [--release] [--x64]      build bex.exe and bex-cli.exe, staged to ~/.cache/bex/out/<stage>/
 tools/vm/lane acquire | release <n>      exclusive use of one test VM
@@ -302,6 +302,14 @@ files for operations. Measure speed only in a release build, on a process that n
 
 Profiles: `dev` builds dependencies optimized and without debug info, so the debug exe is usable and the target
 folder stays small. `release` is `opt-level 3`, thin LTO, one codegen unit, stripped.
+
+**One target folder, many checkouts.** Every checkout and agent worktree builds into the same target folder, to
+save disk. Cargo names a workspace crate's files after its place in the workspace, so without help two checkouts
+write the same files, and Cargo links one checkout's `bex-core` into another's build whenever the sources there are
+older. `.cargo/config.toml` therefore runs rustc for our crates through `tools/rustc-here`, whose path gives each
+checkout its own file names; third-party crates stay shared. `cargo clippy` replaces that wrapper with its own, so
+lints run through `tools/clippy`. `bex.exe` itself still lands in one place, which is why `tools/build-win` builds
+and copies under a lock.
 
 **Disk.** The Mac has a hard floor of 20 GB free, set by the user. `tools/build-win` refuses to run below it, and
 the orchestrator clears build caches when it is reached. Do not add target folders, do not turn debug info on, do not

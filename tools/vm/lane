@@ -8,6 +8,8 @@
 #   tools/vm/lane status
 #
 # --lane N waits for that one VM: for work that needs something installed on only one of them.
+# When `acquire` keeps waiting although `status` shows a free lane, that lane is being kept back for
+# work that everything else waits on (see kept_back_from). Keep waiting; do not work around it.
 #
 # A lane is a VM that nobody else is clicking in or changing files on. Take one for the minutes you
 # need it (stage, launch, drive, screenshot), then release it. Do not hold one while you think or build.
@@ -26,8 +28,30 @@ whereami() { git rev-parse --show-toplevel 2>/dev/null || pwd -P; }
 
 age() { echo $(( $(date +%s) - $(stat -f %m "$1") )); }
 
+# One lane can be kept back for the work everything else waits on. The file `reserve` next to the
+# lanes file holds an extended regular expression of owner names. While it exists, any other owner
+# leaves the last free lane alone, unless one of those owners already has a lane.
+kept_back_from() {
+  local owner="$1" pat n id name lock free=0 theirs=0
+  [ -f "$ROOT/reserve" ] || return 1
+  pat="$(head -1 "$ROOT/reserve")"
+  [ -n "$pat" ] || return 1
+  if [[ "$owner" =~ $pat ]]; then return 1; fi
+  while IFS=$'\t' read -r n id name; do
+    [ -n "$n" ] || continue
+    lock="$ROOT/$n.lock"
+    if [ ! -d "$lock" ] || [ "$(age "$lock" 2>/dev/null || echo 0)" -gt "$STALE_SECONDS" ]; then
+      free=$((free + 1))
+    elif [[ "$(cat "$lock/owner" 2>/dev/null)" =~ $pat ]]; then
+      theirs=1
+    fi
+  done < "$FILE"
+  [ "$theirs" = 0 ] && [ "$free" -le 1 ]
+}
+
 try_acquire() {
   local owner="$1" only="$2" n id name lock
+  if kept_back_from "$owner"; then return 1; fi
   while IFS=$'\t' read -r n id name; do
     [ -n "$n" ] || continue
     [ -z "$only" ] || [ "$only" = "$n" ] || continue

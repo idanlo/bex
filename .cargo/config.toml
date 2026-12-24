@@ -9,3 +9,6 @@ GPUI_SHADERS_DIR = { value = "third_party/gpui-shaders/d3d11-04db7d470236", rela
 # of them would keep its own incremental cache there: gigabytes for a few seconds per build.
 [build]
 incremental = false
+# Gives each checkout its own copies of Bex's crates in the shared target folder. Without it Cargo
+# can link another checkout's crate into your build. See tools/rustc-here.
+rustc-workspace-wrapper = "tools/rustc-here"

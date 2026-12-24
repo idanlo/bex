@@ -128,13 +128,17 @@ pub struct VolumeInfo {
 }
 
 /// Where things are on this computer (windows-shell.md, section 11).
+///
+/// Everything but [`on_drives_changed`](Self::on_drives_changed) **blocks**. Known folders and drives are answered from
+/// what Windows has in memory, without looking at a disk or asking a server, but the first question loads parts of the
+/// shell: 5 to 50 ms were measured for all of them, which is several frames. Ask on a worker thread when Bex starts,
+/// keep the answers, and ask for the drives again when they change.
 pub trait Places: Send + Sync {
-    /// Where a known folder is. Quick: the folder itself is not looked at and may be gone. `None` if there is none,
-    /// for example no OneDrive.
+    /// Where a known folder is. The folder itself is not looked at and may be gone. `None` if there is none, for
+    /// example no OneDrive.
     fn known_folder(&self, which: KnownFolder) -> Option<LocalPath>;
 
-    /// All drive letters in order. Quick: no drive and no server is asked, so drives of servers that are off are
-    /// among them.
+    /// All drive letters in order. No drive and no server is asked, so drives of servers that are off are among them.
     fn drives(&self) -> Vec<Drive>;
 
     /// Label, file system and space of the volume a folder is on. Blocks, for a minute if a server is gone or a disk

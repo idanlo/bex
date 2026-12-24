@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Clippy on Bex's crates, warnings as errors.
+#
+#   tools/clippy -p bex-core
+#   tools/clippy -p bex-platform --target aarch64-pc-windows-msvc
+#   tools/clippy --workspace
+#
+# Use this and not `cargo clippy`. All checkouts share one target folder, and `cargo clippy` gives
+# the crates of every checkout the same file names there, so it can hand you another checkout's
+# result as your own (tools/rustc-here has the full story). This is what `cargo clippy
+# --all-targets -- -D warnings` does, through a wrapper whose path belongs to this checkout.
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+export RUSTC_WORKSPACE_WRAPPER="$ROOT/tools/clippy-driver-here"
+# The form in which cargo-clippy hands lint flags to clippy-driver.
+export CLIPPY_ARGS="-D__CLIPPY_HACKERY__warnings__CLIPPY_HACKERY__"
+exec cargo check --all-targets "$@"
