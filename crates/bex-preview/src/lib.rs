@@ -12,6 +12,7 @@
 //! | [`image`], [`html`], [`text`], [`tree`], [`card`] | Providers: pictures, web pages, text and hex, archives and folders, everything else |
 //! | [`pdf`] | PDF, page by page |
 //! | [`docs`] | Word, spreadsheets, CSV and Markdown |
+//! | [`pptx`] | Slides: PPTX decks drawn by Bex itself |
 //!
 //! Several people work in this crate at once. Each adds modules under their own comment below and in
 //! [`registry`], and keeps out of the others' folders.
@@ -28,6 +29,7 @@ pub mod docs;
 pub mod pdf;
 
 // --- slides ---
+pub mod pptx;
 
 // --- the pipeline, pictures, text, trees, cards ---
 pub mod card;

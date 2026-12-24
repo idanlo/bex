@@ -15,3 +15,6 @@ bex-platform = { workspace = true }
 bex-preview = { workspace = true }
 bex-settings = { workspace = true }
 image = { workspace = true }
+
+# preview-pptx.
+flate2 = { workspace = true }

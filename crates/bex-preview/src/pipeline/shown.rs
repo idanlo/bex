@@ -182,13 +182,7 @@ impl<P> Preview<P> {
             Self::Tree(doc) => doc.byte_len(),
             Self::Web(_) => 0,
             Self::Card(card) => card.picture.as_ref().map_or(0, Picture::bytes),
-            Self::Blocks(blocks) => {
-                let picture = |block: &Block| match block {
-                    Block::Picture(bitmap, _) => bitmap.byte_len(),
-                    _ => 100,
-                };
-                blocks.iter().map(picture).sum()
-            }
+            Self::Blocks(blocks) => blocks.iter().map(Block::byte_len).sum(),
         }
     }
 

@@ -24,6 +24,7 @@ pub fn providers() -> Vec<Arc<dyn Provider>> {
     all.push(Arc::new(crate::docs::markdown::MarkdownProvider));
 
     // --- slides (src/pptx) ---
+    all.push(Arc::new(crate::pptx::PptxProvider));
 
     // --- pictures, text, trees, cards (the pipeline's owner). Cards last: they take whatever is left. ---
     all.push(Arc::new(image::Pictures));

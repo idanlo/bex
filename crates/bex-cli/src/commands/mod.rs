@@ -4,8 +4,9 @@ mod format;
 mod list;
 mod places;
 mod preview;
-mod preview_hold;
 mod preview_doc;
+mod preview_hold;
+mod preview_pptx;
 mod sortcheck;
 mod stat;
 mod sys;
@@ -23,6 +24,7 @@ pub const COMMANDS: &[Command] = &[
     preview::COMMAND,
     preview_hold::COMMAND,
     preview_doc::COMMAND,
+    preview_pptx::COMMAND,
 ];
 
 /// Milliseconds with one decimal more than anyone needs.

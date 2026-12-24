@@ -506,6 +506,7 @@ dependencies = [
  "bex-platform",
  "bex-preview",
  "bex-settings",
+ "flate2",
  "image",
 ]
 
