@@ -2,6 +2,7 @@
 
 pub mod clipboard;
 pub mod disk;
+mod drag_data;
 pub mod drag_drop;
 pub mod drag_window;
 mod events;

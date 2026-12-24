@@ -98,6 +98,16 @@ impl Args {
             .map_err(|word| Failure::Usage(format!("{word:?} is not text")))
     }
 
+    /// The next argument as it is, for a command of a command or a key.
+    pub fn word(&mut self) -> Result<String, Failure> {
+        if self.0.is_empty() {
+            return Err(Failure::Usage("something is missing".into()));
+        }
+        let word = self.0.remove(0);
+        word.into_string()
+            .map_err(|word| Failure::Usage(format!("{word:?} is not text")))
+    }
+
     /// Fails if something is left over.
     pub fn done(self) -> Result<(), Failure> {
         match self.0.first() {
