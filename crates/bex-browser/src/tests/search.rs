@@ -1,5 +1,6 @@
 //! From the search box into the results, and what becomes of them.
 
+use bex_core::dir::Change;
 use bex_workbench::SearchScope;
 
 use super::*;
@@ -113,4 +114,24 @@ fn enter_before_there_is_a_result(cx: &mut TestAppContext) {
     f.press_keys("enter");
     f.until_results(&["annual report.txt", "report.txt"]);
     assert_eq!(f.selected(), ["annual report.txt"]);
+}
+
+#[gpui::test]
+fn what_an_undo_brings_back_is_a_result_again(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", reports);
+    f.type_into_box("report");
+    f.until_results(&FOUND);
+    let gone = Change::Removed("old report.txt".into(), None);
+    f.listing(|listing| listing.dir.apply_in(&at(r"C:\work\sub"), vec![gone]));
+    f.until_results(&FOUND[..2]);
+    // The one in the folder is there already, `deep.txt` was never found, and the last one is not below the folder.
+    f.disk.add_file(&at(r"C:\other\report.txt"), vec![]);
+    let back = [
+        at(r"C:\work\report.txt"),
+        at(r"C:\work\sub\deep.txt"),
+        at(r"C:\work\sub\old report.txt"),
+        at(r"C:\other\report.txt"),
+    ];
+    f.tab.read_with(&f.cx, |tab, cx| tab.find_again(&back, cx));
+    f.until_results(&FOUND);
 }

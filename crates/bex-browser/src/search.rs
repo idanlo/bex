@@ -2,7 +2,7 @@
 //! the folder waits behind it as the person left it.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     ops::ControlFlow,
     sync::{
         Arc,
@@ -22,7 +22,7 @@ use bex_core::{
 use bex_settings::FolderView;
 use bex_workbench::{SearchScope, SearchState, TabEvent};
 use futures::channel::mpsc;
-use gpui::{Context, SharedString, Window};
+use gpui::{App, AppContext as _, Context, SharedString, Window};
 use parking_lot::{Condvar, Mutex};
 
 use crate::{
@@ -145,6 +145,57 @@ impl FilesTab {
         self.enters_results = false;
         self.change_selection(cx, |selection, snapshot| selection.select(snapshot, 0));
         self.show_row(0);
+    }
+
+    /// What an undo has put back is a result again, if it was one. Nobody watches all the folders that results are in.
+    pub(crate) fn find_again(&self, back: &[Location], cx: &App) {
+        let (Some(search), Some(listing)) = (&self.results, &self.listing) else {
+            return;
+        };
+        let matcher = self.search.as_deref().and_then(Matcher::new);
+        let done = listing.is_finished() && !listing.has_failed();
+        let Some(matcher) = matcher.filter(|_| done) else {
+            return;
+        };
+        let top = search.folder.location();
+        let mut plain = Vec::new();
+        let mut back = back.to_vec();
+        back.retain(|at| {
+            let below = at
+                .parent()
+                .is_some_and(|folder| folder.names_below(top).is_some());
+            let name = at.file_name();
+            below && name.is_some_and(|name| matcher.fit(name.as_ref(), &mut plain).is_some())
+        });
+        let options = listing.snapshot.view().clone();
+        let dir = listing.dir.downgrade();
+        let backends = Shared::of(cx).services.backends.clone();
+        cx.background_spawn(async move {
+            let mut found = Vec::new();
+            for at in back {
+                let entry = backends.for_location(&at).and_then(|b| b.stat(&at));
+                if let (Ok(entry), Some(folder)) = (entry, at.parent())
+                    && !options.hides(entry.attrs)
+                {
+                    found.push((at.to_key(), folder, entry));
+                }
+            }
+            let Some(dir) = dir.upgrade().filter(|_| !found.is_empty()) else {
+                return;
+            };
+            // Another search can have found them since.
+            let shown = dir.snapshot();
+            let slots = shown.slots().iter();
+            let there: HashSet<String> = slots
+                .filter_map(|&slot| Some(shown.location_of(slot)?.to_key()))
+                .collect();
+            for (key, folder, entry) in found {
+                if !there.contains(&key) {
+                    dir.push(Arc::new(folder), vec![entry]);
+                }
+            }
+        })
+        .detach();
     }
 
     /// Shows what the search box asks for, or the folder. `read_again`: also what is in the folder itself is read again.

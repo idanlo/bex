@@ -268,6 +268,11 @@ fn show_everywhere(job: &Job, outcome: &Outcome, then: &Then, cx: &mut App) {
         Vec::new() // which of them are, the disk says
     };
     let tabs = Shared::tabs(cx);
+    if job.about().direction == Direction::Undo {
+        for tab in &tabs {
+            tab.read(cx).find_again(&outcome.results, cx);
+        }
+    }
     for listing in tabs.iter().flat_map(|tab| tab.read(cx).listings()) {
         let here = listing.location();
         if listing.tally.is_some() {
