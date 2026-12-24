@@ -453,7 +453,74 @@ impl Render for Decisive {
 
 #[cfg(test)]
 mod tests {
+    use bex_ui::{Theme, ThemeChoice};
+    use bex_workbench::{WindowRequest, open_window};
+    use gpui::{TestAppContext, VisualTestContext, size};
+
     use super::*;
+
+    /// Whoever makes a certificate decides how much it says. What a person needs to decide is still in sight, also in a
+    /// low window.
+    #[gpui::test]
+    async fn nothing_pushes_the_fingerprint_out_of_sight(cx: &mut TestAppContext) {
+        let opening = cx.update(|cx| {
+            Theme::init(ThemeChoice::Dark, cx);
+            bex_workbench::init(cx);
+            open_window(WindowRequest::default(), cx)
+        });
+        let window = opening.await.expect("the window opens");
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_resize(size(px(760.), px(460.)));
+        let wide = "\u{5DE}".repeat(64);
+        let shown = ServerCertificate {
+            address: "https://nas:9000".into(),
+            sha256: "ab".repeat(32),
+            problem: bex_s3::Problem::CertificateUntrusted,
+            code: Some(0x800B_0109),
+            subject: wide.clone(),
+            issuer: wide.clone(),
+            self_signed: false,
+            names: vec!["a".repeat(253); 200],
+            valid: Some((Time::from_unix(0, 0), Time::from_unix(1, 0))),
+            evidence: Arc::default(),
+        };
+        let before = AcceptedCertificate {
+            sha256: "cd".repeat(32),
+            valid_until: Some(1_900_000_000),
+            accepted_on: Some(1_800_000_000),
+            ..shown.accept()
+        };
+        let known = Known::TrustedIn("Reports".into(), before);
+        let format = bex_platform::Services::fallback().format;
+        cx.update(|window, cx| {
+            window.activate_window();
+            let said = "It isn't trusted.".into();
+            show(
+                Arc::new(shown),
+                &known,
+                said,
+                &*format,
+                |_, _, _| {},
+                window,
+                cx,
+            );
+        });
+        for _ in 0..150 {
+            cx.run_until_parked();
+            if !cx.platform_window().simulate_scheduled_frame() {
+                break;
+            }
+        }
+        let mut at = |id: &'static str| cx.debug_bounds(id).expect(id);
+        let (print, meaning) = (at("s3.certificate.sha256"), at("s3.certificate.meaning"));
+        let button = at("dialog.primary");
+        // It does have to scroll, or this shows nothing.
+        assert!(at("s3.certificate.file").bottom() > print.top());
+        assert!(print.top() > px(0.) && print.bottom() <= meaning.top());
+        assert!(meaning.bottom() <= button.top() && button.bottom() < px(460.));
+        // The warning is where the reading starts.
+        assert!(at("s3.certificate.changed").bottom() < print.top());
+    }
 
     #[test]
     fn a_fingerprint_is_broken_between_bytes() {
