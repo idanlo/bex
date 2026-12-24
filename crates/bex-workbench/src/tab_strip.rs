@@ -1,5 +1,7 @@
 //! The tabs, along the top of the window or down its side.
 
+mod drag;
+
 use bex_core::Location;
 use bex_ui::{
     ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, ControlExt as _, FocusExt as _, Icon,
@@ -68,6 +70,8 @@ pub(crate) struct TabStrip {
     /// Where the tab with the keyboard was drawn, for its menu.
     focused_bounds: BoundsProbe,
     menu: OpenMenu,
+    drag: Option<drag::TabDrag>,
+    slides: Vec<drag::Slide>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -138,6 +142,8 @@ impl TabStrip {
             drawn_room: Default::default(),
             focused_bounds: BoundsProbe::new(),
             menu: OpenMenu::new(|strip: &mut Self| &mut strip.menu, window, cx),
+            drag: None,
+            slides: Vec::new(),
             _subscriptions: [
                 cx.subscribe(workbench, |strip, workbench, event, cx| match event {
                     WorkbenchEvent::TabsChanged => cx.notify(),
@@ -428,6 +434,7 @@ impl TabStrip {
         let index = look.index;
         let id = look.id();
         let selected = look.selected;
+        let entity = look.entity;
         let shows_close = !collapsed
             && (selected || width.is_none_or(|width| width >= metrics::TAB_CLOSE_MIN_WIDTH));
         let group = id.clone();
@@ -488,8 +495,9 @@ impl TabStrip {
             // Tabs switch when the button goes down, as in every browser and in File Explorer.
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |strip, _, window, cx| {
+                cx.listener(move |strip, event, window, cx| {
                     window.prevent_default();
+                    strip.press_tab(entity, index, event, cx);
                     strip.update_workbench(cx, |workbench, cx| {
                         workbench.activate_tab(index, window, cx);
                     });
@@ -679,7 +687,8 @@ impl TabStrip {
                 let divider = look.index > 0
                     && !look.selected
                     && selected.is_none_or(|selected| selected + 1 != look.index);
-                self.render_tab(look, Some(fit.tab), false, window, cx)
+                let tab = self
+                    .render_tab(look, Some(fit.tab), false, window, cx)
                     .w(fit.tab)
                     .rounded_t(metrics::OVERLAY_CORNER_RADIUS)
                     .when(divider, |tab| {
@@ -692,7 +701,8 @@ impl TabStrip {
                                 .w(metrics::STROKE_WIDTH)
                                 .bg(theme.colors.divider_stroke_color_default),
                         )
-                    })
+                    });
+                self.place_tab(tab, look, looks.len(), window, cx)
             })
             .collect();
         let new_buttons = self.render_new_buttons(metrics::SMALL_BUTTON_SIZE, false, cx);
@@ -772,9 +782,11 @@ impl TabStrip {
         let tabs: Vec<_> = looks
             .iter()
             .map(|look| {
-                self.render_tab(look, None, collapsed, window, cx)
+                let tab = self
+                    .render_tab(look, None, collapsed, window, cx)
                     .w_full()
-                    .rounded(metrics::CONTROL_CORNER_RADIUS)
+                    .rounded(metrics::CONTROL_CORNER_RADIUS);
+                self.place_tab(tab, look, looks.len(), window, cx)
             })
             .collect();
         let [new, menu] = self.render_new_buttons(metrics::ICON_BUTTON_SIZE, true, cx);
@@ -921,6 +933,7 @@ impl Render for TabStrip {
             .size_full()
             .type_list(&theme.fonts)
             .child(strip)
+            .children(self.track_drag(cx))
     }
 }
 

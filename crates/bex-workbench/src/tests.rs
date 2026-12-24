@@ -10,8 +10,8 @@ use bex_ui::{ControlExt as _, IconName, IconSource, Theme, ThemeChoice};
 use gpui::{
     AnyWindowHandle, App, AppContext as _, ClipboardKind, Context, DismissEvent, Entity, EntityId,
     EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, Modifiers,
-    MouseButton, ParentElement as _, Render, Role, SharedString, Styled as _, Task, TestAppContext,
-    VisualTestContext, WeakEntity, Window, actions, div, point, px, size,
+    MouseButton, ParentElement as _, Pixels, Render, Role, SharedString, Styled as _, Task,
+    TestAppContext, VisualTestContext, WeakEntity, Window, actions, div, point, px, size,
 };
 use serde_json::{Value, json};
 
@@ -1669,6 +1669,80 @@ fn the_current_tab_stays_in_sight(cx: &mut TestAppContext) {
     assert!(!in_sight(&mut fixture));
     fixture.keys("ctrl-9");
     assert!(in_sight(&mut fixture));
+}
+
+#[gpui::test]
+fn a_tab_is_dragged_to_another_place(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a", "b", "c"], cx);
+    let (start, width) = (
+        fixture.center("tabs.tab:1"),
+        fixture
+            .cx
+            .debug_bounds("tabs.tab:1")
+            .expect("tab")
+            .size
+            .width,
+    );
+    let (less, more) = ((width * 0.4).floor(), (width * 0.6).floor());
+    let drag = |fixture: &mut Fixture, x: Pixels, y: Pixels| {
+        fixture
+            .cx
+            .simulate_mouse_move(start + point(x, y), MouseButton::Left, Modifiers::none());
+        fixture.settle();
+    };
+    let press = |fixture: &mut Fixture| {
+        fixture
+            .cx
+            .simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        fixture.settle();
+    };
+    let release = |fixture: &mut Fixture, x: Pixels| {
+        fixture.cx.simulate_mouse_up(
+            start + point(x, px(0.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        fixture.settle();
+    };
+
+    // It follows the pointer, and takes a place when it covers more than half of it.
+    press(&mut fixture);
+    drag(&mut fixture, less, px(3.));
+    assert_eq!(fixture.titles(), ["a", "b", "c"]);
+    let dragged = fixture.center("tabs.tab:1");
+    assert_eq!(dragged.x - start.x, less);
+    drag(&mut fixture, more, px(3.));
+    assert_eq!(fixture.titles(), ["b", "a", "c"]);
+    assert_eq!(fixture.center("tabs.tab:2").x - start.x, more);
+    drag(&mut fixture, width * 9., px(3.));
+    assert_eq!(fixture.titles(), ["b", "c", "a"]);
+    assert_eq!(fixture.center("tabs.tab:3").x - start.x, width * 2.);
+
+    // Away from the strip it is back where it was, and stays there.
+    drag(&mut fixture, width * 2., px(200.));
+    assert_eq!(fixture.titles(), ["a", "b", "c"]);
+    release(&mut fixture, width * 2.);
+    drag(&mut fixture, width * 2., px(0.));
+    assert_eq!(
+        fixture.titles(),
+        ["a", "b", "c"],
+        "nothing is held any more"
+    );
+
+    press(&mut fixture);
+    drag(&mut fixture, width, px(0.));
+    release(&mut fixture, width);
+    assert_eq!(fixture.titles(), ["b", "a", "c"]);
+    assert_eq!(fixture.active(), 1);
+    assert_eq!(fixture.pane(), Some(Pane::Content));
+
+    // A click with an unsteady hand is a click.
+    press(&mut fixture);
+    drag(&mut fixture, px(3.), px(2.));
+    assert_eq!(fixture.center("tabs.tab:1"), start);
+    release(&mut fixture, px(3.));
+    assert_eq!(fixture.titles(), ["b", "a", "c"]);
+    assert_eq!(fixture.active(), 0);
 }
 
 #[gpui::test]
