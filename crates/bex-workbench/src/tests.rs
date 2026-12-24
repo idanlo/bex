@@ -1390,6 +1390,45 @@ fn the_keyboard_never_falls_through_a_dialog(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_dialog_waits_until_it_is_ready(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    let ready = Rc::new(Cell::new(false));
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let (is_ready, told) = (ready.clone(), answers.clone());
+    let page = fixture.cx.update(|window, cx| {
+        let page = cx.new(|cx| Vanishing {
+            focus_handle: Some(cx.focus_handle()),
+        });
+        let dialog = Dialog::new("test", "New folder", "Create")
+            .content(page.clone())
+            .ready_when(move |_| is_ready.get())
+            .on_answer(move |answer, _, _| told.borrow_mut().push(answer));
+        show_dialog(dialog, window, cx);
+        page
+    });
+    fixture.settle();
+    fixture.cx.update(|window, cx| {
+        let handle = page.read(cx).focus_handle.clone().expect("it is there");
+        window.focus(&handle, cx);
+    });
+    fixture.settle();
+    fixture.keys("enter");
+    let button = fixture.center("dialog.primary");
+    fixture.cx.simulate_click(button, Modifiers::none());
+    fixture.settle();
+    assert!(fixture.shown("dialog.test"));
+    assert_eq!(*answers.borrow(), []);
+
+    ready.set(true);
+    page.update(&mut fixture.cx, |_, cx| cx.notify());
+    fixture.settle();
+    fixture.cx.simulate_click(button, Modifiers::none());
+    fixture.settle();
+    assert!(!fixture.shown("dialog.test"));
+    assert_eq!(*answers.borrow(), [DialogAnswer::Primary]);
+}
+
+#[gpui::test]
 fn a_dialog_fades_for_the_mouse_and_not_for_the_keyboard(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["a", "busy"], cx);
     fixture.keys("ctrl-2 ctrl-w");

@@ -1,6 +1,8 @@
 //! Controls. Each file is one control, built the way the crate documentation describes.
 
 mod button;
+mod column_header;
+mod dialog_frame;
 mod divider;
 mod icon_button;
 mod label;
@@ -13,6 +15,8 @@ mod toggles;
 mod tooltip;
 
 pub use button::Button;
+pub use column_header::{Column, ColumnHeader, ColumnHeaderEvent, ColumnWidth};
+pub use dialog_frame::DialogFrame;
 pub use divider::Divider;
 pub use icon_button::IconButton;
 pub use label::{Label, Shorten};

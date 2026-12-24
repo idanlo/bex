@@ -179,9 +179,10 @@ mod typography;
 pub use colors::{AccentRamp, Colors};
 pub use control::{BoundsProbe, BoundsProbeExt, ControlExt, FocusExt, focus_ring_shadows};
 pub use controls::{
-    Button, CaretStep, Checkbox, Divider, EditText, FieldLook, IconButton, Label, Meter, Press,
-    ProgressBar, Scrollbar, Shorten, ShowAs, Splitter, Switch, TextField, TextFieldEvent,
-    TextMenuPlace, TooltipExt, TooltipLayer, TooltipPlacement, name_without_extension,
+    Button, CaretStep, Checkbox, Column, ColumnHeader, ColumnHeaderEvent, ColumnWidth, DialogFrame,
+    Divider, EditText, FieldLook, IconButton, Label, Meter, Press, ProgressBar, Scrollbar, Shorten,
+    ShowAs, Splitter, Switch, TextField, TextFieldEvent, TextMenuPlace, TooltipExt, TooltipLayer,
+    TooltipPlacement, name_without_extension,
 };
 pub use elevation::{Elevation, ElevationExt};
 pub use icons::{Icon, IconName, IconSource};

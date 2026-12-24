@@ -1,20 +1,24 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gpui::{
-    AccessibleAction, App, Bounds, DispatchPhase, EntityId, HitboxBehavior, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Orientation, ParentElement as _,
-    Pixels, Point, RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, UniformListScrollHandle, Window, accesskit::ActionData, canvas, div, fill,
-    point, prelude::FluentBuilder as _, px, size,
+    AccessibleAction, App, Bounds, DispatchPhase, EntityId, HitboxBehavior, Hsla, IntoElement,
+    MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Orientation,
+    ParentElement as _, PathBuilder, Pixels, Point, RenderOnce, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, UniformListScrollHandle, Window,
+    accesskit::ActionData, canvas, div, fill, point, prelude::FluentBuilder as _, px, size,
 };
 
 use crate::{
     ActiveTheme as _, ControlExt as _, Elevation, ElevationExt as _, TypeExt as _, metrics,
 };
 
-/// How long the button is held in the lane before the pages start to follow each other, and how fast they do.
+/// How long the button is held in the lane before the pages or rows start to follow each other, and how fast they do.
 const REPEAT_DELAY: Duration = Duration::from_millis(300);
 const REPEAT: Duration = Duration::from_millis(60);
+/// Room for an arrow at each end. The thumb never goes there, so that it stays where it is when the arrows show.
+const ARROW_ROOM: Pixels = metrics::SCROLLBAR_LANE;
+/// A bar shorter than this has no arrows: there would be no room for the thumb.
+const ARROWS_FROM: Pixels = px(96.);
 
 type DragLabel = Rc<dyn Fn(&mut App) -> Option<SharedString>>;
 
@@ -39,14 +43,19 @@ type DragLabel = Rc<dyn Fn(&mut App) -> Option<SharedString>>;
 /// }
 /// ```
 ///
+/// At rest it is a thin line. Under the pointer it gets its full width and an arrow at each end, as everywhere in
+/// Windows 11.
+///
 /// Dragging the thumb follows the pointer. A click beside it goes one page towards the pointer and goes on while the
-/// button is held; with Shift the thumb jumps to the pointer. All of the lane, [`metrics::SCROLLBAR_LANE`] wide, takes
-/// the pointer, so keep content out of it. The keyboard scrolls the list itself.
+/// button is held; with Shift the thumb jumps to the pointer. An arrow goes one row, see [`Scrollbar::row`]. All of the
+/// lane, [`metrics::SCROLLBAR_LANE`] wide, takes the pointer, so keep content out of it. The keyboard scrolls the list
+/// itself.
 #[derive(IntoElement)]
 pub struct Scrollbar {
     id: SharedString,
     handle: ScrollHandle,
     horizontal: bool,
+    row: Option<Pixels>,
     drag_label: Option<DragLabel>,
 }
 
@@ -57,11 +66,27 @@ enum Held {
     Nothing,
     /// The thumb follows the pointer, which is this far from the thumb's start.
     Thumb(Pixels),
-    /// Pages go by until the thumb is under the pointer.
-    Pages { _repeat: Task<()> },
+    /// Pages or rows go by.
+    Repeats { _repeat: Task<()> },
 }
 
-type State = Rc<RefCell<Held>>;
+/// One press on something beside the thumb.
+#[derive(Clone, Copy)]
+enum Step {
+    /// A page towards this place along the track, until the thumb is there.
+    Page(Pixels),
+    /// This far, until the end.
+    By(Pixels),
+}
+
+#[derive(Default)]
+struct Pointer {
+    held: Held,
+    /// The pointer is over the lane.
+    over: bool,
+}
+
+type State = Rc<RefCell<Pointer>>;
 
 impl Scrollbar {
     /// The bar at the right edge, for an element with `.track_scroll(handle)`.
@@ -70,6 +95,7 @@ impl Scrollbar {
             id: id.into(),
             handle: handle.clone(),
             horizontal: false,
+            row: None,
             drag_label: None,
         }
     }
@@ -86,6 +112,12 @@ impl Scrollbar {
     pub fn for_list(id: impl Into<SharedString>, handle: &UniformListScrollHandle) -> Self {
         let handle = handle.0.borrow().base_handle.clone();
         Self::vertical(id, &handle)
+    }
+
+    /// How far one press on an arrow goes. The height of a row of the list unless said otherwise.
+    pub fn row(mut self, row: Pixels) -> Self {
+        self.row = Some(row);
+        self
     }
 
     /// What a label beside the thumb says while it is dragged: the date or the first letter of the first row on the
@@ -108,7 +140,16 @@ struct Thumb {
     travel: Pixels,
 }
 
-/// `lane` is the bar's length, `view` how much of the content is visible, `hidden` how much is not, and `scrolled` how
+/// The room for an arrow at each end of a bar of this length.
+fn arrow_room(length: Pixels) -> Pixels {
+    if length >= ARROWS_FROM {
+        ARROW_ROOM
+    } else {
+        px(0.)
+    }
+}
+
+/// `lane` is the length the thumb can move in, `view` how much of the content is visible, `hidden` how much is not, and `scrolled` how
 /// much of that is above or to the left.
 fn thumb(lane: Pixels, view: Pixels, hidden: Pixels, scrolled: Pixels) -> Option<Thumb> {
     if hidden <= px(0.) || lane <= px(0.) || view <= px(0.) {
@@ -169,20 +210,20 @@ impl Axis {
         thumb(lane, self.view(), self.hidden(), self.scrolled())
     }
 
-    /// Goes one page towards `target`, a place along the lane. Returns whether the thumb is still not there.
-    fn page_towards(&self, target: Pixels, lane: Pixels) -> bool {
-        let Some(thumb) = self.thumb(lane) else {
+    /// Returns whether there was still a way to go.
+    fn step(&self, step: Step, track: Pixels) -> bool {
+        let Some(thumb) = self.thumb(track) else {
             return false;
         };
-        let page = self.view();
-        if target < thumb.start {
-            self.scroll_to(self.scrolled() - page);
-        } else if target > thumb.start + thumb.length {
-            self.scroll_to(self.scrolled() + page);
-        } else {
-            return false;
-        }
-        true
+        let by = match step {
+            Step::By(by) => by,
+            Step::Page(target) if target < thumb.start => -self.view(),
+            Step::Page(target) if target > thumb.start + thumb.length => self.view(),
+            Step::Page(_) => return false,
+        };
+        let before = self.scrolled();
+        self.scroll_to(before + by);
+        self.scrolled() != before
     }
 }
 
@@ -203,18 +244,20 @@ impl RenderOnce for Scrollbar {
             handle: self.handle,
             horizontal: self.horizontal,
         };
-        let dragged = matches!(*state.borrow(), Held::Thumb(_));
+        let dragged = matches!(state.borrow().held, Held::Thumb(_));
+        let arrows = arrow_room(axis.view());
         let label = self
             .drag_label
             .filter(|_| dragged)
             .and_then(|label| label(cx))
-            .zip(axis.thumb(axis.view()));
+            .zip(axis.thumb(axis.view() - arrows * 2.));
+        let row = self.row.unwrap_or(theme.sizes.row_height);
 
         let progress = match axis.hidden() {
             hidden if hidden > px(0.) => f64::from(axis.scrolled() / hidden) * 100.,
             _ => 0.,
         };
-        let lane = lane(axis.clone(), state, view, &theme.colors);
+        let lane = lane(axis.clone(), state, view, row, &theme.colors);
         div()
             .control(
                 self.id,
@@ -257,7 +300,7 @@ impl RenderOnce for Scrollbar {
                     div()
                         .absolute()
                         .right(metrics::SCROLLBAR_LANE + metrics::SPACE_XS)
-                        .top(thumb.start + (thumb.length - px(28.)) / 2.)
+                        .top(arrows + thumb.start + (thumb.length - px(28.)) / 2.)
                         .px(metrics::SPACE_S)
                         .py(px(5.))
                         .rounded(metrics::CONTROL_CORNER_RADIUS)
@@ -280,9 +323,11 @@ fn lane(
     axis: Axis,
     state: State,
     view: EntityId,
+    row: Pixels,
     colors: &crate::Colors,
 ) -> impl IntoElement + use<> {
     let color = colors.control_strong_fill_color_default;
+    let backdrop = colors.subtle_fill_color_secondary;
     let measured = axis.clone();
     canvas(
         move |lane, window, _| {
@@ -291,21 +336,63 @@ fn lane(
             } else {
                 lane.size.height
             };
-            let thumb = measured.thumb(length)?;
+            let arrows = arrow_room(length);
+            let track = length - arrows * 2.;
+            let thumb = measured.thumb(track)?;
             // The wheel goes through to the list.
             let hitbox = window.insert_hitbox(lane, HitboxBehavior::BlockMouseExceptScroll);
-            Some((hitbox, thumb, length))
+            Some((hitbox, thumb, arrows, track))
         },
         move |lane, prepared, window, _| {
-            let Some((hitbox, thumb, length)) = prepared else {
+            let Some((hitbox, thumb, arrows, track)) = prepared else {
                 return;
             };
+            let (over, held) = {
+                let state = state.borrow();
+                (state.over, !matches!(state.held, Held::Nothing))
+            };
+            let wide = over || held;
+            if wide {
+                window.paint_quad(fill(lane, backdrop));
+                if arrows > px(0.) {
+                    paint_arrow(lane, axis.horizontal, false, color, window);
+                    paint_arrow(lane, axis.horizontal, true, color, window);
+                }
+            }
             window.paint_quad(
-                fill(thumb_bounds(lane, thumb, axis.horizontal), color)
-                    .corner_radii(metrics::SCROLLBAR_THUMB / 2.),
+                fill(
+                    thumb_bounds(
+                        lane,
+                        arrows + thumb.start,
+                        thumb.length,
+                        axis.horizontal,
+                        wide,
+                    ),
+                    color,
+                )
+                .corner_radii(metrics::SCROLLBAR_THUMB / 2.),
             );
-            let start = axis.along(lane.origin);
+            // Where the track begins, along the bar.
+            let start = axis.along(lane.origin) + arrows;
 
+            window.on_mouse_event({
+                let (hitbox, state) = (hitbox.clone(), state.clone());
+                move |_: &MouseMoveEvent, phase, window, cx| {
+                    let now = hitbox.is_hovered(window);
+                    if phase == DispatchPhase::Bubble && now != over {
+                        state.borrow_mut().over = now;
+                        cx.notify(view);
+                    }
+                }
+            });
+            window.on_mouse_event({
+                let state = state.clone();
+                move |_: &MouseExitEvent, _, _, cx| {
+                    if std::mem::take(&mut state.borrow_mut().over) {
+                        cx.notify(view);
+                    }
+                }
+            });
             window.on_mouse_event({
                 let (axis, state) = (axis.clone(), state.clone());
                 move |event: &MouseDownEvent, phase, window, cx| {
@@ -321,20 +408,25 @@ fn lane(
                     let on_thumb = (thumb.start..thumb.start + thumb.length).contains(&at);
                     let held = if on_thumb {
                         Held::Thumb(at - thumb.start)
+                    } else if at < px(0.) || at > track {
+                        repeat(
+                            Step::By(if at < px(0.) { -row } else { row }),
+                            &axis,
+                            track,
+                            view,
+                            cx,
+                        )
                     } else if event.modifiers.shift {
                         drag_to(&axis, thumb, at - thumb.length / 2.);
                         Held::Thumb(thumb.length / 2.)
                     } else {
-                        axis.page_towards(at, length);
-                        Held::Pages {
-                            _repeat: repeat_pages(axis.clone(), at, length, view, cx),
-                        }
+                        repeat(Step::Page(at), &axis, track, view, cx)
                     };
-                    *state.borrow_mut() = held;
+                    state.borrow_mut().held = held;
                     cx.notify(view);
                 }
             });
-            if matches!(*state.borrow(), Held::Nothing) {
+            if !held {
                 return;
             }
             // Listeners of the window: the thumb stays with the pointer when that leaves the lane.
@@ -346,20 +438,27 @@ fn lane(
                     }
                     if event.pressed_button != Some(MouseButton::Left) {
                         // The button came up outside the window.
-                        *state.borrow_mut() = Held::Nothing;
+                        state.borrow_mut().held = Held::Nothing;
                         cx.notify(view);
                         return;
                     }
-                    if let Held::Thumb(grab) = *state.borrow() {
+                    if let Held::Thumb(grab) = state.borrow().held {
+                        let before = axis.scrolled();
                         drag_to(&axis, thumb, axis.along(event.position) - start - grab);
-                        cx.notify(view);
+                        // In a short list many places of the pointer are one place of the list.
+                        if axis.scrolled() != before {
+                            cx.notify(view);
+                        }
                     }
                     cx.stop_propagation();
                 }
             });
             window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-                    *state.borrow_mut() = Held::Nothing;
+                    let mut state = state.borrow_mut();
+                    state.held = Held::Nothing;
+                    // While the button was down nobody asked where the pointer is.
+                    state.over = lane.contains(&event.position);
                     cx.notify(view);
                     cx.stop_propagation();
                 }
@@ -375,47 +474,110 @@ fn drag_to(axis: &Axis, thumb: Thumb, start: Pixels) {
     }
 }
 
-fn thumb_bounds(lane: Bounds<Pixels>, thumb: Thumb, horizontal: bool) -> Bounds<Pixels> {
-    let across = metrics::SCROLLBAR_INSET + metrics::SCROLLBAR_THUMB;
+/// The thumb begins `start` along the bar. At rest it is a thin line in the middle of where it is when it is `wide`.
+fn thumb_bounds(
+    lane: Bounds<Pixels>,
+    start: Pixels,
+    length: Pixels,
+    horizontal: bool,
+    wide: bool,
+) -> Bounds<Pixels> {
+    let thickness = if wide {
+        metrics::SCROLLBAR_THUMB
+    } else {
+        metrics::SCROLLBAR_THUMB_REST
+    };
+    let across = metrics::SCROLLBAR_INSET + (metrics::SCROLLBAR_THUMB + thickness) / 2.;
     if horizontal {
         Bounds::new(
-            point(lane.left() + thumb.start, lane.bottom() - across),
-            size(thumb.length, metrics::SCROLLBAR_THUMB),
+            point(lane.left() + start, lane.bottom() - across),
+            size(length, thickness),
         )
     } else {
         Bounds::new(
-            point(lane.right() - across, lane.top() + thumb.start),
-            size(metrics::SCROLLBAR_THUMB, thumb.length),
+            point(lane.right() - across, lane.top() + start),
+            size(thickness, length),
         )
     }
 }
 
-/// Goes on page by page until the thumb is under the pointer. The task lives as long as the button is down.
-fn repeat_pages(
-    axis: Axis,
-    target: Pixels,
-    lane: Pixels,
-    view: EntityId,
-    cx: &mut App,
-) -> Task<()> {
-    cx.spawn(async move |cx| {
+/// A small triangle at the start or the `end` of the bar, pointing away from the middle.
+fn paint_arrow(
+    lane: Bounds<Pixels>,
+    horizontal: bool,
+    end: bool,
+    color: Hsla,
+    window: &mut Window,
+) {
+    let (half, height) = (px(4.), px(5.));
+    // In line with the thumb, and in the middle of its room along the bar.
+    let across = metrics::SCROLLBAR_INSET + metrics::SCROLLBAR_THUMB / 2.;
+    let along = |edge: Pixels, sign: f32| edge + ARROW_ROOM / 2. * sign;
+    let (tip, base) = if end {
+        (height / 2., -height / 2.)
+    } else {
+        (-height / 2., height / 2.)
+    };
+    let corners = if horizontal {
+        let x = if end {
+            along(lane.right(), -1.)
+        } else {
+            along(lane.left(), 1.)
+        };
+        let y = lane.bottom() - across;
+        [
+            point(x + tip, y),
+            point(x + base, y - half),
+            point(x + base, y + half),
+        ]
+    } else {
+        let y = if end {
+            along(lane.bottom(), -1.)
+        } else {
+            along(lane.top(), 1.)
+        };
+        let x = lane.right() - across;
+        [
+            point(x, y + tip),
+            point(x - half, y + base),
+            point(x + half, y + base),
+        ]
+    };
+    let mut path = PathBuilder::fill();
+    path.move_to(corners[0]);
+    path.line_to(corners[1]);
+    path.line_to(corners[2]);
+    path.close();
+    match path.build() {
+        Ok(path) => window.paint_path(path, color),
+        Err(error) => log::warn!("cannot draw the arrow of a scroll bar: {error}"),
+    }
+}
+
+/// Takes one step now and goes on after a while, until there is nowhere to go. The task lives as long as the button is
+/// down.
+fn repeat(step: Step, axis: &Axis, track: Pixels, view: EntityId, cx: &mut App) -> Held {
+    axis.step(step, track);
+    let axis = axis.clone();
+    let task = cx.spawn(async move |cx| {
         let mut wait = REPEAT_DELAY;
         loop {
             cx.background_executor().timer(wait).await;
             wait = REPEAT;
-            if !axis.page_towards(target, lane) {
+            if !axis.step(step, track) {
                 return;
             }
             cx.update(|cx| cx.notify(view));
         }
-    })
+    });
+    Held::Repeats { _repeat: task }
 }
 
 #[cfg(test)]
 mod tests {
     use gpui::{
         Context, InteractiveElement as _, Modifiers, Render, TestAppContext,
-        TestBackgroundExecutorExt as _,
+        TestBackgroundExecutorExt as _, uniform_list,
     };
 
     use super::*;
@@ -480,9 +642,10 @@ mod tests {
         let none = Modifiers::none();
         let lane = |y: f32| point(px(393.), px(y));
 
-        // The thumb is 40 px long. Dragging it to the end shows the end.
-        cx.simulate_mouse_down(lane(10.), MouseButton::Left, none);
-        cx.simulate_mouse_move(lane(190.), MouseButton::Left, none);
+        // Between the arrows are 368 px, of which the thumb takes a tenth. Half of its way shows the middle.
+        let half = 368. * 0.9 / 2.;
+        cx.simulate_mouse_down(lane(20.), MouseButton::Left, none);
+        cx.simulate_mouse_move(lane(20. + half), MouseButton::Left, none);
         assert_eq!(handle.offset().y, px(-1800.));
         // Off the lane it still follows.
         cx.simulate_mouse_move(point(px(100.), px(900.)), MouseButton::Left, none);
@@ -492,9 +655,9 @@ mod tests {
         assert_eq!(handle.offset().y, px(-3600.));
 
         // A click beside the thumb is one page, and only one.
-        cx.simulate_mouse_down(lane(10.), MouseButton::Left, none);
+        cx.simulate_mouse_down(lane(20.), MouseButton::Left, none);
         assert_eq!(handle.offset().y, px(-3200.));
-        cx.simulate_mouse_up(lane(10.), MouseButton::Left, none);
+        cx.simulate_mouse_up(lane(20.), MouseButton::Left, none);
         cx.executor().advance_clock(Duration::from_secs(2));
         cx.run_until_parked();
         assert_eq!(handle.offset().y, px(-3200.));
@@ -509,9 +672,99 @@ mod tests {
         let scrolled = -handle.offset().y;
         assert!((px(600.)..=px(1000.)).contains(&scrolled), "{scrolled:?}");
 
+        // An arrow goes one row, and on while it is held.
+        let before = handle.offset().y;
+        cx.simulate_mouse_down(lane(8.), MouseButton::Left, none);
+        assert_eq!(handle.offset().y, before + px(28.));
+        cx.executor().advance_clock(REPEAT_DELAY);
+        cx.run_until_parked();
+        assert_eq!(handle.offset().y, before + px(56.));
+        cx.simulate_mouse_up(lane(8.), MouseButton::Left, none);
+        cx.simulate_mouse_down(lane(392.), MouseButton::Left, none);
+        cx.simulate_mouse_up(lane(392.), MouseButton::Left, none);
+        assert_eq!(handle.offset().y, before + px(28.));
+
         // With Shift the thumb jumps to the pointer.
         cx.simulate_mouse_down(lane(380.), MouseButton::Left, Modifiers::shift());
         assert_eq!(handle.offset().y, px(-3600.));
         cx.simulate_mouse_up(lane(380.), MouseButton::Left, none);
+    }
+
+    const ROWS: usize = 500_000;
+
+    struct Long {
+        handle: UniformListScrollHandle,
+    }
+
+    impl Render for Long {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .relative()
+                .size_full()
+                .child(
+                    uniform_list("rows", ROWS, |rows, _, _| {
+                        rows.map(|row| {
+                            div()
+                                .control(format!("row:{row}"), Role::ListItem, "row")
+                                .h(px(28.))
+                                .w_full()
+                        })
+                        .collect::<Vec<_>>()
+                    })
+                    .size_full()
+                    .track_scroll(&self.handle),
+                )
+                .child(Scrollbar::for_list("rows.scrollbar", &self.handle))
+        }
+    }
+
+    #[gpui::test]
+    fn half_a_million_rows_stay_on_whole_pixels(cx: &mut TestAppContext) {
+        cx.update(|cx| Theme::init(ThemeChoice::Light, cx));
+        let handle = UniformListScrollHandle::new();
+        let window = cx.add_window({
+            let handle = handle.clone();
+            |_, _| Long { handle }
+        });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_resize(size(px(400.), px(601.)));
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            // Two are enough, and there may be more without anything to draw: after quick input GPUI keeps the screen
+            // awake for a second.
+            for _ in 0..2 {
+                cx.platform_window().simulate_scheduled_frame();
+                cx.run_until_parked();
+            }
+        };
+        settle(&mut cx);
+        let none = Modifiers::none();
+        let lane = |y: f32| point(px(393.), px(y));
+        cx.simulate_mouse_down(lane(20.), MouseButton::Left, none);
+        for y in (21..600).step_by(3) {
+            cx.simulate_mouse_move(lane(y as f32), MouseButton::Left, none);
+            settle(&mut cx);
+            let offset = -handle.0.borrow().base_handle.offset().y;
+            assert_eq!(offset, offset.round());
+            // The first row that is wholly on the screen, and its neighbour, are where the arithmetic says.
+            let row = (f64::from(offset) / 28.).ceil() as usize;
+            for row in row..(row + 2).min(ROWS) {
+                let id: &'static str = Box::leak(format!("row:{row}").into_boxed_str());
+                let bounds = cx.debug_bounds(id).expect("the row is on the screen");
+                let expected = row as f64 * 28. - f64::from(offset);
+                assert_eq!(f64::from(bounds.top()), expected, "{row} at {offset:?}");
+                assert_eq!(bounds.size.height, px(28.));
+            }
+        }
+        let last = cx.debug_bounds("row:499999").expect("the last row");
+        assert_eq!(last.bottom(), px(601.), "the end shows the last row whole");
+        cx.simulate_mouse_up(lane(590.), MouseButton::Left, none);
+        settle(&mut cx);
+        // One press on the upper arrow is exactly one row, also at the far end.
+        cx.simulate_mouse_down(lane(8.), MouseButton::Left, none);
+        cx.simulate_mouse_up(lane(8.), MouseButton::Left, none);
+        settle(&mut cx);
+        let last = cx.debug_bounds("row:499998").expect("the row before");
+        assert_eq!(last.bottom(), px(601.));
     }
 }
