@@ -1,12 +1,12 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationExt as _, App, Bounds, ElementId, IntoElement, ParentElement as _,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    point, px, relative, size,
+    Animation, AnimationExt as _, App, ElementId, IntoElement, ParentElement as _, RenderOnce,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, TimedTransformation,
+    Transformation, Window, container_query, div, point, px, relative,
 };
 
-use super::waiting::waiting;
+use super::waiting::{moving, waited};
 use crate::{ActiveTheme as _, ControlExt as _, metrics};
 
 /// How long the bar takes to follow a new value.
@@ -19,8 +19,8 @@ const PART: f32 = 1. / 3.;
 /// How far an operation is, or that something is still going on.
 ///
 /// A [`crate::Meter`] says how full something is; this says that work is being done. Take it out of the tree when the
-/// work ends: the waiting bar moves, and a bar that nobody needs keeps the window drawing. One that is scrolled out of
-/// sight does not.
+/// work ends: the waiting bar moves, and a bar that nobody needs keeps the graphics card busy. One that is scrolled out
+/// of sight does not, and no view is drawn again for the movement.
 #[derive(IntoElement)]
 pub struct ProgressBar {
     id: SharedString,
@@ -28,11 +28,20 @@ pub struct ProgressBar {
     value: Option<f32>,
 }
 
-/// The value on the screen and the one before it.
+/// The way of the bar from one value to the next.
 struct Shown {
     from: f32,
     to: f32,
+    since: Instant,
     changes: usize,
+}
+
+impl Shown {
+    /// What is on the screen.
+    fn at(&self, now: Instant) -> f32 {
+        let part = (now - self.since).as_secs_f32() / BLEND.as_secs_f32();
+        self.from + (self.to - self.from) * part.min(1.)
+    }
 }
 
 impl ProgressBar {
@@ -78,40 +87,46 @@ impl RenderOnce for ProgressBar {
             .bg(colors.accent_fill_color_default);
 
         let Some(value) = self.value else {
-            let id = SharedString::from(format!("{}.waiting", self.id));
+            if !waited(format!("{}.waiting", self.id), window, cx) {
+                return track;
+            }
+            if cx.reduce_motion() {
+                // Still, but not to be taken for finished.
+                return track.child(fill.w_full().opacity(0.5));
+            }
             let color = colors.accent_fill_color_default;
-            return track.child(waiting(id, window, cx, move |track, time, window| {
-                let width = track.size.width;
-                let (left, width, color) = match time {
-                    Some(time) => {
-                        let t = (time.as_secs_f32() / CROSS.as_secs_f32()).fract();
-                        (width * (-PART + t * (1. + PART)), width * PART, color)
-                    }
-                    // Still, but not to be taken for finished.
-                    None => (px(0.), width, color.opacity(0.5)),
-                };
-                let part = Bounds::new(
-                    point(track.left() + left, track.top()),
-                    size(width, track.size.height),
+            return track.child(container_query(move |room, _, _| {
+                let (width, height) = (room.width * PART, room.height);
+                let (w, h) = (f32::from(width), f32::from(height));
+                let picture = format!(
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}" rx="{}"/></svg>"#,
+                    h / 2.
                 );
-                // The rounded ends of the track don't clip what is painted in it, so keep the bar inside.
-                window.paint_quad(gpui::fill(part.intersect(&track), color).corner_radii(radius));
+                // From before the start of the track to behind its end. GPUI leaves out what begins wholly outside.
+                let cross = TimedTransformation::new(CROSS)
+                    .from(Transformation::translate(point(px(1.) - width, px(0.))))
+                    .to(Transformation::translate(point(room.width, px(0.))));
+                div()
+                    .relative()
+                    .w(width)
+                    .h(height)
+                    .child(moving(&picture, color, cross))
             }));
         };
 
-        let shown = window.use_keyed_state(
-            SharedString::from(format!("{}.value", self.id)),
-            cx,
-            |_, _| Shown {
-                from: value,
-                to: value,
-                changes: 0,
-            },
-        );
+        let now = cx.background_executor().now();
+        let shown = window.use_keyed_state(format!("{}.value", self.id), cx, |_, _| Shown {
+            from: value,
+            to: value,
+            since: now,
+            changes: 0,
+        });
         let (from, changes) = shown.update(cx, |shown, _| {
             if shown.to != value {
-                shown.from = shown.to;
+                // Copying reports faster than a blend takes. Go on from what is on the screen.
+                shown.from = shown.at(now);
                 shown.to = value;
+                shown.since = now;
                 shown.changes += 1;
             }
             (shown.from, shown.changes)
@@ -126,5 +141,25 @@ impl RenderOnce for ProgressBar {
                 Animation::new(BLEND),
                 move |fill, t| fill.w(relative(from + (value - from) * t)),
             ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_value_goes_on_from_what_is_on_the_screen() {
+        let since = Instant::now();
+        let shown = Shown {
+            from: 0.2,
+            to: 0.6,
+            since,
+            changes: 1,
+        };
+        for (part, expected) in [(0., 0.2), (0.5, 0.4), (1., 0.6), (9., 0.6)] {
+            let value = shown.at(since + BLEND.mul_f32(part));
+            assert!((value - expected).abs() < 0.001, "{part}: {value}");
+        }
     }
 }

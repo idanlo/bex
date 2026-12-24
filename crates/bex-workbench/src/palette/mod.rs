@@ -411,11 +411,13 @@ impl Palette {
             font_weight: Some(FontWeight::SEMIBOLD),
             ..Default::default()
         };
-        let name = StyledText::new(row.name.clone()).with_highlights(
+        let name = bex_ui::name_from_left(row.name.clone());
+        let in_front = name.len() - row.name.len();
+        let name = StyledText::new(name).with_highlights(
             row.found
                 .ranges
                 .iter()
-                .map(|range| (range.clone(), strong))
+                .map(|range| (range.start + in_front..range.end + in_front, strong))
                 .collect::<Vec<_>>(),
         );
         let quiet = |text: SharedString| {
@@ -424,7 +426,7 @@ impl Palette {
                 .truncate()
                 .type_list(&theme.fonts)
                 .text_color(colors.text_fill_color_secondary)
-                .child(text)
+                .child(bex_ui::name_from_left(text))
         };
         div()
             .control(

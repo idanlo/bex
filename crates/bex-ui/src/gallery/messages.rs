@@ -121,4 +121,11 @@ pub(super) fn dialogs(mode: ThemeMode) -> impl IntoElement {
                 .message("The program it opens with isn't installed any more.")
                 .button(Button::new(id("one.primary"), "Close").accent(true)),
         )
+        .child(
+            // Names too long for buttons of the same width.
+            DialogFrame::new(id("three"), "2 operations are still running.")
+                .button(Button::new(id("three.primary"), "Finish, then close").accent(true))
+                .button(Button::new(id("three.secondary"), "Cancel them and close"))
+                .button(Button::new(id("three.cancel"), "Keep Bex open")),
+        )
 }

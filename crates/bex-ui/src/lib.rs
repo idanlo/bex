@@ -21,7 +21,7 @@
 //! | What is in a menu | [`MenuItem`]s in [`MenuEntry`]s; `bex_workbench::show_menu` opens it |
 //! | The columns of a list, and the boxes of its rows | [`ColumnHeader`], an entity |
 //! | The way to a folder | [`BreadcrumbBar`], an entity |
-//! | A scroll bar | [`Scrollbar`] |
+//! | A scroll bar, a list with one along two edges | [`Scrollbar`], [`ScrollPane`] |
 //! | The look of a dialog | [`DialogFrame`]. To ask something, `bex_workbench::show_dialog` |
 //! | A message in a page, a small count | [`InfoBar`], [`Badge`] |
 //! | A tooltip on your own element | [`TooltipExt::tooltip_text`] |
@@ -189,9 +189,9 @@ pub use controls::{
     CaretStep, Checkbox, Choice, Column, ColumnHeader, ColumnHeaderEvent, ColumnWidth, DialogFrame,
     Divider, Dropdown, EditText, FieldLook, IconButton, InfoBar, Label, LazyEntries, Menu,
     MenuCommands, MenuEntry, MenuItem, MenuItemKind, MenuKey, MenuPlace, Meter, Press, ProgressBar,
-    ProgressRing, RadioGroup, Scrollbar, Severity, Shorten, ShowAs, Splitter, Switch, TextField,
-    TextFieldEvent, TextMenuPlace, TooltipExt, TooltipLayer, TooltipPlacement,
-    name_without_extension,
+    ProgressRing, RadioGroup, ScrollPane, Scrollbar, Severity, Shorten, ShowAs, Splitter, Switch,
+    TextField, TextFieldEvent, TextMenuPlace, TooltipExt, TooltipLayer, TooltipPlacement,
+    name_from_left, name_without_extension,
 };
 pub use elevation::{Elevation, ElevationExt};
 pub use icons::{Icon, IconName, IconSource};

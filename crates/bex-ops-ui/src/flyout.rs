@@ -213,7 +213,7 @@ impl Flyout {
                     .flex_1()
                     .min_w_0()
                     .line_clamp(3)
-                    .child(line.clone())
+                    .child(bex_ui::name_from_left(line.clone()))
                     .into_any_element()
             } else {
                 div()

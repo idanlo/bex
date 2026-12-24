@@ -1,16 +1,18 @@
-use std::f32::consts::TAU;
+use std::{f32::consts::TAU, time::Duration};
 
 use gpui::{
-    App, Bounds, Hsla, IntoElement, ParentElement as _, PathBuilder, Pixels, RenderOnce, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, point,
-    prelude::FluentBuilder as _, px,
+    App, Bounds, Easing, Hsla, IntoElement, ParentElement as _, PathBuilder, Pixels, RenderOnce,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, TimedTransformation,
+    Transformation, Window, canvas, div, point, prelude::FluentBuilder as _, px, turns,
 };
 
-use super::waiting::waiting;
+use super::waiting::{moving, waited};
 use crate::{ActiveTheme as _, ControlExt as _};
 
-/// One turn of the waiting ring, in seconds.
-const TURN: f32 = 2.;
+/// How long the waiting ring takes to go round twice.
+const ROUND: Duration = Duration::from_millis(2800);
+/// A quarter of the ring, with the round ends Windows gives it.
+const QUARTER: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M16 2A14 14 0 0 1 30 16" fill="none" stroke="#000" stroke-width="4" stroke-linecap="round"/></svg>"##;
 
 /// That something is going on, in a small square: a preview that is being made, a drive that starts up.
 ///
@@ -63,19 +65,24 @@ impl RenderOnce for ProgressRing {
             .flex_none()
             .size(self.size);
         let Some(value) = self.value else {
-            let id = SharedString::from(format!("{}.waiting", self.id));
-            return ring.child(waiting(id, window, cx, move |bounds, time, window| {
-                let Some(time) = time else {
+            if !waited(format!("{}.waiting", self.id), window, cx) {
+                return ring;
+            }
+            let ring = ring.relative();
+            if cx.reduce_motion() {
+                let still = move |bounds, (), window: &mut Window, _: &mut App| {
                     paint_arc(bounds, 0., 0.75, color, window);
-                    return;
                 };
-                let turns = time.as_secs_f32() / TURN;
-                let t = turns.fract();
-                // It grows from a dot to half a circle and back in one turn, while all of it goes round.
-                let length = 0.03 + 0.47 * (0.5 - 0.5 * (t * TAU).cos());
-                let start = turns * 1.25 + if t > 0.5 { 0.5 - length } else { 0. };
-                paint_arc(bounds, start.fract(), length, color, window);
-            }));
+                return ring.child(canvas(|_, _, _| {}, still).size_full());
+            }
+            // Two quarters of a circle that go round together. One keeps its speed and the other runs ahead and falls
+            // behind, so that what they cover grows to half a circle and shrinks again, as in Windows.
+            let round = TimedTransformation::new(ROUND).to(Transformation::rotate(turns(2.)));
+            return ring.child(moving(QUARTER, color, round)).child(moving(
+                QUARTER,
+                color,
+                round.with_easing(Easing::EaseInOut),
+            ));
         };
         ring.aria_numeric_value(f64::from(value * 100.).round())
             .aria_min_numeric_value(0.)

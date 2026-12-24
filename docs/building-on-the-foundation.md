@@ -912,6 +912,10 @@ impl Filter {
 }
 ```
 
+A file name, or a sentence that can begin with one, is drawn by `Label`, or with `bex_ui::name_from_left` around the text
+of a plain `.child(..)`. Otherwise a Hebrew or Arabic first letter puts the extension at the left. It is for drawing only:
+never for an accessible name, the clipboard or a path. The text inside a file keeps its own direction.
+
 ### Menus and dropdowns
 
 Entries for `show_menu` come from commands, or are made by hand. A submenu that has to be looked up is a `LazySubmenu` with

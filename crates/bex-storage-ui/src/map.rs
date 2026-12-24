@@ -23,7 +23,7 @@ use bex_scan::{
 };
 use bex_ui::{
     ActiveTheme as _, Colors, ControlExt as _, Elevation, ElevationExt as _, GROUP_LABEL, LIST,
-    Theme, ThemeMode, TypeExt as _, TypeStyle, metrics, motion,
+    Theme, ThemeMode, TypeExt as _, TypeStyle, metrics, motion, name_from_left,
 };
 use bex_workbench::{
     actions::{
@@ -36,7 +36,8 @@ use gpui::{
     Font, Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     ParentElement as _, Pixels, Point, Render, Role, ShapedLine, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Task, TextAlign, TextRun,
-    Window, accesskit, anchored, canvas, deferred, div, fill, outline, point, px, size,
+    TruncateFrom, Window, accesskit, anchored, canvas, deferred, div, fill, outline, point, px,
+    size,
 };
 
 use crate::{
@@ -494,7 +495,8 @@ impl Painting {
                     let any_lit = self.only.is_none();
                     let left = area.left() + LABEL_PADDING;
                     let room = area.right() - left;
-                    let name = pen.line(&words.name, true, Ink::Label(any_lit), window);
+                    let name = name_from_left(words.name.clone());
+                    let name = pen.line(&name, true, Ink::Label(any_lit), window);
                     let size = pen.line(&words.size, false, Ink::LabelSize(any_lit), window);
                     let height = px(MapStyle::default().label) * fonts.scale;
                     let top = area.top() + (height - line_height) / 2.;
@@ -531,7 +533,7 @@ impl Painting {
                 let ink = Ink::On(tile.category, lit);
                 let at = area.origin + PADDING;
                 let room = area.size.width - PADDING.x * 2.;
-                let name = pen.line(&name, false, ink, window);
+                let name = pen.line(&name_from_left(name), false, ink, window);
                 pen.write(&name, at, room, false, ink, window, cx);
                 if height > SIZE_FITS * fonts.scale {
                     let size = pen.line(&size, false, ink, window);
@@ -622,6 +624,22 @@ impl Pen {
         };
         if line.width() <= room {
             return paint(line, at, window, cx);
+        }
+        // Hebrew and Arabic begin at the right, so the text itself loses its last letters. They come after U+0590.
+        if line.text.chars().any(|letter| letter >= '\u{590}') {
+            let style = if strong { self.label } else { self.line };
+            let mut font = self.font.clone();
+            font.weight = style.weight;
+            let mut wrapper = window.text_system().line_wrapper(font, style.size);
+            let dots = "\u{2026}";
+            let (text, _) =
+                wrapper.truncate_line(line.text.clone(), room, dots, &[], TruncateFrom::End);
+            drop(wrapper);
+            let short = self.line(&text, strong, ink, window);
+            if short.width() <= room {
+                paint(&short, at, window, cx);
+            }
+            return;
         }
         let dots = self.line(&"\u{2026}".into(), strong, ink, window);
         let end = room - dots.width();
@@ -922,7 +940,7 @@ impl MapView {
         let secondary = |text: SharedString| {
             div()
                 .text_color(colors.text_fill_color_secondary)
-                .child(text)
+                .child(name_from_left(text))
         };
         let whole = self.picture.read(cx).board()?.whole_name.clone();
         let bubble = div()
@@ -941,7 +959,7 @@ impl MapView {
             .child(
                 div()
                     .type_group_label(&theme.fonts)
-                    .child(details.name.clone()),
+                    .child(name_from_left(details.name.clone())),
             )
             .child(secondary(details.folder.clone()))
             .child(format!("{}, {} of {whole}", details.size, details.share))

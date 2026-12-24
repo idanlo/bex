@@ -219,7 +219,11 @@ impl FilesTab {
                     .flex_col()
                     .items_center()
                     .gap(metrics::SPACE_XS)
-                    .child(div().text_center().child(message.text))
+                    .child(
+                        div()
+                            .text_center()
+                            .child(bex_ui::name_from_left(message.text.into())),
+                    )
                     .children(message.more.map(|more| {
                         div()
                             .text_center()
