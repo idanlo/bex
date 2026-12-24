@@ -220,6 +220,24 @@ fn long_text_scrolls_to_the_caret(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_long_placeholder_ends_in_dots(cx: &mut TestAppContext) {
+    let hint = "Search דוח סיכום שנתי לקוחות 2026";
+    let mut f = fixture(cx, move |field| field.placeholder(hint));
+    let line = element::TextLine::new(f.field.clone());
+    let mut drawn = |width: Pixels| {
+        let (line, _) = f.cx.update(|window, cx| line.shape(width, window, cx));
+        assert!(line.width() <= width);
+        line.text.to_string()
+    };
+    assert_eq!(drawn(px(1000.)), format!("\u{200E}{hint}"));
+    let short = drawn(px(150.));
+    let name = short
+        .strip_prefix("\u{200E}Search דוח")
+        .expect("the first word");
+    assert!(name.ends_with('…'), "{short}");
+}
+
+#[gpui::test]
 fn a_password_stays_in_the_field(cx: &mut TestAppContext) {
     let mut f = fixture(cx, |field| field.password().with_text("hé\u{301}llo"));
     let shown = f.field.read_with(&f.cx, |field, _| field.shown());
