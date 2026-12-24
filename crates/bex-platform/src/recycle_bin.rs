@@ -11,14 +11,27 @@ pub struct Recycled {
     pub result: Result<LocalPath>,
 }
 
+/// Whether an item can go to the recycle bin. The confirmation says something different for each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recyclable {
+    /// Yes, and it can be brought back.
+    Yes,
+    /// There is no bin here, as on shares and many USB sticks, or it is turned off.
+    NoBin,
+    /// There is one, but the item is larger than what it may hold.
+    TooLarge,
+}
+
 /// Deleting in a way that can be undone (windows-shell.md, section 8). All methods block.
 ///
 /// Windows deletes for good, without a word, when an item doesn't fit in a bin. An implementation must refuse instead.
 pub trait RecycleBin: Send + Sync {
-    /// Whether an item would go to a bin. Ask before the confirmation is shown: its text depends on it.
-    fn can_recycle(&self, path: &LocalPath) -> Result<bool>;
+    /// Whether an item would go to a bin. Ask before the confirmation is shown: its text depends on it. For a folder
+    /// this measures what is in it, up to the size of the bin.
+    fn can_recycle(&self, path: &LocalPath) -> Result<Recyclable>;
 
-    /// Moves items to the bin. Never deletes for good: an item for which there is no bin fails with `Unsupported`.
+    /// Moves items to the bin. Never deletes for good: an item for which there is no bin fails with
+    /// `Unsupported`, and one that is too large with `Reason::TooLarge`.
     ///
     /// `Err` means nothing was done. Cancelling keeps what was recycled so far, and the rest is missing in the answer.
     fn recycle(&self, items: &[LocalPath], job: &JobCtl) -> Result<Vec<Recycled>>;

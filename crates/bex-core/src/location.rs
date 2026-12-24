@@ -110,7 +110,9 @@ impl Location {
     ///   it with [`with_conn`](Self::with_conn).
     /// - **Text can't tell an archive from a folder that is named like one.** `C:\a.zip\docs` is read as "docs inside
     ///   the archive a.zip", which is nearly always right. When that isn't found, try
-    ///   [`without_archives`](Self::without_archives). `C:\a.zip` alone is the file; `C:\a.zip\` is its inside.
+    ///   [`without_archives`](Self::without_archives). `C:\a.zip` alone is the file; `C:\a.zip\` is its inside. The
+    ///   same goes for an archive in an archive.
+    /// - Names inside an archive may hold characters that Windows doesn't allow in a path, such as a colon.
     pub fn parse(text: &str) -> Result<Self, ParseError> {
         let text = text.trim();
         let text = text
@@ -131,9 +133,26 @@ impl Location {
         {
             return Self::parse_s3(&text[5..]).ok_or(ParseError::NotAPlace);
         }
-        let path = LocalPath::parse(text).ok_or(ParseError::NotAPlace)?;
         let inside = text.ends_with('\\') || text.ends_with('/');
-        Ok(Self::find_archives(path, inside))
+        LocalPath::parse(text)
+            .map(|path| Self::find_archives(path, inside))
+            .or_else(|| Self::parse_odd_archive(text, inside))
+            .ok_or(ParseError::NotAPlace)
+    }
+
+    /// A path that isn't one for Windows, because of a name inside an archive that was made elsewhere.
+    fn parse_odd_archive(text: &str, inside: bool) -> Option<Self> {
+        let separator = |c: char| c == '\\' || c == '/';
+        text.match_indices(separator).find_map(|(at, _)| {
+            let (file, inner) = (&text[..at], &text[at + 1..]);
+            let name = file.rsplit(separator).next()?;
+            let odd = |p: &str| matches!(p, "." | "..") || p.contains(char::is_control);
+            if !NameRef::new(name).is_archive() || inner.split(separator).any(odd) {
+                return None;
+            }
+            let file = Self::Local(LocalPath::parse(file)?);
+            Some(Self::nest(file, inner.split(separator), inside))
+        })
     }
 
     fn parse_s3(rest: &str) -> Option<Self> {
@@ -151,7 +170,12 @@ impl Location {
         let mut from = 0;
         while let Some(end) = key[from..].find('/').map(|p| from + p) {
             if NameRef::new(&key[from..end]).is_archive() {
-                return Some(Self::nest(s3(&key[..end]), key[end + 1..].split('/')));
+                let inside = key.ends_with('/');
+                return Some(Self::nest(
+                    s3(&key[..end]),
+                    key[end + 1..].split('/'),
+                    inside,
+                ));
             }
             from = end + 1;
         }
@@ -173,30 +197,29 @@ impl Location {
                     .collect();
                 // A name that isn't text can't be inside an archive, so this must be a folder.
                 let Some(rest) = rest else { break };
-                return Self::nest(Self::Local(file), rest.into_iter());
+                return Self::nest(Self::Local(file), rest.into_iter(), inside);
             }
         }
         Self::Local(path)
     }
 
-    /// The place `parts` below the top of an archive, opening archives inside it on the way.
-    fn nest<'a>(file: Self, parts: impl Iterator<Item = &'a str>) -> Self {
-        let parts: Vec<&str> = parts.filter(|p| !p.is_empty()).collect();
-        let last = parts.len().saturating_sub(1);
-        let split = parts
-            .iter()
-            .enumerate()
-            .position(|(at, p)| at < last && NameRef::new(p).is_archive());
-        let (here, below) = parts.split_at(split.map_or(parts.len(), |at| at + 1));
-        let place = Self::Archive {
-            file: Arc::new(file),
-            inner: here.join("/").into(),
-        };
-        if below.is_empty() {
-            place
-        } else {
-            Self::nest(place, below.iter().copied())
+    /// The place `parts` below the top of an archive, opening archives inside it on the way. The last part is a file,
+    /// also when it is named like an archive, unless `inside` says that its inside is meant.
+    fn nest<'a>(file: Self, parts: impl Iterator<Item = &'a str>, inside: bool) -> Self {
+        let mut place = file.enter_archive();
+        let mut parts = parts.filter(|p| !p.is_empty()).peekable();
+        while let Some(part) = parts.next() {
+            if let Self::Archive { inner, .. } = &mut place {
+                *inner = match &**inner {
+                    "" => part.into(),
+                    above => format!("{above}/{part}").into(),
+                };
+            }
+            if NameRef::new(part).is_archive() && (parts.peek().is_some() || inside) {
+                place = place.enter_archive();
+            }
         }
+        place
     }
 
     /// The same place with archives read as ordinary folders. For when a folder is named `backup.zip`.
@@ -341,6 +364,44 @@ impl Location {
         }
     }
 
+    /// The names that lead from `top` down to this place: none if it is `top` itself, `None` if it is somewhere else.
+    ///
+    /// For rebuilding a tree that [`Backend::walk`](crate::backend::Backend::walk) went through in another place. S3
+    /// allows folders without a name, as in `a//b`: their name is empty here.
+    pub fn names_below(&self, top: &Location) -> Option<Vec<Name>> {
+        if let (
+            Self::S3 { conn, bucket, key },
+            Self::S3 {
+                conn: top_conn,
+                bucket: top_bucket,
+                key: top_key,
+            },
+        ) = (self, top)
+            && !top_bucket.is_empty()
+        {
+            let below = key.strip_prefix(&**top_key)?;
+            if (conn, bucket) != (top_conn, top_bucket)
+                || !(below.is_empty() || top_key.is_empty() || top_key.ends_with('/'))
+            {
+                return None;
+            }
+            let names = below.strip_suffix('/').unwrap_or(below).split('/');
+            return Some(if below.is_empty() {
+                Vec::new()
+            } else {
+                names.map(Name::from).collect()
+            });
+        }
+        let mut names = Vec::new();
+        let mut at = self.clone();
+        while !at.is_same(top) {
+            names.push(at.file_name()?);
+            at = at.parent()?;
+        }
+        names.reverse();
+        Some(names)
+    }
+
     /// The inside of the archive file at this location.
     pub fn enter_archive(&self) -> Location {
         Self::Archive {
@@ -483,7 +544,7 @@ impl Location {
     /// A key that is the same for every spelling of a place, for settings remembered per folder. Not reversible.
     pub fn folder_key(&self) -> String {
         match self {
-            Self::Local(path) => format!("local:{}", escape(&wtf8::folded(path.as_bytes()), "")),
+            Self::Local(path) => format!("local:{}", escape(&wtf8::upcased(path.as_bytes()), "")),
             _ => self.to_key(),
         }
     }
@@ -537,7 +598,15 @@ impl From<LocalPath> for Location {
     }
 }
 
-/// Address-bar text. [`Location::parse`] reads it back, except for the S3 connection and unpaired surrogates.
+/// Address-bar text. [`Location::parse`] reads it back as the same place, with these exceptions, which text for people
+/// can't express. [`Location::to_key`] has none.
+///
+/// - The S3 connection is not in it.
+/// - Unpaired surrogates come out as U+FFFD, and control characters are refused when read.
+/// - A folder that is named like an archive reads as the archive, and an archive that isn't, such as a `.docx`, as a
+///   folder: [`Location::without_archives`] and [`Location::enter_archive`].
+/// - A `\` in a name inside an archive reads as a separator, unless the archive is in S3.
+/// - A space at the end of an object's key is dropped.
 impl fmt::Display for Location {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -559,8 +628,8 @@ impl fmt::Display for Location {
                 } else {
                     '\\'
                 };
-                // The separator at the end says "the inside of it", and protects a space from being trimmed.
-                // An archive in an archive already has it.
+                // The separator at the end says "the inside of it". It also protects a space from being trimmed: a
+                // name that ends in one already has it.
                 let file = file.to_string();
                 f.write_str(&file)?;
                 if !file.ends_with(separator) {
@@ -569,12 +638,7 @@ impl fmt::Display for Location {
                 inner.chars().try_for_each(|c| {
                     fmt::Write::write_char(f, if c == '/' { separator } else { c })
                 })?;
-                let end = inner.ends_with(' ')
-                    || inner
-                        .rsplit('/')
-                        .next()
-                        .is_some_and(|n| NameRef::new(n).is_archive());
-                if end {
+                if inner.ends_with(' ') {
                     fmt::Write::write_char(f, separator)
                 } else {
                     Ok(())
@@ -673,6 +737,19 @@ mod tests {
         let nested = inside(inside(zip(), "b/c.7z"), "d");
         assert_eq!(at(r"C:\x\a.zip\b\c.7z\d"), nested);
         assert_eq!(nested.to_string(), r"C:\x\a.zip\b\c.7z\d");
+        // An archive in an archive is a file, and with a separator at the end its inside, like any other.
+        let file = inside(zip(), "b/c.7z");
+        assert_eq!(at(r"C:\x\a.zip\b\c.7z"), file);
+        assert_eq!(at(r"C:\x\a.zip\b\c.7z\"), file.enter_archive());
+        assert_eq!(file.to_string(), r"C:\x\a.zip\b\c.7z");
+        assert_eq!(file.enter_archive().to_string(), r"C:\x\a.zip\b\c.7z\");
+        // Names from other systems.
+        assert_eq!(
+            at(r"C:\x\a.tar\10:30\what?.txt"),
+            inside(at(r"C:\x\a.tar"), "10:30/what?.txt")
+        );
+        assert!(Location::parse(r"C:\x\a.tar\..\10:30").is_err());
+        assert!(Location::parse(r"C:\x?\a.tar\b").is_err());
 
         assert_eq!(
             at("s3://b/x/a.zip/in/side"),
@@ -736,6 +813,31 @@ mod tests {
         let odd = Name::from_utf16(&[0xD800]);
         assert_eq!(at("s3://b").child(&odd, Kind::File), None);
         assert!(at(r"C:\").child(&odd, Kind::File).is_some());
+    }
+
+    #[test]
+    fn names_from_the_top_down() {
+        let names = |below: &Location, top: &str| {
+            let names = below.names_below(&at(top))?;
+            let text: Vec<_> = names.iter().map(|n| n.display().into_owned()).collect();
+            Some(text.join("|"))
+        };
+        for (below, top, want) in [
+            (r"C:\a\b\c", r"c:\A", Some("b|c")),
+            (r"C:\a", r"C:\a", Some("")),
+            (r"C:\a", r"C:\", Some("a")),
+            (r"C:\ab", r"C:\a", None),
+            (r"C:\a", r"D:\", None),
+            (r"\\s\h\x\y", r"\\s\h", Some("x|y")),
+            ("s3://b/x/y/", "s3://b/x/", Some("y")),
+            ("s3://b/x//y", "s3://b/x/", Some("|y")),
+            ("s3://b/xy", "s3://b/x", None),
+            ("s3://b/x/", "s3://b", Some("x")),
+            ("s3://b/x/", "s3://c", None),
+            (r"C:\a.zip\in\side", r"C:\a.zip\", Some("in|side")),
+        ] {
+            assert_eq!(names(&at(below), top).as_deref(), want, "{below} {top}");
+        }
     }
 
     #[test]
@@ -817,7 +919,71 @@ mod tests {
         assert_ne!(at("s3://b/A/").folder_key(), at("s3://b/a/").folder_key());
     }
 
+    /// Any place, made of parts and not of text, with names that text has trouble with.
+    fn place() -> impl Strategy<Value = Location> {
+        let folder = || "[a-zé%.][a-z .%é'&]{0,5}[a-z. ]";
+        let local =
+            (0u8..4, proptest::collection::vec(folder(), 0..4)).prop_map(|(root, names)| {
+                let root = [r"C:\", r"\\srv\share", r"\\srv", r"\\?\Volume{1-2}\"][root as usize];
+                let root = LocalPath::parse(root).unwrap();
+                let join = |path: LocalPath, name: &String| match path.is_server() {
+                    true => path,
+                    // `..` is one of the names this makes, and not a place.
+                    false => path.join(name.as_str()).unwrap_or(path),
+                };
+                Location::Local(names.iter().fold(root, join))
+            });
+        let bucket = (
+            "[a-z]{1,5}",
+            r#"([a-zé:?*"'%\\ ]{0,4}/){0,3}[a-z:?"\\]{0,4}"#,
+        )
+            .prop_map(|(bucket, key)| s3(&bucket, &key));
+        let start = prop_oneof![
+            Just(Location::Home),
+            Just(Location::ThisPc),
+            Just(at("s3://")),
+            local,
+            bucket
+        ];
+        // Then up to three archives, one in the other, and maybe a place in the last one.
+        let archive = (
+            folder(),
+            any::<bool>(),
+            proptest::collection::vec(r#"[a-zé:?*"<>|][a-z :?*%"<>|]{0,4}"#, 0..3),
+        );
+        let archives = proptest::collection::vec(archive, 0..4);
+        (start, archives).prop_map(|(start, archives)| {
+            archives
+                .into_iter()
+                .fold(start, |place, (name, seven, below)| {
+                    let name = format!("{name}{}", if seven { ".7z" } else { ".zip" });
+                    let folder = match &place {
+                        Location::S3 { bucket, .. } if bucket.is_empty() => return place,
+                        Location::Local(path) if path.is_server() => return place,
+                        _ => &place,
+                    };
+                    let Some(file) = folder.child(name.as_str(), Kind::File) else {
+                        return place;
+                    };
+                    let inside = file.enter_archive();
+                    below.iter().fold(inside, |at, name| {
+                        at.child(name.as_str(), Kind::Folder).unwrap()
+                    })
+                })
+        })
+    }
+
     proptest! {
+        #[test]
+        fn every_place_survives_text_and_key(place in place(), conn in "[a-z/|%:]{0,4}") {
+            let text = place.to_string();
+            prop_assert_eq!(Location::parse(&text), Ok(place.clone()), "{}", text);
+            prop_assert_eq!(Location::parse(&format!("\"{text}\"")), Ok(place.clone()), "{}", text);
+            let place = place.with_conn(&ConnId::new(&conn));
+            prop_assert_eq!(Location::from_key(&place.to_key()), Some(place.clone()));
+            prop_assert_eq!(place.names_below(&place), Some(Vec::new()));
+        }
+
         #[test]
         fn printing_and_reading_agree(
             text in r#"(C:\\|\\\\srv\\share\\|s3://bucket/)(([a-zé][a-z .%é]{0,6}(\.zip|\.7z)?)[\\/]){0,4}[a-z]{0,3}( |\.zip)?"#,

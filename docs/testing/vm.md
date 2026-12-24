@@ -115,6 +115,8 @@ only the rows it has rendered. `.accessibility_id("...")` sets the UIA Automatio
 - **Never read an app you are about to measure.** On Windows, GPUI keeps accessibility on until the process exits, and
   then builds the tree on every frame: scrolling cost 63% of a core instead of 42% (debug build). `vmpal_act` reads
   the tree by default too; pass `"observe": "none"`. To measure, start a fresh process.
+- **Measure idle CPU with `run.ps1 -NoFocus`.** VMPal's own tools ask the focused window for its elements from time to
+  time, also when nobody calls `vmpal_tree`. That turns accessibility on, and the CPU time it costs looks like Bex's.
 - `vmpal_tree` lists the focused window's elements. For another window, pass its `id` from the list as `window`.
 
 `vmpal_screenshot` with `"maxWidth": 1440` gives real pixels. The default of 1280 scales the picture **and the
@@ -180,7 +182,7 @@ builds throughout (load 7-19 on 12 cores), so treat these as upper bounds; repea
 
 ## Disk
 
-The VM image grows on the Mac's own drive. Before a big build, check `df -g /` on the Mac (stop under 40 GB) and
+The VM image grows on the Mac's own drive. Before a big build, check `df -g /` on the Mac (stop under 20 GB) and
 `diskUsedGB` in `vmpal_list_vms`. Space freed in Windows is reused and mostly given back: building and deleting a 3.3 GB
 target dir moved `diskUsedGB` by about 0.5 GB. After deleting something big, `Optimize-Volume -DriveLetter C -ReTrim` as
 administrator helps it along. Delete `C:\dev\target\debug` or `\release` when you are done with a profile.
