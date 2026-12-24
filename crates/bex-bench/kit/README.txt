@@ -29,7 +29,8 @@ WHAT YOU DO
 A normal run takes 15 to 20 minutes, longer on a slow disk. As long as the times
 in the black window move on, it is working. One part can take several minutes.
 To stop it, click the black window (it is on the taskbar) and press Ctrl+C. If
-nothing happens, press Ctrl+C once more. It then cleans up and ends.
+nothing happens, press Ctrl+C once more. It then cleans up and ends. Windows may
+ask "Terminate batch job (Y/N)?" after that: press Y and Enter.
 
 If a blue window says "Windows protected your PC": the programs have no
 signature. Click "More info", then "Run anyway". If there is no such button, or
@@ -96,8 +97,9 @@ What to look at in the results the first time:
 
 - "failed". The kit writes it where it could not be sure: when File Explorer did not
   show the folder as asked, when a list never came to rest, or when a list changed
-  again after it had seemed finished. The reason stands beside it. If one program
-  has it often, don't publish that table, and send the folder back.
+  again after it had seemed finished. The reason stands beside it, and for the last
+  one there are pictures whose names begin with "doubt". If one program has it
+  often, don't publish that table, and send the folder back.
 - "Making a zip of one file": File Explorer's zip folder should have a number.
 - The pictures. They should show rows of text with icons, in the same order in both
   programs. If they are grey, black or half drawn, the kit can't read this PC's
@@ -106,8 +108,8 @@ What to look at in the results the first time:
 
 OTHER WAYS TO RUN IT
 
-"Quick look.cmd" is a short run to see whether everything works on this PC. Its
-numbers are not for publishing.
+"Quick look.cmd" is a short run to see whether everything works on this PC. It
+takes 5 to 10 minutes. Its numbers are not for publishing.
 
 For the others you need a Command Prompt in this folder: open the folder in File
 Explorer, click into the address bar at the top, type cmd and press Enter. (The

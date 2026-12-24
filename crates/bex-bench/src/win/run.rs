@@ -1,6 +1,7 @@
 //! A run: makes the data, measures the parts in turn, writes the results, cleans up.
 
 use std::{
+    cell::Cell,
     collections::HashMap,
     ffi::OsString,
     fs::{self, File},
@@ -277,6 +278,9 @@ struct Bench<'a> {
     busy: f64,
     /// Whether somebody listened to accessibility events, and whether there was a screen reader, before the run.
     listeners: (bool, bool),
+    /// How far Bex's window reaches beyond what its settings say, on each side: they leave out the invisible frame that
+    /// Windows puts around every window. Known after its first start.
+    bex_frame: Cell<[i32; 4]>,
     /// How the list of a program looks at rest, by program and folder, as it was after the second look.
     at_rest: HashMap<String, Vec<u32>>,
 }
@@ -383,6 +387,7 @@ impl<'a> Bench<'a> {
             alone: None,
             busy: 0.0,
             listeners: facts::listeners(),
+            bex_frame: Cell::default(),
             at_rest: HashMap::new(),
         })
     }
@@ -822,8 +827,10 @@ impl<'a> Bench<'a> {
             seen = Some(screen::watch_since(Area { x, y, w, h }, until, begin)?);
         }
         let seen = seen.unwrap_or_else(|| unreachable!("set above"));
-        if window.area() != self.place {
-            window.place(self.place);
+        if who.kind == Kind::Bex && self.bex_frame.get() == [0; 4] {
+            let (at, to) = (window.area(), self.place);
+            let frame = [to.x - at.x, to.y - at.y, at.w - to.w, at.h - to.h];
+            self.bex_frame.set(frame);
         }
         if !seen.changes.iter().any(|change| change.filled) {
             return Err(Fail::new(
@@ -873,7 +880,7 @@ impl<'a> Bench<'a> {
         let Some(last) = seen.changes.last().filter(|_| who.kind != Kind::Other) else {
             return Ok(());
         };
-        let known = known.map(|list| format!("{}, {list}", who.name));
+        let known = known.map(|list| format!("{list} - {}", who.name));
         if round < 2 {
             rest(LATER)?;
             let watched = self.watched(who);
@@ -882,6 +889,9 @@ impl<'a> Bench<'a> {
                 return Err(Fail::new(COVERED));
             }
             let is_same = screen::difference(&last.picture, &now) <= SAME_LIST;
+            if !is_same {
+                self.keep_doubt(known.as_deref().unwrap_or("sort"), last, &now, watched);
+            }
             if let Some(known) = known {
                 self.at_rest.insert(known, now);
             }
@@ -891,12 +901,29 @@ impl<'a> Bench<'a> {
                 Err(Fail::new(CAME_LATER))
             };
         }
-        let at_rest = known.and_then(|known| self.at_rest.get(&known));
-        match at_rest {
-            Some(at_rest) if screen::difference(at_rest, &last.picture) > SAME_LIST => {
+        let Some(known) = known else {
+            return Ok(());
+        };
+        match self.at_rest.get(&known).cloned() {
+            Some(at_rest) if screen::difference(&at_rest, &last.picture) > SAME_LIST => {
+                self.keep_doubt(&known, last, &at_rest, self.watched(who));
                 Err(Fail::new(NOT_AT_REST))
             }
             _ => Ok(()),
+        }
+    }
+
+    /// The two pictures that should have been the same, once for each list, so that somebody can see what it was.
+    fn keep_doubt(&mut self, list: &str, end: &screen::Change, rest: &[u32], area: Area) {
+        let (end_name, rest_name) = (
+            format!("doubt, {list} - at the end.png"),
+            format!("doubt, {list} - at rest.png"),
+        );
+        if self.pictures.iter().all(|(name, ..)| *name != end_name) {
+            let width = area.w as usize;
+            let end = (end_name, width, end.picture.clone());
+            self.pictures
+                .extend([end, (rest_name, width, rest.to_vec())]);
         }
     }
 
@@ -916,6 +943,10 @@ impl<'a> Bench<'a> {
     /// A window that is ready to be used, in its place and quiet.
     fn open_window(&self, who: &Contender, folder: &Path) -> Result<Open, Fail> {
         let (open, _) = self.launch(who, folder)?;
+        // Not in `launch`: a window that is moved there looks different at the second look.
+        if open.window.area() != self.place {
+            open.window.place(self.place);
+        }
         open.window.front()?;
         screen::settle(
             self.watched(who),
@@ -931,8 +962,9 @@ impl<'a> Bench<'a> {
         let scale = desktop::scale();
         let part = |pixels: i32| f64::from(pixels) / scale;
         let Area { x, y, w, h } = self.place;
+        let [left, top, wider, higher] = self.bex_frame.get();
         let window = serde_json::json!({
-            "x": part(x), "y": part(y), "width": part(w), "height": part(h),
+            "x": part(x + left), "y": part(y + top), "width": part(w - wider), "height": part(h - higher),
             "maximized": false, "tabs": [], "active": 0,
         });
         fs::write(folder.join("settings.json"), r#"{"reopen_tabs":false}"#)?;
@@ -1323,9 +1355,13 @@ impl<'a> Bench<'a> {
                     }
                     Err(e) if e.stopped => return Err(e),
                     Err(e) => {
-                        scenario.row(&who.name, "first rows").fail(&e.why);
+                        scenario.row(&who.name, CLEAR).fail(&e.why);
+                        // The same run: said once, but in every row that has no number because of it.
+                        let also = |row: &mut Row| row.failed.push(e.why.clone());
+                        also(scenario.row(&who.name, "first rows"));
                         if let (Some(memory), true) = (&mut memory, who.kind != Kind::Explorer) {
-                            memory.row(&who.name, "private").fail(&e.why);
+                            also(memory.row(&who.name, "private"));
+                            also(memory.row(&who.name, "committed"));
                         }
                     }
                 }

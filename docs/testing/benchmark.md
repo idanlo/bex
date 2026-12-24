@@ -69,7 +69,7 @@ than the measured, the run has failed and no picture of it is kept.
 - **A list that only seemed settled.** A program could put its list in order after more than a second of rest, and its
   time would then be too low. So in the first two rounds the kit looks once more two seconds later: if more than one pixel in
   a hundred has changed, the run has failed. In the rounds after that every run has to end with the picture that was there at
-  that second look (for starts and for opening folders). A list that still changes after 30 seconds is a failed run too, and
+  that second look (for starts and for opening folders). The two pictures of the first such case are kept ("doubt"). A list that still changes after 30 seconds is a failed run too, and
   no key or click is sent while something still moves. Other programs than Bex and Explorer get no second look.
 - A time is taken when a copy is complete, so it can be too large by one look. It can also be too small by about one picture:
   the copy is what Windows has put together, a moment before the display shows it. The table has the usual time between two
