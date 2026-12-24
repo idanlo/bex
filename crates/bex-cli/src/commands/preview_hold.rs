@@ -60,7 +60,7 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
     session.set_size(px, true);
 
     // What a window would see, and how long its thread was busy with it.
-    let (mut own, mut blank) = (0, 0);
+    let (mut own, mut blank, mut oldest) = (0, 0, Duration::ZERO);
     let (mut shows, mut polls) = (Vec::with_capacity(count), Vec::new());
     let mut ready = Vec::new();
     let start = Instant::now();
@@ -94,7 +94,9 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
             }
         }
         if at > 0 {
-            match session.view().state {
+            let view = session.view();
+            oldest = oldest.max(view.outdated.unwrap_or_default());
+            match view.state {
                 State::Loading | State::Ready => own += 1,
                 State::Waiting | State::Slow => blank += 1,
                 _ => {}
@@ -136,7 +138,9 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
     )?;
     writeln!(
         out,
-        "before the next one came, {own} showed something of their own and {blank} nothing"
+        "before the next one came, {own} showed something of their own and {blank} nothing; the others showed an \
+         earlier one, left up to {:.0} ms before",
+        ms(oldest)
     )?;
     ready.sort();
     if let (Some(half), Some(most)) = (ready.get(ready.len() / 2), ready.last()) {

@@ -10,7 +10,7 @@ use std::{
 use super::load::Task;
 use crate::{
     api::{Bitmap, Content, Fact, FileKind, Identity, PagedDoc},
-    model::{Block, InfoCard, TableDoc, TextDoc, TreeDoc, WebDoc},
+    model::{Block, InfoCard, Rich, TableDoc, TextDoc, TreeDoc, WebDoc},
 };
 
 /// What is on screen: [`Content`] with its pictures turned into the UI's own.
@@ -182,13 +182,7 @@ impl<P> Preview<P> {
             Self::Tree(doc) => doc.byte_len(),
             Self::Web(_) => 0,
             Self::Card(card) => card.picture.as_ref().map_or(0, Picture::bytes),
-            Self::Blocks(blocks) => {
-                let picture = |block: &Block| match block {
-                    Block::Picture(bitmap, _) => bitmap.byte_len(),
-                    _ => 100,
-                };
-                blocks.iter().map(picture).sum()
-            }
+            Self::Blocks(blocks) => blocks.iter().map(block_bytes).sum(),
         }
     }
 
@@ -224,6 +218,22 @@ impl<P> Preview<P> {
     }
 }
 
+/// What a block holds, about.
+fn block_bytes(block: &Block) -> usize {
+    let rich = |text: &Rich| size_of::<Rich>() + text.text.len() + size_of_val(&*text.runs);
+    let content = match block {
+        Block::Heading(_, text) | Block::Paragraph(text) | Block::ListItem { text, .. } => {
+            rich(text)
+        }
+        Block::Quote(blocks) => blocks.iter().map(block_bytes).sum(),
+        Block::Code(_, text) => text.len(),
+        Block::Table { rows, .. } => rows.iter().flatten().map(rich).sum(),
+        Block::Picture(bitmap, _) => bitmap.byte_len(),
+        Block::PictureMissing(_) | Block::Rule | Block::PageBreak => 0,
+    };
+    size_of::<Block>() + content
+}
+
 /// Which preview of which file.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Slot {
@@ -238,6 +248,22 @@ pub(super) struct Kept<P> {
     pub facts: Vec<Fact>,
     /// With the size and the theme it was made for, and the source.
     pub task: Arc<Task>,
+}
+
+/// What a preview costs that holds nothing: the names, the facts and the places it is remembered in.
+const ENTRY: usize = 2 << 10;
+
+impl<P> Kept<P> {
+    /// Everything that goes away with it.
+    fn bytes(&self) -> usize {
+        // These read on, so they count their source themselves.
+        let counted = matches!(
+            self.preview,
+            Preview::Text(_) | Preview::Table(_) | Preview::Pages(_)
+        );
+        let source = self.task.opened.get().filter(|_| !counted);
+        ENTRY + self.preview.bytes() + source.map_or(0, |opened| opened.source.held_bytes())
+    }
 }
 
 /// Finished previews, the least recently used dropped first, counted in bytes. Used on one thread only.
@@ -259,8 +285,8 @@ impl<P> Default for Store<P> {
 
 impl<P> Store<P> {
     /// Keeps a preview, and returns what has to go for it: possibly itself.
-    pub fn put(&mut self, slot: Slot, new: Kept<P>, limit: usize) -> Vec<Kept<P>> {
-        let bytes = new.preview.bytes();
+    pub fn put(&mut self, slot: Slot, new: Kept<P>, limit: usize, most: usize) -> Vec<Kept<P>> {
+        let bytes = new.bytes();
         if bytes > limit / 3 {
             return vec![new];
         }
@@ -271,7 +297,7 @@ impl<P> Store<P> {
             self.bytes -= bytes;
             gone.push(old);
         }
-        gone.extend(self.shrink(limit));
+        gone.extend(self.shrink(limit, most));
         gone
     }
 
@@ -286,10 +312,10 @@ impl<P> Store<P> {
         self.kept.contains_key(slot)
     }
 
-    /// Drops the oldest until no more than `limit` bytes are left.
-    pub fn shrink(&mut self, limit: usize) -> Vec<Kept<P>> {
+    /// Drops the oldest until no more than `limit` bytes and `most` previews are left.
+    pub fn shrink(&mut self, limit: usize, most: usize) -> Vec<Kept<P>> {
         let mut gone = Vec::new();
-        while self.bytes > limit {
+        while self.bytes > limit || self.kept.len() > most {
             let Some(oldest) = self.oldest(|_| true) else {
                 break;
             };
@@ -328,6 +354,11 @@ impl<P> Store<P> {
 
     pub fn bytes(&self) -> usize {
         self.bytes
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.kept.len()
     }
 
     fn oldest(&self, of: impl Fn(&Kept<P>) -> bool) -> Option<Slot> {

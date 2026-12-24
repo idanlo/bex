@@ -15,6 +15,8 @@ use bex_core::{
 use bex_platform::Thumbnails;
 use parking_lot::Mutex;
 
+mod trouble;
+
 use super::*;
 use crate::{
     api::{Content, PagedDoc, Provider, Reach, Request},
@@ -245,6 +247,16 @@ impl Stage {
         }
     }
 
+    /// Waits for something, without letting time pass. Also while a decoder hangs.
+    fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+        let start = Instant::now();
+        while !done(self) {
+            self.session.poll_at(self.now);
+            assert!(start.elapsed() < WAIT, "{what}: {:?}", self.state());
+            thread::sleep(ms(1));
+        }
+    }
+
     fn state(&self) -> State {
         self.session.view_at(self.now).state
     }
@@ -419,13 +431,14 @@ fn going_back_costs_nothing() {
 
 #[test]
 fn the_store_has_a_limit() {
-    // Five pictures of 360 KB fit, and one more is on screen.
-    let mut stage = Stage::with(|env| env.rules.cache = 5 * 360_000 + 10);
+    // Five pictures of 360 KB fit, with what comes with each, and one more is on screen.
+    const EACH: usize = 360_000 + 2048;
+    let mut stage = Stage::with(|env| env.rules.cache = 5 * EACH + 10);
     for i in 0..10 {
         stage.show(&format!("{i}.bak"));
         stage.settle();
         stage.pass(ms(1000));
-        assert!(stage.session.stored_bytes() <= 5 * 360_000);
+        assert!(stage.session.stored_bytes() <= 5 * EACH);
     }
     assert_eq!(stage.session.take_dropped().len(), 4);
     stage.show("3.bak");
@@ -433,19 +446,19 @@ fn the_store_has_a_limit() {
     stage.settle();
 
     // Somebody looks at it for a while.
-    stage.session.env.rules.idle_cache = 3 * 360_000;
+    stage.session.env.rules.idle_cache = 3 * EACH;
     stage.now = stage.session.idle_due.unwrap();
     stage.pass(ms(0));
     assert_eq!(stage.state(), State::Ready);
-    assert!(stage.session.stored_bytes() <= 3 * 360_000);
+    assert!(stage.session.stored_bytes() <= 3 * EACH);
 
     // Nobody does.
     stage.session.clear();
-    stage.session.env.rules.idle_cache = 2 * 360_000;
+    stage.session.env.rules.idle_cache = 2 * EACH;
     let due = stage.session.idle_due.unwrap();
     stage.now = due;
     stage.pass(ms(0));
-    assert_eq!(stage.session.stored_bytes(), 2 * 360_000);
+    assert_eq!(stage.session.stored_bytes(), 2 * EACH);
     assert_eq!(stage.state(), State::Nothing);
 }
 
