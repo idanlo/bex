@@ -92,6 +92,8 @@ rustix = { version = "1.1", default-features = false, features = ["std", "event"
 unicode-segmentation = "1"
 
 # --- feature UI crates ------------------------------------------------------
+# bex-s3-ui: reads the certificate of a server that was refused, to say who made it. The same one as under ureq.
+native-tls = "0.2.18"
 
 # --- bex-app, bex-cli -------------------------------------------------------
 

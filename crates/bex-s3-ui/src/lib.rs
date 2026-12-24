@@ -1,3 +1,301 @@
-//! Add S3 location, the S3 section of the navigation pane, S3 commands.
+//! S3 in the window: adding a location, the S3 section of the navigation pane, and the commands only S3 has.
 //!
-//! Ownership and boundaries: see `docs/architecture.md`, section 3.
+//! The person's S3 servers are in their own network. Nothing here, and nothing it calls, talks to a server whose address
+//! isn't in a saved location or in the open dialog: there is no default endpoint, no lookup of regions, and no metadata
+//! service.
+//!
+//! # Wiring
+//!
+//! ```no_run
+//! # fn wire(cx: &mut gpui::App) {
+//! # use bex_core::backend::Backends;
+//! let services = bex_platform::Services::new();
+//! let backends = Backends::new();
+//! let folder = bex_settings::DataFolder::open();
+//! bex_workbench::init(cx);
+//! bex_s3_ui::init(
+//!     bex_s3_ui::Setup {
+//!         store: folder.store(),
+//!         secrets: services.secrets.clone(),
+//!         format: services.format.clone(),
+//!         backends: backends.clone(),
+//!     },
+//!     cx,
+//! );
+//! # }
+//! ```
+//!
+//! From then on `backends` serves `s3://` locations. The tab that lists files needs nothing else for S3: it opens them
+//! with `bex_core::dir::DirEngine` like any folder.
+//!
+//! # For the tab that lists files
+//!
+//! - [`trouble`]: the sentence for an error of a listing, and the buttons below it. [`follow`] does what a button says.
+//! - [`title`] and [`address`]: what a tab and its address bar call a place. A saved location has a name of its own.
+//! - [`menu_entries`]: "Copy S3 URI", "Copy link" and "Properties", for the context menu.
+//! - [`open_address`]: finds the saved location for an address somebody typed.
+//! - [`PlacesEvent`]: a location has other settings now, so its tabs have to read again.
+
+mod combo;
+mod commands;
+pub mod demo;
+mod dialog;
+mod explain;
+mod form;
+mod peer;
+mod properties;
+mod section;
+mod state;
+mod watched;
+
+use bex_core::{
+    Location,
+    error::Error,
+    location::{ConnId, Scheme},
+};
+use bex_s3::Problem;
+use bex_ui::IconName;
+use bex_workbench::{
+    Address, Crumb, NewTabEntry, OpenIn, TabRequest, Workbench, register_nav_section,
+    register_new_tab_entries,
+};
+use gpui::{App, AppContext as _, SharedString, Window};
+
+pub use bex_s3::Action;
+pub use commands::{
+    AddLocation, CopyAddress, CopyLinkForDay, CopyLinkForHour, CopyLinkForWeek, EditLocation,
+    RemoveLocation, ShowProperties, copy_addresses, copy_link, menu_entries,
+};
+pub use explain::Remedy;
+pub use properties::show as show_properties;
+pub use state::{PlacesEvent, S3Places, Setup, places};
+pub use watched::Reach;
+
+/// Makes `s3://` locations work, and adds what this crate has to the window. After `bex_workbench::init`.
+pub fn init(setup: Setup, cx: &mut App) {
+    let places = state::init(setup, cx);
+    commands::init(cx);
+    let section = cx.new(|cx| section::S3Section::new(places.clone(), cx));
+    register_nav_section(300, section, cx);
+    register_new_tab_entries(
+        300,
+        move |cx| {
+            let saved = places.read(cx).connections();
+            saved
+                .connections
+                .iter()
+                .filter_map(|connection| {
+                    Some(NewTabEntry {
+                        id: format!("s3:{}", connection.name).into(),
+                        name: connection.name.clone().into(),
+                        icon: IconName::Cloud.into(),
+                        request: TabRequest::for_location(&connection.location(), cx)?,
+                    })
+                })
+                .collect()
+        },
+        cx,
+    );
+}
+
+/// Opens "Add S3 location". What is added opens in a new tab.
+pub fn add_location(window: &mut Window, cx: &mut App) {
+    add_with(form::Form::default(), window, cx);
+}
+
+/// The same with the fields filled as far as an address says: `s3://bucket/prefix`.
+pub fn add_location_for(address: &Location, window: &mut Window, cx: &mut App) {
+    let mut form = form::Form::default();
+    if let Location::S3 { bucket, key, .. } = address {
+        form.bucket = bucket.to_string();
+        // A location starts in a folder. What is behind the last slash can be an object.
+        form.prefix = key[..key.rfind('/').map_or(0, |slash| slash + 1)].to_owned();
+    }
+    add_with(form, window, cx);
+}
+
+fn add_with(form: form::Form, window: &mut Window, cx: &mut App) {
+    let open = |connection: bex_settings::Connection, window: &mut Window, cx: &mut App| {
+        if let Some(workbench) = Workbench::of(window, cx) {
+            workbench.update(cx, |workbench, cx| {
+                workbench.open_location(connection.location(), None, OpenIn::NewTab, window, cx);
+            });
+        }
+    };
+    dialog::show(form, open, window, cx);
+}
+
+/// Opens the settings of a saved location.
+pub fn edit_location(conn: &ConnId, window: &mut Window, cx: &mut App) {
+    let saved = places(cx).read(cx).connections();
+    if let Some(connection) = saved.get(conn) {
+        dialog::show(form::Form::of(connection), |_, _, _| {}, window, cx);
+    }
+}
+
+/// Asks, and then forgets a saved location and its secret. The bucket stays as it is.
+pub fn remove_location(conn: &ConnId, window: &mut Window, cx: &mut App) {
+    commands::ask_to_remove(conn, window, cx);
+}
+
+/// Why something in S3 didn't work, in the words of ux-spec.md, section 15.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trouble {
+    /// What to say.
+    pub text: SharedString,
+    /// The buttons to show below it, the main one first. See [`follow`].
+    pub remedies: Vec<Remedy>,
+}
+
+/// Explains an error of the S3 backend. `None` for errors that came from elsewhere.
+///
+/// `at` is what was being opened, and `action` what was tried: it decides which permission the sentence asks for.
+pub fn trouble(error: &Error, at: &Location, action: Action, cx: &App) -> Option<Trouble> {
+    let problem = Problem::of(error)?;
+    let connection = places(cx).read(cx).connection_of(at)?;
+    let bucket = match at {
+        Location::S3 { bucket, .. } => bucket.as_ref(),
+        _ => "",
+    };
+    let action = match action {
+        Action::List if bucket.is_empty() => Action::ListBuckets,
+        action => action,
+    };
+    let (text, remedies) = explain::browsing(problem, &connection, bucket, action);
+    Some(Trouble {
+        text: text.into(),
+        remedies,
+    })
+}
+
+/// Does what a button of a [`Trouble`] says. False for what only the caller can do: trying again, and opening a terminal.
+pub fn follow(remedy: Remedy, at: &Location, window: &mut Window, cx: &mut App) -> bool {
+    match remedy {
+        Remedy::EditLocation => {
+            let connection = places(cx).read(cx).connection_of(at);
+            if let Some(connection) = connection {
+                edit_location(&connection.conn_id(), window, cx);
+            }
+            true
+        }
+        Remedy::OpenTimeSettings => {
+            cx.open_url("ms-settings:dateandtime");
+            true
+        }
+        _ => false,
+    }
+}
+
+/// What a tab at an S3 place is called: the last folder, or the name of the saved location at its start.
+pub fn title(at: &Location, cx: &App) -> Option<SharedString> {
+    let connection = places(cx).read(cx).connection_of(at)?;
+    if at.is_same(&connection.location()) {
+        return Some(connection.name.into());
+    }
+    Some(at.title().into())
+}
+
+/// What the address bar shows at an S3 place: "S3", the saved location, and the folders below it.
+///
+/// Folders above the start of a saved location are left out: the person said where it starts, and may see nothing there.
+pub fn address(at: &Location, cx: &App) -> Option<Address> {
+    let connection = places(cx).read(cx).connection_of(at)?;
+    let start = connection.location();
+    let mut crumbs = Vec::new();
+    let mut place = Some(at.clone());
+    while let Some(here) = place {
+        let is_start = here.is_same(&start);
+        crumbs.push(Crumb {
+            name: if is_start {
+                connection.name.clone().into()
+            } else {
+                here.title().into()
+            },
+            has_menu: true,
+            location: Some(here.clone()),
+        });
+        place = here
+            .parent()
+            .filter(|parent| !is_start && parent.scheme() == Scheme::S3);
+    }
+    crumbs.push(Crumb {
+        name: "S3".into(),
+        has_menu: false,
+        location: None,
+    });
+    crumbs.reverse();
+    Some(Address {
+        crumbs,
+        text: at.to_string().into(),
+    })
+}
+
+/// Finds the saved location for an address that somebody typed, `s3://bucket/key`, and returns the place in it.
+///
+/// `None` if no saved location has the bucket. Then "Add S3 location" is open, with the bucket filled in.
+pub fn open_address(address: &Location, window: &mut Window, cx: &mut App) -> Option<Location> {
+    let found = locate(address, &places(cx).read(cx).connections());
+    if found.is_none() {
+        add_location_for(address, window, cx);
+    }
+    found
+}
+
+/// The location that starts closest to the address, or else one that shows every bucket of its account.
+fn locate(address: &Location, saved: &bex_settings::Connections) -> Option<Location> {
+    let Location::S3 { conn, bucket, key } = address else {
+        return None;
+    };
+    if !conn.is_unresolved() {
+        return Some(address.clone());
+    }
+    let own = saved
+        .connections
+        .iter()
+        .filter(|c| c.bucket == **bucket && key.starts_with(&c.prefix))
+        .max_by_key(|c| c.prefix.len())
+        // One that starts deeper in the bucket has the keys for it all the same.
+        .or_else(|| saved.connections.iter().find(|c| c.bucket == **bucket))
+        .or_else(|| saved.connections.iter().find(|c| c.bucket.is_empty()));
+    own.map(|connection| address.with_conn(&connection.conn_id()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn saved(places: &[(&str, &str)]) -> bex_settings::Connections {
+        let connection = |(index, (bucket, prefix)): (usize, &(&str, &str))| {
+            let mut connection = form::Form {
+                name: index.to_string(),
+                endpoint: "https://nas".into(),
+                bucket: (*bucket).into(),
+                prefix: (*prefix).into(),
+                ..form::Form::default()
+            }
+            .connection();
+            connection.id = index.to_string();
+            connection
+        };
+        bex_settings::Connections {
+            connections: places.iter().enumerate().map(connection).collect(),
+        }
+    }
+
+    #[test]
+    fn typed_addresses_find_their_location() {
+        let find = |text: &str, places: &[(&str, &str)]| {
+            let address = Location::parse(text).unwrap();
+            match locate(&address, &saved(places))? {
+                Location::S3 { conn, .. } => conn.as_str().parse::<usize>().ok(),
+                _ => None,
+            }
+        };
+        let all = [("logs", ""), ("logs", "2026/"), ("", ""), ("media", "raw/")];
+        assert_eq!(find("s3://logs/2026/x", &all), Some(1));
+        assert_eq!(find("s3://logs/2025/x", &all), Some(0));
+        assert_eq!(find("s3://media/", &all), Some(3));
+        assert_eq!(find("s3://other/", &all), Some(2));
+        assert_eq!(find("s3://other/", &all[..2]), None);
+    }
+}

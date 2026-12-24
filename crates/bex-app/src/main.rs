@@ -5,6 +5,7 @@
 //! | Argument | |
 //! | --- | --- |
 //! | `--gallery` | Opens the control gallery of `bex-ui` instead of a window |
+//! | `--s3-demo` | Opens a window that has nothing but S3 in it: the saved locations, and a plain list of what is in them |
 //!
 //! | Variable | |
 //! | --- | --- |
@@ -21,6 +22,9 @@ mod system_look;
 
 use std::time::Instant;
 
+use bex_core::backend::Backends;
+use bex_platform::Services;
+use bex_settings::DataFolder;
 use bex_ui::{Theme, ThemeChoice, gallery::Gallery};
 use bex_workbench::{ShellLayout, WindowRequest, open_window};
 use gpui::{
@@ -32,9 +36,9 @@ fn main() {
     let started = Instant::now();
     logging::init();
     log::info!("Bex {} starting", env!("CARGO_PKG_VERSION"));
-    let gallery = std::env::args()
-        .skip(1)
-        .any(|argument| argument == "--gallery");
+    let has = |wanted: &str| std::env::args().skip(1).any(|argument| argument == wanted);
+    let gallery = has("--gallery");
+    let s3_demo = has("--s3-demo");
     let application = match application() {
         Ok(application) => application,
         Err(error) => {
@@ -53,7 +57,7 @@ fn main() {
             if gallery {
                 open_gallery(cx);
             } else {
-                open_workbench(started, cx);
+                open_workbench(started, s3_demo, cx);
             }
         });
 }
@@ -65,9 +69,27 @@ fn theme_choice() -> ThemeChoice {
         .unwrap_or_default()
 }
 
-fn open_workbench(started: Instant, cx: &mut App) {
+/// Gives S3 what it needs. `backends` serves `s3://` locations from then on.
+fn init_s3(services: &Services, backends: &Backends, folder: &DataFolder, cx: &mut App) {
+    let setup = bex_s3_ui::Setup {
+        store: folder.store(),
+        secrets: services.secrets.clone(),
+        format: services.format.clone(),
+        backends: backends.clone(),
+    };
+    bex_s3_ui::init(setup, cx);
+}
+
+fn open_workbench(started: Instant, s3_demo: bool, cx: &mut App) {
+    let services = Services::new();
+    let backends = Backends::new();
     bex_workbench::init(cx);
-    placeholder::init(cx);
+    init_s3(&services, &backends, &DataFolder::open(), cx);
+    if s3_demo {
+        bex_s3_ui::demo::init(services.sort_keyer.clone(), cx);
+    } else {
+        placeholder::init(cx);
+    }
     let layout = std::env::var("BEX_LAYOUT").unwrap_or_default();
     if !layout.is_empty() {
         ShellLayout::update(cx, |shell| {
