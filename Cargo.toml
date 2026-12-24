@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["third_party"]
 
 [workspace.package]
 version = "0.1.0"
@@ -123,6 +124,8 @@ base64 = "0.23"
 percent-encoding = "2.3"
 # `poll` for a socket, without `unsafe`, on Windows and elsewhere.
 rustix = { version = "1.1", default-features = false, features = ["std", "event", "net"] }
+# What ureq uses for TLS on Windows. Named here for the check that it is the changed copy; see `[patch.crates-io]`.
+schannel = "0.1.31"
 
 # --- bex-scan ---------------------------------------------------------------
 hashbrown = { version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }
@@ -154,11 +157,17 @@ alacritty_terminal = { version = "0.26", default-features = false }
 unicode-segmentation = "1"
 
 # --- feature UI crates ------------------------------------------------------
-# bex-s3-ui: reads the certificate of a server that was refused, to say who made it. The same one as under ureq.
+# bex-s3-ui: reads the certificate of a server that was refused, to say who made it. bex-s3: looks whether a file has a
+# certificate in it. The same one as under ureq.
 native-tls = "0.2.18"
 
 # --- bex-app, bex-cli -------------------------------------------------------
 png = "0.18" # for bex-cli, to look at icons and thumbnails. The version GPUI has
+
+# TLS on Windows, changed so that judging a certificate opens no connections (CLAUDE.md, rule 9).
+# See third_party/schannel/README.md.
+[patch.crates-io]
+schannel = { path = "third_party/schannel" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

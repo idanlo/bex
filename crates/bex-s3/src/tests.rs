@@ -25,7 +25,7 @@ use bex_platform::{MemorySecrets, Secret, Secrets};
 use bex_settings::{Connection, DataFolder, Proxy, SignIn};
 use percent_encoding::percent_decode_str;
 
-use crate::{Place, Problem, S3, aws_files::Surroundings};
+use crate::{Place, Problem, S3, aws_files::Surroundings, wire::Stop};
 
 /// A request as the script sees it.
 struct Asked {
@@ -51,6 +51,8 @@ enum Answer {
     Break(String),
     /// Says nothing for as long as the client waits.
     Silence,
+    /// Sends this again and again, a byte every 50 ms.
+    Drops(String),
     /// Takes its time.
     Late(Duration, Box<Answer>),
 }
@@ -270,6 +272,14 @@ fn serve(stream: TcpStream, script: &Script, log: &Mutex<Vec<String>>, heads: &M
                 _ = out.write_all(text.as_bytes());
                 return;
             }
+            Answer::Drops(text) => {
+                for byte in text.as_bytes().chunks(1).cycle() {
+                    if out.write_all(byte).is_err() {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                }
+            }
             Answer::Silence => {
                 _ = stream.read(&mut [0]); // until the client hangs up
                 return;
@@ -451,6 +461,150 @@ fn busy_is_visible() {
 }
 
 #[test]
+fn a_server_that_stays_busy_is_reported_until_it_is_over() {
+    let busy = Arc::new(Mutex::new(true));
+    let server = {
+        let busy = busy.clone();
+        Server::new(move |_| match *busy.lock().unwrap() {
+            true => error("503 Slow Down", "", "SlowDown"),
+            false => reply("200 OK", "", EMPTY_LIST),
+        })
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let s3 = s3(&[], folder.path(), Arc::default());
+    let saved = s3
+        .save(connection(server.port), Some(&Secret::new("secret")))
+        .unwrap();
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    {
+        let told = told.clone();
+        s3.when_busy(Duration::from_millis(300), move |conn, busy| {
+            told.lock().unwrap().push((conn.clone(), busy));
+            _ = sender.send(());
+        });
+    }
+    let list = |cancel: Cancel| {
+        let (place, at) = (s3.place(&saved.location()).unwrap(), saved.location());
+        thread::spawn(move || place.list(&at, &cancel, &mut |_| ControlFlow::Continue(())))
+    };
+    let patience = Duration::from_secs(5);
+    let conn = saved.conn_id();
+
+    // It ends because somebody gives up.
+    let cancel = Cancel::new();
+    let listing = list(cancel.clone());
+    receiver.recv_timeout(patience).unwrap();
+    assert_eq!(*told.lock().unwrap(), [(conn.clone(), true)]);
+    cancel.cancel();
+    assert!(listing.join().unwrap().unwrap_err().is_cancelled());
+    let place = s3.place(&saved.location()).unwrap();
+    assert_eq!(place.busy_for(), None);
+    assert_eq!(told.lock().unwrap()[1..], [(conn.clone(), false)]);
+
+    // And because it answers.
+    receiver.recv_timeout(patience).unwrap();
+    let listing = list(Cancel::new());
+    receiver.recv_timeout(patience).unwrap();
+    *busy.lock().unwrap() = false;
+    listing.join().unwrap().unwrap();
+    let both = [(conn.clone(), true), (conn, false)];
+    assert_eq!(*told.lock().unwrap(), [both.clone(), both].concat());
+}
+
+#[test]
+fn a_test_does_not_wait_until_a_server_has_time() {
+    let server = Server::new(|_| error("503 Slow Down", "", "SlowDown"));
+    let start = Instant::now();
+    let refused = server
+        .s3
+        .test(&connection(server.port), None, &Cancel::new())
+        .unwrap_err();
+    assert_eq!(refused.problem, Problem::NoSignIn);
+    let secret = Some(Secret::new("secret"));
+    let refused = server
+        .s3
+        .test(&connection(server.port), secret, &Cancel::new())
+        .unwrap_err();
+    assert_eq!(refused.problem, Problem::Busy);
+    assert_eq!(refused.error.code(), Some(503));
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(8), "{took:?}");
+    // It was worth another try, though.
+    assert!(server.log().len() > 1);
+}
+
+#[test]
+fn a_test_ends_also_when_a_server_answers_bit_by_bit() {
+    let server = Server::new(|_| Answer::Drops("HTTP/1.1 200 OK\r\n".into()));
+    let place = server.place();
+    let start = Instant::now();
+    let stop = Stop::default().within(Duration::from_millis(600));
+    let (fault, _) = place.test(&stop).unwrap_err();
+    assert_eq!(fault.problem, Problem::TooSlow);
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(2), "{took:?}");
+}
+
+#[test]
+fn an_address_with_a_bucket_in_it_is_no_list_of_buckets() {
+    // What a server says to `GET /backups/`.
+    let server = Server::new(|_| reply("200 OK", "", EMPTY_LIST));
+    let everything = Connection {
+        endpoint: Some(format!("http://127.0.0.1:{}/backups", server.port)),
+        bucket: String::new(),
+        ..connection(server.port)
+    };
+    let secret = Some(Secret::new("secret"));
+    let refused = server.s3.test(&everything, secret, &Cancel::new());
+    assert_eq!(refused.unwrap_err().problem, Problem::NotS3);
+}
+
+#[test]
+fn a_link_needs_no_request_once_the_bucket_was_listed() {
+    let server = Server::new(|_| reply("200 OK", "", EMPTY_LIST));
+    let place = server.place();
+    names(&place).unwrap();
+    assert_eq!(server.log().len(), 1);
+    for key in ["s3://b/k", "s3://b/folder/other"] {
+        let link = place.share_link(&at(key), Duration::from_secs(60), &Cancel::new());
+        assert!(link.unwrap().url.contains("X-Amz-Signature="));
+    }
+    assert_eq!(server.log().len(), 1, "{:?}", server.log());
+}
+
+#[test]
+fn a_file_without_a_certificate_is_not_the_servers_fault() {
+    use bex_settings::Trust;
+    let folder = tempfile::tempdir().unwrap();
+    let server = Server::new(|_| Answer::Silence);
+    let with = |name: &str, content: Option<&[u8]>| {
+        let path = folder.path().join(name);
+        if let Some(content) = content {
+            std::fs::write(&path, content).unwrap();
+        }
+        let connection = Connection {
+            endpoint: Some(format!("https://127.0.0.1:{}", server.port)),
+            trust: Trust::File(path),
+            ..connection(server.port)
+        };
+        let secret = Some(Secret::new("secret"));
+        let test = server.s3.test(&connection, secret, &Cancel::new());
+        test.unwrap_err()
+    };
+    let missing = with("gone.pem", None);
+    assert_eq!(missing.problem, Problem::NoCertificateFile);
+    assert!(missing.text.contains("gone.pem"), "{}", missing.text);
+    let broken = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+    for content in ["hello", "0 is how a real one begins", broken, ""] {
+        let refused = with("not.pem", Some(content.as_bytes()));
+        assert_eq!(refused.problem, Problem::NotACertificate, "{content}");
+        assert!(refused.text.contains("not.pem"), "{}", refused.text);
+    }
+    assert_eq!(server.log().len(), 0);
+}
+
+#[test]
 fn the_right_region_is_found_and_remembered() {
     let server = Server::new(|asked| {
         if asked.header("authorization").contains("/eu-west-1/s3/") {
@@ -607,7 +761,7 @@ fn nobody_there() {
     let server = Server::new(|_| Answer::Silence);
     let place = server.place_with(connection(port), &[]);
     let start = Instant::now();
-    assert_eq!(problem(names(&place)), Problem::CantConnect);
+    assert_eq!(problem(names(&place)), Problem::ConnectionRefused);
     assert!(
         start.elapsed() < Duration::from_secs(4),
         "{:?}",
@@ -1407,7 +1561,8 @@ fn a_connection_for_all_buckets_finds_its_own() {
         reply(
             "200 OK",
             "",
-            "<R><Buckets><Bucket><Name>one</Name></Bucket><Bucket><Name>two</Name></Bucket></Buckets></R>",
+            "<ListAllMyBucketsResult><Buckets><Bucket><Name>one</Name></Bucket>\
+             <Bucket><Name>two</Name></Bucket></Buckets></ListAllMyBucketsResult>",
         )
     });
     let folder = tempfile::tempdir().unwrap();
