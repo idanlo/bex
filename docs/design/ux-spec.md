@@ -434,6 +434,7 @@ Shows the focused item when one is selected.
 | Several | "3 items selected", total size, and the count of each type |
 | An archive | Its list of files |
 | A sheet of more than 100,000 rows | The first of them, and "First 100,000 rows" below |
+| An XLSX sheet saved right to left | Mirrored as in Excel: column A and the row numbers at the right, the sideways scroll bar starts at the right |
 | An Excel sheet with charts or pictures on it | Its cells, and "Charts are not shown.", "Pictures are not shown." or "Charts and pictures are not shown." below. A chart that has a sheet of its own is said below every sheet |
 | A file it can't show | Large icon, and "No preview for .bak files." |
 | A Word, Excel or PowerPoint file, with "Preview Office files" off | "Office previews are turned off in Settings." |

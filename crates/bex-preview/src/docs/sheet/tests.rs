@@ -30,9 +30,15 @@ fn xlsx_with(sheets: &[(&str, &str, &str)], more: &[(&str, &[u8])]) -> Vec<u8> {
             relations,
             r#"<Relationship Id="rId{i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}" Target="worksheets/s{i}.xml"/>"#
         );
+        let view = match attrs.contains("rightToLeft") {
+            true => format!(
+                r#"<sheetPr/><sheetViews><sheetView {attrs} workbookViewId="0"><pane xSplit="1"/></sheetView></sheetViews>"#
+            ),
+            false => String::new(),
+        };
         parts.push((
             format!("xl/worksheets/s{i}.xml"),
-            format!(r#"<worksheet xmlns="x"><sheetData>{rows}</sheetData></worksheet>"#),
+            format!(r#"<worksheet xmlns="x">{view}<sheetData>{rows}</sheetData></worksheet>"#),
         ));
     }
     let workbook = format!(r#"<workbook xmlns="x" xmlns:r="r"><sheets>{list}</sheets></workbook>"#);
@@ -141,6 +147,22 @@ fn values_formats_and_sheets() {
     assert!(doc.sheets()[1].complete && doc.sheets()[1].rows == 0);
     assert!(doc.fetch(2, 0..1, &cancel).is_err());
     assert!(doc.rows(0, 0..4).is_none() && doc.rows(9, 0..1).is_none());
+}
+
+#[test]
+fn a_sheet_says_whether_it_runs_from_right_to_left() {
+    let row = r#"<row r="1"><c r="A1"><v>1</v></c></row>"#;
+    let file = xlsx(&[
+        ("One", r#"rightToLeft="1""#, row),
+        ("Two", "", row),
+        ("Three", r#"rightToLeft="0""#, row),
+        ("Four", r#"rightToLeft="true""#, row),
+    ]);
+    let doc = load(file, "a.xlsx", &Cancel::new()).unwrap();
+    let sheets = doc.sheets();
+    let of: Vec<_> = sheets.iter().map(|sheet| sheet.right_to_left).collect();
+    assert_eq!(of, [true, false, false, true]);
+    assert_eq!(texts(&*doc, 0, 0..1), [["1"]]);
 }
 
 #[test]

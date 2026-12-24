@@ -257,6 +257,7 @@ impl TableDoc for CsvDoc {
             capped: false,
             widths: self.widths.clone(),
             left_out: LeftOut::default(),
+            right_to_left: false,
         }])
     }
 

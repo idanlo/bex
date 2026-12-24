@@ -307,6 +307,9 @@ pub struct Sheet {
     pub widths: Arc<[u16]>,
     /// What lies over its cells and is not in here.
     pub left_out: LeftOut,
+    /// Excel's "Sheet Right-to-Left": column A is at the right, and so are the numbers of the rows. Known for XLSX files
+    /// only.
+    pub right_to_left: bool,
 }
 
 /// What is on a sheet besides its cells: say that it is not shown. Known for XLSX files only.

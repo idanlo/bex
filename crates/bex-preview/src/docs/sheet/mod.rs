@@ -124,8 +124,13 @@ fn load(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> {
                 Ok(what) => what,
             };
             what.charts |= charts;
-            found |= what != LeftOut::default();
-            doc.sheets.lock()[at].left_out = what;
+            let mirrored = match right_to_left(&mut package, &parts[at]) {
+                Err(Fail::Cancelled) => return Err(Fail::Cancelled),
+                other => other.unwrap_or_default(),
+            };
+            found |= mirrored || what != LeftOut::default();
+            let sheet = &mut doc.sheets.lock()[at];
+            (sheet.left_out, sheet.right_to_left) = (what, mirrored);
         }
         Ok(found)
     };
@@ -195,6 +200,23 @@ fn left_out(package: &mut Package, sheet: &str) -> Result<LeftOut, Fail> {
         }
     }
     Ok(what)
+}
+
+/// Whether a sheet is saved with column A at the right. That is said above its cells, so only the start is read.
+fn right_to_left(package: &mut Package, sheet: &str) -> Result<bool, Fail> {
+    let Some(mut xml) = package.main_xml(sheet)? else {
+        return Ok(false);
+    };
+    loop {
+        match xml.next()? {
+            Node::Start if xml.name() == "sheetView" => {
+                return Ok(matches!(xml.attr("rightToLeft"), Some("1" | "true")));
+            }
+            Node::Start if xml.name() == "sheetData" => return Ok(false),
+            Node::Eof => return Ok(false),
+            _ => {}
+        }
+    }
 }
 
 fn old_workbook(req: &Request, region: Region, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> {
@@ -306,6 +328,7 @@ struct State {
     capped: bool,
     widths: Arc<[u16]>,
     left_out: LeftOut,
+    right_to_left: bool,
 }
 
 impl SheetDoc {
@@ -475,6 +498,7 @@ impl TableDoc for SheetDoc {
                 capped: sheet.capped,
                 widths: sheet.widths.clone(),
                 left_out: sheet.left_out,
+                right_to_left: sheet.right_to_left,
             })
             .collect()
     }
