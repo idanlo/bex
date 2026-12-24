@@ -61,18 +61,23 @@ use windows_core::{HSTRING, Interface as _, PCWSTR, PWSTR, Result, w};
 const ORIGIN: &str = "https://bex-preview.invalid/";
 /// Tells the thread that there are orders.
 const ORDERS: u32 = WM_APP + 1;
+/// The timer that gives the keyboard back, how often it looks in milliseconds, and how many times.
+const KEYBOARD: usize = 1;
+const LOOK_EVERY: u32 = 20;
+const LOOKS: u8 = 15;
 
 const POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; \
      media-src data:; form-action 'none'; base-uri 'none'; frame-src 'none'";
 
 /// Everything that a browser does on its own over the network, switched off. The resolver is the last net: a request
-/// that all the rest has missed finds no address.
+/// that all the rest has missed finds no address. Its look for windows that cover the page is off as well: Bex says when
+/// the page is hidden, and a wrong guess leaves the pane empty.
 const ARGUMENTS: &str = "--host-resolver-rules=\"MAP * ~NOTFOUND\" --no-proxy-server \
      --disable-background-networking --disable-component-update --disable-domain-reliability \
      --disable-client-side-phishing-detection --disable-sync --disable-breakpad --no-pings \
      --no-first-run --no-default-browser-check --disable-default-apps --dns-prefetch-disable \
      --metrics-recording-only --disable-field-trial-config \
-     --disable-features=msSmartScreenProtection,OptimizationHints,MediaRouter,AutofillServerCommunication,\
+     --disable-features=CalculateNativeWinOcclusion,msSmartScreenProtection,OptimizationHints,MediaRouter,AutofillServerCommunication,\
 CertificateTransparencyComponentUpdater,NetworkTimeServiceQuerying,msEdgeUpdateLaunchServicesPreferredVersion";
 
 enum Order {
@@ -199,6 +204,15 @@ struct Web {
     expected: bool,
     /// The navigation that brings the wanted page. What is said about any other is not about it.
     navigation: Option<u64>,
+    /// How many times to look yet whether the page has taken the keyboard.
+    looks: u8,
+}
+
+impl Web {
+    /// Whether the list keeps the keyboard when the page is clicked.
+    fn leaves_keyboard(&self) -> bool {
+        self.place.is_some_and(|place| !place.takes_keyboard)
+    }
 }
 
 #[derive(Clone)]
@@ -275,6 +289,7 @@ fn run(owner: isize, told: &AtomicIsize, orders: mpsc::Receiver<Order>, say: Say
             concealed: false,
             expected: false,
             navigation: None,
+            looks: 0,
         }));
         WEB.set(Some(web.clone()));
         told.store(host.0 as isize, Ordering::SeqCst);
@@ -321,6 +336,13 @@ unsafe extern "system" fn window_procedure(
             let web = WEB.with_borrow(Clone::clone);
             if let Some(web) = web {
                 obey(&web);
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if w.0 == KEYBOARD => {
+            let web = WEB.with_borrow(Clone::clone);
+            if let Some(web) = web {
+                look_for_keyboard(&web);
             }
             LRESULT(0)
         }
@@ -731,12 +753,19 @@ fn lock_down(
         let this = web.clone();
         controller.add_GotFocus(
             &FocusChangedEventHandler::create(Box::new(move |_, _| {
-                let (owner, place) = {
-                    let web = this.borrow();
-                    (web.owner, web.place)
+                let host = {
+                    let mut web = this.borrow_mut();
+                    if web.leaves_keyboard() {
+                        web.looks = LOOKS;
+                        Some(web.host)
+                    } else {
+                        None
+                    }
                 };
-                if place.is_some_and(|place| !place.takes_keyboard) {
-                    SetFocus(Some(owner)).ok();
+                // The browser takes it again while it handles the click, so giving it back once is not enough.
+                if let Some(host) = host {
+                    give_keyboard_back(&this);
+                    SetTimer(Some(host), KEYBOARD, LOOK_EVERY, None);
                 }
                 Ok(())
             })),
@@ -767,9 +796,9 @@ fn key(web: &Rc<RefCell<Web>>, args: &ICoreWebView2AcceleratorKeyPressedEventArg
         if !down && !with_alt {
             return Ok(());
         }
-        let (owner, say) = {
+        let (owner, say, leaves) = {
             let web = web.borrow();
-            (web.owner, web.say.clone())
+            (web.owner, web.say.clone(), web.leaves_keyboard())
         };
         if down && key == u32::from(VK_ESCAPE.0) {
             args.SetHandled(true)?;
@@ -779,8 +808,9 @@ fn key(web: &Rc<RefCell<Web>>, args: &ICoreWebView2AcceleratorKeyPressedEventArg
         }
         let control = GetKeyState(i32::from(VK_CONTROL.0)) < 0;
         let copies = control && (key == u32::from(b'C') || key == u32::from(b'A'));
-        // F1 and up: F5, F6, F11.
+        // F1 and up: F5, F6, F11. In Quick Look the arrows are for the list.
         let of_bex = with_alt
+            || (leaves && !control)
             || (control && !copies && key != u32::from(VK_CONTROL.0))
             || (0x70..=0x7B).contains(&key);
         if of_bex {
@@ -890,6 +920,22 @@ fn give_keyboard_back(web: &Rc<RefCell<Web>>) {
     }
 }
 
+/// The page was clicked in Quick Look. The list keeps the keyboard, so for a moment this looks whether the page has it.
+fn look_for_keyboard(web: &Rc<RefCell<Web>>) {
+    let (host, done) = {
+        let mut web = web.borrow_mut();
+        web.looks = web.looks.saturating_sub(1);
+        (web.host, web.looks == 0 || !web.leaves_keyboard())
+    };
+    if done {
+        // SAFETY: the window belongs to this thread.
+        unsafe { KillTimer(Some(host), KEYBOARD) }.ok();
+    }
+    if web.borrow().leaves_keyboard() {
+        give_keyboard_back(web);
+    }
+}
+
 /// Puts the window where it belongs.
 fn put(web: &Rc<RefCell<Web>>) -> Result<()> {
     let (host, place, visible, controller, view) = {
@@ -926,7 +972,9 @@ fn put(web: &Rc<RefCell<Web>>) -> Result<()> {
         if !visible {
             give_keyboard_back(web);
         }
-        controller.SetIsVisible(visible)?;
+        if !visible {
+            controller.SetIsVisible(false)?;
+        }
         let show = if visible {
             SWP_SHOWWINDOW
         } else {
@@ -941,6 +989,10 @@ fn put(web: &Rc<RefCell<Web>>) -> Result<()> {
             place.height,
             SWP_NOACTIVATE | show,
         )?;
+        // After its window: the browser does not draw a page whose window it finds hidden.
+        if visible {
+            controller.SetIsVisible(true)?;
+        }
     }
     Ok(())
 }

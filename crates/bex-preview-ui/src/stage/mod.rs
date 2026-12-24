@@ -458,7 +458,7 @@ impl Render for Stage {
                 };
                 self.render_web(doc, source, window, cx)
             }
-            Shown::Card(info, picture) => card::render(self, *info, picture, window, cx),
+            Shown::Card(info, picture) => card::render(self, *info, picture, state, window, cx),
         };
         // The page number is drawn before the pages are. When it turns out to be another one, it is drawn again.
         if self.told != self.page() {
