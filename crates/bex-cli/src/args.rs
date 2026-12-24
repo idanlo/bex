@@ -65,6 +65,15 @@ impl Args {
             .ok_or_else(|| Failure::Usage(format!("{text:?} is not a place")))
     }
 
+    /// The next argument as text.
+    pub fn text(&mut self) -> Result<String, Failure> {
+        if self.0.is_empty() {
+            return Err(Failure::Usage("a text is missing".into()));
+        }
+        let text = self.0.remove(0).into_string();
+        text.map_err(|text| Failure::Usage(format!("{text:?} is not text")))
+    }
+
     /// Fails if something is left over.
     pub fn done(self) -> Result<(), Failure> {
         match self.0.first() {

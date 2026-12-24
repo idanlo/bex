@@ -91,6 +91,137 @@ impl LocalBackend {
             no_ids: AtomicBool::new(false),
         }
     }
+
+    /// Whether listings here carry file ids, as far as is known.
+    pub fn has_ids(&self) -> bool {
+        !self.no_ids.load(Relaxed)
+    }
+
+    /// Lists a folder like [`Backend::list`], and tells for each item how many bytes of the disk it takes. For the
+    /// storage scan, which counts those: a sparse or compressed file takes less than its size, one that is only in the
+    /// cloud nothing.
+    ///
+    /// `buffer` is for reuse between folders, so that a scan of 50,000 of them doesn't allocate one for each.
+    ///
+    /// The numbers are those in the folder, so nothing is opened, except files of which the folder doesn't know it:
+    /// those that Windows compressed.
+    pub fn list_usage(
+        &self,
+        at: &Location,
+        buffer: &mut Vec<u64>,
+        cancel: &Cancel,
+        found: &mut dyn FnMut(Entry, u64),
+    ) -> Result<()> {
+        self.read_folder(at, buffer, cancel, &mut |bytes, class| {
+            listing::each(bytes, class, &mut |entry, on_disk| {
+                let on_disk = on_disk.unwrap_or_else(|| self.compressed_size(at, &entry));
+                found(entry, on_disk);
+            });
+            ControlFlow::Continue(())
+        })
+    }
+
+    /// What a file takes of which its folder says "nothing".
+    fn compressed_size(&self, folder: &Location, file: &Entry) -> u64 {
+        // Not worth a question to a server for each file, and many servers just don't know.
+        if self.root.is_server() || places::drive_kind(&self.root) == DriveKind::Network {
+            return file.size;
+        }
+        let at = folder.child(file.name.as_ref(), file.kind);
+        let Some(path) = at.as_ref().and_then(Location::local) else {
+            return 0;
+        };
+        let path = path.to_win32();
+        let mut high = 0;
+        // SAFETY: `path` ends with a zero, and both live until the call returns.
+        let low = unsafe { GetCompressedFileSizeW(pcwstr(&path), Some(&mut high)) };
+        if low == INVALID_FILE_SIZE && high == 0 {
+            return 0; // it is gone, or can't be asked
+        }
+        u64::from(high) << 32 | u64::from(low)
+    }
+
+    /// Hands out the buffers with directory entries as Windows fills them.
+    fn read_folder(
+        &self,
+        at: &Location,
+        buffer: &mut Vec<u64>, // `u64` for the alignment Windows wants
+        cancel: &Cancel,
+        sink: &mut dyn FnMut(&[u8], Class) -> ControlFlow<()>,
+    ) -> Result<()> {
+        let folder = path(at)?;
+        cancel.check()?;
+        // Follows a junction or link, since that is what the person opened.
+        let handle = open(
+            folder,
+            FILE_LIST_DIRECTORY.0 | SYNCHRONIZE.0,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+        )
+        .map_err(|e| e.at(at))?;
+        buffer.resize(BUFFER / size_of::<u64>(), 0);
+        let mut class = if self.has_ids() {
+            Class::Extended
+        } else {
+            Class::Full
+        };
+        let mut first = true;
+        loop {
+            cancel.check()?;
+            let info = if class == Class::Extended {
+                FileIdExtdDirectoryInfo
+            } else {
+                FileFullDirectoryInfo
+            };
+            // SAFETY: the buffer is as large as we say, and Windows writes nothing but plain bytes into it.
+            let result = unsafe {
+                GetFileInformationByHandleEx(
+                    HANDLE(handle.as_raw_handle()),
+                    info,
+                    buffer.as_mut_ptr().cast(),
+                    BUFFER as u32,
+                )
+            };
+            if let Err(e) = result {
+                let code = WIN32_ERROR::from_error(&e).unwrap_or_default();
+                match code {
+                    ERROR_NO_MORE_FILES => return Ok(()),
+                    // The root of an empty drive has no `.` to report.
+                    ERROR_FILE_NOT_FOUND if first => return Ok(()),
+                    ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED | ERROR_INVALID_FUNCTION
+                        if first =>
+                    {
+                        // Either it is a file, which can be opened like a folder but not listed, or this file system
+                        // doesn't know the class.
+                        if attributes(&handle).is_ok_and(|(attributes, _)| {
+                            attributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0
+                        }) {
+                            return Err(Error::from_windows(ERROR_DIRECTORY.0).at(at));
+                        }
+                        if class == Class::Extended {
+                            log::debug!("{folder} lists without file ids: {}", error(e));
+                            // Asking costs a trip to the server. Below a drive it costs next to nothing, and there
+                            // can be other file systems mounted in its folders.
+                            if places::drive_kind(&self.root) == DriveKind::Network {
+                                self.no_ids.store(true, Relaxed);
+                            }
+                            class = Class::Full;
+                            continue;
+                        }
+                    }
+                    _ => {}
+                }
+                return Err(error(e).at(at));
+            }
+            first = false;
+            // SAFETY: any `u64` is eight valid bytes, and the slice covers exactly the vector.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), size_of_val(&buffer[..]))
+            };
+            if sink(bytes, class).is_break() {
+                return Ok(());
+            }
+        }
+    }
 }
 
 fn path(at: &Location) -> Result<&LocalPath> {
@@ -315,77 +446,13 @@ impl Backend for LocalBackend {
             let _ = sink(shares);
             return Ok(());
         }
-        // Follows a junction or link, since that is what the person opened.
-        let handle = open(
-            folder,
-            FILE_LIST_DIRECTORY.0 | SYNCHRONIZE.0,
-            FILE_FLAGS_AND_ATTRIBUTES(0),
-        )
-        .map_err(|e| e.at(at))?;
-        let mut buffer = vec![0u64; BUFFER / size_of::<u64>()]; // `u64` for the alignment Windows wants
-        let mut class = if self.no_ids.load(Relaxed) {
-            Class::Full
-        } else {
-            Class::Extended
-        };
-        let mut first = true;
-        loop {
-            cancel.check()?;
-            let info = if class == Class::Extended {
-                FileIdExtdDirectoryInfo
-            } else {
-                FileFullDirectoryInfo
-            };
-            // SAFETY: the buffer is as large as we say, and Windows writes nothing but plain bytes into it.
-            let result = unsafe {
-                GetFileInformationByHandleEx(
-                    HANDLE(handle.as_raw_handle()),
-                    info,
-                    buffer.as_mut_ptr().cast(),
-                    BUFFER as u32,
-                )
-            };
-            if let Err(e) = result {
-                let code = WIN32_ERROR::from_error(&e).unwrap_or_default();
-                match code {
-                    ERROR_NO_MORE_FILES => return Ok(()),
-                    // The root of an empty drive has no `.` to report.
-                    ERROR_FILE_NOT_FOUND if first => return Ok(()),
-                    ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED | ERROR_INVALID_FUNCTION
-                        if first =>
-                    {
-                        // Either it is a file, which can be opened like a folder but not listed, or this file system
-                        // doesn't know the class.
-                        if attributes(&handle).is_ok_and(|(attributes, _)| {
-                            attributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0
-                        }) {
-                            return Err(Error::from_windows(ERROR_DIRECTORY.0).at(at));
-                        }
-                        if class == Class::Extended {
-                            log::debug!("{folder} lists without file ids: {}", error(e));
-                            // Asking costs a trip to the server. Below a drive it costs next to nothing, and there
-                            // can be other file systems mounted in its folders.
-                            if places::drive_kind(&self.root) == DriveKind::Network {
-                                self.no_ids.store(true, Relaxed);
-                            }
-                            class = Class::Full;
-                            continue;
-                        }
-                    }
-                    _ => {}
-                }
-                return Err(error(e).at(at));
-            }
-            first = false;
-            // SAFETY: any `u64` is eight valid bytes, and the slice covers exactly the vector.
-            let bytes = unsafe {
-                std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), size_of_val(&buffer[..]))
-            };
+        self.read_folder(at, &mut Vec::new(), cancel, &mut |bytes, class| {
             let entries = listing::read(bytes, class);
-            if !entries.is_empty() && sink(entries).is_break() {
-                return Ok(());
+            if entries.is_empty() {
+                return ControlFlow::Continue(());
             }
-        }
+            sink(entries)
+        })
     }
 
     fn stat(&self, at: &Location) -> Result<Entry> {
@@ -882,6 +949,43 @@ mod tests {
             }
         }
         assert!(equal > letters.len() + 1500, "{equal}");
+    }
+
+    #[test]
+    fn what_files_take() {
+        let t = Temp::new();
+        let text = "All work and no play makes Jack a dull boy. ".repeat(50_000);
+        for name in ["plain", "lzx", "ntfs"] {
+            fs::write(real(&t.at(name)), &text).unwrap();
+        }
+        fs::hard_link(real(&t.at("plain")), real(&t.at("plain too"))).unwrap();
+        for (how, name) in [(&["/c", "/exe:lzx"][..], "lzx"), (&["/c"], "ntfs")] {
+            // It doesn't know paths that start with `\\?\`, as ours do.
+            let mut compact = std::process::Command::new("compact.exe");
+            let done = compact.args(how).arg(t.temp.path().join(name)).output();
+            assert!(done.unwrap().status.success());
+        }
+        let mut found = Vec::new();
+        let mut take = |entry: Entry, on_disk| {
+            assert_eq!(entry.size, text.len() as u64);
+            found.push((entry.name.display().into_owned(), on_disk, entry.id));
+        };
+        t.disk
+            .list_usage(&t.folder, &mut Vec::new(), &Cancel::new(), &mut take)
+            .unwrap();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        let [
+            (_, lzx, _),
+            (_, ntfs, _),
+            (_, plain, id),
+            (_, again, same_id),
+        ] = found[..]
+        else {
+            panic!("{found:?}")
+        };
+        assert!((1..100_000).contains(&lzx), "{lzx}");
+        assert!((1..1_000_000).contains(&ntfs), "{ntfs}");
+        assert!(plain >= text.len() as u64 && plain == again && id == same_id);
     }
 
     #[test]

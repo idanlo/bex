@@ -36,19 +36,35 @@ pub const EXTENDED_NAME: usize = 88;
 /// All entries in a buffer, without `.` and `..`. Stops at anything that makes no sense.
 pub fn read(buffer: &[u8], class: Class) -> Vec<Entry> {
     let mut entries = Vec::with_capacity(buffer.len() / 160); // about right for names of 30 characters
+    each(buffer, class, &mut |entry, _| entries.push(entry));
+    entries
+}
+
+/// The same one by one, and with the bytes that each item takes on the disk.
+///
+/// `None`: it says that a file takes nothing, but that can't be. Files that Windows compressed for its own `CompactOS`, or
+/// somebody with `compact /exe`, have their content in a stream that isn't counted here.
+pub fn each(buffer: &[u8], class: Class, found: &mut dyn FnMut(Entry, Option<u64>)) {
+    // Files with one of these may really take nothing: sparse, compressed by NTFS, or not on this disk. Folders and links
+    // have no content of their own.
+    const MAYBE_NOTHING: u32 = 0x200 | 0x800 | 0x1000 | 0x4_0000 | 0x40_0000 | 0x10 | 0x400;
     let mut units = Vec::with_capacity(260);
     let mut at = 0;
     while let Some(record) = buffer.get(at..) {
         let Some((next, entry)) = read_one(record, class, &mut units) else {
             break;
         };
-        entries.extend(entry);
+        if let Some(entry) = entry {
+            let allocated = i64_at(record, ALLOCATED).unwrap_or(0).max(0) as u64;
+            let attributes = u32_at(record, ATTRIBUTES).unwrap_or(0);
+            let odd = allocated == 0 && entry.size > 0 && attributes & MAYBE_NOTHING == 0;
+            found(entry, (!odd).then_some(allocated));
+        }
         if next == 0 {
             break;
         }
         at += next;
     }
-    entries
 }
 
 /// A number at an offset in what Windows filled. `None` if it isn't all in there.
@@ -206,6 +222,11 @@ mod tests {
                 entries[1].id.map(FileId::get),
                 (class == Class::Extended).then_some(4)
             );
+            let mut allocated = Vec::new();
+            each(&build(class, &items), class, &mut |_, bytes| {
+                allocated.push(bytes)
+            });
+            assert_eq!(allocated, [Some(4097), Some(78), Some(1)]);
         }
     }
 

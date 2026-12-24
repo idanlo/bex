@@ -55,7 +55,7 @@ use parking_lot::Mutex;
 pub use entries::Slot;
 pub use select::{Selection, SelectionSummary};
 pub use snapshot::{FileType, Item, LoadState, RowCache, ScrollAnchor, Snapshot, Timing};
-pub use view::{Sort, SortBy, ViewOptions};
+pub use view::{Fit, Matcher, Sort, SortBy, ViewOptions};
 
 use crate::{
     backend::{Backend, Backends, Caps, ListPlace},

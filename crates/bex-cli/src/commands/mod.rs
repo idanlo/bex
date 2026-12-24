@@ -1,8 +1,10 @@
 //! The subcommands, one file each.
 
+mod find;
 mod format;
 mod list;
 mod places;
+mod scan;
 mod sortcheck;
 mod stat;
 mod sys;
@@ -14,6 +16,9 @@ pub const COMMANDS: &[Command] = &[
     list::COMMAND,
     stat::COMMAND,
     places::COMMAND,
+    scan::COMMAND,
+    scan::TREEMAP,
+    find::COMMAND,
     sortcheck::COMMAND,
     format::COMMAND,
     sys::COMMAND,

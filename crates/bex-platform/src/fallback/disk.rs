@@ -31,6 +31,37 @@ impl StdDisk {
     pub fn new(root: LocalPath) -> Self {
         Self { root }
     }
+
+    /// Lists a folder and tells for each item how many bytes of the disk it takes: see the one for Windows. Here the
+    /// entries have ids as well, for telling hard links.
+    #[cfg_attr(windows, allow(dead_code))] // `LocalBackend` is another type there
+    pub fn list_usage(
+        &self,
+        at: &Location,
+        _: &mut Vec<u64>,
+        cancel: &Cancel,
+        found: &mut dyn FnMut(Entry, u64),
+    ) -> Result<()> {
+        for item in fs::read_dir(path(at)?.to_path_buf()).map_err(|e| Error::from(e).at(at))? {
+            cancel.check()?;
+            let item = item.map_err(|e| Error::from(e).at(at))?;
+            let Ok(about) = item.metadata() else { continue };
+            let entry = entry(Name::from_os(&item.file_name()), &about);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let id = (about.dev() as u128) << 64 | about.ino() as u128;
+                let id = Some(bex_core::entry::FileId::new(id));
+                found(Entry { id, ..entry }, about.blocks() * 512);
+            }
+            #[cfg(not(unix))]
+            {
+                let size = entry.size;
+                found(entry, size);
+            }
+        }
+        Ok(())
+    }
 }
 
 fn path(at: &Location) -> Result<&LocalPath> {
@@ -229,6 +260,20 @@ mod tests {
             .unwrap();
         assert_eq!(text, "345");
         assert_eq!(disk.volume(&at("a.txt")), disk.volume(&at("not there yet")));
+
+        let mut usage = Vec::new();
+        disk.list_usage(
+            &folder,
+            &mut Vec::new(),
+            &Cancel::new(),
+            &mut |entry, bytes| usage.push((entry, bytes)),
+        )
+        .unwrap();
+        usage.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+        assert_eq!(usage.len(), all.len());
+        assert_eq!(usage[1].0.name, all[1].name);
+        assert!(usage[1].1 >= 10, "takes at least its size");
+        assert_eq!(usage[1].0.id.is_some(), cfg!(unix));
 
         let missing = disk
             .list(&at("nope"), &Cancel::new(), &mut |_| {
