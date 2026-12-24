@@ -12,6 +12,7 @@
 
 pub mod apartment;
 mod bitmap;
+mod connect;
 pub mod events;
 mod icons;
 mod items;
@@ -178,6 +179,18 @@ impl Shell for WindowsShell {
 
     fn reveal_in_explorer(&self, path: LocalPath, reply: Reply<()>) {
         act(reply, move || launch::reveal(&path));
+    }
+
+    fn sign_in(&self, owner: Owner, place: LocalPath, reply: Reply<()>) {
+        act(reply, move || connect::sign_in(owner, &place));
+    }
+
+    fn map_drive(&self, owner: Owner, reply: Reply<()>) {
+        act(reply, move || connect::map_drive(owner));
+    }
+
+    fn disconnect(&self, drive: LocalPath, anyway: bool, reply: Reply<()>) {
+        act(reply, move || connect::disconnect(&drive, anyway));
     }
 
     fn who_uses(&self, files: Vec<LocalPath>, reply: Reply<Vec<String>>) {

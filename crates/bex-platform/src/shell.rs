@@ -130,6 +130,27 @@ pub trait Shell: Send + Sync {
     /// Shows an item in Explorer, for the few things Bex leaves to it.
     fn reveal_in_explorer(&self, path: LocalPath, reply: Reply<()>);
 
+    /// Shows Windows' own window for the user name and the password of a share, and connects to it. For a folder on a
+    /// server, a server, or a drive letter that stands for a share. `Cancelled` if the person closes the window. The
+    /// answer takes as long as the person does.
+    fn sign_in(&self, owner: Owner, place: LocalPath, reply: Reply<()>) {
+        let _ = (owner, place);
+        reply(Err(bex_core::Error::unsupported()));
+    }
+
+    /// Shows Windows' own "Map network drive". `Cancelled` if the person closes it.
+    fn map_drive(&self, owner: Owner, reply: Reply<()>) {
+        let _ = owner;
+        reply(Err(bex_core::Error::unsupported()));
+    }
+
+    /// Disconnects a network drive, so that Windows doesn't connect it again either. Fails while files on it are open,
+    /// unless `anyway`.
+    fn disconnect(&self, drive: LocalPath, anyway: bool, reply: Reply<()>) {
+        let _ = (drive, anyway);
+        reply(Err(bex_core::Error::unsupported()));
+    }
+
     /// Asks which programs have these files open, by their names for people: "PowerPoint". For the text of an `InUse`
     /// error, so ask only after one. Empty if nobody has, or if Windows can't tell: that is the case for folders and
     /// for what other computers do to a share. Windows' own way is the Restart Manager (windows-shell.md, section 8).

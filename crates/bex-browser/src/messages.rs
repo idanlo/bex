@@ -31,6 +31,8 @@ pub(crate) enum Answer {
     GoToDownloads,
     GoHome,
     CopyDetails,
+    SearchSubfolders,
+    SignIn,
     /// A button of [`crate::elsewhere::Trouble`], with its number.
     Elsewhere(&'static str, usize),
 }
@@ -44,6 +46,8 @@ impl Answer {
             Self::GoToDownloads => "Go to Downloads",
             Self::GoHome => "Go home",
             Self::CopyDetails => "Copy details",
+            Self::SearchSubfolders => "Search subfolders",
+            Self::SignIn => "Sign in",
             Self::Elsewhere(name, _) => name,
         }
     }
@@ -73,6 +77,9 @@ pub(crate) fn message(
     search: Option<&str>,
     cx: &App,
 ) -> Option<Message> {
+    if let Some(message) = crate::network::needs_sign_in(listing, cx) {
+        return Some(message);
+    }
     let snapshot = &listing.snapshot;
     match snapshot.state() {
         LoadState::Failed(error) => {
@@ -80,6 +87,15 @@ pub(crate) fn message(
             let theirs = elsewhere::of(at, cx).and_then(|e| e.trouble(error, at, cx));
             let places = Shared::of(cx).places.read(cx);
             return Some(theirs.map_or_else(|| failed(at, error, places), their_words));
+        }
+        LoadState::Loading
+            if snapshot.is_empty() && slow == Slow::Text && listing.tally.is_some() =>
+        {
+            let what = listing.location().title();
+            return Some(Message::new(
+                format!("Still searching “{what}”\u{2026}"),
+                &[Answer::Stop],
+            ));
         }
         LoadState::Loading if snapshot.is_empty() && slow == Slow::Text => {
             let what = waits_for(listing.location());
@@ -89,6 +105,9 @@ pub(crate) fn message(
             ));
         }
         LoadState::Loading => return None,
+        LoadState::Stopped if snapshot.is_empty() && listing.tally.is_some() => {
+            return Some(Message::new("The search was stopped.", &[Answer::TryAgain]));
+        }
         LoadState::Stopped if snapshot.is_empty() => {
             return Some(Message::new("Loading was stopped.", &[Answer::TryAgain]));
         }
@@ -98,10 +117,7 @@ pub(crate) fn message(
         return None;
     }
     if let Some(search) = search {
-        return Some(Message::new(
-            format!("No items match \u{201C}{}\u{201D}.", search.trim()),
-            &[],
-        ));
+        return Some(crate::search::nothing_found(listing, search));
     }
     Some(match snapshot.hidden() {
         0 => Message::new("This folder is empty.", &[]),
@@ -122,7 +138,7 @@ fn their_words(trouble: elsewhere::Trouble) -> Message {
 }
 
 /// The server, the drive or the folder that takes so long.
-fn waits_for(location: &Location) -> String {
+pub(crate) fn waits_for(location: &Location) -> String {
     match location.local() {
         Some(path) => match path.server() {
             Some(server) => format!(r"\\{}", server.display()),
@@ -277,6 +293,11 @@ impl FilesTab {
                 });
             }
             Answer::TryAgain => self.try_again(cx),
+            Answer::SearchSubfolders => {
+                self.scope = bex_workbench::SearchScope::Subfolders;
+                self.search_again(false, cx);
+            }
+            Answer::SignIn => self.sign_in(window, cx),
             Answer::Stop => _ = self.stop_loading(cx),
             Answer::ShowHidden => {
                 AppSettings::update(cx, |settings| settings.show_hidden = true);
@@ -320,6 +341,8 @@ pub(crate) fn status(listing: &Listing, searching: bool, cx: &App) -> Vec<Shared
     };
     match snapshot.state() {
         LoadState::Failed(_) => return Vec::new(),
+        LoadState::Loading if searching => count.push_str(", searching\u{2026}"),
+        _ if crate::search::is_full(listing) => count = format!("First {count}"),
         LoadState::Loading if snapshot.is_empty() => return Vec::new(),
         LoadState::Loading => count.push_str(", loading\u{2026}"),
         LoadState::Partial => count = format!("First {count}, more when you scroll"),

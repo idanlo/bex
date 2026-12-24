@@ -12,6 +12,7 @@ use gpui::{App, Context, MouseDownEvent, MouseUpEvent, Pixels, Point, Window, po
 
 use crate::{
     commands::{command_entries, owner_of, sort_menu, view_menu},
+    network::disconnect_entry,
     shared::Shared,
     tab::{FilesTab, is_archive_file},
     work::Then,
@@ -338,6 +339,8 @@ fn thing_menu(
         ));
         separator(&mut entries);
         entries.push(pin(item, cx));
+        let drives = Shared::of(cx).places.read(cx).drives();
+        entries.extend(disconnect_entry(&item.location, drives));
     } else {
         if Shared::of(cx).quick_look.is_some() {
             entries.extend(command_entries(&["files.quick_look"], scope, cx));
@@ -351,7 +354,7 @@ fn thing_menu(
             "files.copy_path",
             "files.properties",
             "-",
-            // Eject, Disconnect and the name of a drive are in here.
+            // Eject and the name of a drive are in here.
             "files.more_options",
         ],
         scope,
@@ -413,6 +416,9 @@ fn item_menu(
         separator(&mut entries);
     }
     entries.extend(command_entries(&["files.open"], scope, cx));
+    if let Some(item) = single.filter(|_| tab.read(cx).shows_results()) {
+        entries.push(open_file_location(tab, &item.location));
+    }
     if let Some(item) = single {
         if item.entry.kind.is_container() {
             entries.extend(command_entries(

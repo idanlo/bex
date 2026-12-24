@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use bex_core::{dir::Item, entry::Attrs};
+use bex_core::{Location, dir::Item, entry::Attrs};
 use bex_platform::{IconOf, Services};
 use gpui::SharedString;
 
@@ -14,6 +14,8 @@ pub(crate) struct Row {
     pub modified: SharedString,
     pub type_name: SharedString,
     pub size: SharedString,
+    /// Of a search result: the folder it is in.
+    pub folder: SharedString,
     pub icon: IconHandle,
     /// Hidden items are drawn weaker.
     pub hidden: bool,
@@ -36,6 +38,9 @@ impl Row {
     /// What a screen reader says after the name.
     pub fn description(&self) -> SharedString {
         let mut text = self.type_name.to_string();
+        if !self.folder.is_empty() {
+            text = format!("{text}, in {}", self.folder);
+        }
         if !self.size.is_empty() {
             text = format!("{text}, {}", self.size);
         }
@@ -53,6 +58,8 @@ pub(crate) struct Preparing<'a> {
     /// Physical pixels of an icon.
     pub icon_size: u32,
     pub show_extensions: bool,
+    /// For search results: the folder that was searched.
+    pub within: Option<&'a Location>,
 }
 
 impl Preparing<'_> {
@@ -69,6 +76,10 @@ impl Preparing<'_> {
             size: item
                 .size
                 .map(|size| format.size(size).into())
+                .unwrap_or_default(),
+            folder: self
+                .within
+                .map(|top| crate::search::folder_text(item.folder, top))
                 .unwrap_or_default(),
             icon: self.icons.get(icon_of(&item), self.icon_size),
             hidden: item.attrs.contains(Attrs::HIDDEN),

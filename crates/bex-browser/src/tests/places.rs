@@ -138,14 +138,14 @@ fn says(tab: &FilesTab, cx: &gpui::App) -> Option<String> {
 }
 
 impl Fixture {
-    fn message(&mut self) -> Option<String> {
+    fn message_text(&mut self) -> Option<String> {
         self.tab.read_with(&self.cx, says)
     }
 
     fn until_rows(&mut self, names: &[&str]) {
         for _ in 0..2000 {
             self.settle();
-            if self.message().is_none() && self.names() == names {
+            if self.message_text().is_none() && self.names() == names {
                 return;
             }
             std::thread::sleep(Duration::from_millis(2));
@@ -156,12 +156,12 @@ impl Fixture {
     fn until_message(&mut self, text: &str) {
         for _ in 0..2000 {
             self.settle();
-            if self.message().as_deref() == Some(text) {
+            if self.message_text().as_deref() == Some(text) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(2));
         }
-        panic!("{:?} never becomes {text:?}", self.message());
+        panic!("{:?} never becomes {text:?}", self.message_text());
     }
 
     /// The name of what is selected on Home or This PC.
@@ -227,7 +227,7 @@ fn a_stick_that_is_pulled_out(cx: &mut TestAppContext) {
     f.disk.refuse(&at(photos), None);
     drives.set("CE");
     f.until_rows(&["beach.jpg"]);
-    assert_eq!(f.message(), None);
+    assert_eq!(f.message_text(), None);
     f.disk.add_file(&at(r"E:\photos\city.jpg"), vec![]);
     watching.added(photos, "city.jpg");
     f.until_rows(&["beach.jpg", "city.jpg"]);

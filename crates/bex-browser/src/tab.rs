@@ -16,7 +16,8 @@ use bex_settings::{FolderView, NewTab, Settings, perf};
 use bex_ui::{ActiveTheme as _, IconName, IconSource};
 use bex_workbench::{
     Address, AppState, CommandBarLayout, History, HistoryEntry, MenuEntry, NavigateTo, Navigation,
-    OpenIn, SelectedItem, StatusText, TabEvent, TabItem, TabRequest, TabSelection, Workbench,
+    OpenIn, SearchScope, SearchState, SelectedItem, StatusText, TabEvent, TabItem, TabRequest,
+    TabSelection, Workbench,
 };
 use gpui::{
     AnyWindowHandle, App, Context, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels,
@@ -30,7 +31,9 @@ use crate::{
     keys::TypeAhead,
     listing::{Kept, Listing, Opened, Wake, next_wakes},
     messages, mouse,
+    network::Sought,
     rename::Renaming,
+    search::Search,
     shared::Shared,
     tips::Tip,
     work::{Expected, Leaving},
@@ -100,6 +103,12 @@ pub struct FilesTab {
     shown_icon: Option<IconSource>,
     /// What the search box says. Only names with it are shown.
     pub(crate) search: Option<SharedString>,
+    /// Where that is looked for. Stays while the tab goes from folder to folder.
+    pub(crate) scope: SearchScope,
+    /// What was found below the folder is in `listing`, and the folder in here.
+    pub(crate) results: Option<Search>,
+    /// The current place, while it isn't there.
+    pub(crate) sought: Option<Sought>,
     /// Of a row, when it was drawn last.
     pub(crate) row_height: Pixels,
     /// Physical pixels in one of ours, when it was drawn last.
@@ -157,6 +166,7 @@ impl FilesTab {
                     press.only_activates();
                 }
                 tab.look_again(cx);
+                tab.seek_again();
             }
             cx.notify(); // the selection has another colour
         })
@@ -182,6 +192,9 @@ impl FilesTab {
             icon: IconHandle::new(IconName::Folder),
             shown_icon: None,
             search: None,
+            scope: SearchScope::default(),
+            results: None,
+            sought: None,
             row_height: cx.theme().sizes.row_height,
             scale: window.scale_factor(),
             window: window.window_handle(),
@@ -207,11 +220,17 @@ impl FilesTab {
 
     /// Whether what is on the screen is the current place, not the one before.
     pub(crate) fn ready(&self) -> Option<&Listing> {
-        self.listing.as_ref().filter(|_| self.old.is_none())
+        let shows = self.results.is_none() || self.shows_results();
+        self.listing
+            .as_ref()
+            .filter(|_| self.old.is_none() && shows)
     }
 
     pub(crate) fn ready_mut(&mut self) -> Option<&mut Listing> {
-        self.listing.as_mut().filter(|_| self.old.is_none())
+        let shows = self.results.is_none() || self.shows_results();
+        self.listing
+            .as_mut()
+            .filter(|_| self.old.is_none() && shows)
     }
 
     /// The item so many rows below the one with the focus, or above it when negative. From memory, for loading a
@@ -231,6 +250,7 @@ impl FilesTab {
     pub fn go(&mut self, location: Location, select: Option<Name>, cx: &mut Context<Self>) {
         let kept = select.map(Kept::select).unwrap_or_default();
         if location.is_same(self.place()) {
+            self.end_search(cx); // something in the folder itself was found
             match (&mut self.listing, kept.focus.is_some()) {
                 (Some(listing), true) => {
                     listing.restore = Some(kept);
@@ -271,6 +291,10 @@ impl FilesTab {
 
     /// Reads the place again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if let Some(search) = &self.results {
+            search.folder.dir.refresh();
+            return self.search_again(true, cx);
+        }
         if perf::is_on() {
             perf::mark("refresh");
         }
@@ -288,12 +312,21 @@ impl FilesTab {
 
     /// Reads a place that failed or was stopped from the start.
     pub(crate) fn try_again(&mut self, cx: &mut Context<Self>) {
+        if self.results.is_some() {
+            return self.search_again(true, cx);
+        }
         self.leave(cx);
         self.arrive(cx);
     }
 
     /// Remembers how the current place looks.
-    fn leave(&mut self, _: &mut Context<Self>) {
+    fn leave(&mut self, cx: &mut Context<Self>) {
+        if let Some(search) = self.results.take() {
+            // Back leads to the folder, as it was before the search.
+            self.history[self.current].kept = search.folder.keep(self.row_height);
+            search.folder.discard(cx);
+            return;
+        }
         if self.old.is_some() {
             return; // it was never shown, and what was to be restored stays to be restored
         }
@@ -312,6 +345,7 @@ impl FilesTab {
         self.pointer = mouse::Pointer::default();
         (self.expected, self.leaving) = (None, None);
         (self.renaming, self.second_click) = (None, None);
+        self.sought = None;
         self.page.focus_first();
         self.icon = self.place_icon(cx);
         let location = self.place().clone();
@@ -411,7 +445,42 @@ impl FilesTab {
         cx.notify();
     }
 
-    fn drop_old(&mut self, cx: &mut Context<Self>) {
+    /// Follows how long a search takes, as [`load`](Self::load) does for a folder.
+    pub(crate) fn follow_search(&mut self, cx: &mut Context<Self>) {
+        self.slow = Slow::No;
+        self.slowly = Some(cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            executor.timer(OLD_LIST).await;
+            this.update(cx, |tab, cx| {
+                tab.drop_old(cx);
+                cx.notify();
+            })
+            .ok();
+            executor.timer(WAITING_BAR - OLD_LIST).await;
+            this.update(cx, |tab, cx| tab.is_slow(Slow::Bar, cx)).ok();
+            executor.timer(WAITING_TEXT - WAITING_BAR).await;
+            this.update(cx, |tab, cx| tab.is_slow(Slow::Text, cx)).ok();
+        }));
+    }
+
+    /// Nobody waits any more.
+    pub(crate) fn not_slow(&mut self) {
+        (self.slow, self.slowly) = (Slow::No, None);
+    }
+
+    /// Watches the folder again after `stale` was set, if the tab is the current one. Another one does when it is.
+    pub(crate) fn watch_again(&mut self, cx: &mut Context<Self>) {
+        if self.active
+            && let Some(listing) = &mut self.listing
+        {
+            listing.set_active(true, cx);
+        }
+    }
+
+    pub(crate) fn drop_old(&mut self, cx: &mut Context<Self>) {
+        if let Some(search) = &mut self.results {
+            search.folder_shows = false;
+        }
         if let Some(old) = self.old.take() {
             old.discard(cx);
         }
@@ -419,7 +488,9 @@ impl FilesTab {
 
     /// Something arrived from another thread.
     fn woken(&mut self, wakes: &[Wake], cx: &mut Context<Self>) {
-        let Some(listing) = &mut self.listing else {
+        // While results are shown, this is about the folder behind them.
+        let behind = self.results.as_mut().map(|search| &mut search.folder);
+        let Some(listing) = behind.or(self.listing.as_mut()) else {
             return;
         };
         for wake in wakes {
@@ -430,13 +501,24 @@ impl FilesTab {
                     listing.stop_watching();
                 }
                 Wake::Unwatched => listing.is_unwatched(),
-                Wake::Back => listing.refresh(cx),
-                Wake::FurtherUp => listing.wait_further_up(cx),
             }
         }
         if !wakes.contains(&Wake::Snapshot) {
             return;
         }
+        if let Some(search) = &mut self.results {
+            search.folder.take_snapshot(self.row_height);
+            search.folder.name_types(cx);
+            return;
+        }
+        self.arrived(cx);
+    }
+
+    /// Takes over what the list has now.
+    pub(crate) fn arrived(&mut self, cx: &mut Context<Self>) {
+        let Some(listing) = &mut self.listing else {
+            return;
+        };
         let had_rows = !listing.snapshot.is_empty();
         let was_finished = listing.is_finished();
         let moved = listing.take_snapshot(self.row_height);
@@ -469,18 +551,12 @@ impl FilesTab {
         } else if finished && !was_finished {
             cx.emit(TabEvent::Commands); // what can be done here is known now
         }
-        if let Some(listing) = &mut self.listing {
-            match listing.snapshot.state() {
-                LoadState::Failed(error) if error.kind() == ErrorKind::NotFound => {
-                    listing.wait_for_return(cx);
-                }
-                LoadState::Loading | LoadState::Refreshing | LoadState::Failed(_) => {}
-                _ => listing.is_here(),
-            }
-        }
         self.follow_drive(false, cx);
         self.items_left(cx);
         self.items_arrived(cx);
+        if finished {
+            self.seek(cx);
+        }
         cx.emit(TabEvent::Status);
         cx.notify();
     }
@@ -497,13 +573,23 @@ impl FilesTab {
         };
         let again = matches!(error.kind(), ErrorKind::NotFound | ErrorKind::Offline);
         let places = Shared::of(cx).places.read(cx);
-        match crate::places::drive_of(listing.location()) {
-            Some(root) if places.is_missing(&root) => listing.drive_gone = true,
-            // Whatever the error was: that was about the drive that wasn't there.
-            Some(_) if std::mem::take(&mut listing.drive_gone) => listing.refresh(cx),
-            // Another disc, or a card in a reader that is always there.
-            Some(_) if again && changed => listing.refresh(cx),
-            _ => {}
+        let read_again = match crate::places::drive_of(listing.location()) {
+            Some(root) if places.is_missing(&root) => {
+                listing.drive_gone = true;
+                false
+            }
+            // Whatever the error was: that was about the drive that wasn't there. Otherwise another disc, or a card in a
+            // reader that is always there.
+            Some(_) => std::mem::take(&mut listing.drive_gone) || (again && changed),
+            None => false,
+        };
+        if !read_again {
+            return;
+        }
+        if listing.tally.is_some() {
+            self.refresh(cx); // results can't be read again, only searched for
+        } else {
+            listing.refresh(cx);
         }
     }
 
@@ -572,6 +658,15 @@ impl FilesTab {
     }
 
     pub(crate) fn settings_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(search) = &mut self.results {
+            search.folder.rows.clear();
+            let options = view_options(&search.folder.view, None, cx);
+            search.folder.dir.set_view(options);
+            // What is hidden decides which folders are looked into.
+            self.search_again(true, cx);
+            cx.emit(TabEvent::Commands);
+            return;
+        }
         if let Some(listing) = &mut self.listing {
             listing.rows.clear();
             let options = view_options(&listing.view, self.search.as_deref(), cx);
@@ -595,6 +690,15 @@ impl FilesTab {
             return;
         };
         if listing.view == view {
+            return;
+        }
+        if listing.tally.is_some() {
+            // The order of results is not the order of the folder.
+            listing.view = view;
+            let options = view_options(&listing.view, None, cx);
+            listing.dir.set_view(options);
+            cx.emit(TabEvent::Commands);
+            cx.notify();
             return;
         }
         let location = listing.location().clone();
@@ -710,7 +814,7 @@ fn folder_view(location: &Location, cx: &App) -> FolderView {
     }
 }
 
-fn view_options(view: &FolderView, search: Option<&str>, cx: &App) -> ViewOptions {
+pub(crate) fn view_options(view: &FolderView, search: Option<&str>, cx: &App) -> ViewOptions {
     let settings = Shared::of(cx).services.settings.get();
     options_for(view, search, &settings)
 }
@@ -887,15 +991,16 @@ impl TabItem for FilesTab {
     }
 
     fn search(&mut self, query: Option<&str>, _: &mut Window, cx: &mut Context<Self>) {
-        let query = query.filter(|query| !query.trim().is_empty());
-        self.search = query.map(|query| query.to_owned().into());
-        if let Some(listing) = &self.listing {
-            let options = view_options(&listing.view, self.search.as_deref(), cx);
-            listing.dir.set_view(options);
-        }
-        cx.emit(TabEvent::Selection); // on Home the selected thing may not be shown any more
-        cx.emit(TabEvent::Status);
-        cx.notify();
+        self.search_for(query, cx);
+    }
+
+    fn search_state(&self, _: &App) -> SearchState {
+        self.how_it_goes()
+    }
+
+    fn set_search_scope(&mut self, scope: SearchScope, _: &mut Window, cx: &mut Context<Self>) {
+        self.scope = scope;
+        self.search_again(false, cx);
     }
 
     fn save_state(&self, _: &App) -> Option<Value> {
@@ -904,12 +1009,16 @@ impl TabItem for FilesTab {
 
     fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
         self.active = active;
+        if let Some(search) = &mut self.results {
+            search.folder.set_active(active, cx);
+        }
         match &mut self.listing {
             Some(listing) => listing.set_active(active, cx),
             None if active => self.load(cx),
             None => {}
         }
         if active {
+            self.seek_again();
             cx.notify();
         } else {
             self.drop_old(cx);

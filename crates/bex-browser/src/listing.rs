@@ -11,10 +11,9 @@ use std::{
 use bex_core::{
     Location, Name,
     dir::{
-        Dir, DirEngine, LoadState, Notice, RowCache, ScrollAnchor, Selection, Snapshot,
-        ViewOptions, WeakDir,
+        Dir, DirEngine, LoadState, RowCache, ScrollAnchor, Selection, Snapshot, ViewOptions,
+        WeakDir,
     },
-    path::LocalPath,
 };
 use bex_platform::{Registration, WatchEvent, Watcher};
 use bex_settings::FolderView;
@@ -26,7 +25,7 @@ use gpui::{
     App, AppContext as _, Pixels, ScrollStrategy, Task, UniformListScrollHandle, point, px,
 };
 
-use crate::{rows::Row, shared::Shared};
+use crate::{rows::Row, search::Tally, shared::Shared};
 
 /// Rows whose texts and icons are kept ready. A few screens.
 const PREPARED: usize = 600;
@@ -42,10 +41,6 @@ pub(crate) enum Wake {
     Missed,
     /// The folder can't be watched any more.
     Unwatched,
-    /// Something with the name of a folder that is gone has appeared where it was.
-    Back,
-    /// The folder that this one was in is gone as well.
-    FurtherUp,
 }
 
 /// What of a folder is remembered in the history: enough to come back to the same view.
@@ -129,12 +124,6 @@ impl Opened {
     }
 }
 
-/// Where a folder that is gone would come back: the nearest folder above it that is still there.
-struct Near {
-    folder: LocalPath,
-    _watch: Registration,
-}
-
 pub(crate) struct Listing {
     pub dir: Dir,
     pub snapshot: Arc<Snapshot>,
@@ -157,10 +146,11 @@ pub(crate) struct Listing {
     watch: Option<Registration>,
     /// Watching was tried again, together with reading the folder.
     tried_again: bool,
-    near: Option<Near>,
     /// Its drive was not among the drives. It is read again when that one is back.
     pub drive_gone: bool,
     pub task: Option<Task<()>>,
+    /// These are the results of a search, and not what is in one folder.
+    pub tally: Option<Arc<Tally>>,
 }
 
 impl Listing {
@@ -193,11 +183,43 @@ impl Listing {
             watching,
             watch,
             tried_again: false,
-            near: None,
             drive_gone: false,
             task: None,
+            tally: None,
         };
         (listing, wakes)
+    }
+
+    /// The list for the results of a search, which somebody else finds. `wake` is what its directory wakes.
+    pub fn found(
+        dir: Dir,
+        view: FolderView,
+        tally: Arc<Tally>,
+        wake: UnboundedSender<Wake>,
+    ) -> Self {
+        Self {
+            snapshot: dir.snapshot(),
+            dir,
+            selection: Rc::default(),
+            rows: RowCache::new(PREPARED),
+            scroll: UniformListScrollHandle::new(),
+            view,
+            fresh: true,
+            restore: None,
+            unwatched: false,
+            stale: false,
+            types_asked: 0,
+            tried_again: false,
+            drive_gone: false,
+            watching: Arc::new(Watching {
+                dir: OnceLock::new(),
+                active: AtomicBool::new(true),
+                wake,
+            }),
+            watch: None,
+            task: None,
+            tally: Some(tally),
+        }
     }
 
     pub fn location(&self) -> &Location {
@@ -240,67 +262,6 @@ impl Listing {
         if !std::mem::take(&mut self.tried_again) {
             self.dir.refresh();
         }
-    }
-
-    /// The folder is gone. Watches the one it was in, so that the list returns together with the folder.
-    pub fn wait_for_return(&mut self, cx: &App) {
-        if self.near.is_none()
-            && let Location::Local(path) = self.location()
-            && let Some(parent) = path.parent()
-            && !parent.is_server()
-        {
-            self.watch_near(parent, cx);
-        }
-    }
-
-    /// The folder that was watched for its return is gone too.
-    pub fn wait_further_up(&mut self, cx: &App) {
-        let parent = self.near.take().and_then(|near| near.folder.parent());
-        if let Some(parent) = parent.filter(|parent| !parent.is_server()) {
-            self.watch_near(parent, cx);
-        }
-    }
-
-    /// It is back, or it never was away.
-    pub fn is_here(&mut self) {
-        self.near = None;
-    }
-
-    fn watch_near(&mut self, folder: LocalPath, cx: &App) {
-        let Location::Local(path) = self.location() else {
-            return;
-        };
-        // The next step on the way down to the folder that is gone.
-        let below = folder.components().count();
-        let Some(name) = path.components().nth(below).map(|name| name.to_name()) else {
-            return;
-        };
-        let wake = self.watching.wake.clone();
-        let on_event = move |event| {
-            let is_it = |notice: &Notice| match notice {
-                Notice::Added(there) | Notice::Renamed { to: there, .. } => {
-                    there.as_ref().eq_ignore_case(name.as_ref())
-                }
-                Notice::Rescan => true,
-                Notice::Modified(_) | Notice::Removed(_) => false,
-            };
-            match event {
-                WatchEvent::Changed(notices) if notices.iter().any(is_it) => {
-                    wake.unbounded_send(Wake::Back).ok();
-                }
-                WatchEvent::Changed(_) => {}
-                WatchEvent::Gone => _ = wake.unbounded_send(Wake::FurtherUp),
-            }
-        };
-        let watcher = &Shared::of(cx).services.platform.watcher;
-        self.near = watcher
-            .watch(&folder, Box::new(on_event))
-            .inspect_err(|error| log::debug!("{} is not watched: {error}", folder.display()))
-            .ok()
-            .map(|watch| Near {
-                folder,
-                _watch: watch,
-            });
     }
 
     /// The folder changed while nobody looked, or can't be watched any more.

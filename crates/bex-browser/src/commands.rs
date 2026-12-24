@@ -119,7 +119,7 @@ fn in_folder(scope: &CommandScope, cx: &App) -> Availability {
 
 /// Something is selected, in a folder where things can be changed.
 pub(crate) fn can_change(scope: &CommandScope, cx: &App) -> Availability {
-    if can_add(scope, cx) == Availability::Enabled {
+    if tab_of(scope).is_some_and(|tab| tab.read(cx).changeable().is_some()) {
         has_selection(scope, cx)
     } else {
         Availability::Disabled
@@ -489,7 +489,11 @@ impl FilesTab {
 
     /// Esc: the first of these that applies (ux-spec.md, section 2).
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.cancel_marquee(cx) || self.stop_loading(cx) || self.cancel_cut(window, cx) {
+        if self.cancel_marquee(cx)
+            || self.end_search(cx)
+            || self.stop_loading(cx)
+            || self.cancel_cut(window, cx)
+        {
             return;
         }
         self.typed.forget();
