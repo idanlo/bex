@@ -3,10 +3,16 @@
 //! hayro's cache of fonts and glyphs borrows the document and can't move between threads, so one thread owns both.
 //! It ends a few seconds after its last page and takes everything with it but the file's bytes; the next page opens
 //! the document again, which takes a millisecond for a small file and about ten for one of 700 pages.
+//!
+//! Between two things it draws, the thread looks whether anybody still wants the page and how much memory it holds. It
+//! can't look while it unpacks one picture or makes the pixels at the end, so threads that are busy with a page nobody
+//! wants are counted, and no page is started while there are [`MOST_LEFT`].
 
 use std::{
+    cell::RefCell,
     collections::VecDeque,
-    panic::{AssertUnwindSafe, catch_unwind},
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
@@ -18,13 +24,13 @@ use std::{
 
 use bex_core::worker::IDLE;
 use hayro::{
-    RenderCache,
+    RenderCache, WatchFn,
     hayro_interpret::{InterpreterCache, InterpreterSettings, TransformExt},
     hayro_syntax::{
         LoadPdfError, Pdf,
         object::{
             Array, Dict, Name, Object,
-            dict::keys::{ANNOTS, AP, F, PARENT, SUBTYPE, V},
+            dict::keys::{ANNOTS, AP, CONTENTS, F, PARENT, SUBTYPE, V},
         },
         page::Page,
     },
@@ -38,10 +44,20 @@ use crate::api::{Bitmap, Cancel, Fail, Part};
 
 /// Drawing recurses into forms inside forms. The address space is only reserved, not used.
 const STACK: usize = 16 << 20;
-/// hayro can't be stopped inside a page. Whoever waits gives up after this; the thread goes on until it is done.
+/// Whoever waits gives up after this.
 const PATIENCE: Duration = Duration::from_secs(30);
-/// hayro keeps the unpacked instructions of every page it has drawn. Past this much we start afresh.
-const UNPACKED: usize = 48 << 20;
+/// How long to wait for a thread that is busy with a page nobody wants any more.
+const COURTESY: Duration = Duration::from_secs(2);
+/// How many such threads there may be.
+const MOST_LEFT: usize = 2;
+/// hayro keeps the unpacked instructions of every page it has drawn, and the glyphs. Past this much we start afresh.
+const KEPT: usize = 64 << 20;
+/// The most that drawing one page may hold at a time, as hayro estimates it. Large pages are painted in between and
+/// stay far below; this is for files made to use up memory, and for vast drawings inside one transparency group.
+const MOST_HELD: usize = 1 << 30;
+
+/// Threads that are busy with a page nobody wants, in all documents.
+static LEFT: AtomicUsize = AtomicUsize::new(0);
 
 pub struct Document(Arc<Shared>);
 
@@ -52,8 +68,8 @@ struct Shared {
     wake: Condvar,
     /// For each page, whether drawing it left something out.
     left_out: Box<[AtomicBool]>,
-    /// Bytes of unpacked page instructions the thread holds, for the cache's accounting.
-    unpacked: AtomicUsize,
+    /// Bytes of unpacked page instructions and glyphs the thread holds, for the cache's accounting.
+    kept: AtomicUsize,
 }
 
 #[derive(Default)]
@@ -63,12 +79,79 @@ struct State {
     closed: bool,
     /// The document as [`Document::open`] opened it, until the thread takes it.
     opened: Option<Pdf>,
+    /// What the thread is doing.
+    now: Option<Arc<Ticket>>,
 }
 
 struct Job {
     page: usize,
-    cancel: Cancel,
+    ticket: Arc<Ticket>,
     what: What,
+}
+
+/// What the one who waits for a job and the thread know of each other.
+struct Ticket {
+    cancel: Cancel,
+    /// Set by the one who waits when leaving, for whatever reason.
+    left: AtomicBool,
+    phase: Mutex<Phase>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Phase {
+    Waiting,
+    Running,
+    /// Running, and counted in [`LEFT`].
+    Left(Instant),
+    Done,
+}
+
+impl Ticket {
+    fn new(cancel: &Cancel) -> Arc<Self> {
+        Arc::new(Self {
+            cancel: cancel.clone(),
+            left: AtomicBool::new(false),
+            phase: Mutex::new(Phase::Waiting),
+        })
+    }
+
+    /// Whether nobody waits for this any more.
+    fn is_over(&self) -> bool {
+        self.left.load(Relaxed) || self.cancel.is_cancelled()
+    }
+
+    fn start(&self) {
+        *self.phase.lock() = Phase::Running;
+    }
+
+    fn done(&self) {
+        let before = std::mem::replace(&mut *self.phase.lock(), Phase::Done);
+        if let Phase::Left(_) = before {
+            LEFT.fetch_sub(1, Relaxed);
+        }
+    }
+
+    fn leave(&self) {
+        self.left.store(true, Relaxed);
+        let mut phase = self.phase.lock();
+        if *phase == Phase::Running {
+            *phase = Phase::Left(Instant::now());
+            LEFT.fetch_add(1, Relaxed);
+        }
+    }
+
+    /// Whether the thread has been at this for a while although nobody wants it.
+    fn is_stuck(&self) -> bool {
+        matches!(*self.phase.lock(), Phase::Left(since) if since.elapsed() > COURTESY)
+    }
+}
+
+/// Why the thread stopped in the middle of a page. Thrown through hayro as a panic that isn't reported as one.
+enum Stop {
+    /// Nobody waits.
+    Left,
+    /// It would take too much memory.
+    Memory,
 }
 
 enum What {
@@ -93,7 +176,7 @@ impl Document {
             }),
             wake: Condvar::new(),
             left_out: (0..pages).map(|_| AtomicBool::new(false)).collect(),
-            unpacked: AtomicUsize::new(0),
+            kept: AtomicUsize::new(0),
         })))
     }
 
@@ -121,7 +204,7 @@ impl Document {
     }
 
     pub fn byte_len(&self) -> usize {
-        self.0.unpacked.load(Relaxed)
+        self.0.kept.load(Relaxed)
     }
 
     fn ask<T>(
@@ -130,14 +213,29 @@ impl Document {
         cancel: &Cancel,
         what: impl FnOnce(SyncSender<Result<T, Fail>>) -> What,
     ) -> Result<T, Fail> {
+        let since = Instant::now();
+        while LEFT.load(Relaxed) >= MOST_LEFT {
+            if cancel.is_cancelled() {
+                return Err(Fail::Cancelled);
+            }
+            if since.elapsed() > COURTESY {
+                return Err(Fail::Blocked("time"));
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
         // Room for the answer, so that the thread never waits for somebody who has left.
         let (reply, answer) = sync_channel(1);
+        let ticket = Ticket::new(cancel);
         self.0.post(Job {
             page,
-            cancel: cancel.clone(),
+            ticket: ticket.clone(),
             what: what(reply),
         })?;
-        wait(&answer, cancel)
+        let stuck = || {
+            let now = self.0.state.lock().now.clone();
+            now.is_some_and(|now| now.is_stuck())
+        };
+        wait_unless(&answer, cancel, stuck).inspect_err(|_| ticket.leave())
     }
 }
 
@@ -152,14 +250,24 @@ impl Drop for Document {
 }
 
 /// Waits for an answer that can't be hurried, but not for longer than somebody wants it.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn wait<T>(answer: &Receiver<Result<T, Fail>>, cancel: &Cancel) -> Result<T, Fail> {
+    wait_unless(answer, cancel, || false)
+}
+
+/// The same, and gives up at once when `hopeless`.
+fn wait_unless<T>(
+    answer: &Receiver<Result<T, Fail>>,
+    cancel: &Cancel,
+    hopeless: impl Fn() -> bool,
+) -> Result<T, Fail> {
     let start = Instant::now();
     loop {
         match answer.recv_timeout(Duration::from_millis(10)) {
             Ok(answer) => return answer,
             Err(_) if cancel.is_cancelled() => return Err(Fail::Cancelled),
             Err(RecvTimeoutError::Disconnected) => return Err(Fail::Damaged),
-            Err(RecvTimeoutError::Timeout) if start.elapsed() > PATIENCE => {
+            Err(RecvTimeoutError::Timeout) if start.elapsed() > PATIENCE || hopeless() => {
                 return Err(Fail::Blocked("time"));
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -199,12 +307,15 @@ impl Shared {
     /// The next job somebody still wants, pages before text. `None` when it is time to end.
     fn next(&self) -> Option<Job> {
         let mut state = self.state.lock();
+        state.now = None;
         let until = Instant::now() + IDLE;
         loop {
-            state.jobs.retain(|job| !job.cancel.is_cancelled());
+            state.jobs.retain(|job| !job.ticket.is_over());
             let drawing = |job: &Job| matches!(job.what, What::Draw(..));
             let first = state.jobs.iter().position(drawing).unwrap_or(0);
             if let Some(job) = state.jobs.remove(first) {
+                job.ticket.start();
+                state.now = Some(job.ticket.clone());
                 return Some(job);
             }
             if state.closed || Instant::now() >= until {
@@ -231,7 +342,7 @@ impl Shared {
                 }
             };
             let more = self.serve(&pdf);
-            self.unpacked.store(0, Relaxed);
+            self.kept.store(0, Relaxed);
             if !more {
                 return;
             }
@@ -242,9 +353,9 @@ impl Shared {
     fn serve(&self, pdf: &Pdf) -> bool {
         let pages = pdf.pages();
         let incomplete = Arc::new(AtomicBool::new(false));
-        let no_font = Arc::new(AtomicBool::new(false));
+        let missing = Arc::new(fonts::Missing::default());
         let settings = InterpreterSettings {
-            font_resolver: fonts::resolver(no_font.clone()),
+            font_resolver: fonts::resolver(missing.clone()),
             warning_sink: {
                 let incomplete = incomplete.clone();
                 Arc::new(move |warning| {
@@ -254,40 +365,70 @@ impl Shared {
             },
             ..Default::default()
         };
-        let cache = RenderCache::new();
+        let current: Rc<RefCell<Option<Arc<Ticket>>>> = Rc::default();
+        let watch: WatchFn = {
+            let current = current.clone();
+            Rc::new(move |held| {
+                if held > MOST_HELD {
+                    resume_unwind(Box::new(Stop::Memory));
+                }
+                if current.borrow().as_ref().is_some_and(|it| it.is_over()) {
+                    resume_unwind(Box::new(Stop::Left));
+                }
+            })
+        };
+        let mut cache = RenderCache::new();
+        cache.bounds.watch = Some(watch.clone());
         let mut text_cache = None;
         let mut unpacked = 0;
         while let Some(job) = self.next() {
             let Some(page) = pages.get(job.page) else {
+                job.ticket.done();
                 continue; // dropping the job answers it
             };
             incomplete.store(false, Relaxed);
+            current.replace(Some(job.ticket.clone()));
             let done = catch_unwind(AssertUnwindSafe(|| match &job.what {
                 What::Draw(part, reply) => {
-                    let bitmap = draw(page, *part, &cache, &settings);
-                    // A missing font is only asked for once, so it counts for every page after that.
-                    if incomplete.load(Relaxed) || no_font.load(Relaxed) || leaves_annotations(page)
-                    {
+                    let bitmap = draw(page, *part, &cache, &settings, &watch);
+                    let left_out = incomplete.load(Relaxed)
+                        || missing.on_page(page)
+                        || leaves_annotations(page)
+                        || page.raw().contains_key(CONTENTS) && page.page_stream().is_none();
+                    if left_out {
                         self.left_out[job.page].store(true, Relaxed);
                     }
                     _ = reply.send(bitmap.ok_or(Fail::Damaged));
                 }
                 What::Text(reply) => {
                     let cache = text_cache.get_or_insert_with(InterpreterCache::new);
-                    _ = reply.send(Ok(text::extract(page, cache, &settings)));
+                    let text = text::extract(page, cache, &settings, watch.clone());
+                    _ = reply.send(Ok(text));
                 }
             }));
-            if done.is_err() {
-                log::warn!("pdf: page {} can't be drawn", job.page + 1);
-                match &job.what {
-                    What::Draw(_, reply) => _ = reply.try_send(Err(Fail::Damaged)),
-                    What::Text(reply) => _ = reply.try_send(Err(Fail::Damaged)),
+            job.ticket.done();
+            if let Err(thrown) = done {
+                let stop = thrown.downcast::<Stop>().ok();
+                let fail = match stop.as_deref() {
+                    Some(Stop::Left) => Fail::Cancelled,
+                    Some(Stop::Memory) => Fail::Blocked("limit"),
+                    None => Fail::Damaged,
+                };
+                if !matches!(fail, Fail::Cancelled) {
+                    log::warn!("pdf: page {} can't be drawn: {fail}", job.page + 1);
                 }
-                return true; // the cache may be in any state
+                match &job.what {
+                    What::Draw(_, reply) => _ = reply.try_send(Err(fail)),
+                    What::Text(reply) => _ = reply.try_send(Err(fail)),
+                }
+                if stop.is_none() {
+                    return true; // the cache may be in any state
+                }
             }
             unpacked += page.page_stream().map_or(0, <[u8]>::len);
-            self.unpacked.store(unpacked, Relaxed);
-            if unpacked > UNPACKED {
+            let kept = unpacked + cache.byte_len();
+            self.kept.store(kept, Relaxed);
+            if kept > KEPT {
                 return true;
             }
         }
@@ -348,6 +489,7 @@ fn draw<'a>(
     part: Part,
     cache: &RenderCache<'a>,
     settings: &InterpreterSettings,
+    watch: &WatchFn,
 ) -> Option<Bitmap> {
     let (width, height) = page.render_dimensions();
     let place = Affine::translate((-f64::from(part.at.0), -f64::from(part.at.1)))
@@ -373,6 +515,7 @@ fn draw<'a>(
         place,
     );
     context.flush();
+    watch(0);
     let mut pixels = vello_cpu::Pixmap::new(part.size.0, part.size.1);
     context.render_with(
         &mut pixels,

@@ -166,6 +166,7 @@ impl Painter {
             metafiles: self.metafiles,
             target,
             base: Matrix::scale(scale.0, scale.1),
+            placed: Matrix::IDENTITY,
             scale: scale.0.max(scale.1),
             simplified: false,
             shadow_budget: canvas::SHADOW_BUDGET,
@@ -187,10 +188,7 @@ impl Painter {
 
 impl Measure for Painter {
     fn measure(&self, body: &TextBody, width: f32) -> (f32, f32) {
-        self.tools
-            .type_
-            .set(body, width)
-            .map_or((0.0, 0.0), |text| (text.width, text.height))
+        self.tools.type_.measure(body, width).unwrap_or_default()
     }
 }
 

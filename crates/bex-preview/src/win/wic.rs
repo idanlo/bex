@@ -12,7 +12,7 @@ use windows::{
         Graphics::Imaging::*,
         System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
     },
-    core::{GUID, Interface, w},
+    core::{GUID, Interface, PCWSTR, w},
 };
 
 use super::stream::{self, ReadError};
@@ -115,6 +115,48 @@ fn orientation(decoder: &IWICBitmapDecoder, frame: &IWICBitmapFrameDecode) -> u1
     value.ok().and_then(|v| u16::try_from(&v).ok()).unwrap_or(1)
 }
 
+/// Where a frame belongs in the picture that people see.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Place {
+    canvas: (u32, u32),
+    at: (u32, u32),
+}
+
+/// Frames of a GIF have only the part that changes, the first one too, and may lie anywhere on its canvas. `None` for
+/// everything else, and where the file says nothing of use.
+fn place(
+    decoder: &IWICBitmapDecoder,
+    frame: &IWICBitmapFrameDecode,
+    size: (u32, u32),
+) -> Option<Place> {
+    // SAFETY: calls without arguments, and one with a constant name and a place for the value that lives until it
+    // returns.
+    let (canvas, frame) = unsafe {
+        if decoder.GetContainerFormat().ok()? != GUID_ContainerFormatGif {
+            return None;
+        }
+        (
+            decoder.GetMetadataQueryReader().ok()?,
+            frame.GetMetadataQueryReader().ok()?,
+        )
+    };
+    let number = |reader: &IWICMetadataQueryReader, name: PCWSTR| {
+        let mut value = Default::default();
+        // SAFETY: as above.
+        unsafe { reader.GetMetadataByName(name, &mut value) }.ok()?;
+        u16::try_from(&value).ok().map(u32::from)
+    };
+    let at = (
+        number(&frame, w!("/imgdesc/Left"))?,
+        number(&frame, w!("/imgdesc/Top"))?,
+    );
+    let width = number(&canvas, w!("/logscrdesc/Width"))?;
+    let height = number(&canvas, w!("/logscrdesc/Height"))?;
+    // A frame that reaches over the edge makes the canvas larger, as in browsers.
+    let canvas = (width.max(at.0 + size.0), height.max(at.1 + size.1));
+    (canvas != size && check_size(canvas).is_ok()).then_some(Place { canvas, at })
+}
+
 /// Whether pixels of a format can be see-through.
 fn has_alpha(factory: &IWICImagingFactory, format: &GUID) -> bool {
     // SAFETY: a call that only reads the id and gives back an object.
@@ -144,6 +186,16 @@ fn best_size(decoder: &IWICBitmapDecoder, count: u32, px: (u32, u32)) -> u32 {
         .map_or(0, |(i, _)| i)
 }
 
+/// Where a stretch of `len` from `from` ends up when a side of `all` becomes `to` long: where it starts, and how long it
+/// is. Never empty, and never outside.
+fn shrink(from: u32, len: u32, all: u32, to: u32) -> (u32, u32) {
+    let scale = f64::from(to) / f64::from(all.max(1));
+    let edge = |at: u32| (f64::from(at) * scale).round() as u32;
+    let start = edge(from).min(to.saturating_sub(1));
+    let end = edge(from + len).clamp(start + 1, to.max(start + 1));
+    (start, end - start)
+}
+
 /// Decodes one frame to fit into `px`, upright, as straight BGRA.
 pub fn decode(
     source: &Arc<dyn ByteSource>,
@@ -154,7 +206,8 @@ pub fn decode(
     let (factory, decoder, problems) = open(source, cancel)?;
     let fail = |e| problems.fail(e);
     // SAFETY: calls on objects that live to the end of this function, with buffers and structures that outlive each
-    // call. The rectangle stays inside the picture and the buffer has `stride * rows` bytes for it.
+    // call. The rectangle stays inside the picture, and the buffer has a stride for each of its rows but the last, which
+    // needs only its own width.
     unsafe {
         let count = decoder.GetFrameCount().map_err(fail)?;
         let icon = decoder.GetContainerFormat().map_err(fail)? == GUID_ContainerFormatIco;
@@ -171,7 +224,14 @@ pub fn decode(
         check_size(natural)?;
         let orientation = orientation(&decoder, &frame);
         let px = if orientation >= 5 { (px.1, px.0) } else { px };
-        let (width, height) = fit(natural, px);
+        let place = place(&decoder, &frame, natural).unwrap_or(Place {
+            canvas: natural,
+            at: (0, 0),
+        });
+        // All of the picture, and in it the part that the frame has.
+        let (all_width, all_height) = fit(place.canvas, px);
+        let (left, width) = shrink(place.at.0, natural.0, place.canvas.0, all_width);
+        let (top, height) = shrink(place.at.1, natural.1, place.canvas.1, all_height);
 
         let mut picture: IWICBitmapSource = frame.cast().map_err(fail)?;
         if (width, height) != natural {
@@ -191,21 +251,27 @@ pub fn decode(
         let picture =
             WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGRA, &picture).map_err(fail)?;
 
-        let stride = width * 4;
-        let mut pixels = vec![0; stride as usize * height as usize];
+        let stride = all_width as usize * 4;
+        let mut pixels = vec![0; stride * all_height as usize];
         // In strips, so that a decode nobody waits for any more ends early.
         const ROWS: u32 = 64;
-        for (i, strip) in pixels.chunks_mut((stride * ROWS) as usize).enumerate() {
+        for row in (0..height).step_by(ROWS as usize) {
             cancel.check()?;
+            let rows = ROWS.min(height - row);
+            let from = (top + row) as usize * stride + left as usize * 4;
+            let strip = &mut pixels[from..][..stride * (rows - 1) as usize + width as usize * 4];
             let part = WICRect {
                 X: 0,
-                Y: (i as u32 * ROWS) as i32,
+                Y: row as i32,
                 Width: width as i32,
-                Height: (strip.len() as u32 / stride) as i32,
+                Height: rows as i32,
             };
-            picture.CopyPixels(&part, stride, strip).map_err(fail)?;
+            picture
+                .CopyPixels(&part, stride as u32, strip)
+                .map_err(fail)?;
         }
-        let bitmap = upright((width, height), pixels, orientation).ok_or(Fail::Damaged)?;
+        let size = (all_width, all_height);
+        let bitmap = upright(size, pixels, orientation).ok_or(Fail::Damaged)?;
         Ok(Decoded { bitmap })
     }
 }
@@ -224,7 +290,8 @@ pub fn header(source: &Arc<dyn ByteSource>, cancel: &Cancel) -> Result<Header, F
             0
         };
         let frame = decoder.GetFrame(largest).map_err(fail)?;
-        let (w, h) = size(&frame).map_err(fail)?;
+        let own = size(&frame).map_err(fail)?;
+        let (w, h) = place(&decoder, &frame, own).map_or(own, |place| place.canvas);
         let turned = orientation(&decoder, &frame) >= 5;
         Ok(Header {
             size: if turned { (h, w) } else { (w, h) },
@@ -262,4 +329,25 @@ pub fn page_sizes(
         }
     };
     (0..count).map(page).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parts_of_a_canvas() {
+        assert_eq!(shrink(0, 640, 640, 200), (0, 200));
+        assert_eq!(shrink(50, 40, 100, 100), (50, 40));
+        assert_eq!(shrink(50, 40, 100, 50), (25, 20));
+        // Too small to see, but there.
+        assert_eq!(shrink(999, 1, 1000, 10), (9, 1));
+        assert_eq!(shrink(3, 1, 1000, 1), (0, 1));
+        for (from, len) in [(0, 7), (1, 6), (3, 3), (6, 1)] {
+            for to in 1..9 {
+                let (start, long) = shrink(from, len, 7, to);
+                assert!(long > 0 && start + long <= to, "{from} {len} {to}");
+            }
+        }
+    }
 }

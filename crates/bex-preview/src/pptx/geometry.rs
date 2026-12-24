@@ -78,6 +78,23 @@ impl Matrix {
         }
     }
 
+    /// The way back. `None` if this squeezes everything into a line.
+    pub fn inverse(self) -> Option<Matrix> {
+        let area = self.a * self.d - self.b * self.c;
+        if !area.is_normal() {
+            return None;
+        }
+        let turned = Matrix {
+            a: self.d / area,
+            b: -self.b / area,
+            c: -self.c / area,
+            d: self.a / area,
+            e: 0.0,
+            f: 0.0,
+        };
+        Some(Matrix::translate(-self.e, -self.f).then(turned))
+    }
+
     pub fn apply(self, (x, y): Point) -> Point {
         (
             self.a * x + self.c * y + self.e,
@@ -846,6 +863,13 @@ mod tests {
                     assert!(b.width() > 20.0 || b.height() > 20.0, "{name}: {b:?}");
                 }
                 assert!(shape.text.r >= shape.text.l && shape.text.b >= shape.text.t);
+                if w > 0.0 && h > 0.0 {
+                    let room = (shape.text.width(), shape.text.height());
+                    assert!(
+                        room.0 > 5.0 && room.1 > 5.0,
+                        "{name}: no room for text: {room:?}"
+                    );
+                }
             }
             count += 1;
         }
@@ -946,6 +970,12 @@ mod tests {
 
     #[test]
     fn matrices() {
+        let turned = Matrix::scale(2.0, -3.0)
+            .then(Matrix::rotate(30.0))
+            .then(Matrix::translate(5.0, 7.0));
+        let back = turned.inverse().unwrap().apply(turned.apply((11.0, 13.0)));
+        assert!((back.0 - 11.0).abs() < 1e-3 && (back.1 - 13.0).abs() < 1e-3);
+        assert_eq!(Matrix::scale(0.0, 1.0).inverse(), None);
         let m = Matrix::translate(-5.0, -5.0)
             .then(Matrix::rotate(90.0))
             .then(Matrix::translate(5.0, 5.0));

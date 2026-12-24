@@ -43,7 +43,7 @@ mod rules;
 mod session;
 mod shown;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use bex_core::Backends;
 use bex_platform::Thumbnails;
@@ -94,8 +94,12 @@ impl Env {
 pub struct View<'a, P> {
     /// The item that is selected. Its name, icon, size and date are always right, whatever `preview` shows.
     pub item: Option<&'a Item>,
-    /// The content. Of the item before for a moment: see [`State::Previous`].
+    /// The content. **Not always of `item`**: see [`State::Previous`].
     pub preview: Option<&'a Preview<P>>,
+    /// The item that `preview` shows, if there is one: `item`, or with [`State::Previous`] one from before.
+    pub preview_of: Option<&'a Item>,
+    /// With [`State::Previous`], for how long the item in `preview_of` has not been selected any more.
+    pub outdated: Option<Duration>,
     /// Facts about the item that the list doesn't have.
     pub facts: &'a [Fact],
     /// How far things are.
@@ -111,7 +115,11 @@ pub enum State {
     Waiting,
     /// The same for a while now: a spinner is in order.
     Slow,
-    /// `preview` is still the one of the item before, so that nothing flickers.
+    /// `preview` is still one from before, so that nothing flickers: of the item in [`View::preview_of`].
+    ///
+    /// After a single press it goes within a tenth of a second. **While a key is held it stays for as long as that
+    /// takes** and nothing better comes by, because every new item gets its moment: after seconds it is far from what
+    /// is selected. [`View::outdated`] says how old it is, for the pane to dim it or to go over to the item's icon.
     Previous,
     /// `preview` is of this item, but something better is coming.
     Loading,

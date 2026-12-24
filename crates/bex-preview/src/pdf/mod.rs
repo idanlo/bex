@@ -9,7 +9,10 @@
 //!
 //! hayro is asked first because its slowest first page took 16 ms where the system's took 48 to 1,587
 //! (docs/research/preview.md, section 4). The system's renderer is started only for a page hayro got wrong, a file
-//! hayro can't read, and files too large to hold in memory.
+//! hayro can't read, and files that would take long to read whole or don't fit in memory. A page that hayro gave up
+//! because it takes too much memory is not handed on: the system has no limit that we could set.
+//!
+//! hayro is a patched copy, with limits on memory and a way to stop it: `third_party/hayro.md`.
 
 mod fonts;
 mod render;
@@ -19,7 +22,10 @@ mod win;
 
 pub(crate) use text::is_rtl;
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering::Relaxed},
+};
 
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError};
 use parking_lot::Mutex;
@@ -31,6 +37,8 @@ use crate::api::{
 
 /// hayro wants the whole file in memory, so larger ones go to the system, which reads what it needs.
 const IN_MEMORY: u64 = 128 << 20;
+/// The same for files on a share, where reading 128 MB takes seconds before the first page shows.
+const IN_MEMORY_SHARE: u64 = 16 << 20;
 /// The same for files that would have to be downloaded whole.
 const IN_MEMORY_REMOTE: u64 = 8 << 20;
 
@@ -79,7 +87,51 @@ enum Engine {
         /// The same file in the system's renderer, opened when the first page needs it.
         system: Mutex<Option<Arc<System>>>,
     },
-    System(Arc<System>),
+    System(Arc<System>, Text),
+}
+
+/// The text of a file that the system draws: it doesn't give it out, so hayro opens the file when somebody asks.
+struct Text {
+    source: Arc<dyn ByteSource>,
+    password: Option<Arc<str>>,
+    doc: Mutex<Option<Arc<render::Document>>>,
+    /// Bytes of the file in memory, not counting what the source keeps that the document was opened from.
+    held: AtomicUsize,
+}
+
+impl Text {
+    fn page(&self, page: usize, cancel: &Cancel) -> Result<String, Fail> {
+        let most = match self.source.reach() {
+            // Whoever asks for text has seen the page, so waiting for the file is worth it here.
+            Reach::Share => IN_MEMORY,
+            reach => most_in_memory(reach),
+        };
+        if self.source.len() > most {
+            return Err(Fail::Unsupported);
+        }
+        let mut doc = self.doc.lock();
+        let doc = match &*doc {
+            Some(doc) => doc.clone(),
+            None => {
+                let bytes = Arc::new(read_whole(&*self.source, cancel)?);
+                let opened = render::Document::open(bytes, self.password.as_deref());
+                let opened = opened.map_err(|_| Fail::Unsupported)?;
+                self.held.fetch_add(self.source.len() as usize, Relaxed);
+                doc.insert(Arc::new(opened)).clone()
+            }
+        };
+        doc.text(page, cancel)
+    }
+}
+
+/// Ends the process at once with this code if it has used the system's PDF code, and does nothing otherwise: call it
+/// last, when everything is saved. A process that returns from `main` without it ends the same way, with code 0;
+/// one that calls `std::process::exit` must call this first, or it may hang on PCs with Intel graphics.
+pub fn end_process_after_use(code: u8) {
+    #[cfg(windows)]
+    win::end_process_after_use(code);
+    #[cfg(not(windows))]
+    let _ = code;
 }
 
 #[cfg(windows)]
@@ -112,16 +164,19 @@ impl PdfDoc {
         password: Option<&str>,
         cancel: &Cancel,
     ) -> Result<Self, Fail> {
-        let whole = match source.reach() {
-            Reach::Remote => IN_MEMORY_REMOTE,
-            _ => IN_MEMORY,
-        };
-        if source.len() > whole {
-            let len = source.len();
-            return Self::open_with_system(source, password, cancel).map_err(|fail| match fail {
-                Fail::Unsupported => Fail::TooLarge(len),
-                other => other,
-            });
+        let len = source.len();
+        let whole = most_in_memory(source.reach());
+        if len > whole {
+            match Self::open_with_system(source.clone(), password, cancel) {
+                // The system can't open every file, and what it says about those isn't always right. On a share it is
+                // still worth reading the file.
+                Err(fail) if source.reach() == Reach::Share && len <= IN_MEMORY => match fail {
+                    Fail::Cancelled => return Err(fail),
+                    fail => log::info!("pdf: the system can't open this file: {fail}"),
+                },
+                Err(Fail::Unsupported) => return Err(Fail::TooLarge(len)),
+                other => return other,
+            }
         }
         let bytes = Arc::new(read_whole(&*source, cancel)?);
         match render::Document::open(bytes.clone(), password) {
@@ -140,10 +195,15 @@ impl PdfDoc {
             Err(error) => {
                 log::info!("pdf: hayro can't open this file ({error}), asking the system");
                 let source = Arc::new(Shared(bytes));
-                Self::open_with_system(source, password, cancel).map_err(|fail| match fail {
+                let doc = Self::open_with_system(source, password, cancel);
+                let doc = doc.map_err(|fail| match fail {
                     Fail::Cancelled | Fail::Encrypted => fail,
                     _ => Fail::Damaged,
-                })
+                })?;
+                if let Engine::System(_, text) = &doc.engine {
+                    text.held.store(len as usize, Relaxed);
+                }
+                Ok(doc)
             }
         }
     }
@@ -155,10 +215,16 @@ impl PdfDoc {
         password: Option<&str>,
         cancel: &Cancel,
     ) -> Result<Self, Fail> {
-        let system = System::open(source, password, cancel)?;
+        let system = System::open(source.clone(), password, cancel)?;
+        let text = Text {
+            source,
+            password: password.map(Arc::from),
+            doc: Mutex::default(),
+            held: AtomicUsize::new(0),
+        };
         Ok(Self {
             sizes: system.sizes(),
-            engine: Engine::System(Arc::new(system)),
+            engine: Engine::System(Arc::new(system), text),
         })
     }
 
@@ -177,7 +243,7 @@ impl PdfDoc {
             return Err(Fail::Damaged);
         }
         match &self.engine {
-            Engine::System(system) => system.render(page, part, cancel),
+            Engine::System(system, _) => system.render(page, part, cancel),
             Engine::Hayro { doc, .. } => match doc.render(page, part, cancel) {
                 Err(Fail::Damaged) => {
                     let system = self.system(cancel)?.ok_or(Fail::Damaged)?;
@@ -191,7 +257,7 @@ impl PdfDoc {
     /// The system's renderer for this file. `None` where it can't read it either.
     fn system(&self, cancel: &Cancel) -> Result<Option<Arc<System>>, Fail> {
         let (bytes, password, system) = match &self.engine {
-            Engine::System(system) => return Ok(Some(system.clone())),
+            Engine::System(system, _) => return Ok(Some(system.clone())),
             Engine::Hayro {
                 bytes,
                 password,
@@ -253,10 +319,12 @@ impl PagedDoc for PdfDoc {
     }
 
     fn text(&self, page: usize, cancel: &Cancel) -> Result<String, Fail> {
+        if page >= self.sizes.len() {
+            return Err(Fail::Damaged);
+        }
         match &self.engine {
-            Engine::Hayro { doc, .. } if page < self.sizes.len() => doc.text(page, cancel),
-            // `Windows.Data.Pdf` draws and nothing else.
-            _ => Err(Fail::Unsupported),
+            Engine::Hayro { doc, .. } => doc.text(page, cancel),
+            Engine::System(_, text) => text.page(page, cancel),
         }
     }
 
@@ -264,9 +332,18 @@ impl PagedDoc for PdfDoc {
         let held = match &self.engine {
             Engine::Hayro { doc, bytes, .. } => bytes.len() + doc.byte_len(),
             // The system keeps to itself what it holds.
-            Engine::System(_) => 4 << 20,
+            Engine::System(_, text) => (4 << 20) + text.held.load(Relaxed),
         };
         held + size_of_val(&*self.sizes)
+    }
+}
+
+/// Up to which size a file is read whole before its first page is drawn.
+fn most_in_memory(reach: Reach) -> u64 {
+    match reach {
+        Reach::Remote => IN_MEMORY_REMOTE,
+        Reach::Share => IN_MEMORY_SHARE,
+        Reach::Local | Reach::CloudPlaceholder => IN_MEMORY,
     }
 }
 

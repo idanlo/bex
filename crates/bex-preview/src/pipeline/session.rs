@@ -36,11 +36,20 @@ struct Current<P> {
     stage: Stage,
     /// When it was selected.
     since: Instant,
+    /// When its loading began, and when it ended.
+    begun: Instant,
+    ended: Option<Instant>,
+    /// When it was no longer the one to show.
+    left: Option<Instant>,
     /// Whether the full tier needn't wait for a rest.
     at_once: bool,
     /// Loaded without an error, so worth keeping.
     good: bool,
     poster_asked: bool,
+    /// When a worker of the foreground begins as well, if the one that loads ahead isn't done with it by then.
+    race_at: Option<Instant>,
+    /// The load that began ahead, while `task` tries to be faster.
+    rival: Option<Arc<Task>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,6 +60,15 @@ enum Stage {
     Due(Instant),
     Running,
     Done,
+}
+
+/// The shown file has changed.
+struct Reload {
+    /// With what the listing says now.
+    item: Item,
+    /// When the first change came that is not shown yet.
+    first: Instant,
+    last: Instant,
 }
 
 struct Viewing {
@@ -73,12 +91,14 @@ pub struct Session<P> {
     dark: bool,
     current: Option<Current<P>>,
     previous: Option<Current<P>>,
+    /// Pictures that came too late to be shown, until the facts about them are there too. Then they are kept.
+    late: Vec<Current<P>>,
     /// Items to load ahead, the nearest first, each with whether it is that.
     near: VecDeque<(Item, bool)>,
     ahead: Option<Current<P>>,
     ahead_due: Option<Instant>,
     resize_due: Option<Instant>,
-    reload: Option<(Item, Instant)>,
+    reload: Option<Reload>,
     idle_due: Option<Instant>,
     grammars_due: Option<Instant>,
 
@@ -128,6 +148,7 @@ impl<P: Clone> Session<P> {
             dark: false,
             current: None,
             previous: None,
+            late: Vec::new(),
             near: VecDeque::new(),
             ahead: None,
             ahead_due: None,
@@ -158,11 +179,12 @@ impl<P: Clone> Session<P> {
     /// Shows nothing: the selection is empty, or the pane is closed. Stops all work and closes all files.
     pub fn clear(&mut self) {
         let now = Instant::now();
-        self.leave();
+        self.leave(now);
         self.retire_previous();
         self.near.clear();
         self.ahead_due = None;
         self.cancel_ahead();
+        self.forget_late();
         for kept in self.store.close_documents(0) {
             self.let_go(kept);
         }
@@ -279,7 +301,7 @@ impl<P: Clone> Session<P> {
             && let Some(other) = doc.reopen_as(encoding)
         {
             // What is still being counted or coloured belongs to the old one.
-            current.task.cancel.cancel();
+            current.cancel();
             (current.stage, current.good) = (Stage::Done, false);
             let old = current.preview.replace(Preview::Text(other));
             self.drop_elsewhere(old);
@@ -359,12 +381,9 @@ impl<P: Clone> Session<P> {
     /// Whether nothing is loading, nothing is due soon and [`poll`](Self::poll) has nothing to take in.
     pub fn is_settled(&self) -> bool {
         let done = self.current.as_ref().is_none_or(|c| c.stage == Stage::Done);
-        let due = [
-            self.ahead_due,
-            self.resize_due,
-            self.reload.as_ref().map(|r| r.1),
-        ];
-        done && due.iter().all(Option::is_none)
+        done && self.ahead_due.is_none()
+            && self.resize_due.is_none()
+            && self.reload.is_none()
             && self.ahead.is_none()
             && self.viewing.is_none()
             && self.workers.is_idle()
@@ -381,10 +400,20 @@ impl<P: Clone> Session<P> {
         if let Some(current) = &self.current
             && current.task.item.location == item.location
         {
-            self.near = nearest_first(near);
-            if current.task.key.id != id {
-                self.reload = Some((item, now + rules.reload_rest));
+            if current.task.key.id == id {
+                self.reload = None;
+            } else if let Some(reload) = &mut self.reload {
+                if source::identity(&reload.item.location, &reload.item.entry) != id {
+                    (reload.item, reload.last) = (item, now);
+                }
+            } else {
+                self.reload = Some(Reload {
+                    item,
+                    first: now,
+                    last: now,
+                });
             }
+            self.set_near(near);
             return;
         }
         let at_once = self
@@ -393,36 +422,32 @@ impl<P: Clone> Session<P> {
             .is_none_or(|last| now.duration_since(last.since) >= rules.at_once_after);
         self.counters.shown += 1;
         self.ahead_due = Some(now + rules.prefetch_rest);
-        self.near = if rules.prefetch {
-            nearest_first(near)
-        } else {
-            VecDeque::new()
-        };
-        self.leave();
+        self.set_near(near);
+        self.leave(now);
 
         let slot = Slot { id, show_as: None };
         let is_it = |c: &Current<P>| c.stage == Stage::Done && c.good && c.slot() == slot;
         if self.previous.as_ref().is_some_and(is_it) {
-            self.current = self.previous.take().map(|c| Current { since: now, ..c });
+            self.current = self.previous.take().map(|c| Current {
+                since: now,
+                left: None,
+                ..c
+            });
             self.counters.from_store += 1;
         } else if let Some(kept) = self.store.take(&slot) {
             self.counters.from_store += 1;
             self.current = Some(Current {
-                task: kept.task,
-                preview: Some(kept.preview),
-                tier: Some(Tier::Full),
                 facts: kept.facts,
-                stage: Stage::Done,
-                since: now,
-                at_once: true,
-                good: true,
                 poster_asked: true,
+                ..Current::finished(kept.task, kept.preview, now)
             });
-        } else if self.ahead.as_ref().is_some_and(|a| a.slot() == slot) {
+        } else if self.take_over_ahead(&slot) {
             self.counters.from_ahead += 1;
+            let patience = self.env.rules.ahead_patience;
             self.current = self.ahead.take().map(|c| Current {
                 since: now,
                 at_once,
+                race_at: Some(now + patience),
                 ..c
             });
         } else {
@@ -445,6 +470,27 @@ impl<P: Clone> Session<P> {
             self.cancel_ahead();
         }
         self.limit_documents();
+    }
+
+    /// Whether the item in this slot is being loaded ahead, by a worker that has already begun.
+    fn take_over_ahead(&mut self, slot: &Slot) -> bool {
+        if self.ahead.as_ref().is_none_or(|a| a.slot() != *slot) {
+            return false;
+        }
+        // Behind a decoder that hangs it would wait for ever, so then it starts anew in the foreground.
+        let was_waiting = self.ahead_worker.clear(Lane::Open);
+        if was_waiting {
+            self.cancel_ahead();
+        }
+        !was_waiting
+    }
+
+    fn set_near(&mut self, near: Vec<Item>) {
+        self.near = if self.env.rules.prefetch {
+            nearest_first(near)
+        } else {
+            VecDeque::new()
+        };
     }
 
     /// Starts loading an item. What the current one shows stays, if it is the same item.
@@ -471,16 +517,59 @@ impl<P: Clone> Session<P> {
             facts: Vec::new(),
             stage: Stage::Opening,
             since: now,
+            begun: now,
+            ended: None,
+            left: None,
             at_once,
             good: false,
             poster_asked: false,
+            race_at: None,
+            rival: None,
         };
         if let Some(old) = keeps {
-            new.preview = old.preview;
+            if old.preview.is_some() {
+                (new.preview, new.tier) = (old.preview, None);
+            }
             new.facts = old.facts;
-            new.tier = None;
+            // They may be the last thing that keeps a file open.
+            self.workers.chore(move || drop((old.task, old.rival)));
         }
         self.current = Some(new);
+    }
+
+    /// Starts loading the current item in the foreground, because the worker that began ahead gave up on it or takes
+    /// long. Returns the task of that worker. When the item was selected stays.
+    fn begin_over(&mut self, now: Instant) -> Option<Arc<Task>> {
+        let current = self.current.as_ref()?;
+        let (task, since) = (current.task.clone(), current.since);
+        self.begin(now, task.item.clone(), task.options.clone(), true);
+        if let Some(current) = &mut self.current {
+            current.since = since;
+        }
+        Some(task)
+    }
+
+    /// One of the two workers that load the current item has something to show, or knows why there is nothing. The other
+    /// one isn't needed any more.
+    fn settle_race(&mut self, winner: u64) {
+        let Some(current) = &mut self.current else {
+            return;
+        };
+        if !current.is(winner) {
+            return;
+        }
+        current.race_at = None;
+        let Some(rival) = current.rival.take() else {
+            return;
+        };
+        let loser = if rival.number == winner {
+            current.stage = Stage::Running; // the other one may have been waiting for a rest
+            std::mem::replace(&mut current.task, rival)
+        } else {
+            rival
+        };
+        loser.cancel.cancel();
+        self.workers.chore(move || drop(loser));
     }
 
     fn task(&mut self, item: Item, options: Options) -> Arc<Task> {
@@ -568,18 +657,23 @@ impl<P: Clone> Session<P> {
     }
 
     /// The current item is no longer the one to show.
-    fn leave(&mut self) {
+    fn leave(&mut self, now: Instant) {
         self.stop_viewing();
         self.reload = None;
         self.workers.clear(Lane::Open);
         self.workers.clear(Lane::Full);
-        let Some(current) = self.current.take() else {
+        let Some(mut current) = self.current.take() else {
             return;
         };
-        let task = &current.task;
         if current.stage != Stage::Done {
-            task.cancel.cancel();
+            current.cancel();
         }
+        current.race_at = None;
+        if let Some(rival) = current.rival.take() {
+            self.workers.chore(move || drop(rival));
+        }
+        current.left = Some(now);
+        let task = &current.task;
         // It must be possible to rename or delete it from now on.
         if let Some(opened) = task.opened.get() {
             let source = opened.source.clone();
@@ -612,9 +706,9 @@ impl<P: Clone> Session<P> {
             facts: old.facts,
             task: old.task,
         };
-        let limit = self.env.rules.cache;
+        let (limit, most) = (self.env.rules.cache, self.env.rules.kept);
         let gone = if old.good && old.stage == Stage::Done {
-            self.store.put(slot, kept, limit)
+            self.store.put(slot, kept, limit, most)
         } else {
             vec![kept]
         };
@@ -667,10 +761,17 @@ impl<P: Clone> Session<P> {
         let now = Instant::now();
         let Some(current) = &self.current else { return };
         let item = current.task.item.clone();
-        current.task.cancel.cancel();
+        current.cancel();
         self.stop_viewing();
         self.begin(now, item, options, true);
         self.arm();
+    }
+
+    /// Gives up on what has no facts yet.
+    fn forget_late(&mut self) {
+        for late in std::mem::take(&mut self.late) {
+            self.retire(late);
+        }
     }
 
     /// The preview of the current item, if that is what is shown.
@@ -730,7 +831,10 @@ impl<P: Clone> Session<P> {
             Event::Opened { task, goes_on } => {
                 let rules = &self.env.rules;
                 let (rest, heavy_rest) = (rules.rest, rules.heavy_rest);
-                if let Some(current) = self.of(task.number) {
+                // Of two that load the same, the one of the foreground has the say about when it goes on.
+                if let Some(current) = self.of(task.number)
+                    && current.task.number == task.number
+                {
                     let heavy = task.opened.get().is_some_and(|o| o.cost == Cost::Heavy);
                     current.stage = if goes_on {
                         Stage::Running
@@ -750,29 +854,29 @@ impl<P: Clone> Session<P> {
                 content,
             } => {
                 let preview = Preview::new(content, &*self.convert);
-                self.take_content(&task, tier, preview)
+                self.take_content(&task, tier, preview, now)
             }
             Event::Facts { task, facts } => {
                 let is_current = self.is_current(task.number);
                 if let Some(current) = self.of(task.number) {
                     current.facts = facts;
+                } else if let Some(late) = self.late.iter_mut().find(|c| c.is(task.number)) {
+                    late.facts = facts;
                 }
                 is_current
             }
             Event::Done { task, tier, result } => self.take_end(&task, tier, result, now),
             Event::Skipped { task } => {
-                if self.is_current(task.number) {
-                    // It has been selected in the meantime, so load it like any other.
-                    let options = task.options.clone();
-                    self.current = None;
-                    self.begin(now, task.item.clone(), options, true);
-                } else if self
-                    .ahead
-                    .as_ref()
-                    .is_some_and(|a| a.task.number == task.number)
+                if let Some(current) = &mut self.current
+                    && let Some(rival) = current.rival.take_if(|r| r.number == task.number)
                 {
-                    self.ahead = None;
-                    self.load_ahead();
+                    self.workers.chore(move || drop(rival)); // the foreground is at it already
+                } else if self.is_current(task.number) {
+                    // It has been selected in the meantime, so load it like any other.
+                    self.begin_over(now);
+                } else if let Some(skipped) = self.ahead.take_if(|a| a.is(task.number)) {
+                    self.retire(skipped);
+                    self.load_ahead(now);
                 }
                 false
             }
@@ -780,7 +884,7 @@ impl<P: Clone> Session<P> {
                 number,
                 bitmap,
                 poster,
-            } => self.take_thumbnail(number, bitmap, poster),
+            } => self.take_thumbnail(number, bitmap, poster, now),
             Event::Page {
                 number,
                 page,
@@ -823,9 +927,7 @@ impl<P: Clone> Session<P> {
     }
 
     fn is_current(&self, number: u64) -> bool {
-        self.current
-            .as_ref()
-            .is_some_and(|c| c.task.number == number)
+        self.current.as_ref().is_some_and(|c| c.is(number))
     }
 
     /// The item that a task is loading: the current one or the one loaded ahead.
@@ -833,10 +935,16 @@ impl<P: Clone> Session<P> {
         [&mut self.current, &mut self.ahead]
             .into_iter()
             .flatten()
-            .find(|c| c.task.number == number)
+            .find(|c| c.is(number))
     }
 
-    fn take_content(&mut self, task: &Arc<Task>, tier: Tier, mut preview: Preview<P>) -> bool {
+    fn take_content(
+        &mut self,
+        task: &Arc<Task>,
+        tier: Tier,
+        mut preview: Preview<P>,
+        now: Instant,
+    ) -> bool {
         let id = task.key.id.clone();
         // Small pictures are kept apart: they outlive the large one.
         if tier == Tier::Quick
@@ -846,14 +954,20 @@ impl<P: Clone> Session<P> {
             preview = Preview::Picture(self.thumbs.put(id, picture, limit, &mut self.dropped));
         }
         let is_current = self.is_current(task.number);
+        if tier == Tier::Full {
+            self.settle_race(task.number);
+        }
         let Some(current) = self.of(task.number) else {
-            // Too late to be shown, but not to be kept: the work is done.
+            // Too late to be shown, but not to be kept: the work is done, up to the facts.
             if let Preview::Picture(_) = &preview
                 && tier == Tier::Full
                 && task.key.px == self.px
-                && !self.store.has(&task.slot())
+                && !self.has(&task.slot())
             {
-                self.retire(Current::finished(task.clone(), preview));
+                self.late.push(Current {
+                    stage: Stage::Running,
+                    ..Current::finished(task.clone(), preview, now)
+                });
             } else {
                 self.drop_elsewhere(Some(preview));
             }
@@ -904,7 +1018,7 @@ impl<P: Clone> Session<P> {
         is_current
     }
 
-    fn take_thumbnail(&mut self, number: u64, bitmap: Bitmap, poster: bool) -> bool {
+    fn take_thumbnail(&mut self, number: u64, bitmap: Bitmap, poster: bool, now: Instant) -> bool {
         let is_current = self.is_current(number);
         let convert = self.convert.clone();
         let Some(current) = self.of(number) else {
@@ -930,7 +1044,7 @@ impl<P: Clone> Session<P> {
         let task = current.task.clone();
         let new = Preview::Picture(Picture::new(bitmap, &*self.convert));
         if better {
-            self.take_content(&task, Tier::Quick, new)
+            self.take_content(&task, Tier::Quick, new, now)
         } else {
             self.drop_elsewhere(Some(new));
             false
@@ -944,27 +1058,37 @@ impl<P: Clone> Session<P> {
         result: Result<(), Fail>,
         now: Instant,
     ) -> bool {
+        if tier == Tier::Quick && result.is_ok() {
+            return false;
+        }
+        if let Some(late) = self.late.iter().position(|c| c.is(task.number)) {
+            let mut late = self.late.swap_remove(late);
+            (late.stage, late.good) = (Stage::Done, result.is_ok() && !self.has(&late.slot()));
+            self.retire(late);
+            return false;
+        }
+        if let Err(Fail::Cancelled) = result {
+            return false;
+        }
         let is_current = self.is_current(task.number);
+        self.settle_race(task.number);
         let Some(current) = self.of(task.number) else {
             return false;
         };
-        match (tier, result) {
-            (Tier::Quick, Ok(())) => return false,
-            (_, Err(Fail::Cancelled)) => return false,
-            (Tier::Full, Ok(())) => {
-                current.stage = Stage::Done;
+        (current.stage, current.ended) = (Stage::Done, Some(now));
+        match result {
+            Ok(()) => {
                 current.good = current.tier == Some(Tier::Full);
                 if !current.good {
                     log::warn!("a provider succeeded without showing anything");
-                    self.fail(task, Fail::Damaged);
+                    self.fail(task, Fail::Damaged, now);
                 }
             }
-            (_, Err(fail)) => {
-                current.stage = Stage::Done;
+            Err(fail) => {
                 log::debug!("no preview of {}: {fail}", task.item.entry.name.display());
                 // Half a list is better than none. Half a picture never gets here.
                 if current.tier != Some(Tier::Full) {
-                    self.fail(task, fail);
+                    self.fail(task, fail, now);
                 }
             }
         }
@@ -975,13 +1099,13 @@ impl<P: Clone> Session<P> {
             }
         } else if let Some(done) = self.ahead.take() {
             self.retire(done);
-            self.load_ahead();
+            self.load_ahead(now);
         }
         is_current
     }
 
     /// Shows a card that says why there is no preview.
-    fn fail(&mut self, task: &Arc<Task>, fail: Fail) {
+    fn fail(&mut self, task: &Arc<Task>, fail: Fail, now: Instant) {
         let info = explain(fail, task);
         // Nothing that will be different the next time is kept.
         let lasting = !matches!(
@@ -992,7 +1116,7 @@ impl<P: Clone> Session<P> {
             info,
             picture: None,
         });
-        self.take_content(task, Tier::Full, card);
+        self.take_content(task, Tier::Full, card, now);
         if let Some(current) = self.of(task.number) {
             current.good = lasting;
         }
@@ -1028,13 +1152,25 @@ impl<P: Clone> Session<P> {
     fn tick(&mut self, now: Instant) -> bool {
         let is_due = |due: Option<Instant>| due.is_some_and(|due| due <= now);
         let mut changed = false;
-        if let Some((item, _)) = self.reload.take_if(|(_, due)| *due <= now)
+        if is_due(self.reload_due())
+            && let Some(reload) = self.reload.take()
             && let Some(current) = &self.current
         {
             let options = current.task.options.clone();
-            current.task.cancel.cancel();
+            current.cancel();
             self.stop_viewing();
-            self.begin(now, item, options, true);
+            self.begin(now, reload.item, options, true);
+        }
+        if let Some(current) = &mut self.current
+            && current.race_at.take_if(|at| *at <= now).is_some()
+            && current.stage != Stage::Done
+            && current.tier != Some(Tier::Full)
+        {
+            log::debug!("loading ahead takes long; the foreground begins too");
+            let rival = self.begin_over(now);
+            if let Some(current) = &mut self.current {
+                current.rival = rival;
+            }
         }
         if let Some(current) = &mut self.current
             && let Stage::Due(due) = current.stage
@@ -1047,16 +1183,18 @@ impl<P: Clone> Session<P> {
         if is_due(self.resize_due) && self.current.as_ref().is_none_or(|c| c.stage == Stage::Done) {
             self.resize_due = None;
             if self.needs_size() {
-                self.decode_again();
+                self.decode_again(now);
             }
         }
         if is_due(self.ahead_due) {
             self.ahead_due = None;
-            self.load_ahead();
+            self.load_ahead(now);
         }
         if is_due(self.idle_due) {
             self.idle_due = None;
-            let gone = self.store.shrink(self.env.rules.idle_cache);
+            self.forget_late();
+            let rules = &self.env.rules;
+            let gone = self.store.shrink(rules.idle_cache, rules.kept / 4);
             for kept in gone {
                 self.let_go(kept);
             }
@@ -1093,11 +1231,33 @@ impl<P: Clone> Session<P> {
                 changed |= self.take_end(&task, Tier::Full, Err(took), now);
             }
         }
+        let rules = &self.env.rules;
+        if self.ahead_worker.check(now, rules.stuck, rules.most_stuck) == Health::Stuck {
+            // Until one of those that hang comes back, there is nobody to load anything ahead.
+            self.near.clear();
+            self.cancel_ahead();
+        }
         changed
     }
 
+    /// When the current item is loaded again because its file has changed.
+    fn reload_due(&self) -> Option<Instant> {
+        let (reload, current) = (self.reload.as_ref()?, self.current.as_ref()?);
+        let rules = &self.env.rules;
+        let rested = (reload.last + rules.reload_rest).min(reload.first + rules.reload_most);
+        let earliest = match (current.stage, current.ended) {
+            (Stage::Done, None) => rested,
+            (Stage::Done, Some(ended)) => {
+                ended + 4 * ended.saturating_duration_since(current.begun)
+            }
+            // A file that changes faster than it loads would never get to show anything.
+            _ => current.begun + rules.reload_patience,
+        };
+        Some(rested.max(earliest))
+    }
+
     /// Decodes the current picture for the size and theme of now. The old one is stretched meanwhile.
-    fn decode_again(&mut self) {
+    fn decode_again(&mut self, now: Instant) {
         let Some(current) = &self.current else { return };
         let (item, options) = (current.task.item.clone(), current.task.options.clone());
         let opened = current.task.opened.get().cloned();
@@ -1107,13 +1267,13 @@ impl<P: Clone> Session<P> {
         }
         if let Some(current) = &mut self.current {
             current.task = task.clone();
-            current.stage = Stage::Running;
+            (current.stage, current.begun) = (Stage::Running, now);
             self.put(Lane::Full, &task, Depth::Full { thumbnail: true });
         }
     }
 
     /// Loads the next neighbour that isn't there yet.
-    fn load_ahead(&mut self) {
+    fn load_ahead(&mut self, now: Instant) {
         if self.ahead.is_some() || self.ahead_due.is_some() {
             return;
         }
@@ -1144,13 +1304,25 @@ impl<P: Clone> Session<P> {
                 tier: None,
                 facts: Vec::new(),
                 stage: Stage::Running,
-                since: Instant::now(),
+                since: now,
+                begun: now,
+                ended: None,
+                left: None,
                 at_once: true,
                 good: false,
                 poster_asked: false,
+                race_at: None,
+                rival: None,
             });
             return;
         }
+    }
+
+    /// Whether there is a finished preview for this slot, shown or kept.
+    fn has(&self, slot: &Slot) -> bool {
+        let shown = [&self.current, &self.previous].into_iter().flatten();
+        let mut finished = shown.filter(|c| c.stage == Stage::Done && c.good);
+        finished.any(|c| c.slot() == *slot) || self.store.has(slot)
     }
 
     fn is_empty(&self) -> bool {
@@ -1180,6 +1352,8 @@ impl<P: Clone> Session<P> {
             return View {
                 item: None,
                 preview: None,
+                preview_of: None,
+                outdated: None,
                 facts: &[],
                 state: State::Nothing,
             };
@@ -1187,6 +1361,8 @@ impl<P: Clone> Session<P> {
         let mut view = View {
             item: Some(&current.task.item),
             preview: current.preview.as_ref(),
+            preview_of: current.preview.as_ref().map(|_| &current.task.item),
+            outdated: None,
             facts: &current.facts,
             state: match current.stage {
                 Stage::Done => State::Ready,
@@ -1194,9 +1370,13 @@ impl<P: Clone> Session<P> {
             },
         };
         if view.preview.is_none() {
-            let previous = self.previous.as_ref().and_then(|p| p.preview.as_ref());
-            view.state = if previous.is_some() && now < self.hold_until() {
-                view.preview = previous;
+            let previous = self.previous.as_ref().filter(|p| p.preview.is_some());
+            view.state = if let Some(previous) = previous
+                && now < self.hold_until()
+            {
+                view.preview = previous.preview.as_ref();
+                view.preview_of = Some(&previous.task.item);
+                view.outdated = previous.left.map(|at| now.saturating_duration_since(at));
                 State::Previous
             } else if now < self.spinner_at() {
                 State::Waiting
@@ -1214,7 +1394,9 @@ impl<P: Clone> Session<P> {
             self.ahead_due,
             self.idle_due,
             self.grammars_due,
-            self.reload.as_ref().map(|(_, due)| *due),
+            self.reload_due(),
+            None,
+            None,
             None,
             None,
             None,
@@ -1233,7 +1415,10 @@ impl<P: Clone> Session<P> {
                     .find(|at| *at > now);
             }
         }
-        next[7] = self.workers.check_at(now, self.env.rules.stuck);
+        next[7] = self.current.as_ref().and_then(|c| c.race_at);
+        let stuck = self.env.rules.stuck;
+        next[8] = self.workers.check_at(now, stuck);
+        next[9] = self.ahead_worker.check_at(now, stuck);
         self.alarm.set(next.into_iter().flatten().min());
     }
 }
@@ -1241,7 +1426,7 @@ impl<P: Clone> Session<P> {
 impl<P> Drop for Session<P> {
     fn drop(&mut self) {
         for current in [&self.current, &self.ahead].into_iter().flatten() {
-            current.task.cancel.cancel();
+            current.cancel();
         }
         if let Some(viewing) = &self.viewing {
             viewing.cancel.cancel();
@@ -1254,17 +1439,34 @@ impl<P> Current<P> {
         self.task.slot()
     }
 
-    fn finished(task: Arc<Task>, preview: Preview<P>) -> Self {
+    /// Whether this is what the task with this number loads.
+    fn is(&self, number: u64) -> bool {
+        self.task.number == number || self.rival.as_ref().is_some_and(|r| r.number == number)
+    }
+
+    fn cancel(&self) {
+        self.task.cancel.cancel();
+        if let Some(rival) = &self.rival {
+            rival.cancel.cancel();
+        }
+    }
+
+    fn finished(task: Arc<Task>, preview: Preview<P>, now: Instant) -> Self {
         Self {
             task,
             preview: Some(preview),
             tier: Some(Tier::Full),
             facts: Vec::new(),
             stage: Stage::Done,
-            since: Instant::now(),
+            since: now,
+            begun: now,
+            ended: None,
+            left: None,
             at_once: true,
             good: true,
             poster_asked: false,
+            race_at: None,
+            rival: None,
         }
     }
 }

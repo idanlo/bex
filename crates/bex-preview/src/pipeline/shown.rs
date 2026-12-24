@@ -234,6 +234,19 @@ pub(super) struct Kept<P> {
     pub task: Arc<Task>,
 }
 
+/// What a preview costs that holds nothing: the names, the facts and the places it is remembered in.
+const ENTRY: usize = 2 << 10;
+
+impl<P> Kept<P> {
+    /// Everything that goes away with it.
+    fn bytes(&self) -> usize {
+        // A text counts its source itself: it may read from another one, such as what a .gz unpacks to.
+        let counted = matches!(self.preview, Preview::Text(_));
+        let source = self.task.opened.get().filter(|_| !counted);
+        ENTRY + self.preview.bytes() + source.map_or(0, |opened| opened.source.held_bytes())
+    }
+}
+
 /// Finished previews, the least recently used dropped first, counted in bytes. Used on one thread only.
 pub(super) struct Store<P> {
     kept: HashMap<Slot, (Kept<P>, usize, u64)>,
@@ -253,8 +266,8 @@ impl<P> Default for Store<P> {
 
 impl<P> Store<P> {
     /// Keeps a preview, and returns what has to go for it: possibly itself.
-    pub fn put(&mut self, slot: Slot, new: Kept<P>, limit: usize) -> Vec<Kept<P>> {
-        let bytes = new.preview.bytes();
+    pub fn put(&mut self, slot: Slot, new: Kept<P>, limit: usize, most: usize) -> Vec<Kept<P>> {
+        let bytes = new.bytes();
         if bytes > limit / 3 {
             return vec![new];
         }
@@ -265,7 +278,7 @@ impl<P> Store<P> {
             self.bytes -= bytes;
             gone.push(old);
         }
-        gone.extend(self.shrink(limit));
+        gone.extend(self.shrink(limit, most));
         gone
     }
 
@@ -280,10 +293,10 @@ impl<P> Store<P> {
         self.kept.contains_key(slot)
     }
 
-    /// Drops the oldest until no more than `limit` bytes are left.
-    pub fn shrink(&mut self, limit: usize) -> Vec<Kept<P>> {
+    /// Drops the oldest until no more than `limit` bytes and `most` previews are left.
+    pub fn shrink(&mut self, limit: usize, most: usize) -> Vec<Kept<P>> {
         let mut gone = Vec::new();
-        while self.bytes > limit {
+        while self.bytes > limit || self.kept.len() > most {
             let Some(oldest) = self.oldest(|_| true) else {
                 break;
             };
@@ -322,6 +335,11 @@ impl<P> Store<P> {
 
     pub fn bytes(&self) -> usize {
         self.bytes
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.kept.len()
     }
 
     fn oldest(&self, of: impl Fn(&Kept<P>) -> bool) -> Option<Slot> {

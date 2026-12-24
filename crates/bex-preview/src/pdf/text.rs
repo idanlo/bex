@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 
 use hayro::{
+    WatchFn,
     hayro_interpret::{
         BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
         InterpreterCache, InterpreterSettings, SoftMask, TransformExt,
@@ -17,6 +18,7 @@ use hayro::{
     hayro_syntax::page::Page,
     kurbo::{BezPath, Point, Rect, Vec2},
 };
+use icu_normalizer::ComposingNormalizerBorrowed;
 
 /// Enough for any page somebody reads. A drawing made of letters stops here.
 const MOST: usize = 200_000;
@@ -25,6 +27,7 @@ pub fn extract<'a>(
     page: &'a Page<'a>,
     cache: &InterpreterCache<'a>,
     settings: &InterpreterSettings,
+    watch: WatchFn,
 ) -> String {
     let (width, height) = page.render_dimensions();
     let mut context = Context::new(
@@ -34,7 +37,11 @@ pub fn extract<'a>(
         page.xref(),
         settings.clone(),
     );
-    let mut glyphs = Collector::default();
+    let mut glyphs = Collector {
+        glyphs: Vec::new(),
+        seen: HashSet::new(),
+        watch,
+    };
     interpret_page(page, &mut context, &mut glyphs);
     lines(glyphs.glyphs)
 }
@@ -52,11 +59,12 @@ struct Placed {
     along: Vec2,
 }
 
-#[derive(Default)]
 struct Collector {
     glyphs: Vec<Placed>,
     /// Bold is often made by drawing the same text twice.
     seen: HashSet<(u32, i32, i32)>,
+    /// Told before everything the page draws. Unwinds when it is time to stop.
+    watch: WatchFn,
 }
 
 impl Collector {
@@ -79,6 +87,7 @@ impl Collector {
 
 impl Device<'_> for Collector {
     fn draw_glyph_run(&mut self, run: &GlyphRun<'_, '_>, props: DrawProps<'_>, _: &DrawMode) {
+        (self.watch)(0);
         for glyph in run.glyphs() {
             if self.glyphs.len() >= MOST {
                 return;
@@ -131,8 +140,14 @@ impl Device<'_> for Collector {
         }
     }
 
-    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'_>, _: &DrawMode) {}
-    fn push_clip_path(&mut self, _: &ClipPath) {}
+    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'_>, _: &DrawMode) {
+        (self.watch)(0);
+    }
+
+    fn push_clip_path(&mut self, _: &ClipPath) {
+        (self.watch)(0);
+    }
+
     fn push_transparency_group(
         &mut self,
         _: f32,
@@ -141,8 +156,13 @@ impl Device<'_> for Collector {
         _: bool,
         _: bool,
     ) {
+        (self.watch)(0);
     }
-    fn draw_image(&mut self, _: Image<'_, '_>, _: ImageDrawProps<'_>) {}
+
+    fn draw_image(&mut self, _: Image<'_, '_>, _: ImageDrawProps<'_>) {
+        (self.watch)(0);
+    }
+
     fn pop_clip(&mut self) {}
     fn pop_transparency_group(&mut self) {}
 }
@@ -182,7 +202,7 @@ fn lines(glyphs: Vec<Placed>) -> String {
             visual.extend(glyph.text.chars());
             end = Some(glyph.end);
         }
-        let line_text = logical(&visual);
+        let line_text = plain(&logical(&visual));
         let line_text = line_text.trim();
         if line_text.is_empty() {
             continue;
@@ -198,6 +218,22 @@ fn lines(glyphs: Vec<Placed>) -> String {
         text.push_str(line_text);
     }
     text
+}
+
+/// Writes letters the way people type them. Many PDFs name the shape a letter has in its word, or "fi" as one letter,
+/// and nobody would find such a word again by searching for it.
+fn plain(text: &str) -> String {
+    let normalizer = ComposingNormalizerBorrowed::new_nfkc();
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\u{FB00}'..='\u{FB4F}' | '\u{FB50}'..='\u{FDFF}' | '\u{FE80}'..='\u{FEFC}' => {
+                out.extend(normalizer.normalize_iter(std::iter::once(c)));
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Letters that are read from right to left: Hebrew, Arabic and their neighbours, and their presentation forms.
@@ -331,6 +367,15 @@ mod tests {
             "The word שלום means peace"
         );
         assert_eq!(read("Signed by יול הנד today"), "Signed by דנה לוי today");
+    }
+
+    #[test]
+    fn letters_lose_their_shapes() {
+        // "Salam" in the shapes its letters have in the word, with lam and alef drawn as one.
+        assert_eq!(plain("\u{FEB3}\u{FEFC}\u{FEE1}"), "سلام");
+        assert_eq!(plain("e\u{FB03}cient \u{FB01}le"), "efficient file");
+        assert_eq!(plain("\u{FB2A}לום"), "ש\u{5C1}לום");
+        assert_eq!(plain("Übergröße m² ½"), "Übergröße m² ½");
     }
 
     fn glyph(text: &str, x: f64, y: f64) -> Placed {

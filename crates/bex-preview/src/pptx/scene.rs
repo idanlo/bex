@@ -31,6 +31,11 @@ pub struct Scene {
 pub enum Item {
     Shape(Shape),
     Text(TextBox),
+    /// A box of a table. Its edges fall on whole pixels, or a hairline of what is behind them would show between two
+    /// neighbours: smooth edges that meet cover their pixel only in part.
+    Cell(Rect, Fill),
+    /// What follows shows only inside this part of the slide, until the next one of these. `None` ends that.
+    Clip(Option<Rect>),
 }
 
 /// Outlines with a fill and a line.
@@ -65,6 +70,8 @@ pub struct Gradient {
     /// Position from 0 to 1, in order.
     pub stops: Vec<(f32, Color)>,
     pub kind: GradientKind,
+    /// It keeps its direction when the shape is turned.
+    pub level: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -222,6 +229,8 @@ pub struct Stroke {
     pub join: Join,
     pub head: Arrow,
     pub tail: Arrow,
+    /// Two thin lines with a gap between them, together as wide as `width`.
+    pub double: bool,
 }
 
 impl Stroke {
@@ -234,6 +243,7 @@ impl Stroke {
             join: Join::Round,
             head: Arrow::default(),
             tail: Arrow::default(),
+            double: false,
         }
     }
 }
@@ -280,9 +290,18 @@ pub struct TextBody {
     pub wrap: bool,
     /// Columns and the gap between them.
     pub columns: (u32, f32),
-    /// Draw the text smaller if it does not fit its frame. PowerPoint stores by how much it did so itself, but with
-    /// a font replaced, or in a deck another program wrote, that is not enough.
-    pub shrink: bool,
+    pub shrink: Shrink,
+}
+
+/// Whether text is drawn smaller if it does not fit its frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shrink {
+    No,
+    /// PowerPoint already made it fit and stored by how much, which the sizes include. With the same fonts nothing is
+    /// left to do, even if a line sticks out: that is how PowerPoint shows it.
+    Stored,
+    /// The text should fit, but no program has worked out how small that is.
+    Wanted,
 }
 
 impl TextBody {

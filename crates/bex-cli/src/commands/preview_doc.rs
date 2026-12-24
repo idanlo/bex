@@ -4,8 +4,11 @@ use std::{
     fs::File,
     io::{BufWriter, Write},
     path::{Path, PathBuf},
-    sync::Arc,
-    time::Instant,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+    time::{Duration, Instant},
 };
 
 use bex_core::{entry::Time, error::Error};
@@ -23,11 +26,12 @@ use crate::{Args, Command, Context, Failure};
 
 pub const COMMAND: Command = Command {
     name: "preview-doc",
-    usage: "<file> [--password P] [--px WIDTHxHEIGHT] [--page N] [--all] [--png FOLDER] [--text] [--windows-pdf] \
+    usage: "<file> [--password P] [--px WIDTHxHEIGHT] [--page N] [--all] [--png FOLDER] [--text] [--windows-pdf] [--share MB/S] \
             [--sheet N] [--at ROW] [--rows N] [--end] [--quiet]",
     about: "Opens a PDF, document, spreadsheet or CSV as the preview does and says what came out and how long it took.\n\
             PDF: draws page 1 and a middle page, or --page, or --all; --png saves them; --text prints their text;\n\
-            --windows-pdf uses the system's renderer. Tables: prints --rows rows from --at; --end finds the end first.\n\
+            --windows-pdf uses the system's renderer; --share treats the file as one on a network share of that speed,\n\
+            with 1 ms for each read. Tables: prints --rows rows from --at; --end finds the end first.\n\
             --quiet leaves out the content of documents and tables.",
     run,
 };
@@ -67,6 +71,7 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
     };
     let password: Option<String> = args.option("--password")?;
     let system = args.flag("--windows-pdf");
+    let share: Option<u64> = args.option("--share")?;
     let place = args.place()?;
     args.done()?;
     let Some(path) = place.local() else {
@@ -76,8 +81,16 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
     let name = place.title();
 
     let start = Instant::now();
-    let source: Arc<dyn ByteSource> =
-        Arc::new(FileSource::open(&path, Reach::Local).map_err(Error::from)?);
+    let file = FileSource::open(&path, Reach::Local).map_err(Error::from)?;
+    let read = Arc::new(AtomicU64::new(0));
+    let source: Arc<dyn ByteSource> = match share {
+        None => Arc::new(file),
+        Some(speed) => Arc::new(Share {
+            file,
+            speed: speed.max(1) << 20,
+            read: read.clone(),
+        }),
+    };
     let cancel = Cancel::new();
     let head = source.read_up_to(0, 4096, &cancel).map_err(Error::from)?;
     let kind = FileKind::of(&name, &head);
@@ -154,8 +167,42 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
             break;
         }
     }
+    if share.is_some() {
+        let read = read.load(Relaxed) / 1024;
+        writeln!(context.out, "read      {read} KB from the share")?;
+    }
     writeln!(context.out, "memory    {}", memory())?;
     Ok(())
+}
+
+/// A file that is read as slowly as from a network share. The person's folders are on some.
+struct Share {
+    file: FileSource,
+    /// Bytes in a second.
+    speed: u64,
+    read: Arc<AtomicU64>,
+}
+
+impl ByteSource for Share {
+    fn len(&self) -> u64 {
+        self.file.len()
+    }
+
+    fn local_path(&self) -> Option<&Path> {
+        None
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8], cancel: &Cancel) -> std::io::Result<usize> {
+        let n = self.file.read_at(offset, buf, cancel)?;
+        self.read.fetch_add(n as u64, Relaxed);
+        let time = Duration::from_secs_f64(n as f64 / self.speed as f64);
+        std::thread::sleep(Duration::from_millis(1) + time);
+        Ok(n)
+    }
+
+    fn reach(&self) -> Reach {
+        Reach::Share
+    }
 }
 
 fn failed(context: &mut Context, fail: &Fail) -> Result<(), Failure> {

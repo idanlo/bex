@@ -51,7 +51,10 @@ pub trait TextDoc: Send + Sync {
     /// The encoding in use, as the footer shows it: `"UTF-8"`, `"Windows-1255"`. `"Hex"` for the hex view.
     fn encoding(&self) -> Arc<str>;
 
-    /// What this holds in memory now. Quick.
+    /// What this holds in memory now, for the cache's accounting. Quick.
+    ///
+    /// **With** what its source keeps, unlike every other document: it may read from another one than it was opened
+    /// from, an unpacked file for example.
     fn byte_len(&self) -> usize;
 }
 
@@ -62,6 +65,7 @@ pub const ENCODINGS: &[&str] = &[
     "UTF-16BE",
     "windows-1255",
     "ISO-8859-8",
+    "IBM862",
     "windows-1252",
     "windows-1250",
     "windows-1251",
@@ -274,7 +278,8 @@ pub trait TableDoc: Send + Sync {
         grown: &mut dyn FnMut(),
     ) -> Result<(), Fail>;
 
-    /// What this holds in memory now. Quick.
+    /// What this holds in memory now, without what its source keeps: see
+    /// [`PagedDoc::byte_len`](crate::api::PagedDoc::byte_len). Quick.
     fn byte_len(&self) -> usize;
 }
 
@@ -289,7 +294,7 @@ pub struct Sheet {
     pub columns: u32,
     /// Whether `rows` is final. False while a large sheet is still being read.
     pub complete: bool,
-    /// Reading stopped at a limit: say "First 100,000 rows".
+    /// Reading stopped at a limit, of rows or of memory: say "First 100,000 rows", with the number in `rows`.
     pub capped: bool,
     /// A width for each column, in characters of the widest of the first rows.
     pub widths: Arc<[u16]>,
@@ -317,7 +322,8 @@ pub trait TreeDoc: Send + Sync {
     /// What is directly inside a folder, folders first; `None` asks for the top. Quick.
     fn children(&self, parent: Option<u32>) -> Arc<[TreeNode]>;
 
-    /// What this holds in memory now. Quick.
+    /// What this holds in memory now, without what its source keeps: see
+    /// [`PagedDoc::byte_len`](crate::api::PagedDoc::byte_len). Quick.
     fn byte_len(&self) -> usize;
 }
 

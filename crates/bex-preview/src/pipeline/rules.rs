@@ -20,8 +20,16 @@ pub struct Rules {
     pub prefetch_rest: Duration,
     /// Rest after the last change of the preview's size, before pictures are decoded again for it.
     pub resize_rest: Duration,
+    /// A neighbour that is still loading when it is selected gets this long. Then a worker of the foreground begins too,
+    /// and the first one to finish wins: the other works behind everything else on the machine, or its decoder hangs.
+    pub ahead_patience: Duration,
     /// Quiet after the last change of the shown file, before it is loaded again.
     pub reload_rest: Duration,
+    /// A file that never comes to rest, such as a log that is being written, is loaded again this often. Less often if
+    /// loading takes long: never more than a fifth of the time is spent on it.
+    pub reload_most: Duration,
+    /// A load that has not ended after this long is given up for a newer version of the file.
+    pub reload_patience: Duration,
     /// How long the previous preview stays while the next one loads, counted from when it may begin.
     pub hold_previous: Duration,
     /// When a preview that is still loading may say so. Counted like `hold_previous`.
@@ -38,6 +46,8 @@ pub struct Rules {
     pub cache: usize,
     /// The same after `idle`.
     pub idle_cache: usize,
+    /// How many finished previews are kept, however small they are.
+    pub kept: usize,
     /// Bytes of small pictures that are kept, besides.
     pub thumbnails: usize,
     /// Documents open at the same time, the one on screen included: PDFs, slides, spreadsheets.
@@ -63,7 +73,10 @@ impl Default for Rules {
             heavy_rest: ms(250),
             prefetch_rest: ms(120),
             resize_rest: ms(120),
+            ahead_patience: ms(150),
             reload_rest: ms(200),
+            reload_most: ms(1000),
+            reload_patience: ms(10_000),
             hold_previous: ms(100),
             spinner: ms(400),
             stuck: ms(2000),
@@ -72,6 +85,7 @@ impl Default for Rules {
             idle_grammars: ms(10_000),
             cache: 96 << 20,
             idle_cache: 24 << 20,
+            kept: 500,
             thumbnails: 16 << 20,
             documents: 2,
             pages: 48 << 20,

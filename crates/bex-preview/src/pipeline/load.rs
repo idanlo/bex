@@ -196,6 +196,7 @@ pub(super) fn open(task: Arc<Task>, depth: Depth, tools: &Tools, rules: &Rules) 
         if depth == Depth::Ahead {
             goes_on = reach == Reach::Local && (Cost::Fast..=Cost::Slow).contains(&cost);
             if !goes_on {
+                request.source.release(); // whoever wants it opens it anew, and nobody closes this one
                 out.send(Event::Skipped { task: task.clone() });
                 return Ok(());
             }
@@ -329,11 +330,13 @@ pub(super) fn full(task: Arc<Task>, tools: &Tools, rules: &Rules) {
             let mut any = false;
             let mut first_page = None;
             let mut stays_open = false;
+            let mut picture = false;
             result = provider.load(Tier::Full, &request, &mut |content| {
                 any = true;
                 if let Content::Pages(doc) = &content {
                     first_page = Some(doc.clone());
                 }
+                picture = matches!(content, Content::Image(_));
                 stays_open = matches!(
                     content,
                     Content::Pages(_) | Content::Text(_) | Content::Table(_)
@@ -348,7 +351,18 @@ pub(super) fn full(task: Arc<Task>, tools: &Tools, rules: &Rules) {
                 if let Some(doc) = first_page {
                     page(&task, &*doc, 0, task.key.px, out);
                 }
+                // A picture is kept although it comes too late to be shown, but not without its facts. They take nothing
+                // next to the picture, so they are looked up even if it was cancelled just now.
+                let request = if picture && source.reach() == Reach::Local {
+                    Request {
+                        cancel: Cancel::new(),
+                        ..request
+                    }
+                } else {
+                    request
+                };
                 match provider.facts(&request) {
+                    Err(Fail::Cancelled) => result = Err(Fail::Cancelled),
                     Ok(facts) if !facts.is_empty() => out.send(Event::Facts {
                         task: task.clone(),
                         facts,

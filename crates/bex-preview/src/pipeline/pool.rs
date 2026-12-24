@@ -188,10 +188,12 @@ impl Pool {
         self.need_thread();
     }
 
-    /// Empties a mailbox.
-    pub fn clear(&mut self, lane: Lane) {
+    /// Empties a mailbox. Returns whether a job was in it, which now never begins.
+    pub fn clear(&mut self, lane: Lane) -> bool {
         let old = self.shared.lanes[lane as usize].take();
+        let was_waiting = old.is_some();
         self.discard(old);
+        was_waiting
     }
 
     fn discard(&mut self, old: Option<Box<Letter>>) {

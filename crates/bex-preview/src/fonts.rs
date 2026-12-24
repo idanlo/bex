@@ -1,6 +1,10 @@
 //! The fonts installed on this system, by name, for drawings that contain text.
 
-use std::{collections::HashMap, path::PathBuf, sync::OnceLock};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
 
 use skrifa::{FontRef, MetadataProvider};
 
@@ -93,13 +97,16 @@ pub fn find(family: &str, bold: bool, italic: bool) -> Option<Face> {
         .cloned()
 }
 
-/// A face that has a letter.
-pub fn find_for(c: char) -> Option<Face> {
+/// A face that has a letter. `read` gives the content of a face's file: this looks into several, and is asked for one
+/// letter after the other.
+pub fn find_for(c: char, read: impl Fn(&Face) -> Option<Arc<Vec<u8>>>) -> Option<Face> {
     FALLBACKS
         .iter()
         .filter_map(|name| installed().get(&name.to_lowercase()))
         .find(|face| {
-            let bytes = std::fs::read(&face.file).unwrap_or_default();
+            let Some(bytes) = read(face) else {
+                return false;
+            };
             FontRef::from_index(&bytes, face.index).is_ok_and(|font| {
                 font.charmap()
                     .map(c)
@@ -121,6 +128,7 @@ mod tests {
         let bold = find("Arial", true, false).unwrap();
         assert_ne!(arial, bold);
         assert!(find("No Such Font", false, false).is_none());
-        assert!(find_for('ש').is_some());
+        let read = |face: &Face| std::fs::read(&face.file).ok().map(Arc::new);
+        assert!(find_for('ש', read).is_some());
     }
 }

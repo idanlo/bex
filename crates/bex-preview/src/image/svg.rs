@@ -1,6 +1,10 @@
 //! SVG, drawn at the size it is shown at.
 
-use std::sync::Arc;
+use std::{
+    collections::{HashMap, VecDeque},
+    path::PathBuf,
+    sync::Arc,
+};
 
 use parking_lot::Mutex;
 use resvg::{
@@ -9,7 +13,7 @@ use resvg::{
 };
 
 use crate::{
-    api::{Bitmap, Content, Cost, Fact, Fail, FileKind, Provider, Reach, Request, Tier},
+    api::{Bitmap, Content, Cost, Fact, Fail, FileKind, Identity, Provider, Reach, Request, Tier},
     fonts::{self, Face},
 };
 
@@ -17,7 +21,35 @@ use crate::{
 ///
 /// Nothing outside the file is loaded, whatever it asks for: pictures only from `data:` addresses, no style sheets, no
 /// scripts. Fonts are the ones installed.
-pub struct Vectors;
+#[derive(Default)]
+pub struct Vectors {
+    /// How large the last few say they are. The facts are asked for after the drawing, and finding out means reading all
+    /// of it again.
+    sizes: Mutex<VecDeque<(Identity, (f32, f32))>>,
+}
+
+/// More are drawn at the same time by the sessions of a few windows only.
+const REMEMBERED: usize = 8;
+
+impl Vectors {
+    fn size(&self, req: &Request) -> Result<(f32, f32), Fail> {
+        let id = &req.key.id;
+        let known = self.sizes.lock().iter().find(|(i, _)| i == id).map(|k| k.1);
+        match known {
+            Some(size) => Ok(size),
+            None => parse(req).map(|tree| (tree.size().width(), tree.size().height())),
+        }
+    }
+
+    fn remember(&self, id: &Identity, size: (f32, f32)) {
+        let mut sizes = self.sizes.lock();
+        sizes.retain(|(known, _)| known != id);
+        sizes.push_back((id.clone(), size));
+        if sizes.len() > REMEMBERED {
+            sizes.pop_front();
+        }
+    }
+}
 
 /// Drawings larger than this are mostly map data that takes minutes.
 const LARGEST: u64 = 4 << 20;
@@ -70,6 +102,7 @@ impl Provider for Vectors {
         let tree = parse(req)?;
         req.cancel.check()?;
         let size = tree.size();
+        self.remember(&req.key.id, (size.width(), size.height()));
         let (box_w, box_h) = (
             f32::from(req.key.px.0.max(1)),
             f32::from(req.key.px.1.max(1)),
@@ -89,8 +122,8 @@ impl Provider for Vectors {
     }
 
     fn facts(&self, req: &Request) -> Result<Vec<Fact>, Fail> {
-        let size = parse(req)?.size();
-        let size = format!("{} × {}", size.width().round(), size.height().round());
+        let (width, height) = self.size(req)?;
+        let size = format!("{} × {}", width.round(), height.round());
         Ok(vec![("Dimensions".into(), size.into())])
     }
 }
@@ -100,6 +133,9 @@ impl Provider for Vectors {
 struct Fonts {
     /// The faces handed out; a key is the position here.
     used: Mutex<Vec<Face>>,
+    /// The files that were read for this drawing. Those for Chinese and Japanese have 10 to 20 MB, and are looked into
+    /// for every letter that the wanted font doesn't have.
+    files: Mutex<HashMap<PathBuf, Arc<Vec<u8>>>>,
 }
 
 impl Fonts {
@@ -110,6 +146,16 @@ impl Fonts {
             used.len() - 1
         });
         FontKey(at as u64)
+    }
+
+    fn read(&self, face: &Face) -> Option<Arc<Vec<u8>>> {
+        let mut files = self.files.lock();
+        if let Some(known) = files.get(&face.file) {
+            return Some(known.clone());
+        }
+        let bytes = Arc::new(std::fs::read(&face.file).ok()?);
+        files.insert(face.file.clone(), bytes.clone());
+        Some(bytes)
     }
 }
 
@@ -131,14 +177,14 @@ impl FontResolver for Fonts {
     }
 
     fn select_fallback(&self, c: char, _: &usvg::Font, used: &[FontKey]) -> Option<FontKey> {
-        let key = self.key(fonts::find_for(c)?);
+        let key = self.key(fonts::find_for(c, |face| self.read(face))?);
         (!used.contains(&key)).then_some(key)
     }
 
     fn load(&self, key: FontKey) -> Option<FontData> {
         let face = self.used.lock().get(key.0 as usize)?.clone();
         Some(FontData {
-            data: Arc::new(std::fs::read(&face.file).ok()?),
+            data: self.read(&face)?,
             index: face.index,
         })
     }
@@ -152,7 +198,8 @@ mod tests {
     fn draw(svg: &str, px: (u16, u16)) -> Result<Bitmap, Fail> {
         let mut got = None;
         let req = request(svg.as_bytes().to_vec(), "a.svg", px);
-        Vectors.load(Tier::Full, &req, &mut |content| got = Some(content))?;
+        let vectors = Vectors::default();
+        vectors.load(Tier::Full, &req, &mut |content| got = Some(content))?;
         match got {
             Some(Content::Image(bitmap)) => Ok(bitmap),
             other => panic!("{other:?}"),
@@ -167,6 +214,26 @@ mod tests {
         assert_eq!((bitmap.width(), bitmap.height()), (200, 100));
         assert_eq!(bitmap.bytes()[..4], [0, 0x80, 0xFF, 0xFF]);
         assert_eq!(bitmap.bytes()[199 * 4..][..4], [0; 4]);
+    }
+
+    #[test]
+    fn the_size_is_known_after_drawing() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"/>"##;
+        let vectors = Vectors::default();
+        let req = request(svg.as_bytes().to_vec(), "a.svg", (100, 100));
+        let size = |vectors: &Vectors, req: &Request| vectors.facts(req).unwrap()[0].1.to_string();
+        assert_eq!(size(&vectors, &req), "20 × 10"); // also without
+        vectors.load(Tier::Full, &req, &mut |_| {}).unwrap();
+        assert_eq!(vectors.sizes.lock().len(), 1);
+        assert_eq!(size(&vectors, &req), "20 × 10");
+        for i in 0..20 {
+            let id = Identity {
+                len: i,
+                ..req.key.id.clone()
+            };
+            vectors.remember(&id, (1.0, 1.0));
+        }
+        assert_eq!(vectors.sizes.lock().len(), REMEMBERED);
     }
 
     #[test]
