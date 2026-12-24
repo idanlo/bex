@@ -99,7 +99,7 @@ pub(crate) fn reasons(certificate: &ServerCertificate) -> String {
         .map(|fault| match fault {
             CertificateFault::SelfSigned => "the server made its certificate itself",
             CertificateFault::UnknownAuthority => "this PC doesn't know whoever issued it",
-            CertificateFault::IssuerMissing => "the certificate of whoever issued it is missing",
+            CertificateFault::IssuerMissing => "a certificate above it is missing",
             CertificateFault::OtherName => "it is made for another name",
             CertificateFault::Expired => "it is out of date",
             CertificateFault::NotYetValid => "it isn't valid yet by the clock of this PC",

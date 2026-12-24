@@ -147,6 +147,11 @@ impl Properties {
         let rows = kept.into_iter().zip(&self.forget_buttons);
         rows.map(|((index, kept), stop)| {
             let text = SharedString::from(kept.in_short(&*format));
+            let why = kept.why(&*format);
+            let said = match &why {
+                Some(why) => SharedString::from(format!("{text}. {why}")),
+                None => text.clone(),
+            };
             let (id, full) = (kept.id(index), kept.in_full(&*format));
             div()
                 .flex()
@@ -161,11 +166,12 @@ impl Properties {
                 )
                 .child(
                     div()
-                        .control(id.clone(), Role::Label, text.clone())
+                        .control(id.clone(), Role::Label, said)
                         .aria_description(full.clone())
                         .flex_1()
                         .min_w_0()
                         .child(Label::new(text))
+                        .children(why.map(|why| div().text_color(secondary).child(why)))
                         .tooltip_text(id.clone(), full, TooltipPlacement::Below),
                 )
                 .child(

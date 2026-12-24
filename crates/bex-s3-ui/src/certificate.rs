@@ -299,9 +299,10 @@ fn before_line(before: &AcceptedCertificate, format: &dyn Format) -> Line {
         before
             .valid_until
             .map(|until| format!("valid until {}", day(until))),
-        before
-            .accepted_on
-            .map(|on| format!("trusted on {}", day(on))),
+        before.accepted_on.map(|on| match before.by_itself {
+            None => format!("trusted on {}", day(on)),
+            Some(_) => format!("remembered by Bex on {}", day(on)),
+        }),
     ]
     .into_iter()
     .flatten()
@@ -411,6 +412,22 @@ impl Kept {
         }
     }
 
+    /// When and why Bex trusts it by itself. `None` for one that a person has decided about.
+    pub fn why(&self, format: &dyn Format) -> Option<String> {
+        let Self::Accepted(accepted) = self else {
+            return None;
+        };
+        let why = match (accepted.by_itself?, ServerCertificate::of(accepted)) {
+            (ByItself::Renewed, _) => "a new one from the same authority".into(),
+            (ByItself::First, Some(certificate)) => explain::reasons(&certificate),
+            (ByItself::First, None) => "Windows refuses it".into(),
+        };
+        let on = accepted.accepted_on.map_or_else(String::new, |on| {
+            format!(" on {}", format.date(Time::from_unix(on, 0)))
+        });
+        Some(format!("Remembered by Bex{on}: {why}"))
+    }
+
     pub fn in_full(&self, format: &dyn Format) -> String {
         match self {
             Self::Accepted(accepted) => in_full(accepted, format),
@@ -441,14 +458,7 @@ fn in_short(accepted: &AcceptedCertificate, format: &dyn Format) -> String {
     let until = accepted.valid_until.map_or_else(String::new, |until| {
         format!(", valid until {}", format.date(Time::from_unix(until, 0)))
     });
-    let on = match (accepted.by_itself, accepted.accepted_on) {
-        (Some(_), Some(on)) => {
-            let on = format.date(Time::from_unix(on, 0));
-            format!(", remembered by Bex on {on}")
-        }
-        _ => String::new(),
-    };
-    format!("{address}: {print}\u{2026}{until}{on}")
+    format!("{address}: {print}\u{2026}{until}")
 }
 
 /// The same with everything that is known, for a tooltip or a screen reader.
@@ -460,15 +470,8 @@ fn in_full(accepted: &AcceptedCertificate, format: &dyn Format) -> String {
         None => "Trusted",
         Some(_) => "Remembered by Bex",
     };
-    let why = match (accepted.by_itself, ServerCertificate::of(accepted)) {
-        (Some(ByItself::First), Some(certificate)) => {
-            format!(", although {}", explain::reasons(&certificate))
-        }
-        (Some(ByItself::Renewed), _) => ", in place of an older one from the same authority".into(),
-        _ => String::new(),
-    };
     format!(
-        "{how}{on} for {}{why}. Issued to {} by {}. SHA-256 {}",
+        "{how}{on} for {}. Issued to {} by {}. SHA-256 {}",
         accepted.address,
         accepted.issued_to,
         accepted.issued_by,

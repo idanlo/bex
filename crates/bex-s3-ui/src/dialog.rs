@@ -916,7 +916,7 @@ impl LocationDialog {
             }
             Kept::Fetched(one) => {
                 self.fetched.retain(|old| old != one);
-                bex_s3::certificate_address(&self.fields.endpoint.read(cx).text())
+                bex_s3::certificate_address(self.fields.endpoint.read(cx).text())
             }
         };
         // Bex must not do it again behind the person's back.
@@ -1094,6 +1094,11 @@ impl LocationDialog {
         let rows = kept.into_iter().zip(&self.stops.forget);
         rows.map(|((index, kept), stop)| {
             let text = SharedString::from(kept.in_short(&*format));
+            let why = kept.why(&*format);
+            let said = match &why {
+                Some(why) => SharedString::from(format!("{text}. {why}")),
+                None => text.clone(),
+            };
             let (id, full, name) = (kept.id(index), kept.in_full(&*format), kept.label());
             let what = div()
                 .flex()
@@ -1101,11 +1106,16 @@ impl LocationDialog {
                 .gap(metrics::SPACE_S)
                 .child(
                     div()
-                        .control(id.clone(), Role::Label, text.clone())
+                        .control(id.clone(), Role::Label, said)
                         .aria_description(full.clone())
                         .flex_1()
                         .min_w_0()
                         .child(Label::new(text))
+                        .children(why.map(|why| {
+                            div()
+                                .text_color(theme.colors.text_fill_color_secondary)
+                                .child(why)
+                        }))
                         .tooltip_text(id.clone(), full, TooltipPlacement::Below),
                 )
                 .child(
