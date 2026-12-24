@@ -19,10 +19,11 @@ use bex_core::{
     error::{Error, ErrorKind},
     job::Cancel,
     location::{ConnId, Location},
+    name::NameRef,
     path::LocalPath,
 };
 use bex_platform::{MemorySecrets, Secret};
-use bex_s3::{Action, Pasted, Place, Problem, S3, local_name};
+use bex_s3::{Action, Pasted, Place, Problem, S3, StorageClass};
 use bex_settings::{Addressing, Connection, DataFolder, Proxy, SignIn, Trust};
 
 use super::{memory, ms};
@@ -35,7 +36,7 @@ pub const COMMAND: Command = Command {
             get <s3://bucket/key> [to] [--range FROM-TO] [--null] [--replace]    a folder too, into the folder `to`\n\
             put <file or folder> <s3://bucket/key> [--replace] [--no-size]       behind a / the name is added\n\
             rm <s3://bucket/key>... [--recursive]\n\
-            cp <s3://bucket/key> <s3://bucket/key>                                within the server\n\
+            cp <s3://bucket/key> <s3://bucket/key> [--replace]                    within the server\n\
             mkdir, stat <s3://bucket/key>\n\
             presign <s3://bucket/key> [--for 3600]                                seconds\n\
             test [s3://bucket/folder/]                                            what \"Test connection\" does\n\
@@ -51,6 +52,9 @@ pub const COMMAND: Command = Command {
             For tests: --time, --cancel-after MS, --pretend-clock SECONDS (this PC's clock is off by so much).",
     run,
 };
+
+/// How long to wait at the end for parts to be removed from a server.
+const CLEAN_UP: Duration = Duration::from_secs(10);
 
 /// What every subcommand needs.
 struct Session<'a> {
@@ -122,6 +126,15 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
             "ended {:.0} ms after it was cancelled",
             ms(late)
         )?;
+    }
+    let start = Instant::now();
+    if !session.s3.settle(CLEAN_UP) {
+        eprintln!(
+            "The server can't be reached to remove the parts of an upload. See: s3 uploads --abort"
+        );
+    } else if session.time && start.elapsed() > Duration::from_millis(1) {
+        let time = ms(start.elapsed());
+        writeln!(session.context.out, "cleaned up in another {time:.0} ms")?;
     }
     if session.time {
         writeln!(session.context.out, "{}", memory())?;
@@ -263,13 +276,24 @@ fn explain(place: &Place, at: &Location, action: Action) -> impl Fn(Error) -> Fa
     }
 }
 
-fn row(
-    context: &mut Context,
-    place: &Place,
-    at: &Location,
-    path: &str,
-    entry: &Entry,
-) -> io::Result<()> {
+/// Where an item is, seen from the folder that is listed: `a/b.txt`, or `a/c/` for a folder. From the list of buckets,
+/// it begins with the bucket.
+fn path_below(top: &Location, folder: &Location, entry: &Entry) -> String {
+    let Some(at) = folder.child(&entry.name, entry.kind) else {
+        return entry.name.display().into_owned();
+    };
+    let key = key_of(&at);
+    if bucket_of(top).is_empty() {
+        return format!("{}/{key}", bucket_of(&at));
+    }
+    let below = key.strip_prefix(key_of(top)).unwrap_or(key);
+    // Whoever types a folder can leave out the slash.
+    let is_open = !matches!(key_of(top), "") && !key_of(top).ends_with('/');
+    let below = below.strip_prefix('/').filter(|_| is_open).unwrap_or(below);
+    below.to_owned()
+}
+
+fn row(context: &mut Context, path: &str, entry: &Entry) -> io::Result<()> {
     let format = &context.services.format;
     let is_file = entry.kind == Kind::File;
     let time = if entry.kind == Kind::Bucket {
@@ -277,11 +301,11 @@ fn row(
     } else {
         entry.modified
     };
-    let class = is_file
-        .then(|| at.child(path, entry.kind))
-        .flatten()
-        .and_then(|at| place.storage_class(&at))
-        .map_or("", |class| class.label());
+    let class = if is_file {
+        StorageClass::of(entry).label()
+    } else {
+        ""
+    };
     let letter = match (entry.kind, entry.attrs.contains(Attrs::DEHYDRATED)) {
         (Kind::Bucket, _) => 'B',
         (Kind::Folder, _) => 'd',
@@ -331,13 +355,21 @@ fn ls(session: &mut Session, mut args: Args) -> Result<(), Failure> {
     if recursive {
         let mut problem = Ok(());
         place
-            .walk(&at, &cancel, &mut |items| {
+            .walk(&at, &cancel, &mut |folder, items| {
+                let items = match items {
+                    Ok(items) => items,
+                    Err(e) => {
+                        eprintln!("{folder}: {e}");
+                        return ControlFlow::Continue(());
+                    }
+                };
                 first.get_or_insert_with(|| (start.elapsed(), items.len()));
                 pages += 1;
-                for (path, entry) in items.iter().take(limit - count) {
+                for entry in items.iter().take(limit - count) {
                     count += 1;
                     if !quiet && problem.is_ok() {
-                        problem = row(session.context, &place, &at, path, entry);
+                        let path = path_below(&at, folder, entry);
+                        problem = row(session.context, &path, entry);
                     }
                 }
                 if count >= limit || problem.is_err() {
@@ -359,7 +391,7 @@ fn ls(session: &mut Session, mut args: Args) -> Result<(), Failure> {
             count += page.entries.len();
             if !quiet {
                 for entry in &page.entries {
-                    row(session.context, &place, &at, &entry.name.display(), entry)?;
+                    row(session.context, &entry.name.display(), entry)?;
                 }
             }
             after = page.next;
@@ -375,7 +407,7 @@ fn ls(session: &mut Session, mut args: Args) -> Result<(), Failure> {
         let (time, rows) = first.unwrap_or_default();
         writeln!(
             session.context.out,
-            "first {rows} after {:.0} ms, {count} after {:.0} ms, {pages} pages",
+            "first {rows} after {:.0} ms, {count} after {:.0} ms, in {pages} batches",
             ms(time),
             ms(start.elapsed())
         )?;
@@ -457,8 +489,11 @@ fn get(session: &mut Session, mut args: Args) -> Result<(), Failure> {
     };
     let key = key_of(&at);
     if !key.is_empty() && !key.ends_with('/') {
-        let name = local_name(key.rsplit('/').next().unwrap_or(key));
-        let to = if to.is_dir() { to.join(name) } else { to };
+        let to = if to.is_dir() {
+            to.join(name_here(key.rsplit('/').next().unwrap_or(key)))
+        } else {
+            to
+        };
         let bytes = download(&place, &at, range, &to, replace).map_err(&failed)?;
         // As people write it, without the `\\?\` that Windows' calls get.
         let shown = to.to_string_lossy();
@@ -466,35 +501,44 @@ fn get(session: &mut Session, mut args: Args) -> Result<(), Failure> {
         writeln!(session.context.out, "{bytes} bytes to {shown}")?;
         return Ok(session.took(start, bytes)?);
     }
-    let mut items = Vec::new();
+    // Collected first: downloading while a listing waits would let the server hang up.
+    let (mut items, mut unread) = (Vec::new(), Ok(()));
     place
-        .walk(&at, &session.cancel, &mut |batch| {
-            items.extend(batch.into_iter().map(|(path, _)| path));
-            ControlFlow::Continue(())
+        .walk(&at, &session.cancel, &mut |folder, batch| match batch {
+            Ok(batch) => {
+                items.extend(batch.into_iter().map(|entry| (folder.clone(), entry)));
+                ControlFlow::Continue(())
+            }
+            Err(e) => {
+                unread = Err(e);
+                ControlFlow::Break(())
+            }
         })
+        .and(unread)
         .map_err(&failed)?;
-    let mut bytes = 0;
-    for path in &items {
-        let local = path.trim_end_matches('/').split('/').map(local_name);
-        let to = to.join(local.collect::<PathBuf>());
-        if path.ends_with('/') {
-            fs::create_dir_all(&to).map_err(Error::from)?;
+    let (mut bytes, mut count) = (0, 0);
+    for (folder, entry) in &items {
+        let path = path_below(&at, folder, entry);
+        let path = path.strip_suffix('/').unwrap_or(&path);
+        let to = to.join(path.split('/').map(name_here).collect::<PathBuf>());
+        if entry.kind == Kind::Folder {
+            fs::create_dir_all(&to).map_err(Error::from)?; // comes before what is in it
             continue;
         }
-        if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent).map_err(Error::from)?;
-        }
-        let from = at
-            .child(path.as_str(), Kind::File)
+        let from = folder
+            .child(&entry.name, entry.kind)
             .ok_or_else(Error::unsupported)?;
         bytes += download(&place, &from, None, &to, replace).map_err(&failed)?;
+        count += 1;
     }
-    writeln!(
-        session.context.out,
-        "{bytes} bytes in {} objects",
-        items.len()
-    )?;
+    writeln!(session.context.out, "{bytes} bytes in {count} objects")?;
     Ok(session.took(start, bytes)?)
+}
+
+/// A part of a key as a name on this PC.
+fn name_here(part: &str) -> PathBuf {
+    let name = NameRef::new(part).to_windows();
+    PathBuf::from(&*name.display())
 }
 
 fn upload(
@@ -588,12 +632,17 @@ fn rm(session: &mut Session, mut args: Args) -> Result<(), Failure> {
     let items: Vec<_> = items.iter().map(|at| at.with_conn(conn)).collect();
     let failed = explain(&place, &at, Action::Delete);
     let start = Instant::now();
+    let (mut gone, mut steps) = (0, 0);
     let left = place
-        .delete_many(&items, &session.cancel)
+        .delete_many(&items, &session.cancel, &mut |count, _| {
+            (gone, steps) = (gone + count, steps + 1);
+            ControlFlow::Continue(())
+        })
         .map_err(&failed)?;
+    writeln!(session.context.out, "{gone} deleted, in {steps} steps")?;
     session.took(start, 0)?;
-    for (_, e) in &left {
-        writeln!(session.context.out, "still there: {e}")?;
+    for (at, e) in &left {
+        writeln!(session.context.out, "still there: {at}: {e}")?;
     }
     match left.into_iter().next() {
         Some((_, e)) => Err(failed(e)),
@@ -602,6 +651,7 @@ fn rm(session: &mut Session, mut args: Args) -> Result<(), Failure> {
 }
 
 fn cp(session: &mut Session, mut args: Args) -> Result<(), Failure> {
+    let replace = args.flag("--replace");
     let (from, to) = (s3_place(&mut args)?, s3_place(&mut args)?);
     args.done()?;
     let (place, from) = session.open(&from)?;
@@ -613,7 +663,7 @@ fn cp(session: &mut Session, mut args: Args) -> Result<(), Failure> {
     let start = Instant::now();
     let (mut bytes, mut steps) = (0, 0);
     place
-        .copy_native(&from, &to, &session.cancel, &mut |done| {
+        .copy_native(&from, &to, replace, &session.cancel, &mut |done| {
             (bytes, steps) = (done, steps + 1);
             ControlFlow::Continue(())
         })
