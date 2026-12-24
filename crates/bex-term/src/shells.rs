@@ -297,6 +297,9 @@ pub(crate) fn cmd_prompt(prompt: &str, secret: &str) -> String {
 ///
 /// Where a company allows only its own programs, PowerShell doesn't let scripts call .NET. `Write-Host` works there,
 /// but ends up in transcripts.
+///
+/// The prompt ends as the person's own does. PSReadLine looks at its last letters and makes them red while there is a
+/// mistake in the line, and doesn't when a sequence follows them.
 const POWERSHELL_PROMPT: &str = concat!(
     "$global:__bex=@{prompt=$function:prompt;read=$function:PSConsoleHostReadLine;ran=$false;told=$false;",
     "here={",
@@ -318,7 +321,7 @@ const POWERSHELL_PROMPT: &str = concat!(
     "if(-not $ok){Write-Error 'x' -ErrorAction Ignore};",
     "$text=(& $global:__bex.prompt) -join ' ';",
     "$global:LASTEXITCODE=$code;",
-    "$out+$text+$e+']133;B'+$st};",
+    "$out+$text};",
     "if($global:__bex.read){function global:PSConsoleHostReadLine{",
     "$ok=$?;Set-StrictMode -Off;",
     "$e=[string][char]27;$st=$e+'\\';",
@@ -454,6 +457,7 @@ mod tests {
         assert!(line(&start).starts_with(" -NoLogo -NoExit -Command \"$global:__bex="));
         assert_eq!(start.folder, launch.folder);
         assert!(!POWERSHELL_PROMPT.contains('"'));
+        assert!(POWERSHELL_PROMPT.contains("$out+$text};"), "PSReadLine");
         assert!(line(&start).contains("aid=s3cret") && !line(&start).contains("SECRET"));
         launch.command = Some("Write-Host \"a b\"".into());
         assert_eq!(
