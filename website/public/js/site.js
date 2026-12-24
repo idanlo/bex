@@ -9,7 +9,7 @@ folder.addEventListener('pointerover', fetchSheets, { once: true });
 folder.addEventListener('focusin', fetchSheets, { once: true });
 
 // 2. The bars of the speed table run once when they are first seen, and again on request.
-//    Each fills in exactly the time it stands for. With reduced motion they are simply there.
+//    Each fills in exactly the time it stands for, with its name on the tip and the number at the end. With reduced motion they are simply there.
 const table = document.querySelector('.speed table');
 const play = document.querySelector('.play');
 const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -18,8 +18,9 @@ const runs = [...table.querySelectorAll('td')].flatMap((cell) => {
   const ms = Number(cell.style.getPropertyValue('--to'));
   const timing = { duration: ms, delay: 400, fill: 'backwards' };
   const bar = cell.querySelector('i').animate({ clipPath: ['inset(0 100% 0 0)', 'inset(0)'] }, timing);
-  const words = cell.querySelector('span').animate({ opacity: [0, 0] }, timing);
-  return [bar, words];
+  const words = cell.querySelector(':scope > span').animate({ marginLeft: ['var(--start)', '0px'] }, timing);
+  const number = cell.querySelector('.ms').animate({ opacity: [0, 0] }, timing);
+  return [bar, words, number];
 });
 const run = () => runs.forEach((one) => { one.currentTime = 0; one.play(); });
 const finish = () => runs.forEach((one) => one.finish());

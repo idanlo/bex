@@ -18,6 +18,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preload" href="fonts/bex-page-sans.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="css/site.css">
 <script src="js/site.js" defer></script>
@@ -34,7 +35,8 @@
       <a class="button" href="https://github.com/idanlo/bex/releases/latest">Download for Windows</a>
       <a href="https://github.com/idanlo/bex">Source<span class="wide"> on GitHub</span></a>
     </div>
-    <p>Written in Rust to be fast. For Windows 10&nbsp;and&nbsp;11. <span class="whole">This is an early version.</span></p>
+    <p class="fast">Written in Rust to be fast.</p>
+    <p>For Windows 10&nbsp;and&nbsp;11. <span class="whole">This is an early version.</span></p>
   </div>
 </header>
 
@@ -56,12 +58,12 @@
           <source media="(max-width: 40em)" srcset="img/folder-small.webp" width="520" height="624">
           <img src="img/folder.webp" width="1280" height="760" fetchpriority="high" alt="The Bex window: tabs along the top, drives and pinned folders on the left, and a folder of project files with a Word document selected.">
         </picture>
-        <figcaption>File Explorer's layout and keys. Press a tab to see another kind.</figcaption>
+        <figcaption>File Explorer's layout and keys. A tab can also be S3, a storage map or a terminal.</figcaption>
       </figure>
       <figure class="sheet sheet-s3">
         <picture>
           <source media="(max-width: 40em)" srcset="img/s3-small.webp" width="520" height="624">
-          <img src="img/s3.webp" width="1280" height="760" loading="lazy" alt="An S3 location opened in a tab: folders and release files, in the same list as on a drive.">
+          <img src="img/s3.webp" width="1280" height="496" loading="lazy" alt="An S3 location opened in a tab: folders and release files, in the same list as on a drive.">
         </picture>
         <figcaption>A bucket is a list like any other. Network drives open the same way.</figcaption>
       </figure>
@@ -75,7 +77,7 @@
       <figure class="sheet sheet-terminal">
         <picture>
           <source media="(max-width: 40em)" srcset="img/terminal-small.webp" width="520" height="624">
-          <img src="img/terminal.webp" width="1280" height="760" loading="lazy" alt="A PowerShell tab beside two folder tabs, listing the largest files of the folder.">
+          <img src="img/terminal.webp" width="1280" height="760" loading="lazy" alt="A PowerShell tab, listing the largest files of the folder.">
         </picture>
         <figcaption>PowerShell, in the folder you were in.</figcaption>
       </figure>
@@ -83,7 +85,8 @@
   </fieldset>
 </section>
 
-<!-- NUMBERS. Every measured number of the page is in this section and nowhere else.
+<!-- NUMBERS. Every measured speed of the page is in this section and nowhere else.
+     (Only the wait at the first start stands with the download, and the Storage picture shows a time of its own.)
      A bar is drawn from its two values, the low and the high end of what was measured, in milliseconds.
      To exchange a number, change "from" and "to" in its style and the text beside it. The scale ends at 1,082 ms:
      change "scale" in css/site.css if a bar gets longer than that. -->
@@ -103,18 +106,18 @@
       <tbody>
         <tr>
           <th scope="row">From Enter to the first rows</th>
-          <td class="bex" style="--from:30; --to:76"><i></i><span><b>Bex</b> 30 to 76 ms</span></td>
-          <td style="--from:200; --to:244"><i></i><span><b>File Explorer</b> 200 to 244 ms</span></td>
+          <td class="bex" style="--from:30; --to:76"><i></i><span><b>Bex</b> <span class="ms">30 to 76 ms</span></span></td>
+          <td style="--from:200; --to:244"><i></i><span><b>File Explorer</b> <span class="ms">200 to 244 ms</span></span></td>
         </tr>
         <tr>
           <th scope="row">From Enter to the whole list, sorted</th>
-          <td class="bex" style="--from:80; --to:134"><i></i><span><b>Bex</b> 80 to 134 ms</span></td>
-          <td style="--from:617; --to:720"><i></i><span><b>File Explorer</b> 617 to 720 ms</span></td>
+          <td class="bex" style="--from:80; --to:134"><i></i><span><b>Bex</b> <span class="ms">80 to 134 ms</span></span></td>
+          <td style="--from:617; --to:720"><i></i><span><b>File Explorer</b> <span class="ms">617 to 720 ms</span></span></td>
         </tr>
         <tr>
           <th scope="row">Sort it by size</th>
-          <td class="bex" style="--from:74; --to:116"><i></i><span><b>Bex</b> 74 to 116 ms</span></td>
-          <td style="--from:704; --to:1082"><i></i><span><b>File Explorer</b> 704 to 1,082 ms</span></td>
+          <td class="bex" style="--from:74; --to:116"><i></i><span><b>Bex</b> <span class="ms">74 to 116 ms</span></span></td>
+          <td style="--from:704; --to:1082"><i></i><span><b>File Explorer</b> <span class="ms">704 to 1,082 ms</span></span></td>
         </tr>
       </tbody>
     </table>
@@ -141,7 +144,10 @@
       <div><dt><kbd>Ctrl</kbd><kbd>Z</kbd></dt><dd>Undo a copy, move or rename</dd></div>
     </dl>
   </div>
-  <img src="img/quick-look.webp" width="998" height="596" loading="lazy" alt="Quick Look on a slide deck: a slide with a bar chart, and small pictures of the other slides in a strip on the left.">
+  <picture>
+    <source media="(max-width: 40em)" srcset="img/quick-look-small.webp" width="704" height="422">
+    <img src="img/quick-look.webp" width="826" height="567" loading="lazy" alt="Quick Look on a slide deck, showing a slide with a bar chart of revenue in three quarters of three years.">
+  </picture>
 </section>
 
 <!-- The icon once more: three folders, and the front one holds the end of the page. -->
@@ -152,7 +158,7 @@
     <h2 id="last-title">One file. No&nbsp;installer, no&nbsp;internet.</h2>
     <div class="last-words">
       <p><b>bex.exe</b> is about 50 MB and needs no administrator rights. It connects only to the file shares and S3 servers you open in it. No update check, no statistics, no crash reports.</p>
-      <p>Bex is new and has <a href="https://github.com/idanlo/bex#known-problems">known problems</a>, so try it on copies of your files first. It is not signed yet, and Windows asks at the first start.</p>
+      <p>Bex is new and has <a href="https://github.com/idanlo/bex#known-problems">known problems</a>, so try it on copies of your files first. Our own testing so far is on Windows 11. Bex is not signed yet, so Windows asks at the first start, and that start can take 5 to 12 seconds.</p>
       <a class="button" href="https://github.com/idanlo/bex/releases/latest">Download for Windows</a>
       <p class="needs">For Windows 10 (1809 or later) and Windows 11, 64-bit Intel or AMD</p>
     </div>

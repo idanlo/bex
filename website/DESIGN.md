@@ -35,7 +35,8 @@ components:
 stack comes back once at the end and holds the download. Everything else is type on a quiet ground.
 
 One light form: the pictures are of a light window, and the people who come sit at an office PC. The first screen is the
-part the owner chose. Keep it as it is.
+part the owner chose. Keep it as it is. Its one line in bold ink beside the button is about speed; the numbers stay in
+the speed section.
 
 ## Colors
 
@@ -47,7 +48,7 @@ All from `assets/icon.svg`.
   the hovered button.
 - **Ink** (#35082a) is the icon's shadow (`#4A0A38`) made darker: text, button, and the ground of the speed section.
 - **Orchid** (#cf79b6) is the icon's plum made light enough for the dark ground. It is File Explorer's bars, nothing else.
-- The faint tones end a bar. They keep 3 to 1 against ink; the bright ones stand well apart from them.
+- The faint tones end a bar. They keep 3 to 1 against ink; a gap of 2 pixels parts the two.
 - **Edge** (#c79dba) outlines keys and the Quick Look picture.
 
 ## Typography
@@ -61,7 +62,7 @@ Everything is aligned to the left and right edges of the window, 1,300 pixels at
 is shown at its own 1,280. The room between sections is `--room`, 72 to 124 pixels.
 
 Widths where the layout changes are in em, so that somebody with larger text gets the narrower page: 77.5em (1,240 pixels)
-the caption stands beside the tabs and Quick Look beside its words; 56.25em (900) one column; 40em (640) phone. On phones
+the caption stands beside the tabs; 56.25em (900) one column, and Quick Look under its words; 40em (640) phone. On phones
 the pictures are cropped, not shrunk until nobody can read them, and the words stand over the bars.
 
 ## Elevation & Depth
@@ -78,13 +79,17 @@ measurement.
 
 - **Folder.** Radio buttons drawn as tabs. A tab's depth is its distance from the open one; each step back is a step up
   (12 pixels, 8 on phones). Neighbours overlap by 10 pixels, so no gap shows between them. Hover: the tab rises 6 pixels and
-  its slope grows with it.
+  its slope grows with it. Choosing: ground and label change at once, the tab moves in 0.22 seconds. The S3 picture is
+  lower than the others, so that folder is shorter.
 - **Bars.** Drawn from the numbers in `index.html`, 36 pixels thick, Bex and File Explorer touching. Bright up to the low end
-  of what was measured, faint up to the high end. They run once when they are first seen, in the time they stand for; the
-  button runs them again. This is the only motion that starts by itself. Without JavaScript, with reduced motion and in
+  of what was measured, faint up to the high end. They run once when they are first seen, in the time they stand for: the
+  name rides on the tip (on phones it stands over the bar) and the number comes when the bar has ended. The button runs
+  them again. This is the only motion that starts by itself. Without JavaScript, with reduced motion and in
   print they are simply there.
 - **End folder.** The icon's three tabs in their order, plum shortest and highest. Once on the page, not more.
 - **Button.** Ink with white text. One wording everywhere: "Download for Windows".
+
+On paper the grounds go, the text is ink, the bars keep their colours and a button is an outline.
 
 In Windows' contrast themes the folder steps go away, the open tab takes the system's highlight colour and the bars keep
 their colours with an outline.

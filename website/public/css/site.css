@@ -102,7 +102,8 @@ h1 img { width: .92em; }
 }
 .get { width: max-content; max-width: 100%; padding-bottom: 4px; }
 /* As wide as the button and the link above it, so that both lines end at the edge of the window. */
-.get p { width: 0; min-width: 100%; margin-top: 16px; color: var(--ink-soft); font-size: .9375rem; line-height: 1.5; }
+.get p { width: 0; min-width: 100%; margin-top: 2px; color: var(--ink-soft); font-size: .9375rem; line-height: 1.5; }
+.get .fast { margin-top: 16px; color: var(--ink); font-size: 1.0625rem; font-weight: 600; }
 .whole { white-space: nowrap; }
 .links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 24px; }
 .links a:not(.button) { padding-block: 12px; }
@@ -157,7 +158,8 @@ h1 img { width: .92em; }
   /* The icon's own shadow: it parts two tabs of one colour. */
   filter: drop-shadow(2px 0 2px rgb(74 10 56 / .3));
   transform: translateY(calc(var(--down) - var(--lift)));
-  transition: transform .45s var(--ease), background-color .2s;
+  /* The colour changes at once, together with the label: half-way between two of them the label cannot be read. */
+  transition: transform .22s var(--ease);
 }
 .tab::after {
   content: "";
@@ -168,7 +170,7 @@ h1 img { width: .92em; }
   height: calc(var(--tab) + 1px + var(--lift));
   background: inherit;
   mask: var(--slope) 0 0 / 100% 100% no-repeat;
-  transition: height .45s var(--ease);
+  transition: height .22s var(--ease);
 }
 .tab:nth-child(even) { z-index: 0; }
 .tab:has(:checked) + .tab, .tab:has(+ .tab :checked) { --down: var(--step); z-index: 3; background: var(--rose); }
@@ -204,9 +206,9 @@ h1 img { width: .92em; }
 }
 
 /* Speed */
-.speed { --scale: 1082; margin-top: var(--room); padding-block: var(--room); background: var(--ink); color: #fff; }
+.speed { --scale: 1082; --columns: clamp(40px, 7vw, 104px); margin-top: var(--room); padding-block: var(--room); background: var(--ink); color: #fff; }
 .speed :focus-visible { outline-color: var(--coral); }
-.speed-words { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: end; gap: 24px 40px; }
+.speed-words { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: end; gap: 24px var(--columns); }
 .speed-words p, .condition, .range { color: var(--on-ink-soft); }
 .speed-words p { max-width: 36em; }
 .play {
@@ -236,15 +238,19 @@ h1 img { width: .92em; }
   flex: none;
   width: calc(var(--unit) * var(--to));
   height: 36px;
-  background: linear-gradient(90deg, var(--orchid) var(--solid), var(--orchid-faint) var(--solid));
+  --bright: var(--orchid);
+  --faint: var(--orchid-faint);
+  /* A narrow gap parts the two. It is taken from the faint part, so that the bright one ends where it was measured. */
+  background: linear-gradient(90deg, var(--bright) var(--solid), transparent var(--solid) calc(var(--solid) + 2px), var(--faint) calc(var(--solid) + 2px));
 }
-.speed .bex i { background: linear-gradient(90deg, var(--coral) var(--solid), var(--coral-faint) var(--solid)); }
-.speed td span { white-space: nowrap; }
+.speed .bex i { --bright: var(--coral); --faint: var(--coral-faint); }
+/* Where the words stand when a bar starts: at its left end. js/site.js lets them ride on its tip. */
+.speed td > span { --start: calc(-1 * var(--unit) * var(--to)); white-space: nowrap; }
 .speed b { margin-right: .3em; font-weight: 600; }
 
 .range { margin-top: 24px; font-size: .9375rem; }
 
-.speed-rest { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px clamp(40px, 7vw, 104px); margin-top: 64px; }
+.speed-rest { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px var(--columns); margin-top: 64px; }
 .speed dl { border-bottom: 1px solid var(--ink-soft); }
 .speed dl div { display: flex; justify-content: space-between; gap: 24px; padding-block: 12px; border-top: 1px solid var(--ink-soft); line-height: 1.45; }
 .speed dd { font-weight: 600; white-space: nowrap; }
@@ -253,13 +259,12 @@ h1 img { width: .92em; }
 /* Quick Look and the keys */
 .look {
   display: grid;
-  grid-template-columns: 350px minmax(0, 998px);
+  grid-template-columns: minmax(350px, 1fr) minmax(0, 826px);
   align-items: center;
-  justify-content: space-between;
   gap: 48px;
   padding-block: var(--room);
 }
-.look > img { width: 100%; border-radius: 8px; background: var(--loading); box-shadow: 0 0 0 1px var(--edge); }
+.look img { border-radius: 8px; background: var(--loading); box-shadow: 0 0 0 1px var(--edge); }
 .look-words p { margin-top: 20px; }
 .keys { margin-top: 28px; }
 .keys div { display: grid; grid-template-columns: 96px 1fr; align-items: center; padding-block: 7px; line-height: 1.4; }
@@ -306,16 +311,13 @@ kbd {
 footer { padding-block: 24px 40px; }
 footer a { display: inline-block; padding-block: 10px; }
 
-@media (max-width: 77.49em) {
+@media (max-width: 56.25em) {
+  .speed-words, .speed-rest, .last > .front { grid-template-columns: minmax(0, 1fr); }
+  .top { flex-direction: column; align-items: flex-start; }
   .look { grid-template-columns: minmax(0, 1fr); }
   .look-words { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 40px; }
   .look-words h2 { grid-column: 1 / -1; }
   .look-words .keys { margin-top: 14px; }
-}
-
-@media (max-width: 56.25em) {
-  .speed-words, .speed-rest, .last > .front { grid-template-columns: minmax(0, 1fr); }
-  .top { flex-direction: column; align-items: flex-start; }
 }
 
 @media (max-width: 40em) {
@@ -344,7 +346,7 @@ footer a { display: inline-block; padding-block: 10px; }
   .speed td { --unit: calc(100% / var(--scale)); flex-direction: column-reverse; align-items: stretch; gap: 5px; }
   .speed td + td { margin-top: 10px; }
   .speed td i { height: 26px; }
-  .speed td span { display: flex; flex-wrap: wrap; justify-content: space-between; font-size: .9375rem; line-height: 1.4; }
+  .speed td > span { --start: 0px; display: flex; flex-wrap: wrap; justify-content: space-between; font-size: .9375rem; line-height: 1.4; }
   .speed-rest { margin-top: 44px; }
 }
 
@@ -358,6 +360,19 @@ footer a { display: inline-block; padding-block: 10px; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; }
+}
+
+/* Browsers leave grounds out on paper. The bars are the ones that say something, so they stay. */
+@media print {
+  .speed { color: var(--ink); }
+  .speed-words p, .condition, .range { color: var(--ink-soft); }
+  .speed td i { print-color-adjust: exact; }
+  .button { border: 1.5px solid var(--ink); color: var(--ink); }
+  .tab { filter: none; color: var(--ink); }
+  .tab:has(:checked) { text-decoration: underline; text-underline-offset: .25em; }
+  .tab::after, .play { display: none; }
+  .look img { border: 1px solid var(--edge); box-shadow: none; }
+  .speed tr, .speed-rest, .look img, .last > .front { break-inside: avoid; }
 }
 
 /* Windows' contrast themes take the colours away. What a colour said is said with a border there. */
