@@ -276,7 +276,10 @@ fn register_commands(cx: &mut App) {
         .enabled(tab(|tab| {
             tab.can_rescan() && tab.folder_to_rescan().is_some()
         })),
+        // Not "open", which its menus have a second time, for a folder's "Open" and for the settings. Two lines with one id
+        // end a debug build, and in a release build a screen reader gets only the first.
         Command::new("storage.open", "Open in new tab", OpenFolder)
+            .automation_id("commands.openinnewtab")
             .icon(IconName::OpenNew)
             .enabled(tab(|tab| tab.folder_to_open().is_some()))
             .key("ctrl-enter", HERE),
