@@ -3,6 +3,12 @@
 A file explorer for Windows 11 in Rust on GPUI: File Explorer's layout and keys, much faster, with tabs that can be
 folders, S3 locations, a storage map or a terminal. Speed, low memory and zero idle CPU are the point of the product.
 
+**Windows 10 counts too.** Some of the PCs Bex is used on run Windows 10 (the owner said so on 24 Dec 2026), and
+every test VM is Windows 11 24H2. Whatever leans on Windows 11 (the Mica backdrop, Segoe Fluent Icons and Segoe UI
+Variable, WebView2 being installed, any API newer than Windows 10 22H2) needs a fallback that is chosen by asking
+Windows, and your report says that it was not seen on Windows 10. An exe that imports one function Windows 10 lacks
+does not start there at all.
+
 ## Read first
 
 | | |
@@ -37,7 +43,7 @@ or Win32" questions with code that ran.
 9. **No internet.** Bex runs on company PCs that have none. It opens no connection the user did not ask for: no update
    check, telemetry or crash upload, nothing downloaded at run time or at first start, no cloud lookups (metadata
    services, region discovery, certificate or font fetches of our own). The only network traffic is to the file shares
-   and S3 endpoints the user named. Everything Bex needs is inside the exe or already part of Windows 11.
+   and S3 endpoints the user named. Everything Bex needs is inside the exe or already part of Windows (10 22H2 and 11).
 
 ## Open hazards
 
