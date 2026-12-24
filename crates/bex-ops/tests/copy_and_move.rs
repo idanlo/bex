@@ -146,6 +146,7 @@ fn deletes_for_good() {
         let gone = at(r"C:\gone.txt");
         let outcome = lab.run(Request::delete([at(r"C:\in"), gone.clone()]));
         assert_eq!((outcome.problem_count, outcome.skipped), (1, 1));
+        assert_eq!(outcome.items, 10, "with everything in it, {real}");
         assert_eq!(outcome.problems[0].kind, ProblemKind::SourceGone);
         let recycled = lab.run(Request::recycle([gone]));
         assert_eq!((recycled.items, recycled.skipped), (0, 1));
@@ -403,6 +404,24 @@ fn files_keep_to_their_lanes() {
             assert_eq!(large, most.1, "{chosen} {lanes:?}: the lane is used");
         }
     }
+}
+
+#[test]
+fn one_rename_at_a_time() {
+    let lab = Lab::new(true);
+    let names: Vec<_> = (0..200).map(|n| format!(r"C:\in\{n}")).collect();
+    names.iter().for_each(|name| lab.file(name, "x"));
+    // Files that were chosen, a folder that is merged into one that exists, and both back again.
+    lab.run(Request::move_to(names.iter().map(|n| at(n)), at(r"C:\out")));
+    assert_eq!(lab.below(r"C:\out").len(), 200);
+    lab.file(r"C:\new\out\more", "x");
+    let merge = Request::move_to([at(r"C:\out")], at(r"C:\new"));
+    assert_eq!(lab.run(merge).problem_count, 0);
+    assert_eq!(lab.below(r"C:\new\out").len(), 201);
+    lab.undo();
+    lab.undo();
+    assert_eq!(lab.below(r"C:\in").len(), 200);
+    assert_eq!(lab.crowd.most_renames(), 1);
 }
 
 #[test]
