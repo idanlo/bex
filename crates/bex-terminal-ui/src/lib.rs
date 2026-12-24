@@ -8,20 +8,17 @@
 //!
 //! ```
 //! use bex_core::path::LocalPath;
-//! use bex_terminal_ui::TerminalSettings;
-//! use bex_workbench::{OpenIn, Workbench};
+//! use bex_workbench::OpenIn;
 //! use gpui::{App, Window};
 //!
 //! /// A terminal in a folder, with the default shell.
 //! fn open_terminal_here(folder: LocalPath, window: &mut Window, cx: &mut App) {
 //!     bex_terminal_ui::open(Some(folder), None, OpenIn::NewTab, window, cx);
 //! }
-//!
-//! /// From Settings.
-//! fn choose_command_prompt(cx: &mut App) {
-//!     TerminalSettings::update(cx, |settings| settings.shell = Some("cmd".into()));
-//! }
 //! ```
+//!
+//! The default shell, the text size and the warning before several lines are pasted are in `AppSettings`. For the default
+//! shell, Settings offers [`shells`] and saves the `id`.
 //!
 //! Everything here is called on the main thread and returns at once. The shells of the computer are looked for on a
 //! thread; [`shells`] is empty until then.
@@ -42,9 +39,9 @@ mod boxes;
 mod colors;
 mod grid;
 mod input;
+mod leaving;
 mod mouse;
 mod painter;
-mod settings;
 mod shells;
 mod tab;
 #[cfg(test)]
@@ -62,7 +59,7 @@ use bex_workbench::{
 use gpui::{App, AppContext as _, SharedString, Window, actions};
 use serde_json::json;
 
-pub use settings::TerminalSettings;
+pub use leaving::wait_for_shells;
 pub use tab::TerminalTab;
 
 actions!(
@@ -94,11 +91,9 @@ const SETTINGS_COMMAND: &str = "settings.terminal";
 /// The first window has been drawn by then. A terminal that is opened earlier doesn't wait for it.
 const LOOK_FOR_SHELLS_AFTER: Duration = Duration::from_millis(500);
 
-/// Registers the terminal. Call it once, after `bex_workbench::init`.
+/// Registers the terminal. Call it once, after `bex_workbench::init`. When Bex ends and no window is left, call
+/// [`wait_for_shells`].
 pub fn init(cx: &mut App) {
-    if !cx.has_global::<TerminalSettings>() {
-        cx.set_global(TerminalSettings::default());
-    }
     shells::init(cx);
     register_tab_kind(
         TabKind::new(KIND, 100, |request, workbench, window, cx| {

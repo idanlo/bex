@@ -123,6 +123,10 @@ mod tests {
             readable(plain.foreground, plain.background),
             plain.foreground
         );
+        // Light letters on green stay light. On yellow they cannot.
+        let [green, yellow, white] = [2, 3, 7].map(|index| plain.basic[index]);
+        assert!(luminance(readable(white, green)) > luminance(white));
+        assert!(luminance(readable(white, yellow)) < luminance(yellow));
     }
 
     #[test]

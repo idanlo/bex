@@ -8,14 +8,14 @@ use bex_term::{
     keys::{self, Action, Mods},
 };
 use bex_ui::Checkbox;
-use bex_workbench::{Dialog, DialogAnswer, TabEvent, Workbench, actions, show_dialog};
+use bex_workbench::{AppSettings, Dialog, DialogAnswer, TabEvent, Workbench, actions, show_dialog};
 use gpui::{
     AppContext as _, Bounds, ClipboardEntry, ClipboardItem, ClipboardKind, Context,
     EntityInputHandler, ExternalPaths, IntoElement, KeyDownEvent, Modifiers, Pixels, Point, Render,
     UTF16Selection, Window,
 };
 
-use crate::{TerminalSettings, tab::TerminalTab};
+use crate::tab::TerminalTab;
 
 pub(crate) fn mods(modifiers: Modifiers) -> Mods {
     Mods {
@@ -137,7 +137,7 @@ impl TerminalTab {
         let lines = keys::lines_to_paste(&text);
         // With bracketed paste the program knows that it is pasted, and doesn't run it.
         let harmless = lines < 2 || session.modes().contains(Modes::BRACKETED_PASTE);
-        if harmless || !TerminalSettings::get(cx).confirm_paste_lines {
+        if harmless || !AppSettings::get(cx).confirm_paste_lines {
             return self.send_pasted(&text, cx);
         }
         let choice = cx.new(|_| DontAskAgain(false));
@@ -151,7 +151,7 @@ impl TerminalTab {
                     return;
                 }
                 if choice.read(cx).0 {
-                    TerminalSettings::update(cx, |settings| settings.confirm_paste_lines = false);
+                    AppSettings::update(cx, |settings| settings.confirm_paste_lines = false);
                 }
                 this.update(cx, |this, cx| this.send_pasted(&text, cx)).ok();
             });

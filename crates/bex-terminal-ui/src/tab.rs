@@ -14,9 +14,9 @@ use bex_ui::{
     ThemeMode, TypeExt as _, metrics,
 };
 use bex_workbench::{
-    Address, BarItem, CloseDecision, Command, CommandBarLayout, CommandScope, MenuEntry, MenuItem,
-    MenuOptions, NavigateTo, OpenIn, Placement, StatusText, TabEvent, TabItem, Workbench, actions,
-    context, show_menu,
+    Address, AppSettings, BarItem, CloseDecision, Command, CommandBarLayout, CommandScope,
+    MenuEntry, MenuItem, MenuOptions, NavigateTo, OpenIn, Placement, StatusText, TabEvent, TabItem,
+    Workbench, actions, context, show_menu,
 };
 use futures::{
     StreamExt as _,
@@ -32,8 +32,9 @@ use gpui::{
 use serde_json::{Value, json};
 
 use crate::{
-    Clear, Copy, Find, KIND, OpenFolder, Paste, SelectAll, TerminalSettings, colors,
+    Clear, Copy, Find, KIND, OpenFolder, Paste, SelectAll, colors,
     grid::Grid,
+    leaving,
     mouse::Mouse,
     painter::{CursorState, Look, Overlays, Painter, hsla},
     shells,
@@ -46,6 +47,9 @@ const INSET: Point<Pixels> = Point {
 };
 /// The cursor stops blinking after this long without a key, so that a window left alone draws nothing.
 const BLINK_FOR: Duration = Duration::from_secs(5);
+
+/// Outside of these, nothing can be read or nothing fits. The settings are a file that a person can edit.
+const TEXT_SIZES: std::ops::RangeInclusive<u8> = 8..=36;
 /// A command that takes longer than this is asked about when the tab closes, so its name is looked up then.
 const LONG_COMMAND: Duration = Duration::from_millis(500);
 
@@ -125,7 +129,7 @@ impl TerminalTab {
                 let focused = window.is_window_active() && this.focus.is_focused(window);
                 this.focus_changed(focused, cx);
             }),
-            cx.observe_global::<TerminalSettings>(|_, cx| cx.notify()),
+            cx.observe_global::<AppSettings>(|_, cx| cx.notify()),
             shells::when_known(window, cx, |this, _, cx| this.choose_shell(cx)),
         ];
         let mut this = Self {
@@ -169,7 +173,7 @@ impl TerminalTab {
         let wanted = self
             .wanted
             .clone()
-            .or_else(|| TerminalSettings::get(cx).shell.clone());
+            .or_else(|| AppSettings::get(cx).default_shell.clone());
         self.shell = shells::known(cx)
             .and_then(|shells| bex_term::shells::choose(shells, wanted.as_deref()))
             .cloned();
@@ -358,7 +362,10 @@ impl TerminalTab {
 
     fn look(&self, cx: &App) -> Look {
         let fonts = &cx.theme().fonts;
-        let size = TerminalSettings::get(cx).text_size * fonts.scale;
+        let size = AppSettings::get(cx).terminal_text_size;
+        let size = px(f32::from(
+            size.clamp(*TEXT_SIZES.start(), *TEXT_SIZES.end()),
+        )) * fonts.scale;
         Look {
             font: fonts.mono.clone(),
             size,
@@ -801,6 +808,7 @@ impl Drop for TerminalTab {
     fn drop(&mut self) {
         if let Some(session) = &self.session {
             session.close();
+            leaving::let_go(session.clone());
         }
     }
 }

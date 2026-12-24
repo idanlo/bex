@@ -2,7 +2,7 @@
 
 use bex_term::{Options, Session, Shell, Size, Status};
 use bex_ui::{Theme, ThemeChoice};
-use bex_workbench::{CloseDecision, TabItem as _, WindowRequest, open_window};
+use bex_workbench::{AppSettings, CloseDecision, TabItem as _, WindowRequest, open_window};
 use gpui::{
     AnyWindowHandle, ClipboardItem, ClipboardKind, Entity, Modifiers, MouseButton, Pixels, Point,
     TestAppContext, VisualTestContext, point, px, size,
@@ -363,14 +363,14 @@ fn several_lines_are_asked_about(cx: &mut TestAppContext) {
 
     fixture
         .cx
-        .update(|_, cx| TerminalSettings::update(cx, |all| all.confirm_paste_lines = false));
+        .update(|_, cx| AppSettings::update(cx, |all| all.confirm_paste_lines = false));
     fixture.press("ctrl-shift-v");
     assert_eq!(fixture.typed(), "one\rtwo\r");
 
     // A program that knows what is pasted gets it at once.
     fixture
         .cx
-        .update(|_, cx| TerminalSettings::update(cx, |all| all.confirm_paste_lines = true));
+        .update(|_, cx| AppSettings::update(cx, |all| all.confirm_paste_lines = true));
     fixture.feed("\x1b[?2004h");
     fixture.press("ctrl-v");
     assert!(fixture.typed().starts_with("\x1b[200~one\r"));
