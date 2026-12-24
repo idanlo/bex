@@ -79,6 +79,13 @@ pub trait FastOps: Send + Sync {
         Err(Error::unsupported())
     }
 
+    /// Fails like [`delete`](Self::delete) would for want of permission, and deletes nothing. For a folder, before what
+    /// is in it goes one by one.
+    fn may_delete(&self, path: &LocalPath) -> Result<()> {
+        let _ = path;
+        Ok(())
+    }
+
     /// Deletes one file, link or empty folder for good, also a read-only one. A link goes, what it leads to stays.
     fn delete(&self, path: &LocalPath) -> Result<()> {
         let _ = path;
