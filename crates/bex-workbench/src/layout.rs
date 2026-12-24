@@ -5,7 +5,7 @@ use gpui::{App, Global, Pixels, Window};
 
 /// Where the tabs are and how wide the panes are. It is the same in every tab and window.
 ///
-/// `bex-settings` will load it at the start and save it when it changes: observe it with
+/// It comes from the settings and is saved when it changes ([`crate::AppSettings`]). Observe it with
 /// `cx.observe_global::<ShellLayout>(..)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShellLayout {
