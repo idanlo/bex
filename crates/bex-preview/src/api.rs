@@ -243,6 +243,7 @@ pub enum FileKind {
     Pdf,
     Pptx,
     Docx,
+    Rtf,
     Xlsx,
     /// The old binary PowerPoint and Word formats: a card, or a shell handler on request.
     LegacyOffice,
@@ -314,7 +315,8 @@ impl FileKind {
             b"pptx" | b"ppsx" | b"potx" | b"pptm" => Pptx,
             b"docx" | b"dotx" | b"docm" => Docx,
             b"xlsx" | b"xlsm" | b"xltx" => Xlsx,
-            b"ppt" | b"pps" | b"doc" | b"rtf" => LegacyOffice,
+            b"rtf" => Rtf,
+            b"ppt" | b"pps" | b"doc" => LegacyOffice,
             b"xls" | b"xlsb" | b"ods" => OtherSheet,
             b"csv" => Csv,
             b"tsv" | b"tab" => Tsv,
@@ -388,6 +390,8 @@ impl FileKind {
             Heif
         } else if starts(b"%PDF-") {
             Pdf
+        } else if starts(b"{\\rtf") {
+            Rtf
         } else if starts(b"PK\x03\x04") || starts(b"PK\x05\x06") {
             Zip
         } else if starts(b"7z\xBC\xAF\x27\x1C") {

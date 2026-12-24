@@ -15,6 +15,8 @@ use numbering::Numbering;
 use reader::{Flow, Reader, Wanted};
 use styles::Styles;
 
+pub(super) use reader::{link_of, symbol};
+
 use super::{cost, file::settled, package::Package, picture};
 use crate::{
     api::{Bitmap, Content, Cost, Fail, FileKind, Provider, Request, Tier},

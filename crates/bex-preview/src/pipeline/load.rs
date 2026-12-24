@@ -100,6 +100,10 @@ pub(super) enum Event {
         px: (u16, u16),
         result: Result<Bitmap, Fail>,
     },
+    /// A table has more rows than were known.
+    Grown {
+        number: u64,
+    },
     /// Lines, rows or pages: whatever `Want` asked for is there or can't be had.
     Viewed {
         ticket: u64,
@@ -329,12 +333,15 @@ pub(super) fn full(task: Arc<Task>, tools: &Tools, rules: &Rules) {
         for provider in &opened.providers {
             let mut any = false;
             let mut first_page = None;
+            let mut table = None;
             let mut stays_open = false;
             let mut picture = false;
             result = provider.load(Tier::Full, &request, &mut |content| {
                 any = true;
-                if let Content::Pages(doc) = &content {
-                    first_page = Some(doc.clone());
+                match &content {
+                    Content::Pages(doc) => first_page = Some(doc.clone()),
+                    Content::Table(doc) => table = Some(doc.clone()),
+                    _ => {}
                 }
                 picture = matches!(content, Content::Image(_));
                 stays_open = matches!(
@@ -371,6 +378,21 @@ pub(super) fn full(task: Arc<Task>, tools: &Tools, rules: &Rules) {
                     Err(e) => log::debug!("no facts about {}: {e}", request.name),
                 }
             }
+            // The scroll bar is only right when the last row is known. From a server that would load all of the file.
+            if result.is_ok()
+                && source.reach() != Reach::Remote
+                && let Some(doc) = table
+            {
+                let number = task.number;
+                let read = doc.read_to_end(0, &task.cancel, &mut || {
+                    out.send(Event::Grown { number });
+                });
+                match read {
+                    Err(Fail::Cancelled) => result = Err(Fail::Cancelled),
+                    Err(e) => log::debug!("the end of {}: {e}", task.item.entry.name.display()),
+                    Ok(()) => out.send(Event::Grown { number }),
+                }
+            }
             if !stays_open {
                 source.release(); // so that it can be renamed while its picture is shown
             }
@@ -401,6 +423,8 @@ fn page(task: &Task, doc: &dyn PagedDoc, page: usize, px: (u16, u16), out: &Out)
 pub(super) enum Want {
     Lines(Range<u64>),
     Rows(usize, Range<u64>),
+    /// All rows of a sheet, after its first ones.
+    End(usize),
     /// In this order.
     Pages(Vec<usize>, (u16, u16)),
 }
@@ -412,6 +436,7 @@ impl Want {
         match (self, other) {
             (Self::Lines(a), Self::Lines(b)) => both(a, b),
             (Self::Rows(s, a), Self::Rows(t, b)) => s == t && both(a, b),
+            (Self::End(s), Self::End(t)) => s == t,
             // The page that is being drawn is one of the first.
             (Self::Pages(a, px), Self::Pages(b, other)) => {
                 px == other && a.iter().any(|page| b.contains(page))
@@ -433,6 +458,10 @@ pub(super) fn view(task: &Task, doc: &Doc, want: &Want, ticket: u64, cancel: &Ca
     let run = || match (doc, want) {
         (Doc::Text(doc), Want::Lines(range)) => doc.fetch(range.clone(), cancel),
         (Doc::Table(doc), Want::Rows(sheet, range)) => doc.fetch(*sheet, range.clone(), cancel),
+        (Doc::Table(doc), Want::End(sheet)) => {
+            let number = task.number;
+            doc.read_to_end(*sheet, cancel, &mut || out.send(Event::Grown { number }))
+        }
         (Doc::Pages(doc), Want::Pages(pages, px)) => {
             for page in pages {
                 cancel.check()?;

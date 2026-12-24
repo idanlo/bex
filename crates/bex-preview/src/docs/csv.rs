@@ -309,6 +309,8 @@ impl TableDoc for CsvDoc {
         grown: &mut dyn FnMut(),
     ) -> Result<(), Fail> {
         match sheet {
+            // Out of an archive it would all stay in memory, so it is read as far as somebody scrolls.
+            0 if self.source.keeps_what_it_reads() => Ok(()),
             0 => self.index_to(u64::MAX, cancel, grown),
             _ => Err(Fail::Damaged),
         }
@@ -686,6 +688,42 @@ mod tests {
         assert!(doc.byte_len() < 1 << 20);
         cancel.cancel();
         assert!(matches!(doc.fetch(0, 0..9, &cancel), Err(Fail::Cancelled)));
+    }
+
+    /// Keeps all that was read, like a file in an archive.
+    struct Unpacked(MemSource);
+
+    impl ByteSource for Unpacked {
+        fn len(&self) -> u64 {
+            self.0.len()
+        }
+
+        fn local_path(&self) -> Option<&std::path::Path> {
+            None
+        }
+
+        fn read_at(&self, at: u64, buf: &mut [u8], cancel: &Cancel) -> std::io::Result<usize> {
+            self.0.read_at(at, buf, cancel)
+        }
+
+        fn reach(&self) -> Reach {
+            Reach::Local
+        }
+
+        fn keeps_what_it_reads(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn in_an_archive_it_is_not_read_to_its_end() {
+        let text: String = (0..100_000).map(|i| format!("{i},x\n")).collect();
+        let source = Arc::new(Unpacked(MemSource::new(text.into_bytes())));
+        let cancel = Cancel::new();
+        let doc = CsvDoc::open(source, "a.csv", false, &cancel).unwrap();
+        doc.read_to_end(0, &cancel, &mut || {}).unwrap();
+        let sheet = &doc.sheets()[0];
+        assert_eq!((sheet.rows, sheet.complete), (256, false));
     }
 
     /// Says that it has more bytes than can be read, like a file that was cut after it was opened.
