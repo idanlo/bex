@@ -22,7 +22,7 @@ use windows::Win32::{
 use super::{
     desktop::{self, Sheet, Window},
     engines,
-    explorer::{Column, List},
+    explorer::{self, Column, List},
     facts, input,
     process::{self, Program, Start},
     screen::{self, Area, Seen, Until, ms},
@@ -309,7 +309,13 @@ impl<'a> Bench<'a> {
         self.make_data()?;
         let looks = ["start", "open", "sort", "idle"].into_iter().any(wants);
         if looks || (wants("share") && self.share.is_some()) {
-            self.prepare_explorer()?;
+            match self.prepare_explorer() {
+                Err(e) if !e.stopped => self.report.warnings.push(format!(
+                    "The view of the test folders in File Explorer could not be set, so it is the one of this person: {}.",
+                    e.why
+                )),
+                result => result?,
+            }
         }
         if self.options.wants("start") {
             self.start(0)?;
@@ -512,26 +518,20 @@ impl<'a> Bench<'a> {
             ("BEX_DATA_DIR", data.into_os_string()),
             ("BEX_PERF", "1".into()),
         ];
-        let quoted = format!("/n,\"{}\"", folder.display());
         let arguments = [folder.as_os_str().to_owned()];
         let start = Start {
             exe: &who.exe,
-            arguments: if who.kind == Kind::Explorer {
-                &[]
-            } else {
-                &arguments
-            },
-            raw: (who.kind == Kind::Explorer).then_some(&quoted),
-            variables: if who.kind == Kind::Bex {
-                &variables
-            } else {
-                &[]
-            },
+            arguments: &arguments,
+            raw: None,
+            variables: if is_bex { &variables } else { &[] },
         };
         let mut program = None;
         let begin = Instant::now();
         let mut act = || {
-            program = Some(Program::start(&start)?);
+            match who.kind {
+                Kind::Explorer => explorer::open_folder(folder),
+                _ => program = Some(Program::start(&start)?),
+            }
             Ok(())
         };
         let until = Until {
@@ -561,11 +561,7 @@ impl<'a> Bench<'a> {
         let Some(window) = window else {
             return Err(Fail::new("no window came"));
         };
-        // Explorer's own process has only passed the folder on, and is gone.
-        let open = Open {
-            window,
-            program: program.filter(|_| who.kind != Kind::Explorer),
-        };
+        let open = Open { window, program };
         if seen.is_none() {
             let at = window.area();
             let part = |from: i32, size: i32, of: i32| (from + size * of / 5, size * 2 / 5);
@@ -634,7 +630,6 @@ impl<'a> Bench<'a> {
     /// Details view, sorted by name, for the test folders only, and the window where Bex's is. Explorer remembers both.
     fn prepare_explorer(&mut self) -> Result<(), Fail> {
         println!("Setting the view of the test folders in File Explorer ...");
-        let who = self.contenders[1].clone();
         let mut folders = Vec::new();
         for home in [Some(&self.home), self.share.as_ref()]
             .into_iter()
@@ -653,9 +648,9 @@ impl<'a> Bench<'a> {
         }
         for folder in folders {
             if self.explorer_was.is_none() {
-                self.first_explorer_window(&who, &folder)?;
+                self.first_explorer_window(&folder)?;
             }
-            let window = self.plain_explorer_window(&who, &folder)?;
+            let window = self.plain_explorer_window(&folder)?;
             window.place(self.place);
             List::of(window)?.details_by_name()?;
             screen::settle(
@@ -676,8 +671,8 @@ impl<'a> Bench<'a> {
     }
 
     /// Remembers where Explorer opens its windows for this person.
-    fn first_explorer_window(&mut self, who: &Contender, folder: &Path) -> Result<(), Fail> {
-        let window = self.plain_explorer_window(who, folder)?;
+    fn first_explorer_window(&mut self, folder: &Path) -> Result<(), Fail> {
+        let window = self.plain_explorer_window(folder)?;
         self.explorer_was = window.placement();
         window.place(self.place);
         window.close_and_wait(Duration::from_secs(5));
@@ -685,20 +680,13 @@ impl<'a> Bench<'a> {
     }
 
     /// An Explorer window with nothing measured.
-    fn plain_explorer_window(&self, who: &Contender, folder: &Path) -> Result<Window, Fail> {
+    fn plain_explorer_window(&self, folder: &Path) -> Result<Window, Fail> {
         self.sheet.window().front()?;
         let old = desktop::all();
-        let raw = format!("/n,\"{}\"", folder.display());
-        let started = Program::start(&Start {
-            exe: &who.exe,
-            arguments: &[],
-            raw: Some(&raw),
-            variables: &[],
-        })?;
+        explorer::open_folder(folder);
         let new = |window: &Window| !old.contains(window) && window.class() == "CabinetWClass";
         let window = desktop::wait_for(PATIENCE, new)?
             .ok_or_else(|| Fail::new("Explorer opened no window"))?;
-        drop(started);
         input::pause(400);
         Ok(window)
     }
@@ -708,8 +696,7 @@ impl<'a> Bench<'a> {
         let Some(placement) = self.explorer_was.take() else {
             return;
         };
-        let who = self.contenders[1].clone();
-        if let Ok(window) = self.plain_explorer_window(&who, self.home.path()) {
+        if let Ok(window) = self.plain_explorer_window(self.home.path()) {
             window.set_placement(&placement);
             input::pause(200);
             window.close_and_wait(Duration::from_secs(5));
@@ -765,8 +752,8 @@ impl<'a> Bench<'a> {
         let mut scenario = Scenario {
             title,
             done_means: format!(
-                "the clock starts right before Windows is asked to create the process ({BEX}: bex.exe with the folder; \
-                 {EXPLORER}: explorer.exe /n, with the folder). First rows: the first picture with rows in the watched \
+                "the clock starts right before Windows is asked to create the process ({BEX}) or to open the folder in a \
+                 new window, as a double click on a shortcut to it does ({EXPLORER}). First rows: the first picture with rows in the watched \
                  part of the window. Settled: the last change there, after which nothing changed for {} ms (these are \
                  not in the number).",
                 QUIET.as_millis()
@@ -1452,8 +1439,7 @@ impl<'a> Bench<'a> {
                 .push(format!("{name}: {} bytes.", thousands(size as usize)));
         }
         packing.notes.push(
-            "Explorer's zip folder works on its own time after it has been given the files. Its number ends when the zip \
-             has all entries and nobody holds it open, looked at every 5 ms."
+            "Explorer's zip folder works on its own time after it has been given the files, and shows a small progress window that can't be turned off. Its number ends when the zip is in its place with all entries, looked at every 5 ms."
                 .into(),
         );
         unpacking.notes.push(

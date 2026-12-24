@@ -1,25 +1,36 @@
 //! What the kit asks File Explorer through its own scripting objects, before and after a measurement and never during
 //! one: which view a folder has, how it is sorted, where its columns are. No accessibility interface is used.
 
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 use windows::Win32::System::Variant::VARIANT;
+
 use windows::{
     Win32::{
         Foundation::PROPERTYKEY,
-        System::Com::{CLSCTX_ALL, CoCreateInstance, IServiceProvider},
+        System::Com::{
+            CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+            IServiceProvider,
+        },
         UI::Shell::{
             CM_COLUMNINFO, CM_ENUM_VISIBLE, CM_MASK_WIDTH, FVM_DETAILS, IColumnManager,
-            IFolderView2, IShellBrowser, IShellWindows, IWebBrowserApp, SID_STopLevelBrowser,
-            SORT_ASCENDING, SORTCOLUMN, ShellWindows,
+            IFolderView2, IShellBrowser, IShellWindows, IWebBrowserApp, SEE_MASK_FLAG_NO_UI,
+            SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SID_STopLevelBrowser, SORT_ASCENDING, SORTCOLUMN,
+            ShellExecuteExW, ShellWindows,
         },
+        UI::WindowsAndMessaging::SW_SHOWNORMAL,
     },
-    core::{GUID, Interface},
+    core::{GUID, HSTRING, Interface, PCWSTR, w},
 };
 
 use super::{
     desktop::{Window, scale},
+    input,
     screen::Area,
 };
-use crate::Fail;
+use crate::{Fail, stop};
 
 /// The columns that are clicked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +56,32 @@ impl Column {
     }
 }
 
+/// Asks Windows to open a folder in a new window, as a double click on a shortcut to it does. The window then lives where
+/// a person's windows live. `explorer.exe /n,` is another way in: it starts a process of its own for every window, which
+/// makes Explorer look slower than it is.
+///
+/// Returns at once: another thread does the asking, because Windows may keep it waiting until the window is there.
+pub fn open_folder(folder: &Path) {
+    let folder = HSTRING::from(folder);
+    std::thread::spawn(move || {
+        // SAFETY: COM on this thread for as long as it lives, and texts that outlive the call.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let mut what = SHELLEXECUTEINFOW {
+                cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+                fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+                lpVerb: w!("open"),
+                lpFile: PCWSTR(folder.as_ptr()),
+                nShow: SW_SHOWNORMAL.0,
+                ..Default::default()
+            };
+            // Whoever waits for the window notices when none comes.
+            let _ = ShellExecuteExW(&mut what);
+            CoUninitialize();
+        }
+    });
+}
+
 /// The list in one window of File Explorer.
 pub struct List {
     view: IFolderView2,
@@ -59,8 +96,21 @@ fn failed(e: windows::core::Error) -> Fail {
 }
 
 impl List {
-    /// The list of the active tab.
+    /// The list of the active tab. A new window is not in Explorer's own list of windows at once.
     pub fn of(window: Window) -> Result<Self, Fail> {
+        let start = Instant::now();
+        loop {
+            match Self::now(window) {
+                Err(_) if start.elapsed() < Duration::from_secs(5) => {
+                    stop::check()?;
+                    input::pause(100);
+                }
+                found => return found,
+            }
+        }
+    }
+
+    fn now(window: Window) -> Result<Self, Fail> {
         // SAFETY: COM was started on this thread in `main`; the rest are calls on interfaces that we hold.
         unsafe {
             let windows: IShellWindows =

@@ -132,24 +132,28 @@ impl Scenario {
 }
 
 impl Report {
-    /// Takes private names out of everything that comes from the computer. The kit's own words stay as they are, also
-    /// when somebody's name is one of them.
+    /// Takes private names out of everything that comes from the computer. Texts of the kit itself only have folders in
+    /// them, if anything: a computer that is called "Windows" must not change what they say.
     pub fn clean(&mut self, private: &Private) {
-        let facts = self
-            .computer
-            .iter_mut()
-            .chain(&mut self.conditions)
-            .map(|fact| &mut fact.value);
-        let rows = self.scenarios.iter_mut().flat_map(|scenario| {
-            scenario.notes.iter_mut().chain(
-                scenario
-                    .rows
-                    .iter_mut()
-                    .flat_map(|row| std::iter::once(&mut row.program).chain(&mut row.failed)),
-            )
-        });
-        for text in self.warnings.iter_mut().chain(facts).chain(rows) {
-            *text = private.clean(text);
+        let facts = self.computer.iter_mut().chain(&mut self.conditions);
+        for fact in facts {
+            fact.value = match fact.name.as_str() {
+                "Processor" | "Graphics adapter" => private.clean(&fact.value),
+                _ => private.clean_folders(&fact.value),
+            };
+        }
+        for scenario in &mut self.scenarios {
+            for row in &mut scenario.rows {
+                for why in &mut row.failed {
+                    *why = private.clean(why);
+                }
+            }
+            for note in &mut scenario.notes {
+                *note = private.clean_folders(note);
+            }
+        }
+        for warning in &mut self.warnings {
+            *warning = private.clean_folders(warning);
         }
     }
 
@@ -296,14 +300,19 @@ impl Private {
     }
 
     pub fn clean(&self, text: &str) -> String {
+        let mut text = self.clean_folders(text);
+        for (word, name) in &self.words {
+            text = replace(&text, word, name, true);
+        }
+        text
+    }
+
+    pub fn clean_folders(&self, text: &str) -> String {
         let mut text = text.to_owned();
         for (folder, name) in &self.folders {
             // In JSON every backslash is written twice.
             text = replace(&text, &folder.replace('\\', "\\\\"), name, false);
             text = replace(&text, folder, name, false);
-        }
-        for (word, name) in &self.words {
-            text = replace(&text, word, name, true);
         }
         text
     }

@@ -6,7 +6,6 @@ use std::{
     ffi::OsString,
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
-    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -233,12 +232,12 @@ fn explorer_zip(from: &Path, zip: &Path) -> Outcome {
         let shell: IShellDispatch = CoCreateInstance(&Shell, None, CLSCTX_ALL).map_err(failed)?;
         let text = |path: &Path| VARIANT::from(path.to_string_lossy().as_ref());
         let folder = shell.NameSpace(&text(zip)).map_err(failed)?;
-        // 4: no progress window. 16: yes to everything. 1024: no error windows.
+        // 4: no progress window, although Windows shows a small one for zips anyway. 16: yes to everything. 1024: no error windows.
         folder
             .CopyHere(&text(from), &VARIANT::from(4 | 16 | 1024))
             .map_err(failed)?;
     }
-    let start = Instant::now();
+    let (start, mut last) = (Instant::now(), 0);
     while start.elapsed() < Duration::from_secs(300) {
         let mut message = MSG::default();
         // SAFETY: messages of this thread. The copy is prepared through them.
@@ -246,7 +245,14 @@ fn explorer_zip(from: &Path, zip: &Path) -> Outcome {
             // SAFETY: the message that was just taken.
             unsafe { DispatchMessageW(&message) };
         }
-        if entries(zip).is_some_and(|entries| entries >= files) {
+        // Only the length is asked for until it changes. Whoever opens the empty zip while Windows puts the full one
+        // in its place makes it fail.
+        let length = fs::metadata(zip).map_or(0, |there| there.len());
+        let same = std::mem::replace(&mut last, length) == length;
+        if length > EMPTY.len() as u64
+            && same
+            && entries(zip).is_some_and(|entries| entries >= files)
+        {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -254,9 +260,9 @@ fn explorer_zip(from: &Path, zip: &Path) -> Outcome {
     Err("Explorer's zip folder did not finish in five minutes".into())
 }
 
-/// How many entries a zip has, if it is whole and nobody writes to it.
+/// How many entries a zip has, if it is whole.
 pub fn entries(zip: &Path) -> Option<u64> {
-    let mut file = File::options().read(true).share_mode(0).open(zip).ok()?;
+    let mut file = File::open(zip).ok()?;
     file.seek(SeekFrom::End(-22)).ok()?;
     let mut end = [0; 22];
     file.read_exact(&mut end).ok()?;

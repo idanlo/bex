@@ -267,11 +267,13 @@ const ENDINGS: [&str; 6] = ["txt", "log", "csv", "dat", "xml", "ini"];
 fn listed_file(part: u64, i: usize) -> (String, u64, SystemTime) {
     let mut random = Random::new(part, i as u64);
     let word = |random: &mut Random| WORDS[random.below(32) as usize];
+    // Numbers first and without zeros in front: the disk gives such names in another order (1, 10, 100) than a person
+    // reads them (1, 2, 3), so a list is right only after it was sorted.
     let name = format!(
-        "{} {} {:06}.{}",
+        "{} {} {}.{}",
+        i + 1,
         word(&mut random),
         word(&mut random),
-        i,
         ENDINGS[random.below(6) as usize]
     );
     // Most fit into the file table. One in two hundred is larger, so that the largest all differ in size.

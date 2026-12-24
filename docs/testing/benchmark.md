@@ -52,7 +52,7 @@ folder and for sorting.
 
 | Scenario | What happens | What the file cache holds |
 | --- | --- | --- |
-| Starting in a folder (1,000 and 100,000 files) | Bex: `bex.exe <folder>`. Explorer: `explorer.exe /n,"<folder>"`. To first rows, to settled | Programs and folder are in memory |
+| Starting in a folder (1,000 and 100,000 files) | Bex: `bex.exe <folder>`. Explorer: Windows is asked to open the folder (`ShellExecute`), as by a double click on a shortcut to it, which opens a new window. To first rows, to settled | Programs and folder are in memory |
 | First start after a restart (`--first-start`) | The same once, right after the person restarted the PC. The folder is made just before, the programs have not been read | Programs cold, folder warm |
 | Memory | 3 seconds after the start with 100,000 files is settled | |
 | Opening a folder (1,000, 10,000, 100,000 files) | In a window that is open: the folder is selected in its parent, Enter is sent. Back with Alt+Up, not measured | Warm |
@@ -81,7 +81,7 @@ Bex's engine here is the code built into the kit, from the commit that the kit w
 `bex.exe` of that commit, not the `bex.exe` in the folder.
 
 Explorer's zip folder does its work after it has been asked and says nothing at the end. Its number for making a zip ends when
-the zip has all its entries and nobody holds it open, looked at every 5 ms. "Compress to" in the menu of Windows 11 24H2
+the zip is in its place with all its entries, looked at every 5 ms. It shows a small progress window that cannot be turned off. "Compress to" in the menu of Windows 11 24H2
 uses another engine, which is not measured.
 
 ### Memory and processor time of File Explorer
@@ -95,7 +95,7 @@ program with one window, and everything it starts itself is counted.
 
 All files are made by the kit from the seed 20261224 with SplitMix64 (`crates/bex-bench/src/data.rs`), so that they are the same on
 every PC: names, sizes, dates and contents. The files in the folders that are opened have names like
-`report budget 000123.txt`, six kinds of endings, sizes of 1 to 600 bytes with one in 200 up to 64 KB, and dates over five
+`123 report budget.txt`, which a disk gives in another order (1, 10, 100) than a person reads them (1, 2, 3), six kinds of endings, sizes of 1 to 600 bytes with one in 200 up to 64 KB, and dates over five
 years. They have their size but were never filled, which no list can see.
 
 They lie in `%LOCALAPPDATA%\BexBench` unless the person chose another place. Windows' search does not index that folder.
