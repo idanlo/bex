@@ -1,6 +1,6 @@
 //! From the search box into the results, and what becomes of them.
 
-use bex_core::dir::Change;
+use bex_core::{backend::Caps, dir::Change};
 use bex_workbench::SearchScope;
 
 use super::*;
@@ -154,11 +154,6 @@ fn back_from_a_result_leads_to_the_results(cx: &mut TestAppContext) {
     assert_eq!(f.place(), r"C:\work");
     assert_eq!(box_text(&mut f).as_deref(), Some("report"));
     f.until_results(&FOUND);
-    // Whether the Recycle Bin takes them is for the folder to say: this search began before it had answered.
-    let caps = f.tab.read_with(&f.cx, |tab, _| {
-        tab.folder().and_then(|folder| folder.snapshot.caps())
-    });
-    assert!(caps.is_some_and(|caps| caps.write));
     // Forward and back again, and then the folder with what was selected before the search.
     f.navigate(NavigateTo::Forward);
     assert_eq!((f.place(), box_text(&mut f)), (r"C:\work\sub".into(), None));
@@ -173,4 +168,30 @@ fn back_from_a_result_leads_to_the_results(cx: &mut TestAppContext) {
     f.navigate(NavigateTo::Back);
     assert_eq!(box_text(&mut f), None);
     assert_eq!(f.names().len(), 4);
+}
+
+/// The search that Back starts again begins before the folder has said that its drive has a Recycle Bin.
+#[gpui::test]
+fn a_result_goes_to_the_bin_after_back(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", |disk| {
+        reports(disk);
+        disk.set_caps(Caps {
+            recycle_bin: true,
+            ..disk.caps()
+        });
+    });
+    f.type_into_box("report");
+    f.until_results(&FOUND);
+    let tab = f.tab.clone();
+    f.cx.update(|_, cx| tab.update(cx, |tab, cx| tab.go(at(r"C:\work\sub"), None, cx)));
+    f.loaded();
+    f.navigate(NavigateTo::Back);
+    f.until_results(&FOUND);
+    f.click(1, Modifiers::none());
+    assert_eq!(f.selected(), ["annual report.txt"]);
+    f.press_keys("delete");
+    assert!(
+        f.cx.debug_bounds("dialog.delete").is_none(),
+        "it can be undone, so nobody asks"
+    );
 }
