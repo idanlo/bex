@@ -714,7 +714,7 @@ impl TaskSink {
     fn hear(&self, what: &str, item: Option<LocalPath>, result: HRESULT) {
         let item = item.as_ref().map(folded).unwrap_or_default();
         log::debug!("as administrator: {what} {item}: {:#010x}", result.0);
-        self.0.lock().insert(item, verdict(result));
+        self.0.lock().insert(item, verdict(what, result));
     }
 
     /// `whole` is what is wrong with the operation as a whole. That is no news for a task that was done before.
@@ -740,8 +740,11 @@ impl TaskSink {
 }
 
 /// Some of the codes for success say that nothing was done.
-fn verdict(result: HRESULT) -> Result<()> {
+fn verdict(what: &str, result: HRESULT) -> Result<()> {
     match result {
+        // The only word on a folder whose content goes piece by piece, and it comes before that. Whether the folder is
+        // gone in the end, [`is_done`] sees on the disk.
+        COPYENGINE_S_NOT_HANDLED if matches!(what, "delete" | "move") => Ok(()),
         COPYENGINE_S_USER_IGNORED
         | COPYENGINE_S_NOT_HANDLED
         | COPYENGINE_S_USER_RETRY
@@ -1159,7 +1162,7 @@ mod tests {
     fn only_what_windows_says_was_done_is_done() {
         let told = |words: &[(&str, HRESULT)]| {
             let words = words.iter();
-            let words = words.map(|(path, code)| (path.to_string(), verdict(*code)));
+            let words = words.map(|(path, code)| (path.to_string(), verdict("copy", *code)));
             TaskSink(Mutex::new(words.collect()))
         };
         let (taken, no) = (
@@ -1179,8 +1182,12 @@ mod tests {
         // A folder that is there, without one of its files.
         let sink = told(&[("F", S_OK), (r"F\1", S_OK), (r"F\2", taken), (r"F\3", no)]);
         assert_eq!(kind(&sink, "F", None), Err(ErrorKind::InUse));
-        assert!(verdict(S_OK).is_ok() && verdict(COPYENGINE_S_DONT_PROCESS_CHILDREN).is_ok());
-        assert!(verdict(COPYENGINE_S_USER_IGNORED).is_err() && verdict(taken).is_err());
+        let fine = |what, code| verdict(what, code).is_ok();
+        assert!(fine("copy", S_OK) && fine("move", COPYENGINE_S_DONT_PROCESS_CHILDREN));
+        assert!(!fine("copy", COPYENGINE_S_USER_IGNORED) && !fine("move", taken));
+        assert!(
+            fine("delete", COPYENGINE_S_NOT_HANDLED) && !fine("copy", COPYENGINE_S_NOT_HANDLED)
+        );
     }
 
     #[test]
