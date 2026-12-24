@@ -2,7 +2,7 @@
 
 mod disk;
 
-use std::{collections::HashMap, env};
+use std::{collections::HashMap, env, time::Duration};
 
 use bex_core::{
     entry::{Time, civil_from_days},
@@ -154,6 +154,7 @@ impl System for GenericSystem {
             animations: true,
             transparency: true,
             text_scale: 1.0,
+            caret_blink: Some(Duration::from_millis(530)),
         }
     }
 
