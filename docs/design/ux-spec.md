@@ -592,6 +592,8 @@ The rest of the operation goes on. Problems are collected in one list with "Try 
 | Certificate refused | "The certificate of backups-prod isn't trusted. Open it in a tab to look at the certificate. 1 of 3 items were copied." | Resume, Stop |
 | Name not allowed | "“aux.txt” isn't a name Windows allows." | Rename, Skip |
 | Read-only | "“plan.docx” is read-only." | Change it anyway, Skip |
+| Whole drive, share, server or bucket | "“projects” is a whole shared folder. Bex never deletes, moves or renames one. Open it to change what's in it." In the same way "is a whole drive", "is a whole bucket"; for a server "“\\files01” is a server. Bex never deletes, moves or renames one." Refused before anything is touched, on every road: keys, menus, drags, undo, `bex-cli`. | Skip |
+| Emptied, but still there | "Everything in “held” was deleted. The empty folder itself is still there, because it's open in another program." Other reasons: "it's open in PowerPoint", "you don't have permission to delete it", "Windows couldn't delete it". | As for the reason |
 | Into itself | "“team” can't go into itself." If it is the same folder under another name: "“a.txt” is in that folder already." | Skip |
 | Moving would lose data (alternate streams, to FAT, exFAT or S3) | "“plan.docx” has additional data that USB (E:) can't hold. If you move it there, that data is lost." | Move it anyway, Skip |
 | Unknown | "Couldn't copy “x.bin”. Windows says: *system text* (0x80070570)." | Try again, Skip |

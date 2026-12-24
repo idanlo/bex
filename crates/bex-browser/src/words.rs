@@ -233,7 +233,15 @@ pub(crate) fn delete_question(
 /// What went wrong with one item.
 pub(crate) fn problem(about: &About, problem: &Problem) -> String {
     let name = quoted(&problem.at);
+    if problem.emptied {
+        return format!(
+            "Everything in {name} was deleted. The empty folder itself is still there, because Windows couldn't delete it."
+        );
+    }
     match problem.kind {
+        ProblemKind::WholeDrive => format!(
+            "{name} is a whole drive or shared folder. Bex never deletes, moves or renames one."
+        ),
         ProblemKind::InUse => match problem.used_by.first() {
             Some(program) => format!("{name} is open in {program}. Close it and try again."),
             None => format!("{name} is open in another program. Close it and try again."),

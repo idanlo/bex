@@ -648,6 +648,10 @@ fn shell_error(e: windows::core::Error) -> Error {
 /// the next one, and says of the whole that it went well. The same is true of a file in use or a full disk. So only what
 /// Windows says about each task counts, and whatever it says nothing about has not been done.
 pub fn as_administrator(owner: Owner, tasks: &[AdminTask]) -> Result<Vec<Result<()>>> {
+    // The engine refuses these before. An administrator could empty a whole drive, so nobody is asked for one.
+    if tasks.iter().any(AdminTask::takes_whole_drive) {
+        return Ok(vec![Err(Error::unsupported()); tasks.len()]);
+    }
     in_apartment(|| {
         // SAFETY: COM is ready on this thread, and all objects stay on it.
         let operation: IFileOperation =

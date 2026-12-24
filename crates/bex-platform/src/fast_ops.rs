@@ -231,6 +231,16 @@ pub enum AdminTask {
     },
 }
 
+impl AdminTask {
+    /// Whether this would delete or move a whole drive or share.
+    pub fn takes_whole_drive(&self) -> bool {
+        match self {
+            Self::Move { from, .. } | Self::Delete(from) => from.is_root(),
+            Self::Copy { .. } | Self::NewFolder { .. } | Self::NewFile { .. } => false,
+        }
+    }
+}
+
 /// Whether the date of a copy says that it was made of the file as it is now, or as the listing `known` had it.
 ///
 /// `None` if the dates don't tell, and only the content can. FAT keeps every other second, and some servers whole ones, so

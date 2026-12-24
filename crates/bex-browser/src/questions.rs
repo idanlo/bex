@@ -84,6 +84,7 @@ fn ask_problem(
         | ProblemKind::TooLarge
         | ProblemKind::BadName
         | ProblemKind::IntoItself
+        | ProblemKind::WholeDrive
         | ProblemKind::Link => ("Skip", Answer::Skip),
         _ => ("Try again", Answer::TryAgain),
     };

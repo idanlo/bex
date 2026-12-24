@@ -92,6 +92,22 @@ pub(crate) enum What {
     NewFile(Location, Name),
 }
 
+impl What {
+    /// The first whole drive that this would take away from where it is.
+    pub fn takes_whole_drive(&self) -> Option<&Location> {
+        let mut items: Box<dyn Iterator<Item = &Source>> = match self {
+            Self::Move(items, _) | Self::Recycle(items) | Self::Delete(items) => {
+                Box::new(items.iter())
+            }
+            Self::Rename(items) => Box::new(items.iter().map(|(item, _)| item)),
+            Self::Copy(..) | Self::NewFolder(..) | Self::NewFile(..) => return None,
+        };
+        items
+            .find(|item| is_whole_drive(&item.at))
+            .map(|item| &item.at)
+    }
+}
+
 impl Request {
     fn new(what: What, on_conflict: OnConflict) -> Self {
         Self {
@@ -354,8 +370,25 @@ pub enum ProblemKind {
     /// again and again while it was copied, so the original stays, beside a copy. Or something was put into a folder
     /// while it was moved, so that stays, and the folder around it.
     Changed,
+    /// The item is a whole drive, share, server or bucket. Nothing deletes, moves or renames one, whoever asks.
+    WholeDrive,
     /// Anything else. [`Problem::error`] has Windows' own words.
     Other,
+}
+
+/// Whether a place is a whole drive, share, server or bucket, or one of the pages with all of them, and not something in
+/// it. Deleting or moving one would take everything in it.
+///
+/// Paths are made uniform when they are read, so this holds for every spelling, and for a letter that stands for a share
+/// or a folder.
+pub fn is_whole_drive(at: &Location) -> bool {
+    match at {
+        Location::Home | Location::ThisPc => true,
+        Location::Local(path) => path.is_root(),
+        Location::S3 { key, .. } => key.is_empty(),
+        // The archive itself is a file in a folder, and nothing changes what is in it.
+        Location::Archive { .. } => false,
+    }
 }
 
 impl ProblemKind {
@@ -404,6 +437,8 @@ pub struct Problem {
     pub needs: u64,
     /// Whether asking for an administrator can help.
     pub can_elevate: bool,
+    /// It is a folder that was to be deleted, and everything in it is gone already. Only the empty folder stays.
+    pub emptied: bool,
 }
 
 impl Problem {
@@ -416,6 +451,7 @@ impl Problem {
             used_by: Vec::new(),
             needs: 0,
             can_elevate: false,
+            emptied: false,
         }
     }
 }

@@ -782,6 +782,11 @@ impl Inner {
     /// Turns a request into work. Touches disks, so it runs on the job's thread.
     fn prepare(self: &Arc<Self>, what: What) -> Plan {
         let mut plan = Plan::default();
+        // Before anything is touched, and all of it: nobody chooses a share and three files and means that.
+        if let Some(at) = what.takes_whole_drive() {
+            self.state.lock().note(whole_drive(at));
+            return plan;
+        }
         let stage = |works, in_order| vec![Stage { works, in_order }];
         match what {
             What::Copy(items, to) => {
@@ -977,6 +982,12 @@ impl Inner {
             self.state.lock().note(problem);
         }
     }
+}
+
+fn whole_drive(at: &Location) -> Problem {
+    let why = "a whole drive, share or bucket is never deleted, moved or renamed";
+    let error = Error::other(why).at(at);
+    Problem::new(crate::ProblemKind::WholeDrive, at.clone(), error)
 }
 
 fn item(source: Source, goal: Goal, act: Act) -> Item {
