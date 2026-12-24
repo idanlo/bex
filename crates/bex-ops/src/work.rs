@@ -1145,9 +1145,15 @@ impl Inner {
                 let at = Key(to.clone());
                 let made = matches!(item.goal, Goal::Copy | Goal::NewFolder | Goal::NewFile)
                     || end != End::Done;
-                self.record(if item.replace || !made && !from_disk {
-                    Step::Lost { at }
-                } else if made {
+                if item.replace || !made && !from_disk {
+                    self.record(Step::Lost { at: at.clone() });
+                    // A copy stays, because without it nothing at all would have the name. What was moved can go back
+                    // to where it came from, also when what it replaced can't.
+                    if made || !from_disk {
+                        return;
+                    }
+                }
+                self.record(if made {
                     Step::Made { at, is }
                 } else if item.from == *to {
                     return; // it was there already
@@ -1222,7 +1228,10 @@ impl Inner {
                 }
                 _ => return self.skip(work),
             };
-            let problem = self.problem(item, fault);
+            let mut problem = self.problem(item, fault);
+            // An administrator gets a whole item. There is no task for the rest of a folder that was begun, so that
+            // answer would only bring the same question again.
+            problem.can_elevate &= !matches!(work, Work::List(_));
             deletes = item.goal == Goal::Delete || item.act == Act::Recycle;
             let delay = match problem.kind {
                 ProblemKind::InUse => [150, 350, 500].get(tries as usize),
@@ -1291,6 +1300,13 @@ impl Inner {
             error.reason(),
             Some(Reason::WriteProtected | Reason::Locked | Reason::Archived)
         );
+        let error = match kind {
+            ProblemKind::NoPermission => match self.locked(item) {
+                Some(place) => error.at(&place),
+                None => error,
+            },
+            _ => error,
+        };
         let can_elevate = kind == ProblemKind::NoPermission
             && !hopeless
             && item.from.local().is_some()
@@ -1305,6 +1321,33 @@ impl Inner {
             to: to.clone(),
             ..Problem::new(kind, at.clone(), error)
         }
+    }
+
+    /// What the permission is missing for: the folder an item goes into, unless it is the item itself that can't be read
+    /// or taken away. Windows only says that something was refused. `None` for what isn't on a disk.
+    fn locked(&self, item: &Item) -> Option<Location> {
+        let from = item.from.local()?;
+        let folder = item.to.as_ref().and_then(Location::parent);
+        let into = folder.filter(|folder| folder.local().is_some() && item.act != Act::Remove);
+        let Some(into) = into else {
+            return Some(item.from.clone());
+        };
+        let is_free = match item.goal {
+            Goal::NewFolder | Goal::NewFile => true,
+            // It stays in its folder.
+            Goal::Rename => false,
+            // Windows asks for an administrator to make a link, wherever it goes.
+            Goal::Copy if item.is_link() => false,
+            Goal::Copy if item.is_folder() => true,
+            Goal::Copy => self.can_read(&item.from),
+            _ => self.fast().may_delete(from).is_ok(),
+        };
+        Some(if is_free { into } else { item.from.clone() })
+    }
+
+    fn can_read(&self, at: &Location) -> bool {
+        let backend = self.tools.backends.for_location(at);
+        backend.is_ok_and(|backend| backend.open_read(at, None).is_ok())
     }
 
     fn classify(&self, item: &Item, error: &Error) -> ProblemKind {

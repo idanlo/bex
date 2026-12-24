@@ -15,6 +15,9 @@ use gpui::{AnyWindowHandle, App, Modifiers, TestAppContext, VisualTestContext, W
 
 use crate::{demo, model, model::SKEW};
 
+#[cfg(unix)] // a folder that refuses is made with Unix permissions
+mod administrator;
+
 struct Fixture {
     cx: VisualTestContext,
     folder: tempfile::TempDir,
@@ -26,12 +29,17 @@ fn location(path: &Path) -> Location {
 
 impl Fixture {
     fn new(cx: &mut TestAppContext) -> Self {
+        Self::with(cx, |_| {})
+    }
+
+    fn with(cx: &mut TestAppContext, change: impl FnOnce(&mut Services)) -> Self {
         SKEW.set(Duration::ZERO);
         let folder = tempfile::tempdir().expect("a folder");
         cx.update(|cx| {
             Theme::init(ThemeChoice::Light, cx);
             bex_workbench::init(cx);
-            let services = Services::fallback();
+            let mut services = Services::fallback();
+            change(&mut services);
             let backends = Backends::new();
             bex_platform::register_disks(&backends);
             let engine = Engine::new(Setup::new(backends.clone(), &services, None));

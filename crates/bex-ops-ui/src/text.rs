@@ -485,7 +485,8 @@ pub(crate) fn problem(
             ),
         },
         ProblemKind::NoPermission if problem.can_elevate => {
-            format!("You need administrator permission to change {at}.")
+            let what = quoted(problem.error.location().unwrap_or(&problem.at));
+            format!("You need administrator permission to change {what}.")
         }
         ProblemKind::NoPermission => format!("You don't have permission to change {at}."),
         ProblemKind::ReadOnly => format!("{at} is read-only."),
@@ -562,6 +563,25 @@ pub(crate) fn problem(
             }
         }
     }
+}
+
+/// What several problems have in common that all want an administrator for the same folder: as one problem. `None` when
+/// they are about several places.
+pub(crate) fn one_lock<'a>(problems: impl Iterator<Item = &'a Problem>) -> Option<Problem> {
+    let problems: Vec<_> = problems.collect();
+    let (first, others) = problems.split_first()?;
+    let place = |problem: &Problem| problem.error.location().unwrap_or(&problem.at).clone();
+    let is_same = |place_of: &dyn Fn(&Problem) -> Option<Location>| {
+        let place = place_of(first)?;
+        let same = |other: &&Problem| place_of(other).is_some_and(|other| other.is_same(&place));
+        others.iter().all(same).then_some(place)
+    };
+    // Items that can't be changed themselves are locked with the folder they are in.
+    let place = is_same(&|problem| Some(place(problem)))
+        .or_else(|| is_same(&|problem| place(problem).parent()))?;
+    let mut one = Problem::clone(first);
+    one.error = one.error.at(&place);
+    Some(one)
 }
 
 /// The sentence that Windows has for an error, in the language of the system.

@@ -283,7 +283,8 @@ pub(crate) fn same_date(a: Time, b: Time) -> bool {
 pub enum ProblemKind {
     /// A program has it open: see [`Problem::used_by`]. Three attempts within a second have failed.
     InUse,
-    /// Windows wants an administrator. Answer: `AsAdministrator`, if [`Problem::can_elevate`].
+    /// Windows wants an administrator. Answer: `AsAdministrator`, if [`Problem::can_elevate`]. Then
+    /// [`Error::location`] of [`Problem::error`] is what they are needed for: the item, or the folder it goes into.
     NoPermission,
     /// The file that would be replaced is read-only. Answer: `ChangeAnyway`.
     ReadOnly,

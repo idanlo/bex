@@ -105,6 +105,9 @@ struct ProblemsDialog {
     /// How many there are, when a finished job had more than it keeps.
     count: usize,
     buttons: [FocusHandle; 3],
+    /// The questions that wait for an administrator. One answer goes for all of them, because Windows asks once for what
+    /// is answered together. When nothing else is asked, they are one row.
+    locked: Vec<QuestionId>,
     scroll: ScrollHandle,
     _changed: Subscription,
 }
@@ -144,6 +147,7 @@ impl ProblemsDialog {
             rows: Vec::new(),
             count: 0,
             buttons: [(); 3].map(|()| stop(cx)),
+            locked: Vec::new(),
             scroll: ScrollHandle::new(),
             _changed: cx.observe(operations, |dialog: &mut Self, _, cx| dialog.follow(cx)),
         };
@@ -204,6 +208,16 @@ impl ProblemsDialog {
             cx.emit(DismissEvent);
             return;
         }
+        self.locked = open
+            .iter()
+            .filter(|(_, problem)| problem.can_elevate)
+            .filter_map(|(id, _)| *id)
+            .collect();
+        if self.locked.len() == open.len()
+            && let Some(problem) = text::one_lock(open.iter().map(|(_, problem)| problem))
+        {
+            open = vec![(self.locked.first().copied(), problem)];
+        }
         // The engine tells them in the order its threads get to them. What is on the screen stays where it is, because
         // its buttons act at once and somebody may be about to press one. The rest comes after it, sorted.
         let shown = |id: &QuestionId| self.rows.iter().position(|row| row.id == Some(*id));
@@ -259,8 +273,13 @@ impl ProblemsDialog {
                 return;
             }
         };
+        let ids = match help {
+            Help::AsAdministrator => self.locked.clone(),
+            _ if self.rows.len() == 1 && self.locked.contains(&id) => self.locked.clone(),
+            _ => vec![id],
+        };
         self.with_job(cx, |job| {
-            job.answer(id, answer);
+            job.answer_many(ids.into_iter().map(|id| (id, answer.clone())));
         });
     }
 
@@ -563,7 +582,7 @@ impl Render for ProblemsDialog {
                             )
                             .child(Scrollbar::vertical("problems.scrollbar", &self.scroll)),
                     )
-                    .when(hidden > 0, |body| {
+                    .when(hidden > 0 && !alone, |body| {
                         body.child(
                             div()
                                 .pt(metrics::SPACE_S)

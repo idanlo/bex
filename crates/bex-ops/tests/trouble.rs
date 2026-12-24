@@ -473,6 +473,63 @@ fn a_folder_that_only_administrators_may_delete() {
     );
 }
 
+/// The question names what is locked. Windows only says that it was refused.
+#[test]
+fn what_the_administrator_is_needed_for() {
+    let locked = |request: Request, lock: &dyn Fn(&bex_core::testing::MemBackend)| {
+        let lab = Lab::new(true);
+        lab.file(r"C:\in\a.txt", "x");
+        lab.file(r"C:\locked\b.txt", "x");
+        lock(&lab.disk);
+        let job = lab.engine.start(request);
+        let questions = lab.asks(&job);
+        let problem = problem(&questions[0]);
+        assert_eq!(problem.kind, ProblemKind::NoPermission);
+        assert!(problem.can_elevate);
+        problem.error.location().cloned().unwrap()
+    };
+    let denied = ErrorKind::AccessDenied;
+    let (free, taken) = (r"C:\in\a.txt", r"C:\locked\b.txt");
+    let copy = || Request::copy([at(free)], at(r"D:\out"));
+    let move_to = |item| Request::move_to([at(item)], at(r"C:\out"));
+
+    let there = locked(copy(), &|disk| {
+        disk.refuse(&at(r"D:\out\a.txt"), Some(denied))
+    });
+    assert_eq!(there, at(r"D:\out"));
+    let unreadable = locked(copy(), &|disk| {
+        [1, 2].map(|nth| disk.fail(Op::OpenRead, nth, denied));
+    });
+    assert_eq!(unreadable, at(free));
+    let there = locked(move_to(free), &|disk| {
+        disk.refuse(&at(r"C:\out\a.txt"), Some(denied));
+    });
+    assert_eq!(there, at(r"C:\out"));
+    let stuck = locked(move_to(taken), &|disk| disk.fail(Op::Rename, 1, denied));
+    assert_eq!(stuck, at(taken));
+    let new = Request::new_folder(at(r"C:\out"), "New".into());
+    let there = locked(new, &|disk| disk.refuse(&at(r"C:\out\New"), Some(denied)));
+    assert_eq!(there, at(r"C:\out"));
+}
+
+/// Windows can't be asked to go on in the middle of a folder, so that must not be offered.
+#[test]
+fn a_folder_that_cannot_be_read() {
+    let lab = Lab::new(true);
+    lab.file(r"C:\in\a.txt", "x");
+    lab.disk
+        .refuse(&at(r"C:\in\"), Some(ErrorKind::AccessDenied));
+    let job = lab
+        .engine
+        .start(Request::copy([at(r"C:\in")], at(r"D:\out")));
+    let questions = lab.asks(&job);
+    let problem = problem(&questions[0]);
+    assert_eq!(
+        (problem.kind, problem.can_elevate),
+        (ProblemKind::NoPermission, false)
+    );
+}
+
 #[test]
 fn an_item_is_never_replaced_by_itself() {
     // `X:` leads to `C:`, as with `subst`. Replacing and then deleting the source would lose the file.
