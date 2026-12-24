@@ -173,7 +173,11 @@ impl Listing {
         if !self.selection.is_empty() || self.selection.focus().is_some() {
             Rc::make_mut(&mut self.selection).follow(&before, &self.snapshot);
         }
-        self.keep_place(&before, row_height);
+        if before.view().sort == self.snapshot.view().sort {
+            self.keep_place(&before, row_height);
+        } else {
+            self.show_new_order();
+        }
         self.restore_kept(row_height);
         if self.fresh && !self.snapshot.is_empty() {
             // Rows still go in above it while it loads.
@@ -197,6 +201,16 @@ impl Listing {
             && row != first
         {
             self.scroll_to(row_height * row as f32 + inside);
+        }
+    }
+
+    /// Another order starts at its beginning: the largest, the newest. What is selected stays in sight.
+    fn show_new_order(&mut self) {
+        self.scroll_to(px(0.));
+        let selection = &self.selection;
+        let selected = selection.focus().filter(|&slot| selection.contains(slot));
+        if let Some(row) = selected.and_then(|slot| self.snapshot.row_of(slot)) {
+            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
         }
     }
 

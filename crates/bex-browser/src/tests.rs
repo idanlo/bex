@@ -21,8 +21,8 @@ use bex_workbench::{
     open_window,
 };
 use gpui::{
-    AnyWindowHandle, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext,
-    TestBackgroundExecutorExt as _, VisualTestContext, point, px, size,
+    AnyWindowHandle, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
+    TestAppContext, TestBackgroundExecutorExt as _, VisualTestContext, point, px, size,
 };
 
 use crate::{BrowserServices, FilesTab, listing::Listing};
@@ -456,6 +456,171 @@ fn sorting_keeps_the_selection(cx: &mut TestAppContext) {
     let tab = f.tab.clone();
     let view = tab.read_with(&f.cx, |tab, _| tab.view());
     assert!(view.sort.descending);
+}
+
+#[gpui::test]
+fn another_order_starts_at_the_top(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", |disk| {
+        for index in 100..300 {
+            let size = if index == 200 { 0 } else { index };
+            disk.add_file(&at(&format!(r"C:\work\{index}.txt")), vec![0; size]);
+        }
+    });
+    let sort = |f: &mut Fixture, column: &str, first: &str| {
+        let header = f.cx.debug_bounds(match column {
+            "size" => "files.header.size",
+            _ => "files.header.name",
+        });
+        let header = header.expect("a header");
+        f.cx.simulate_click(header.center(), Modifiers::none());
+        f.until("the new order", |tab| {
+            let listing = tab.listing.as_ref().expect("a folder");
+            let row = listing.snapshot.row(0);
+            row.is_some_and(|item| item.name.display() == first)
+        });
+    };
+    f.keys("end home");
+    f.keys("ctrl-end ctrl-space ctrl-space"); // the last one has the focus, and nothing is selected
+    assert!(!f.is_visible(0));
+    f.tab.update(&mut f.cx, |tab, cx| tab.select_none(cx));
+    sort(&mut f, "size", "299.txt");
+    assert!(f.is_visible(0), "the largest are what was asked for");
+    // What is selected stays in sight.
+    f.keys("home");
+    sort(&mut f, "size", "200.txt");
+    assert!(f.is_visible(199) && !f.is_visible(0));
+}
+
+#[gpui::test]
+fn a_line_between_columns_is_dragged(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    let width = |f: &mut Fixture, id: &'static str| f.cx.debug_bounds(id).expect(id).size.width;
+    let sort = |f: &Fixture| f.tab.read_with(&f.cx, |tab, _| tab.view().sort);
+    let before = sort(&f);
+    let header = f.cx.debug_bounds("files.header.name").expect("a header");
+    let line = point(header.right(), header.center().y);
+    f.cx.simulate_mouse_down(line, MouseButton::Left, Modifiers::none());
+    f.settle();
+    let to = line - point(px(100.), px(0.));
+    f.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    f.settle();
+    let narrower = header.size.width - px(100.);
+    assert_eq!(width(&mut f, "files.row:2.name"), narrower);
+    f.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    f.settle();
+    assert_eq!(sort(&f), before, "that was no click on a header");
+    assert_eq!(width(&mut f, "files.header.name"), narrower);
+    assert_eq!(width(&mut f, "files.row:2.name"), narrower);
+    assert_eq!(width(&mut f, "files.row:2.modified"), px(156.));
+
+    // The folder remembers it, and others are as they were.
+    f.navigate(NavigateTo::Up);
+    assert_ne!(width(&mut f, "files.row:0.name"), narrower);
+    f.navigate(NavigateTo::Back);
+    assert_eq!(width(&mut f, "files.row:2.name"), narrower);
+
+    // A double click makes it as wide as its names.
+    let header = f.cx.debug_bounds("files.header.name").expect("a header");
+    let line = point(header.right(), header.center().y);
+    for count in 1..=2 {
+        f.cx.simulate_event(MouseDownEvent {
+            position: line,
+            button: MouseButton::Left,
+            click_count: count,
+            ..Default::default()
+        });
+        f.cx.simulate_event(MouseUpEvent {
+            position: line,
+            button: MouseButton::Left,
+            click_count: count,
+            ..Default::default()
+        });
+    }
+    f.settle();
+    assert_eq!(
+        width(&mut f, "files.header.name"),
+        px(160.),
+        "short names, and no name column is narrower than this"
+    );
+}
+
+#[gpui::test]
+fn a_name_is_dragged_at_any_width(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    for width in [1200., 760., 640.] {
+        f.cx.simulate_resize(size(px(width), px(600.)));
+        f.settle();
+        f.keys("home");
+        let at = f.row(4);
+        f.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        f.settle();
+        let on_item = f.tab.read_with(&f.cx, |tab, _| {
+            tab.pointer
+                .press
+                .as_ref()
+                .is_some_and(|press| press.on_item)
+        });
+        assert!(on_item, "the name in a window of {width}");
+        f.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        f.settle();
+    }
+}
+
+#[gpui::test]
+fn a_full_list_leaves_room_for_its_folder(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", |disk| {
+        for index in 100..300 {
+            disk.add_file(&at(&format!(r"C:\work\{index}.txt")), vec![]);
+        }
+    });
+    f.click(3, Modifiers::none());
+    assert_eq!(f.selected(), ["103.txt"]);
+    let row = f.cx.debug_bounds("files.row:5").expect("a row");
+    let beside = point(row.right() + px(12.), row.center().y);
+    assert_eq!(f.tab.read_with(&f.cx, |tab, _| tab.row_at(beside)), None);
+    f.cx.simulate_click(beside, Modifiers::none());
+    f.settle();
+    assert!(f.selected().is_empty(), "a click beside the columns");
+    let last = point(row.right() - px(4.), row.center().y);
+    assert_eq!(f.tab.read_with(&f.cx, |tab, _| tab.row_at(last)), Some(5));
+}
+
+#[gpui::test]
+fn columns_that_do_not_fit_are_scrolled_to(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    let mut view = f.tab.read_with(&f.cx, |tab, _| tab.view());
+    let column = |(id, width): (&str, f32)| bex_settings::Column {
+        id: id.into(),
+        width,
+    };
+    view.columns = [
+        ("name", 500.),
+        ("modified", 156.),
+        ("type", 700.),
+        ("size", 92.),
+    ]
+    .map(column)
+    .to_vec();
+    let tab = f.tab.clone();
+    f.cx.update(|_, cx| tab.update(cx, |tab, cx| tab.set_view(view, cx)));
+    f.settle();
+    f.keys("down");
+    let list = f.cx.debug_bounds("files").expect("a list");
+    let size_ends = |f: &mut Fixture| f.cx.debug_bounds("files.row:2.size").expect("it").right();
+    assert!(size_ends(&mut f) > list.right());
+    for _ in 0..40 {
+        f.keys("right");
+    }
+    assert!(
+        size_ends(&mut f) < list.right(),
+        "Right leads to the last column"
+    );
+    let header = f.cx.debug_bounds("files.header.size").expect("a header");
+    assert_eq!(header.right(), size_ends(&mut f), "the header goes along");
+    assert_eq!(f.selected(), ["sub"], "Left and Right select nothing");
+    // What is under the pointer is still found.
+    let at = point(header.center().x, f.row(4).y);
+    assert_eq!(f.tab.read_with(&f.cx, |tab, _| tab.row_at(at)), Some(4));
 }
 
 #[gpui::test]

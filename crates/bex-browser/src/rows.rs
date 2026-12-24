@@ -77,32 +77,39 @@ pub(crate) struct Preparing<'a> {
 
 impl Preparing<'_> {
     pub fn row(&mut self, item: Item<'_>) -> Rc<Row> {
-        let format = &self.platform.format;
+        let text = |column| text(column, &item, self.platform, self.show_extensions);
         Rc::new(Row {
-            name: self.name(&item),
-            modified: if item.modified.is_known() {
-                format.date_time(item.modified).into()
-            } else {
-                SharedString::default()
-            },
-            type_name: item.file_type.name.clone().into(),
-            size: item
-                .size
-                .map(|size| format.size(size).into())
-                .unwrap_or_default(),
+            name: text("name"),
+            modified: text("modified"),
+            type_name: text("type"),
+            size: text("size"),
             icon: self.icons.get(icon_of(&item), self.icon_size),
             hidden: item.attrs.contains(Attrs::HIDDEN),
             ids: RefCell::new((usize::MAX, RowIds::new(0))),
         })
     }
+}
 
-    fn name(&self, item: &Item<'_>) -> SharedString {
-        let name = if self.show_extensions || item.kind.is_container() {
-            item.name
-        } else {
-            item.name.split_for_rename().0
-        };
-        name.display().into_owned().into()
+/// What the row of an item says in a column.
+pub(crate) fn text(
+    column: &str,
+    item: &Item<'_>,
+    platform: &Services,
+    show_extensions: bool,
+) -> SharedString {
+    let format = &platform.format;
+    match column {
+        "name" if show_extensions || item.kind.is_container() => {
+            item.name.display().into_owned().into()
+        }
+        "name" => item.name.split_for_rename().0.display().into_owned().into(),
+        "modified" if item.modified.is_known() => format.date_time(item.modified).into(),
+        "modified" => SharedString::default(),
+        "type" => item.file_type.name.clone().into(),
+        _ => item
+            .size
+            .map(|size| format.size(size).into())
+            .unwrap_or_default(),
     }
 }
 

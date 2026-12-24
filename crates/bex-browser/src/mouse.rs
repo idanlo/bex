@@ -58,6 +58,10 @@ pub(crate) struct Marquee {
 struct Geometry {
     bounds: Bounds<Pixels>,
     offset: Pixels,
+    /// How far the list is scrolled sideways: zero or less.
+    across: Pixels,
+    /// Where the last column ends. What is right of it belongs to the folder.
+    end: Pixels,
     row_height: Pixels,
     rows: usize,
 }
@@ -66,7 +70,7 @@ impl Geometry {
     /// A point of the window, from the top left of the first row.
     fn inside(&self, at: Point<Pixels>) -> Point<Pixels> {
         point(
-            at.x - self.bounds.left(),
+            at.x - self.bounds.left() - self.across,
             at.y - self.bounds.top() - LIST_TOP - self.offset,
         )
     }
@@ -74,8 +78,7 @@ impl Geometry {
     /// The row at a point of the window.
     fn row_at(&self, at: Point<Pixels>) -> Option<usize> {
         let inside = self.inside(at);
-        let right = self.bounds.size.width - metrics::SCROLLBAR_LANE;
-        if inside.y < px(0.) || inside.x < ROW_MARGIN || inside.x >= right {
+        if inside.y < px(0.) || inside.x < ROW_MARGIN || inside.x >= self.end {
             return None;
         }
         let row = (inside.y / self.row_height).floor() as usize;
@@ -97,6 +100,8 @@ impl FilesTab {
         Some(Geometry {
             bounds: handle.bounds(),
             offset: handle.offset().y,
+            across: handle.offset().x,
+            end: ROW_MARGIN + self.columns.width(),
             row_height: self.row_height,
             rows: listing.snapshot.len(),
         })
@@ -137,14 +142,10 @@ impl FilesTab {
             + metrics::SPACE_S
             + list_text_width(&text, &cx.theme().fonts, window);
         let x = geometry.inside(at).x;
-        // The name's column ends where the others begin, and a long name is cut there.
-        let others: Pixels = self
-            .columns()
-            .iter()
-            .filter_map(|column| column.width)
-            .fold(px(0.), |sum, width| sum + width);
-        let end = geometry.bounds.size.width - metrics::SCROLLBAR_LANE - others;
-        x >= start && x < (start + width).min(end)
+        // A long name is cut at the end of its column, which is the first one.
+        let columns = self.columns.shown();
+        let column = columns.first().map_or(px(0.), |name| name.width);
+        x >= start && x < (start + width).min(ROW_MARGIN + column)
     }
 
     pub(crate) fn left_down(
@@ -408,7 +409,7 @@ impl FilesTab {
                     let colors = cx.theme().colors;
                     div()
                         .absolute()
-                        .left(shown.left())
+                        .left(shown.left() + geometry.across)
                         .top(top)
                         .w(shown.size.width)
                         .h(shown.size.height)

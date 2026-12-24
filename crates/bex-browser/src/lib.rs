@@ -16,7 +16,6 @@
 //! | The operations flyout and its dialogs | [`set_operations_ui`]. Without it this crate asks and reports with plain dialogs |
 //! | More entries for the folders and drives of the navigation pane | [`set_place_menu`] |
 //! | What only the owner of S3 places knows | [`set_elsewhere`] |
-//! | The column header | `header::header` is the only place that draws it. A control reads [`FilesTab::columns`] and calls [`FilesTab::sort_by`] and [`FilesTab::set_column_width`] |
 //! | Settings and state | `AppSettings` and `AppState` of the workbench. Open folders follow them by themselves |
 //!
 //! # Threads
@@ -53,7 +52,6 @@ mod words;
 mod work;
 
 pub use elsewhere::{Elsewhere, Trouble, set_elsewhere};
-pub use header::ColumnLayout;
 pub use shared::{
     BrowserServices, PlaceMenu, QuickLook, set_place_menu, set_quick_look, settings_changed,
 };

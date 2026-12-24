@@ -22,7 +22,7 @@ use gpui::{
 use serde_json::Value;
 
 use crate::{
-    commands, elsewhere, home,
+    commands, elsewhere, header, home,
     icons::IconHandle,
     keys::TypeAhead,
     listing::{Kept, Listing, Wake, next_wakes},
@@ -76,6 +76,7 @@ pub struct FilesTab {
     pub(crate) page: home::Page,
     pub(crate) typed: TypeAhead,
     pub(crate) pointer: mouse::Pointer,
+    pub(crate) columns: header::Columns,
     icon: IconHandle,
     shown_icon: Option<IconSource>,
     /// What the search box says. Only names with it are shown.
@@ -148,6 +149,7 @@ impl FilesTab {
             page: home::Page::default(),
             typed: TypeAhead::default(),
             pointer: mouse::Pointer::default(),
+            columns: header::Columns::new(window, cx),
             icon: IconHandle::new(IconName::Folder),
             shown_icon: None,
             search: None,

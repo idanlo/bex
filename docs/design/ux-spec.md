@@ -844,6 +844,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `files.message` | The empty or error text | `Label` | Text |
 | `files.message.action:0` | The button's text | `Button` | Button |
 | `files.scroll` | "Vertical scroll bar" | `ScrollBar` | ScrollBar |
+| `files.scroll.across` | "Horizontal scroll bar", when the columns need more room than there is | `ScrollBar` | ScrollBar |
 | `files.loading` | "Loading" | `ProgressIndicator` | ProgressBar |
 | **Preview and Quick Look** | | | |
 | `preview`, `quicklook` | "Preview of report.pdf", "Quick Look, report.pdf" | `Region`, `Dialog` | Group, Window |

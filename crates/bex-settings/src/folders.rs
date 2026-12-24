@@ -42,7 +42,7 @@ pub struct FolderView {
     /// Rows under headers by this column.
     #[serde(with = "saved_group")]
     pub group: Option<SortBy>,
-    /// Columns of Details after the name, in order. Empty: the usual ones.
+    /// Columns of Details in order, with the name first. Empty: the usual ones.
     pub columns: Vec<Column>,
 }
 
@@ -51,7 +51,8 @@ pub struct FolderView {
 pub struct Column {
     /// `name`, `modified`, `type`, `size`, `created`, `attributes`, `dimensions`, `length`: as in automation names.
     pub id: String,
-    /// Pixels at 100%.
+    /// Pixels while Windows' text size is 100%. 0: nobody has set it. The name then takes the room the others leave, and
+    /// the others have their usual width.
     pub width: f32,
 }
 
