@@ -214,6 +214,12 @@ pub(crate) fn problem(about: &About, problem: &Problem) -> String {
             _ => format!("{name} can't go to the Recycle Bin. Delete it permanently?"),
         },
         ProblemKind::Link => format!("{name} is a link, which can't be stored there."),
+        ProblemKind::LosesData => {
+            let place = about.to.as_ref().map(drive_of).unwrap_or_default();
+            format!(
+                "{name} has additional data that {place} can't hold. If you move it there, that data is lost."
+            )
+        }
         ProblemKind::Changed => format!("{name} has changed since."),
         ProblemKind::Other => {
             let failed = match about.kind {

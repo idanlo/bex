@@ -14,7 +14,10 @@ use bex_core::{
     path::LocalPath,
 };
 
-use crate::{FastOps, PARTIAL_SUFFIX};
+use crate::{
+    FastOps,
+    fast_ops::{have_same_content, is_copy_of, partial_of},
+};
 
 /// [`FastOps`] for every system but Windows: for tests, and for working on the UI on a Mac.
 pub struct StdFileOps;
@@ -25,16 +28,6 @@ fn exists(path: &LocalPath) -> bool {
 
 fn taken() -> Error {
     ErrorKind::AlreadyExists.into()
-}
-
-pub fn partial_of(to: &LocalPath) -> Result<LocalPath> {
-    let name = to
-        .file_name()
-        .ok_or_else(|| Error::from(ErrorKind::Other))?;
-    let name = format!("{}{PARTIAL_SUFFIX}", name.display());
-    to.parent()
-        .and_then(|folder| folder.join(name.as_str()))
-        .ok_or_else(|| ErrorKind::Other.into())
 }
 
 /// Refuses a read-only item, which only Windows does by itself.
@@ -157,17 +150,30 @@ impl FastOps for StdFileOps {
         delete(path)
     }
 
-    fn delete_original(&self, path: &LocalPath, known: &Entry, copy: &LocalPath) -> Result<()> {
-        let about = |path: &LocalPath| fs::symlink_metadata(path.to_path_buf());
+    fn delete_original(
+        &self,
+        path: &LocalPath,
+        known: &Entry,
+        copy: &LocalPath,
+        job: &JobCtl,
+    ) -> Result<()> {
+        let about = |path: &LocalPath| -> Result<Entry> {
+            let about = fs::symlink_metadata(path.to_path_buf())?;
+            let mut entry = Entry::file("", about.len());
+            entry.modified = about.modified().map(Time::from).unwrap_or_default();
+            Ok(entry)
+        };
         let now = about(path)?;
         // Not `NotFound`, which would read as if the file itself had gone.
         let copied = about(copy).map_err(|_| Error::from(ErrorKind::Changed))?;
         if self.is_same(path, copy)? {
             return Err(taken());
         }
-        let modified = |about: &fs::Metadata| about.modified().ok().map(Time::from);
-        let is_known = modified(&now) == Some(known.modified) && now.len() == known.size;
-        if now.len() != copied.len() || modified(&now) != modified(&copied) && !is_known {
+        let is_copy = match is_copy_of(&copied, &now, known) {
+            Some(answer) => answer,
+            None => have_same_content(path, copy, job)?,
+        };
+        if !is_copy {
             return Err(ErrorKind::Changed.into());
         }
         delete(path)
@@ -200,8 +206,7 @@ impl FileSink {
         let partial = partial_of(to)?;
         let file = OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .open(partial.to_path_buf())?;
         Ok(Self {
             file: Some(file),

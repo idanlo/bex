@@ -66,7 +66,7 @@ pub use drag_drop::{
     DropHandler, DropTag, default_drop_effect,
 };
 pub use fallback::{MemoryClipboard, MemorySecrets, StdDisk, StdFileOps};
-pub use fast_ops::{AdminTask, FastOps, PARTIAL_SUFFIX};
+pub use fast_ops::{AdminTask, FastOps, PARTIAL_SUFFIX, partial_name};
 pub use format::Format;
 pub use images::{IconOf, Icons, Image, ThumbnailRequest, Thumbnails};
 pub use places::{Drive, DriveKind, KnownFolder, Places, VolumeInfo, VolumeProbe};

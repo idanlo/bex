@@ -196,6 +196,7 @@ pub use overlay::{
     OverlayId, OverlayMotion, OverlayOptions, OverlayStack, Placement, show_dialog, show_menu,
     show_overlay,
 };
+pub use registry::has_tab_kind;
 pub use registry::{
     DropPart, DropTarget, PreviewView, StatusItem, StatusSide, ViewFactory, register_action,
     register_address_resolver, register_address_words, register_close_guard, register_command,
@@ -210,8 +211,8 @@ pub use settings_page::{
 };
 pub use tab::{
     Address, CloseDecision, Crumb, History, HistoryEntry, NavigateTo, Navigation, NewTabEntry,
-    SearchScope, SearchState, SearchStep, SelectedItem, StatusText, TabEvent, TabHandle, TabItem,
-    TabKind, TabRequest, TabSelection, nav_key,
+    OnWait, SearchScope, SearchState, SearchStep, SelectedItem, StatusText, TabEvent, TabHandle,
+    TabItem, TabKind, TabRequest, TabSelection, nav_key,
 };
 pub use window::{WindowRequest, open_window};
 pub use workbench::{OpenIn, Pane, TabPosition, Workbench, WorkbenchEvent};

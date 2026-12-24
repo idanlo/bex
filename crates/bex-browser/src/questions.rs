@@ -27,6 +27,8 @@ pub(crate) fn ask(
         match question.ask {
             Ask::Conflict(conflict) => conflicts.push(conflict),
             Ask::Problem(problem) => problems.push((question.id, problem)),
+            // They only come from work that asks for them, and none of it does yet.
+            Ask::Password { .. } | Ask::Large { .. } => {}
         }
     }
     if !conflicts.is_empty() {
@@ -74,6 +76,7 @@ fn ask_problem(
             Answer::AsAdministrator(owner_of(window)),
         ),
         ProblemKind::ReadOnly => ("Change it anyway", Answer::ChangeAnyway),
+        ProblemKind::LosesData => ("Move it anyway", Answer::GoOn),
         ProblemKind::FolderAndFile => ("Keep both", Answer::KeepBoth),
         ProblemKind::ConnectionLost => ("Resume", Answer::TryAgain),
         // Trying again can't help with these.

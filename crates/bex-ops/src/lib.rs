@@ -34,7 +34,10 @@
 //! - **Conflicts and errors are found by trying**, never by checking first: between a check and the act anything can
 //!   happen. An item with a question is put aside, and the job goes on without it.
 //! - **Nothing is replaced until its replacement is complete**, and a folder never replaces a file or the other way
-//!   round.
+//!   round. Half a file never has its final name: it disappears by itself when the copy ends early, also when Bex is
+//!   killed or the server goes away.
+//! - **"Replace all" is about what was there before.** Two items of one job that want the same name are both kept.
+//! - **An answer is about what the person saw.** If the file there has changed since, the question comes again.
 //! - **Links are copied and deleted as links.** What they lead to is never touched.
 //! - **Every step is written to a journal** ([`Engine::undo`]), and an undo is a job as well.
 //!

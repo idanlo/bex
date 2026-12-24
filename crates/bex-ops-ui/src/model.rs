@@ -5,12 +5,14 @@
 //! when nothing will, there is none. That is what keeps an idle Bex at zero CPU with the flyout open.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet, VecDeque},
     time::{Duration, Instant},
 };
 
 use bex_core::Location;
-use bex_ops::{About, Direction, Engine, Job, JobId, Outcome, Phase, Request, Status};
+use bex_ops::{
+    About, Direction, Engine, Job, JobId, Outcome, Phase, QuestionId, Request, Status, Undoable,
+};
 use bex_platform::Services;
 use bex_ui::motion;
 use futures::{StreamExt as _, channel::mpsc};
@@ -42,7 +44,7 @@ const STILL_THERE: Duration = Duration::from_secs(5);
 const REMEMBERED: usize = 128;
 
 /// The time. Tests move it forward instead of waiting.
-fn now() -> Instant {
+pub(crate) fn now() -> Instant {
     #[cfg(test)]
     return Instant::now() + SKEW.get();
     #[cfg(not(test))]
@@ -69,12 +71,20 @@ pub enum OperationsEvent {
     CutChanged,
 }
 
+/// What a job worked on, also for the sentences about undoing it.
+#[derive(Clone, Debug)]
+pub(crate) struct Subject {
+    /// "12 items", or the name of the only one.
+    pub what: SharedString,
+    /// How many files stay as they are when it is undone, because they replaced another one or are gone for good.
+    pub stays: u64,
+}
+
 /// One job as the flyout shows it.
 pub(crate) struct Row {
     pub job: Job,
     pub about: About,
-    /// "12 items", or the name of the only one.
-    pub what: SharedString,
+    pub subject: Subject,
     pub status: Status,
     pub outcome: Option<Outcome>,
     pub left: TimeLeft,
@@ -86,17 +96,20 @@ pub(crate) struct Row {
     touched: Instant,
     /// The flyout has opened by itself for it.
     pub opened: bool,
-    /// The dialog for the questions that are open now has been shown.
-    pub asked: bool,
+    /// The latest question the person has been shown, in the dialog or by opening the flyout. What comes after it is
+    /// new.
+    shown: Option<QuestionId>,
+    /// "Decide later" was the last answer.
+    put_off: bool,
 }
 
 impl Row {
-    fn new(job: Job, what: SharedString, window: Option<WindowId>) -> Self {
+    fn new(job: Job, subject: Subject, window: Option<WindowId>) -> Self {
         let now = now();
         Self {
             about: job.about(),
             status: job.status(),
-            what,
+            subject,
             outcome: None,
             left: TimeLeft::default(),
             window,
@@ -104,7 +117,8 @@ impl Row {
             finished: None,
             touched: now,
             opened: false,
-            asked: false,
+            shown: None,
+            put_off: false,
             job,
         }
     }
@@ -127,6 +141,32 @@ impl Row {
         self.status.phase == Phase::NeedsAnswer
     }
 
+    /// Whether it waits for an answer to something the person has not been shown yet.
+    pub fn has_new_question(&self) -> bool {
+        self.needs_answer() && self.job.latest_question() > self.shown
+    }
+
+    /// The person sees its questions now.
+    pub fn questions_shown(&mut self) {
+        self.shown = self.job.latest_question();
+        self.opened = true;
+    }
+
+    /// The dialog is gone. If it was not put off, a question that it did not show is still to be asked: the dialog for
+    /// names that are taken shows no problems.
+    pub fn questions_closed(&mut self) {
+        self.shown = if self.put_off {
+            self.job.latest_question()
+        } else {
+            None
+        };
+    }
+
+    /// "Decide later": what else it asks waits in the flyout as well.
+    pub fn put_off(&mut self) {
+        self.put_off = true;
+    }
+
     /// Whether it has been there long enough to be shown.
     fn is_shown(&self) -> bool {
         self.is_over()
@@ -141,13 +181,13 @@ impl Row {
 
     /// The person started or answered it a moment ago and is still looking.
     pub fn is_fresh(&self) -> bool {
-        now().saturating_duration_since(self.touched) < STILL_THERE
+        !self.put_off && now().saturating_duration_since(self.touched) < STILL_THERE
     }
 
     pub fn title(&self) -> SharedString {
         text::title(
             &self.about,
-            &self.what,
+            &self.subject.what,
             &self.status.phase,
             self.outcome.as_ref(),
         )
@@ -155,7 +195,14 @@ impl Row {
     }
 
     pub fn second_line(&self, words: &Words) -> SharedString {
-        text::second_line(&self.about, &self.status, self.outcome.as_ref(), words).into()
+        text::second_line(
+            &self.about,
+            self.subject.stays,
+            &self.status,
+            self.outcome.as_ref(),
+            words,
+        )
+        .into()
     }
 
     /// When it leaves the flyout.
@@ -181,6 +228,8 @@ pub(crate) enum NoticeAction {
     Redo,
     /// Opens the flyout.
     Show,
+    /// Bex doesn't close when everything is done.
+    KeepOpen,
 }
 
 /// The line in the status bar about what just happened.
@@ -202,11 +251,16 @@ pub struct Operations {
     /// Newest first.
     rows: Vec<Row>,
     notice: Option<Notice>,
-    /// What finished jobs worked on, the oldest first.
-    names: Vec<(JobId, SharedString)>,
+    /// Every job that has been in the list, so that none is told about twice.
+    known: HashSet<JobId>,
+    /// What the last jobs worked on, the oldest first.
+    subjects: VecDeque<(JobId, Subject)>,
+    /// "Finish, then close": the window that closes when nothing runs any more.
+    pub(crate) closing: Option<WindowId>,
     /// How many flyouts are open.
     pub(crate) watched: usize,
-    pub(crate) cut: Vec<Location>,
+    /// What is cut, by [`Location::folder_key`].
+    pub(crate) cut: HashSet<String>,
     pub(crate) can_paste: bool,
     /// Pasted files that were cut elsewhere, by the job that moves them.
     pub(crate) pasted: HashMap<JobId, bex_platform::FilesOnClipboard>,
@@ -266,9 +320,11 @@ impl Operations {
             services,
             rows: Vec::new(),
             notice: None,
-            names: Vec::new(),
+            known: HashSet::new(),
+            subjects: VecDeque::new(),
+            closing: None,
             watched: 0,
-            cut: Vec::new(),
+            cut: HashSet::new(),
             can_paste: false,
             pasted: HashMap::new(),
             timer: None,
@@ -292,10 +348,21 @@ impl Operations {
         self.rows.iter_mut().find(|row| row.id() == id)
     }
 
-    pub(crate) fn notice_in(&self, window: WindowId) -> Option<&Notice> {
-        self.notice
-            .as_ref()
+    pub(crate) fn notice_in(&self, window: WindowId) -> Option<Notice> {
+        if self.closing == Some(window) {
+            // It stays, because a window that closes by itself later must not come as a surprise.
+            return Some(Notice {
+                window: self.closing,
+                text: "Bex closes when this is done.".into(),
+                action: Some(NoticeAction::KeepOpen),
+                failed: false,
+                until: now(),
+            });
+        }
+        let notice = self.notice.as_ref();
+        notice
             .filter(|notice| notice.window.is_none_or(|at| at == window))
+            .cloned()
     }
 
     /// Running, waiting, paused and asking ones that have been there long enough to be mentioned.
@@ -339,16 +406,20 @@ impl Operations {
     fn adopt(
         &mut self,
         job: Job,
-        what: Option<SharedString>,
+        subject: Option<Subject>,
         window: Option<WindowId>,
         cx: &mut Context<Self>,
     ) -> Job {
         // An undo knows how much it takes back only when it has read its journal. What it takes back has a name.
-        let what = what
-            .or_else(|| self.name_of(job.takes_back()?))
-            .unwrap_or_else(|| text::what(&job.about(), &self.words).into());
-        self.remember(job.id(), what.clone());
-        self.rows.insert(0, Row::new(job.clone(), what, window));
+        let subject = subject
+            .or_else(|| self.subject_of(job.takes_back()?))
+            .unwrap_or_else(|| Subject {
+                what: text::what(&job.about(), &self.words).into(),
+                stays: 0,
+            });
+        self.known.insert(job.id());
+        self.remember(job.id(), subject.clone());
+        self.rows.insert(0, Row::new(job.clone(), subject, window));
         self.refresh(cx);
         job
     }
@@ -358,27 +429,32 @@ impl Operations {
         if let Some(row) = self.row_mut(job.id()) {
             row.window = Some(window);
             cx.notify();
-        } else if self.name_of(job.id()).is_none() {
+        } else if !self.known.contains(&job.id()) {
             self.adopt(job.clone(), None, Some(window), cx);
         } // else it is over, and has been told
     }
 
-    fn remember(&mut self, job: JobId, what: SharedString) {
-        if self.names.len() >= REMEMBERED {
-            self.names.remove(0);
+    fn remember(&mut self, job: JobId, subject: Subject) {
+        if let Some((_, known)) = self.subjects.iter_mut().find(|(id, _)| *id == job) {
+            *known = subject;
+            return;
         }
-        self.names.push((job, what));
+        if self.subjects.len() >= REMEMBERED {
+            self.subjects.pop_front();
+        }
+        self.subjects.push_back((job, subject));
     }
 
-    fn name_of(&self, job: JobId) -> Option<SharedString> {
-        self.names
+    fn subject_of(&self, job: JobId) -> Option<Subject> {
+        self.subjects
             .iter()
             .rev()
             .find(|(id, _)| *id == job)
-            .map(|(_, what)| what.clone())
+            .map(|(_, subject)| subject.clone())
     }
 
-    /// Undoes the latest job, or this one. False when there is nothing to undo.
+    /// Undoes the latest job, or this one. False when there is nothing to undo, and while another undo runs: the engine
+    /// does this one after it, and tells when it starts.
     pub(crate) fn undo(
         &mut self,
         job: Option<JobId>,
@@ -386,7 +462,7 @@ impl Operations {
         cx: &mut Context<Self>,
     ) -> bool {
         let target = job.or_else(|| self.engine.next_undo().map(|next| next.job));
-        let what = target.and_then(|target| self.name_of(target));
+        let subject = target.and_then(|target| self.subject_of(target));
         let undoing = match job {
             Some(job) => self.engine.undo_job(job),
             None => self.engine.undo(),
@@ -395,19 +471,19 @@ impl Operations {
             return false;
         };
         self.notice = None;
-        self.adopt(undoing, what, window, cx);
+        self.adopt(undoing, subject, window, cx);
         true
     }
 
     /// Does again what was undone last.
     pub(crate) fn redo(&mut self, window: Option<WindowId>, cx: &mut Context<Self>) -> bool {
         let next = self.engine.next_redo().map(|next| next.job);
-        let what = next.and_then(|next| self.name_of(next));
+        let subject = next.and_then(|next| self.subject_of(next));
         let Some(job) = self.engine.redo() else {
             return false;
         };
         self.notice = None;
-        self.adopt(job, what, window, cx);
+        self.adopt(job, subject, window, cx);
         true
     }
 
@@ -415,7 +491,7 @@ impl Operations {
     pub(crate) fn touch(&mut self, id: JobId) {
         if let Some(row) = self.row_mut(id) {
             row.touched = now();
-            row.asked = false;
+            row.put_off = false;
         }
     }
 
@@ -447,15 +523,17 @@ impl Operations {
     fn window_closed(&mut self, id: WindowId, next: Option<WindowId>) {
         for row in self.rows.iter_mut().filter(|row| row.window == Some(id)) {
             row.window = next;
-            row.asked = false;
+            row.shown = None;
         }
+        self.closing.take_if(|closing| *closing == id);
     }
 
     // What the engine does
 
     fn job_changed(&mut self, job: &Job, cx: &mut Context<Self>) {
-        // Extracting and compressing start in other crates.
-        if self.row(job.id()).is_none() && job.outcome().is_none() {
+        // Extracting and compressing start in other crates, and so does what the Files tab does. A job on another thread
+        // can be over before this hears of it, and is told about all the same.
+        if !self.known.contains(&job.id()) {
             let window = cx.active_window().map(|window| window.window_id());
             self.adopt(job.clone(), None, window, cx);
         } else {
@@ -468,15 +546,11 @@ impl Operations {
         let now = now();
         let mut finished = Vec::new();
         for row in self.rows.iter_mut().filter(|row| row.finished.is_none()) {
-            let asked = row.status.questions;
             row.status = row.job.status();
             row.about = row.job.about();
             match row.status.phase {
                 Phase::Running => row.left.update(row.status.active, row.status.remaining),
                 _ => row.left.clear(),
-            }
-            if row.status.questions > asked {
-                row.asked = false;
             }
             if row.status.phase.is_over() {
                 row.outcome = row.job.outcome();
@@ -486,7 +560,10 @@ impl Operations {
                     .as_ref()
                     .and_then(|outcome| text::what_was_done(&row.about, outcome, &self.words))
                 {
-                    row.what = what.into();
+                    row.subject.what = what.into();
+                }
+                if row.about.direction == Direction::Forward {
+                    row.subject.stays = row.outcome.as_ref().map_or(0, text::stays);
                 }
                 finished.push(row.id());
             }
@@ -517,7 +594,7 @@ impl Operations {
 
     fn finished(&mut self, id: JobId, cx: &mut Context<Self>) {
         let Some(row) = self.row(id) else { return };
-        let (job, window) = (row.job.clone(), row.window);
+        let (job, window, subject) = (row.job.clone(), row.window, row.subject.clone());
         let quick = now().saturating_duration_since(row.started) < SHOWS_AFTER;
         let outcome = row.outcome.clone().unwrap_or_default();
         let failed = outcome.problem_count > 0;
@@ -525,11 +602,18 @@ impl Operations {
             (outcome.problem_count > 1 || row.about.direction == Direction::Forward)
                 .then_some(NoticeAction::Show)
         } else if row.about.direction == Direction::Undo {
-            Some(NoticeAction::Redo)
+            // What an undo had to delete for good doesn't come back.
+            (outcome.undo != Undoable::No).then_some(NoticeAction::Redo)
         } else {
             job.can_undo().then_some(NoticeAction::Undo(id))
         };
-        let text = text::notice(&row.about, &row.what, &outcome, &self.words);
+        let text = text::notice(
+            &row.about,
+            &subject.what,
+            subject.stays,
+            &outcome,
+            &self.words,
+        );
         if let Some(text) = text {
             self.notice = Some(Notice {
                 window,
@@ -544,7 +628,11 @@ impl Operations {
             self.rows.retain(|row| row.id() != id);
             self.engine.dismiss(id);
         }
+        self.remember(id, subject);
         self.cut_was_pasted(id, &outcome);
+        if self.closing.is_some() {
+            self.close_when_done(failed, cx);
+        }
         cx.emit(OperationsEvent::Finished { job, outcome });
     }
 
@@ -566,14 +654,14 @@ impl Operations {
                 continue;
             }
             // Until the answer is there. It also keeps it from being asked twice.
-            self.words.name_disk(&at, text::disk_of(&at));
+            self.words.name_disk(&at, text::disk_of(&at), false);
             let places = self.services.places.clone();
             let place = at.clone();
             let name = cx.background_spawn(async move { disk_name(&*places, &place) });
             cx.spawn(async move |this, cx| {
-                if let Some(name) = name.await {
+                if let Some((name, is_network)) = name.await {
                     this.update(cx, |operations, cx| {
-                        operations.words.name_disk(&at, name);
+                        operations.words.name_disk(&at, name, is_network);
                         cx.notify();
                     })
                     .ok();
@@ -642,8 +730,8 @@ impl Operations {
     }
 }
 
-/// "Projects (P:)". **Blocks.**
-fn disk_name(places: &dyn bex_platform::Places, at: &Location) -> Option<String> {
+/// "Projects (P:)", and whether that is a share with a letter. **Blocks.**
+fn disk_name(places: &dyn bex_platform::Places, at: &Location) -> Option<(String, bool)> {
     let path = at.local()?;
     let root = text::disk_of(at);
     let drive = places
@@ -651,5 +739,6 @@ fn disk_name(places: &dyn bex_platform::Places, at: &Location) -> Option<String>
         .into_iter()
         .find(|drive| text::disk_of(&Location::Local(drive.root.clone())) == root)?;
     let info = places.volume_info(path).ok();
-    Some(drive.display_name(info.as_ref()))
+    let is_network = drive.kind == bex_platform::DriveKind::Network;
+    Some((drive.display_name(info.as_ref()), is_network))
 }

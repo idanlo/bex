@@ -4,11 +4,11 @@ use std::time::Duration;
 
 use bex_core::{
     entry::{Entry, Time},
-    error::Error,
+    error::{Error, ErrorKind, Reason},
     location::Location,
     name::Name,
 };
-use bex_platform::Owner;
+use bex_platform::{Owner, Secret};
 use serde::{Deserialize, Serialize};
 
 /// An item to work on.
@@ -36,6 +36,9 @@ impl From<Location> for Source {
 }
 
 /// What to do when something has the name already.
+///
+/// This is about what was there before the job. Two of its own items with one name are both kept, also with
+/// [`Replace`](Self::Replace) and [`ReplaceOlder`](Self::ReplaceOlder): the second one gets a number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OnConflict {
     /// Leave the item for later, go on with the rest, and ask.
@@ -214,13 +217,33 @@ pub struct Question {
     pub ask: Ask,
 }
 
-/// The two sorts of questions, which have a dialog each.
+/// The sorts of questions, which have a dialog each.
+///
+/// The last two only come from work that another engine does, through [`External::ask`](crate::External::ask). It doesn't
+/// take `Rename` for a conflict.
 #[derive(Clone, Debug)]
 pub enum Ask {
     /// The name is taken. Answers: `Replace`, `ReplaceOlder`, `KeepBoth`, `Rename`, `Skip`.
     Conflict(Conflict),
     /// It can't be done. Answers: see [`ProblemKind`]. `TryAgain` and `Skip` always work.
     Problem(Problem),
+    /// An archive has a password. Answers: `Password`, `Skip`.
+    Password {
+        /// The archive.
+        at: Location,
+        /// The one that was given last didn't fit.
+        wrong: bool,
+    },
+    /// An archive would unpack to far more than it is, which can be an attack that fills the disk. Answers: `GoOn`,
+    /// `Skip`.
+    Large {
+        /// The archive.
+        at: Location,
+        /// Bytes it says it has inside.
+        unpacked: u64,
+        /// Bytes it has now.
+        packed: u64,
+    },
 }
 
 /// Two files that want the same name.
@@ -234,6 +257,9 @@ pub struct Conflict {
     pub new: Entry,
     /// Facts about the one that is there.
     pub old: Entry,
+    /// The one that is there was put there by the same job, so replacing it loses something that was chosen as well.
+    /// "Apply to all" with `Replace` or `ReplaceOlder` keeps both of these.
+    pub from_this_job: bool,
 }
 
 /// How the new file compares to the one that is there.
@@ -263,11 +289,20 @@ impl Conflict {
         }
     }
 
-    /// What the dialog starts with: replace what is older, otherwise skip.
+    /// Whether "replace older" replaces the one that is there: it is older, or it is empty. When Bex or the PC stops in
+    /// the middle of a copy, empty files with today's date can stay behind. Taken for newer ones, they would be kept
+    /// instead of what was to be copied.
+    pub fn is_worth_replacing(&self) -> bool {
+        let is_empty = self.old.size == 0 && self.new.size > 0 && !self.old.attrs.is_link();
+        is_empty || self.age() == Age::Newer
+    }
+
+    /// What the dialog starts with: replace what is older, otherwise skip. Two items of one job are both wanted.
     pub fn suggested(&self) -> Answer {
-        match self.age() {
-            Age::Newer => Answer::Replace,
-            _ => Answer::Skip,
+        match self.is_worth_replacing() {
+            _ if self.from_this_job => Answer::KeepBoth,
+            true => Answer::Replace,
+            false => Answer::Skip,
         }
     }
 }
@@ -283,7 +318,8 @@ pub(crate) fn same_date(a: Time, b: Time) -> bool {
 pub enum ProblemKind {
     /// A program has it open: see [`Problem::used_by`]. Three attempts within a second have failed.
     InUse,
-    /// Windows wants an administrator. Answer: `AsAdministrator`, if [`Problem::can_elevate`].
+    /// Windows wants an administrator. Answer: `AsAdministrator`, if [`Problem::can_elevate`]. Then
+    /// [`Error::location`] of [`Problem::error`] is what they are needed for: the item, or the folder it goes into.
     NoPermission,
     /// The file that would be replaced is read-only. Answer: `ChangeAnyway`.
     ReadOnly,
@@ -311,14 +347,40 @@ pub enum ProblemKind {
     NoRecycleBin,
     /// A link, and the target can't hold links. Following it could copy far more than was chosen.
     Link,
-    /// Undo: the item was changed, moved or deleted since, so nothing was undone. A move to another drive: it changed
-    /// again and again while it was copied, so the original stays, beside a copy.
+    /// A file that is to be moved has more than one stream of data, and the target keeps only the first one: FAT, exFAT,
+    /// S3 and some servers. Answer: `GoOn` moves it without the rest.
+    LosesData,
+    /// Undo: the item was changed, moved or deleted since, so nothing was undone. A move to another drive: a file changed
+    /// again and again while it was copied, so the original stays, beside a copy. Or something was put into a folder
+    /// while it was moved, so that stays, and the folder around it.
     Changed,
     /// Anything else. [`Problem::error`] has Windows' own words.
     Other,
 }
 
 impl ProblemKind {
+    /// What an error means when nothing is known about the item. `NotFound` counts as gone.
+    pub(crate) fn of(error: &Error) -> Self {
+        match error.reason() {
+            Some(Reason::ReadOnly) => return Self::ReadOnly,
+            Some(Reason::TooLarge) => return Self::TooLarge,
+            Some(Reason::BadName) => return Self::BadName,
+            _ => {}
+        }
+        match error.kind() {
+            ErrorKind::InUse => Self::InUse,
+            ErrorKind::NoSpace => Self::DiskFull,
+            ErrorKind::Offline => Self::ConnectionLost,
+            ErrorKind::Auth => Self::SignIn,
+            ErrorKind::TooLong => Self::BadName,
+            ErrorKind::AlreadyExists => Self::NameTaken,
+            ErrorKind::Changed => Self::Changed,
+            ErrorKind::AccessDenied => Self::NoPermission,
+            ErrorKind::NotFound => Self::SourceGone,
+            _ => Self::Other,
+        }
+    }
+
     /// Whether everything else would fail too, so that the whole job waits for the answer.
     pub(crate) fn stops_the_job(self) -> bool {
         matches!(self, Self::DiskFull | Self::ConnectionLost | Self::SignIn)
@@ -375,6 +437,10 @@ pub enum Answer {
     Rename(Name),
     /// Take away the read-only attribute.
     ChangeAnyway,
+    /// Yes, although something speaks against it: [`ProblemKind::LosesData`] and [`Ask::Large`].
+    GoOn,
+    /// Open the archive with this password.
+    Password(Secret),
     /// Delete it for good. Only after the person was told that there is no bin.
     DeletePermanently,
     /// Let Windows ask for an administrator, in front of this window. One question per call: give all answers of this
@@ -405,6 +471,9 @@ pub struct Outcome {
     pub folders: Vec<Location>,
     /// Whether it can be undone.
     pub undo: Undoable,
+    /// How many files are gone for good, because they were replaced or deleted. An undo leaves a copy that replaced one
+    /// where it is, and moves back what was moved. A folder that was deleted for good counts once.
+    pub not_undoable: u64,
 }
 
 /// How much of a job can be undone.
