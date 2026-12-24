@@ -576,3 +576,38 @@ fn tidy(mut connection: Connection) -> Connection {
     connection.prefix = format!("{prefix}{slash}");
     connection
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_test_says_when_everybody_can_read_along() {
+        let access = Access {
+            read: Some(true),
+            ..Access::default()
+        };
+        for (endpoint, starts) in [
+            ("https://nas:9000", "Connected. The bucket is readable."),
+            (
+                "HTTP://nas:9000",
+                "Connected, without encryption. The bucket is readable.",
+            ),
+        ] {
+            let nas = Connection {
+                id: String::new(),
+                name: "NAS".into(),
+                endpoint: Some(endpoint.into()),
+                region: String::new(),
+                bucket: "b".into(),
+                prefix: String::new(),
+                sign_in: SignIn::Environment,
+                addressing: Default::default(),
+                trust: Default::default(),
+                accepted: Vec::new(),
+                proxy: Proxy::default(),
+            };
+            assert_eq!(describe(access, &nas), starts);
+        }
+    }
+}
