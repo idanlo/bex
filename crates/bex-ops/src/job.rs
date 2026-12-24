@@ -8,6 +8,7 @@ use std::{
 };
 
 use bex_core::{
+    backend::VolumeKey,
     job::{JobCtl, Progress, Transit},
     location::Location,
     name::Name,
@@ -142,6 +143,10 @@ pub(crate) struct Inner {
     pub placed: Mutex<Placed>,
     /// What is known of the folders that things go into.
     pub there: There,
+    /// The volumes of folders that files are moved out of and into, by [`Location::folder_key`].
+    pub volumes: Mutex<HashMap<String, VolumeKey>>,
+    /// Whether files in the folders that things are moved into can have more than one stream of data, in the same way.
+    pub keeps_streams: Mutex<HashMap<String, bool>>,
     /// The job this one takes back.
     pub undoes: Mutex<Option<Record>>,
     /// The job that this one undoes or does again.

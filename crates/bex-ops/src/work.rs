@@ -626,7 +626,7 @@ impl Inner {
         let same_volume = item.from.scheme() == into.scheme()
             && sides.from_caps.rename
             && sides.to_caps.rename
-            && sides.from.volume(&item.from) == sides.from.volume(&into);
+            && self.is_one_volume(item, &into, &*sides.from);
         item.sides = Some(Arc::new(sides));
         if item.goal == Goal::Copy {
             item.how = How::Copy;
@@ -642,6 +642,28 @@ impl Inner {
         };
         self.count_found(item);
         Ok(Next::Again)
+    }
+
+    /// Whether a move stays within a volume. Windows takes a millisecond to say on which one something is, and thousands
+    /// of files that are moved are mostly in one folder.
+    fn is_one_volume(&self, item: &Item, into: &Location, backend: &dyn Backend) -> bool {
+        let ask = |folder: &Location, at: &Location| {
+            let key = folder.folder_key();
+            let known = self.volumes.lock().get(&key).cloned();
+            known.unwrap_or_else(|| {
+                let volume = backend.volume(at);
+                self.volumes.lock().insert(key, volume.clone());
+                volume
+            })
+        };
+        let from = match item.from.parent() {
+            // Files are on the volume of their folder, all of them.
+            Some(folder) if !item.entry.kind.is_container() && !item.is_link() => {
+                ask(&folder, &item.from)
+            }
+            _ => backend.volume(&item.from),
+        };
+        from == ask(into, into)
     }
 
     fn count_found(&self, item: &Item) {
@@ -1007,8 +1029,18 @@ impl Inner {
             return Ok(());
         }
         let keeps = sides.keeps_streams.get_or_init(|| {
-            match target.parent().as_ref().and_then(Location::local) {
-                Some(folder) if sides.real => self.fast().keeps_streams(folder).unwrap_or(true),
+            let into = target.parent();
+            match into.as_ref().and_then(Location::local) {
+                Some(folder) if sides.real => {
+                    // Every chosen item has sides of its own, and thousands of them go into one folder.
+                    let key = into.as_ref().map(Location::folder_key).unwrap_or_default();
+                    let known = self.keeps_streams.lock().get(&key).copied();
+                    known.unwrap_or_else(|| {
+                        let keeps = self.fast().keeps_streams(folder).unwrap_or(true);
+                        self.keeps_streams.lock().insert(key, keeps);
+                        keeps
+                    })
+                }
                 _ => false,
             }
         });
