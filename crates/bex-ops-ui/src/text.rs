@@ -565,6 +565,19 @@ pub(crate) fn problem(
     }
 }
 
+/// The sentence that Windows has for an error, in the language of the system.
+fn windows_says(code: u32) -> Option<String> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let text = std::io::Error::from_raw_os_error(code as i32).to_string();
+    // The standard library puts the number behind it, which is said in its own way here.
+    let text = text
+        .rsplit_once(" (os error")
+        .map_or(&*text, |(text, _)| text);
+    (!text.trim().is_empty() && !text.starts_with("OS Error")).then(|| text.to_owned())
+}
+
 /// What several problems have in common that all want an administrator for the same folder: as one problem. `None` when
 /// they are about several places.
 pub(crate) fn one_lock<'a>(problems: impl Iterator<Item = &'a Problem>) -> Option<Problem> {
@@ -582,19 +595,6 @@ pub(crate) fn one_lock<'a>(problems: impl Iterator<Item = &'a Problem>) -> Optio
     let mut one = Problem::clone(first);
     one.error = one.error.at(&place);
     Some(one)
-}
-
-/// The sentence that Windows has for an error, in the language of the system.
-fn windows_says(code: u32) -> Option<String> {
-    if !cfg!(windows) {
-        return None;
-    }
-    let text = std::io::Error::from_raw_os_error(code as i32).to_string();
-    // The standard library puts the number behind it, which is said in its own way here.
-    let text = text
-        .rsplit_once(" (os error")
-        .map_or(&*text, |(text, _)| text);
-    (!text.trim().is_empty() && !text.starts_with("OS Error")).then(|| text.to_owned())
 }
 
 /// `\\files01`.
