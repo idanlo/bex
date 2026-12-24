@@ -4,7 +4,7 @@ use std::{
     ffi::c_void,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
         mpsc::sync_channel,
     },
 };
@@ -22,6 +22,7 @@ use windows::{
                 STATFLAG, STATSTG, STGC, STGTY_STREAM, STREAM_SEEK, STREAM_SEEK_CUR,
                 STREAM_SEEK_SET,
             },
+            Threading::{GetCurrentProcess, TerminateProcess},
             WinRT::{BSOS_DEFAULT, CreateRandomAccessStreamOverStream},
         },
     },
@@ -36,6 +37,41 @@ const STG_E_ACCESSDENIED: HRESULT = HRESULT(0x8003_0005_u32 as i32);
 const STG_E_READFAULT: HRESULT = HRESULT(0x8003_001E_u32 as i32);
 /// `ERROR_WRONG_PASSWORD`, which is also the answer when none was given.
 const WRONG_PASSWORD: HRESULT = HRESULT(0x8007_052B_u32 as i32);
+
+/// Whether this process has opened a PDF with the system's code.
+static USED: AtomicBool = AtomicBool::new(false);
+/// How many times larger than asked the system draws a page, as the bits of an `f32`. On a display scaled to 150 % it
+/// was 1.4 on somebody's PC, whatever the process says about its awareness of that. Learned from what comes out.
+static SCALE: AtomicU32 = AtomicU32::new(1f32.to_bits());
+/// Pixels by which a page may differ from the size asked for because of rounding.
+const ROUNDING: u32 = 2;
+
+/// Ends the process at once if it has used the system's PDF code, and does nothing otherwise.
+///
+/// That code lets go of its graphics device when its library is unloaded at the very end, when the threads of the
+/// graphics driver are gone already. Intel's driver then waits for them for ever and keeps a processor busy, and the
+/// process can't even be killed (found by rustyfiles on an Iris Xe). This way nothing is unloaded.
+pub fn end_process_after_use(code: u8) {
+    if USED.load(Relaxed) {
+        // SAFETY: no requirements. Windows takes back what the process has.
+        _ = unsafe { TerminateProcess(GetCurrentProcess(), code.into()) };
+    }
+}
+
+/// Sees to it that a process which returns from `main` ends that way too. `std::process::exit` doesn't come by here.
+fn mark_used() {
+    unsafe extern "C" {
+        fn atexit(function: extern "C" fn()) -> std::ffi::c_int;
+    }
+    extern "C" fn end() {
+        end_process_after_use(0);
+    }
+    if !USED.swap(true, Relaxed) {
+        // SAFETY: part of the C runtime that every Rust program has here. The function needs nothing that could be
+        // gone by the time it is called.
+        unsafe { atexit(end) };
+    }
+}
 
 /// A PDF opened by the system. Its objects are agile, so any preview worker may use it.
 pub struct Document {
@@ -57,6 +93,7 @@ impl Document {
         cancel: &Cancel,
     ) -> std::result::Result<Self, Fail> {
         join_apartment();
+        mark_used();
         let closed = Cancel::new();
         let stream: IStream = SourceStream {
             source,
@@ -96,6 +133,7 @@ impl Document {
             .collect()
     }
 
+    /// Draws a part of a page in exactly the size asked for.
     pub fn render(
         &self,
         page: usize,
@@ -103,8 +141,32 @@ impl Document {
         cancel: &Cancel,
     ) -> std::result::Result<Bitmap, Fail> {
         join_apartment();
+        let wanted = (u32::from(part.size.0), u32::from(part.size.1));
+        let scale = f32::from_bits(SCALE.load(Relaxed));
+        let ask = to_ask(wanted, scale);
+        let bitmap = self.draw(page, part, ask, cancel)?;
+        if is_near(&bitmap, wanted) {
+            return Ok(exact(bitmap, wanted));
+        }
+        let scale = bitmap.width() as f32 / ask.0 as f32;
+        if !(0.5..=8.0).contains(&scale) {
+            return Ok(bitmap);
+        }
+        log::info!("pdf: the system draws {scale} times larger than asked");
+        SCALE.store(scale.to_bits(), Relaxed);
+        let bitmap = self.draw(page, part, to_ask(wanted, scale), cancel)?;
+        Ok(exact(bitmap, wanted))
+    }
+
+    fn draw(
+        &self,
+        page: usize,
+        part: Part,
+        size: (u32, u32),
+        cancel: &Cancel,
+    ) -> std::result::Result<Bitmap, Fail> {
         let picture = InMemoryRandomAccessStream::new().map_err(fail)?;
-        let drawing = self.draw(page, part, &picture).map_err(fail)?;
+        let drawing = self.start(page, part, size, &picture).map_err(fail)?;
         let (reply, answer) = sync_channel(1);
         drawing
             .when(move |result| _ = reply.send(result.map_err(fail)))
@@ -114,16 +176,17 @@ impl Document {
         unpack_bmp(&bmp).ok_or(Fail::Damaged)
     }
 
-    fn draw(
+    fn start(
         &self,
         page: usize,
         part: Part,
+        size: (u32, u32),
         into: &InMemoryRandomAccessStream,
     ) -> Result<windows_future::IAsyncAction> {
         let page = self.pdf.GetPage(page as u32)?;
         let options = PdfPageRenderOptions::new()?;
-        options.SetDestinationWidth(part.size.0.into())?;
-        options.SetDestinationHeight(part.size.1.into())?;
+        options.SetDestinationWidth(size.0)?;
+        options.SetDestinationHeight(size.1)?;
         // Pages are paper in a contrast theme too, as in the other renderer.
         options.SetIsIgnoringHighContrast(true)?;
         if (u32::from(part.size.0), u32::from(part.size.1)) != part.full {
@@ -143,6 +206,38 @@ impl Document {
         options.SetBitmapEncoderId(BitmapEncoder::BmpEncoderId()?)?;
         page.RenderWithOptionsToStreamAsync(into, &options)
     }
+}
+
+/// The size to ask for in order to get this one.
+fn to_ask(wanted: (u32, u32), scale: f32) -> (u32, u32) {
+    let side = |side: u32| ((side as f32 / scale).round() as u32).max(1);
+    (side(wanted.0), side(wanted.1))
+}
+
+fn is_near(bitmap: &Bitmap, wanted: (u32, u32)) -> bool {
+    bitmap.width().abs_diff(wanted.0) <= ROUNDING && bitmap.height().abs_diff(wanted.1) <= ROUNDING
+}
+
+/// Cuts off or fills up the pixel or two that rounding made of a page. A picture that is far off stays as it is.
+fn exact(bitmap: Bitmap, wanted: (u32, u32)) -> Bitmap {
+    let (width, height) = (bitmap.width(), bitmap.height());
+    if (width, height) == wanted || !is_near(&bitmap, wanted) {
+        return bitmap;
+    }
+    const WHITE: u8 = 255;
+    let row = wanted.0 as usize * 4;
+    let mut bytes = Vec::with_capacity(row * wanted.1 as usize);
+    for from in bitmap
+        .bytes()
+        .chunks_exact(width as usize * 4)
+        .take(wanted.1 as usize)
+    {
+        let end = bytes.len() + row;
+        bytes.extend_from_slice(&from[..row.min(from.len())]);
+        bytes.resize(end, WHITE);
+    }
+    bytes.resize(row * wanted.1 as usize, WHITE);
+    Bitmap::from_bgra(wanted.0, wanted.1, bytes).unwrap_or(bitmap)
 }
 
 fn fail(error: windows_core::Error) -> Fail {
@@ -460,5 +555,19 @@ mod tests {
         assert_eq!(bitmap.bytes(), [4, 5, 6, 255, 1, 2, 3, 255]);
         assert!(unpack_bmp(&file[..60]).is_none());
         assert!(unpack_bmp(b"BM").is_none());
+    }
+
+    #[test]
+    fn sizes() {
+        assert_eq!(to_ask((560, 700), 1.4), (400, 500));
+        assert_eq!(to_ask((1, 1), 2.5), (1, 1));
+        let bitmap = |w: u32, h: u32| Bitmap::from_bgra(w, h, vec![7; (w * h * 4) as usize]);
+        let page = exact(bitmap(5, 5).unwrap(), (3, 6));
+        assert_eq!((page.width(), page.height()), (3, 6));
+        assert_eq!(page.bytes()[4 * 3 * 5 - 1..][..2], [7, 255]);
+        let page = exact(bitmap(5, 5).unwrap(), (7, 4));
+        assert_eq!(page.bytes()[16..][..8], [7, 7, 7, 7, 255, 255, 255, 255]);
+        let page = exact(bitmap(9, 9).unwrap(), (5, 5));
+        assert_eq!(page.width(), 9, "too far off");
     }
 }

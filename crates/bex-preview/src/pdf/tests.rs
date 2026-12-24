@@ -21,7 +21,8 @@ fn pdf_with(pages: &[&str], more: &str) -> Vec<u8> {
     ];
     for (i, page) in pages.iter().enumerate() {
         objects.push(format!(
-            "<</Type/Page/Parent 2 0 R/Resources<</Font<</F 3 0 R>>>>/Contents {} 0 R{}{more}>>",
+            "<</Type/Page/Parent 2 0 R/Resources<</Font<</F 3 0 R>>/ExtGState<</Half<</ca .5>>\
+             /Difference<</BM/Difference>>/Multiply<</BM/Multiply/ca .7>>>>>>/Contents {} 0 R{}{more}>>",
             5 + i * 2,
             if i % 2 == 1 { "/Rotate 90" } else { "" }
         ));
@@ -99,7 +100,7 @@ fn notices_annotations_that_are_left_to_the_viewer() {
         doc.render(0, (100, 100), &Cancel::new()).unwrap();
         match &doc.engine {
             Engine::Hayro { doc, .. } => doc.left_out(0),
-            Engine::System(_) => panic!("hayro can read this"),
+            Engine::System(..) => panic!("hayro can read this"),
         }
     };
     assert!(left_out("/Subtype/Widget/FT/Tx/V(filled in)"));
@@ -155,4 +156,159 @@ fn cancelled_work_answers_at_once() {
         PdfDoc::open(source, None, &cancel),
         Err(Fail::Cancelled)
     ));
+}
+
+/// Draws the first page with hayro as it is, 400 by 200 pixels.
+fn draw_with(
+    file: Vec<u8>,
+    paint_at: usize,
+    resolver: Option<hayro::hayro_interpret::FontResolverFn>,
+) -> Vec<u8> {
+    use hayro::{
+        RenderCache, RenderSettings,
+        hayro_interpret::{InterpreterSettings, TransformExt},
+        hayro_syntax::Pdf,
+        render_into,
+        vello_cpu::{self, color::palette::css::WHITE},
+    };
+
+    let pdf = Pdf::new(Arc::new(file)).unwrap();
+    let page = &pdf.pages()[0];
+    let mut settings = InterpreterSettings::default();
+    if let Some(resolver) = resolver {
+        settings.font_resolver = resolver;
+    }
+    let mut cache = RenderCache::new();
+    cache.bounds.paint_at = paint_at;
+    let mut context = vello_cpu::RenderContext::new(400, 200);
+    render_into(
+        page,
+        &cache,
+        &settings,
+        &RenderSettings::default(),
+        &mut context,
+        hayro::kurbo::Affine::scale(2.0) * page.initial_transform(true).to_kurbo(),
+    );
+    context.flush();
+    let mut pixels = vello_cpu::Pixmap::new(400, 200);
+    context.render_with(
+        &mut pixels,
+        &mut Default::default(),
+        vello_cpu::RasterizerSettings {
+            target_init: vello_cpu::TargetInit::Clear(WHITE),
+            ..Default::default()
+        },
+    );
+    pixels.data_as_u8_slice().to_vec()
+}
+
+/// A page that holds too much is painted in between. That must not show.
+#[test]
+fn painting_in_between_changes_nothing() {
+    let page = "q 20 10 150 80 re W n 1 0 0 rg 0 50 100 50 re f /Half gs 0 0 1 rg 60 20 m 190 30 120 90 60 99 c f \
+        q 1 .2 -.2 1 20 -10 cm 30 30 60 30 re W* n /Multiply gs 0 1 0 rg 0 0 200 100 re f 0 .5 .5 RG 3 w 10 10 m 180 90 l S Q \
+        /Difference gs 1 1 0 rg 100 0 60 60 re f BT /F 24 Tf 30 40 Td (Hello, page) Tj ET Q \
+        /Multiply gs .5 g 0 0 40 200 re f";
+    let draw = |paint_at| draw_with(pdf(&[page]), paint_at, None);
+    let (once, often) = (draw(usize::MAX), draw(1));
+    // See-through colours are rounded once more.
+    let far = |(a, b): &(&u8, &u8)| a.abs_diff(**b) > 2;
+    let different = once.iter().zip(&often).filter(far).count();
+    assert_eq!(different, 0, "of {} values", once.len());
+    assert!(once.iter().any(|value| *value != 255));
+}
+
+/// A font that isn't in the file is looked for by its name. It used to be Arial, whatever the name.
+#[test]
+fn fonts_are_asked_for_by_name() {
+    use hayro::hayro_interpret::font::{FontQuery, StandardFont};
+
+    let mut file = pdf(&["BT /F 24 Tf 30 40 Td (Hello) Tj ET"]);
+    let at = file.windows(9).position(|w| w == b"Helvetica").unwrap();
+    file[at..at + 9].copy_from_slice(b"Wide-Bold");
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let resolver = |answer: bool| {
+        let asked = asked.clone();
+        Arc::new(move |query: &FontQuery| match query {
+            FontQuery::Standard(font) => {
+                asked.lock().push(format!("{font:?}"));
+                Some(font.get_font_data())
+            }
+            FontQuery::Fallback(query) => {
+                asked.lock().extend(query.post_script_name.clone());
+                answer.then(|| StandardFont::CourierBold.get_font_data())
+            }
+        })
+    };
+    let found = draw_with(file.clone(), usize::MAX, Some(resolver(true)));
+    assert_eq!(*asked.lock(), ["Wide-Bold"]);
+    asked.lock().clear();
+    // Without an answer it is a standard font, and never nothing.
+    let not_found = draw_with(file, usize::MAX, Some(resolver(false)));
+    assert_eq!(asked.lock().len(), 2, "{asked:?}");
+    assert!(not_found.contains(&0));
+    assert_ne!(found, not_found);
+}
+
+/// Only the pages that use a font nobody has are given to the system's renderer.
+#[test]
+fn pages_with_missing_fonts() {
+    let file = b"%PDF-1.4
+1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
+2 0 obj<</Type/Pages/Count 3/MediaBox[0 0 200 100]/Kids[10 0 R 11 0 R 12 0 R]>>endobj
+3 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj
+4 0 obj<</Type/Font/Subtype/Type0/BaseFont/Nobody-Mincho/Encoding/UniJIS-UTF16-H/DescendantFonts[5 0 R]>>endobj
+5 0 obj<</Type/Font/Subtype/CIDFontType0/BaseFont/Nobody-Mincho/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 6>>>>endobj
+6 0 obj<</Length 34>>stream
+BT /F 20 Tf 9 9 Td <65E5672C> Tj ET
+endstream endobj
+7 0 obj<</Type/XObject/Subtype/Form/BBox[0 0 200 100]/Resources<</Font<</F 4 0 R>>>>/Length 34>>stream
+BT /F 20 Tf 9 9 Td <65E5672C> Tj ET
+endstream endobj
+8 0 obj<</Length 5>>stream
+/G Do
+endstream endobj
+10 0 obj<</Type/Page/Parent 2 0 R/Contents 6 0 R/Resources<</Font<</F 4 0 R>>>>>>endobj
+11 0 obj<</Type/Page/Parent 2 0 R/Contents 6 0 R/Resources<</Font<</F 3 0 R>>>>>>endobj
+12 0 obj<</Type/Page/Parent 2 0 R/Contents 8 0 R/Resources<</XObject<</G 7 0 R>>>>>>endobj
+trailer<</Root 1 0 R>>
+%%EOF";
+    let doc = open(file.to_vec()).unwrap();
+    let Engine::Hayro { doc, .. } = &doc.engine else {
+        panic!("hayro can read this")
+    };
+    let part = Part {
+        full: (200, 100),
+        at: (0, 0),
+        size: (200, 100),
+    };
+    // In this order: the second page comes after the font was found missing.
+    let left_out = [0, 1, 2].map(|page| {
+        doc.render(page, part, &Cancel::new()).unwrap();
+        doc.left_out(page)
+    });
+    assert_eq!(left_out, [true, false, true]);
+}
+
+/// Threads that go on with a page nobody waits for must not become many.
+#[test]
+fn a_page_ends_when_nobody_waits() {
+    // About a second of work, in many small steps.
+    let heavy = "/Half gs 0 0 m 200 0 0 100 200 100 c f\n".repeat(200_000);
+    let doc = open(pdf(&[&heavy, RED_CORNER])).unwrap();
+    for _ in 0..5 {
+        let cancel = Cancel::new();
+        let result = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                cancel.cancel();
+            });
+            doc.render(0, (1000, 1000), &cancel)
+        });
+        assert!(matches!(result, Err(Fail::Cancelled)));
+    }
+    let start = std::time::Instant::now();
+    assert!(doc.render(1, (100, 100), &Cancel::new()).is_ok());
+    let took = start.elapsed();
+    assert!(took.as_millis() < 500, "the next page waited {took:?}");
 }

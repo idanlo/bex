@@ -253,6 +253,7 @@ inside an entity update.
 | `bex-shell`, `bex-thumbs-1/2`, `bex-menu` | Platform, COM single-threaded apartments | From first use |
 | `bex-fileop-*` | One enumerator and a few workers per operation | For the operation |
 | `bex-preview-1/2`, `bex-prefetch` | Preview pipeline, one-job mailboxes: a new request replaces the waiting one | End 30 s after the last preview |
+| `bex-pdf` | One open PDF: its fonts and glyphs can't change threads. At most two may be busy with a page nobody wants any more | Ends 5 s after its last page |
 | `bex-scan-*` | Storage scan, up to `min(cores, 8)` | For the scan |
 | `bex-s3-*` | Blocking S3 calls, a small pool per connection | End when unused |
 | `bex-term-*` | PTY reader and writer per terminal | For the session |

@@ -118,6 +118,7 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 windows-future = "0.3"
 # Tests only: files that unpack to gigabytes.
 flate2 = "1"
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 
 # --- bex-term ---------------------------------------------------------------
 
