@@ -9,10 +9,11 @@ use std::{
 
 use bex_core::path::LocalPath;
 use bex_term::{
-    Activity, Launch, News, Options, Screen, Session, Shell, ShellKind, Size, keys::Mods,
+    Activity, Launch, Modes, News, Options, Screen, Session, Shell, ShellKind, Size,
+    keys::{self, Mods},
 };
 
-use super::{LONG, Terminal};
+use super::{LONG, Terminal, ctrl, ourselves};
 use crate::{Context, Failure, commands::ms};
 
 /// 60 a second.
@@ -57,13 +58,7 @@ pub fn run(
         ShellKind::PowerShell => "cmd /c type flood.txt",
         _ => "cat flood.txt",
     };
-    let program = std::env::current_exe()?;
-    let program = program.to_string_lossy();
-    let call = match shell.kind {
-        ShellKind::PowerShell => "& ",
-        _ => "",
-    };
-    let by_block = format!("{call}\"{program}\" term flood --mb {megabytes}");
+    let by_block = ourselves(&shell.kind, &format!("term flood --mb {megabytes}"))?;
     for (what, command) in [("line by line", by_line), ("in 64 KB pieces", &by_block)] {
         let start = Instant::now();
         let flood = watch(&mut terminal, command, None);
@@ -139,8 +134,11 @@ pub fn run(
     for round in 1..=4 {
         let mut terminal = Terminal::start(Launch::new(shell.clone(), folder.local()), size);
         terminal.until_prompt();
-        let command = format!("{call}\"{program}\" term flood --mb 3");
-        watch(&mut terminal, &command, None);
+        watch(
+            &mut terminal,
+            &ourselves(&shell.kind, "term flood --mb 3")?,
+            None,
+        );
         let full = memory();
         drop(terminal);
         std::thread::sleep(Duration::from_millis(500));
@@ -242,6 +240,18 @@ fn paste(out: &mut impl Write, launch: Launch, size: Size) -> Result<(), Failure
     terminal.until_prompt();
     terminal.session.input("ping -n 1000 127.0.0.1\r");
     std::thread::sleep(Duration::from_secs(1));
+    let text = "a line of text\r\n".repeat(300_000 / 16);
+    let start = Instant::now();
+    let bytes = keys::paste(&text, Modes::BRACKETED_PASTE);
+    let prepared = start.elapsed();
+    let start = Instant::now();
+    terminal.session.input(bytes);
+    writeln!(
+        out,
+        "pasting 300 KB     {:.2} ms for its text, {:.2} ms for the call",
+        ms(prepared),
+        ms(start.elapsed())
+    )?;
     let mut calls = Vec::new();
     for _ in 0..100 {
         let text = vec![b' '; 100_000];
@@ -250,7 +260,7 @@ fn paste(out: &mut impl Write, launch: Launch, size: Size) -> Result<(), Failure
         calls.push(start.elapsed());
         std::thread::sleep(Duration::from_millis(5));
     }
-    writeln!(out, "pasting 100 KB     {}", spread(calls))?;
+    writeln!(out, "  100 KB more      {}", spread(calls))?;
     let start = Instant::now();
     terminal.session.close();
     let closed = terminal.session.wait_closed(LONG);
@@ -304,7 +314,7 @@ fn watch(terminal: &mut Terminal, command: &str, mut stop: Option<Duration>) -> 
         ran |= activity;
         if stop.is_some_and(|stop| start.elapsed() >= stop) {
             stop = None;
-            terminal.session.input("\x03");
+            terminal.press("c", ctrl());
         }
         if ran && terminal.session.activity() == Activity::Prompt {
             flood.ended = true;

@@ -1,7 +1,11 @@
 //! Everything the Terminal tab needs of a shell, tried with a real one.
 
+mod prompts;
+mod typing;
+
 use std::{
     io::Write,
+    path::Path,
     process::Command,
     time::{Duration, Instant},
 };
@@ -13,7 +17,7 @@ use bex_term::{
     mouse::{self, Button, MouseEvent},
 };
 
-use super::{LONG, Terminal, bench::TestFolder};
+use super::{LONG, Terminal, bench::TestFolder, ctrl};
 use crate::{Context, Failure, commands::ms};
 
 /// Counts, and prints as it goes.
@@ -68,17 +72,54 @@ public static void Go() { SetConsoleCtrlHandler(keep, true); }
 Start-Sleep 60
 "#;
 
-pub fn run(context: &mut Context, shell: Shell) -> Result<(), Failure> {
-    let folder = TestFolder::new()?;
-    let inside = folder.path.join("a b שלום 漢字");
-    std::fs::create_dir_all(&inside)?;
-    std::fs::write(inside.join("text.txt"), TEXT)?;
+/// `only` one of the parts below, or everything.
+pub fn run(context: &mut Context, shell: Shell, only: Option<&str>) -> Result<(), Failure> {
     let mut report = Report {
         out: &mut context.out,
         failed: Vec::new(),
         count: 0,
     };
-    let size = Size::new(100, 30);
+    let folder = TestFolder::new()?;
+    let launch = Launch::new(shell, folder.local());
+    let parts: [(&str, Part); 5] = [
+        ("keys", typing::keys),
+        ("paste", typing::paste),
+        ("prompts", prompts::prompts),
+        ("limits", prompts::limits),
+        ("shares", prompts::shares),
+    ];
+    if only.is_some_and(|only| !parts.iter().any(|(name, _)| *name == only)) {
+        return Err(Failure::Usage(format!("term check can't {only:?}")));
+    }
+    for (_, part) in parts
+        .iter()
+        .filter(|(name, _)| only.is_none_or(|only| only == *name))
+    {
+        part(&mut report, &launch, &folder.path)?;
+    }
+    if only.is_none() {
+        everything_else(&mut report, launch.shell.clone(), &folder)?;
+    }
+    finish(report)
+}
+
+type Part = fn(&mut Report<'_>, &Launch, &Path) -> Result<(), Failure>;
+
+const SIZE: Size = Size {
+    columns: 100,
+    rows: 30,
+    cell: (0, 0),
+};
+
+fn everything_else(
+    report: &mut Report<'_>,
+    shell: Shell,
+    folder: &TestFolder,
+) -> Result<(), Failure> {
+    let inside = folder.path.join("a b שלום 漢字");
+    std::fs::create_dir_all(&inside)?;
+    std::fs::write(inside.join("text.txt"), TEXT)?;
+    let size = SIZE;
     let kind = shell.kind.clone();
     let powershell = kind == ShellKind::PowerShell;
     let before = processes();
@@ -103,7 +144,7 @@ pub fn run(context: &mut Context, shell: Shell) -> Result<(), Failure> {
                 terminal.screen.text()
             ),
         );
-        return finish(report);
+        return Ok(());
     }
     // The mark comes first, the text after it.
     terminal.until(Duration::from_secs(1), |terminal, _| {
@@ -374,7 +415,7 @@ pub fn run(context: &mut Context, shell: Shell) -> Result<(), Failure> {
     std::thread::sleep(Duration::from_millis(500));
 
     if powershell {
-        check_keys(&mut report, &mut terminal);
+        check_keys(report, &mut terminal);
     }
 
     // --- pasting
@@ -591,7 +632,15 @@ pub fn run(context: &mut Context, shell: Shell) -> Result<(), Failure> {
     // --- the end
 
     let idle = cpu_while_idle();
-    let good = idle.split(' ').count() > 1 && idle.split(' ').all(|one| one.ends_with("=0"));
+    // Windows counts in steps of 15.6 ms. PowerShell and the console may have a thought of their own.
+    let good = idle.split(' ').count() > 1
+        && idle
+            .split(' ')
+            .filter_map(|one| one.split_once('='))
+            .all(|(name, time)| {
+                let most = if name == "bex-cli" { 0.0 } else { 16.0 };
+                time.parse::<f64>().is_ok_and(|time| time <= most)
+            });
     report.check("no work while idle", good, format!("{idle} ms in 5 s"));
 
     let (shell_id, at) = (terminal.session.process(), terminal.session.folder());
@@ -757,18 +806,13 @@ pub fn run(context: &mut Context, shell: Shell) -> Result<(), Failure> {
     // Every administrator's Windows shares its drives with itself.
     let share = LocalPath::parse(r"\\localhost\C$\Windows");
     if share.as_ref().is_some_and(|at| at.to_path_buf().is_dir()) {
-        check_share(&mut report, Launch::new(shell, share), size);
+        check_share(report, Launch::new(shell, share), size);
     }
-    finish(report)
+    Ok(())
 }
 
 /// Command Prompt needs a drive letter there, which nobody should see or find afterwards.
 fn check_share(report: &mut Report<'_>, launch: Launch, size: Size) {
-    let drives = || -> String {
-        ('A'..='Z')
-            .filter(|letter| std::path::Path::new(&format!("{letter}:\\")).exists())
-            .collect()
-    };
     let before = drives();
     let mut terminal = Terminal::start(launch.clone(), size);
     terminal.until_prompt();
@@ -804,6 +848,12 @@ fn check_share(report: &mut Report<'_>, launch: Launch, size: Size) {
         good && after == before,
         format!("{before}, then {during}, {after} at the end, closed in {took:.0} ms"),
     );
+}
+
+fn drives() -> String {
+    ('A'..='Z')
+        .filter(|letter| Path::new(&format!("{letter}:\\")).exists())
+        .collect()
 }
 
 fn check_keys(report: &mut Report<'_>, terminal: &mut Terminal) {
@@ -883,13 +933,6 @@ fn finish(report: Report<'_>) -> Result<(), Failure> {
         _ => Err(
             bex_core::error::Error::other(format!("failed: {}", report.failed.join("; "))).into(),
         ),
-    }
-}
-
-fn ctrl() -> Mods {
-    Mods {
-        ctrl: true,
-        ..Mods::default()
     }
 }
 

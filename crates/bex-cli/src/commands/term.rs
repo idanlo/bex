@@ -2,6 +2,7 @@
 
 mod bench;
 mod check;
+mod keys_seen;
 
 use std::{
     io::Write,
@@ -15,7 +16,7 @@ use bex_core::{
     path::LocalPath,
 };
 use bex_term::{
-    Activity, Launch, News, Options, Screen, Session, Shell, Size, Status,
+    Activity, Launch, News, Options, Screen, Session, Shell, ShellKind, Size, Status,
     keys::{self, Action, Mods},
     shells,
 };
@@ -25,13 +26,16 @@ use crate::{Args, Command, Context, Failure};
 
 pub const COMMAND: Command = Command {
     name: "term",
-    usage: "shells | run <shell> [-c COMMAND] | bench [shell] | flood | check [shell]   [--size COLUMNSxROWS] [--folder PLACE]",
+    usage: "shells | run <shell> [-c COMMAND] | bench [shell] | flood | keys | check [shell]   [--size COLUMNSxROWS] [--folder PLACE]",
     about: "shells: what is installed, the default first.\n\
             run: runs a command, or types what comes on standard input line by line, and prints the screen with its \n\
             history when the shell ends. --cells adds what the terminal knows about each line that isn't plain.\n\
             bench: how fast output is read, how long a frame waits for it, and how much memory it takes. --mb N\n\
             flood: prints --mb N of numbered lines in large pieces, for bench and for other terminals.\n\
-            check: starts the shell and tries everything the Terminal tab needs of it.\n\
+            keys: prints what a program gets of the keys that are pressed, until a Q. --raw: as bytes, as for \n\
+            programs from Unix.\n\
+            check: starts the shell and tries everything the Terminal tab needs of it. --only keys, paste, prompts,\n\
+            limits or shares tries only that.\n\
             <shell> is an id such as pwsh, powershell or cmd, or a command line. It is the default without it.",
     run,
 };
@@ -59,6 +63,7 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
         },
     };
     let (cells, megabytes) = (args.flag("--cells"), args.option("--mb")?.unwrap_or(100));
+    let (raw, only) = (args.flag("--raw"), args.option::<String>("--only")?);
     let wanted = args.word();
     args.done()?;
 
@@ -72,6 +77,7 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
             )?;
             return Ok(());
         }
+        "keys" => return keys_seen::run(raw),
         _ => {}
     }
     let start = Instant::now();
@@ -91,7 +97,7 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
         "bench" => bench::run(context, shell, size, megabytes),
         "check" => {
             writeln!(context.out, "looking for shells took {:.1} ms", ms(looking))?;
-            check::run(context, shell)
+            check::run(context, shell, only.as_deref())
         }
         _ => Err(Failure::Usage(format!("term can't {what:?}"))),
     }
@@ -164,10 +170,13 @@ impl Terminal {
         self.look();
         self.session.input(format!("{text}\r"));
         let mut ran = false;
-        self.until(LONG, |terminal, news| {
+        let ended = self.until(LONG, |terminal, news| {
             ran |= news.activity;
             (ran && terminal.session.activity() == Activity::Prompt) || terminal.has_ended()
-        })
+        });
+        // The prompt can have come after the last look and before that question.
+        self.look();
+        ended
     }
 
     /// Presses a key as the window does.
@@ -243,6 +252,23 @@ fn show(
         Status::Failed(e) => Err(e.into()),
         _ => Ok(()),
     }
+}
+
+fn ctrl() -> Mods {
+    Mods {
+        ctrl: true,
+        ..Mods::default()
+    }
+}
+
+/// What to type in a shell to run this program there.
+fn ourselves(kind: &ShellKind, arguments: &str) -> Result<String, Failure> {
+    let program = std::env::current_exe()?;
+    let call = match kind {
+        ShellKind::PowerShell => "& ",
+        _ => "",
+    };
+    Ok(format!("{call}\"{}\" {arguments}", program.display()))
 }
 
 /// Stretches of cells that look the same, for lines that have more than one look.
