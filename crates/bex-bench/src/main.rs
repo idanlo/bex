@@ -16,6 +16,7 @@
 )]
 
 mod data;
+mod html;
 mod report;
 mod stop;
 #[cfg(windows)]
@@ -62,6 +63,7 @@ Compares Bex with File Explorer on this PC. Without options: a normal run, 15 to
   --first-start         right after a restart of the PC: only the first start of each program
   --only LIST           only these parts, with commas: start, open, sort, idle, copy, zip, share
   --clean               only remove what an earlier run may have left behind
+  --method FILE         only write the page about how it measures into this file
 ";
 
 /// What to do.
@@ -163,6 +165,18 @@ fn main() -> ExitCode {
     {
         println!("{HELP}");
         return ExitCode::SUCCESS;
+    }
+    // Also on the Mac, where `tools/bench-kit` makes the page for the kit with it.
+    if let [first, file] = arguments.as_slice()
+        && first == "--method"
+    {
+        return match std::fs::write(file, html::method()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("the page can't be written: {e}");
+                ExitCode::from(1)
+            }
+        };
     }
     let options = match Options::read(arguments.into_iter()) {
         Ok(options) => options,
