@@ -558,6 +558,8 @@ The rest of the operation goes on. Problems are collected in one list with "Try 
 | Read-only | "“plan.docx” is read-only." | Change it anyway, Skip |
 | Unknown | "Couldn't copy “x.bin”. Windows says: *system text* (0x80070570)." | Try again, Skip |
 
+What needs an administrator is asked once for all of it, with one prompt from Windows, and the text names the folder when that is what is protected: "You need administrator permission to change “tools”."
+
 ### Undo
 
 Undo and redo cover move, copy, rename, new folder or file, delete to the Recycle Bin, extract and compress. Fifty steps, shared by all windows, until Bex closes. Undoing a copy or an extract moves the new files to the Recycle Bin. If something changed since, Bex says so and does nothing:
