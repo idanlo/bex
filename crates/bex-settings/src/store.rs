@@ -148,6 +148,22 @@ struct Saved<T> {
 }
 
 impl<T: Document> Store<T> {
+    /// Values that are kept only while Bex runs. For tests, and until the data folder has been read.
+    pub fn in_memory(value: T) -> Self {
+        let value = Arc::new(value);
+        Self(Arc::new(Shared {
+            path: PathBuf::new(),
+            writable: false,
+            state: Mutex::new(Saved {
+                value: value.clone(),
+                unsaved: false,
+                planned: false,
+            }),
+            on_disk: Mutex::new(OnDisk { stamp: None, value }),
+            writer: Worker::new("bex-settings"),
+        }))
+    }
+
     /// The values now. Cheap.
     pub fn get(&self) -> Arc<T> {
         self.0.state.lock().value.clone()
