@@ -5,7 +5,7 @@ use std::sync::Arc;
 use bex_platform::{Format, VolumeInfo};
 use bex_scan::Category;
 use bex_ui::{
-    ActiveTheme as _, ControlExt as _, FocusExt as _, ProgressBar, Roving, TooltipExt as _,
+    ActiveTheme as _, ControlExt as _, FocusExt as _, Label, ProgressBar, Roving, TooltipExt as _,
     TooltipPlacement, TypeExt as _, metrics,
 };
 use bex_workbench::{
@@ -342,9 +342,10 @@ impl Render for Header {
                     .child(
                         div()
                             .control("storage.summary", Role::Heading, words.headline.clone())
+                            .min_w_0()
                             .type_subtitle(&theme.fonts)
                             .text_color(colors.text_fill_color_primary)
-                            .child(bex_ui::name_from_left(words.headline.clone())),
+                            .child(Label::new(words.headline.clone())),
                     )
                     .child(
                         div()
