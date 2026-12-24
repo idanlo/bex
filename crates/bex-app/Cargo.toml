@@ -18,6 +18,7 @@ bex-core.workspace = true
 bex-ops.workspace = true
 bex-ops-ui.workspace = true
 bex-platform.workspace = true
+bex-preview.workspace = true
 bex-preview-ui.workspace = true
 bex-s3.workspace = true
 bex-s3-ui.workspace = true
@@ -37,7 +38,6 @@ gpui_platform_windows.workspace = true
 gpui_platform.workspace = true
 
 [dev-dependencies]
-bex-preview.workspace = true
 bex-scan.workspace = true
 bex-term.workspace = true
 gpui = { workspace = true, features = ["test-support"] }

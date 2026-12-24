@@ -1,26 +1,20 @@
 //! Web pages. Here it is only decided that a file is one; a browser control that the UI hosts draws it.
 
-use std::{
-    fs, io,
-    path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicU32, Ordering::Relaxed},
-    },
-};
+use std::sync::Arc;
 
 use crate::{
     api::{Content, Cost, Fail, FileKind, Provider, Request, Tier},
     model::WebDoc,
-    source::from_internet,
+    source::MemSource,
     text::Texts,
 };
 
-/// HTML. Quick tier: its source as text, which is there long before a browser has started. Full tier: [`Content::Web`].
+/// HTML. Quick tier: its source as text, which is there long before a browser has started. Full tier: [`Content::Web`],
+/// with the whole file in memory: the browser gets it from there and opens nothing.
 pub struct WebPages;
 
-/// A page that has to be copied to a temporary file first is no larger than this.
-const MOST_COPIED: u64 = 32 << 20;
+/// Larger ones are shown as text. A browser needs a multiple of this to lay one out.
+const LARGEST: u64 = 64 << 20;
 
 impl Provider for WebPages {
     fn name(&self) -> &'static str {
@@ -42,62 +36,26 @@ impl Provider for WebPages {
         if tier == Tier::Quick {
             return Texts.load(tier, req, emit);
         }
-        let doc = match req.source.local_path() {
-            Some(path) => WebDoc {
-                file: path.to_path_buf(),
-                from_internet: from_internet(path),
-                temporary: None,
-            },
-            None => {
-                let len = req.source.len();
-                if len > MOST_COPIED {
-                    return Err(Fail::TooLarge(len));
-                }
-                let bytes = req.source.read_up_to(0, len as usize, &req.cancel)?;
-                let copy = Temporary::new(&bytes)?;
-                WebDoc {
-                    file: copy.0.clone(),
-                    // Nobody knows where it is from.
-                    from_internet: true,
-                    temporary: Some(Arc::new(copy)),
-                }
-            }
+        let len = req.source.len();
+        // A browser only takes web archives from a file, which would tell the page where it is.
+        let name = req.name.to_ascii_lowercase();
+        if len > LARGEST || name.ends_with(".mht") || name.ends_with(".mhtml") {
+            return Err(Fail::Unsupported);
+        }
+        let bytes: Arc<[u8]> = req.source.read_up_to(0, len as usize, &req.cancel)?.into();
+        let from_memory = Request {
+            source: Arc::new(MemSource::new(bytes.clone())),
+            ..req.clone()
         };
-        emit(Content::Web(doc));
+        let mut source = None;
+        Texts.load(Tier::Quick, &from_memory, &mut |content| {
+            if let Content::Text(doc) = content {
+                source = Some(doc);
+            }
+        })?;
+        let source = source.ok_or(Fail::Unsupported)?;
+        emit(Content::Web(WebDoc { bytes, source }));
         Ok(())
-    }
-}
-
-/// A file that is deleted when this goes away.
-#[derive(Debug)]
-struct Temporary(PathBuf);
-
-impl Temporary {
-    fn new(bytes: &[u8]) -> io::Result<Self> {
-        static COUNT: AtomicU32 = AtomicU32::new(0);
-        let folder = std::env::temp_dir().join("Bex").join("Preview");
-        fs::create_dir_all(&folder)?;
-        let id = std::process::id();
-        loop {
-            // Another Bex may have had the same number and crashed, so names can be taken.
-            let path = folder.join(format!("{id}-{}.html", COUNT.fetch_add(1, Relaxed)));
-            let mut file = match fs::File::create_new(&path) {
-                Ok(file) => file,
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e),
-            };
-            let copy = Self(path);
-            io::Write::write_all(&mut file, bytes)?;
-            return Ok(copy);
-        }
-    }
-}
-
-impl Drop for Temporary {
-    fn drop(&mut self) {
-        if let Err(e) = fs::remove_file(&self.0) {
-            log::debug!("a temporary page stays: {e}");
-        }
     }
 }
 
@@ -107,8 +65,8 @@ mod tests {
     use crate::testing::request;
 
     #[test]
-    fn a_page_without_a_path_is_copied_and_removed() {
-        let req = request(*b"<html>hi", "a.html", (10, 10));
+    fn a_page_comes_with_its_bytes_and_its_source() {
+        let req = request(*b"<html>\nhi", "a.html", (10, 10));
         let mut got = None;
         WebPages
             .load(Tier::Full, &req, &mut |content| got = Some(content))
@@ -116,10 +74,20 @@ mod tests {
         let Some(Content::Web(doc)) = got else {
             panic!()
         };
-        assert!(doc.from_internet);
-        assert_eq!(fs::read(&doc.file).unwrap(), b"<html>hi");
-        let file = doc.file.clone();
-        drop(doc);
-        assert!(!file.exists());
+        assert_eq!(&*doc.bytes, b"<html>\nhi");
+        let lines = doc.source.lines(0..2);
+        assert_eq!(&*lines[1].as_ref().unwrap().text, "hi");
+    }
+
+    #[test]
+    fn what_is_no_page_is_left_to_others() {
+        for (bytes, name) in [
+            (&b"MIME-Version: 1.0"[..], "a.mht"),
+            (b"\x01\x02\0\0\x03\0", "a.html"),
+        ] {
+            let req = request(bytes, name, (10, 10));
+            let result = WebPages.load(Tier::Full, &req, &mut |_| panic!("{name}"));
+            assert!(matches!(result, Err(Fail::Unsupported)), "{name}");
+        }
     }
 }

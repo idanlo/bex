@@ -57,6 +57,8 @@ use crate::services::Services;
 
 fn main() {
     bex_platform::process::init();
+    // Bex starts itself once more to draw some PDFs. That process ends in here.
+    bex_preview::pdf::serve_if_asked();
     let folder = DataFolder::open();
     let gallery = std::env::args()
         .skip(1)

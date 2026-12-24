@@ -21,6 +21,8 @@ use crate::{
 #[derive(Default)]
 pub(super) struct CardView {
     password: Option<Entity<TextField>>,
+    /// The item that the card is about. It stays for a moment after the next one is selected, and still says the same.
+    about: Option<Entry>,
 }
 
 impl CardView {
@@ -132,14 +134,15 @@ pub(super) fn render(
     stage: &mut Stage,
     info: InfoCard,
     picture: Option<Picture<Pic>>,
+    state: State,
     window: &mut Window,
     cx: &mut Context<Stage>,
 ) -> AnyElement {
-    let entry = stage
-        .previews
-        .read(cx)
-        .item()
-        .map(|item| item.entry.clone());
+    if state != State::Previous {
+        let item = stage.previews.read(cx).item();
+        stage.card.about = item.map(|item| item.entry.clone());
+    }
+    let entry = stage.card.about.clone();
     let services = &Previews::environment(cx).services;
     let format = services.format.clone();
     let reason = info.reason.as_ref();

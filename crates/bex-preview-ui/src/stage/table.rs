@@ -15,6 +15,7 @@ use gpui::{
 };
 
 use super::{Stage, kind_of, scroll::Rows};
+use crate::previews::Previews;
 
 const CELL_PADDING: Pixels = px(8.);
 /// A letter of 12 px Segoe UI is this wide on average. The engine counts letters.
@@ -292,6 +293,7 @@ pub(super) fn render(
         0 | 1 => None,
         _ => Some(sheet_tabs(stage, &sheets, at, cx).into_any_element()),
     };
+    let first_only = sheet.capped.then(|| first_only(stage, &sheet, cx));
     div()
         .size_full()
         .flex()
@@ -322,8 +324,28 @@ pub(super) fn render(
                 .child(Scrollbar::vertical(stage.id("scroll"), &handle))
                 .child(Scrollbar::horizontal(stage.id("scroll_across"), &handle)),
         )
+        .children(first_only)
         .children(tabs)
         .into_any_element()
+}
+
+/// Says that a sheet goes on: the engine reads no more than so many rows, and the grid ends as if that were all.
+fn first_only(stage: &Stage, sheet: &Sheet, cx: &Context<Stage>) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let format = &Previews::environment(cx).services.format;
+    let text: SharedString = format!("First {} rows", format.number(sheet.rows)).into();
+    div()
+        .flex_none()
+        .h(px(24.))
+        .px(CELL_PADDING)
+        .flex()
+        .items_center()
+        .border_t_1()
+        .border_color(theme.colors.divider_stroke_color_default)
+        .type_list(&theme.fonts)
+        .text_color(theme.colors.text_fill_color_secondary)
+        .child(text.clone())
+        .control(stage.id("first_only"), Role::Label, text)
 }
 
 fn sheet_tabs(

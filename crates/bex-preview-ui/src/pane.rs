@@ -1,10 +1,12 @@
 //! The preview pane: name, content, and what the list does not say about the file.
 
 use bex_core::Entry;
+use bex_preview::pipeline::State;
 use bex_ui::{
-    ActiveTheme as _, Button, ControlExt as _, Label, Shorten, Theme, TypeExt as _, metrics,
+    ActiveTheme as _, ControlExt as _, IconButton, IconName, Label, Shorten, Theme,
+    TooltipPlacement, TypeExt as _, metrics,
 };
-use bex_workbench::{OverlayStack, Pane, PreviewView, ShellLayout, Workbench};
+use bex_workbench::{Pane, PreviewView, ShellLayout, Workbench};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role, SharedString,
@@ -30,28 +32,24 @@ pub(crate) struct PreviewPane {
     previews: Entity<Previews>,
     stage: Entity<Stage>,
     focus: FocusHandle,
-    _follow: [Subscription; 5],
+    /// What is below the content, and the kind of that content. Until something of the next file is there both stay, so that
+    /// the pane does not change its shape twice for every step through the list.
+    last: (Kind, Vec<Row>),
+    _follow: [Subscription; 4],
 }
+
+type Row = (SharedString, SharedString);
 
 impl PreviewPane {
     pub fn new(workbench: &Entity<Workbench>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let previews = Previews::of(workbench, window, cx);
         let stage = cx.new(|cx| Stage::new(Place::Pane, previews.clone(), cx));
-        let overlays = OverlayStack::of(window, cx);
         let follow = [
             cx.observe(&previews, |_, _, cx| cx.notify()),
             cx.observe(&stage, |_, _, cx| cx.notify()),
             // Switched off, or no room: the workbench says it by not drawing the pane any more.
             cx.observe_global_in::<ShellLayout>(window, Self::look),
             cx.observe_window_bounds(window, Self::look),
-            // The browser control would cover an open menu.
-            cx.observe_in(&overlays, window, |this, _, window, cx| {
-                let covered = OverlayStack::has_keyboard(window, cx);
-                this.previews.update(cx, |previews, cx| {
-                    previews.web.set_covered(covered);
-                    cx.notify();
-                });
-            }),
         ];
         let focus = cx.focus_handle().tab_index(0).tab_stop(true);
         let mut this = Self {
@@ -59,6 +57,7 @@ impl PreviewPane {
             previews,
             stage,
             focus,
+            last: (Kind::Nothing, Vec::new()),
             _follow: follow,
         };
         this.look(window, cx);
@@ -88,6 +87,7 @@ impl PreviewPane {
         &self,
         name: SharedString,
         entry: Option<&Entry>,
+        page: Option<(usize, usize)>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -112,10 +112,25 @@ impl PreviewPane {
                     .child(Label::new(name.clone()).shorten(Shorten::Middle))
                     .control("preview.name", Role::Label, name),
             )
+            .children(page.map(|(page, count)| {
+                div()
+                    .flex_none()
+                    .type_list(&theme.fonts)
+                    .tabular_digits()
+                    .text_color(theme.colors.text_fill_color_secondary)
+                    .child(format!("{} of {count}", page + 1))
+                    .control(
+                        "preview.page",
+                        Role::Label,
+                        format!("Page {} of {count}", page + 1),
+                    )
+            }))
             .when(can_open, |header| {
                 let previews = self.previews.clone();
                 header.child(
-                    Button::new("preview.open", "Open")
+                    IconButton::new("preview.open", IconName::OpenNew, "Open")
+                        // Below it the browser control could be, which nothing of ours can cover.
+                        .tooltip_placement(TooltipPlacement::Above)
                         .on_press(move |_, window, cx| open(&previews, window, cx)),
                 )
             })
@@ -159,7 +174,7 @@ pub(crate) fn open(previews: &Entity<Previews>, window: &mut Window, cx: &mut Ap
 }
 
 /// The facts below the content.
-fn facts(rows: &[(SharedString, SharedString)], theme: &Theme) -> impl IntoElement {
+fn facts(rows: &[Row], theme: &Theme) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
@@ -216,7 +231,7 @@ impl Render for PreviewPane {
         let format = Previews::environment(cx).services.format.clone();
         let previews = self.previews.read(cx);
         let entry = previews.item().map(|item| item.entry.clone());
-        let mut rows: Vec<(SharedString, SharedString)> = Vec::new();
+        let mut rows: Vec<Row> = Vec::new();
         let name: SharedString =
             match previews.subject() {
                 // Quick Look is open and shows one of them.
@@ -235,15 +250,27 @@ impl Render for PreviewPane {
                 }
                 Subject::Nothing => SharedString::default(),
             };
-        let kind = match previews.subject() {
+        let mut kind = match previews.subject() {
             Subject::One(_) => previews.kind(),
             _ => Kind::Nothing,
         };
         let nothing = matches!(previews.subject(), Subject::Nothing);
         let several = matches!(previews.subject(), Subject::Several(_));
+        let one = !nothing && !several;
+        match previews.view().state {
+            // The picture is still the one before, and so are its facts: both go together.
+            State::Previous if one => rows.clone_from(&self.last.1),
+            State::Waiting | State::Slow if one => {
+                kind = self.last.0;
+                let names = self.last.1.iter().map(|(name, _)| name.clone());
+                rows = names.map(|name| (name, SharedString::default())).collect();
+            }
+            _ => self.last = (kind, rows.clone()),
+        }
         let framed = kind.is_framed();
+        let previews = self.previews.read(cx);
         let page = self.stage.read(cx).page();
-        let page = page.filter(|_| kind == Kind::Pages);
+        let page = page.filter(|_| previews.kind() == Kind::Pages);
 
         let fact_height = FACT_HEIGHT * theme.fonts.scale;
         let reserved = fact_height * FACTS as f32 + PADDING * 2.;
@@ -256,9 +283,14 @@ impl Render for PreviewPane {
                 let wide = (bounds.size.width - PADDING * 2.).max(px(16.));
                 let high = (bounds.size.height - HEADER - reserved - PADDING * 2.).max(px(16.));
                 let px = |side: Pixels| (side.as_f32() * scale).floor().min(16_000.) as u16;
-                previews.update(cx, |previews, _| {
-                    previews.set_box(Place::Pane, (px(wide), px(high)));
+                let changed = previews.update(cx, |previews, _| {
+                    previews.set_box(Place::Pane, (px(wide), px(high)))
                 });
+                // Pages were laid out for the box before, and nothing else would draw them again.
+                if changed {
+                    let previews = previews.clone();
+                    cx.defer(move |cx| previews.update(cx, |_, cx| cx.notify()));
+                }
             },
             |_, _, _, _| {},
         )
@@ -279,8 +311,8 @@ impl Render for PreviewPane {
                 .child(facts(&rows, &theme))
                 .into_any_element()
         });
-        let header = (!nothing && !several).then(|| {
-            self.header(name, entry.as_ref(), window, cx)
+        let header = one.then(|| {
+            self.header(name, entry.as_ref(), page, window, cx)
                 .into_any_element()
         });
         div()
@@ -367,43 +399,11 @@ impl Render for PreviewPane {
                             .border_b_1()
                             .border_color(theme.colors.divider_stroke_color_default)
                     })
-                    .child(self.stage.clone())
-                    .children(page.map(|(page, count)| page_number(page, count, &theme))),
+                    .child(self.stage.clone()),
             )
             .children(below)
             .child(focus_edge(&self.focus, &theme, window))
     }
-}
-
-/// "3 / 12" in the corner of a document.
-fn page_number(page: usize, count: usize, theme: &Theme) -> impl IntoElement {
-    div()
-        .absolute()
-        .bottom(px(8.))
-        .left_0()
-        .right_0()
-        .flex()
-        .justify_center()
-        .child(
-            div()
-                .px(px(8.))
-                .h(px(22.) * theme.fonts.scale)
-                .flex()
-                .items_center()
-                .rounded(metrics::CONTROL_CORNER_RADIUS)
-                .bg(theme.colors.solid_background_fill_color_quarternary)
-                .border_1()
-                .border_color(theme.colors.surface_stroke_color_default)
-                .type_list(&theme.fonts)
-                .tabular_digits()
-                .text_color(theme.colors.text_fill_color_primary)
-                .child(format!("{} / {count}", page + 1))
-                .control(
-                    "preview.page",
-                    Role::Label,
-                    format!("Page {} of {count}", page + 1),
-                ),
-        )
 }
 
 /// Where the keyboard is, after F6. Over the content, which would hide a ring behind it.

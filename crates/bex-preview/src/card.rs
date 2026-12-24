@@ -71,12 +71,16 @@ impl Provider for Cards {
                 ..InfoCard::default()
             },
             Ok(None) => InfoCard {
-                reason: Some(CardReason::NoPreview),
+                reason: Some(if has_no_preview(req.kind) {
+                    CardReason::NoPreview
+                } else {
+                    CardReason::Damaged
+                }),
                 ..InfoCard::default()
             },
-            // Under a program's name, but not one: say what little there is to say.
+            // Under a program's name, but not one.
             Err(Fail::Damaged | Fail::Unsupported) => InfoCard {
-                reason: Some(CardReason::NoPreview),
+                reason: Some(CardReason::Damaged),
                 ..InfoCard::default()
             },
             Err(e) => return Err(e),
@@ -85,7 +89,8 @@ impl Provider for Cards {
             card.actions.push(CardAction::UseWindowsPreview);
         }
         if card.reason.is_some() {
-            if req.kind == Unknown {
+            // RTF is text, if not pretty.
+            if req.kind == Unknown || req.name.to_ascii_lowercase().ends_with(".rtf") {
                 card.actions.push(CardAction::ShowAsText);
             }
             card.actions.push(CardAction::ShowAsHex);
@@ -93,6 +98,15 @@ impl Provider for Cards {
         emit(Content::Card(card));
         Ok(())
     }
+}
+
+/// Kinds that nobody here shows. A file of any other kind only comes this far if it isn't what its name says.
+fn has_no_preview(kind: FileKind) -> bool {
+    use FileKind::*;
+    matches!(
+        kind,
+        Unknown | LegacyOffice | Metafile | Rar | Iso | Cabinet | AsText | AsHex
+    )
 }
 
 /// Little-endian numbers and text at fixed places, with nothing assumed about how long the bytes are.
@@ -166,5 +180,21 @@ mod tests {
             card.actions,
             [CardAction::ShowAsText, CardAction::ShowAsHex]
         );
+    }
+
+    #[test]
+    fn what_could_have_been_shown_is_damaged() {
+        let nonsense = [0x5Au8; 900];
+        for (kind, reason) in [
+            (FileKind::Jpeg, CardReason::Damaged),
+            (FileKind::Pdf, CardReason::Damaged),
+            (FileKind::Docx, CardReason::Damaged),
+            (FileKind::Zip, CardReason::Damaged),
+            (FileKind::Rar, CardReason::NoPreview),
+            (FileKind::LegacyOffice, CardReason::NoPreview),
+        ] {
+            let card = card(Some(kind), &nonsense, "a.bin");
+            assert_eq!(card.reason, Some(reason), "{kind:?}");
+        }
     }
 }

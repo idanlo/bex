@@ -4,7 +4,7 @@ use std::{
     ffi::c_void,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicU32, AtomicU64, Ordering::Relaxed},
         mpsc::sync_channel,
     },
 };
@@ -15,14 +15,13 @@ use windows::{
     Graphics::Imaging::BitmapEncoder,
     Storage::Streams::{DataReader, IRandomAccessStream, InMemoryRandomAccessStream},
     Win32::{
-        Foundation::{E_NOTIMPL, S_FALSE, S_OK},
+        Foundation::{E_NOTIMPL, E_OUTOFMEMORY, S_FALSE, S_OK},
         System::{
             Com::{
                 CoIncrementMTAUsage, ISequentialStream_Impl, IStream, IStream_Impl, LOCKTYPE,
                 STATFLAG, STATSTG, STGC, STGTY_STREAM, STREAM_SEEK, STREAM_SEEK_CUR,
                 STREAM_SEEK_SET,
             },
-            Threading::{GetCurrentProcess, TerminateProcess},
             WinRT::{BSOS_DEFAULT, CreateRandomAccessStreamOverStream},
         },
     },
@@ -38,38 +37,20 @@ const STG_E_READFAULT: HRESULT = HRESULT(0x8003_001E_u32 as i32);
 /// `ERROR_WRONG_PASSWORD`, which is also the answer when none was given.
 const WRONG_PASSWORD: HRESULT = HRESULT(0x8007_052B_u32 as i32);
 
-/// Whether this process has opened a PDF with the system's code.
-static USED: AtomicBool = AtomicBool::new(false);
 /// How many times larger than asked the system draws a page, as the bits of an `f32`. On a display scaled to 150 % it
 /// was 1.4 on somebody's PC, whatever the process says about its awareness of that. Learned from what comes out.
 static SCALE: AtomicU32 = AtomicU32::new(1f32.to_bits());
 /// Pixels by which a page may differ from the size asked for because of rounding.
 const ROUNDING: u32 = 2;
 
-/// Ends the process at once if it has used the system's PDF code, and does nothing otherwise.
-///
-/// That code lets go of its graphics device when its library is unloaded at the very end, when the threads of the
-/// graphics driver are gone already. Intel's driver then waits for them for ever and keeps a processor busy, and the
-/// process can't even be killed (found by rustyfiles on an Iris Xe). This way nothing is unloaded.
-pub fn end_process_after_use(code: u8) {
-    if USED.load(Relaxed) {
-        // SAFETY: no requirements. Windows takes back what the process has.
-        _ = unsafe { TerminateProcess(GetCurrentProcess(), code.into()) };
-    }
+pub fn scale() -> f32 {
+    f32::from_bits(SCALE.load(Relaxed))
 }
 
-/// Sees to it that a process which returns from `main` ends that way too. `std::process::exit` doesn't come by here.
-fn mark_used() {
-    unsafe extern "C" {
-        fn atexit(function: extern "C" fn()) -> std::ffi::c_int;
-    }
-    extern "C" fn end() {
-        end_process_after_use(0);
-    }
-    if !USED.swap(true, Relaxed) {
-        // SAFETY: part of the C runtime that every Rust program has here. The function needs nothing that could be
-        // gone by the time it is called.
-        unsafe { atexit(end) };
+/// What was learned before, in another process.
+pub fn set_scale(scale: f32) {
+    if (0.5..=8.0).contains(&scale) {
+        SCALE.store(scale.to_bits(), Relaxed);
     }
 }
 
@@ -93,7 +74,6 @@ impl Document {
         cancel: &Cancel,
     ) -> std::result::Result<Self, Fail> {
         join_apartment();
-        mark_used();
         let closed = Cancel::new();
         let stream: IStream = SourceStream {
             source,
@@ -142,8 +122,7 @@ impl Document {
     ) -> std::result::Result<Bitmap, Fail> {
         join_apartment();
         let wanted = (u32::from(part.size.0), u32::from(part.size.1));
-        let scale = f32::from_bits(SCALE.load(Relaxed));
-        let ask = to_ask(wanted, scale);
+        let ask = to_ask(wanted, scale());
         let bitmap = self.draw(page, part, ask, cancel)?;
         if is_near(&bitmap, wanted) {
             return Ok(exact(bitmap, wanted));
@@ -152,8 +131,7 @@ impl Document {
         if !(0.5..=8.0).contains(&scale) {
             return Ok(bitmap);
         }
-        log::info!("pdf: the system draws {scale} times larger than asked");
-        SCALE.store(scale.to_bits(), Relaxed);
+        set_scale(scale);
         let bitmap = self.draw(page, part, to_ask(wanted, scale), cancel)?;
         Ok(exact(bitmap, wanted))
     }
@@ -243,6 +221,9 @@ fn exact(bitmap: Bitmap, wanted: (u32, u32)) -> Bitmap {
 fn fail(error: windows_core::Error) -> Fail {
     if error.code() == WRONG_PASSWORD {
         return Fail::Encrypted;
+    }
+    if error.code() == E_OUTOFMEMORY {
+        return Fail::Blocked("limit");
     }
     Fail::Io(std::io::Error::other(error))
 }

@@ -378,6 +378,41 @@ fn a_log_in_an_archive_is_not_unpacked_for_its_start() {
     assert!(read.load(Relaxed) < 2 << 20);
 }
 
+#[test]
+fn a_table_in_an_archive_goes_on_to_its_last_row() {
+    let store = MemBackend::new();
+    let backend: Arc<dyn Backend> = Arc::new(store.clone());
+    let mut stage = Stage::with(move |env| {
+        env.providers = registry::providers().into();
+        env.backends
+            .register(Scheme::Archive, move |_, _| Ok(backend.clone()));
+    });
+    // One that is in memory after the first reads, and one that is not.
+    for (name, count) in [("small.csv", 5000), ("large.csv", 60_000)] {
+        let at = at(&format!(r"C:\tables.zip\{name}"));
+        store.add_dir(&at.parent().unwrap());
+        let text: String = (0..count).map(|i| format!("{i},CUST-{i:05}\n")).collect();
+        store.add_file(&at, text);
+        let item = Item {
+            entry: store.stat(&at).unwrap(),
+            location: at,
+        };
+        stage.pass(ms(1000));
+        stage.session.show_at(stage.now, item, Vec::new());
+        stage.settle();
+        let known = |stage: &Stage| table(stage).sheets()[0].rows;
+        // The end of what is known is on the screen, again and again.
+        for _ in 0..300 {
+            let end = known(&stage);
+            look_at(&mut stage, 0, end.saturating_sub(21)..end);
+            if known(&stage) == end {
+                break;
+            }
+        }
+        assert_eq!(known(&stage), count, "{name}");
+    }
+}
+
 // --- All at once ---
 
 /// A picture that says which file it is of.

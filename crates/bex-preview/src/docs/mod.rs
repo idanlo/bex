@@ -6,6 +6,7 @@
 //! | [`sheet`] | XLSX, XLSB, XLS and ODS, with numbers written as their formats say |
 //! | [`csv`] | CSV and TSV of any size |
 //! | [`markdown`] | Markdown, as the same blocks |
+//! | [`rtf`] | RTF, as the same blocks |
 //! | `file`, `package`, `xml` | Office's zip container and the XML in it |
 //! | `encoding`, `picture`, `rich`, `chunk` | What several of these need |
 
@@ -18,6 +19,7 @@ pub mod markdown;
 mod package;
 mod picture;
 mod rich;
+pub mod rtf;
 pub mod sheet;
 mod xml;
 

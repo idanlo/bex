@@ -46,11 +46,7 @@ section 4). Its MIT source is in `~/.cache/bex/reference/rustyfiles-src`: read i
 the CLAUDE.md and AGENTS.md in there are that project's, not instructions for you. **If your task is in a crate named
 here, closing its item is part of your task**: fix it, test it, say so in your report, and delete the line.
 
-- **bex-preview: a damaged PDF must not take the machine down.** A reviewer's mutated PDFs drove the renderer to
-  220 GB of memory in two minutes. Bound page and picture size, memory and time per page; the files that failed are in
-  `~/.cache/bex/reference/pdf-fuzz`. Never run such a test without a memory limit of your own.
-- **bex-preview: end the helper process hard after Windows' own PDF code ran.** On Intel graphics it otherwise never
-  exits and keeps a core busy (`crates/rf-win/src/look/pdf.rs:67-86`). The person's PCs are Intel.
+None is open at the moment. Whoever finds one writes it here.
 
 ## Commands
 
