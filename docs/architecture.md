@@ -275,6 +275,9 @@ inside an entity update.
 | `bex-list-notices` | One per open folder: looks up what a watcher reported | Same |
 | `bex-places`, `bex-look` | Known folders and drives; accent, text size and the other switches of Windows | Same |
 | `bex-volume` | Label and free space of a drive, one thread per drive that is being asked | Until the drive answers |
+| `bex-complete`, `bex-address` | What is typed into the address bar: folders to complete, and whether a place exists. One of each per drive or share that is asked | Until it answers, then as `bex-model` |
+| `bex-run` | Finding and starting a program typed into the address bar, one per start | Until it has started, or the question of Windows is answered |
+| `bex-instance` | Waits for other starts of Bex on a named pipe | Always. No processor time while it waits |
 | `bex-settings`, `bex-log` | Writing the files of section 8 | Same as `bex-model` |
 | `bex-shell`, `bex-thumbs-1/2`, `bex-menu` | Platform, COM single-threaded apartments | From first use |
 | `bex-fileop-*` | One enumerator and a few workers per operation | For the operation |

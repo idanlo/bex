@@ -268,6 +268,7 @@ Up goes to the parent folder, from a drive to This PC, from This PC to Home. Hom
 - The full path appears, selected. Known folders show their real path.
 - Suggestions come from the folders below what has been typed, then from history. They never overwrite the text. Down goes into the list, Tab takes the first suggestion, and `\` continues inside it.
 - Enter goes there. Ctrl+Enter opens a new tab. Esc or clicking elsewhere restores the breadcrumb.
+- Enter closes the suggestions at once. If finding the place takes longer than 300 ms, a thin moving bar below the field says that it goes on. Esc gives up.
 - Spaces and quotes around the text are ignored, and `/` counts as `\` in Windows paths.
 
 | Typed | Result |
@@ -276,13 +277,14 @@ Up goes to the parent folder, from a drive to This PC, from This PC to Home. Hom
 | `C:\…\report.pdf` | Its folder, with the file selected |
 | `..\releases`, `releases` | From the current folder |
 | `~` | The user's folder |
+| `file:///C:/My%20files` | The same as a path |
 | `\\files01\drops`, `\\files01` | The share, or the list of shares |
 | `%APPDATA%`, `%TEMP%\logs` | Expanded, then as a path |
 | `shell:downloads`, `shell:startup` | The folder. If it isn't a real folder, such as `shell:appsfolder`, it opens in File Explorer |
 | `Downloads`, `This PC`, `Home`, `Storage` | That place, when no folder with that name is here |
 | `s3://backups-prod/nightly/` | An S3 tab. The bucket's saved location is used. If there is none, "Add S3 location" opens with the bucket filled in |
 | `cmd`, `powershell`, `pwsh`, `wsl` | A new terminal tab in this folder. The address stays |
-| `notepad notes.txt`, `code .` | Runs the program with this folder as its working directory |
+| `notepad notes.txt`, `code .`, `services.msc` | Runs the program with this folder as its working directory. If Windows refuses: "Windows can't start “code”." and Windows' reason. Nothing when the person said no to the administrator prompt |
 | `https://…` | The default browser |
 | Anything else | "Bex can't find “dowloads”. Check the spelling and try again." appears under the field, and the text stays for correction |
 
@@ -809,6 +811,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `address.suggestions`, `address.suggestion:0` and on | "Suggestions", the place's name. Description: the path | `ListBox`, `ListBoxOption` | List, ListItem |
 | `address.note` | "No recent locations" | `Label` | Text |
 | `address.error` | The message | `Alert` | Text |
+| `address.waiting` | "Looking up the address", while that takes longer than 300 ms | `ProgressIndicator` | ProgressBar |
 | `search` | "Search Downloads". Value: the text | `SearchInput` | Edit |
 | `search.clear`, `search.scope` | "Clear search", "Search options" | `Button` | Button |
 | **Command bar** | | | |
