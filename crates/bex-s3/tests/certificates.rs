@@ -447,7 +447,8 @@ fn the_details_of_a_refusal() {
     }
     if cfg!(windows) {
         assert!(text.contains("CERT_E_UNTRUSTEDROOT"), "{text}");
-        assert!(text.contains("Windows 10.0."), "{text}");
+        assert!(text.contains("\nWindows 1"), "{text}");
+        assert!(text.contains(" build "), "{text}");
         assert!(text.contains("CACHE_ONLY_URL_RETRIEVAL"), "{text}");
     }
     assert!(

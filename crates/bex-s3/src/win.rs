@@ -108,7 +108,7 @@ fn from_script(url: &str, script: &str, detect: bool) -> Option<Option<Found>> {
     Some((answer.dwAccessType == WINHTTP_ACCESS_TYPE_NAMED_PROXY).then_some(found))
 }
 
-/// Which Windows this is, as it says itself: `Windows 10.0.19045.5247, 22H2, Enterprise`. The number tells 10 from 11.
+/// Which Windows this is, as it says itself: `Windows 10 build 19045.5247, 22H2, Enterprise`.
 pub(crate) fn version() -> String {
     let mut version = OSVERSIONINFOW {
         dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
@@ -118,10 +118,7 @@ pub(crate) fn version() -> String {
     if unsafe { RtlGetVersion(&mut version) }.is_err() {
         return "Windows of an unknown version".into();
     }
-    let mut text = format!(
-        "Windows {}.{}.{}",
-        version.dwMajorVersion, version.dwMinorVersion, version.dwBuildNumber
-    );
+    let mut text = crate::evidence::windows_name(version.dwBuildNumber);
     let mut update = 0u32;
     if registered(
         w!("UBR"),

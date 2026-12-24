@@ -470,6 +470,13 @@ fn program() -> String {
     }
 }
 
+/// Windows 11 still calls itself 10.0. Its first build tells the two apart.
+#[cfg(any(windows, test))]
+pub(crate) fn windows_name(build: u32) -> String {
+    let name = if build >= 22000 { 11 } else { 10 };
+    format!("Windows {name} build {build}")
+}
+
 #[cfg(windows)]
 fn system() -> String {
     crate::win::version()
@@ -768,6 +775,14 @@ mod tests {
     const SIGNED: &[u8] = include_bytes!("../tests/data/signed.der");
     const SELF_SIGNED: &[u8] = include_bytes!("../tests/data/self-signed.der");
     const SPEAKS_FOR_IT: &[u8] = include_bytes!("../tests/data/speaks-for-it.der");
+
+    #[test]
+    fn windows_is_called_what_people_call_it() {
+        assert_eq!(windows_name(19045), "Windows 10 build 19045");
+        assert_eq!(windows_name(21999), "Windows 10 build 21999");
+        assert_eq!(windows_name(22000), "Windows 11 build 22000");
+        assert_eq!(windows_name(26100), "Windows 11 build 26100");
+    }
 
     fn refused() -> Evidence {
         let listener = Listener::default();
