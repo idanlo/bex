@@ -117,7 +117,8 @@ impl TextDoc for HexFile {
     }
 
     fn byte_len(&self) -> usize {
-        self.kept.lock().blocks.values().map(|(b, _)| b.len()).sum()
+        let shown: usize = self.kept.lock().blocks.values().map(|(b, _)| b.len()).sum();
+        shown + self.source.held_bytes()
     }
 }
 

@@ -127,9 +127,10 @@ fn list(
                 tree.add_size(parent, about);
                 None
             };
-            // Links can lead in circles.
+            // Links can lead in circles, and listing what is only in the cloud asks the provider for it.
             if folder
                 && !entry.attrs.is_link()
+                && entry.attrs.can_read_unasked()
                 && let Some(below) = at.child(entry.name.as_ref(), entry.kind)
                 && let Some(id) = id.or(parent)
             {
@@ -170,9 +171,17 @@ mod tests {
 
     fn sample() -> MemBackend {
         let disk = MemBackend::new();
-        for folder in [r"C:\top", r"C:\top\a", r"C:\top\a\b", r"C:\top\loop"] {
+        for folder in [
+            r"C:\top",
+            r"C:\top\a",
+            r"C:\top\a\b",
+            r"C:\top\cloud",
+            r"C:\top\loop",
+        ] {
             disk.add_dir(&at(folder));
         }
+        disk.edit(&at(r"C:\top\cloud"), |e| e.attrs |= Attrs::DEHYDRATED);
+        disk.add_file(&at(r"C:\top\cloud\5.txt"), vec![0; 1000]);
         disk.edit(&at(r"C:\top\loop"), |e| e.attrs |= Attrs::JUNCTION);
         disk.add_file(&at(r"C:\top\1.txt"), vec![0; 10]);
         disk.add_file(&at(r"C:\top\a\2.txt"), vec![0; 20]);
@@ -185,7 +194,7 @@ mod tests {
     fn counts_what_is_below() {
         let docs = load(&sample(), Tier::Full, Reach::Local);
         assert!(!docs[0].summary().complete);
-        assert_eq!(docs[0].children(None).len(), 3);
+        assert_eq!(docs[0].children(None).len(), 4);
         let last = docs.last().unwrap();
         assert_eq!(
             draw(&**last),
@@ -194,12 +203,13 @@ mod tests {
                 "a/b/ 30",
                 "a/b/3.txt 30",
                 "a/2.txt 20",
+                "cloud/ 0",
                 "loop/ 0",
                 "1.txt 10"
             ]
         );
         let summary = last.summary();
-        assert_eq!((summary.files, summary.folders, summary.size), (3, 3, 60));
+        assert_eq!((summary.files, summary.folders, summary.size), (3, 4, 60));
         assert!(summary.complete && !summary.cut);
     }
 
@@ -210,7 +220,7 @@ mod tests {
         assert_eq!(far[0].summary().files, 1);
         assert!(far[0].summary().complete);
         let quick = load(&sample(), Tier::Quick, Reach::Local);
-        assert_eq!(quick[0].children(None).len(), 3);
+        assert_eq!(quick[0].children(None).len(), 4);
         assert!(!quick[0].summary().complete);
     }
 

@@ -78,7 +78,7 @@ impl Texts {
 pub(crate) fn decode_unmarked(bytes: &[u8]) -> String {
     let guess = encoding::guess(bytes, true);
     let text = bytes.get(guess.mark..).unwrap_or_default();
-    guess.encoding.decode_without_bom_handling(text).0.into()
+    guess.encoding.decode(text).into()
 }
 
 impl Provider for Texts {
@@ -140,8 +140,9 @@ impl Provider for Texts {
             file.colour(0..FIRST_LINES.min(count), &req.cancel, enough)?;
             emit(Content::Text(file.clone()));
         }
-        // Over a network that would be the whole file: there it is counted as far as somebody scrolls.
-        if req.source.reach() == Reach::Local {
+        // Over a network that would be the whole file, and out of an archive all of it in memory: there it is counted as
+        // far as somebody scrolls.
+        if req.source.reach() == Reach::Local && !req.source.keeps_what_it_reads() {
             let mut told = Instant::now();
             while file.count_more(&req.cancel)? {
                 if told.elapsed() > PROGRESS {

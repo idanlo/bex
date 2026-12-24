@@ -28,7 +28,7 @@ pub fn providers() -> Vec<Arc<dyn Provider>> {
 
     // --- pictures, text, trees, cards (the pipeline's owner). Cards last: they take whatever is left. ---
     all.push(Arc::new(image::Pictures));
-    all.push(Arc::new(image::Vectors));
+    all.push(Arc::new(image::Vectors::default()));
     all.push(Arc::new(html::WebPages));
     all.push(Arc::new(tree::Archives));
     all.push(Arc::new(tree::Folders));
