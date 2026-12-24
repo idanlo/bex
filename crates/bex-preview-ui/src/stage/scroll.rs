@@ -13,6 +13,8 @@ pub(crate) struct Rows {
     pub handle: ScrollHandle,
     pub count: u64,
     pub height: Pixels,
+    /// How high the place is that they are drawn in. Whoever draws them says it: the handle only has it afterwards.
+    pub view: Pixels,
     /// The space above and below the rows together.
     pub around: Pixels,
     top: f64,
@@ -21,7 +23,7 @@ pub(crate) struct Rows {
 
 impl Rows {
     fn view(&self) -> f64 {
-        f64::from(self.handle.bounds().size.height.as_f32())
+        f64::from(self.view.as_f32())
     }
 
     fn space_around(&self) -> f64 {
@@ -77,6 +79,12 @@ impl Rows {
         self.handle.set_offset(point(self.handle.offset().x, y));
     }
 
+    /// Whether the last row is on the screen and there is more than fits. Call it while drawing.
+    pub fn is_at_end(&mut self) -> bool {
+        let hidden = self.hidden();
+        hidden > 0. && self.top() >= hidden
+    }
+
     pub fn scroll_by(&mut self, rows: f64) {
         let top = self.top() + rows;
         self.scroll_to(top);
@@ -110,5 +118,30 @@ mod tests {
         // The bar is dragged to the middle.
         rows.handle.set_offset(point(px(0.), px(-500_000.)));
         assert!((rows.top() - 1_500_000.).abs() < 1.);
+    }
+
+    #[test]
+    fn the_last_row_ends_where_the_view_does() {
+        let mut rows = Rows {
+            count: 100,
+            height: px(20.),
+            view: px(200.),
+            around: px(16.),
+            ..Rows::default()
+        };
+        assert!(!rows.is_at_end());
+        rows.scroll_to(f64::MAX);
+        assert_eq!(rows.top(), 90.8);
+        assert!(rows.is_at_end());
+        // A bar came at the bottom. The rows go on under it until they are scrolled again.
+        rows.view = px(184.);
+        assert_eq!(rows.top(), 90.8);
+        assert!(!rows.is_at_end());
+        rows.scroll_to(f64::MAX);
+        assert_eq!(rows.top(), 91.6);
+        // Everything fits: that is no end to stay at.
+        rows.view = px(4_000.);
+        assert_eq!(rows.top(), 0.);
+        assert!(!rows.is_at_end());
     }
 }

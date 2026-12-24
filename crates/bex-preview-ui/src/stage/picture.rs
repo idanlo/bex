@@ -1,7 +1,7 @@
 //! One picture, as large as fits and never larger than it is.
 
 use bex_preview::pipeline::{Picture, State};
-use bex_ui::{ActiveTheme as _, Scrollbar, ThemeMode};
+use bex_ui::{ActiveTheme as _, ScrollPane, Scrollbar, ThemeMode};
 use gpui::{
     AnyElement, Bounds, Context, Corners, InteractiveElement as _, IntoElement, ParentElement as _,
     ScrollHandle, StatefulInteractiveElement as _, Styled as _, Window, canvas, checkerboard, div,
@@ -103,19 +103,29 @@ pub(super) fn render(
             .into_any_element();
     }
     let scroll = &stage.picture.scroll;
-    div()
+    let content = div()
+        .id("picture")
         .size_full()
+        .overflow_scroll()
+        .track_scroll(scroll)
         .child(
+            // At least as large as the picture. In less it would stand in the middle all the same, with its upper edge
+            // where nobody can scroll to.
             div()
-                .id("picture")
-                .size_full()
-                .overflow_scroll()
-                .track_scroll(scroll)
+                .min_w_full()
+                .min_h_full()
+                .w(on_screen.width)
+                .h(on_screen.height)
                 .flex()
-                .child(div().m_auto().flex_none().child(image)),
+                .items_center()
+                .justify_center()
+                .child(image),
+        );
+    ScrollPane::new(content, Scrollbar::vertical(stage.id("scroll"), scroll))
+        .across(
+            Scrollbar::horizontal(stage.id("scroll_across"), scroll),
+            on_screen.width,
         )
-        .child(Scrollbar::vertical(stage.id("scroll"), scroll))
-        .child(Scrollbar::horizontal(stage.id("scroll_across"), scroll))
         .into_any_element()
 }
 

@@ -305,6 +305,17 @@ pub struct Sheet {
     pub capped: bool,
     /// A width for each column, in characters of the widest of the first rows.
     pub widths: Arc<[u16]>,
+    /// What lies over its cells and is not in here.
+    pub left_out: LeftOut,
+}
+
+/// What is on a sheet besides its cells: say that it is not shown. Known for XLSX files only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LeftOut {
+    /// Also those on a sheet of their own, which is not in the list of sheets.
+    pub charts: bool,
+    /// Photos, logos.
+    pub pictures: bool,
 }
 
 /// One row of a table.

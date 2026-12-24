@@ -6,16 +6,18 @@ use bex_preview::{
     FileKind,
     model::{Sheet, TableDoc, TableRow},
 };
-use bex_ui::{ActiveTheme as _, ControlExt as _, LIST, Label, Scrollbar, TypeExt as _, metrics};
+use bex_ui::{
+    ActiveTheme as _, ControlExt as _, LIST, Label, ScrollPane, Scrollbar, TypeExt as _, metrics,
+};
 use gpui::{
     AnyElement, Bounds, ContentMask, Context, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Role, ScrollEvent, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TextAlign, TextRun, Window, canvas, div, fill, point, prelude::FluentBuilder as _,
-    px, size,
+    ParentElement as _, Pixels, Role, ScrollEvent, SharedString, Size,
+    StatefulInteractiveElement as _, Styled as _, TextAlign, TextRun, Window, canvas, div, fill,
+    point, prelude::FluentBuilder as _, px, size,
 };
 
 use super::{Stage, kind_of, scroll::Rows};
-use crate::previews::Previews;
+use crate::{previews::Previews, words};
 
 const CELL_PADDING: Pixels = px(8.);
 /// A letter of 12 px Segoe UI is this wide on average. The engine counts letters.
@@ -65,12 +67,47 @@ pub(super) fn render(
     _: &mut Window,
     cx: &mut Context<Stage>,
 ) -> AnyElement {
-    let theme = cx.theme();
     let sheets = doc.sheets();
     let at = stage.table.sheet.min(sheets.len().saturating_sub(1));
     let Some(sheet) = sheets.get(at).cloned() else {
         return div().into_any_element();
     };
+    let tabs = match sheets.len() {
+        0 | 1 => None,
+        _ => Some(sheet_tabs(stage, &sheets, at, cx).into_any_element()),
+    };
+    // The engine reads no more than so many rows, and the grid ends as if that were all.
+    let first_only = sheet.capped.then(|| {
+        let format = &Previews::environment(cx).services.format;
+        let text = format!("First {} rows", format.number(sheet.rows));
+        line_below(stage, "first_only", text.into(), cx)
+    });
+    let left_out =
+        words::left_out(sheet.left_out).map(|text| line_below(stage, "left_out", text.into(), cx));
+    let rows = Stage::in_room(cx, move |stage, room, _, cx| {
+        grid(stage, doc, at, sheet, room, cx)
+    });
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(div().flex_1().min_h_0().child(rows))
+        .children(first_only)
+        .children(left_out)
+        .children(tabs)
+        .into_any_element()
+}
+
+/// The cells of one sheet, in a place as large as `room`.
+fn grid(
+    stage: &mut Stage,
+    doc: Arc<dyn TableDoc>,
+    at: usize,
+    sheet: Sheet,
+    room: Size<Pixels>,
+    cx: &mut Context<Stage>,
+) -> AnyElement {
+    let theme = cx.theme();
     // The first row of a CSV file says what the columns are. In a workbook it can be anything, so there the letters and
     // the numbers that Excel shows stay in view.
     let kind = stage
@@ -84,15 +121,21 @@ pub(super) fn render(
     let style = LIST.scaled(text_scale);
     let row_height = (px(24.) * text_scale).round();
     let skipped = u64::from(!is_sheet);
+    let lefts = lefts(&sheet, text_scale);
+    let numbers = if is_sheet {
+        let digits = sheet.rows.max(1).ilog10() as f32 + 1.;
+        (px(digits.max(2.) * 7. * text_scale) + CELL_PADDING * 2.).round()
+    } else {
+        px(0.)
+    };
+    let wide = numbers + lefts.last().copied().unwrap_or_default();
 
     let view = &mut stage.table;
     view.rows.height = row_height;
     view.rows.count = sheet.rows.saturating_sub(skipped);
+    view.rows.view = (ScrollPane::view(room, wide).height - row_height).max(px(0.));
     let top = view.rows.top();
-    let many = match view.rows.rows_visible() {
-        rows if rows < 1. => 40.,
-        rows => rows,
-    };
+    let many = view.rows.rows_visible();
     let first = top.floor() as u64 + skipped;
     let visible = first..(first + many.ceil() as u64 + 1).min(sheet.rows);
     if stage.leads(cx) {
@@ -110,13 +153,6 @@ pub(super) fn render(
         .flatten()
         .and_then(|rows| rows.first().cloned());
     let rows = stage.table.kept.clone().filter(|(of, ..)| *of == at);
-    let lefts = lefts(&sheet, text_scale);
-    let numbers = if is_sheet {
-        let digits = sheet.rows.max(1).ilog10() as f32 + 1.;
-        (px(digits.max(2.) * 7. * text_scale) + CELL_PADDING * 2.).round()
-    } else {
-        px(0.)
-    };
     let handle = stage.table.rows.handle.clone();
     let offset = handle.offset().x;
     let colors = theme.colors;
@@ -127,7 +163,7 @@ pub(super) fn render(
         font
     };
     let rtl_columns = lefts.clone();
-    let grid = canvas(
+    let cells = canvas(
         |_, _, _| {},
         move |bounds, _, window, cx| {
             let left_edge = bounds.left() + numbers;
@@ -287,53 +323,44 @@ pub(super) fn render(
     .absolute()
     .inset_0();
 
-    let wide = numbers + lefts.last().copied().unwrap_or_default();
     let space = stage.table.rows.space();
-    let tabs = match sheets.len() {
-        0 | 1 => None,
-        _ => Some(sheet_tabs(stage, &sheets, at, cx).into_any_element()),
-    };
-    let first_only = sheet.capped.then(|| first_only(stage, &sheet, cx));
-    div()
+    let content = div()
+        .relative()
         .size_full()
-        .flex()
-        .flex_col()
+        .child(cells)
         .child(
             div()
-                .flex_1()
-                .min_h_0()
-                .relative()
-                .child(grid)
-                .child(
-                    div()
-                        .id("table")
-                        .absolute()
-                        .inset_0()
-                        .top(row_height)
-                        .overflow_scroll()
-                        .track_scroll(&handle)
-                        .child(div().w(wide).h(space)),
-                )
-                .child(
-                    div()
-                        .id("table-wheel")
-                        .absolute()
-                        .inset_0()
-                        .on_scroll(cx.listener(wheel)),
-                )
-                .child(Scrollbar::vertical(stage.id("scroll"), &handle))
-                .child(Scrollbar::horizontal(stage.id("scroll_across"), &handle)),
+                .id("table")
+                .absolute()
+                .inset_0()
+                .top(row_height)
+                .overflow_scroll()
+                .track_scroll(&handle)
+                .child(div().w(wide).h(space)),
         )
-        .children(first_only)
-        .children(tabs)
+        .child(
+            div()
+                .id("table-wheel")
+                .absolute()
+                .inset_0()
+                .on_scroll(cx.listener(wheel)),
+        );
+    ScrollPane::new(content, Scrollbar::vertical(stage.id("scroll"), &handle))
+        .across(
+            Scrollbar::horizontal(stage.id("scroll_across"), &handle),
+            wide,
+        )
         .into_any_element()
 }
 
-/// Says that a sheet goes on: the engine reads no more than so many rows, and the grid ends as if that were all.
-fn first_only(stage: &Stage, sheet: &Sheet, cx: &Context<Stage>) -> impl IntoElement + use<> {
+/// Says what somebody would miss who takes the grid for the whole sheet.
+fn line_below(
+    stage: &Stage,
+    id: &str,
+    text: SharedString,
+    cx: &Context<Stage>,
+) -> impl IntoElement + use<> {
     let theme = cx.theme();
-    let format = &Previews::environment(cx).services.format;
-    let text: SharedString = format!("First {} rows", format.number(sheet.rows)).into();
     div()
         .flex_none()
         .h(px(24.))
@@ -345,7 +372,7 @@ fn first_only(stage: &Stage, sheet: &Sheet, cx: &Context<Stage>) -> impl IntoEle
         .type_list(&theme.fonts)
         .text_color(theme.colors.text_fill_color_secondary)
         .child(text.clone())
-        .control(stage.id("first_only"), Role::Label, text)
+        .control(stage.id(id), Role::Label, text)
 }
 
 fn sheet_tabs(
