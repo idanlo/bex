@@ -137,7 +137,7 @@ The breadcrumb always keeps the last folder. Earlier folders collapse, from the 
 The strip of tabs is Mica Alt, set through GPUI's `WindowBackgroundAppearance::MicaAltBackdrop`. Everything below the navigation row is opaque, as in
 File Explorer: names are read there all day, and the wallpaper must not tint them.
 
-1. **Backdrop.** Mica Alt. Tab strip and title bar. When it is unavailable (Windows 10, transparency off, battery saver, remote session), paint `solid-background-fill-color-base-alt`.
+1. **Backdrop.** Mica Alt. Tab strip and title bar. When it is unavailable (before Windows 11 22H2, Windows Server, transparency off, a contrast theme, battery saver, remote session) or the person chose "Solid" in Settings, paint `solid-background-fill-color-base-alt`: `Theme::mica` says which. Asking for Mica succeeds where Windows never draws it, and the strip is then see-through.
 2. **Commanding layer.** `layer-on-mica-base-alt-fill-color-default`, translucent. The selected tab and the navigation row are one continuous surface. **[source]** Microsoft's layering guidance for Mica Alt
 3. **Chrome.** `surface-chrome`, opaque. Command bar, navigation pane and status bar.
 4. **Content.** `surface-content`, opaque, with a 1 px `card-stroke-color-default` edge on the left, top and bottom and an 8 px top-left corner. List and preview pane. It is one step lighter than the chrome in both themes.
