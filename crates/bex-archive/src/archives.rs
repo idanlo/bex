@@ -5,7 +5,7 @@ use std::sync::Arc;
 use bex_core::{
     backend::{Backend, Backends},
     error::{Error, Result},
-    job::JobCtl,
+    job::{Cancel, JobCtl},
     location::{Location, Scheme},
     path::LocalPath,
 };
@@ -94,6 +94,25 @@ impl Archives {
     ) -> Result<()> {
         self.known.browse(file, backends)?.set_password(password);
         Ok(())
+    }
+
+    /// Whether the archive has files that need a password, and none was given yet. It is known once the archive was
+    /// listed; one whose names are protected too can't be listed, and fails with
+    /// [`ErrorKind::Auth`](bex_core::ErrorKind::Auth) instead. Quick.
+    pub fn is_locked(&self, file: &Location) -> bool {
+        self.known.find(file).is_some_and(|known| known.is_locked())
+    }
+
+    /// Tries a password, and keeps it like [`set_password`](Self::set_password) if it opens the archive. `Err` with kind
+    /// `Auth` if it doesn't. Unpacks a file for that, so it **blocks**.
+    pub fn unlock(
+        &self,
+        backends: &Backends,
+        file: &Location,
+        password: Secret,
+        cancel: &Cancel,
+    ) -> Result<()> {
+        self.known.browse(file, backends)?.unlock(password, cancel)
     }
 
     /// Reads the names in an archive in another way from the next listing on. `None` guesses again. Can wait for a

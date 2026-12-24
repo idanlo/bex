@@ -87,6 +87,26 @@ pub enum NewContent {
     CopyOf(LocalPath),
 }
 
+/// What to ask with [`Shell::choose_folder`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FolderQuestion {
+    /// The folder that is open in the dialog at first. Windows takes the last one it was used for when there is none.
+    pub start: Option<LocalPath>,
+    /// What the button says that takes the folder: "Extract".
+    pub button: String,
+    /// A box to tick below the folders, and whether it is ticked at first.
+    pub option: Option<(String, bool)>,
+}
+
+/// The answer to a [`FolderQuestion`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChosenFolder {
+    /// The folder.
+    pub folder: LocalPath,
+    /// Whether the box is ticked. False if there was none.
+    pub option: bool,
+}
+
 /// The Windows shell (windows-shell.md, sections 5 to 7). Questions are answered on `bex-shell`. Whatever may show a
 /// window has a thread of its own, `bex-open` or `bex-menu`, so that nothing waits for a person or a program that hangs.
 ///
@@ -129,6 +149,13 @@ pub trait Shell: Send + Sync {
 
     /// Shows an item in Explorer, for the few things Bex leaves to it.
     fn reveal_in_explorer(&self, path: LocalPath, reply: Reply<()>);
+
+    /// Asks for a folder in Windows' own dialog. `Cancelled` if the person closes it. The answer takes as long as the
+    /// person does.
+    fn choose_folder(&self, owner: Owner, question: FolderQuestion, reply: Reply<ChosenFolder>) {
+        let _ = (owner, question);
+        reply(Err(bex_core::Error::unsupported()));
+    }
 
     /// Shows Windows' own window for the user name and the password of a share, and connects to it. For a folder on a
     /// server, a server, or a drive letter that stands for a share. `Cancelled` if the person closes the window. The

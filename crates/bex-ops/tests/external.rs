@@ -155,6 +155,21 @@ fn an_answer_for_all_counts_for_later_ones() {
     assert_eq!(answers[1].as_ref().unwrap()[..2], by_date);
 }
 
+#[test]
+fn what_was_skipped_is_not_done() {
+    let lab = Lab::new(true);
+    let job = extract(&lab, |job| {
+        job.ctl().stats.add_total(1, 0);
+        job.ctl().stats.add_items(1);
+        job.skipped(3);
+        Ok(())
+    });
+    let outcome = lab.ends(&job);
+    assert_eq!((outcome.items, outcome.skipped), (1, 3));
+    assert_eq!(outcome.problem_count, 0);
+    assert_eq!(job.status().progress.items_total, 4);
+}
+
 /// What a person has put into an extracted folder must not go to the bin with it.
 #[test]
 fn a_new_folder_is_undone_only_as_it_was() {

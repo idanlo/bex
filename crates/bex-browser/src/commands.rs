@@ -140,6 +140,11 @@ pub(crate) fn in_s3(scope: &CommandScope, cx: &App) -> bool {
     tab_of(scope).is_some_and(|tab| matches!(tab.read(cx).place(), Location::S3 { .. }))
 }
 
+/// The tab shows the inside of an archive.
+pub(crate) fn in_archive(scope: &CommandScope, cx: &App) -> bool {
+    tab_of(scope).is_some_and(|tab| matches!(tab.read(cx).place(), Location::Archive { .. }))
+}
+
 fn can_download(scope: &CommandScope, cx: &App) -> Availability {
     if in_s3(scope, cx) {
         has_selection(scope, cx)
@@ -240,7 +245,7 @@ fn file_commands() -> Vec<Command> {
         Command::new("files.copy", "Copy", Copy)
             .icon(IconName::Copy)
             .enabled(|scope: &CommandScope, cx: &App| {
-                if on_disk(scope, cx).is_enabled() || in_s3(scope, cx) {
+                if on_disk(scope, cx).is_enabled() || in_s3(scope, cx) || in_archive(scope, cx) {
                     has_selection(scope, cx)
                 } else {
                     Availability::Disabled
