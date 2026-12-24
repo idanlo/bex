@@ -125,6 +125,20 @@ pub fn keys(report: &mut Report<'_>, launch: &Launch, _: &Path) -> Result<(), Fa
         let good = seen == format!("{wanted}, 90 7a");
         report.check(&format!("key {}", name(key, mods)), good, seen);
     }
+    let mut lost = Vec::new();
+    for letter in 'a'..='z' {
+        reader.terminal.press(&letter.to_string(), CTRL_ALT);
+        reader.terminal.session.input("z");
+        let seen = reader.until("90 7a");
+        if !(seen.contains(" alt, ") && seen.ends_with(", 90 7a")) {
+            lost.push(format!("{letter}: {seen}"));
+        }
+    }
+    report.check(
+        "keys Ctrl+Alt and any letter",
+        lost.is_empty(),
+        format!("{lost:?}"),
+    );
     // Hebrew has no key of its own that we know, so it goes as bytes.
     reader.terminal.press("ש", ALT);
     reader.terminal.session.input("z");
@@ -144,6 +158,7 @@ pub fn keys(report: &mut Report<'_>, launch: &Launch, _: &Path) -> Result<(), Fa
         ("backspace", ALT, r"\x1b\x7f"),
         ("c", CTRL, r"\x03"),
         ("k", CTRL_ALT, r"\x1b\x0b"),
+        ("c", CTRL_ALT, r"\x1b\x03"),
         ("/", CTRL, r"\x1f"),
         ("]", CTRL, r"\x1d"),
         ("up", NONE, r"\x1b[A"),
