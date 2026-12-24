@@ -30,6 +30,10 @@ Medians of the 13 ARM64 starts. The first frame already shows the real folders a
 | Until GPUI is ready | 106 ms | 45 to 562. GPUI creates its Direct3D device here, and every start over 300 ms lost its time here |
 | Window created and first frame drawn | 47 ms | 33 to 76 |
 
+Four more starts of commit `57509f1` on "Windows" (lane 1), with the Mac at a load of 30 to 50, took 225, 246, 710 and
+878 ms. The last two were 596 and 815 ms from `main` to GPUI ready, and as quick as the others after that. Idle and memory
+were the same as in the table.
+
 Settings cost nothing: a thread has read them 0.2 to 2.3 ms after `main`, long before GPUI asks.
 
 The target of 150 ms was met by 3 of 13 starts, and the first rows of a folder are not in it yet. The part that is ours is
