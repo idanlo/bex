@@ -1,16 +1,21 @@
 //! The subcommands, one file each.
 
+mod clip;
+mod drag;
+mod events;
 mod format;
 mod icon;
 mod list;
 mod menu;
 mod open;
 mod places;
+mod secret;
 mod sortcheck;
 mod stat;
 mod sys;
 mod thumb;
 mod typename;
+mod watch;
 
 use crate::Command;
 
@@ -30,6 +35,11 @@ pub const COMMANDS: &[Command] = &[
     open::PROPS,
     open::NEW_ITEMS,
     open::EVENTS,
+    watch::COMMAND,
+    events::COMMAND,
+    clip::COMMAND,
+    drag::COMMAND,
+    secret::COMMAND,
 ];
 
 /// Milliseconds with one decimal more than anyone needs.
