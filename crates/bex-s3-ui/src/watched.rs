@@ -7,13 +7,13 @@ use std::{
     collections::HashMap,
     io::Read,
     ops::{ControlFlow, Range},
-    sync::{Arc, LazyLock},
+    sync::Arc,
     time::Instant,
 };
 
 use bex_core::{
     backend::{Backend, Backends, Caps, ListPlace, Meta, Sink, VolumeKey, WalkSink, WriteOpts},
-    entry::{Entry, Extra, Kind},
+    entry::Entry,
     error::{Error, ErrorKind, Result},
     job::Cancel,
     location::{ConnId, Location, Scheme},
@@ -21,11 +21,6 @@ use bex_core::{
 use bex_s3::{Place, Problem, S3, StorageClass};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use parking_lot::Mutex;
-
-/// More pages load by themselves up to here, and then when somebody scrolls near the end (ux-spec.md, section 15).
-const LIST_LIMIT: u32 = 10_000;
-/// The most that S3 puts in one answer.
-const PAGE: usize = 1000;
 
 /// How it went the last time somebody used a saved location.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -139,69 +134,20 @@ impl Watched {
             _ => matches!(problem.kind(), ErrorKind::Auth | ErrorKind::Offline),
         }
     }
-
-    /// Adds what the listing knew about how each object is kept.
-    fn with_class(&self, at: &Location, mut entries: Vec<Entry>) -> Vec<Entry> {
-        for entry in &mut entries {
-            if entry.kind != Kind::File || entry.extra.is_some() {
-                continue;
-            }
-            let class = at
-                .child(&entry.name, Kind::File)
-                .and_then(|at| self.place.storage_class(&at));
-            entry.extra = class.and_then(extra);
-        }
-        entries
-    }
 }
 
-/// The classes, and the words S3 has for them.
-const CLASSES: [(StorageClass, &str); 9] = [
-    (StorageClass::Standard, "STANDARD"),
-    (StorageClass::ReducedRedundancy, "REDUCED_REDUNDANCY"),
-    (StorageClass::InfrequentAccess, "STANDARD_IA"),
-    (StorageClass::OneZone, "ONEZONE_IA"),
-    (StorageClass::Intelligent, "INTELLIGENT_TIERING"),
-    (StorageClass::GlacierInstant, "GLACIER_IR"),
-    (StorageClass::Glacier, "GLACIER"),
-    (StorageClass::DeepArchive, "DEEP_ARCHIVE"),
-    (StorageClass::Express, "EXPRESS_ONEZONE"),
-];
-
-/// What people call the storage class in [`Extra::storage_class`]: "Glacier Instant" for `GLACIER_IR`. For the column
-/// "Storage class". A word nobody knows here stays as the server wrote it.
+/// What people call a [storage class](bex_core::entry::Extra::storage_class): "Glacier Instant" for `GLACIER_IR`. For the
+/// column "Storage class". A word nobody knows here stays as the server wrote it.
 pub fn storage_class_name(word: &str) -> &str {
-    CLASSES
-        .iter()
-        .find(|(_, known)| *known == word)
-        .map_or(word, |(class, _)| class.label())
-}
-
-/// One for each class, because a listing can have a million objects of the same one.
-fn extra(class: StorageClass) -> Option<Arc<Extra>> {
-    static ALL: LazyLock<Vec<(StorageClass, Arc<Extra>)>> = LazyLock::new(|| {
-        CLASSES
-            .map(|(class, word)| {
-                let extra = Extra {
-                    version: None,
-                    storage_class: Some(word.into()),
-                };
-                (class, Arc::new(extra))
-            })
-            .into()
-    });
-    ALL.iter()
-        .find(|(known, _)| *known == class)
-        .map(|(_, extra)| extra.clone())
+    match StorageClass::from_s3(word) {
+        StorageClass::Other => word,
+        class => class.label(),
+    }
 }
 
 impl Backend for Watched {
     fn caps(&self) -> Caps {
-        let caps = self.place.caps();
-        Caps {
-            list_limit: caps.list_limit.or(Some(LIST_LIMIT)),
-            ..caps
-        }
+        self.place.caps()
     }
 
     fn volume(&self, at: &Location) -> VolumeKey {
@@ -217,7 +163,7 @@ impl Backend for Watched {
         self.watch(at, || {
             self.place.list(at, cancel, &mut |entries| {
                 self.reports.set(&self.conn, Reach::Online);
-                sink(self.with_class(at, entries))
+                sink(entries)
             })
         })
     }
@@ -230,20 +176,10 @@ impl Backend for Watched {
         sink: &mut dyn FnMut(Vec<Entry>) -> ControlFlow<()>,
     ) -> Result<Option<ListPlace>> {
         self.watch(at, || {
-            if self.place.caps().list_limit.is_some() {
-                return self.place.list_from(at, from, cancel, sink);
-            }
-            let mut next = from.map(|from| from.as_str().to_owned());
-            loop {
-                cancel.check()?;
-                let page = self.place.page(at, "", PAGE, next.as_deref(), cancel)?;
+            self.place.list_from(at, from, cancel, &mut |entries| {
                 self.reports.set(&self.conn, Reach::Online);
-                let flow = sink(self.with_class(at, page.entries));
-                next = page.next;
-                if next.is_none() || flow.is_break() {
-                    return Ok(next.map(ListPlace::new));
-                }
-            }
+                sink(entries)
+            })
         })
     }
 
@@ -317,8 +253,6 @@ mod tests {
     fn storage_classes_have_names() {
         assert_eq!(storage_class_name("GLACIER_IR"), "Glacier Instant");
         assert_eq!(storage_class_name("SNOW"), "SNOW");
-        let standard = extra(StorageClass::Standard).expect("known");
-        assert_eq!(standard.storage_class.as_deref(), Some("STANDARD"));
-        assert!(extra(StorageClass::Other).is_none());
+        assert_eq!(storage_class_name("STANDARD"), "Standard");
     }
 }
