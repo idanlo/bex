@@ -27,6 +27,9 @@ fn location(path: &Path) -> Location {
     Location::parse(&path.to_string_lossy()).expect("an absolute path")
 }
 
+/// How long another undo doesn't count after one that can't be done.
+const READING: Duration = Duration::from_millis(400);
+
 impl Fixture {
     fn new(cx: &mut TestAppContext) -> Self {
         Self::with(cx, |_| {})
@@ -42,7 +45,9 @@ impl Fixture {
             change(&mut services);
             let backends = Backends::new();
             bex_platform::register_disks(&backends);
-            let engine = Engine::new(Setup::new(backends.clone(), &services, None));
+            let mut setup = Setup::new(backends.clone(), &services, None);
+            setup.reading = READING;
+            let engine = Engine::new(setup);
             crate::init(&services, &engine, cx);
             demo::init_inside(folder.path(), &backends, cx);
         });
@@ -520,6 +525,53 @@ fn undo_and_redo_say_what_they_did(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn undo_never_reaches_past_a_copy_that_replaced(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    fixture.file("in/plan.txt", "new", 1);
+    fixture.file("out/plan.txt", "old", 100);
+    let old = location(&fixture.file("elsewhere/old.txt", "o", 1));
+    fixture.act(|window, cx| {
+        crate::rename(old.into(), "new.txt".into(), window, cx);
+    });
+    fixture.work();
+    fixture.copy(&["in/plan.txt"], "out");
+    fixture.click("dialog.primary");
+    fixture.work();
+    assert_eq!(
+        fixture.notice().as_deref(),
+        Some("Copied plan.txt. It replaced 1 file, which can't be brought back.")
+    );
+    assert!(!fixture.shown("status.notice.action"), "no Undo");
+
+    let says = Some("Can't undo the copy. The file it replaced is gone.");
+    fixture.act(|window, cx| {
+        assert!(crate::undo(window, cx));
+    });
+    fixture.work();
+    assert_eq!(fixture.notice().as_deref(), says);
+    assert!(
+        !fixture.shown("status.operations"),
+        "it isn't a problem to look at"
+    );
+    // The second of two quick ones.
+    fixture.act(|window, cx| {
+        assert!(!crate::undo(window, cx));
+    });
+    fixture.work();
+    assert_eq!(fixture.notice().as_deref(), says);
+    assert_eq!(fixture.read("elsewhere/new.txt"), "o");
+    assert_eq!(fixture.read("out/plan.txt"), "new");
+
+    std::thread::sleep(READING * 2);
+    fixture.act(|window, cx| {
+        assert!(crate::undo(window, cx));
+    });
+    fixture.work();
+    assert_eq!(fixture.read("elsewhere/old.txt"), "o");
+    assert_eq!(fixture.notice().as_deref(), Some("Undid rename of old.txt"));
+}
+
+#[gpui::test]
 fn an_undo_says_what_it_leaves(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(cx);
     three_conflicts(&fixture);
@@ -611,7 +663,10 @@ fn without_a_recycle_bin_there_is_one_question(cx: &mut TestAppContext) {
     for file in files {
         assert!(!fixture.path(file).exists());
     }
-    assert_eq!(fixture.notice().as_deref(), Some("Deleted 3 items"));
+    assert_eq!(
+        fixture.notice().as_deref(),
+        Some("Deleted 3 items permanently")
+    );
 }
 
 #[gpui::test]
