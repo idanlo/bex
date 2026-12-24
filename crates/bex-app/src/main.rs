@@ -21,6 +21,7 @@
 //! What a variable asks for holds for this run and is not saved.
 #![windows_subsystem = "windows"]
 
+mod front;
 #[cfg(test)]
 mod guide;
 mod look;
@@ -110,6 +111,7 @@ fn main() {
             Theme::init(ThemeChoice::System, cx);
             bex_workbench::init(cx);
             bex_workbench::set_double_click_time(platform.system.double_click_time(), cx);
+            front::follow(cx);
             look::follow(platform.system.clone(), cx);
             cx.spawn(async move |cx| {
                 // It is only cancelled when the thread could not start. The defaults work too.
