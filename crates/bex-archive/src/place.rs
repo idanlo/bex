@@ -21,7 +21,7 @@ use bex_core::{
 };
 use bex_platform::{
     legacy::{move_new, set_hidden},
-    unfinished::{FILES, KeptAlive, Note},
+    unfinished::{self, FILES, KeptAlive, Note},
 };
 
 use crate::{
@@ -105,10 +105,12 @@ impl Drop for Staging {
             let _ = fs::remove_file(lock.path.to_path_buf());
         }
         let outer = self.outer.to_path_buf();
+        let mut is_gone = is_empty;
         if is_empty && let Err(e) = patiently(|| Ok(fs::remove_dir(&outer)?)) {
             log::warn!("the folder of an extraction could not be deleted: {e}");
+            is_gone = unfinished::is_gone(&e);
         }
-        if !is_empty && let Some(note) = self.note.take() {
+        if !is_gone && let Some(note) = self.note.take() {
             note.leave();
         }
     }

@@ -45,7 +45,7 @@ use super::{
 use crate::{
     AdminTask, DriveKind, FastOps, Owner,
     fast_ops::{have_same_content, is_copy_of, partial_of},
-    unfinished::Note,
+    unfinished::{Note, is_gone},
 };
 
 /// Windows' own copy engine, `MoveFileEx`, and deleting by handle.
@@ -282,7 +282,7 @@ static LEFT_BEHIND: Mutex<Vec<(LocalPath, Note)>> = Mutex::new(Vec::new());
 
 fn drop_partial(partial: &LocalPath, note: Note) {
     if let Err(e) = delete(partial, true)
-        && e.kind() != ErrorKind::NotFound
+        && !is_gone(&e)
     {
         log::warn!("a partial file stays behind for now: {e}");
         // Still written down there, so the next start of Bex finds it if this one doesn't get to it.
@@ -334,9 +334,7 @@ fn copy(
         match copy_file_2(from, to, flags, Under::OwnName, step) {
             Err(Failed::NotThisWay) => {} // then the longer one
             Err(Failed::With(e)) => {
-                if e.kind() == ErrorKind::Offline {
-                    note.leave();
-                }
+                note.end(&e);
                 return Err(too_large(e, size, to));
             }
             Ok(_) => return Ok(()),
@@ -370,6 +368,8 @@ fn copy(
             // Windows has deleted it already, unless it couldn't reach it any more. Trying now would only take time.
             if e.kind() == ErrorKind::Offline {
                 LEFT_BEHIND.lock().push((partial, note));
+            } else {
+                note.end(&e);
             }
             return Err(too_large(e, size, to));
         }

@@ -153,6 +153,17 @@ impl Note {
         }
     }
 
+    /// Strikes it out unless the error leaves it open whether the file is still there: a server that is gone. Asking once
+    /// more costs the next start nothing.
+    pub fn end(self, e: &Error) {
+        match e.kind() {
+            ErrorKind::Offline | ErrorKind::Other => self.leave(),
+            // Of its folder or its share, and not of the file.
+            ErrorKind::NotFound if !is_gone(e) => self.leave(),
+            _ => {}
+        }
+    }
+
     /// The file is still there and can't be reached. The next start tries again.
     pub fn leave(mut self) {
         self.0 = None;
@@ -422,7 +433,7 @@ pub fn tidy(folder: &Path) {
 }
 
 /// Its folder is there and it isn't. When the folder can't be found either, a letter may belong to another server today.
-fn is_gone(e: &Error) -> bool {
+pub fn is_gone(e: &Error) -> bool {
     e.kind() == ErrorKind::NotFound && e.code() == Some(2)
 }
 
@@ -626,7 +637,7 @@ impl Drop for HalfFile {
         self.file = None;
         if !self.doomed
             && let Err(e) = fs::remove_file(self.path.to_path_buf())
-            && e.kind() != io::ErrorKind::NotFound
+            && e.raw_os_error() != Some(2)
         {
             log::warn!("an unfinished file could not be deleted: {e}");
             if let Some(note) = self.note.take() {
@@ -907,6 +918,27 @@ mod tests {
             assert!(read(&bad).iter().all(|found| *found == left), "{at}");
         }
         assert!(read(&[0xff; 300]).is_empty());
+    }
+
+    #[test]
+    fn what_a_lost_server_may_still_have_stays_on_the_list() {
+        let b = Bench::new();
+        let paths = ["a", "b", "c", "d"].map(|name| b.file(name, b"", Time::UNKNOWN));
+        let errors = [
+            ErrorKind::Offline.into(),
+            ErrorKind::NotFound.into(), // without the code that says that it is the file
+            Error::from(io::Error::from_raw_os_error(2)),
+            Error::cancelled(),
+        ];
+        for (path, e) in paths.iter().zip(&errors) {
+            Note::partial(path, 1, *THEN).end(e);
+        }
+        b.end();
+        b.tidy();
+        assert_eq!(
+            paths.map(|path| is_there(&path)),
+            [false, false, true, true]
+        );
     }
 
     #[test]
