@@ -18,8 +18,11 @@
 //!
 //! 3-D charts, radar, surface, stock and bubble charts, SmartArt without the drawing PowerPoint stores beside it,
 //! embedded objects without a picture, and pictures no codec here can read. Each becomes a thin box with the object's
-//! name, and [`PagedDoc::simplified`] says so. Animations, transitions, 3-D effects, glows and reflections are left
-//! out silently.
+//! name, and [`PagedDoc::simplified`] says so.
+//!
+//! Left out silently, because the slide reads the same without them: animations, transitions, 3-D effects, glows,
+//! soft edges, inner shadows and reflections. Drawn plainer than they are: double lines as one line, rectangular
+//! gradients as oval ones, and letters stacked on top of each other as text that is turned.
 
 // Where there is no Direct2D, the details of a scene are worked out and tested but not drawn.
 #![cfg_attr(not(windows), allow(dead_code))]
