@@ -96,6 +96,7 @@ impl FilesTab {
                     .on_mouse_down(MouseButton::Middle, cx.listener(Self::middle_down))
                     .on_mouse_down(MouseButton::Right, cx.listener(Self::right_down))
                     .on_mouse_up(MouseButton::Right, cx.listener(Self::right_up))
+                    .on_drag_move(cx.listener(Self::dragged_over))
                     .children(list)
                     .children(self.render_pointer(cx))
                     .children(message.map(|message| self.render_message(message, cx)))
@@ -151,6 +152,7 @@ impl FilesTab {
         let selected = |row: usize| slot(row).is_some_and(|slot| listing.selection.contains(slot));
         let focus = listing.selection.focus();
         let renaming = self.renaming.as_ref();
+        let drop = self.drop_row(cx);
         let on_clipboard = Shared::of(cx).clipboard.read(cx);
         let cut = on_clipboard.cut_in(listing.location());
         range
@@ -163,6 +165,7 @@ impl FilesTab {
                     above: index > 0 && selected(index - 1),
                     below: selected(index + 1),
                     focused,
+                    drop: drop.is_some() && slot(index) == drop,
                     matched: if focused { self.typed.matched } else { 0 },
                     cut: cut.is_some_and(|names| {
                         let item = listing.snapshot.row(index);
@@ -188,6 +191,8 @@ struct RowState {
     matched: usize,
     /// It is on the clipboard to be moved.
     cut: bool,
+    /// Files are dragged over it, and would go into it.
+    drop: bool,
 }
 
 fn render_row(
@@ -290,6 +295,9 @@ fn render_row(
                 .when(state.below, |content| content.rounded_b(px(0.)))
         })
         .hover(|style| style.bg(hover))
+        .when(state.drop, |content| {
+            content.bg(colors.bex_selection_fill_hover)
+        })
         .children(cells)
         .when(state.focused && look.ring, |content| {
             content.child(

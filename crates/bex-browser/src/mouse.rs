@@ -227,7 +227,7 @@ impl FilesTab {
             return;
         }
         if press.on_item {
-            return;
+            return self.drag_files(window, cx);
         }
         let (start, modifiers) = (press.at, press.modifiers);
         let Some((listing, geometry)) = self.ready().zip(self.geometry()) else {
@@ -353,6 +353,20 @@ impl FilesTab {
         }
         self.selection_changed(cx);
         true
+    }
+
+    /// Scrolls when files are dragged close to the top or the bottom. Windows reports a drag that rests, too.
+    pub(crate) fn scroll_at_edge(&self, at: Point<Pixels>) {
+        let Some((listing, geometry)) = self.ready().zip(self.geometry()) else {
+            return;
+        };
+        let speed = scroll_speed(at.y, geometry.bounds);
+        if speed != px(0.) {
+            let handle = listing.scroll.0.borrow().base_handle.clone();
+            let hidden = handle.max_offset().y;
+            let offset = (handle.offset().y - speed).clamp(-hidden.abs(), px(0.));
+            handle.set_offset(point(handle.offset().x, offset));
+        }
     }
 
     pub(crate) fn middle_down(

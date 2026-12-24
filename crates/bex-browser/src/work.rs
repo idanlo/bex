@@ -42,8 +42,6 @@ type Started = Rc<dyn Fn(&Job, &mut Window, &mut App)>;
 
 /// What a tab does when its job is over.
 pub(crate) enum Then {
-    /// Nothing but the message.
-    Nothing,
     /// Selects what is there now.
     Select,
     /// Goes to a folder and selects what is new there.
@@ -363,7 +361,6 @@ impl FilesTab {
         cx: &mut Context<Self>,
     ) {
         match then {
-            Then::Nothing => {}
             Then::Select => self.expect(&outcome.results, false, choices, cx),
             Then::Reveal(folder) => {
                 if outcome.items > 0 || !outcome.results.is_empty() {

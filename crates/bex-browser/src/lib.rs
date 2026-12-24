@@ -28,6 +28,7 @@ mod addresses;
 mod clipboard;
 mod commands;
 mod context_menu;
+mod drops;
 mod extract;
 mod header;
 mod home;
@@ -67,6 +68,7 @@ pub fn init(services: BrowserServices, cx: &mut App) {
     commands::register(cx);
     rename::register(cx);
     work::register(cx);
+    drops::register(cx);
     register_tab_kind(
         TabKind::new(KIND, 0, |request, workbench, window, cx| {
             let request = request.clone();

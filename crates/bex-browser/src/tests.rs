@@ -655,6 +655,10 @@ fn the_tree_says_what_is_on_the_screen(cx: &mut TestAppContext) {
 
 /// Files that are changed, copied and deleted.
 mod files {
+    use bex_core::path::LocalPath;
+    use bex_platform::{DragState, DropEffects, DropEvent};
+    use gpui::{Pixels, Point};
+
     use super::*;
 
     impl Fixture {
@@ -803,6 +807,61 @@ mod files {
         assert!(f.exists(&format!(r"{target}\{moved}")));
         assert!(!f.exists(&format!(r"C:\work\{moved}")));
         assert!(f.has(&moved));
+    }
+
+    /// Says what Windows says while files are dragged, and gives the tag that Windows would show.
+    fn drag(f: &mut Fixture, event: DropEvent) -> String {
+        let answer =
+            f.cx.update(|window, cx| crate::drops::dragged(event, window, cx));
+        f.settle();
+        let tag = answer.tag.unwrap_or_default();
+        assert_eq!(answer.effect.is_empty(), !tag.text.contains("%1"));
+        tag.text.replace("%1", &tag.name)
+    }
+
+    #[gpui::test]
+    fn files_are_dropped_on_folders(cx: &mut TestAppContext) {
+        let mut f = Fixture::new(cx, r"C:\work", small);
+        let scale = f.cx.update(|window, _| window.scale_factor());
+        let state = |at: Point<Pixels>, ctrl| DragState {
+            x: f32::from(at.x * scale) as i32,
+            y: f32::from(at.y * scale) as i32,
+            ctrl,
+            ..DragState::default()
+        };
+        let (sub, zoo, empty) = (f.row(0), f.row(1), f.row(14));
+        let enter = |path, at| DropEvent::Enter {
+            paths: vec![LocalPath::parse(path).expect("a path")],
+            allowed: DropEffects::all(),
+            state: state(at, false),
+        };
+        assert_eq!(drag(&mut f, enter(r"C:\work\a.txt", sub)), "Move to sub");
+        assert_eq!(
+            drag(&mut f, DropEvent::Over(state(zoo, true))),
+            "Copy to Zoo"
+        );
+        // It is in this folder already: only a copy makes sense.
+        assert_eq!(drag(&mut f, DropEvent::Over(state(empty, false))), "");
+        assert_eq!(
+            drag(&mut f, DropEvent::Over(state(empty, true))),
+            "Copy to work"
+        );
+        drag(&mut f, DropEvent::Leave);
+        // Another drive copies, and a folder never goes into itself.
+        assert_eq!(drag(&mut f, enter(r"D:\a.txt", empty)), "Copy to work");
+        drag(&mut f, DropEvent::Leave);
+        assert_eq!(drag(&mut f, enter(r"C:\work\sub", sub)), "Can't move here");
+        drag(&mut f, DropEvent::Leave);
+        drag(&mut f, enter(r"C:\work\a.txt", sub));
+        assert_eq!(
+            drag(&mut f, DropEvent::Drop(state(sub, false))),
+            "Move to sub"
+        );
+        f.until("the file has left the list", |tab| {
+            let listing = tab.listing.as_ref().expect("a folder");
+            listing.snapshot.len() == 11
+        });
+        assert!(f.exists(r"C:\work\sub\a.txt") && !f.exists(r"C:\work\a.txt"));
     }
 
     #[gpui::test]
