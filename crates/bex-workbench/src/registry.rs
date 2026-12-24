@@ -8,10 +8,10 @@
 
 use std::{collections::HashMap, rc::Rc};
 
-use bex_core::Location;
+use bex_core::{Location, path::LocalPath};
 use gpui::{
-    AnyView, App, AppContext as _, Div, Entity, EntityId, FocusHandle, Focusable, Global, Render,
-    SharedString, Stateful, Task, WeakEntity, Window,
+    AnyView, App, AppContext as _, Div, DragMoveEvent, Entity, EntityId, ExternalPaths,
+    FocusHandle, Focusable, Global, Render, SharedString, Stateful, Task, WeakEntity, Window,
 };
 
 use crate::{
@@ -310,6 +310,57 @@ pub(crate) fn accept_drops(
         (Some(location), Some(add)) => add(element, DropTarget { location, part }, workbench),
         _ => element,
     }
+}
+
+/// Takes the paths of dropped files.
+type TakePaths = Rc<dyn Fn(&[LocalPath], &mut Window, &mut App)>;
+
+/// An element under the pointer that takes files by their names. See [`take_dropped_paths`].
+#[derive(Clone)]
+pub struct PathTaker {
+    /// The tag beside the pointer: "Paste path".
+    pub tag: SharedString,
+    /// Takes them.
+    pub take: TakePaths,
+}
+
+#[derive(Default)]
+struct UnderPointer(Option<PathTaker>);
+
+impl Global for UnderPointer {}
+
+/// Lets an element take the paths of files that are dropped on it, as a terminal does, which types them. Nothing is
+/// copied or moved.
+pub fn take_dropped_paths(
+    element: Stateful<Div>,
+    tag: impl Into<SharedString>,
+    take: impl Fn(&[LocalPath], &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    use gpui::InteractiveElement as _;
+    let taker = PathTaker {
+        tag: tag.into(),
+        take: Rc::new(take),
+    };
+    let take = taker.take.clone();
+    element
+        .on_drag_move(move |event: &DragMoveEvent<ExternalPaths>, _, cx| {
+            if event.bounds.contains(&event.event.position) {
+                cx.set_global(UnderPointer(Some(taker.clone())));
+            }
+        })
+        // Where nobody has taken GPUI's place, it says itself what was dropped.
+        .on_drop(move |files: &ExternalPaths, window, cx| {
+            let paths: Vec<LocalPath> = (files.paths().iter())
+                .filter_map(|path| LocalPath::from_path(path))
+                .collect();
+            take(&paths, window, cx);
+        })
+}
+
+/// The element that takes paths where a drag has just moved to, for the crate that receives the drags of a window. It
+/// is told only once, so ask after every move.
+pub fn path_taker(cx: &mut App) -> Option<PathTaker> {
+    cx.default_global::<UnderPointer>().0.take()
 }
 
 /// Handles an action that belongs to the window rather than to a tab: opening the palette, a new terminal tab.

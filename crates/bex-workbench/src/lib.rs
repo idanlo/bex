@@ -18,6 +18,7 @@
 //! | What text in the address bar means | nothing for paths and names: [`init_addresses`]. A function for words of your own | [`register_address_words`] |
 //! | A question before a window closes | a function | [`register_close_guard`] |
 //! | Files dropped on tabs, breadcrumbs and the navigation pane | a function | [`register_drop_targets`] |
+//! | Files dropped on something that wants only their paths | an element | [`take_dropped_paths`] |
 //! | An action for the whole window | a function | [`register_action`] |
 //! | Something above the window | a view that is a [`gpui::ManagedView`] | nothing: call [`show_overlay`], [`show_menu`] or [`show_dialog`] |
 //!
@@ -197,10 +198,10 @@ pub use overlay::{
     show_overlay,
 };
 pub use registry::{
-    DropPart, DropTarget, PreviewView, StatusItem, StatusSide, ViewFactory, register_action,
-    register_address_resolver, register_address_words, register_close_guard, register_command,
-    register_drop_targets, register_nav_section, register_new_tab_entries, register_preview,
-    register_status_item, register_tab_kind, set_default_tab,
+    DropPart, DropTarget, PathTaker, PreviewView, StatusItem, StatusSide, ViewFactory, path_taker,
+    register_action, register_address_resolver, register_address_words, register_close_guard,
+    register_command, register_drop_targets, register_nav_section, register_new_tab_entries,
+    register_preview, register_status_item, register_tab_kind, set_default_tab, take_dropped_paths,
 };
 pub use saved::{AppSettings, AppState, SavedFiles, for_this_run, init_saved};
 pub use session::{LaunchRequest, open_launched, open_session};

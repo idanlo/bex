@@ -15,7 +15,7 @@ use gpui::{
 };
 
 use super::*;
-use crate::tab::{COUNT_AGAIN, LONG_COMMAND};
+use crate::tab::{COUNT_AGAIN, LONG_COMMAND, LOOK_AGAIN};
 
 /// A window with terminals that show what they are fed. The first is in front.
 struct Fixture {
@@ -160,20 +160,19 @@ impl Fixture {
         self.settle();
     }
 
-    /// Takes what the engine's own thread has to say, until the status bar says this.
-    fn until_status(&mut self, wanted: &str) {
+    /// Takes what the engine's own thread has to say, until the search box says this.
+    fn until_note(&mut self, wanted: &str) {
         let tab = self.tab(0);
         let started = std::time::Instant::now();
         loop {
             tab.update(&mut self.cx, |tab, cx| tab.take_news(cx));
-            let texts = tab.read_with(&self.cx, |tab, cx| tab.status(cx));
-            if texts.iter().any(|text| text.text == wanted) {
+            let note = tab.read_with(&self.cx, |tab, cx| tab.search_state(cx).note);
+            if note.as_deref() == Some(wanted) {
                 return self.settle();
             }
             assert!(
                 started.elapsed() < Duration::from_secs(10),
-                "not {wanted:?} but {:?}",
-                texts.iter().map(|text| &text.text).collect::<Vec<_>>()
+                "not {wanted:?} but {note:?}"
             );
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -487,6 +486,13 @@ fn a_shell_that_does_not_start_says_so(cx: &mut TestAppContext) {
     fixture.settle();
     assert!(fixture.shows("terminal.message"));
     assert!(fixture.shows("terminal.restart"));
+    let settings = fixture.cx.debug_bounds("terminal.settings");
+    let settings = settings.expect("a button for Settings").center();
+    fixture.cx.simulate_click(settings, Modifiers::default());
+    fixture.settle();
+    assert_eq!(fixture.count(), 3, "Settings is a tab");
+    fixture.press("ctrl-w");
+    fixture.press("ctrl-1");
     // No keys go anywhere, and Enter closes the tab.
     fixture.press("a");
     assert_eq!(fixture.count(), 2);
@@ -582,6 +588,23 @@ fn a_program_of_a_shell_that_tells_nothing_is_asked_about(cx: &mut TestAppContex
     fixture.wait(LONG_COMMAND);
     assert_eq!(fixture.asks_before_closing(), None);
 
+    // One that tells is not looked at for a quick command.
+    let before = LOOKS.load(Ordering::SeqCst);
+    fixture.press("enter");
+    fixture.feed("\r\n\x1b]133;C\x07");
+    fixture.feed("done\r\n\x1b]133;D;0\x07\x1b]133;A\x07PS> ");
+    fixture.wait(Duration::from_secs(5));
+    assert_eq!(LOOKS.load(Ordering::SeqCst), before);
+    // And when it stops telling, it is.
+    fixture.press("enter");
+    runs(&["ping"]);
+    fixture.wait(LONG_COMMAND);
+    assert!(fixture.asks_before_closing().is_some());
+    runs(&[]);
+    fixture.feed("\r\n\x1b]133;D;0\x07\x1b]133;A\x07PS> ");
+    fixture.wait(LOOK_AGAIN);
+    assert_eq!(fixture.asks_before_closing(), None);
+
     // An editor in Linux: Windows doesn't know its name.
     fixture.feed("\x1b[?1049h");
     assert!(fixture.asks_before_closing().is_some());
@@ -597,7 +620,7 @@ fn a_search_marks_and_counts(cx: &mut TestAppContext) {
     fixture.cx.update(|window, cx| {
         tab.update(cx, |tab, cx| tab.search(Some("apple"), window, cx));
     });
-    fixture.until_status("2 of 2 matches");
+    fixture.until_note("2 of 2");
     tab.read_with(&fixture.cx, |tab, _| {
         assert_eq!(tab.screen.matches(0).next(), Some(0..5));
     });
@@ -605,7 +628,7 @@ fn a_search_marks_and_counts(cx: &mut TestAppContext) {
     // The number follows the output, and the current match stays.
     fixture.feed("apple apple\r\n");
     fixture.wait(COUNT_AGAIN);
-    fixture.until_status("2 of 4 matches");
+    fixture.until_note("2 of 4");
     fixture.wait(Duration::from_secs(60));
     assert!(
         tab.read_with(&fixture.cx, |tab, _| tab.counting.is_none()),
@@ -616,10 +639,10 @@ fn a_search_marks_and_counts(cx: &mut TestAppContext) {
     fixture.cx.update(|window, cx| {
         tab.update(cx, |tab, cx| tab.search(Some("cherry"), window, cx));
     });
-    fixture.until_status("No matches");
+    fixture.until_note("No matches");
     fixture.feed("cherry\r\n");
     fixture.wait(COUNT_AGAIN);
-    fixture.until_status("1 match");
+    fixture.until_note("1 match");
 }
 
 /// What is typed at the prompt must not run because somebody goes from match to match.
@@ -633,17 +656,17 @@ fn enter_in_the_search_box_stays_there(cx: &mut TestAppContext) {
     fixture.cx.simulate_input("apple");
     fixture.settle();
     fixture.wait(Duration::from_millis(500));
-    fixture.until_status("3 of 3 matches");
-    for (key, status) in [
-        ("enter", "2 of 3 matches"),
-        ("f3", "1 of 3 matches"),
-        ("shift-enter", "2 of 3 matches"),
-        ("shift-f3", "3 of 3 matches"),
-        ("up", "2 of 3 matches"),
-        ("down", "3 of 3 matches"),
+    fixture.until_note("3 of 3");
+    for (key, note) in [
+        ("enter", "2 of 3"),
+        ("f3", "1 of 3"),
+        ("shift-enter", "2 of 3"),
+        ("shift-f3", "3 of 3"),
+        ("up", "2 of 3"),
+        ("down", "3 of 3"),
     ] {
         fixture.press(key);
-        fixture.until_status(status);
+        fixture.until_note(note);
     }
     assert_eq!(fixture.typed(), "");
 
@@ -653,9 +676,9 @@ fn enter_in_the_search_box_stays_there(cx: &mut TestAppContext) {
         .cx
         .update(|window, cx| window.focus(&tab.read(cx).focus.clone(), cx));
     fixture.press("f3");
-    fixture.until_status("2 of 3 matches");
+    fixture.until_note("2 of 3");
     fixture.press("shift-f3");
-    fixture.until_status("3 of 3 matches");
+    fixture.until_note("3 of 3");
     assert_eq!(fixture.typed(), "");
     fixture.press("enter");
     assert_eq!(fixture.typed(), "\r");

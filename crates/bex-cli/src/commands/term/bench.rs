@@ -241,17 +241,19 @@ fn paste(out: &mut impl Write, launch: Launch, size: Size) -> Result<(), Failure
     terminal.session.input("ping -n 1000 127.0.0.1\r");
     std::thread::sleep(Duration::from_secs(1));
     let text = "a line of text\r\n".repeat(300_000 / 16);
-    let start = Instant::now();
-    let bytes = keys::paste(&text, Modes::BRACKETED_PASTE);
-    let prepared = start.elapsed();
-    let start = Instant::now();
-    terminal.session.input(bytes);
-    writeln!(
-        out,
-        "pasting 300 KB     {:.2} ms for its text, {:.2} ms for the call",
-        ms(prepared),
-        ms(start.elapsed())
-    )?;
+    let (mut prepared, mut calls, mut gaps) = (Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..50 {
+        let start = Instant::now();
+        let bytes = keys::paste(&text, Modes::BRACKETED_PASTE);
+        prepared.push(start.elapsed());
+        let start = Instant::now();
+        terminal.session.input(bytes);
+        calls.push(start.elapsed());
+        gaps.push(longest_gap(Duration::from_millis(20)));
+    }
+    writeln!(out, "pasting 300 KB     {}", spread(calls))?;
+    writeln!(out, "  its text         {}", spread(prepared))?;
+    writeln!(out, "  nobody's fault   {}", spread(gaps))?;
     let mut calls = Vec::new();
     for _ in 0..100 {
         let text = vec![b' '; 100_000];
@@ -271,6 +273,18 @@ fn paste(out: &mut impl Write, launch: Launch, size: Size) -> Result<(), Failure
         if closed { "" } else { ", NEVER" }
     )?;
     Ok(())
+}
+
+/// How long this thread isn't let run at a time while it only looks at the clock. A call can't be blamed for that.
+fn longest_gap(time: Duration) -> Duration {
+    let (start, mut longest) = (Instant::now(), Duration::ZERO);
+    let mut last = start;
+    while last - start < time {
+        let now = Instant::now();
+        longest = longest.max(now - last);
+        last = now;
+    }
+    longest
 }
 
 struct Flood {
