@@ -36,6 +36,7 @@ mod format;
 #[cfg(any(windows, test))]
 mod hdrop;
 mod images;
+pub mod legacy;
 mod listing;
 #[cfg(any(windows, test))]
 mod manifest;

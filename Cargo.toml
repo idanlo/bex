@@ -99,6 +99,18 @@ memchr = "2.8"
 # --- bex-ops ----------------------------------------------------------------
 
 # --- bex-archive ------------------------------------------------------------
+# `zip` and `sevenz-rust2` release often and read files from strangers: pinned exactly, read the diff before raising.
+# Never turn on `zip`'s `zstd` feature: it brings in C.
+zip = { version = "=9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64", "aes-crypto", "bzip2", "lzma", "xz", "ppmd"] }
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs", "runtime_detection"] }
+crc32fast = "1.5.6"
+sevenz-rust2 = { version = "=0.30.0", default-features = false, features = ["aes256", "bzip2", "ppmd", "deflate"] }
+lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz", "optimization"] }
+bzip2 = "0.6.1"
+ruzstd = "0.9.1"
+tar = { version = "0.4.47", default-features = false }
+encoding_rs = "0.8.44"
+oem_cp = "2.1.2"
 
 # --- bex-s3 -----------------------------------------------------------------
 

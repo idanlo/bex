@@ -10,6 +10,7 @@ pub mod file_operation;
 pub mod file_ops;
 pub mod format;
 mod item_list;
+pub mod legacy;
 mod ole;
 pub mod places;
 pub mod process;
