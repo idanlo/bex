@@ -76,8 +76,8 @@ use bex_platform::Services;
 use gpui::{App, Window};
 
 pub use actions::{
-    Deletion, can_hold_files, confirm_recycle, copy, delete, engine, follow, move_to, name_problem,
-    new_file, new_folder, operations, redo, rename, rename_many, start, undo, undo_job,
+    Deletion, can_hold_files, copy, delete, engine, follow, move_to, name_problem, new_file,
+    new_folder, operations, redo, rename, rename_many, start, undo, undo_job,
 };
 pub use clipboard::{
     can_paste, copy_paths, copy_to_clipboard, cut_to_clipboard, forget_cut, is_cut, paste,

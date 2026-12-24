@@ -315,6 +315,13 @@ pub const DEFAULT_KEYS: &[Keys] = &[
     within(QUICK_LOOK, "quicklook.page_down", "pagedown"),
     within(QUICK_LOOK, "quicklook.first", "home"),
     within(QUICK_LOOK, "quicklook.last", "end"),
+    // ux-spec.md section 11 has Ctrl+0; the keys beside it are what every program with a zoom has.
+    within(QUICK_LOOK, "quicklook.zoom_in", "ctrl-+"),
+    within(QUICK_LOOK, "quicklook.zoom_in", "ctrl-="),
+    within(QUICK_LOOK, "quicklook.zoom_out", "ctrl--"),
+    within(QUICK_LOOK, "quicklook.zoom_to_fit", "ctrl-0"),
+    // Only while text is selected in it. Otherwise the list copies the file.
+    within(QUICK_LOOK, "quicklook.copy", "ctrl-c"),
     within(PALETTE, "movement.up", "up"),
     within(PALETTE, "movement.down", "down"),
     within(PALETTE, "movement.activate", "enter"),

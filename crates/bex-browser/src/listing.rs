@@ -156,7 +156,8 @@ impl Listing {
         self.watch = None;
     }
 
-    /// Takes over what the model has published. Returns whether the selection or the focus is another one now.
+    /// Takes over what the model has published. Returns whether the selection or the focus is another one now, or the
+    /// item with the focus has changed: what shows it has to look again.
     pub fn take_snapshot(&mut self, row_height: Pixels) -> bool {
         let now = self.dir.snapshot();
         if now.sequence() == self.snapshot.sequence() {
@@ -164,6 +165,11 @@ impl Listing {
         }
         let before = std::mem::replace(&mut self.snapshot, now);
         let (selected, focus) = (self.selection.len(), self.selection.focus());
+        let seen = |snapshot: &Snapshot| {
+            let item = snapshot.item(focus?)?;
+            Some((item.name.to_name(), item.size, item.modified))
+        };
+        let changed = seen(&before) != seen(&self.snapshot);
         if !self.selection.is_empty() || self.selection.focus().is_some() {
             Rc::make_mut(&mut self.selection).follow(&before, &self.snapshot);
         }
@@ -173,7 +179,7 @@ impl Listing {
             // Rows still go in above it while it loads.
             Rc::make_mut(&mut self.selection).focus_row(&self.snapshot, 0);
         }
-        selected != self.selection.len() || focus != self.selection.focus()
+        changed || selected != self.selection.len() || focus != self.selection.focus()
     }
 
     /// Keeps the same item in the first visible row, whatever came or went above it. At the top the list stays at the

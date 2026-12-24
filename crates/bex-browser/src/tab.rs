@@ -13,7 +13,7 @@ use bex_settings::{FolderView, NewTab, perf};
 use bex_ui::{ActiveTheme as _, IconName, IconSource};
 use bex_workbench::{
     Address, AppState, CommandBarLayout, History, HistoryEntry, MenuEntry, NavigateTo, Navigation,
-    OpenIn, StatusText, TabEvent, TabItem, TabRequest, TabSelection, Workbench,
+    OpenIn, SelectedItem, StatusText, TabEvent, TabItem, TabRequest, TabSelection, Workbench,
 };
 use gpui::{
     AnyWindowHandle, App, Context, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels,
@@ -179,6 +179,19 @@ impl FilesTab {
 
     pub(crate) fn ready_mut(&mut self) -> Option<&mut Listing> {
         self.listing.as_mut().filter(|_| self.old.is_none())
+    }
+
+    /// The item so many rows below the one with the focus, or above it when negative. From memory, for loading a
+    /// preview before it is asked for.
+    pub fn neighbour(&self, offset: isize) -> Option<SelectedItem> {
+        let listing = self.ready()?;
+        let snapshot = &listing.snapshot;
+        let row = listing.selection.focused_row(snapshot)?;
+        let item = snapshot.row(row.checked_add_signed(offset)?)?;
+        Some(SelectedItem {
+            location: snapshot.location_of(item.slot)?,
+            entry: item.to_entry(),
+        })
     }
 
     /// Goes to a place, as a new step of the history. `select` is the item to select there once it is loaded.

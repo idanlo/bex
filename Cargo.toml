@@ -156,6 +156,8 @@ unicode-segmentation = "1"
 unicode-bidi = "0.3"
 
 # --- feature UI crates ------------------------------------------------------
+# bex-preview-ui: the browser control for HTML. Uses the `windows` that GPUI uses, and links its loader statically.
+webview2-com = "0.39"
 
 # --- bex-app, bex-cli -------------------------------------------------------
 png = "0.18" # for bex-cli, to look at icons and thumbnails. The version GPUI has

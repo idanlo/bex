@@ -9,7 +9,7 @@ use bex_core::{Location, Name, NameRef, Scheme};
 use bex_ops::{Engine, Job, JobId, Request, Source};
 use bex_platform::{DriveKind, Recyclable, RecycleBin};
 use bex_ui::{TextField, TextFieldEvent};
-use bex_workbench::{Dialog, DialogAnswer, show_dialog};
+use bex_workbench::{AppSettings, Dialog, DialogAnswer, show_dialog};
 use gpui::{App, AppContext as _, Entity, Focusable as _, SharedString, Window};
 
 use crate::{
@@ -64,7 +64,7 @@ pub fn start(request: Request, window: &Window, cx: &mut App) -> Option<Job> {
 /// at the end. Without this call it shows up as well, in the window that is active when it starts.
 pub fn follow(job: &Job, window: &Window, cx: &mut App) {
     with(window, cx, |operations, window, cx| {
-        operations.follow(job, window, cx);
+        operations.take_over(job, window, cx);
     });
 }
 
@@ -89,7 +89,7 @@ pub fn move_to(items: Vec<Source>, to: Location, window: &Window, cx: &mut App) 
 }
 
 /// Deletes items. Asks first where the person has to be asked: before deleting for good, where there is no Recycle Bin,
-/// and always when [`confirm_recycle`] says so.
+/// and always when the settings say so.
 pub fn delete(items: Vec<Source>, how: Deletion, window: &mut Window, cx: &mut App) {
     if items.is_empty() {
         return;
@@ -102,7 +102,7 @@ pub fn delete(items: Vec<Source>, how: Deletion, window: &mut Window, cx: &mut A
         return;
     }
     let operations = operations.read(cx);
-    let confirm = operations.confirm_recycle;
+    let confirm = AppSettings::get(cx).confirm_recycle;
     let bin = operations.services.recycle_bin.clone();
     let places = operations.services.places.clone();
     // Whether a drive has a bin, and how much it takes, is a question to the drive.
@@ -126,13 +126,6 @@ pub fn delete(items: Vec<Source>, how: Deletion, window: &mut Window, cx: &mut A
             .ok();
         })
         .detach();
-}
-
-/// Whether to ask before things go to the Recycle Bin. Off at first, as in Windows.
-pub fn confirm_recycle(ask: bool, cx: &mut App) {
-    if let Some(operations) = model::get(cx) {
-        operations.update(cx, |operations, _| operations.confirm_recycle = ask);
-    }
 }
 
 /// What the Recycle Bin takes, and the rest with the reason.

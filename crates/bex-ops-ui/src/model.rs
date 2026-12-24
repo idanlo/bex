@@ -206,7 +206,6 @@ pub struct Operations {
     names: Vec<(JobId, SharedString)>,
     /// How many flyouts are open.
     pub(crate) watched: usize,
-    pub(crate) confirm_recycle: bool,
     pub(crate) cut: Vec<Location>,
     pub(crate) can_paste: bool,
     /// Pasted files that were cut elsewhere, by the job that moves them.
@@ -269,7 +268,6 @@ impl Operations {
             notice: None,
             names: Vec::new(),
             watched: 0,
-            confirm_recycle: false,
             cut: Vec::new(),
             can_paste: false,
             pasted: HashMap::new(),
@@ -353,7 +351,7 @@ impl Operations {
     }
 
     /// Notes in which window a job was started that another crate started. The engine may have told about it before.
-    pub(crate) fn follow(&mut self, job: &Job, window: WindowId, cx: &mut Context<Self>) {
+    pub(crate) fn take_over(&mut self, job: &Job, window: WindowId, cx: &mut Context<Self>) {
         if let Some(row) = self.row_mut(job.id()) {
             row.window = Some(window);
             cx.notify();

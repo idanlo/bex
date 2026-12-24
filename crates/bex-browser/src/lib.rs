@@ -55,7 +55,9 @@ pub use tab::{FilesTab, KIND};
 pub use work::set_operations_ui;
 
 use bex_ui::IconName;
-use bex_workbench::{NewTabEntry, TabKind, TabRequest, register_tab_kind, set_default_tab};
+use bex_workbench::{
+    NewTabEntry, TabKind, TabRequest, register_tab_kind, set_default_tab, setting_is_obeyed,
+};
 use gpui::{App, AppContext as _};
 
 /// Registers the `files` tab kind as the default tab, its commands, and the sections Home, Pinned and This PC of the
@@ -85,5 +87,6 @@ pub fn init(services: BrowserServices, cx: &mut App) {
         cx,
     );
     set_default_tab(TabRequest::new(KIND), cx);
+    setting_is_obeyed("confirm_recycle", cx);
     nav::register(cx);
 }

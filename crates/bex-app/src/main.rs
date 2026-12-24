@@ -214,8 +214,13 @@ fn open_workbench(
     );
     // Before the Files tab: where both have a command, that tab's own is the better one, and the last one counts.
     bex_ops_ui::init(&services.platform, &services.operations, cx);
+    init_previews(&services, cx);
     bex_browser::init(services.browser(views, cx), cx);
     bex_browser::set_operations_ui(|job, window, cx| bex_ops_ui::follow(job, window, cx), cx);
+    bex_browser::set_quick_look(
+        |_, window, cx| bex_preview_ui::toggle_quick_look(window, cx),
+        cx,
+    );
     let opening = open_session(launch, cx);
     cx.spawn(async move |cx| {
         let window = match opening.await {
@@ -235,6 +240,22 @@ fn open_workbench(
             .ok();
     })
     .detach();
+}
+
+/// The preview pane and Quick Look, and what the Files tab has next to the selected file, to load that ahead.
+fn init_previews(services: &Services, cx: &mut App) {
+    let environment = bex_preview_ui::Environment {
+        backends: services.backends.clone(),
+        services: services.platform.clone(),
+    };
+    bex_preview_ui::init(environment, cx);
+    bex_preview_ui::provide_neighbours(
+        |tab, offset, cx| {
+            let tab = tab.view().downcast::<bex_browser::FilesTab>().ok()?;
+            tab.read(cx).neighbour(offset)
+        },
+        cx,
+    );
 }
 
 fn open_gallery(cx: &mut App) {
