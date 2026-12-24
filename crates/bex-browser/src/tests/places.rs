@@ -134,7 +134,7 @@ pub(super) fn world(
 
 fn says(tab: &FilesTab, cx: &gpui::App) -> Option<String> {
     let listing = tab.listing.as_ref()?;
-    crate::messages::message(listing, tab.slow, None, cx).map(|message| message.text.into())
+    crate::messages::message(listing, tab.slow, None, cx).map(|message| message.text)
 }
 
 impl Fixture {

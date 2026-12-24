@@ -362,8 +362,8 @@ pub(crate) fn rows_of(
         // What was there before keeps its own spelling when something is put over it.
         let lower = |name: NameRef<'_>| name.display().to_lowercase();
         let mut others: HashMap<String, usize> = wanted
-            .into_iter()
-            .map(|(_, index)| (lower(names[index].as_ref()), index))
+            .into_values()
+            .map(|index| (lower(names[index].as_ref()), index))
             .collect();
         for (row, item) in snapshot.rows(0..snapshot.len()).enumerate() {
             if others.remove(&lower(item.name)).is_some() {

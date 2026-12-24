@@ -287,12 +287,12 @@ impl FilesTab {
         let read = cx.background_spawn(async move {
             let facts = files.into_iter().filter_map(|file| {
                 let entry = backends.for_location(&file).ok()?.stat(&file).ok()?;
-                let modified = entry.modified.is_known();
                 let facts = Facts {
-                    modified: modified
-                        .then(|| format.date_time(entry.modified))
-                        .unwrap_or_default()
-                        .into(),
+                    modified: if entry.modified.is_known() {
+                        format.date_time(entry.modified).into()
+                    } else {
+                        SharedString::default()
+                    },
                     size: format.size(entry.size).into(),
                 };
                 Some((file, facts))
