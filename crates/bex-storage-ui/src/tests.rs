@@ -465,10 +465,7 @@ fn a_tile_goes_with_its_file_and_comes_back(cx: &mut TestAppContext) {
         .update(|_, cx| crate::items_deleted(&gone[..], cx));
     fixture.wait("the tile goes", |tab, cx| !has_it(tab, cx));
     assert_eq!(fixture.picked(), None);
-    assert_eq!(
-        fixture.cx.read(|cx| fixture.tab.read(cx).is_scanning()),
-        false
-    );
+    assert!(!fixture.cx.read(|cx| fixture.tab.read(cx).is_scanning()));
     // Undone. It was on the disk all the time.
     fixture
         .cx
