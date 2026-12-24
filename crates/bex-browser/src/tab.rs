@@ -11,7 +11,7 @@ use bex_core::{
     entry::Kind,
     error::ErrorKind,
 };
-use bex_platform::{IconOf, KnownFolder};
+use bex_platform::{DriveKind, IconOf, KnownFolder};
 use bex_settings::{FolderView, NewTab, Settings, perf};
 use bex_ui::{ActiveTheme as _, IconName, IconSource};
 use bex_workbench::{
@@ -723,6 +723,7 @@ impl FilesTab {
         let arrivals = Shared::of(cx).places.read(cx).arrivals();
         if self.arrivals != arrivals {
             self.arrivals = arrivals;
+            self.icon = self.place_icon(cx);
             self.follow_drive(true, cx);
             self.read_recent(cx);
         }
@@ -843,8 +844,20 @@ impl FilesTab {
             Location::ThisPc => return IconHandle::new(IconName::Pc),
             Location::S3 { .. } => return IconHandle::new(IconName::Cloud),
             // The icon of a folder on a server is that server's business. It may not answer.
-            Location::Local(path) if !path.is_unc() => IconOf::Item(path.clone()),
-            Location::Local(_) => IconOf::Folder,
+            Location::Local(path) if path.is_unc() => IconOf::Folder,
+            Location::Local(path) => {
+                let root = path.root();
+                let places = Shared::of(cx).places.read(cx);
+                match places.drives().iter().find(|d| d.drive.root.is_same(&root)) {
+                    // So is that of a share with a letter. The drive itself looks as in the navigation pane, where a
+                    // drive that is not connected is crossed out.
+                    Some(drive) if drive.drive.kind == DriveKind::Network => match path.is_root() {
+                        true => return drive.icon.clone(),
+                        false => IconOf::Folder,
+                    },
+                    _ => IconOf::Item(path.clone()),
+                }
+            }
             Location::Archive { file, .. } => {
                 let name = file.file_name().unwrap_or_default();
                 let extension = String::from_utf8_lossy(name.as_ref().extension()).to_lowercase();

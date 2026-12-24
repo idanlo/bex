@@ -4,6 +4,7 @@ use bex_core::{Location, dir::Notice, error::Result, path::LocalPath};
 use bex_platform::{
     Changed, Drive, DriveKind, KnownFolder, Places, Registration, VolumeInfo, WatchEvent, Watcher,
 };
+use bex_ui::{IconName, IconSource};
 use parking_lot::Mutex;
 
 use super::*;
@@ -541,6 +542,31 @@ fn a_refused_sign_in_is_told_in_plain_words() {
             .starts_with("This PC is already connected to that server with another user name"),
         "{other_user}"
     );
+}
+
+#[gpui::test]
+fn a_drive_that_is_connected_is_no_longer_crossed_out(cx: &mut TestAppContext) {
+    let (mut f, drives) = home(cx);
+    let icon = |f: &mut Fixture| match f.tab.read_with(&f.cx, |tab, cx| tab.icon(cx)) {
+        IconSource::Glyph(name) => Some(name),
+        IconSource::Image(_) => None,
+    };
+    drives.set("CDl");
+    f.until("the drive is there", |_| true);
+    let tab = f.tab.clone();
+    let go = |f: &mut Fixture, to: &str| {
+        let to = at(to);
+        f.cx.update(|_, cx| tab.update(cx, |tab, cx| tab.go(to, None, cx)));
+        f.settle();
+    };
+    go(&mut f, r"L:\");
+    assert_eq!(icon(&mut f), Some(IconName::Disconnect));
+    drives.set("CDL");
+    f.until("the drive is connected", |_| true);
+    assert_eq!(icon(&mut f), Some(IconName::MapDrive));
+    // Its folders look like folders, whatever their server says.
+    go(&mut f, r"L:\team");
+    assert_ne!(icon(&mut f), Some(IconName::MapDrive));
 }
 
 #[gpui::test]
