@@ -330,6 +330,10 @@ These are only in the way:
 - **"Don't trust it" on one S3 location** does not stop another location that already remembers the same certificate.
   Press "Forget" there too: right-click it, "Properties".
 - **A server that made its certificate itself** stops Bex each time it gets a new one. Ask IT, then trust the new one.
+- **An S3 location that you leave while Bex is still checking its certificate** can be marked "Not trusted" although
+  nobody refused it. Click it again.
+- **If the file in which Bex keeps the S3 locations is damaged,** they are all missing at the next start and Bex says
+  nothing. It keeps the damaged file as `connections.corrupt.json` in its data folder.
 - **A second S3 location on the same server** is offered a name that is already taken. Type another name.
 - **After you choose "Refuse" in Settings,** files of an S3 location that are already listed stay on the screen until F5.
 - **Terminal tabs on Windows 10** use an older console of Windows. From what we could imitate on Windows 11: a long
