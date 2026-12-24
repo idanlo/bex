@@ -4,6 +4,9 @@
 //! board or the size of the window changes; the ring around a tile and its tooltip are drawn over it by [`MapView`], so
 //! moving the pointer never paints the tiles again. The width of a text is measured once. Making a window smaller cuts
 //! names off without shaping them anew, and a resize costs little more than the arithmetic of the layout.
+//!
+//! While the size changes, every tile stays where it is in relation to the others. They are laid out anew when the person
+//! has let go of the window's edge, or holds it still.
 
 use std::{
     cell::RefCell,
@@ -55,8 +58,12 @@ const SIZE_FITS: f32 = 38.;
 const DETAILS_DELAY: Duration = Duration::from_millis(100);
 /// How far from the pointer they are.
 const DETAILS_OFFSET: Point<Pixels> = point(px(12.), px(20.));
-/// What is left of tiles that are not of the category that was chosen.
-const FADED: f32 = 0.25;
+/// What is left of the colour of everything that is not of the category that was chosen.
+pub const FADED: f32 = 0.25;
+/// A size that didn't change for so long is the one the person wanted.
+const SIZE_SETTLES: Duration = Duration::from_millis(150);
+/// A step of an edge that somebody drags is smaller. A window that is maximized makes a larger one, and only one.
+const LARGE_STEP: Pixels = px(64.);
 
 /// What a person did on the map. The tab does the rest.
 pub enum MapEvent {
@@ -70,13 +77,20 @@ pub enum MapEvent {
     },
 }
 
-/// The tiles as they were last laid out.
+/// The tiles as they are drawn.
 #[derive(Default)]
 pub struct Laid {
     pub tiles: Vec<Tile>,
     /// Of the map in the window.
     pub bounds: Bounds<Pixels>,
-    made_for: Option<(usize, Bounds<Pixels>, u32, u32)>,
+    /// Version of the picture, scale of the screen and of texts.
+    made_for: Option<(usize, u32, u32)>,
+    /// While the size changes: the tiles that were laid out last and where. Those that are drawn are stretched from them.
+    settled: Option<(Vec<Tile>, Rect)>,
+    /// When the size changed last.
+    resized: Option<Instant>,
+    /// The size stays as it is now.
+    has_settled: bool,
     lines: Lines,
     /// What the lines were shaped for. Another theme has other colours.
     lines_for: Option<(ThemeMode, u32)>,
@@ -236,6 +250,8 @@ struct Tiles {
     picture: Entity<Picture>,
     laid: Rc<RefCell<Laid>>,
     format: Arc<dyn Format>,
+    /// Waits for the size to stay as it is.
+    settling: Option<Task<()>>,
 }
 
 impl Tiles {
@@ -258,14 +274,27 @@ impl Tiles {
             picture,
             laid,
             format,
+            settling: None,
         }
+    }
+
+    fn lay_out_when_settled(&mut self, cx: &mut Context<Self>) {
+        self.settling = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SIZE_SETTLES).await;
+            this.update(cx, |this, cx| {
+                this.laid.borrow_mut().has_settled = true;
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 }
 
 impl Render for Tiles {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (picture, laid) = (self.picture.clone(), self.laid.clone());
         let format = self.format.clone();
+        let this = cx.weak_entity();
         canvas(
             move |bounds, window, cx| {
                 let picture = picture.read(cx);
@@ -274,15 +303,19 @@ impl Render for Tiles {
                 let only = picture.only();
                 let theme = cx.theme();
                 let now = cx.background_executor().now();
-                let zoom = {
+                let (zoom, is_stretched) = {
                     let mut laid = laid.borrow_mut();
-                    laid.lay_out(board.as_ref(), version, bounds, &theme, window, now);
+                    let is_stretched =
+                        laid.lay_out(board.as_ref(), version, bounds, &theme, window, now);
                     let zoom = laid.zoom.as_ref().and_then(|zoom| zoom.progress(now));
                     if zoom.is_none() {
                         laid.zoom = None;
                     }
-                    zoom
+                    (zoom, is_stretched)
                 };
+                if is_stretched {
+                    this.update(cx, Self::lay_out_when_settled).ok();
+                }
                 if zoom.is_some() {
                     window.request_animation_frame();
                 }
@@ -308,6 +341,8 @@ impl Render for Tiles {
 }
 
 impl Laid {
+    /// Makes the tiles for a size of the map, if they aren't there yet. True when it only stretched them, so that they
+    /// have to be laid out anew once the size stays as it is.
     fn lay_out(
         &mut self,
         board: Option<&Arc<Board>>,
@@ -316,7 +351,7 @@ impl Laid {
         theme: &Theme,
         window: &Window,
         now: Instant,
-    ) {
+    ) -> bool {
         let scale = window.scale_factor();
         let text_scale = theme.fonts.scale.to_bits();
         let lines_for = Some((theme.mode, text_scale));
@@ -324,26 +359,45 @@ impl Laid {
             self.lines_for = lines_for;
             self.lines.clear();
         }
-        let made_for = Some((version, bounds, scale.to_bits(), text_scale));
-        if self.made_for == made_for {
-            return;
+        let made_for = Some((version, scale.to_bits(), text_scale));
+        let is_same = self.made_for == made_for;
+        let before = std::mem::replace(&mut self.bounds, bounds).size;
+        let same_size = before == bounds.size;
+        let is_due = std::mem::take(&mut self.has_settled) && self.settled.is_some();
+        if is_same && same_size && !is_due {
+            return false;
         }
         self.made_for = made_for;
-        let same_size = self.bounds.size == bounds.size;
-        self.bounds = bounds;
-        let old = std::mem::take(&mut self.tiles);
-        let zoom = self.next_zoom.take();
-        self.zoom = None;
-        let Some(board) = board else { return };
         let style = MapStyle {
             label: MapStyle::default().label * theme.fonts.scale,
             scale,
             ..MapStyle::default()
         };
-        let area = Rect::new(0., 0., bounds.size.width.into(), bounds.size.height.into());
+        let area = area_of(bounds.size);
+        if !same_size {
+            let since = self.resized.replace(now);
+            let step = (bounds.size.width - before.width)
+                .abs()
+                .max((bounds.size.height - before.height).abs());
+            let is_dragged = step < LARGE_STEP
+                || since.is_some_and(|since| now.duration_since(since) < SIZE_SETTLES);
+            if is_same && is_dragged && !self.tiles.is_empty() {
+                let (tiles, from) = self
+                    .settled
+                    .get_or_insert_with(|| (std::mem::take(&mut self.tiles), area_of(before)));
+                self.tiles = map::stretch(tiles, *from, area, &style);
+                self.zoom = None;
+                return true;
+            }
+        }
+        self.settled = None;
+        let old = std::mem::take(&mut self.tiles);
+        let zoom = self.next_zoom.take();
+        self.zoom = None;
+        let Some(board) = board else { return false };
         self.tiles = board.overview.layout(area, &style);
         let Some(zoom) = zoom.filter(|_| same_size && !old.is_empty()) else {
-            return;
+            return false;
         };
         let (into, folder) = match zoom {
             Zoom::Into(folder) => (true, nearest(&old, Target::Item(folder), &board.tree)),
@@ -354,7 +408,7 @@ impl Laid {
         };
         let tiles = if into { &old } else { &self.tiles };
         let Some(folder) = folder.map(|tile| tiles[tile].rect) else {
-            return;
+            return false;
         };
         self.zoom = Some(Zooming {
             old,
@@ -362,7 +416,13 @@ impl Laid {
             into,
             since: now,
         });
+        false
     }
+}
+
+/// The map in its own coordinates.
+fn area_of(size: gpui::Size<Pixels>) -> Rect {
+    Rect::new(0., 0., size.width.into(), size.height.into())
 }
 
 /// One drawing of the tiles.
@@ -407,7 +467,7 @@ impl Painting {
             }
         };
         if let (Some(t), Some(zoom)) = (self.zoom, &laid.zoom) {
-            let whole = Rect::new(0., 0., bounds.size.width.into(), bounds.size.height.into());
+            let whole = area_of(bounds.size);
             let (behind, front, t) = match zoom.into {
                 true => (&zoom.old, &laid.tiles, t),
                 false => (&laid.tiles, &zoom.old, 1. - t),
@@ -504,8 +564,8 @@ impl Pen {
         match (ink, lit) {
             (_, true) => color,
             // White on a pale tile can't be read, and black can: on what is left of the colour both themes put their
-            // own text colour.
-            (Ink::On(..), false) => self.colors.text_fill_color_tertiary,
+            // own text colour. Not a paler one than the second, which can still be read on all of them.
+            (Ink::On(..), false) => self.colors.text_fill_color_secondary,
             (_, false) => color,
         }
     }
@@ -634,6 +694,13 @@ impl MapView {
     /// Makes the next board come out of the one that is shown now, or go back into it.
     pub fn zoom_next(&mut self, zoom: Option<Zoom>) {
         self.laid.borrow_mut().next_zoom = zoom;
+    }
+
+    /// What is drawn, and whether it is only stretched.
+    #[cfg(test)]
+    pub fn tiles(&self) -> (Vec<Tile>, bool) {
+        let laid = self.laid.borrow();
+        (laid.tiles.clone(), laid.settled.is_some())
     }
 
     fn hide_details(&mut self) {
@@ -793,9 +860,25 @@ impl MapView {
         let laid = self.laid.clone();
         let board = picture.board().cloned();
         let this = cx.weak_entity();
+        // The two lines of every focus ring in Bex.
+        let ring = move |area: Bounds<Pixels>, radius, color, window: &mut Window| {
+            window.paint_quad(
+                outline(area, color, gpui::BorderStyle::Solid)
+                    .border_widths(metrics::STROKE_WIDTH_THICK)
+                    .corner_radii(radius),
+            );
+            window.paint_quad(
+                outline(
+                    area.inset(metrics::STROKE_WIDTH_THICK),
+                    colors.focus_stroke_color_inner,
+                    gpui::BorderStyle::Solid,
+                )
+                .border_widths(metrics::STROKE_WIDTH),
+            );
+        };
         canvas(
             |_, _, _| {},
-            move |_, (), window, _| {
+            move |bounds, (), window, _| {
                 let laid = laid.borrow();
                 // Selecting a tile from a screen reader. The numbers of the nodes exist only since the prepaint.
                 for (node, target) in laid.nodes.iter().copied() {
@@ -805,30 +888,24 @@ impl MapView {
                         this.update(cx, |_, cx| cx.emit(select)).ok();
                     });
                 }
-                let Some(board) = board.filter(|_| laid.zoom.is_none()) else {
+                if laid.zoom.is_some() {
                     return;
+                }
+                let tile_of = |target| {
+                    let tile = laid.nearest(target, &board.as_ref()?.tree)?;
+                    laid.tiles.get(tile)
                 };
                 for (target, color) in rings {
-                    let tile = laid.nearest(target, &board.tree);
-                    let Some(tile) = tile.and_then(|tile| laid.tiles.get(tile)) else {
-                        continue;
-                    };
                     // Of a folder with a name, this is around everything in it, so it is clear what the name stands for.
-                    let area = laid.bounds_of(tile);
-                    let radius = metrics::TILE_CORNER_RADIUS;
-                    window.paint_quad(
-                        outline(area, color, gpui::BorderStyle::Solid)
-                            .border_widths(metrics::STROKE_WIDTH_THICK)
-                            .corner_radii(radius),
-                    );
-                    window.paint_quad(
-                        outline(
-                            area.inset(metrics::STROKE_WIDTH_THICK),
-                            colors.focus_stroke_color_inner,
-                            gpui::BorderStyle::Solid,
-                        )
-                        .border_widths(metrics::STROKE_WIDTH),
-                    );
+                    if let Some(tile) = tile_of(target) {
+                        let radius = metrics::TILE_CORNER_RADIUS;
+                        ring(laid.bounds_of(tile), radius, color, window);
+                    }
+                }
+                // Without a tile to put it on, the ring is around the map, so that Tab always shows where it went.
+                if focused && selected.and_then(tile_of).is_none() {
+                    let radius = metrics::CONTROL_CORNER_RADIUS;
+                    ring(bounds, radius, colors.focus_stroke_color_outer, window);
                 }
             },
         )

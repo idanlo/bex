@@ -18,7 +18,10 @@ use gpui::{
     Styled as _, Window, canvas, div, fill, point, prelude::FluentBuilder as _, px, size,
 };
 
-use crate::{map::colors_of, picture::Picture};
+use crate::{
+    map::{FADED, colors_of},
+    picture::Picture,
+};
 
 /// A square of the legend.
 const SQUARE: Pixels = px(10.);
@@ -40,7 +43,7 @@ pub struct Words {
     pub not_on_the_map: Option<SharedString>,
     /// A scan is running.
     pub busy: bool,
-    /// Room on the drive, when a whole drive is shown.
+    /// Room on the drive, when a whole drive is shown, and by what the files take of it.
     pub volume: Option<VolumeInfo>,
 }
 
@@ -109,7 +112,7 @@ impl Header {
         for (category, bytes, _) in categories.unwrap_or(&[]) {
             let (color, _) = colors_of(*category, &colors);
             let lit = picture.is_lit(*category);
-            parts.push((*bytes, if lit { color } else { color.opacity(0.25) }));
+            parts.push((*bytes, if lit { color } else { color.opacity(FADED) }));
             seen += bytes;
         }
         let track = colors.control_alt_fill_color_quarternary;
@@ -182,7 +185,7 @@ impl Header {
                 })
                 .focus_ring(&theme)
                 .keep_focus_on_click()
-                .child(square(if lit { color } else { color.opacity(0.25) }))
+                .child(square(if lit { color } else { color.opacity(FADED) }))
                 .child(
                     div()
                         .text_color(if lit {

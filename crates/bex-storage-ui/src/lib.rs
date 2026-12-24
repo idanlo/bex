@@ -12,10 +12,8 @@
 //! let services = Services::new();
 //! let backends = Backends::new();
 //! register_disks(&backends);
-//! // After `bex_workbench::init`, and after the crate that registers the commands `files.*`.
+//! // After `bex_workbench::init`.
 //! bex_storage_ui::init(&backends, &services, cx);
-//! // "Delete" asks and deletes the way the Files tab does. Without this it is greyed out.
-//! bex_storage_ui::set_delete_handler(|items, permanently, window, cx| { /* bex-ops-ui */ }, cx);
 //! // The next visit begins with the last map.
 //! bex_storage_ui::set_cache_folder("the data folder/cache/storage".into(), cx);
 //! # }
@@ -27,6 +25,9 @@
 //! | understands what is typed in the address bar | [`parse_address`] |
 //! | deleted something, anywhere in Bex | [`items_deleted`]: the tiles go at once |
 //! | moved, copied, renamed, undid something, or watches a folder | [`folders_changed`] |
+//!
+//! "Delete", "Copy as path", "Properties" and Quick Look are the commands `files.*` of the Files tab. Whoever registers
+//! them has to look at the selection of the current tab, whatever its kind: this one has one item, or none.
 //!
 //! # How it is built
 //!
@@ -57,15 +58,15 @@ mod tab;
 mod text;
 mod unreadable;
 
-use std::{path::PathBuf, rc::Rc, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 
 use bex_core::{Location, backend::Backends};
 use bex_platform::{Format, Places, Services};
 use bex_scan::SizeBy;
 use bex_ui::IconName;
 use bex_workbench::{
-    Availability, Command, CommandScope, NewTabEntry, OpenIn, SelectedItem, TabKind, TabRequest,
-    Workbench, keymap, register_action, register_command, register_tab_kind,
+    Command, CommandScope, NewTabEntry, OpenIn, TabKind, TabRequest, Workbench, keymap,
+    register_action, register_command, register_tab_kind,
 };
 use gpui::{App, AppContext as _, Entity, Global, WeakEntity, Window, actions};
 use serde_json::Value;
@@ -89,19 +90,10 @@ actions!(
         OpenFolder,
         /// Opens the folder that the selected item is in, with the item selected.
         OpenLocation,
-        /// Puts the path of the selected item on the clipboard, in quotes.
-        CopyPath,
-        /// Deletes the selected item the way the Files tab does.
-        Delete,
-        /// The same without the recycle bin.
-        DeletePermanently,
         /// Shows what takes up space in the current folder.
         ShowInStorage,
     ]
 );
-
-/// Deletes items and asks before it does, if that is how the person wants it. The flag is true for "permanently".
-type DeleteHandler = Rc<dyn Fn(Vec<SelectedItem>, bool, &mut Window, &mut App)>;
 
 /// What every Storage tab needs.
 struct Shared {
@@ -109,7 +101,6 @@ struct Shared {
     places: Arc<dyn Places>,
     format: Arc<dyn Format>,
     drives: Entity<Drives>,
-    delete: Option<DeleteHandler>,
     /// Where the last scans are kept.
     cache: Option<Cache>,
     tabs: Vec<WeakEntity<StorageTab>>,
@@ -125,10 +116,7 @@ impl Shared {
     }
 }
 
-/// Registers the Storage tab and its commands.
-///
-/// Call it after `bex_workbench::init` and after the crate that registers `files.delete` and `files.copy_path`: the tab
-/// has commands of its own on the same keys, and the last one that is registered gets a key first.
+/// Registers the Storage tab and its commands. Call it after `bex_workbench::init`.
 pub fn init(backends: &Backends, services: &Services, cx: &mut App) {
     let drives = cx.new(|_| Drives::new(services.places.clone()));
     cx.set_global(Shared {
@@ -136,7 +124,6 @@ pub fn init(backends: &Backends, services: &Services, cx: &mut App) {
         places: services.places.clone(),
         format: services.format.clone(),
         drives,
-        delete: None,
         cache: None,
         tabs: Vec::new(),
         by: SizeBy::default(),
@@ -172,21 +159,11 @@ pub fn init(backends: &Backends, services: &Services, cx: &mut App) {
     );
 }
 
-/// Sets what "Delete" does. It gets the items and whether the recycle bin is to be passed by.
-///
-/// Call [`items_deleted`] when they are gone; the tab doesn't guess whether the person said yes.
-pub fn set_delete_handler(
-    handler: impl Fn(Vec<SelectedItem>, bool, &mut Window, &mut App) + 'static,
-    cx: &mut App,
-) {
-    cx.global_mut::<Shared>().delete = Some(Rc::new(handler));
-}
-
 /// Keeps the last scan of a place in a folder of its own, so that a later visit shows the map at once and reads the drive
 /// again behind it. Without this every visit begins with an empty map.
 ///
 /// The folder is made when there is something to put in it. It holds at most eight files, 23 MB for a drive with 430,000
-/// files.
+/// files, and not more than 200 MB together unless one alone is larger.
 pub fn set_cache_folder(folder: PathBuf, cx: &mut App) {
     cx.global_mut::<Shared>().cache = Some(Cache::new(folder));
 }
@@ -222,16 +199,24 @@ pub fn parse_address(text: &str) -> Option<TabRequest> {
 }
 
 /// Items are gone. Their tiles go away in every Storage tab, and what is around them becomes that much smaller.
-pub fn items_deleted(items: &[Location], cx: &mut App) {
-    for tab in open_tabs(cx) {
-        tab.update(cx, |tab, cx| tab.items_deleted(items, cx));
+///
+/// Items that no Storage tab knows are fine. There can be any number of them: they are looked up on the threads of the
+/// scans. A `Vec` or an `Arc` is passed on as it is, a slice is copied.
+pub fn items_deleted(items: impl Into<Arc<[Location]>>, cx: &mut App) {
+    let tabs = open_tabs(cx);
+    if tabs.is_empty() {
+        return;
+    }
+    let items = items.into();
+    for tab in tabs {
+        tab.read(cx).items_deleted(items.clone());
     }
 }
 
 /// Something changed in these folders. Every Storage tab that knows them looks at them again, and only at them.
 pub fn folders_changed(folders: &[Location], cx: &mut App) {
     for tab in open_tabs(cx) {
-        tab.update(cx, |tab, _| tab.folders_changed(folders));
+        tab.read(cx).folders_changed(folders);
     }
 }
 
@@ -269,15 +254,6 @@ fn register_commands(cx: &mut App) {
             tab.is_some_and(|tab| ask(tab.read(cx)))
         }
     };
-    let delete = |scope: &CommandScope, cx: &App| {
-        let Some(tab) = scope.tab_as::<StorageTab>() else {
-            return Availability::Disabled;
-        };
-        if Shared::get(cx).delete.is_none() {
-            return Availability::Disabled;
-        }
-        tab.read(cx).can_delete()
-    };
     const HERE: &str = keymap::IN_STORAGE;
     let commands = [
         Command::new("storage.show", "Show in Storage", ShowInStorage)
@@ -307,26 +283,6 @@ fn register_commands(cx: &mut App) {
         Command::new("storage.open_location", "Open file location", OpenLocation)
             .icon(IconName::FolderOpen)
             .enabled(tab(|tab| tab.picked().is_some())),
-        // On the keys that `files.*` have in a list. The palette has those already.
-        Command::new("storage.copy_path", "Copy as path", CopyPath)
-            .enabled(tab(|tab| tab.picked().is_some()))
-            .key("ctrl-shift-c", HERE)
-            .internal(),
-        Command::new("storage.delete", "Delete", Delete)
-            .icon(IconName::Delete)
-            .enabled(delete)
-            .key("delete", HERE)
-            .key("ctrl-d", HERE)
-            .internal(),
-        Command::new(
-            "storage.delete_permanently",
-            "Delete permanently",
-            DeletePermanently,
-        )
-        .icon(IconName::Delete)
-        .enabled(delete)
-        .key("shift-delete", HERE)
-        .internal(),
     ];
     for command in commands {
         register_command(command, cx);

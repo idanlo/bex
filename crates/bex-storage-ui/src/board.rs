@@ -80,7 +80,7 @@ pub struct Row {
     /// The folder it is in.
     pub folder: SharedString,
     pub size_text: SharedString,
-    /// The other size, "60.0 GB", when it is worth knowing.
+    /// See [`Details::other_size`].
     pub other_size: Option<SharedString>,
     pub category: Category,
     /// Orders names the way Explorer does.
@@ -102,7 +102,7 @@ pub struct Details {
     pub size: SharedString,
     /// "11.9%".
     pub share: SharedString,
-    /// "Size 60.0 GB", when it takes much more or less room on the disk.
+    /// "Size 60.0 GB" beside the size on disk or "On disk 1.20 GB" beside the size, when the two are much different.
     pub other_size: Option<SharedString>,
     pub modified: Option<SharedString>,
 }
@@ -160,6 +160,8 @@ impl Board {
         };
         let (whole, whole_name) = match order.used {
             _ if !everything => (overview.size(), "what is shown".into()),
+            // What is in use says how much room the files take, not how many bytes they have.
+            Some(_) if show.by == SizeBy::Content => (total, "all files here".into()),
             Some(used) => (used, "used space".into()),
             None => (total, order.name.clone()),
         };
@@ -215,7 +217,7 @@ impl Board {
                 name: self.tree.display(node).into_owned().into(),
                 folder,
                 size_text: format.size(size).into(),
-                other_size: self.other_size(node).map(|bytes| format.size(bytes).into()),
+                other_size: self.other_size(node, format),
                 category,
                 key,
             });
@@ -314,16 +316,16 @@ impl Board {
         }
     }
 
-    /// The size that isn't shown, if it is much different.
-    fn other_size(&self, node: NodeId) -> Option<u64> {
+    /// The size that isn't shown, if it is much different. In S3 both are the same.
+    fn other_size(&self, node: NodeId, format: &dyn Format) -> Option<SharedString> {
         let usage = self.tree.usage(node);
-        // S3 has no size on disk.
-        let differ = usage.on_disk > 0 && text::sizes_differ(usage.size, usage.on_disk);
-        let other = match self.show.by {
-            SizeBy::OnDisk => usage.size,
-            SizeBy::Content => usage.on_disk,
-        };
-        differ.then_some(other)
+        text::sizes_differ(usage.size, usage.on_disk).then(|| {
+            match self.show.by {
+                SizeBy::OnDisk => format!("Size {}", format.size(usage.size)),
+                SizeBy::Content => format!("On disk {}", format.size(usage.on_disk)),
+            }
+            .into()
+        })
     }
 
     /// "11.9%" of what is shown.
@@ -334,21 +336,13 @@ impl Board {
     /// What there is to say about an item. Reads a few names of the tree and nothing else, so it is quick.
     pub fn details(&self, node: NodeId, size: u64, format: &dyn Format) -> Details {
         let folder = self.tree.parent(node).map(|folder| self.path_of(folder));
-        let other_size = self.other_size(node).map(|bytes| {
-            let size = format.size(bytes);
-            match self.show.by {
-                SizeBy::OnDisk => format!("Size {size}"),
-                SizeBy::Content => format!("Size on disk {size}"),
-            }
-            .into()
-        });
         let modified = self.tree.modified(node);
         Details {
             name: self.tree.display(node).into_owned().into(),
             folder: folder.unwrap_or_default(),
             size: format.size(size).into(),
             share: self.share(size).into(),
-            other_size,
+            other_size: self.other_size(node, format),
             // Of a folder it says when something was put in or taken out, which people take for something else.
             modified: (modified.is_known() && !self.tree.is_folder(node))
                 .then(|| format!("Modified {}", format.date_time(modified)).into()),

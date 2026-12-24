@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use bex_core::{Error, ErrorKind, entry::Time};
 use bex_platform::Format;
-use bex_scan::{Phase, Status};
+use bex_scan::{Phase, SizeBy, Status};
 
 const DAY: i64 = 86_400;
 
@@ -88,9 +88,15 @@ pub fn sizes_differ(size: u64, on_disk: u64) -> bool {
 }
 
 /// The line beside the headline: how far the scan is, or when it was. `is_update` when there was a complete scan before.
-pub fn facts(status: &Status, is_update: bool, now: Time, format: &dyn Format) -> String {
+pub fn facts(
+    status: &Status,
+    by: SizeBy,
+    is_update: bool,
+    now: Time,
+    format: &dyn Format,
+) -> String {
     let count = files(status.found.files, format);
-    let size = || format.size(status.found.on_disk.max(status.found.size));
+    let size = || format.size(by.of(status.found));
     match &status.phase {
         Phase::Scanning => format!("{count}, {} so far", size()),
         Phase::Updating => {
@@ -231,9 +237,12 @@ mod tests {
             took: Duration::from_millis(6_200),
             volume: None,
         };
-        let line = |status: &Status| facts(status, false, noon, format);
+        let on_disk = SizeBy::OnDisk;
+        let line = |status: &Status| facts(status, on_disk, false, noon, format);
         assert!(line(&status).starts_with("412,000 files, "));
-        assert!(line(&status).ends_with(" so far"));
+        assert!(line(&status).ends_with(" files, 4.00 GB so far"));
+        let content = facts(&status, SizeBy::Content, false, noon, format);
+        assert!(content.ends_with(" files, 5.00 GB so far"));
         status.phase = Phase::Stopped;
         assert_eq!(line(&status), "Stopped after 412,000 files.");
         status.phase = Phase::Done;
@@ -243,7 +252,7 @@ mod tests {
         status.started = earlier;
         assert!(line(&status).starts_with("Scanned yesterday at "));
         status.phase = Phase::Stopped;
-        let stopped = facts(&status, true, noon, format);
+        let stopped = facts(&status, on_disk, true, noon, format);
         assert!(stopped.starts_with("Scanned yesterday at "));
         assert!(stopped.ends_with(". The update was stopped."));
         status.phase = Phase::Updating;

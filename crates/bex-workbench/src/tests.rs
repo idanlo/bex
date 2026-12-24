@@ -245,6 +245,10 @@ impl TabItem for TestTab {
             end: vec![BarItem::labelled("preview.toggle")],
         }
     }
+    fn refusal(&self, command: &str, _: &App) -> Option<SharedString> {
+        let is_in_use = self.selected.as_deref() == Some("pagefile.sys");
+        (command == "files.delete" && is_in_use).then(|| "Windows uses this file.".into())
+    }
     fn status(&self, _: &App) -> Vec<StatusText> {
         vec![StatusText {
             id: "count".into(),
@@ -1388,6 +1392,34 @@ fn a_disabled_command_does_nothing_until_something_is_selected(cx: &mut TestAppC
     fixture.click("commands.delete");
     fixture.keys("delete");
     assert_eq!(fixture.current(|tab| tab.deleted), 2);
+}
+
+/// The command comes from one crate and the tab from another, which knows more about its items.
+#[gpui::test]
+fn a_tab_can_say_why_a_command_is_not_possible(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    let availability = |fixture: &mut Fixture, item: &str| {
+        fixture
+            .tab(0)
+            .update(&mut fixture.cx, |tab, cx| tab.select(item, cx));
+        fixture.settle();
+        fixture.keys("delete");
+        let workbench = fixture.workbench.clone();
+        fixture.cx.update(|window, cx| {
+            let scope = workbench.read(cx).command_scope(window, cx);
+            let delete = Command::find("files.delete", cx).expect("a command");
+            delete.availability(&scope, cx)
+        })
+    };
+    assert_eq!(
+        availability(&mut fixture, "pagefile.sys")
+            .reason()
+            .as_deref(),
+        Some("Windows uses this file.")
+    );
+    assert_eq!(fixture.current(|tab| tab.deleted), 0);
+    assert!(availability(&mut fixture, "report.pdf").is_enabled());
+    assert_eq!(fixture.current(|tab| tab.deleted), 1);
 }
 
 struct Noted {
