@@ -179,7 +179,9 @@ pub trait FastOps: Send + Sync {
 
     /// Does what needs an administrator, after Windows has asked for one. One question for all tasks.
     ///
-    /// `Err` with kind `Cancelled` if the person said no. Otherwise one result per task.
+    /// `Err` with kind `Cancelled` if the person said no. Otherwise one result per task: `Ok` only for what was done with
+    /// everything in it. `AccessDenied` is also what Windows didn't get to, because its question got no answer or because
+    /// something failed before.
     fn as_administrator(&self, owner: Owner, tasks: &[AdminTask]) -> Result<Vec<Result<()>>> {
         let _ = (owner, tasks);
         Err(Error::unsupported())

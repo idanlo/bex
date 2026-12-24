@@ -15,9 +15,11 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering::Relaxed},
     },
+    time::Duration,
 };
 
 use bex_core::error::Result;
+use parking_lot::Mutex;
 use windows::{
     Win32::{
         Foundation::*,
@@ -40,10 +42,10 @@ use windows::{
     core::{PCWSTR, Ref, implement, w},
 };
 
-use super::{drag_data, error, item_list, ole};
+use super::{drag_data, drag_picture, error, item_list, ole, shell::WindowsIcons};
 use crate::{
     Drag, DragDone, DragDrop, DragImage, DragState, DropAnswer, DropEffects, DropEvent,
-    DropHandler, DropTag, Owner, Registration, hdrop,
+    DropHandler, DropTag, Icons, Image, Owner, Registration, hdrop,
 };
 
 const FILES: u32 = CF_HDROP.0 as u32;
@@ -53,7 +55,7 @@ const SHOWING_TEXT: PCWSTR = w!("IsShowingText");
 /// OLE's drag and drop, on the main thread.
 pub struct WindowsDragDrop;
 
-fn window(owner: Owner) -> HWND {
+pub(super) fn window(owner: Owner) -> HWND {
     HWND(owner.0 as *mut c_void)
 }
 
@@ -110,10 +112,32 @@ impl DragDrop for WindowsDragDrop {
         // A message to a window of our own, because its procedure runs outside of everything GPUI does.
         let starter = ole::hidden_window(w!("BexStartDrag"), start_procedure, Some(HWND_MESSAGE))
             .map_err(error)?;
-        let start = Box::into_raw(Box::new(Start { owner, drag, done }));
+        // For one file of this computer Windows always draws the picture. Otherwise we may have to, with this icon.
+        let needs_icon =
+            drag.image.is_none() && (drag.items.len() != 1 || drag_picture::any_far(&drag.items));
+        let icon = Arc::new(Mutex::new(AwaitedIcon {
+            starter: Some(starter.0 as isize),
+            icon: None,
+        }));
+        let of = needs_icon.then(|| drag_picture::icon_of(&drag.items));
+        let start = Box::into_raw(Box::new(Start {
+            owner,
+            drag,
+            done,
+            icon: icon.clone(),
+        }));
         // SAFETY: the procedure takes the box back, once. If the message can't be posted, we do.
         unsafe {
             SetWindowLongPtrW(starter, GWLP_USERDATA, start as isize);
+            // The icon is nearly always there at once. If not, the drag starts without it: nobody waits here.
+            let most = ICON_WITHIN.as_millis() as u32;
+            if let Some(of) = of
+                && SetTimer(Some(starter), 1, most, None) != 0
+            {
+                let size = drag_picture::icon_size(owner);
+                WindowsIcons.icon(of, size, Box::new(move |found| icon.lock().arrives(found)));
+                return Ok(());
+            }
             if let Err(e) = PostMessageW(Some(starter), WM_START, WPARAM(0), LPARAM(0)) {
                 let _ = DestroyWindow(starter);
                 drop(Box::from_raw(start));
@@ -124,6 +148,18 @@ impl DragDrop for WindowsDragDrop {
     }
 
     fn drag(&self, owner: Owner, drag: &Drag) -> Result<DropEffects> {
+        self.drag_with_icon(owner, drag, None)
+    }
+}
+
+impl WindowsDragDrop {
+    /// `icon` is for the picture we draw where Windows has none.
+    fn drag_with_icon(
+        &self,
+        owner: Owner,
+        drag: &Drag,
+        icon: Option<&Image>,
+    ) -> Result<DropEffects> {
         let button = if drag.right_button {
             VK_RBUTTON
         } else {
@@ -140,12 +176,15 @@ impl DragDrop for WindowsDragDrop {
             let files = (!paths.is_empty()).then(|| hdrop::encode(&paths));
             let formats: Vec<_> = files.iter().map(|files| (FILES, &files[..])).collect();
             let data = drag_data::new(&formats, None)?;
-            if !paths.is_empty()
-                && let Some(names) = item_list::encode(&drag.items)
-            {
-                let _ = ole::set(&data, ole::format(CFSTR_SHELLIDLIST), &names);
+            let names = item_list::encode(&drag.items);
+            if let Some(names) = &names {
+                let _ = ole::set(&data, ole::format(CFSTR_SHELLIDLIST), names);
             }
-            if let Some(image) = &drag.image
+            // Windows draws what it has names for. It looks at the files for that, which can take long on a server.
+            let ours =
+                drag.image.is_none() && (names.is_none() || drag_picture::any_far(&drag.items));
+            let ours = ours.then(|| drag_picture::draw(owner, icon, drag.items.len()));
+            if let Some(image) = drag.image.as_ref().or(ours.as_ref())
                 && let Err(e) = show(image, &data)
             {
                 log::warn!("dragging without a picture: {}", error(e));
@@ -260,11 +299,36 @@ unsafe fn show(image: &DragImage, data: &IDataObject) -> windows::core::Result<(
 
 const WM_START: u32 = WM_APP;
 
-/// A drag that starts when the message about it arrives.
+/// How long a drag waits for the icon in its picture. Nobody notices this much, and a busy PC is done by then.
+const ICON_WITHIN: Duration = Duration::from_millis(100);
+
+/// A drag that starts when the message about it arrives, or a timer that was set for it.
 struct Start {
     owner: Owner,
     drag: Drag,
     done: DragDone,
+    icon: Arc<Mutex<AwaitedIcon>>,
+}
+
+/// An icon that another thread looks up, and the window that waits for it.
+struct AwaitedIcon {
+    /// `None` once the window has gone. Its handle may be another window's then.
+    starter: Option<isize>,
+    icon: Option<Arc<Image>>,
+}
+
+impl AwaitedIcon {
+    /// Runs on the thread of the icons, with the lock held: the window is there as long as that is.
+    fn arrives(&mut self, icon: Result<Arc<Image>>) {
+        self.icon = icon
+            .inspect_err(|e| log::debug!("dragging without an icon: {e}"))
+            .ok();
+        if let Some(starter) = self.starter {
+            let starter = HWND(starter as *mut c_void);
+            // SAFETY: only posts. If that fails, there is still the timer.
+            let _ = unsafe { PostMessageW(Some(starter), WM_START, WPARAM(0), LPARAM(0)) };
+        }
+    }
 }
 
 unsafe extern "system" fn start_procedure(
@@ -273,20 +337,30 @@ unsafe extern "system" fn start_procedure(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if message != WM_START {
+    if message != WM_START && message != WM_TIMER {
         // SAFETY: passes on what came.
         return unsafe { DefWindowProcW(starter, message, wparam, lparam) };
     }
     // SAFETY: `start_drag` put a box there, and taking it leaves nothing for a second time.
     let start = unsafe {
         let start = SetWindowLongPtrW(starter, GWLP_USERDATA, 0) as *mut Start;
+        let start = (!start.is_null()).then(|| Box::from_raw(start));
+        if let Some(start) = &start {
+            start.icon.lock().starter = None;
+        }
         let _ = DestroyWindow(starter);
-        (!start.is_null()).then(|| Box::from_raw(start))
+        start
     };
     if let Some(start) = start {
-        let Start { owner, drag, done } = *start;
+        let Start {
+            owner,
+            drag,
+            done,
+            icon,
+        } = *start;
+        let icon = icon.lock().icon.take();
         // A panic must not leave a window procedure: that would end the process.
-        let run = || done(WindowsDragDrop.drag(owner, &drag));
+        let run = || done(WindowsDragDrop.drag_with_icon(owner, &drag, icon.as_deref()));
         if catch_unwind(AssertUnwindSafe(run)).is_err() {
             log::error!("the end of a drag panicked"); // the panic hook has logged the details
         }
