@@ -9,8 +9,9 @@
 //! A page in Downloads is hostile until proven otherwise, and Bex opens no connection that nobody asked for. So:
 //!
 //! - The page is not loaded from the disk but handed over at a made-up address, [`ORIGIN`]. Every request the page makes
-//!   comes to [`answer`], which has the page itself and nothing else. The rest gets a 403 before it leaves the process.
-//! - The page comes with a content security policy that allows inline styles and pictures inside the page, and no more.
+//!   comes to [`answer`], which has the page itself, and then to [`beside`], which has the style sheets, pictures and
+//!   fonts in the folder of the page. The rest gets a 403 before it leaves the process.
+//! - The page comes with a content security policy that allows those and what is inside the page, and no more.
 //! - Scripts are off. New windows, downloads, permissions, passwords, file dialogs and other programs' links are refused.
 //! - The page is navigated to once, by us. A link, a form or a refresh that would load anything is refused, also when it is
 //!   the page's own address: a page that refreshes itself every moment would keep a core busy.
@@ -27,6 +28,8 @@ use std::{
         mpsc,
     },
 };
+
+use super::beside;
 
 use crate::web::{Said, Scroll, Spot};
 use webview2_com::{
@@ -66,8 +69,8 @@ const KEYBOARD: usize = 1;
 const LOOK_EVERY: u32 = 20;
 const LOOKS: u8 = 15;
 
-const POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; \
-     media-src data:; form-action 'none'; base-uri 'none'; frame-src 'none'";
+const POLICY: &str = "default-src 'none'; style-src 'unsafe-inline' 'self'; img-src data: 'self'; \
+     font-src data: 'self'; media-src data:; form-action 'none'; base-uri 'none'; frame-src 'none'";
 
 /// Everything that a browser does on its own over the network, switched off. The resolver is the last net: a request
 /// that all the rest has missed finds no address. Its look for windows that cover the page is off as well: Bex says when
@@ -302,6 +305,7 @@ fn run(owner: isize, told: &AtomicIsize, orders: mpsc::Receiver<Order>, say: Say
         told.store(0, Ordering::SeqCst);
         give_keyboard_back(&web);
         WEB.set(None);
+        beside::end();
         let state = std::mem::replace(&mut web.borrow_mut().state, State::Off);
         if let State::On(controller, _) = state {
             controller.Close().ok();
@@ -344,6 +348,10 @@ unsafe extern "system" fn window_procedure(
             if let Some(web) = web {
                 look_for_keyboard(&web);
             }
+            LRESULT(0)
+        }
+        beside::READ => {
+            beside::answer();
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -534,6 +542,23 @@ fn answer(page: Option<&Page>, address: &str) -> Option<Arc<[u8]>> {
         .map(|page| page.bytes.clone())
 }
 
+/// Asks [`beside`] for what is not the page itself. Returns `false` if the page can't have it.
+fn from_folder(
+    web: &Rc<RefCell<Web>>,
+    args: &ICoreWebView2WebResourceRequestedEventArgs,
+    makes: &ICoreWebView2Environment,
+    address: &str,
+) -> Result<bool> {
+    let Some(rest) = address.strip_prefix(ORIGIN) else {
+        return Ok(false);
+    };
+    let (owner, host) = {
+        let web = web.borrow();
+        (web.owner, web.host)
+    };
+    beside::take(args, makes, rest, owner, host)
+}
+
 fn lock_down(
     web: &Rc<RefCell<Web>>,
     environment: &ICoreWebView2Environment,
@@ -589,6 +614,7 @@ fn lock_down(
                         );
                         makes.CreateWebResourceResponse(&body, 200, w!("OK"), &HSTRING::from(headers))?
                     }
+                    None if from_folder(&this, &args, &makes, &address)? => return Ok(()),
                     None => {
                         log::debug!("the page asked for something else, which was refused");
                         makes.CreateWebResourceResponse(None, 403, w!("Blocked"), w!(""))?

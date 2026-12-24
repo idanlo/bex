@@ -120,6 +120,15 @@ impl Kind {
     pub fn is_framed(self) -> bool {
         matches!(self, Self::Picture | Self::Pages)
     }
+
+    /// Something to read from the first line to the last. PageDown and End are for it and not for the list, also when all
+    /// of it fits: how long it is, is known only after it was drawn.
+    pub fn is_document(self) -> bool {
+        matches!(
+            self,
+            Self::Pages | Self::Text | Self::Blocks | Self::Table | Self::Tree
+        )
+    }
 }
 
 /// Draws what the session of a window has, and knows how far it is scrolled.

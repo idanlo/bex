@@ -37,6 +37,7 @@
 //! | `pane`, `quick_look` | The two frames: header, facts, footer, keys |
 //! | `stage` | What is between them: one file for every kind of content |
 //! | `web` | The browser control for HTML, on a thread of its own |
+//! | `beside` | The style sheets, pictures and fonts that a page has in its folder |
 //! | [`demo`] | `bex.exe --preview <folder>`, a window to try all of it |
 //!
 //! Ownership and boundaries: see `docs/architecture.md`, section 3.
@@ -44,6 +45,11 @@
 #![warn(missing_docs)]
 
 mod actions;
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "only the browser control asks")
+)]
+mod beside;
 pub mod demo;
 mod pane;
 mod previews;

@@ -461,6 +461,11 @@ impl Stage {
                     dark,
                     takes_keyboard,
                 };
+                #[cfg(windows)]
+                {
+                    let previews = previews.read(cx);
+                    crate::win::beside::set_page(previews.web.owner(), previews.shown_file());
+                }
                 previews.update(cx, |previews, cx| previews.web.show(&doc, spot, cx));
                 // For Windows the page is a window with a keyboard of its own.
                 window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {

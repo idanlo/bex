@@ -402,13 +402,14 @@ impl Previews {
         self.stages.get(&self.leader())?.upgrade()
     }
 
-    /// The box that a picture has in one place, in device pixels.
-    pub(crate) fn set_box(&mut self, place: Place, px: (u16, u16)) {
+    /// The box that a picture has in one place, in device pixels. Returns whether it is another one than before.
+    pub(crate) fn set_box(&mut self, place: Place, px: (u16, u16)) -> bool {
         let before = self.boxes.insert(place, px);
         if before != Some(px) && self.leader() == place {
             // Until now it was a guess. After that the size changes while an edge is dragged.
             self.resize(before.is_none());
         }
+        before != Some(px)
     }
 
     pub(crate) fn box_of(&self, place: Place) -> (u16, u16) {
@@ -747,6 +748,12 @@ impl Previews {
             _ => {}
         }
         facts
+    }
+
+    /// The file whose content is shown, if it is on a disk.
+    #[cfg(windows)]
+    pub(crate) fn shown_file(&self) -> Option<&bex_core::LocalPath> {
+        self.view().preview_of?.location.local()
     }
 
     /// What kind of content there is now.
