@@ -16,8 +16,8 @@ use super::{
 use crate::api::{ByteSource, Cancel, Fail};
 
 /// Unpacked size at which a part is a trap and not a document.
-pub const LARGEST_PART: u64 = 512 << 20;
-/// The same for the small parts beside the main one, which are kept in memory.
+const LARGEST_PART: u64 = 512 << 20;
+/// The same for the small parts beside the main one, which are kept in memory, as they are or as what is in them.
 const LARGEST_SMALL_PART: u64 = 64 << 20;
 
 pub struct Package {
@@ -83,10 +83,23 @@ impl Package {
         Ok(Some(part.take(most)))
     }
 
-    /// A part to read as XML.
+    /// The part with the content, to read as XML. Whoever reads it has a limit of its own for what it keeps.
+    pub fn main_xml(&mut self, name: &str) -> Result<Option<Xml<BufReader<impl Read>>>, Fail> {
+        self.xml_up_to(name, LARGEST_PART)
+    }
+
+    /// A smaller part to read as XML.
     pub fn xml(&mut self, name: &str) -> Result<Option<Xml<BufReader<impl Read>>>, Fail> {
+        self.xml_up_to(name, LARGEST_SMALL_PART)
+    }
+
+    fn xml_up_to(
+        &mut self,
+        name: &str,
+        most: u64,
+    ) -> Result<Option<Xml<BufReader<impl Read>>>, Fail> {
         let cancel = self.cancel.clone();
-        let part = self.part(name, LARGEST_PART)?;
+        let part = self.part(name, most)?;
         Ok(part.map(|part| Xml::new(BufReader::with_capacity(32 << 10, part), &cancel)))
     }
 
