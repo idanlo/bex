@@ -833,6 +833,10 @@ impl Client {
                         _comes_back = Some(ComesBack::after(certificate.clone()));
                         continue;
                     }
+                    if call.stop.is_set() {
+                        // Somebody went elsewhere before it was decided, so nobody has refused anything yet.
+                        return Err(Problem::Cancelled.into());
+                    }
                 }
                 *self.refused.lock() = Some(certificate.clone());
             }

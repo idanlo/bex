@@ -78,7 +78,7 @@ impl DataFolder {
     pub fn store<T: Document>(&self) -> Store<T> {
         let path = self.path.join(T::FILE);
         let stamp = stamp(&path); // before reading: if it changes in between, it is read again
-        let (value, writable) = load::<T>(&path);
+        let (value, unread) = load::<T>(&path);
         let value = Arc::new(value);
         let state = Mutex::new(Saved {
             value: value.clone(),
@@ -87,7 +87,9 @@ impl DataFolder {
         });
         Store(Arc::new(Shared {
             path,
-            writable,
+            // It is still there, and may be fine. Better to lose the changes of this run than what is in it.
+            writable: !matches!(unread, Some(Unread::StillAt(_))),
+            unread,
             state,
             on_disk: Mutex::new(OnDisk { stamp, value }),
             writer: self.writer.clone(),
@@ -129,9 +131,19 @@ impl<T> Clone for Store<T> {
     }
 }
 
+/// What became of a file that is there, and of which nothing could be read. See [`Store::unread`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unread {
+    /// It is damaged, and was moved here. What is changed from now on goes into a new one.
+    MovedTo(PathBuf),
+    /// It is where it was. Nothing is written over it, so changes are gone when Bex ends.
+    StillAt(PathBuf),
+}
+
 struct Shared<T> {
     path: PathBuf,
     writable: bool,
+    unread: Option<Unread>,
     state: Mutex<Saved<T>>,
     /// Locked while writing, so that `flush` and the writer thread don't meet. Before `state`, if both are needed.
     on_disk: Mutex<OnDisk<T>>,
@@ -160,6 +172,7 @@ impl<T: Document> Store<T> {
         Self(Arc::new(Shared {
             path: PathBuf::new(),
             writable: false,
+            unread: None,
             state: Mutex::new(Saved {
                 value: value.clone(),
                 unsaved: false,
@@ -168,6 +181,12 @@ impl<T: Document> Store<T> {
             on_disk: Mutex::new(OnDisk { stamp: None, value }),
             writer: Worker::new("bex-settings"),
         }))
+    }
+
+    /// Why this began with defaults although there is a file: nothing in it could be read. `None` also for one of which
+    /// only some values made no sense.
+    pub fn unread(&self) -> Option<&Unread> {
+        self.0.unread.as_ref()
     }
 
     /// The values now. Cheap.
@@ -359,18 +378,17 @@ pub(crate) fn good<T: DeserializeOwned>(item: Value) -> Option<T> {
     read.ok()
 }
 
-/// The content of a file, and whether it may be written.
-fn load<T: Document>(path: &Path) -> (T, bool) {
+/// The content of a file, or defaults and what became of it.
+fn load<T: Document>(path: &Path) -> (T, Option<Unread>) {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return (T::default(), true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return (T::default(), None),
         Err(e) => {
-            // It is there, and may be fine. Better to lose the changes of this run than what is in it.
             log::error!(
                 "can't read {}, so changes won't be saved: {e}",
                 path.display()
             );
-            return (T::default(), false);
+            return (T::default(), Some(Unread::StillAt(path.into())));
         }
     };
     let aside = path.with_extension("corrupt.json");
@@ -382,7 +400,7 @@ fn load<T: Document>(path: &Path) -> (T, bool) {
         if SKIPPED.get() {
             keep_copy(path, &aside);
         }
-        return (value, true);
+        return (value, None);
     }
     match serde_json::from_slice::<Value>(bytes) {
         Ok(Value::Object(values)) => {
@@ -393,7 +411,7 @@ fn load<T: Document>(path: &Path) -> (T, bool) {
                 bad.join(", ")
             );
             keep_copy(path, &aside);
-            (value, true)
+            (value, None)
         }
         result => {
             let why = result
@@ -404,9 +422,10 @@ fn load<T: Document>(path: &Path) -> (T, bool) {
                 path.display()
             );
             if let Err(e) = fs::rename(path, &aside) {
-                log::error!("can't move it aside either: {e}");
+                log::error!("can't move it aside either, so changes won't be saved: {e}");
+                return (T::default(), Some(Unread::StillAt(path.into())));
             }
-            (T::default(), true)
+            (T::default(), Some(Unread::MovedTo(aside)))
         }
     }
 }
@@ -603,10 +622,32 @@ mod tests {
             assert_eq!(*store.get(), Test::default());
             assert_eq!(folder.read("test.corrupt.json").as_deref(), Some(text));
             assert_eq!(folder.read("test.json"), None);
+            let aside = folder.data().path().join("test.corrupt.json");
+            assert_eq!(store.unread(), Some(&Unread::MovedTo(aside)));
             store.update(|t| t.number = 1);
             store.flush();
             assert!(folder.read("test.json").is_some());
+            // Said once: the next start finds a good file.
+            assert_eq!(folder.data().store::<Test>().unread(), None);
         }
+    }
+
+    #[test]
+    fn a_damaged_file_that_cannot_be_moved_is_not_written_over() {
+        let folder = Folder::new();
+        folder.write("{ \"number\": 9, ");
+        // Something is in the way.
+        fs::create_dir_all(folder.data().path().join("test.corrupt.json/x")).unwrap();
+        let store = folder.data().store::<Test>();
+        let path = folder.data().path().join("test.json");
+        assert_eq!(store.unread(), Some(&Unread::StillAt(path)));
+        store.update(|t| t.number = 1);
+        store.flush();
+        assert_eq!(store.get().number, 1);
+        assert_eq!(
+            folder.read("test.json").as_deref(),
+            Some("{ \"number\": 9, ")
+        );
     }
 
     #[test]
@@ -625,6 +666,7 @@ mod tests {
             },
         };
         assert_eq!(*got, want);
+        assert_eq!(folder.data().store::<Test>().unread(), None);
         assert_eq!(folder.read("test.corrupt.json").as_deref(), Some(text));
 
         // Also when that was the only problem.
@@ -639,6 +681,7 @@ mod tests {
         let folder = Folder::new();
         fs::create_dir_all(folder.data().path().join("test.json")).unwrap(); // reading a folder fails
         let store = folder.data().store::<Test>();
+        assert!(matches!(store.unread(), Some(Unread::StillAt(_))));
         store.update(|t| t.number = 1);
         store.flush();
         assert_eq!(store.get().number, 1);
