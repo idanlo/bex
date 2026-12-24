@@ -1,15 +1,73 @@
 #!/usr/bin/env bash
-# Builds the benchmark kit and puts it together: BexBench.exe, the files to double click, README.txt and Method.txt.
+# Builds the benchmark kit and puts it together: BexBench.exe with the bex.exe that belongs to it, the files to double
+# click, README.txt and Method.html. Everything is checked before the zip is made.
 #
-#   tools/bench-kit           both kits: ~/.cache/bex/bench/BexBench-x64/ with a zip beside it, for real PCs,
-#                             and ~/.cache/bex/bench/BexBench-arm64/ for the test VMs
-#   tools/bench-kit x64       one of them (or arm64)
-#   tools/bench-kit --pack    only the texts and the zips again, around the programs that are there
+#   tools/bench-kit x64 --bex ~/.cache/bex/ship/Bex-<version>-x64/bex.exe      the kit for real PCs
+#   tools/bench-kit arm64 --bex ~/.cache/bex/out/<stage>/bex.exe               the one for the test VMs
+#   tools/bench-kit --pack x64 --bex ...       only the texts and the zip again, around the BexBench.exe that is there
 #
-# bex.exe is not in it: the person puts the one they have into the folder.
+# Out come ~/.cache/bex/bench/BexBench-<version>-<x64|arm64>/, the zip beside it, and a file with the SHA-256 sums.
+# Copying, deleting and zips are measured with the engine inside BexBench.exe. So bex.exe must have the version of this
+# checkout and must be built from the same engine crates; its commit is read from its version resource, or from
+# BUILD.txt beside it, or given with --commit.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 SOURCE="crates/bex-bench/kit"
+PACK=""; KIND=""; BEX=""; COMMIT=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --pack) PACK=1; shift ;;
+    --bex) BEX="$2"; shift 2 ;;
+    --commit) COMMIT="$2"; shift 2 ;;
+    x64|arm64) KIND="$1"; shift ;;
+    *) echo "bench-kit: unknown word $1" >&2; exit 2 ;;
+  esac
+done
+[ -n "$KIND" ] && [ -n "$BEX" ] || { sed -n '2,12s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+[ -f "$BEX" ] || { echo "bench-kit: there is no $BEX" >&2; exit 1; }
+VERSION="$(cargo pkgid --offline -p bex-bench | sed 's/.*[@#]//')"
+
+# What bex.exe is: "<version of the file>|<version and build as Properties, Details says it>".
+SAYS="$(python3 -I - "$BEX" "$KIND" <<'WHAT'
+import struct, sys
+data = open(sys.argv[1], 'rb').read()
+pe = struct.unpack_from('<I', data, 0x3c)[0]
+machine = struct.unpack_from('<H', data, pe + 4)[0]
+if machine != {'x64': 0x8664, 'arm64': 0xaa64}[sys.argv[2]]:
+    sys.exit(f'bench-kit: bex.exe is not for {sys.argv[2]} (it says {machine:#x})')
+at = data.find(struct.pack('<I', 0xfeef04bd))
+if at < 0:
+    sys.exit('bench-kit: bex.exe does not say its version')
+high, low = struct.unpack_from('<II', data, at + 8)
+name = 'ProductVersion'.encode('utf-16le') + b'\0\0'
+text = data.index(name, at) + len(name)
+text = data[text:text + 400].decode('utf-16le', 'replace').lstrip('\0').split('\0')[0]
+print(f'{high >> 16}.{high & 0xffff}.{low >> 16}|{text}')
+WHAT
+)"
+[ "${SAYS%%|*}" = "$VERSION" ] || { echo "bench-kit: bex.exe is ${SAYS%%|*}, and this checkout is $VERSION" >&2; exit 1; }
+BUILD="$(printf '%s' "${SAYS#*|}" | sed -n 's/.*build //p')"
+[ -n "$COMMIT" ] || COMMIT="${BUILD%%,*}"
+[ -n "$COMMIT" ] || COMMIT="$(sed -n 's/^commit=//p' "$(dirname "$BEX")/BUILD.txt" 2>/dev/null || true)"
+[ -n "$COMMIT" ] || { echo "bench-kit: of which commit is this bex.exe? Give it with --commit" >&2; exit 1; }
+[ -n "$BUILD" ] || BUILD="$COMMIT"
+# Everything the engines are made of. A difference would put two versions on one page without a warning.
+ENGINES="$(cargo tree --offline --locked -p bex-ops -p bex-archive -p bex-platform --target x86_64-pc-windows-msvc -e normal,build \
+  --prefix none -f '{p}' | sed -n 's/^\(bex-[a-z0-9-]*\) .*/crates\/\1/p' | sort -u)"
+# shellcheck disable=SC2086 # a list of folders without spaces
+git diff --quiet "$COMMIT" -- $ENGINES Cargo.lock \
+  || { echo "bench-kit: bex.exe is of $COMMIT, and the engines have changed since then:" >&2
+       git diff --stat "$COMMIT" -- $ENGINES Cargo.lock >&2; exit 1; }
+# Is it the file that people get?
+FOLDER="$(cd "$(dirname "$BEX")" && pwd)"
+if [ -f "$FOLDER.zip" ]; then
+  [ "$(unzip -p "$FOLDER.zip" bex.exe | shasum -a 256 | cut -d' ' -f1)" = "$(shasum -a 256 < "$BEX" | cut -d' ' -f1)" ] \
+    || { echo "bench-kit: the bex.exe in $FOLDER.zip is another one" >&2; exit 1; }
+  PACKAGE="$(basename "$FOLDER").zip"
+else
+  PACKAGE="the test build of commit $COMMIT"
+fi
+
 # The results name the commit, because the kit has Bex's engine for copying and zips inside.
 BEX_BENCH_COMMIT="$(git rev-parse --short=12 HEAD)"
 [ -z "$(git status --porcelain -uno)" ] || BEX_BENCH_COMMIT="$BEX_BENCH_COMMIT with changes"
@@ -21,38 +79,45 @@ crates_of() {
 }
 OTHERS="$(comm -23 <(crates_of -p bex-bench) <(crates_of -p bex-app -p bex-cli) | grep -v '^bex-bench ' || true)"
 [ -z "$OTHERS" ] || { printf 'bench-kit: not in %s:\n%s\n' "$NOTICES" "$OTHERS" >&2; exit 1; }
-PACK=""
-if [ "${1:-}" = --pack ]; then PACK=1; shift; fi
-for KIND in ${1:-x64 arm64}; do
-  TO="$HOME/.cache/bex/bench/BexBench-$KIND"
-  if [ -n "$PACK" ]; then
-    [ -f "$TO/BexBench.exe" ] || { echo "bench-kit: no program in $TO yet" >&2; exit 1; }
-  elif [ "$KIND" = x64 ]; then
-    # Without this the exe names the folders of whoever built it.
-    CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="--remap-path-prefix=$HOME=/b" \
-      tools/build-win --release --x64 --stage bench-x64 -p bex-bench
-  else
-    # The same flags would compile everything below it once more, and this one never leaves this Mac.
-    tools/build-win --release --stage bench-arm64 -p bex-bench
-  fi
-  mkdir -p "$TO"
-  [ -n "$PACK" ] || cp "$HOME/.cache/bex/out/bench-$KIND/BexBench.exe" "$TO/"
-  # Windows' own line ends, for the Command Prompt and for old editors.
-  for FILE in "Run benchmark.cmd" "Quick look.cmd" README.txt; do
-    sed 's/$/\r/' "$SOURCE/$FILE" > "$TO/$FILE"
-  done
-  sed 's/$/\r/' docs/testing/benchmark.md > "$TO/Method.txt"
-  sed 's/$/\r/' "$NOTICES" > "$TO/Third-party notices.txt"
-  if [ "$KIND" = x64 ]; then
-    python3 -I - "$TO/BexBench.exe" "$HOME" <<'CHECK'
-import os, re, struct, sys
-data = open(sys.argv[1], 'rb').read()
-low = data.lower()
-for word in (sys.argv[2], os.path.basename(sys.argv[2])):
-    if low.count(word.lower().encode()) + low.count(word.lower().encode('utf-16le')):
-        sys.exit(f'bench-kit: "{word}" is inside BexBench.exe')
-# The DLLs it needs: all of them parts of Windows, and none of them a C runtime.
+
+NAME="BexBench-$VERSION-$KIND"
+TO="$HOME/.cache/bex/bench/$NAME"
+if [ -n "$PACK" ]; then
+  [ -f "$TO/BexBench.exe" ] || { echo "bench-kit: no program in $TO yet" >&2; exit 1; }
+elif [ "$KIND" = x64 ]; then
+  # Without this the exe names the folders of whoever built it.
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="--remap-path-prefix=$HOME=/b" \
+    tools/build-win --release --x64 --stage bench-x64 -p bex-bench
+else
+  # The same flags would compile everything below it once more, and this one never leaves this Mac.
+  tools/build-win --release --stage bench-arm64 -p bex-bench
+fi
+mkdir -p "$TO"
+[ -n "$PACK" ] || cp "$HOME/.cache/bex/out/bench-$KIND/BexBench.exe" "$TO/"
+cp "$BEX" "$TO/bex.exe"
+chmod 644 "$TO/BexBench.exe" "$TO/bex.exe"
+sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
+# Windows' own line ends, for the Command Prompt and for old editors.
+for FILE in "Run benchmark.cmd" "Quick look.cmd" README.txt; do
+  sed -e "s/@VERSION@/$VERSION/g" -e "s/@BUILD@/$BUILD/g" -e "s/@PACKAGE@/$PACKAGE/g" \
+    -e "s/@KITSHA@/$(sha "$TO/BexBench.exe")/g" -e "s/@SHA@/$(sha "$TO/bex.exe")/g" -e 's/$/\r/' "$SOURCE/$FILE" > "$TO/$FILE"
+done
+cargo run --quiet --locked -p bex-bench -- --method "$TO/Method.html"
+sed 's/$/\r/' "$NOTICES" > "$TO/Third-party notices.txt"
+python3 -I tools/check-imports "$TO/BexBench.exe" "$TO/bex.exe"
+python3 -I - "$TO" "$KIND" "$VERSION" "$HOME" <<'CHECK'
+import hashlib, os, re, struct, sys, tempfile, zipfile
+folder, kind, version, home = sys.argv[1:]
+data = open(os.path.join(folder, 'BexBench.exe'), 'rb').read()
+if f'BexBench {version}'.encode() not in data:
+    sys.exit(f'bench-kit: BexBench.exe is not {version}. Leave out --pack')
 pe = struct.unpack_from('<I', data, 0x3c)[0]
+if kind == 'x64':
+    low = data.lower()
+    for word in (home, os.path.basename(home)):
+        if low.count(word.lower().encode()) + low.count(word.lower().encode('utf-16le')):
+            sys.exit(f'bench-kit: "{word}" is inside BexBench.exe')
+# The DLLs it needs: all of them parts of Windows, and none of them a C runtime.
 count, size = struct.unpack_from('<H', data, pe + 6)[0], struct.unpack_from('<H', data, pe + 20)[0]
 parts = [struct.unpack_from('<8sIIII', data, pe + 24 + size + 40 * i) for i in range(count)]
 def at(rva):
@@ -66,9 +131,28 @@ while struct.unpack_from('<I', data, entry + 12)[0]:
 print('imports', ' '.join(sorted(dlls)))
 if any(re.match('vcruntime|msvcp|ucrtbase|api-ms-win-crt', dll) for dll in dlls):
     sys.exit('bench-kit: it needs a C runtime that a PC may not have')
+names = ['BexBench.exe', 'bex.exe', 'Run benchmark.cmd', 'Quick look.cmd', 'README.txt', 'Method.html',
+         'Third-party notices.txt']
+strange = set(os.listdir(folder)) - set(names)
+if strange:
+    sys.exit(f'bench-kit: what is this in the folder? {strange}')
+for text in ('README.txt', 'Method.html'):
+    words = open(os.path.join(folder, text), encoding='utf-8').read()
+    if re.search('@[A-Z]+@', words) or os.path.basename(home) in words:
+        sys.exit(f'bench-kit: {text} has a gap or a name in it')
+# The files at the top, so that "Extract All" gives one folder with the programs in it.
+target = folder + '.zip'
+with zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+    for one in names:
+        z.write(os.path.join(folder, one), one)
+sha = lambda path: hashlib.sha256(open(path, 'rb').read()).hexdigest()
+with tempfile.TemporaryDirectory() as out:
+    zipfile.ZipFile(target).extractall(out)
+    for one in names:
+        if sha(os.path.join(out, one)) != sha(os.path.join(folder, one)):
+            sys.exit(f'bench-kit: {one} came out of the zip changed')
 CHECK
-  fi
-  (cd "$(dirname "$TO")" && rm -f "BexBench-$KIND.zip" && zip -qrX "BexBench-$KIND.zip" "BexBench-$KIND" -x '*/bex.exe' '*/results/*')
-  (cd "$(dirname "$TO")" && shasum -a 256 "BexBench-$KIND.zip" "BexBench-$KIND/BexBench.exe" | tee "BexBench-$KIND.sha256")
-  echo "$TO"
-done
+cd "$(dirname "$TO")"
+shasum -a 256 "$NAME.zip" "$NAME/BexBench.exe" "$NAME/bex.exe" | tee "$NAME.sha256"
+echo "$TO"
+echo "bex.exe is $VERSION, build $BUILD, from $PACKAGE. BexBench.exe is $VERSION, commit $BEX_BENCH_COMMIT."

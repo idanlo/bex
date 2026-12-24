@@ -8,7 +8,7 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        Foundation::{COLORREF, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::{
             Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
             Gdi::{
@@ -22,13 +22,16 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI},
+            Input::KeyboardAndMouse::{
+                GetAsyncKeyState, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, VK_C, VK_CONTROL,
+            },
             WindowsAndMessaging::*,
         },
     },
-    core::{BOOL, w},
+    core::{BOOL, PCWSTR, w},
 };
 
-use super::{input, screen::Area};
+use super::{facts, input, screen::Area};
 use crate::{Fail, stop};
 
 /// A window. Handles are numbers: they can go to other threads.
@@ -226,6 +229,27 @@ pub fn open_in_explorer() -> usize {
         .count()
 }
 
+/// The mark that this kit has opened windows of File Explorer since Explorer started. It is on the window of the desktop,
+/// which belongs to the process that keeps memory of all of them, so the mark goes when the process does: with a
+/// restart of the PC, and also when only Explorer was started anew. It is in memory only.
+const MARK: PCWSTR = w!("BexBench has opened windows here");
+
+pub fn leave_mark() {
+    // SAFETY: only handles, and a number in the place of one. Without the mark the next run says less, and that is all.
+    let _ = unsafe {
+        SetPropW(
+            GetShellWindow(),
+            MARK,
+            Some(HANDLE(std::ptr::dangling_mut())),
+        )
+    };
+}
+
+pub fn has_mark() -> bool {
+    // SAFETY: only handles.
+    !unsafe { GetPropW(GetShellWindow(), MARK) }.0.is_null()
+}
+
 /// The windows a person sees as windows: visible, not hidden by Windows, and not tiny.
 pub fn all() -> Vec<Window> {
     let mut all = Vec::<Window>::new();
@@ -347,6 +371,9 @@ impl Sheet {
                     Some(module.into()),
                     None,
                 );
+                if let Ok(window) = &window {
+                    listen_for_ctrl_c(*window);
+                }
                 let _ = tell.send(window.as_ref().map(|w| w.0 as isize).unwrap_or(0));
                 let mut message = MSG::default();
                 while GetMessageW(&mut message, None, 0, 0).as_bool() {
@@ -381,6 +408,21 @@ impl Drop for Sheet {
         let _ = unsafe { PostMessageW(Some(self.window.raw()), WM_APP, WPARAM(0), LPARAM(0)) };
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
+        }
+    }
+}
+
+/// Ctrl+C, whichever window has the keyboard. The console alone is not enough: a person clicks it and presses the keys,
+/// and if the kit has just brought the next measured window to the front, that one gets them and the run goes on.
+fn listen_for_ctrl_c(window: HWND) {
+    // SAFETY: only a handle of this thread and numbers. Windows forgets both when the window is destroyed.
+    unsafe {
+        let keys = MOD_CONTROL | MOD_NOREPEAT;
+        let is_ours = !super::pretends("keys taken")
+            && RegisterHotKey(Some(window), 1, keys, u32::from(VK_C.0)).is_ok();
+        if !is_ours {
+            // Another program has these keys. Then the kit looks at the keyboard itself.
+            SetTimer(Some(window), 1, 20, None);
         }
     }
 }
@@ -436,6 +478,17 @@ unsafe extern "system" fn sheet(window: HWND, message: u32, w: WPARAM, l: LPARAM
                 SelectObject(dc, old);
                 let _ = DeleteObject(font.into());
                 let _ = EndPaint(window, &paint);
+                LRESULT(0)
+            }
+            WM_HOTKEY => {
+                facts::stop_now();
+                LRESULT(0)
+            }
+            WM_TIMER => {
+                let is_down = |key: u16| GetAsyncKeyState(i32::from(key)) < 0;
+                if is_down(VK_CONTROL.0) && is_down(VK_C.0) {
+                    facts::stop_now();
+                }
                 LRESULT(0)
             }
             WM_ERASEBKGND => LRESULT(1),

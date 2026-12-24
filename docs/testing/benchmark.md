@@ -1,8 +1,7 @@
 # How the Bex benchmark measures
 
 This page belongs to the numbers of `BexBench` and is published with them. It says what is measured, from which moment to
-which moment, what the numbers can and cannot say, and how anybody can repeat a run. The kit is built from this repository:
-`crates/bex-bench`, put together by `tools/bench-kit`.
+which moment, what the numbers can and cannot say, and how anybody can repeat a run.
 
 The kit compares **Bex**, **File Explorer** and, if the person names them, other file explorers, on the PC it runs on.
 
@@ -11,13 +10,15 @@ The kit compares **Bex**, **File Explorer** and, if the person names them, other
 1. **One yardstick for every program.** Every compared number is taken from outside the program. On the screen: from the
    input that starts an action, or the request to Windows to start the program, to pixels on the screen. Without a window:
    from the creation of a process to its end. The exceptions are named where they are: Explorer says nothing when it has
-   made a zip, so the kit looks for the end, and Bex writes times into its own log, which `results.md` shows in rows of their
+   made a zip, so the kit looks for the end, and Bex writes times into its own log, which the results show in rows of their
    own, marked "only to compare", and never instead of a measured number. It writes them when it draws the next picture, so
    its log can be later than the screen by up to one picture of the display (17 ms at 60 Hz).
 2. **The kit asks no program for its elements.** Accessibility interfaces (UI Automation) slow programs down, each one
    differently, so the kit uses none, for Explorer neither. Windows are found by process and handle and driven with keys and
    clicks. Whether something else on the PC does (a screen reader, an automation tool) is asked before and after the run,
-   stands among the facts, and gives a warning. Before the measurements the kit asks Explorer through its own scripting
+   stands among the facts, and gives a warning. If you can close it, close it and run again. If you can't (security software
+   does this too, and a company may not let you close it), publish this warning with the numbers and leave out the rows about
+   doing nothing. Before the measurements the kit asks Explorer through its own scripting
    objects to show the test folders in Details view, sorted by name, not grouped, and where its column headers are. After every
    run it asks which view the window really had; a run with another view has failed. No such question is asked while a clock
    runs.
@@ -28,11 +29,19 @@ The kit compares **Bex**, **File Explorer** and, if the person names them, other
 4. **Nine runs.** The first one warms everything up and is shown apart. The table shows the median, the lowest and the highest
    of the other eight, and `results.json` has every single one. If one engine needs more than 20 seconds for a run, all
    engines of that table get four counted runs, and the table says so. A quick run (`--quick`) has four counted runs for
-   everything, smaller files and no folder of 10,000 files. It says so at the top and is not for publishing. A row whose
-   highest run is more than one and a half times its lowest is marked "unsteady". The short table at the top of the results
-   names no winner when the ranges of two programs overlap. When a row is unsteady it can say who was lower in every run,
-   but that no number should be quoted.
-5. **Every scenario is in the results**, also where Bex is slower and where a program failed. A failed run is written as
+   everything, smaller files and no folder of 10,000 files. It says so at the top and is not for publishing.
+5. **When a number may be quoted.** A row is "unsteady" when its highest run is more than one and a half times its lowest
+   plus an allowance: for a time from the screen two looks at the screen (each of the two runs can be off by one; "looked
+   every" says how long one is), for every other number 2 ms or 2 MB. Don't quote such a row. A row is "coarse" when its
+   highest run is more than one and a half times its lowest and only the allowance keeps it from being unsteady: the kit
+   can't see such short times any finer. Say "about", and compute nothing from it. The rule is the same for every program.
+   An example with looks every 17 ms: runs from 24 to 48 ms are coarse (the limit is 24 x 1.5 + 34 = 70 ms), and runs from
+   87 to 183 ms are unsteady (the limit is 164.5 ms). Without the allowance, one picture of the display against two would
+   already be "unsteady", and the word would be about the display and not about the program. It helps whoever is quick, and
+   in the tests that was mostly Bex: that is why such rows are marked. The short table at the top of the results names no
+   winner when the ranges of two programs overlap. When a row is unsteady it can say who was lower in every run, but that no
+   number should be quoted.
+6. **Every scenario is in the results**, also where Bex is slower and where a program failed. A failed run is written as
    "failed" with the reason and never left out silently. If one part can't be measured at all, that is written too and the
    others still have their turn.
 
@@ -77,7 +86,9 @@ than the measured, the run has failed and no picture of it is kept.
   than one look or one picture of the display mean nothing, and no factor should be computed from such short times.
 
 The pictures of what counted as "first" and "settled" in the first counted round are beside the results, for the start with
-the largest folder, for every folder that was opened, and for sorting.
+the largest folder, for every folder that was opened, and for sorting. The ones with "settled" or "with headers" in the name
+show a list at rest, in the same order in both programs. The ones with "first" can be grey, because a new window is still
+fading in, and can have another order in each program, because a large folder is not in order yet.
 
 ## The scenarios
 
@@ -141,6 +152,11 @@ such readings would measure the kit. Explorer is therefore read once in a run of
 window, and then with its first one, which shows the 100,000 files. The results have the whole process and the growth. Neither
 is the "true" memory of one window. Whoever wants more readings restarts the PC and runs the kit again.
 
+The whole process is only worth quoting from a run right after a restart. In a test VM it had 188 MB in a first run and 383 MB
+in a second one ten minutes later, without a restart in between, while Bex had 36 and 37 MB. The growth stayed at 36 and
+38 MB, so it stands first. The kit leaves a mark on the window of the desktop, in memory only, which goes with Explorer's
+process. It says in the results when it has already run since that process started, or when the process is older than an hour.
+
 The private part of the memory is the number in Task Manager. Windows 10 says it only in 22H2 with the update of
 September 2023, and in 1809 not at all. The kit looks at what Windows has filled in, and where the number is missing the
 table says "not available on this Windows" for every program. The memory that Windows has promised a program ("committed") is
@@ -157,7 +173,7 @@ and everything it starts itself is counted.
 
 ## The test data
 
-All files are made by the kit from the seed 20261224 with SplitMix64 (`crates/bex-bench/src/data.rs`), so that they are the
+All files are made by the kit from the seed 20261224 with SplitMix64, so that they are the
 same on every PC: names, sizes, dates and contents. The files in the folders that are opened have names like
 `123 report budget.txt`, which a disk gives in another order (1, 10, 100) than a person reads them (1, 2, 3), six kinds of
 endings, sizes of 1 to 600 bytes with one in 200 up to 64 KB, and dates over five years. They have their size but were never filled, which no list can see.
@@ -175,8 +191,8 @@ The antivirus of the PC stays as it is, as it would be for a person.
 - **Bex starts, Explorer opens a window.** Explorer runs all the time. The comparison is what a person waits for, not how
   much work each one does.
 - **Many small copies** may still be on their way from memory to the disk when an engine ends, for every engine.
-- **Idle time in a test VM.** The tools that drive the project's test VMs ask the window in front for its elements every few
-  seconds. That is in every idle number from such a VM, so none of them should be quoted.
+- **Test VMs.** Numbers from a virtual machine say little about a PC, and none from the ones that Bex is tested in were
+  published. The kit says so when Windows translates it (the kit for Intel processors on a PC with an ARM64 one).
 - **Only what is named here** was compared. A folder of pictures, a slow server, a hard disk or a busy PC can turn out differently.
 
 ## Windows 10
@@ -188,11 +204,10 @@ same zip; and the console stops a program when somebody clicks in its text, whic
 
 ## Repeating a run
 
-The kit is a folder with `BexBench.exe`, `Run benchmark.cmd`, `Quick look.cmd` and `README.txt`; `bex.exe` is copied into it. A normal run takes
-15 to 20 minutes. `BexBench.exe --help` lists the options. The versions and SHA-256 sums of `bex.exe` and of the kit are
-in the results.
-
-To build the kit: `tools/bench-kit` on the Mac. The tests that belong to it: `cargo test -p bex-bench`.
+The kit is a folder with `BexBench.exe`, the `bex.exe` that belongs to it, `Run benchmark.cmd`, `Quick look.cmd` and
+`README.txt`. A normal run takes 15 to 20 minutes. `BexBench.exe --help` lists the options. The versions, builds and SHA-256
+sums of `bex.exe` and of the kit are in the results, with a warning if the two are of different versions. Ctrl+C stops a run,
+whichever window is in front.
 
 ## What is not measured
 
@@ -201,10 +216,33 @@ To build the kit: `tools/bench-kit` on the Mac. The tests that belong to it: `ca
 - Scrolling, finding a name, the size of a folder tree, and previews.
 - "Compress to" in the menu of Windows 11 24H2.
 
-`results.md` lists them too, with what the person left out by an option.
+The results list them too, with what the person left out by an option and what a stopped run did not come to.
 
 ## What it leaves behind
 
 The results. Everything else is in one folder that has a mark of the kit in it and is removed at the end, after Ctrl+C and after
 a failure. Windows ends the kit's programs with it, also when the kit itself is killed. File Explorer remembers how the
-test folders were shown, as it does for every folder.
+test folders were shown, as it does for every folder, and has the mark of the kit (above) until the PC is restarted.
+
+<!-- The published page ends here. -->
+
+## Packing the kit
+
+The kit and the `bex.exe` in it must be of one version: copying, deleting and zips are measured with the engine that is built
+into `BexBench.exe`. So the kit is packed again for every version of Bex, after the package of that version, from a checkout
+of the same commit (or a later one with the same engine crates; the script compares them):
+
+```
+tools/bench-kit x64 --bex ~/.cache/bex/ship/Bex-<version>-x64/bex.exe
+tools/bench-kit arm64 --bex ~/.cache/bex/out/<stage of the same commit>/bex.exe
+```
+
+It builds `BexBench.exe`, checks both programs (processor, version, engine, names of whoever built it, functions that Windows
+10 lacks), and makes `~/.cache/bex/bench/BexBench-<version>-<x64|arm64>/`, the zip beside it and a file with the SHA-256 sums.
+`--pack` in front of the kind takes the `BexBench.exe` that is there and makes only the texts and the zip again. Then run
+`Quick look.cmd` out of the zip once in a VM: the page must have no line about two versions and no "failed". Kits of older
+versions go to `~/.cache/bex/bench/older/` with `mv`.
+
+The page for the kit (`Method.html`) is this file up to the line "The published page ends here". The rule for "unsteady" and
+the sentence about programs that ask for elements stand in `crates/bex-bench/src/report.rs` too, and a test compares them.
+The tests: `cargo test -p bex-bench`.

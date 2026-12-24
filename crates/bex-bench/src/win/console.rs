@@ -12,11 +12,17 @@ use windows::{
         System::Console::{
             CONSOLE_MODE, ENABLE_AUTO_POSITION, ENABLE_EXTENDED_FLAGS, ENABLE_INSERT_MODE,
             ENABLE_PROCESSED_INPUT, ENABLE_QUICK_EDIT_MODE, FlushConsoleInputBuffer,
-            GetConsoleMode, SetConsoleMode,
+            GetConsoleMode, SetConsoleMode, SetConsoleTitleW,
         },
     },
-    core::w,
+    core::{HSTRING, w},
 };
+
+/// The title of the black window, which is on the taskbar as well.
+pub fn title(text: &str) {
+    // SAFETY: a text that ends with a zero.
+    let _ = unsafe { SetConsoleTitleW(&HSTRING::from(text)) };
+}
 
 /// A console that a click does not stop. Dropping it puts the console back as it was.
 pub struct Steady {

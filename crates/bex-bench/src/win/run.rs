@@ -1,7 +1,7 @@
 //! A run: makes the data, measures the parts in turn, writes the results, cleans up.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     ffi::OsString,
     fs::{self, File},
@@ -34,7 +34,8 @@ use super::{
 use crate::{
     Fail, Options,
     data::{self, Amounts, Home, SEED},
-    report::{Fact, Line, Private, Report, Row, Scenario, Turn, Unit},
+    html,
+    report::{Fact, LISTENER, Line, Private, Report, Row, Scenario, Turn, Unit},
     stop,
 };
 
@@ -260,8 +261,11 @@ struct Bench<'a> {
     /// Name, width and pixels.
     pictures: Vec<(String, usize, Vec<u32>)>,
     began: Instant,
-    /// How many parts there are, and how many have begun.
-    parts: (usize, usize),
+    /// The parts of this run in their order, in words, and how many of them have begun.
+    plan: Vec<String>,
+    begun: usize,
+    /// What the line at the lower right says, and when it said it last.
+    said: RefCell<(String, Instant)>,
     /// What is measured now.
     title: String,
     /// Explorer opens its windows somewhere else than where its last one was closed.
@@ -274,6 +278,8 @@ struct Bench<'a> {
     memory: Option<Scenario>,
     /// Processor time of Explorer's process before the kit had opened a window, in ms a second.
     alone: Option<f64>,
+    /// How fresh the process of File Explorer was before the run.
+    fresh: Fresh,
     /// How busy the PC was before the run, in percent.
     busy: f64,
     /// Whether somebody listened to accessibility events, and whether there was a screen reader, before the run.
@@ -378,13 +384,16 @@ impl<'a> Bench<'a> {
             report,
             pictures: Vec::new(),
             began: Instant::now(),
-            parts: (0, 0),
+            plan: Vec::new(),
+            begun: 0,
+            said: RefCell::new((String::new(), Instant::now())),
             title: String::new(),
             strays: false,
             explorer_list: list,
             no_explorer: None,
             memory: None,
             alone: None,
+            fresh: Fresh::now(),
             busy: 0.0,
             listeners: facts::listeners(),
             bex_frame: Cell::default(),
@@ -402,20 +411,33 @@ impl<'a> Bench<'a> {
         self.describe()?;
         let wants = |part| self.options.wants(part);
         let share = self.share.is_some();
-        let parts = [
-            ("start", 3),
-            ("open", 1),
-            ("sort", 1),
-            ("idle", 1),
-            ("copy", 2),
-            ("zip", 2),
-            ("share", if share { 4 } else { 0 }),
+        let [few, _, many] = self.amounts.folders.map(thousands);
+        let plan = [
+            ("start", MEMORY.to_owned()),
+            ("start", format!("starting in a folder of {few} files")),
+            ("start", format!("starting in a folder of {many} files")),
+            ("open", "opening a folder".into()),
+            ("sort", "sorting".into()),
+            ("idle", "doing nothing".into()),
+            ("copy", "copying and deleting small files".into()),
+            ("copy", "copying one large file".into()),
+            ("zip", "a zip of small files".into()),
+            ("zip", "a zip of one large file".into()),
+            ("share", "the test folders on the network share".into()),
+            ("share", "opening a folder on the network share".into()),
+            ("share", "copying small files on the network share".into()),
+            (
+                "share",
+                "copying one large file on the network share".into(),
+            ),
         ];
-        self.parts.0 = 1 + parts
-            .iter()
-            .filter(|(part, _)| wants(part))
-            .map(|(_, count)| count)
-            .sum::<usize>();
+        let plan = plan.into_iter();
+        self.plan = std::iter::once("the test data".to_owned())
+            .chain(
+                plan.filter(|(part, _)| wants(part) && (share || *part != "share"))
+                    .map(|(_, what)| what),
+            )
+            .collect();
         self.say_what_is_missing();
         self.make_data()?;
         let looks = ["start", "open", "sort", "idle"].into_iter().any(wants);
@@ -544,19 +566,38 @@ impl<'a> Bench<'a> {
         ))
     }
 
+    /// The time so far, at the lower right of the screen and in the title of the black window, so that something moves
+    /// while a part takes minutes. Only between two measurements, with a rest after it.
+    fn alive(&self) {
+        let mut said = self.said.borrow_mut();
+        if said.1.elapsed() < Duration::from_millis(900) {
+            return;
+        }
+        said.1 = Instant::now();
+        let seconds = self.began.elapsed().as_secs();
+        let time = format!("{}:{:02}", seconds / 60, seconds % 60);
+        self.sheet.say(&format!(
+            "Bex benchmark, {time}. {}. Please do not touch the mouse or the keyboard. Ctrl+C stops it",
+            said.0
+        ));
+        console::title(&format!("Bex benchmark, {time}, {}", said.0));
+    }
+
     fn begin(&mut self, title: &str) {
-        self.parts.1 += 1;
+        self.begun += 1;
         let mut letters = title.chars();
         self.title = letters
             .next()
             .map(|first| first.to_uppercase().chain(letters).collect())
             .unwrap_or_default();
         let minutes = self.began.elapsed().as_secs_f64() / 60.0;
-        let text = format!("Part {} of {}: {title}", self.parts.1, self.parts.0);
-        println!("[{minutes:4.1} min]  {text}");
-        self.sheet.say(&format!(
-            "Bex benchmark. {text}. Please do not touch the mouse or the keyboard"
-        ));
+        let text = format!("part {} of {}: {title}", self.begun, self.plan.len());
+        println!("[{minutes:4.1} min]  P{}", &text[1..]);
+        let long_ago = Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap_or_else(Instant::now);
+        self.said.replace((text, long_ago));
+        self.alive();
     }
 
     fn describe(&mut self) -> Result<(), Fail> {
@@ -566,8 +607,10 @@ impl<'a> Bench<'a> {
         let version = |file: &Path| facts::version(file).unwrap_or_else(|| "unknown".into());
         let kit = std::env::current_exe().map_err(|e| Fail::new(e.to_string()))?;
         let bex_version = version(bex);
+        // With the build, as Properties, Details of bex.exe says it.
+        let bex_build = facts::product(bex).unwrap_or_else(|| bex_version.clone());
         let mut facts = vec![
-            Fact::new("Bex", format!("{bex_version}, SHA-256 {}", sha256(bex)?)),
+            Fact::new("Bex", format!("{bex_build}, SHA-256 {}", sha256(bex)?)),
             Fact::new(
                 "File Explorer",
                 facts::explorer_version(&self.contenders[1].exe),
@@ -645,12 +688,25 @@ impl<'a> Bench<'a> {
                     .into(),
             );
         }
-        if !bex_version.starts_with(env!("CARGO_PKG_VERSION")) {
+        let three = |version: &str| version.split('.').take(3).collect::<Vec<_>>().join(".");
+        if three(&bex_version) != three(env!("CARGO_PKG_VERSION")) {
             warnings.push(format!(
-                "bex.exe has version {bex_version}, and this kit was built from version {}. Copying, deleting and zips are \
-                 measured with the kit's own engine, so those numbers belong to another version than the rest.",
+                "Two versions of Bex: bex.exe is {bex_build}, and this kit was built from {}, commit {COMMIT}. Copying, \
+                 deleting and zips are measured with the kit's own engine, so those numbers belong to another version \
+                 than the rest. Use the bex.exe that came with this kit, or the kit that came with your bex.exe.",
                 env!("CARGO_PKG_VERSION")
             ));
+        }
+        if self.options.first_start {
+            if self.fresh.used {
+                warnings.push(
+                    "This is no first start: this kit has already opened windows of File Explorer since the PC started. \
+                     Restart the PC and run it again."
+                        .into(),
+                );
+            }
+        } else if self.options.wants("start") {
+            warnings.extend(self.fresh.warning());
         }
         if facts::is_remote() {
             warnings.push(
@@ -686,12 +742,11 @@ impl<'a> Bench<'a> {
         let before = self.listeners;
         let listeners = format!("before the run: {}; after it: {}", say(before), say(after));
         if before != (false, false) || after != (false, false) {
-            self.report.warnings.push(
+            self.report.warnings.push(format!(
                 "A program on this PC asks others for the elements of their windows (a screen reader, a testing or \
-                 automation tool). That slows programs down, each one differently, above all while they do nothing. Close \
-                 it and run again before publishing."
-                    .into(),
-            );
+                 automation tool). That slows programs down, each one differently, above all while they do nothing. \
+                 {LISTENER}"
+            ));
         }
         let Area { w, h, .. } = self.place;
         let view = if self.options.first_start {
@@ -713,6 +768,7 @@ impl<'a> Bench<'a> {
                  view counts as failed. Bex starts with this view",
             ),
             Fact::new("Accessibility programs", listeners),
+            Fact::new("File Explorer's process before the run", self.fresh.says()),
             Fact::new(
                 "Windows of File Explorer that were open",
                 format!("none before the run, {theirs} after it"),
@@ -732,6 +788,7 @@ impl<'a> Bench<'a> {
         if wants(&["start", "open", "sort", "idle"]) {
             for (name, files) in FOLDERS.iter().zip(amounts.folders) {
                 data::make_listed(&home.join("open").join(name), files)?;
+                self.alive();
             }
         }
         if wants(&["copy", "share"]) {
@@ -741,6 +798,7 @@ impl<'a> Bench<'a> {
                 amounts.small_files,
                 false,
             )?;
+            self.alive();
             data::make_large(&home.join("copy").join("large"), 3, amounts.large_mb, false)?;
             fs::create_dir_all(home.join("copy").join("empty"))
                 .map_err(|e| Fail::new(e.to_string()))?;
@@ -772,6 +830,7 @@ impl<'a> Bench<'a> {
         if let (Kind::Explorer, Some(why)) = (who.kind, &self.no_explorer) {
             return Err(Fail::new(why.clone()));
         }
+        self.alive();
         let watched = self.watched(who);
         self.sheet.window().front()?;
         input::point_at(self.place.x + 4, self.place.y + self.place.h - 4)?;
@@ -1002,13 +1061,27 @@ impl<'a> Bench<'a> {
         memory
             .notes
             .push(format!("{BEX} is a new program in every run."));
-        let line = |kind: &str, what: &str| Line {
-            task: format!("Memory, {files} files open: {kind}, {what}"),
-            bex: (BEX.into(), kind.into()),
-            explorer: (EXPLORER.into(), format!("{kind}, {what}")),
+        let (more, with) = ("more than before", "with its first window");
+        let line = |kind: &str, what: &str| {
+            let remark = if what == more {
+                "what File Explorer's first window added: the steadier number, see the notes there"
+            } else if self.fresh.is_fresh() {
+                "all of File Explorer, with the desktop and the taskbar"
+            } else {
+                "File Explorer was not fresh: don't quote, see the notes there"
+            };
+            Line {
+                task: format!("Memory, {files} files open: {kind}, {what}"),
+                bex: (BEX.into(), kind.into()),
+                explorer: (EXPLORER.into(), format!("{kind}, {what}")),
+                remark: Some(remark.into()),
+            }
         };
-        let (with, more) = ("with its first window", "more than before");
-        memory.summary = vec![line("private", with), line("private", more)];
+        // First the one that stayed the same in a second run without a restart, when the other one doubled.
+        memory.summary = vec![line("private", more), line("private", with)];
+        if let Some(warning) = self.fresh.warning() {
+            memory.notes.insert(0, warning);
+        }
 
         self.sheet.window().front()?;
         let Some(shell) = shell_process() else {
@@ -1021,7 +1094,7 @@ impl<'a> Bench<'a> {
         let (mut before, start) = (read(shell)?, Instant::now());
         if before.private.is_none() {
             // The number that every Windows says stands in the short table as well then.
-            let lines = [line("committed", with), line("committed", more)];
+            let lines = [line("committed", more), line("committed", with)];
             memory.summary.extend(lines);
             memory.notes.insert(0, NO_PRIVATE_NOTE.into());
         }
@@ -1059,8 +1132,8 @@ impl<'a> Bench<'a> {
             Err(e) => {
                 // Bex's memory is still worth reading.
                 for what in [
-                    "private, with its first window",
                     "private, more than before",
+                    "private, with its first window",
                 ] {
                     memory.row(EXPLORER, what).fail(&e.why);
                 }
@@ -1074,8 +1147,13 @@ impl<'a> Bench<'a> {
             warm_up: false,
             place: 1,
         };
+        let is_fresh = self.fresh.is_fresh();
         let mut add = |what: &str, value: Option<f64>| {
             let row = memory.row(EXPLORER, what);
+            // What was there before is not in the growth.
+            if !is_fresh && !what.ends_with("more than before") {
+                row.caution = Some("not fresh, see the notes".into());
+            }
             match value {
                 Some(value) => row.add(turn, value),
                 None => row.is_missing(NO_PRIVATE),
@@ -1084,14 +1162,12 @@ impl<'a> Bench<'a> {
         let is_one = process == shell;
         let private = |of: process::Memory| of.private.map(mb);
         if is_one {
-            add("private, before any window", private(before));
-        }
-        add("private, with its first window", private(now));
-        if is_one {
             let more = now.private.zip(before.private);
             let more = more.map(|(now, before)| mb(now) - mb(before));
             add("private, more than before", more);
+            add("private, before any window", private(before));
         }
+        add("private, with its first window", private(now));
         add(
             "working set, with its first window",
             Some(mb(now.working_set)),
@@ -1297,6 +1373,7 @@ impl<'a> Bench<'a> {
                 task: format!("Start with {files} files: {what}"),
                 bex: (BEX.into(), what.into()),
                 explorer: (EXPLORER.into(), what.into()),
+                remark: None,
             });
         }
         let path = self.home.join("open").join(FOLDERS[folder]);
@@ -1510,6 +1587,7 @@ impl<'a> Bench<'a> {
                 task: format!("Open a folder of {files} files{on}: settled"),
                 bex: (BEX.into(), what.clone()),
                 explorer: (EXPLORER.into(), what),
+                remark: None,
             });
         }
         scenario.notes.push(own_log_note());
@@ -1519,6 +1597,7 @@ impl<'a> Bench<'a> {
     }
 
     fn open_once(&self, who: &Contender, open: &Open, folder: usize) -> Result<Seen, Fail> {
+        self.alive();
         let (window, watched) = (open.window, self.watched(who));
         window.front()?;
         input::press(window, &[VK_HOME])?;
@@ -1619,6 +1698,7 @@ impl<'a> Bench<'a> {
                 task: format!("Sort {} files {name}", thousands(self.amounts.folders[2])),
                 bex: (BEX.into(), what.clone()),
                 explorer: (EXPLORER.into(), what),
+                remark: None,
             });
         }
         // How the list of each program looks after a click on each column.
@@ -1701,6 +1781,7 @@ impl<'a> Bench<'a> {
         known: &mut [Option<Vec<u32>>; 3],
         number: usize,
     ) -> Result<Seen, Fail> {
+        self.alive();
         let (window, watched) = (open.window, self.watched(who));
         window.front()?;
         input::point_at(at.0, at.1)?;
@@ -1817,6 +1898,7 @@ impl<'a> Bench<'a> {
             task: format!("Processor time in {seconds} seconds of doing nothing"),
             bex: (BEX.into(), OPEN.into()),
             explorer: (EXPLORER.into(), OPEN.into()),
+            remark: None,
         });
         let folder = self.home.join("open").join(FOLDERS[2]);
         let per_ms = process::cycles_per_ms();
@@ -1845,6 +1927,7 @@ impl<'a> Bench<'a> {
                 let (who, Some(open)) = (&contenders[index], &windows[index]) else {
                     continue;
                 };
+                self.alive();
                 let read = || {
                     let behind = explorer
                         .filter(|_| who.kind == Kind::Bex)
@@ -1908,7 +1991,7 @@ impl<'a> Bench<'a> {
         if self.listeners.0 || facts::listeners().0 {
             scenario.notes.push(
                 "A program on this PC listened to other programs' windows. It asks the window in front for its elements \
-                 now and then, and that work is in these numbers. Don't quote them."
+                 now and then, and that work is in these numbers. Leave these rows out when you publish."
                     .into(),
             );
         }
@@ -2077,6 +2160,7 @@ impl<'a> Bench<'a> {
                     note(&mut copying, name, NOTHING, turn, &nothing)?;
                     target.delete(&out.join("empty"))?;
                 }
+                self.alive();
                 rest(PAUSE)?;
             }
             round += 1;
@@ -2086,18 +2170,21 @@ impl<'a> Bench<'a> {
             task: format!("{title}: {on}"),
             bex: (OURS.into(), on.into()),
             explorer: (THEIRS.into(), on.into()),
+            remark: None,
         });
         if large {
             copying.summary.push(Line {
                 task: format!("{title}: {DONE}"),
                 bex: (OURS.into(), DONE.into()),
                 explorer: (THEIRS.into(), DONE.into()),
+                remark: None,
             });
         }
         deleting.summary.push(Line {
             task: deleting.title.clone(),
             bex: (OURS.into(), "delete".into()),
             explorer: (THEIRS.into(), "delete".into()),
+            remark: None,
         });
         for scenario in [&mut copying, &mut deleting] {
             scenario.rows.sort_by_key(|row| engine_order(&row.program));
@@ -2217,6 +2304,7 @@ impl<'a> Bench<'a> {
                     note(&mut unpacking, names[index], "extract", turn, &result)?;
                     paces[0].see(index, round, &result);
                     self.home.delete(&to)?;
+                    self.alive();
                     rest(PAUSE)?;
                 }
                 if paces[1].has_given_up(index) {
@@ -2247,6 +2335,7 @@ impl<'a> Bench<'a> {
                     note(&mut packing, names[index], "make", turn, &result)?;
                     paces[1].see(index, round, &result);
                     self.home.delete(&to)?;
+                    self.alive();
                     rest(PAUSE)?;
                 }
             }
@@ -2276,6 +2365,7 @@ impl<'a> Bench<'a> {
                 task: scenario.title.clone(),
                 bex: (OURS.into(), what.into()),
                 explorer: ("Explorer's zip folder".into(), what.into()),
+                remark: None,
             });
         }
         self.report.scenarios.extend([unpacking, packing]);
@@ -2300,7 +2390,7 @@ impl<'a> Bench<'a> {
 
     /// Right after a restart: each program once, and nothing before it that could warm it up.
     fn first_start(&mut self) -> Result<(), Fail> {
-        self.parts.0 = 1;
+        self.plan = vec!["the first start of each program after a restart".into()];
         self.begin("the first start of each program after a restart");
         let folder = self.home.join("open").join(FOLDERS[0]);
         data::make_listed(&folder, self.amounts.folders[0])?;
@@ -2354,6 +2444,7 @@ impl<'a> Bench<'a> {
             task: format!("First start after a restart, {files} files: {CLEAR}"),
             bex: (BEX.into(), CLEAR.into()),
             explorer: (EXPLORER.into(), CLEAR.into()),
+            remark: None,
         });
         self.report.scenarios.push(scenario);
         self.describe()?;
@@ -2403,6 +2494,21 @@ impl<'a> Bench<'a> {
             self.report
                 .warnings
                 .push(format!("This run did not reach its end: {why}."));
+            // What it never came to is not measured either. The part that it was in has no table.
+            let mut missing = self
+                .plan
+                .get(self.begun.max(1) - 1..)
+                .unwrap_or_default()
+                .to_vec();
+            if self.plan.iter().any(|part| part == MEMORY) && self.begun < 5 {
+                // Its table waits for Bex's memory, which is read with the largest folder.
+                missing.retain(|part| part != MEMORY);
+                missing.insert(0, MEMORY.into());
+            }
+            if !missing.is_empty() {
+                let missing = format!("What the run did not come to: {}.", missing.join(", "));
+                self.report.not_measured.insert(0, missing);
+            }
         }
         self.describe_the_end();
         let [year, month, day, hour, minute] = facts::now();
@@ -2419,7 +2525,9 @@ impl<'a> Bench<'a> {
         let failed = |e: io::Error| Fail::new(format!("the results can't be written: {e}"));
         let folder = folder.join(format!("{year}-{month:02}-{day:02} {hour:02}.{minute:02}"));
         fs::create_dir_all(folder.join("pictures")).map_err(failed)?;
+        fs::write(folder.join("results.html"), self.report.to_html()).map_err(failed)?;
         fs::write(folder.join("results.md"), self.report.to_markdown()).map_err(failed)?;
+        fs::write(folder.join("Method.html"), html::method()).map_err(failed)?;
         fs::write(folder.join("results.json"), self.report.to_json()).map_err(failed)?;
         for (name, width, picture) in &self.pictures {
             let name: String = name
@@ -2428,11 +2536,16 @@ impl<'a> Bench<'a> {
                 .collect();
             save(&folder.join("pictures").join(name), picture, *width).map_err(failed)?;
         }
-        println!("\nThe results are in:\n  {}", folder.display());
+        println!(
+            "\nThe results are in this folder. Open results.html with a double click:\n  {}",
+            folder.display()
+        );
         Ok(())
     }
 }
 
+/// A part of the plan that has no table of its own if the run ends before the part with the largest folder.
+const MEMORY: &str = "the memory of File Explorer";
 const COVERED: &str = "another window lay over the watched part of the screen, or came up there";
 const PANE: &str = "another pane of File Explorer covers a part of the watched rectangle. Close its preview or details pane \
                     (Alt+P, Alt+Shift+P), make its navigation pane narrower, and run again";
@@ -2453,6 +2566,60 @@ const GAVE_UP: &str = "not tried again after two runs that did not finish in tim
 const CLEAR: &str = "rows fully visible";
 /// Between two engines.
 const PAUSE: Duration = Duration::from_millis(300);
+
+/// What the process of File Explorer went through before this run. It keeps memory of every window that it ever had, and
+/// its number was twice as high in a second run without a restart, while Bex is a new program every time.
+struct Fresh {
+    /// This kit has opened windows of it before.
+    used: bool,
+    age: Option<Duration>,
+}
+
+impl Fresh {
+    fn now() -> Self {
+        Self {
+            used: desktop::has_mark(),
+            age: shell_process().and_then(process::age),
+        }
+    }
+
+    /// Not used by this kit, and started so shortly ago that a person did little else with it.
+    fn is_fresh(&self) -> bool {
+        !self.used && self.age.is_none_or(|age| age < Duration::from_secs(3600))
+    }
+
+    fn time(&self) -> String {
+        self.age.map_or("an unknown time".into(), |age| {
+            let minutes = age.as_secs() / 60;
+            format!("{} h {} min", minutes / 60, minutes % 60)
+        })
+    }
+
+    fn says(&self) -> String {
+        let used = if self.used {
+            "this kit had already run in that time"
+        } else {
+            "this kit had not run in that time"
+        };
+        format!("had been running for {}; {used}", self.time())
+    }
+
+    fn warning(&self) -> Option<String> {
+        let why = if self.used {
+            "this kit has already run since then".to_owned()
+        } else if self.is_fresh() {
+            return None;
+        } else {
+            format!("it had been running for {}", self.time())
+        };
+        Some(format!(
+            "File Explorer was not freshly started: {why}. Its process keeps memory of every window that it ever had, so \
+             its whole memory is higher than after a restart (in a test it was twice as high in a second run), and Bex, which is a \
+             new program every time, looks better than it should. Don't quote File Explorer's whole memory from this run, \
+             only \"more than before\". Restart the PC and run again."
+        ))
+    }
+}
 
 /// Asks the person to close all windows of File Explorer, and waits until that is done. The one from which this kit was
 /// started is one of them. An open window is in Explorer's memory and in its processor time.

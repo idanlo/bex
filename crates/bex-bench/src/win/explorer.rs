@@ -26,7 +26,7 @@ use windows::{
 };
 
 use super::{
-    desktop::{Window, scale},
+    desktop::{self, Window, scale},
     input,
     screen::Area,
 };
@@ -62,6 +62,7 @@ impl Column {
 ///
 /// Returns at once: another thread does the asking, because Windows may keep it waiting until the window is there.
 pub fn open_folder(folder: &Path) {
+    desktop::leave_mark();
     let folder = HSTRING::from(folder);
     std::thread::spawn(move || {
         // SAFETY: COM on this thread for as long as it lives, and texts that outlive the call.
