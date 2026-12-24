@@ -12,7 +12,6 @@ use std::{
     },
     ptr::{null, null_mut},
     sync::atomic::{AtomicBool, Ordering::Relaxed},
-    time::Duration,
 };
 
 use bex_core::{
@@ -130,6 +129,9 @@ impl LocalBackend {
     /// shows as taking nothing. Nor does the folder know about files that Windows compressed. Such files are asked
     /// about one by one, a few microseconds each; all others cost nothing. On a server they are not, because every
     /// question is a trip.
+    ///
+    /// Data that Windows still has to write out takes nothing yet. After 200 MB went into a sparse file on a busy disk,
+    /// this said 0, then 41 MB two seconds later: that much was allocated, whichever way one asks.
     pub fn list_usage(
         &self,
         at: &Location,
@@ -277,7 +279,7 @@ fn correct_allocated(
 }
 
 /// How many bytes a file takes, by its path. Opens the file, but only for its attributes: that neither reads nor locks
-/// it, and needs no rights but those to its folder. What is still in Windows' write cache counts as well.
+/// it, and needs no rights but those to its folder.
 fn allocated_at(path: &LocalPath) -> Option<u64> {
     let path = path.to_win32();
     let mut high = 0;
@@ -286,14 +288,9 @@ fn allocated_at(path: &LocalPath) -> Option<u64> {
     (low != INVALID_FILE_SIZE || high != 0).then(|| u64::from(high) << 32 | u64::from(low))
 }
 
-/// The same for a file in an open folder, without opening the file: 4 microseconds and not 20.
-///
-/// `None` if that doesn't work here, which depends on the file system and on what else has a hand in it, or if the file
-/// changed a moment ago. Without opening it, what is still in the write cache is missing: a second after 200 MB went into
-/// a file this said 39.
+/// The same for a file in an open folder, without opening the file: 4 microseconds and not 20. `None` if that doesn't
+/// work here, which depends on the file system and on what else has a hand in it.
 fn allocated_in(folder: &OwnedHandle, entry: &Entry) -> Option<u64> {
-    /// By far longer than data stays in the cache.
-    const SETTLED: Duration = Duration::from_secs(5 * 60);
     if entry.attrs.contains(Attrs::REPARSE_POINT) {
         return None; // whose number this would be is up to the driver that made it
     }
@@ -325,10 +322,7 @@ fn allocated_in(folder: &OwnedHandle, entry: &Entry) -> Option<u64> {
             FileStatInformation,
         )
     };
-    // Many programs set the time of the last write back to what it was elsewhere, and hardly any that of the change.
-    let changed = Time::from_filetime(stat.ChangeTime.max(stat.LastWriteTime));
-    let settled = result.is_ok() && Time::now().since(changed) > SETTLED;
-    settled.then_some(stat.AllocationSize.max(0) as u64)
+    result.is_ok().then_some(stat.AllocationSize.max(0) as u64)
 }
 
 /// `OBJECT_ATTRIBUTES`. The `windows` crate has it and the function in a feature that would be the only reason for all of
@@ -925,7 +919,11 @@ fn shares(server: NameRef<'_>) -> Result<Vec<Entry>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::{
+        io::Write,
+        thread,
+        time::{Duration, Instant},
+    };
     use windows::Win32::System::Ioctl::{FSCTL_SET_COMPRESSION, FSCTL_SET_SPARSE};
 
     /// A folder that goes away with everything in it.
@@ -1244,45 +1242,28 @@ mod tests {
             .collect();
             file.write_all(&noise).unwrap();
         }
-        let usage = t.usage();
+        // A hole takes nothing until Windows has written out what came into it.
+        let start = Instant::now();
+        let mut usage = t.usage();
+        while usage.iter().any(|file| file.0 < 20_000_000) && start.elapsed().as_secs() < 60 {
+            thread::sleep(Duration::from_millis(10));
+            usage = t.usage();
+        }
         for (name, (allocated, _, size)) in ["compressed", "sparse"].iter().zip(&usage) {
             assert_eq!(*size, LENGTH, "{name}");
             assert!(*allocated >= 20_000_000, "{name}: {allocated}");
+            // Opening the file gives the same.
+            assert_eq!(allocated_at(t.at(*name).local().unwrap()), Some(*allocated));
         }
         assert!(usage[1].0 < 21_000_000, "the hole at the end takes nothing");
-
-        // Later it isn't opened any more, with the same result.
-        let folder = open(
-            t.folder.local().unwrap(),
-            FILE_LIST_DIRECTORY.0 | SYNCHRONIZE.0,
-            FILE_FLAGS_AND_ATTRIBUTES(0),
-        )
-        .unwrap();
+        let access = FILE_LIST_DIRECTORY.0 | SYNCHRONIZE.0;
+        let folder = path(&t.folder).and_then(|at| open(at, access, FILE_FLAGS_AND_ATTRIBUTES(0)));
         let entry = t.disk.stat(&t.at("sparse")).unwrap();
-        assert_eq!(allocated_in(&folder, &entry), None);
-        let file = File::options()
-            .write(true)
-            .open(real(&t.at("sparse")))
-            .unwrap();
-        file.sync_all().unwrap();
-        let long_ago = Time::from_unix(1_700_000_000, 0).filetime();
-        let times = FILE_BASIC_INFO {
-            LastWriteTime: long_ago,
-            ChangeTime: long_ago,
-            ..FILE_BASIC_INFO::default()
-        };
-        // SAFETY: a file that is open for writing, and as many bytes as we say.
-        unsafe {
-            SetFileInformationByHandle(
-                HANDLE(file.as_raw_handle()),
-                FileBasicInfo,
-                (&raw const times).cast(),
-                size_of_val(&times) as u32,
-            )
-            .unwrap();
-        }
-        drop(file);
-        assert_eq!(allocated_in(&folder, &entry), Some(usage[1].0));
+        assert_eq!(
+            allocated_in(&folder.unwrap(), &entry),
+            Some(usage[1].0),
+            "without opening it"
+        );
     }
 
     #[test]
