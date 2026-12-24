@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use bex_core::path::LocalPath;
 use bex_term::{
-    Direction, Modes,
+    Activity, Direction, Modes, ShellKind,
     keys::{self, Action, Mods},
 };
 use bex_ui::Checkbox;
@@ -60,7 +60,19 @@ impl TerminalTab {
             }
             _ => {}
         }
-        match keys::action(key, mods, session.modes(), self.screen.has_selection()) {
+        let modes = session.modes();
+        let mut action = keys::action(key, mods, modes, self.screen.has_selection());
+        // The console of Windows 10 makes a plain Backspace of Ctrl+Backspace. Ctrl+W does the same in PowerShell, but
+        // may be something else in a program that runs in it.
+        if key == "backspace"
+            && (mods.ctrl && !mods.shift && !mods.alt)
+            && !modes.contains(Modes::WINDOWS_KEYS)
+            && session.shell().kind == ShellKind::PowerShell
+            && session.activity() == Activity::Prompt
+        {
+            action = Action::Send(b"\x17".into());
+        }
+        match action {
             // The key goes on: as text to the input handler, or to the window.
             Action::Text | Action::Window => return,
             Action::Send(_) if self.has_ended() => {
