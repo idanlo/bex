@@ -526,6 +526,23 @@ fn a_network_drive_on_home_can_be_disconnected(cx: &mut TestAppContext) {
     assert!(f.shows("menu.open") && !f.shows("menu.disconnect"));
 }
 
+#[test]
+fn a_refused_sign_in_is_told_in_plain_words() {
+    let refused = |code, text| {
+        crate::network::why(&bex_core::error::Error::from_windows(code).with_text(text))
+    };
+    assert_eq!(
+        refused(1326, "The user name or password is incorrect."),
+        "Windows says: The user name or password is incorrect. (0x8007052E)"
+    );
+    let other_user = refused(1219, "Multiple connections to a server");
+    assert!(
+        other_user
+            .starts_with("This PC is already connected to that server with another user name"),
+        "{other_user}"
+    );
+}
+
 #[gpui::test]
 fn a_long_name_on_home_keeps_the_letter_of_its_drive(cx: &mut TestAppContext) {
     let (mut f, drives) = home(cx);
