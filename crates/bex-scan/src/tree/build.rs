@@ -3,17 +3,20 @@
 use std::hash::BuildHasher;
 
 use bex_core::{
-    entry::{Attrs, Entry},
+    entry::{Attrs, Entry, Time},
     name::NameRef,
 };
 use hashbrown::{DefaultHashBuilder, HashMap, HashTable};
 
 use super::{
     Folder, FolderState, NodeId, Tree, Usage,
-    columns::{Chunks, Flags, NONE, Node, Nodes, pack},
+    columns::{Chunks, Flags, NONE, Node, pack},
     links::{self, SeenFiles},
 };
-use crate::category::Region;
+use crate::{
+    category::Region,
+    source::{is_online_folder, on_disk},
+};
 
 /// The complete listing of one folder, as a scan thread hands it over: two allocations, however many items.
 #[derive(Default)]
@@ -43,12 +46,18 @@ fn made(file: u64) -> u32 {
     (file ^ (file >> 32)) as u32
 }
 
+/// A time as the tree keeps it.
+pub(super) fn seconds(time: Time) -> u32 {
+    let seconds = time.unix_seconds();
+    seconds.map_or(0, |s| s.clamp(0, u32::MAX.into()) as u32)
+}
+
 /// Not a number of a listing.
 pub(crate) const NO_TICKET: u32 = u32::MAX;
 
 impl Listing {
     /// Adds an item. The listing of a folder follows only if the caller gives it a ticket.
-    pub fn push(&mut self, entry: &Entry, on_disk: u64, region: Region) -> &mut Item {
+    pub fn push(&mut self, entry: &Entry, region: Region) -> &mut Item {
         self.names.extend_from_slice(entry.name.as_bytes());
         let attrs = [
             (Attrs::LINK, Flags::LINK),
@@ -61,12 +70,15 @@ impl Listing {
             flags.set(flag, entry.attrs.contains(attr));
         }
         let folder = entry.kind.is_container();
+        if folder {
+            flags.set(Flags::ONLINE, is_online_folder(entry));
+        }
         flags.set(Flags::FOLDER, folder && !entry.attrs.is_link());
         // A link to a folder, of either sort, is shown as a folder and is a dead end.
         flags.set(Flags::JUNCTION, folder && entry.attrs.is_link());
         let link = entry.attrs.is_link();
         let size = if folder || link { 0 } else { entry.size };
-        let on_disk = if folder || link { 0 } else { on_disk };
+        let on_disk = if folder || link { 0 } else { on_disk(entry) };
         self.items.push(Item {
             name_end: self.names.len() as u32,
             flags: if folder {
@@ -76,10 +88,7 @@ impl Listing {
             },
             size,
             disk: pack(on_disk, size),
-            modified: entry
-                .modified
-                .unix_seconds()
-                .map_or(0, |s| s.clamp(0, u32::MAX.into()) as u32),
+            modified: seconds(entry.modified),
             file: if link { 0 } else { links::key(entry.id) },
             ticket: NO_TICKET,
         });
@@ -115,12 +124,10 @@ pub(super) struct Interner {
 
 impl Reading {
     /// `ids_are_records`: see [`SeenFiles::new`].
-    pub fn new(tree: &Tree, ids_are_records: bool) -> Self {
-        let mut seen = SeenFiles::new(ids_are_records);
-        tree.known_links(&mut seen);
+    pub fn new(ids_are_records: bool) -> Self {
         Self {
             names: Interner::default(),
-            seen,
+            seen: SeenFiles::new(ids_are_records),
         }
     }
 }
@@ -287,9 +294,14 @@ impl Tree {
         let mut known = HashMap::new();
         for id in first..first + count {
             let flags = self.nodes.flags(id);
-            if flags.contains(Flags::FOLDER) && !flags.contains(Flags::DEAD) {
+            if flags.contains(Flags::DEAD) {
+                continue;
+            }
+            if flags.contains(Flags::FOLDER) {
                 let (at, len) = self.nodes.name(id);
                 known.insert(self.names.slice(at, len).to_vec(), self.nodes.disk(id));
+            } else {
+                self.note_gone(NodeId(id));
             }
             self.nodes.set_flags(id, flags | Flags::DEAD);
         }
@@ -321,8 +333,7 @@ impl Tree {
             }
             let mut old = known.remove(name);
             if let Some(gone) = old.filter(|old| !self.is_same_folder(*old, item)) {
-                let usage = self.folders.get(gone).usage;
-                self.dead += usage.files + usage.folders;
+                self.lose_folder(gone);
                 old = None;
             }
             let number = old.or_else(|| {
@@ -346,11 +357,17 @@ impl Tree {
         }
         let end = self.nodes.len();
         for gone in known.into_values() {
-            let usage = self.folders.get(gone).usage;
-            self.dead += usage.files + usage.folders;
+            self.lose_folder(gone);
         }
         let folder = self.folders.get_mut(folder);
         (folder.first, folder.count) = (start, end - start);
+    }
+
+    /// What is in this folder is gone with it.
+    fn lose_folder(&mut self, folder: u32) {
+        let Folder { node, usage, .. } = *self.folders.get(folder);
+        self.dead += usage.files + usage.folders;
+        self.note_gone(NodeId(node));
     }
 
     /// Adds up what is directly in a folder and what its folders say they have.
@@ -393,6 +410,7 @@ impl Tree {
         }
         let gone = self.with_itself(node);
         self.dead += gone.files + gone.folders;
+        self.note_gone(node);
         let flags = self.nodes.flags(node.0);
         self.nodes.set_flags(node.0, flags | Flags::DEAD);
         self.add_above(self.nodes.inside(node.0), Usage::default().minus(gone));
@@ -407,14 +425,8 @@ impl Tree {
     /// The same tree without what is gone. Items get new numbers.
     pub(crate) fn compacted(&self) -> Tree {
         let mut new = Tree {
-            nodes: Nodes::default(),
-            folders: Chunks::default(),
-            folder_count: 0,
-            names: Chunks::default(),
-            links: Default::default(),
-            dead: 0,
             generation: self.generation + 1,
-            root: self.root.clone(),
+            ..Tree::blank(self.root.clone())
         };
         let mut names = Interner::default();
         let mut moved = HashMap::new(); // only items that links refer to

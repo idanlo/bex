@@ -93,52 +93,51 @@ impl LocalBackend {
     }
 
     /// Whether listings here carry file ids, as far as is known.
-    pub fn has_ids(&self) -> bool {
+    fn has_ids(&self) -> bool {
         !self.no_ids.load(Relaxed)
     }
 
-    /// Lists a folder like [`Backend::list`], and tells for each item how many bytes of the disk it takes. For the
-    /// storage scan, which counts those: a sparse or compressed file takes less than its size, one that is only in the
-    /// cloud nothing.
+    /// Lists a folder like [`Backend::list`], for adding up what takes up space: one item at a time, and with an
+    /// [`allocated`](Entry::allocated) that is right for every file, or `None`.
+    ///
+    /// A listing alone gets some wrong, and by a lot. NTFS keeps a copy of the numbers in the folder and doesn't always
+    /// bring it up to date, so a download that got its length first and its content later shows as taking nothing. Nor
+    /// does the folder know about files that Windows compressed. Such files are asked about one by one, which takes
+    /// about as long as listing a small folder; all others cost nothing. On a server they are not, because every
+    /// question is a trip.
     ///
     /// `buffer` is for reuse between folders, so that a scan of 50,000 of them doesn't allocate one for each.
-    ///
-    /// The numbers are those in the folder, so nothing is opened, except files of which the folder doesn't know it:
-    /// those that Windows compressed.
     pub fn list_usage(
         &self,
         at: &Location,
         buffer: &mut Vec<u64>,
         cancel: &Cancel,
-        found: &mut dyn FnMut(Entry, u64),
+        found: &mut dyn FnMut(Entry),
     ) -> Result<()> {
+        let remote = self.is_remote();
         self.read_folder(at, buffer, cancel, &mut |bytes, class| {
-            listing::each(bytes, class, &mut |entry, on_disk| {
-                let on_disk = on_disk.unwrap_or_else(|| self.compressed_size(at, &entry));
-                found(entry, on_disk);
+            listing::each(bytes, class, &mut |mut entry| {
+                if !cancel.is_cancelled() {
+                    correct_allocated(at, &mut entry, remote);
+                }
+                found(entry);
             });
             ControlFlow::Continue(())
         })
     }
 
-    /// What a file takes of which its folder says "nothing".
-    fn compressed_size(&self, folder: &Location, file: &Entry) -> u64 {
-        // Not worth a question to a server for each file, and many servers just don't know.
-        if self.root.is_server() || places::drive_kind(&self.root) == DriveKind::Network {
-            return file.size;
+    /// One item like [`Backend::stat`], with an [`allocated`](Entry::allocated) as in
+    /// [`list_usage`](Self::list_usage).
+    pub fn stat_usage(&self, at: &Location) -> Result<Entry> {
+        let mut entry = self.stat(at)?;
+        if let Some(folder) = at.parent() {
+            correct_allocated(&folder, &mut entry, self.is_remote());
         }
-        let at = folder.child(file.name.as_ref(), file.kind);
-        let Some(path) = at.as_ref().and_then(Location::local) else {
-            return 0;
-        };
-        let path = path.to_win32();
-        let mut high = 0;
-        // SAFETY: `path` ends with a zero, and both live until the call returns.
-        let low = unsafe { GetCompressedFileSizeW(pcwstr(&path), Some(&mut high)) };
-        if low == INVALID_FILE_SIZE && high == 0 {
-            return 0; // it is gone, or can't be asked
-        }
-        u64::from(high) << 32 | u64::from(low)
+        Ok(entry)
+    }
+
+    fn is_remote(&self) -> bool {
+        self.root.is_server() || places::drive_kind(&self.root) == DriveKind::Network
     }
 
     /// Hands out the buffers with directory entries as Windows fills them.
@@ -158,7 +157,9 @@ impl LocalBackend {
             FILE_FLAGS_AND_ATTRIBUTES(0),
         )
         .map_err(|e| e.at(at))?;
-        buffer.resize(BUFFER / size_of::<u64>(), 0);
+        if buffer.is_empty() {
+            *buffer = vec![0; BUFFER / size_of::<u64>()]; // from the system, which has zeroed it already
+        }
         let mut class = if self.has_ids() {
             Class::Extended
         } else {
@@ -221,6 +222,32 @@ impl LocalBackend {
                 return Ok(());
             }
         }
+    }
+}
+
+/// Finds out how much of the disk a file takes, if what the listing said about it can't be trusted.
+fn correct_allocated(folder: &Location, entry: &mut Entry, remote: bool) {
+    let unexplained = listing::is_unexplained(entry);
+    if remote {
+        if unexplained {
+            entry.allocated = None; // many servers just don't know
+        }
+        return;
+    }
+    if !unexplained && !listing::may_be_old(entry) {
+        return;
+    }
+    let at = folder.child(&entry.name, entry.kind);
+    let Some(path) = at.as_ref().and_then(Location::local) else {
+        return;
+    };
+    let path = path.to_win32();
+    let mut high = 0;
+    // Only asks for the attributes, so the file is neither read nor locked, and needs no rights but those to its folder.
+    // SAFETY: `path` ends with a zero, and both live until the call returns.
+    let low = unsafe { GetCompressedFileSizeW(pcwstr(&path), Some(&mut high)) };
+    if low != INVALID_FILE_SIZE || high != 0 {
+        entry.allocated = Some(u64::from(high) << 32 | u64::from(low));
     }
 }
 
@@ -723,7 +750,8 @@ fn shares(server: NameRef<'_>) -> Result<Vec<Entry>> {
 mod tests {
     use super::*;
     use bex_core::entry::Attrs;
-    use windows::Win32::System::Ioctl::FSCTL_SET_SPARSE;
+    use std::io::Write;
+    use windows::Win32::System::Ioctl::{FSCTL_SET_COMPRESSION, FSCTL_SET_SPARSE};
 
     /// A folder that goes away with everything in it.
     struct Temp {
@@ -757,6 +785,20 @@ mod tests {
             })?;
             all.sort_by(|a, b| a.name.cmp(&b.name));
             Ok((all, batches))
+        }
+
+        /// What [`LocalBackend::list_usage`] says of each file, by name: bytes on the disk, id, size.
+        fn usage(&self) -> Vec<(u64, Option<FileId>, u64)> {
+            let mut all = Vec::new();
+            let cancel = Cancel::new();
+            let mut add = |entry| all.push(entry);
+            self.disk
+                .list_usage(&self.folder, &mut Vec::new(), &cancel, &mut add)
+                .unwrap();
+            all.sort_by(|a: &Entry, b| a.name.cmp(&b.name));
+            all.iter()
+                .map(|e| (e.allocated.unwrap(), e.id, e.size))
+                .collect()
         }
     }
 
@@ -965,27 +1007,75 @@ mod tests {
             let done = compact.args(how).arg(t.temp.path().join(name)).output();
             assert!(done.unwrap().status.success());
         }
-        let mut found = Vec::new();
-        let mut take = |entry: Entry, on_disk| {
-            assert_eq!(entry.size, text.len() as u64);
-            found.push((entry.name.display().into_owned(), on_disk, entry.id));
-        };
-        t.disk
-            .list_usage(&t.folder, &mut Vec::new(), &Cancel::new(), &mut take)
-            .unwrap();
-        found.sort_by(|a, b| a.0.cmp(&b.0));
+        let found = t.usage();
         let [
-            (_, lzx, _),
-            (_, ntfs, _),
-            (_, plain, id),
-            (_, again, same_id),
+            (lzx, _, size),
+            (ntfs, ..),
+            (plain, id, _),
+            (again, same_id, _),
         ] = found[..]
         else {
             panic!("{found:?}")
         };
+        assert_eq!(size, text.len() as u64);
         assert!((1..100_000).contains(&lzx), "{lzx}");
         assert!((1..1_000_000).contains(&ntfs), "{ntfs}");
-        assert!(plain >= text.len() as u64 && plain == again && id == same_id);
+        assert!(plain >= size && plain == again && id == same_id);
+        for (name, (allocated, ..)) in ["lzx", "ntfs", "plain", "plain too"].iter().zip(&found) {
+            let asked = t.disk.stat_usage(&t.at(*name)).unwrap();
+            assert_eq!(asked.allocated, Some(*allocated), "{name}");
+        }
+    }
+
+    /// The way programs download: first the length, then the content, through a handle of its own. NTFS leaves the
+    /// folder with what was true after the first step.
+    #[test]
+    fn files_that_were_filled_later() {
+        const LENGTH: u64 = 30_000_000;
+        let t = Temp::new();
+        for (name, code) in [
+            ("compressed", FSCTL_SET_COMPRESSION),
+            ("sparse", FSCTL_SET_SPARSE),
+        ] {
+            let file = File::options()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(real(&t.at(name)))
+                .unwrap();
+            let format = COMPRESSION_FORMAT_DEFAULT.0;
+            let (input, size) = if code == FSCTL_SET_COMPRESSION {
+                (Some((&raw const format).cast()), size_of_val(&format))
+            } else {
+                (None, 0)
+            };
+            // SAFETY: the first takes a number of this size, the second nothing, and both give nothing.
+            unsafe {
+                let handle = HANDLE(file.as_raw_handle());
+                DeviceIoControl(handle, code, input, size as u32, None, 0, None, None).unwrap();
+            }
+            file.set_len(LENGTH).unwrap();
+            drop(file);
+            let mut file = File::options().write(true).open(real(&t.at(name))).unwrap();
+            // Something that can't be compressed.
+            let mut state = 1u32;
+            let noise: Vec<u8> = std::iter::repeat_with(|| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            })
+            .take(20_000_000)
+            .collect();
+            file.write_all(&noise).unwrap();
+        }
+        for (name, (allocated, _, size)) in ["compressed", "sparse"].iter().zip(t.usage()) {
+            assert_eq!(size, LENGTH, "{name}");
+            assert!(
+                (20_000_000..21_000_000).contains(&allocated),
+                "{name}: {allocated}"
+            );
+        }
     }
 
     #[test]

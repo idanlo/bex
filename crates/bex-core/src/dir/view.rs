@@ -122,12 +122,12 @@ impl Matcher {
         (!words.is_empty()).then_some(Self(words))
     }
 
-    /// Whether and how well a name matches. `folded` is a buffer to reuse between names.
-    pub fn fit(&self, name: NameRef<'_>, folded: &mut Vec<u8>) -> Option<Fit> {
-        folded.clear();
-        wtf8::push_plain(name.as_bytes(), folded);
-        self.matches(folded).then(|| match self.0.first() {
-            Some(Word::Contains(first)) if folded.starts_with(first.needle()) => Fit::Starts,
+    /// Whether and how well a name matches. `plain` is a buffer to reuse between names.
+    pub fn fit(&self, name: NameRef<'_>, plain: &mut Vec<u8>) -> Option<Fit> {
+        plain.clear();
+        wtf8::push_plain(name.as_bytes(), plain);
+        self.matches(plain).then(|| match self.0.first() {
+            Some(Word::Contains(first)) if plain.starts_with(first.needle()) => Fit::Starts,
             _ => Fit::Contains,
         })
     }

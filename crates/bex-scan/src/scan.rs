@@ -18,7 +18,7 @@ use std::{
 
 use bex_core::{
     backend::Backends,
-    entry::Time,
+    entry::{Entry, Time},
     error::{Error, ErrorKind, Result},
     job::Cancel,
     location::Location,
@@ -31,7 +31,7 @@ use parking_lot::Mutex;
 
 use crate::{
     category::Region,
-    source::{Source, can_enter},
+    source::{Source, can_enter, on_disk},
     tree::{FolderState, Listing, NO_TICKET, NodeId, Reading, Tree},
     walk::{Visit, Walk},
 };
@@ -127,7 +127,9 @@ type Notify = Arc<dyn Fn() + Send + Sync>;
 
 /// The scan of one place, and its result. A Storage tab holds one.
 ///
-/// Every method returns at once and can be called on the main thread. Dropping it stops everything.
+/// Every method returns at once and can be called on the main thread. Dropping it stops everything. It also frees the
+/// tree, on a thread of its own, since that takes milliseconds for a large drive. For that to work it has to have the
+/// last one: whoever keeps a [`tree`](Self::tree) should drop that first, or on another thread.
 ///
 /// ```no_run
 /// # use bex_core::{backend::Backends, location::Location};
@@ -155,6 +157,8 @@ struct Shared {
     worker: Worker,
     /// Of the reading that runs.
     cancel: Mutex<Cancel>,
+    /// Kept from the last scan of everything, so that following a change doesn't ask Windows about the drive each time.
+    source: Mutex<Option<(Source, bool)>>,
 }
 
 struct State {
@@ -250,6 +254,7 @@ impl Scan {
             commands: unbounded(),
             worker: Worker::new("bex-scan"),
             cancel: Mutex::default(),
+            source: Mutex::default(),
         }));
         scan.rescan();
         scan
@@ -335,6 +340,9 @@ impl Scan {
 impl Drop for Scan {
     fn drop(&mut self) {
         self.stop();
+        let nothing = Arc::new(Tree::blank(Arc::new(self.0.root.clone())));
+        let tree = std::mem::replace(&mut *self.0.tree.lock(), nothing);
+        self.0.worker.post(move || drop(tree));
     }
 }
 
@@ -356,6 +364,19 @@ impl Shared {
         let old = std::mem::replace(&mut *self.tree.lock(), new);
         drop(old); // outside the lock: freeing a large tree takes a moment
         (self.notify)();
+    }
+
+    /// The source of listings, and whether the numbers of its files are those of NTFS itself.
+    fn source(&self, whole: bool) -> Result<(Source, bool)> {
+        let known = self.source.lock().clone();
+        if let Some(known) = known.filter(|_| !whole) {
+            return Ok(known);
+        }
+        let source = Source::find(&self.backends, &self.root)?;
+        let ids_are_records = source.is_disk() && is_ntfs(self);
+        let new = (source, ids_are_records);
+        *self.source.lock() = Some(new.clone());
+        Ok(new)
     }
 
     fn look_at_volume(&self) {
@@ -382,7 +403,7 @@ fn serve(shared: &Weak<Shared>, commands: &Receiver<Command>) {
             Command::Remove(items, generation) => {
                 let mut tree = Tree::clone(&owner.tree.lock());
                 if remove(&mut tree, &items, generation) {
-                    tree.settle_links();
+                    tree.settle_links(&mut |_| None); // the names agree since they were settled last
                     owner.look_at_volume();
                     owner.publish(&tree);
                 }
@@ -428,7 +449,7 @@ fn read(
     if deep && before != Phase::Scanning {
         (owner.notify)();
     }
-    let session = Session::begin(&owner, cancel.clone());
+    let session = Session::begin(&owner, cancel.clone(), whole);
     // The scan ends when the last `Scan` is dropped, so it must not hold one.
     drop(owner);
     let end = session.map(|session| session.run(shared, commands, folders, deep, later));
@@ -515,6 +536,7 @@ enum End {
 struct Session {
     tree: Tree,
     reading: Reading,
+    source: Source,
     walk: Walk<Job>,
     events: Receiver<Event>,
     tickets: Arc<AtomicU32>,
@@ -528,16 +550,16 @@ struct Session {
 }
 
 impl Session {
-    fn begin(owner: &Arc<Shared>, cancel: Cancel) -> Result<Self> {
-        let source = Source::find(&owner.backends, &owner.root)?;
+    fn begin(owner: &Arc<Shared>, cancel: Cancel, whole: bool) -> Result<Self> {
+        let (source, ids_are_records) = owner.source(whole)?;
         let tree = Tree::clone(&owner.tree.lock());
-        let ids_are_records = source.is_disk() && is_ntfs(owner);
         let (tx, events) = bounded(WAITING_LISTINGS);
         let tickets = Arc::new(AtomicU32::new(0));
         let threads = source.threads();
         let visitor = {
             let (cancel, tickets, shared) =
                 (cancel.clone(), tickets.clone(), Arc::downgrade(owner));
+            let source = source.clone();
             move || Reader {
                 source: source.clone(),
                 cancel: cancel.clone(),
@@ -548,8 +570,9 @@ impl Session {
             }
         };
         Ok(Self {
-            reading: Reading::new(&tree, ids_are_records),
+            reading: Reading::new(ids_are_records),
             tree,
+            source,
             walk: Walk::new(
                 "bex-scan",
                 threads,
@@ -649,7 +672,11 @@ impl Session {
         if stopped {
             self.take_what_is_ready(&mut failed);
         }
-        self.tree.settle_links();
+        if shared.strong_count() == 0 {
+            return End::Stopped;
+        }
+        let source = &self.source;
+        self.tree.settle_links(&mut |at| source.ask(at));
         if self.tree.is_worn() {
             self.tree = self.tree.compacted();
         }
@@ -810,9 +837,9 @@ impl Reader {
         let (listing, counted) = (&mut event.listing, &mut event.counted);
         let mut uncounted = Counted::default();
         let (shared, tickets) = (&self.shared, &self.tickets);
-        let list = |entry: bex_core::entry::Entry, on_disk: u64| {
+        let list = |entry: Entry| {
             let enter = can_enter(&entry);
-            let item = listing.push(&entry, on_disk, job.region);
+            let item = listing.push(&entry, job.region);
             if enter
                 && job.deep
                 && let Some(at) = job.at.child(entry.name.as_ref(), entry.kind)
@@ -828,7 +855,7 @@ impl Reader {
             }
             uncounted.files += u32::from(!entry.kind.is_container());
             uncounted.size += entry.size;
-            uncounted.on_disk += on_disk;
+            uncounted.on_disk += on_disk(&entry);
             // A prefix in S3 can hold a million objects and take minutes. The headline should move meanwhile.
             if listing.len().is_multiple_of(LONG_LISTING)
                 && let Some(shared) = shared.upgrade()

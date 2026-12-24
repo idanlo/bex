@@ -96,6 +96,11 @@ impl Running {
     }
 }
 
+/// For [`Backend::delete_many`].
+fn go_on(_: u64, _: &Location) -> ControlFlow<()> {
+    ControlFlow::Continue(())
+}
+
 /// All there is to know about a tree, by path.
 fn dump(tree: &Tree) -> BTreeMap<String, (Usage, bool, FolderState)> {
     let mut all = BTreeMap::new();
@@ -205,14 +210,21 @@ fn links_are_not_followed_and_online_folders_left_alone() {
     test.disk
         .add_file(&at(r"C:\OneDrive\local.txt"), vec![0; 5]);
     test.disk.edit(&at(r"C:\OneDrive\big.iso"), |e| {
-        e.attrs |= Attrs::DEHYDRATED
+        e.attrs |= Attrs::DEHYDRATED;
+        e.allocated = Some(0);
     });
     test.disk.add_file(&at(r"C:\OneDrive\far\x"), vec![0; 7]);
-    test.disk
-        .edit(&at(r"C:\OneDrive\far"), |e| e.attrs |= Attrs::DEHYDRATED);
+    test.disk.edit(&at(r"C:\OneDrive\far"), |e| {
+        e.attrs |= Attrs::from_windows(0x40_0010, 0);
+    });
+    // Marked by hand, as backup programs did. It is here all the same.
+    test.disk.add_file(&at(r"C:\old\backup.bak"), vec![0; 60]);
+    test.disk.edit(&at(r"C:\old"), |e| {
+        e.attrs |= Attrs::from_windows(0x1010, 0);
+    });
     let listed = test.disk.calls(Op::List);
     let running = test.scan(r"C:\");
-    assert_eq!(test.disk.calls(Op::List) - listed, 5, "not the two");
+    assert_eq!(test.disk.calls(Op::List) - listed, 6, "not the two");
 
     let tree = running.scan.tree();
     let junction = running.find(r"C:\loop");
@@ -221,6 +233,7 @@ fn links_are_not_followed_and_online_folders_left_alone() {
     assert_eq!(running.sums(r"C:\loop"), (0, 0, 0));
     let online = running.usage(r"C:\OneDrive");
     assert_eq!((online.size, online.on_disk, online.files), (9005, 5, 2));
+    assert_eq!(running.sums(r"C:\old"), (60, 1, 0));
     assert_eq!(
         tree.state(running.find(r"C:\OneDrive\far")),
         FolderState::Online
@@ -324,12 +337,31 @@ fn dropping_ends_everything() {
     let running = test.start(r"C:\");
     gate.wait();
     let shared = Arc::downgrade(&running.scan.0);
+    let tree = Arc::downgrade(&running.scan.tree());
     drop(running);
     let end = Instant::now() + WAIT;
-    while shared.strong_count() > 0 {
+    while shared.strong_count() > 0 || tree.strong_count() > 0 {
         assert!(Instant::now() < end);
         thread::sleep(Duration::from_millis(1));
     }
+}
+
+/// The last one to let go of a tree frees it, and that should not be the main thread.
+#[test]
+fn a_tree_is_freed_elsewhere() {
+    let test = Test::new(PROJECT);
+    let running = test.scan(r"C:\");
+    let tree = Arc::downgrade(&running.scan.tree());
+    let worker = running.scan.0.worker.clone();
+    let (tx, rx) = channel::<()>();
+    worker.post(move || _ = rx.recv());
+    drop(running);
+    assert_eq!(tree.strong_count(), 1, "waits for its turn");
+    drop(tx);
+    let (tx, rx) = channel();
+    worker.post(move || tx.send(()).unwrap());
+    rx.recv_timeout(WAIT).unwrap();
+    assert_eq!(tree.strong_count(), 0);
 }
 
 #[test]
@@ -381,7 +413,7 @@ fn changes_are_found() {
     assert_eq!(running.sums(r"C:\photos"), (5050, 2, 2));
     // A folder that is gone.
     test.disk
-        .delete_many(&[at(r"C:\src\new")], &Cancel::new(), &mut |_, _| ControlFlow::Continue(()))
+        .delete_many(&[at(r"C:\src\new")], &Cancel::new(), &mut go_on)
         .unwrap();
     running.scan.refresh(vec![at(r"C:\src\new")]);
     running.wait();
@@ -436,7 +468,9 @@ fn a_folder_in_the_place_of_another() {
     let test = Test::new(PROJECT);
     let running = test.scan(r"C:\");
     let before = running.usage(r"C:\src");
-    let gone = test.disk.delete_many(&[at(r"C:\src")], &Cancel::new(), &mut |_, _| ControlFlow::Continue(()));
+    let gone = test
+        .disk
+        .delete_many(&[at(r"C:\src")], &Cancel::new(), &mut go_on);
     assert!(gone.unwrap().is_empty());
     test.disk.add_file(&at(r"C:\src\lib\new.rs"), "1234");
     running.scan.refresh(vec![at(r"C:\")]);
@@ -656,7 +690,7 @@ fn damaged_files() {
                 // Wrong, but nothing that could go wrong with it.
                 let mut tree = Tree::clone(&read.tree);
                 tree.for_each_below(NodeId::ROOT, |node| _ = tree.location(node));
-                tree.settle_links();
+                tree.settle_links(&mut |_| None);
                 assert!(tree.compacted().total().files < 100);
             }
         }
@@ -721,7 +755,7 @@ proptest! {
                     at(&path)
                 }
                 Change::Delete(path) => {
-                    let _ = test.disk.delete_many(&[at(&path)], &Cancel::new(), &mut |_, _| ControlFlow::Continue(()));
+                    let _ = test.disk.delete_many(&[at(&path)], &Cancel::new(), &mut go_on);
                     at(&path)
                 }
             };
@@ -732,6 +766,11 @@ proptest! {
         }
         running.scan.refresh(touched);
         running.wait();
+        // Only what is new was settled, and that is as good as everything.
+        let tree = running.scan.tree();
+        let mut settled = Tree::clone(&tree);
+        settled.settle_all_links();
+        prop_assert_eq!(dump(&tree), dump(&settled));
         let fresh = test.scan(r"C:\");
         if !links {
             prop_assert_eq!(dump(&running.scan.tree()), dump(&fresh.scan.tree()));
