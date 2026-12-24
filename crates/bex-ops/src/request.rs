@@ -306,11 +306,13 @@ pub enum ProblemKind {
     FolderAndFile,
     /// A folder would end up inside itself, or a file would replace itself.
     IntoItself,
-    /// There is no Recycle Bin there, or the item is too large for it. Answer: `DeletePermanently`.
+    /// There is no Recycle Bin there, or the item is too large for it: then the reason of [`Problem::error`] is
+    /// `TooLarge`. Answer: `DeletePermanently`.
     NoRecycleBin,
     /// A link, and the target can't hold links. Following it could copy far more than was chosen.
     Link,
-    /// Undo only: the item was changed, moved or deleted since, so nothing was undone.
+    /// Undo: the item was changed, moved or deleted since, so nothing was undone. A move to another drive: it changed
+    /// again and again while it was copied, so the original stays, beside a copy.
     Changed,
     /// Anything else. [`Problem::error`] has Windows' own words.
     Other,
