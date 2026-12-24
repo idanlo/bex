@@ -1,0 +1,23 @@
+# schannel 0.1.31, with one change
+
+[schannel](https://github.com/steffengy/schannel-rs) (MIT, `LICENSE.md`) is what `ureq` and `native-tls` use for TLS on
+Windows. The workspace `Cargo.toml` replaces the published crate with this copy (`[patch.crates-io]`).
+
+**The change.** `TlsStream::validate` in `src/tls_stream.rs` asks Windows to judge the server's certificate with three
+more flags, so that Windows opens no connection of its own inside `bex.exe` to do it (`CLAUDE.md`, rule 9):
+
+| Flag | Without it |
+| --- | --- |
+| `CERT_CHAIN_DISABLE_AIA`, `CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL` | A server that does not send its issuer's certificate makes Windows fetch it from the address written in the server's certificate. An address nobody typed, and a wait of 15 seconds when it does not answer |
+| `CERT_CHAIN_DISABLE_AUTH_ROOT_AUTO_UPDATE` | Windows fetches Microsoft's list of root certificates (`ctldl.windowsupdate.com`) when its copy is old |
+
+A certificate is trusted when the server sent the certificates between it and a root, or Windows has them, and the root
+is installed in Windows or is the file the person chose. `bex-s3` and `bex-s3-ui` say in words what is missing.
+
+`VALIDATES_OFFLINE` in `src/lib.rs` is there for `bex-s3` to refer to: without the patch, the Windows build fails instead
+of quietly going online again.
+
+Left out: `src/test.rs`, which connects to sites on the internet.
+
+**To update:** copy the new version's `src/` and `Cargo.toml` here, make the change again (search for `Bex:`), and raise
+the version in the workspace `Cargo.toml`. `diff -r` of `src/` against the published crate shows nothing else.

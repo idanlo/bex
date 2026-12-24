@@ -1,5 +1,7 @@
 //! How Windows is set to look and behave.
 
+use std::time::Duration;
+
 use bex_core::error::Result;
 
 use crate::{Changed, Registration};
@@ -59,6 +61,9 @@ pub struct Look {
     pub transparency: bool,
     /// "Text size", from 1.0 to 2.25.
     pub text_scale: f32,
+    /// How long the text caret shows and then hides. `None`: it doesn't blink. Windows has no event for this one, so it
+    /// is right again after another change or the next start.
+    pub caret_blink: Option<Duration>,
 }
 
 /// Settings of Windows (windows-shell.md, section 13).
@@ -69,7 +74,6 @@ pub trait System: Send + Sync {
     /// Energy saver is on: stop optional work such as thumbnails and indexing. Quick.
     fn battery_saver(&self) -> bool;
 
-    /// Calls back when anything in [`Look`] or [`battery_saver`](Self::battery_saver) changes. Registering returns at
-    /// once.
+    /// Calls back when anything in [`Look`] or [`battery_saver`](Self::battery_saver) changes. Returns at once.
     fn on_change(&self, changed: Changed) -> Result<Registration>;
 }

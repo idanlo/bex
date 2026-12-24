@@ -205,7 +205,7 @@ fn outcome(data: &IDataObject, answer: DropEffects) -> DropEffects {
 ///
 /// COM has to be there on this thread.
 unsafe fn show(image: &DragImage, data: &IDataObject) -> windows::core::Result<()> {
-    let picture = &image.image;
+    let picture = image.image.clone().premultiplied();
     let (width, height) = (picture.width as i32, picture.height as i32);
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {

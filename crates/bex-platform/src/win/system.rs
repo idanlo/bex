@@ -1,5 +1,7 @@
 //! The look of Windows (windows-shell.md, section 13).
 
+use std::time::Duration;
+
 use bex_core::error::Result;
 use windows::{
     UI::ViewManagement::{UIColorType, UISettings},
@@ -9,7 +11,8 @@ use windows::{
         UI::{
             Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
             WindowsAndMessaging::{
-                SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+                GetCaretBlinkTime, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+                SystemParametersInfoW,
             },
         },
     },
@@ -66,7 +69,16 @@ fn settings() -> windows::core::Result<Look> {
         animations: settings.AnimationsEnabled()?,
         transparency: settings.AdvancedEffectsEnabled()?,
         text_scale: settings.TextScaleFactor()? as f32,
+        caret_blink: caret_blink(),
     })
+}
+
+fn caret_blink() -> Option<Duration> {
+    // SAFETY: takes nothing and only reads a setting of the session.
+    match unsafe { GetCaretBlinkTime() } {
+        0 | u32::MAX => None,
+        milliseconds => Some(Duration::from_millis(milliseconds.into())),
+    }
 }
 
 fn contrast() -> Option<ContrastColors> {

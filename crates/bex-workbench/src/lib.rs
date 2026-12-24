@@ -15,7 +15,7 @@
 //! | Lines in the menu beside "New tab" | [`NewTabEntry`]s | [`TabKind::entries`] or [`register_new_tab_entries`] |
 //! | Something in the status bar | any view | [`register_status_item`] |
 //! | The preview pane | a view that implements [`PreviewView`] | [`register_preview`] |
-//! | What text in the address bar means | an [`AddressResolver`] | [`register_address_resolver`] |
+//! | What text in the address bar means | nothing for paths and names: [`init_addresses`]. A function for words of your own | [`register_address_words`] |
 //! | A question before a window closes | a function | [`register_close_guard`] |
 //! | Files dropped on tabs, breadcrumbs and the navigation pane | a function | [`register_drop_targets`] |
 //! | An action for the whole window | a function | [`register_action`] |
@@ -31,8 +31,8 @@
 //! [`Workbench::active_tab`] or from the [`CommandScope`] of a command. In the other direction,
 //! [`Workbench::open_location`] opens any place, in the kind of tab that [`TabKind::serves`] it.
 //!
-//! A whole feature crate, small. `crates/bex-app/src/placeholder.rs` is a longer one, with a history, breadcrumbs, menus,
-//! a dialog and sections of the navigation pane.
+//! A whole feature crate, small. `docs/building-on-the-foundation.md` has a piece of code for each line of the table above,
+//! and `bex-browser` is a real tab, with a list, a history, breadcrumbs and a context menu.
 //!
 //! ```no_run
 //! use bex_ui::{ControlExt as _, IconName, IconSource};
@@ -132,6 +132,11 @@
 //! changes it emits a [`TabEvent`], and the window redraws the bars that show it. In the other direction a tab calls
 //! methods of [`Workbench`]: open a tab, close it, move the keyboard. Those can be called at any time.
 //!
+//! # Settings
+//!
+//! [`AppSettings`] and [`AppState`] are what the person chose and what Bex remembers by itself. Read them anywhere,
+//! change them with `update`, and observe them as globals. This crate applies those that are about the whole window.
+//!
 //! # Drawing
 //!
 //! Every pane is an entity of its own and is drawn from cache until it is notified. Nothing here redraws by itself, so
@@ -156,6 +161,7 @@
 
 pub mod actions;
 mod address;
+mod addresses;
 mod caption;
 mod command;
 mod command_bar;
@@ -164,7 +170,11 @@ mod layout;
 mod navigation_pane;
 mod navigation_row;
 mod overlay;
+mod palette;
 mod registry;
+mod saved;
+mod session;
+mod settings_page;
 mod status_bar;
 mod tab;
 mod tab_strip;
@@ -174,6 +184,7 @@ mod window;
 mod workbench;
 
 pub use address::{AddressResolver, Destination, Suggestion, not_found};
+pub use addresses::init_addresses;
 pub use command::{
     Availability, BarItem, BarMenu, Command, CommandBarLayout, CommandScope, MenuBuilder,
 };
@@ -187,17 +198,28 @@ pub use overlay::{
 };
 pub use registry::{
     DropPart, DropTarget, PreviewView, StatusItem, StatusSide, ViewFactory, register_action,
-    register_address_resolver, register_close_guard, register_command, register_drop_targets,
-    register_nav_section, register_new_tab_entries, register_preview, register_status_item,
-    register_tab_kind, set_default_tab,
+    register_address_resolver, register_address_words, register_close_guard, register_command,
+    register_drop_targets, register_nav_section, register_new_tab_entries, register_preview,
+    register_status_item, register_tab_kind, set_default_tab,
+};
+pub use saved::{AppSettings, AppState, SavedFiles, for_this_run, init_saved};
+pub use session::{LaunchRequest, open_launched, open_session};
+pub use settings_page::{
+    SettingRow, SettingsSection, Shell, register_settings_rows, set_shells, setting_is_obeyed,
+    settings_rows_changed,
 };
 pub use tab::{
     Address, CloseDecision, Crumb, History, HistoryEntry, NavigateTo, Navigation, NewTabEntry,
-    SelectedItem, StatusText, TabEvent, TabHandle, TabItem, TabKind, TabRequest, TabSelection,
-    nav_key,
+    SearchScope, SearchState, SearchStep, SelectedItem, StatusText, TabEvent, TabHandle, TabItem,
+    TabKind, TabRequest, TabSelection, nav_key,
 };
 pub use window::{WindowRequest, open_window};
 pub use workbench::{OpenIn, Pane, TabPosition, Workbench, WorkbenchEvent};
+
+/// The guide for feature crates. Its code is tested like the examples in here.
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/building-on-the-foundation.md")]
+mod guide {}
 
 use bex_ui::{CaretStep, EditText, IconName, TextField, TextMenuPlace, TooltipLayer};
 use gpui::{App, Entity, Focusable as _, Window};
@@ -208,9 +230,14 @@ use crate::{actions::*, registry::Registry};
 pub fn init(cx: &mut App) {
     cx.set_global(Registry::default());
     cx.set_global(ShellLayout::default());
+    saved::init_defaults(cx);
     register_shell_commands(cx);
     register_text_commands(cx);
+    settings_page::init(cx);
+    palette::init(cx);
     TextField::set_menu(cx, show_text_menu);
+    Menu::set_presenter(cx, overlay::present_menu);
+    keymap::follow_keyboard(cx);
 
     // Any key puts the tooltip away. Esc does only that, if there is one.
     cx.intercept_keystrokes(|event, window, cx| {
@@ -266,6 +293,8 @@ fn register_shell_commands(cx: &mut App) {
                 tab.is_some_and(|tab| tab.search_hint(cx).is_some())
             }),
         Command::new("search.enter_results", "Go to results", EnterResults).internal(),
+        Command::new("search.next", "Next match", NextMatch).internal(),
+        Command::new("search.previous", "Previous match", PreviousMatch).internal(),
         Command::new("search.clear", "Clear search", ClearSearch).internal(),
         Command::new("window.new", "New window", NewWindow).icon(IconName::NewWindow),
         Command::new("window.full_screen", "Full screen", ToggleFullScreen)

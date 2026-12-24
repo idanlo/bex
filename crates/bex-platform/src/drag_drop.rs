@@ -116,7 +116,7 @@ pub type DragDone = Box<dyn FnOnce(Result<DropEffects>)>;
 /// The picture under the pointer while dragging.
 #[derive(Clone, Debug)]
 pub struct DragImage {
-    /// The picture.
+    /// The picture, with straight alpha like every [`Image`].
     pub image: Image,
     /// Where in the picture the pointer is.
     pub hot_x: i32,

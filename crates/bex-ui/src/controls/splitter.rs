@@ -35,6 +35,7 @@ pub struct Splitter {
     focus_handle: Option<FocusHandle>,
     on_resize: Option<ResizeHandler>,
     on_reset: Option<ResetHandler>,
+    on_finish: Option<ResetHandler>,
 }
 
 /// Where the pointer and the edge were when the drag began.
@@ -42,6 +43,8 @@ pub struct Splitter {
 struct Drag {
     pointer: Pixels,
     width: Pixels,
+    /// The edge has followed the pointer. A press alone changes nothing.
+    moved: bool,
 }
 
 impl Splitter {
@@ -63,6 +66,7 @@ impl Splitter {
             focus_handle: None,
             on_resize: None,
             on_reset: None,
+            on_finish: None,
         }
     }
 
@@ -89,6 +93,13 @@ impl Splitter {
         self.on_reset = Some(Rc::new(handler));
         self
     }
+
+    /// Called when the width has its final value: the button came up after a drag, or an arrow key was used. The time
+    /// to save it.
+    pub fn on_finish(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_finish = Some(Rc::new(handler));
+        self
+    }
 }
 
 impl RenderOnce for Splitter {
@@ -109,7 +120,7 @@ impl RenderOnce for Splitter {
             .as_ref()
             .is_some_and(|handle| handle.is_focused(window) && window.last_input_was_keyboard());
 
-        let keyboard = self.on_resize.clone();
+        let (keyboard, keyboard_finish) = (self.on_resize.clone(), self.on_finish.clone());
         let on_key_down = move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
             let target = match event.keystroke.key.as_str() {
                 "left" => width - KEYBOARD_STEP * direction,
@@ -121,10 +132,13 @@ impl RenderOnce for Splitter {
             if let Some(on_resize) = &keyboard {
                 on_resize(target.clamp(min, max), window, cx);
             }
+            if let Some(on_finish) = &keyboard_finish {
+                on_finish(window, cx);
+            }
             cx.stop_propagation();
         };
 
-        let (on_resize, on_reset) = (self.on_resize, self.on_reset);
+        let (on_resize, on_reset, on_finish) = (self.on_resize, self.on_reset, self.on_finish);
         let pointer = canvas(
             {
                 let drag = drag.clone();
@@ -160,6 +174,7 @@ impl RenderOnce for Splitter {
                             drag.set(Some(Drag {
                                 pointer: event.position.x,
                                 width,
+                                moved: false,
                             }));
                             window.capture_pointer(hitbox.id);
                         }
@@ -178,17 +193,27 @@ impl RenderOnce for Splitter {
                             return;
                         }
                         let moved = (event.position.x - start.pointer) * direction;
+                        if moved == px(0.) && !start.moved {
+                            return;
+                        }
+                        drag.set(Some(Drag {
+                            moved: true,
+                            ..start
+                        }));
                         if let Some(on_resize) = &on_resize {
                             on_resize((start.width + moved).clamp(min, max), window, cx);
                         }
                         cx.stop_propagation();
                     }
                 });
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture
                         && event.button == MouseButton::Left
-                        && drag.take().is_some()
+                        && let Some(done) = drag.take()
                     {
+                        if let Some(on_finish) = on_finish.as_ref().filter(|_| done.moved) {
+                            on_finish(window, cx);
+                        }
                         cx.stop_propagation();
                     }
                 });

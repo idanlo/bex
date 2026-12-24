@@ -1,0 +1,361 @@
+//! Drives, known folders and pins: what Home, This PC and the navigation pane show.
+
+use bex_core::{Location, error::Result, path::LocalPath};
+use bex_platform::{Drive, DriveKind, IconOf, KnownFolder, Registration, VolumeInfo, VolumeProbe};
+use bex_ui::{IconName, IconSource};
+use futures::{
+    StreamExt as _,
+    channel::mpsc::{self, UnboundedSender},
+};
+use gpui::{AppContext as _, Context, Entity, SharedString, Task};
+
+use crate::{
+    icons::{IconHandle, Icons},
+    shared::BrowserServices,
+};
+
+/// From here on a drive counts as full: its meter turns red.
+pub(crate) const NEARLY_FULL: f32 = 0.9;
+
+/// The icon of a drive's tile, in pixels at 100%.
+pub(crate) const DRIVE_ICON: f32 = 40.;
+/// The icon of a pinned folder's tile.
+pub(crate) const PINNED_ICON: f32 = 32.;
+
+/// A drive with everything that is said about it.
+#[derive(Clone)]
+pub(crate) struct DriveInfo {
+    pub drive: Drive,
+    pub location: Location,
+    /// "Windows (C:)".
+    pub name: SharedString,
+    /// "C".
+    pub letter: SharedString,
+    pub icon: IconHandle,
+    pub icon_large: IconHandle,
+    pub space: Option<Space>,
+}
+
+/// How full a drive is.
+#[derive(Clone)]
+pub(crate) struct Space {
+    /// From 0 to 1.
+    pub used: f32,
+    /// "71 GB free".
+    pub free: SharedString,
+    /// "71.4 GB free of 476 GB".
+    pub free_of: SharedString,
+    /// "71.4 GB free of 476 GB, 85% used".
+    pub description: SharedString,
+}
+
+/// A folder that is pinned.
+#[derive(Clone)]
+pub(crate) struct Pinned {
+    pub location: Location,
+    pub name: SharedString,
+    /// The folder it is in, for Home.
+    pub inside: SharedString,
+    pub icon: IconHandle,
+    pub icon_large: IconHandle,
+}
+
+enum Answer {
+    Loaded(Vec<(KnownFolder, LocalPath)>, Vec<Drive>),
+    Volume(LocalPath, Result<VolumeInfo>),
+    DrivesChanged,
+}
+
+/// One for the process. Observe it to follow.
+pub(crate) struct Places {
+    services: BrowserServices,
+    probe: VolumeProbe,
+    icons: Entity<Icons>,
+    known: Vec<(KnownFolder, LocalPath)>,
+    drives: Vec<DriveInfo>,
+    pinned: Vec<Pinned>,
+    /// Physical pixels in one of ours, as far as is known here: these icons are shared by all windows.
+    scale: f32,
+    /// The icons at the last redraw, to know when one has arrived.
+    shown: Vec<IconSource>,
+    answers: UnboundedSender<Answer>,
+    _receive: Task<()>,
+    _changes: Option<Registration>,
+}
+
+impl Places {
+    pub fn new(services: &BrowserServices, icons: Entity<Icons>, cx: &mut Context<Self>) -> Self {
+        let (answers, mut arrived) = mpsc::unbounded();
+        let receive = cx.spawn(async move |this, cx| {
+            while let Some(answer) = arrived.next().await {
+                if this
+                    .update(cx, |places, cx| places.arrived(answer, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let changed = answers.clone();
+        let changes = services
+            .platform
+            .places
+            .on_drives_changed(std::sync::Arc::new(move || {
+                changed.unbounded_send(Answer::DrivesChanged).ok();
+            }))
+            .inspect_err(|error| log::debug!("drives are not followed: {error}"))
+            .ok();
+        cx.observe(&icons, |places: &mut Self, _, cx| {
+            let drives = places.drives.iter().flat_map(|d| [&d.icon, &d.icon_large]);
+            let pins = places.pinned.iter().flat_map(|p| [&p.icon, &p.icon_large]);
+            let shown: Vec<IconSource> = drives.chain(pins).map(IconHandle::source).collect();
+            if shown != places.shown {
+                places.shown = shown;
+                cx.notify();
+            }
+        })
+        .detach();
+        let mut places = Self {
+            services: services.clone(),
+            probe: VolumeProbe::new(services.platform.places.clone()),
+            icons,
+            known: Vec::new(),
+            drives: Vec::new(),
+            pinned: Vec::new(),
+            scale: 1.,
+            shown: Vec::new(),
+            answers,
+            _receive: receive,
+            _changes: changes,
+        };
+        places.load(cx);
+        places
+    }
+
+    /// Asks Windows for the drives and known folders, on a worker: the first question loads parts of the shell.
+    fn load(&mut self, cx: &mut Context<Self>) {
+        let (places, answers) = (self.services.platform.places.clone(), self.answers.clone());
+        cx.background_spawn(async move {
+            let known = KnownFolder::ALL
+                .into_iter()
+                .filter_map(|which| Some((which, places.known_folder(which)?)))
+                .collect();
+            answers
+                .unbounded_send(Answer::Loaded(known, places.drives()))
+                .ok();
+        })
+        .detach();
+    }
+
+    fn arrived(&mut self, answer: Answer, cx: &mut Context<Self>) {
+        match answer {
+            Answer::Loaded(known, drives) => {
+                self.known = known;
+                let before = std::mem::take(&mut self.drives);
+                self.drives = drives
+                    .into_iter()
+                    .map(|drive| {
+                        let same = before.iter().find(|old| old.drive == drive).cloned();
+                        same.unwrap_or_else(|| self.describe(drive, None, cx))
+                    })
+                    .collect();
+                self.pins_changed(cx);
+                self.measure();
+            }
+            Answer::Volume(root, info) => {
+                let Some(index) = self.drives.iter().position(|d| d.drive.root == root) else {
+                    return;
+                };
+                match info {
+                    Ok(info) => {
+                        let drive = self.drives[index].drive.clone();
+                        self.drives[index] = self.describe(drive, Some(&info), cx);
+                    }
+                    // The name stays. A drive that does not answer never holds up the others.
+                    Err(error) => log::debug!("{}: {error}", root.display()),
+                }
+            }
+            Answer::DrivesChanged => return self.load(cx),
+        }
+        cx.notify();
+    }
+
+    fn describe(
+        &self,
+        drive: Drive,
+        info: Option<&VolumeInfo>,
+        cx: &mut Context<Self>,
+    ) -> DriveInfo {
+        let format = &self.services.platform.format;
+        let space = info.filter(|info| info.total > 0).map(|info| {
+            let used = 1. - (info.free as f64 / info.total as f64) as f32;
+            let free: SharedString = format!("{} free", format.size(info.free)).into();
+            let free_of = format!("{free} of {}", format.size(info.total));
+            Space {
+                used,
+                description: format!("{free_of}, {:.0}% used", used * 100.).into(),
+                free,
+                free_of: free_of.into(),
+            }
+        });
+        let (icon, icon_large) = match drive.kind {
+            // Asking for the icon of a share goes to its server, which may be off.
+            DriveKind::Network => {
+                let glyph = IconHandle::new(IconName::MapDrive);
+                (glyph.clone(), glyph)
+            }
+            _ => self.icon_pair(&drive.root, DRIVE_ICON, cx),
+        };
+        DriveInfo {
+            location: Location::Local(drive.root.clone()),
+            name: drive.display_name(info).into(),
+            letter: drive
+                .root
+                .drive_letter()
+                .map(String::from)
+                .unwrap_or_default()
+                .into(),
+            icon,
+            icon_large,
+            space,
+            drive,
+        }
+    }
+
+    /// In the size of a list, and in the size of a tile on Home.
+    fn icon_pair(
+        &self,
+        path: &LocalPath,
+        large: f32,
+        cx: &mut Context<Self>,
+    ) -> (IconHandle, IconHandle) {
+        let pixels = |size: f32| (size * self.scale).round() as u32;
+        self.icons.update(cx, |icons, _| {
+            (
+                icons.get(IconOf::Item(path.clone()), pixels(16.)),
+                icons.get(IconOf::Item(path.clone()), pixels(large)),
+            )
+        })
+    }
+
+    /// Asks every drive for its free space again: after an operation, and when Home or This PC comes to the front.
+    /// There is no timer for it.
+    pub fn measure(&mut self) {
+        for drive in &self.drives {
+            let (answers, root) = (self.answers.clone(), drive.drive.root.clone());
+            self.probe.ask(&drive.drive.root, move |info| {
+                answers.unbounded_send(Answer::Volume(root, info)).ok();
+            });
+        }
+    }
+
+    /// The icons fit a screen with this scale from now on.
+    pub fn set_scale(&mut self, scale: f32, cx: &mut Context<Self>) {
+        if self.scale != scale {
+            self.scale = scale;
+            let drives = std::mem::take(&mut self.drives);
+            self.drives = drives
+                .into_iter()
+                .map(|mut drive| {
+                    if drive.drive.kind != DriveKind::Network {
+                        (drive.icon, drive.icon_large) =
+                            self.icon_pair(&drive.drive.root, DRIVE_ICON, cx);
+                    }
+                    drive
+                })
+                .collect();
+            self.pins_changed(cx);
+        }
+    }
+
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    pub fn drives(&self) -> &[DriveInfo] {
+        &self.drives
+    }
+
+    pub fn pinned(&self) -> &[Pinned] {
+        &self.pinned
+    }
+
+    pub fn known(&self, which: KnownFolder) -> Option<&LocalPath> {
+        let known = self.known.iter().find(|(known, _)| *known == which);
+        known.map(|(_, path)| path)
+    }
+
+    /// The person's word for a place: "Windows (C:)" for a drive, and otherwise its last part.
+    pub fn title(&self, location: &Location) -> SharedString {
+        if let Location::Local(path) = location
+            && path.is_root()
+            && let Some(drive) = self.drives.iter().find(|d| d.location.is_same(location))
+        {
+            return drive.name.clone();
+        }
+        location.title().into()
+    }
+
+    pub fn is_pinned(&self, location: &Location) -> bool {
+        self.pinned.iter().any(|pin| pin.location.is_same(location))
+    }
+
+    /// Adds a folder to the pins, or takes it away.
+    pub fn set_pinned(&mut self, location: &Location, pinned: bool, cx: &mut Context<Self>) {
+        let mut places: Vec<Location> =
+            self.pinned.iter().map(|pin| pin.location.clone()).collect();
+        places.retain(|place| !place.is_same(location));
+        if pinned {
+            places.push(location.clone());
+        }
+        let places = places.into_iter().map(Into::into).collect();
+        self.services
+            .state
+            .update(|state| state.pinned = Some(places));
+        self.pins_changed(cx);
+        cx.notify();
+    }
+
+    fn pins_changed(&mut self, cx: &mut Context<Self>) {
+        let places: Vec<Location> = match &self.services.state.get().pinned {
+            Some(pinned) => pinned.iter().map(|place| place.0.clone()).collect(),
+            None => [
+                KnownFolder::Desktop,
+                KnownFolder::Downloads,
+                KnownFolder::Documents,
+                KnownFolder::Pictures,
+            ]
+            .into_iter()
+            .filter_map(|which| self.known(which).cloned().map(Location::Local))
+            .collect(),
+        };
+        self.pinned = places
+            .into_iter()
+            .map(|location| {
+                let (icon, icon_large) = match &location {
+                    Location::Local(path) if !path.is_unc() => {
+                        self.icon_pair(path, PINNED_ICON, cx)
+                    }
+                    _ => {
+                        let glyph = IconHandle::new(match location {
+                            Location::S3 { .. } => IconName::Cloud,
+                            _ => IconName::Folder,
+                        });
+                        (glyph.clone(), glyph)
+                    }
+                };
+                Pinned {
+                    name: location.title().into(),
+                    inside: location
+                        .parent()
+                        .map(|parent| parent.to_string())
+                        .unwrap_or_default()
+                        .into(),
+                    location,
+                    icon,
+                    icon_large,
+                }
+            })
+            .collect();
+    }
+}

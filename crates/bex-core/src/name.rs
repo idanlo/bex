@@ -73,6 +73,11 @@ impl<'a> NameRef<'a> {
         Self(name.as_bytes())
     }
 
+    /// WTF-8 bytes from a buffer that holds many names. `None` if they are not well-formed.
+    pub fn from_wtf8(bytes: &'a [u8]) -> Option<Self> {
+        wtf8::is_valid(bytes).then_some(Self(bytes))
+    }
+
     /// Bytes that came out of a `Name` and are known to be well-formed.
     pub(crate) fn from_bytes(bytes: &'a [u8]) -> Self {
         debug_assert!(wtf8::is_valid(bytes));
@@ -131,6 +136,12 @@ impl<'a> NameRef<'a> {
     /// can be set to tell `a` from `A`.
     pub fn eq_ignore_case(self, other: NameRef<'_>) -> bool {
         wtf8::eq_ignore_case(self.0, other.0)
+    }
+
+    /// The same for all names that [`eq_ignore_case`](Self::eq_ignore_case) takes for one, and different for others. For
+    /// looking up thousands of names in a map.
+    pub fn case_key(self) -> Name {
+        Name(SmallVec::from_vec(wtf8::upcased(self.0)))
     }
 
     /// The extension that decides the file's type, without the dot and in its original case. Empty if there is none.
@@ -484,6 +495,20 @@ mod tests {
         for bad in ["..", "../x", "a/../../x", "a\\..\\x", "C:..\\x"] {
             assert_eq!(path(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_key_for_names_that_windows_takes_for_one() {
+        for (a, b) in [
+            ("Report.PDF", "report.pdf"),
+            ("ÄÖÜ", "äöü"),
+            ("a", "b"),
+            ("straße", "STRASSE"),
+        ] {
+            let (a, b) = (NameRef::new(a), NameRef::new(b));
+            assert_eq!(a.case_key() == b.case_key(), a.eq_ignore_case(b));
+        }
+        assert_eq!(NameRef::new("a").case_key(), NameRef::new("A").case_key());
     }
 
     #[test]

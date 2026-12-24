@@ -398,14 +398,8 @@ fn picture() -> DragImage {
         let (x, y) = (i % width, i / width);
         let frame = x < 2 || y < 2 || x >= width - 2 || y >= height - 2;
         let alpha = if frame { 255 } else { 230 - x * 2 };
-        let premultiplied = |c: u32| (c * alpha / 255) as u8;
         let [blue, green, red] = if frame { [255; 3] } else { [212, 120, 0] };
-        [
-            premultiplied(blue),
-            premultiplied(green),
-            premultiplied(red),
-            alpha as u8,
-        ]
+        [blue, green, red, alpha as u8]
     });
     DragImage {
         image: Image {
