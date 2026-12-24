@@ -36,6 +36,13 @@ impl Args {
             .ok_or_else(|| Failure::Usage(format!("{name} can't be {value:?}")))
     }
 
+    /// The next argument as text, if there is one.
+    pub fn word(&mut self) -> Option<String> {
+        let word = self.0.first()?.to_str()?.to_owned();
+        self.0.remove(0);
+        Some(word)
+    }
+
     /// The next place: an address as in the address bar, or a path relative to the current folder.
     pub fn place(&mut self) -> Result<Location, Failure> {
         self.next_place()?

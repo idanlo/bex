@@ -6,6 +6,7 @@ mod places;
 mod sortcheck;
 mod stat;
 mod sys;
+mod term;
 
 use crate::Command;
 
@@ -17,6 +18,7 @@ pub const COMMANDS: &[Command] = &[
     sortcheck::COMMAND,
     format::COMMAND,
     sys::COMMAND,
+    term::COMMAND,
 ];
 
 /// Milliseconds with one decimal more than anyone needs.

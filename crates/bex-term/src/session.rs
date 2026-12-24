@@ -363,7 +363,7 @@ impl Session {
 
     fn send(&self, bytes: Vec<u8>) {
         let run = self.shared.run.lock().clone();
-        run.send(&bytes);
+        run.send(bytes);
     }
 
     /// What the program wants of keys and the mouse, now. The same as [`Screen::modes`] but never a frame old.
@@ -545,6 +545,15 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.close();
+        // A full history is ten thousand pieces of memory. Freeing them would take a good part of a frame.
+        let shared = self.shared.clone();
+        self.finder.post(move || {
+            let nothing = Emulator::new(Size::new(2, 1), 0, Palette::DARK);
+            let old = std::mem::replace(&mut *shared.emulator.lock(), nothing);
+            drop(old);
+            #[cfg(windows)]
+            crate::win::give_memory_back();
+        });
     }
 }
 
@@ -587,13 +596,17 @@ impl Run {
         }
     }
 
-    fn send(self: &Arc<Self>, bytes: &[u8]) {
+    fn send(self: &Arc<Self>, bytes: Vec<u8>) {
         let mut typed = self.typed.lock();
-        typed.waiting.extend_from_slice(bytes);
+        if typed.waiting.is_empty() {
+            typed.waiting = bytes; // without a copy: it can be a long text from the clipboard
+        } else {
+            typed.waiting.extend(bytes);
+        }
         self.write(typed);
     }
 
-    fn reply(self: &Arc<Self>, bytes: &[u8]) {
+    fn reply(self: &Arc<Self>, bytes: Vec<u8>) {
         if self.typed.lock().waiting.len() < MAX_REPLIES {
             self.send(bytes);
         }
@@ -815,13 +828,18 @@ impl Shared {
         self.react(run, effects);
     }
 
-    fn react(self: &Arc<Self>, run: &Arc<Run>, effects: Effects) {
+    fn react(self: &Arc<Self>, run: &Arc<Run>, mut effects: Effects) {
         if !effects.replies.is_empty() {
-            run.reply(&effects.replies);
+            run.reply(std::mem::take(&mut effects.replies));
         }
         let mut cleared = false;
         if effects.has_news() {
-            self.tell(|state| cleared = self.take_in(state, &effects));
+            self.tell(|state| {
+                // What an earlier shell had to say must not get into the state of the next.
+                if !run.is_closing() {
+                    cleared = self.take_in(state, &mut effects);
+                }
+            });
         }
         if cleared {
             self.emulator.lock().clear_history();
@@ -832,7 +850,7 @@ impl Shared {
     }
 
     /// Returns whether the shell has just emptied its screen for [`Session::clear`].
-    fn take_in(&self, state: &mut State, effects: &Effects) -> bool {
+    fn take_in(&self, state: &mut State, effects: &mut Effects) -> bool {
         let shell = &self.launch.shell;
         let mut cleared = false;
         for mark in &effects.marks {
@@ -866,7 +884,7 @@ impl Shared {
         }
         state.news.bell |= effects.bell;
         if effects.copy.is_some() {
-            state.news.copy = effects.copy.clone();
+            state.news.copy = effects.copy.take();
         }
         cleared
     }

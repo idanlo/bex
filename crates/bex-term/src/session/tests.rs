@@ -4,7 +4,7 @@ use std::sync::{Condvar as StdCondvar, Mutex as StdMutex};
 
 use super::*;
 use crate::{
-    screen::Cell,
+    screen::{Cell, Row},
     shells::{choose, installed},
 };
 
@@ -365,6 +365,105 @@ fn answers_programs() {
         "",
         "the clipboard is nobody's business"
     );
+}
+
+/// The console draws its screen from the top after a change of size. The line there has to be the same one for us.
+#[test]
+fn another_size_keeps_the_first_line() {
+    let new = |lines: std::ops::Range<u32>, long: &str| {
+        let mut emulator = Emulator::new(Size::new(20, 10), 1000, Palette::DARK);
+        for line in lines {
+            emulator.feed(format!("line {line}{long}\r\n").as_bytes());
+        }
+        emulator
+    };
+    let rows = |emulator: &mut Emulator| {
+        let mut screen = Screen::new();
+        emulator.update(&mut screen);
+        let rows: Vec<String> = screen.rows().iter().map(Row::text).collect();
+        (
+            rows,
+            screen.cursor().map(|cursor| cursor.row),
+            screen.scroll().above,
+        )
+    };
+    // Taller, with a history: empty rows come below, and nothing comes back from the history.
+    let mut emulator = new(0..50, "");
+    assert_eq!(rows(&mut emulator).0[0], "line 41");
+    emulator.resize(Size::new(20, 14));
+    let (text, cursor, above) = rows(&mut emulator);
+    assert_eq!(
+        (
+            text[0].as_str(),
+            text[8].as_str(),
+            text[9].as_str(),
+            cursor,
+            above
+        ),
+        ("line 41", "line 49", "", Some(9), 41)
+    );
+    // Shorter: only as much goes into the history as has no room.
+    emulator.resize(Size::new(20, 12));
+    assert_eq!(
+        (rows(&mut emulator).0[0].as_str(), rows(&mut emulator).2),
+        ("line 41", 41)
+    );
+    emulator.resize(Size::new(20, 5));
+    assert_eq!(
+        (rows(&mut emulator).0[0].as_str(), rows(&mut emulator).1),
+        ("line 46", Some(4))
+    );
+
+    // Narrower, with room below: the lines get longer downwards.
+    let mut emulator = new(0..3, " is not short"); // 19 or 20 letters
+    emulator.resize(Size::new(12, 10));
+    let (text, cursor, above) = rows(&mut emulator);
+    assert_eq!(
+        (text[0].as_str(), text[1].as_str(), text[2].as_str()),
+        ("line 0 is no", "t short", "line 1 is no")
+    );
+    assert_eq!((cursor, above), (Some(6), 0));
+    // Wider again.
+    emulator.resize(Size::new(20, 10));
+    assert_eq!(
+        (rows(&mut emulator).0[2].as_str(), rows(&mut emulator).1),
+        ("line 2 is not short", Some(3))
+    );
+
+    // The same with a history, and at once with another height.
+    let mut emulator = new(0..50, " is not short");
+    emulator.resize(Size::new(12, 10));
+    assert_eq!(rows(&mut emulator).1, Some(9));
+    let first = rows(&mut emulator).0[1].clone(); // the first row is the end of a line
+    emulator.resize(Size::new(20, 30));
+    let (text, ..) = rows(&mut emulator);
+    assert!(text[1].starts_with(&first), "{first} {text:?}");
+    // Nothing is lost. A line that began in the history is two lines now, as it is for the console.
+    emulator.select_all();
+    let all = emulator.selected_text().unwrap().replace('\n', "");
+    assert!((0..50).all(|line| all.contains(&format!("line {line} is not short"))));
+
+    // Below a full-screen program, whose own picture stays too.
+    let mut emulator = new(0..50, "");
+    emulator.feed(b"\x1b[?1049h\x1b[Hfull screen");
+    emulator.resize(Size::new(20, 14));
+    assert_eq!(rows(&mut emulator).0[0], "full screen");
+    emulator.feed(b"\x1b[?1049l");
+    let (text, cursor, above) = rows(&mut emulator);
+    assert_eq!((text[0].as_str(), cursor, above), ("line 41", Some(9), 41));
+
+    // The selection goes with its text.
+    emulator.select(
+        Select::Lines,
+        At {
+            row: 2,
+            column: 0,
+            right_half: false,
+        },
+    );
+    assert_eq!(emulator.selected_text().as_deref(), Some("line 43"));
+    emulator.resize(Size::new(20, 20));
+    assert_eq!(emulator.selected_text().as_deref(), Some("line 43"));
 }
 
 #[test]
