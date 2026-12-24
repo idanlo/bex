@@ -6,10 +6,12 @@
 
 use std::fmt::Write as _;
 
+use bex_settings::{ByItself, Connection};
+
 use crate::{
     certificate::{Der, SEQUENCE, one_line},
     greeting::{self, Greeting},
-    issuer::Origin,
+    issuer::{Origin, Unfetched},
     sign, time,
 };
 
@@ -54,7 +56,7 @@ pub enum Found {
     Sent,
     /// It is in the file that this location trusts.
     Chosen,
-    /// Bex fetched it for this location before, because somebody asked for that.
+    /// Bex fetched it for this location before.
     Fetched,
     /// It is in this store of Windows: `LocalMachine\Root`.
     Store(&'static str),
@@ -267,8 +269,13 @@ impl Evidence {
                 );
                 writeln!(
                     out,
-                    "   From: {} on {on}, when somebody asked for it",
-                    origin.from
+                    "   From: {} on {on}, {}",
+                    origin.from,
+                    if origin.by_itself {
+                        "by Bex itself"
+                    } else {
+                        "when somebody asked for it"
+                    }
                 )?;
             }
             if link.found != Found::Sent {
@@ -361,6 +368,52 @@ impl Found {
             Self::Nowhere => "not found".into(),
         }
     }
+}
+
+/// What Bex did for a location without being asked, and what the person decided about it since: more lines for
+/// [`details`]. Empty if there is nothing.
+pub fn by_itself(connection: &Connection, unfetched: Option<(&str, Unfetched)>) -> String {
+    let on = |seconds: Option<i64>| match seconds {
+        Some(seconds) => format!("{} UTC", moment(seconds)),
+        None => "a day not known".into(),
+    };
+    let mut lines = Vec::new();
+    for one in connection.fetched.iter().filter(|one| one.by_itself) {
+        let origin = Origin::of(one);
+        lines.push(format!(
+            "Fetched {} from {} on {}",
+            origin.sha256,
+            origin.from,
+            on(origin.on)
+        ));
+    }
+    if let Some((from, why)) = unfetched {
+        lines.push(format!("Asked {from} for a certificate, but {why}"));
+    }
+    for one in &connection.accepted {
+        let how = match one.by_itself {
+            Some(ByItself::First) => "Remembered, as the first one there:",
+            Some(ByItself::Renewed) => "Remembered, in place of one from the same authority:",
+            None => "Trusted by the person:",
+        };
+        lines.push(format!(
+            "{how} {} at {} on {}. Windows had said: {}",
+            one.sha256,
+            one.address,
+            on(one.accepted_on),
+            one.reason
+        ));
+    }
+    for address in &connection.ask_at {
+        lines.push(format!("The person took trust back at {address}"));
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nWHAT WAS DECIDED IN THIS LOCATION\n{}\n",
+        lines.join("\n")
+    )
 }
 
 /// Everything about a refusal as plain text, for the clipboard. `said` is the sentence that the person saw. Blocks: reads

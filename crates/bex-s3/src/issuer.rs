@@ -1,9 +1,9 @@
-//! Fetching the certificate of an authority that a server leaves out, when the person at the PC asks for it.
+//! Fetching the certificate of an authority that a server leaves out.
 //!
 //! Many servers send only their own certificate. It names an address where the one of whoever issued it can be had, and
-//! Windows' own programs go there without asking. Bex doesn't: it opens no connection that nobody asked for. It says
-//! whom it would ask ([`Offer::host`]), and does it when a button with that name on it is pressed. Nothing else in Bex
-//! leads here.
+//! Windows' own programs go there without a word. Bex does it too, once for each certificate and run, unless the person has
+//! switched that off (`Keeper::mend` in `decide.rs`). Then it says whom it would ask ([`Offer::host`]), and does it when a
+//! button with that name on it is pressed. Nothing else in Bex leads here.
 //!
 //! The address is out of a certificate that nobody has checked, so an attacker may have written it. That decides how it
 //! is fetched:
@@ -266,7 +266,7 @@ pub(crate) fn fetch(
     stop: &Stop,
 ) -> Result<FetchedCertificate, Unfetched> {
     let from = offer.source.address();
-    log::info!("asking {from} for a missing certificate, because somebody pressed for it");
+    log::info!("asking {from} for a missing certificate");
     let result = get(&from, proxy, &stop.clone().within(PATIENCE)).and_then(|bytes| {
         let all = certificates_in(&bytes).ok_or(Unfetched::NotACertificate)?;
         let issuer = all.into_iter().find(|one| has_issued(one, &offer.below));
@@ -279,6 +279,7 @@ pub(crate) fn fetch(
                 certificate: BASE64_STANDARD.encode(der),
                 from,
                 fetched_on: Some(time::now()),
+                by_itself: false,
             })
         }
         Err(why) => {
@@ -418,6 +419,8 @@ pub struct Origin {
     pub on: Option<i64>,
     /// The SHA-256 of the certificate: 64 hexadecimal digits in small letters.
     pub sha256: String,
+    /// Bex fetched it without being asked.
+    pub by_itself: bool,
 }
 
 impl Origin {
@@ -431,6 +434,7 @@ impl Origin {
             from: source.as_ref().map(Source::address).unwrap_or_default(),
             on: one.fetched_on,
             sha256: sign::sha256_hex(&der),
+            by_itself: one.by_itself,
         }
     }
 }

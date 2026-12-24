@@ -29,6 +29,7 @@ use crate::{
     address::Server,
     aws_files::Surroundings,
     certificate::ServerCertificate,
+    decide::Keeper,
     evidence::Evidence,
     keys::Keys,
     parts::Pending,
@@ -458,6 +459,8 @@ pub(crate) struct Client {
     /// The last connection that could not be encrypted for another reason.
     unencrypted: Mutex<Option<Arc<Evidence>>>,
     vouched: Option<Vouched>,
+    /// Decides about certificates that Windows refuses. Without one, only the person does.
+    keeper: Option<Arc<Keeper>>,
     accepted: Accepted,
     links: Links,
     /// Pretends that the PC's clock is wrong by so many seconds. For tests.
@@ -554,6 +557,10 @@ impl Drop for Waiting<'_> {
 
 impl Client {
     /// Quick: nothing is read or asked before the first request.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each is another thing to know, and one place calls it"
+    )]
     pub fn new(
         connection: Connection,
         typed: Option<Secret>,
@@ -561,6 +568,7 @@ impl Client {
         around: Surroundings,
         pending: Arc<Pending>,
         (accepted, links, vouched): (Accepted, Links, Option<Vouched>),
+        keeper: Option<Arc<Keeper>>,
         clock_error: i64,
     ) -> Self {
         let name = crate::secret_name(&connection.id);
@@ -579,10 +587,16 @@ impl Client {
             refused: Mutex::default(),
             unencrypted: Mutex::default(),
             vouched,
+            keeper,
             accepted,
             links,
             clock_error,
         }
+    }
+
+    /// Who decides about certificates that Windows refuses.
+    pub fn keeper(&self) -> Option<&Keeper> {
+        self.keeper.as_deref()
     }
 
     /// The last certificate that was refused.
@@ -715,7 +729,8 @@ impl Client {
             None => None,
         };
         let judge = Judge::new(self.accepted.clone(), self.links.clone(), roots)
-            .telling(self.vouched.clone());
+            .telling(self.vouched.clone())
+            .kept_by(self.keeper.clone());
 
         let (example, _) = server.place(&region, None, "", false);
         let scheme = if server.is_https() { "https" } else { "http" };
@@ -778,7 +793,7 @@ impl Client {
             sign::sha256_hex(request.body)
         };
         let mut failures: HashMap<std::mem::Discriminant<Problem>, u32> = HashMap::new();
-        let (mut moved, mut renewed, mut unheard) = (false, false, false);
+        let (mut moved, mut renewed, mut unheard, mut mended) = (false, false, false, false);
         let (mut busy, mut lost) = (None, None);
         let start = Instant::now();
         loop {
@@ -810,6 +825,12 @@ impl Client {
                 return Err(fault);
             }
             if let Some(certificate) = &fault.certificate {
+                if !mended && let Some(keeper) = &self.keeper {
+                    mended = true;
+                    if keeper.mend(certificate, ready.proxy.clone(), &call.stop) {
+                        continue;
+                    }
+                }
                 *self.refused.lock() = Some(certificate.clone());
             }
             if let Some(evidence) = &fault.evidence {

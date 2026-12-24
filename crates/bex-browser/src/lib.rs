@@ -63,7 +63,7 @@ mod words;
 mod work;
 
 pub use ahead::Ahead;
-pub use elsewhere::{Elsewhere, Trouble, set_elsewhere};
+pub use elsewhere::{Elsewhere, Notice, Trouble, set_elsewhere};
 pub use shared::{
     BrowserServices, PlaceMenu, QuickLook, set_place_menu, set_quick_look, settings_changed,
 };

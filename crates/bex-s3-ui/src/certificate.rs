@@ -8,7 +8,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 use bex_core::entry::Time;
 use bex_platform::Format;
 use bex_s3::{CertificateFault, Found, Offer, Origin, ServerCertificate, Step};
-use bex_settings::{AcceptedCertificate, Connection, Connections, FetchedCertificate};
+use bex_settings::{AcceptedCertificate, ByItself, Connection, Connections, FetchedCertificate};
 use bex_ui::{
     ActiveTheme as _, Button, ControlExt as _, IconButton, IconName, TypeExt as _, metrics,
 };
@@ -33,16 +33,34 @@ const WHICH: &str = "The server may have a new one, or somebody is between this 
 const MEANING: &str = "Trust it only if it is your company's. If it isn't, somebody between this PC and the server can \
     read and change everything you transfer. Anybody can make a certificate with these names, so ask IT for the \
     SHA-256 fingerprint and compare the two.";
+const REMEMBERED: &str = "Bex has remembered this certificate for this location. Nobody has checked it: ask IT for the \
+    SHA-256 fingerprint and compare the two. If they differ, somebody between this PC and the server can read and change \
+    everything you transfer.";
+const REFUSED: &str = "In Settings, Bex is set to refuse certificates that Windows doesn't know, so it can't be trusted \
+    here.";
 const FILE: &str = "If IT gave you a file with the certificates above this one, up to the authority at the top, choose that \
     file instead. Then every server with a certificate from there is trusted in this location, also after a renewal.";
 /// A server chooses what it sends, and the way up is three or four long.
 const MOST_STEPS: usize = 6;
+
+/// What can be decided in front of a certificate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Question {
+    /// It was refused: whether to trust it.
+    Trust,
+    /// It was refused, and the settings don't let anybody trust it.
+    Nothing,
+    /// Bex has remembered it: whether to take that back.
+    Distrust,
+}
 
 /// What somebody decided in front of a certificate. Nothing, if they only closed it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Decision {
     /// To trust this one.
     Trust,
+    /// Not to trust it any more.
+    Distrust,
     /// To trust whoever issued it, from a file.
     ChooseFile,
     /// To ask the server that this names for the certificate that is missing above it. That trusts nobody.
@@ -103,6 +121,9 @@ impl Known {
     pub fn warning(&self, of: &str) -> Option<String> {
         let what = match self {
             Self::Nothing => return None,
+            Self::Trusted(before) if before.by_itself.is_some() => {
+                format!("The certificate of {of} isn't the one that Bex has remembered for it.")
+            }
             Self::Trusted(_) => {
                 format!("The certificate of {of} isn't the one you trusted before.")
             }
@@ -124,11 +145,12 @@ impl Known {
     }
 }
 
-/// Opens the certificate. `said` is the sentence that brought the person here, for "Copy details".
+/// Opens the certificate. `said` is the sentence that brought the person here, and `decided` what was decided there before,
+/// for "Copy details".
 pub(crate) fn show(
     certificate: Arc<ServerCertificate>,
-    known: &Known,
-    said: String,
+    (question, known): (Question, &Known),
+    (said, decided): (String, String),
     format: &dyn Format,
     on_decision: impl FnOnce(Decision, &mut Window, &mut App) + 'static,
     window: &mut Window,
@@ -138,40 +160,61 @@ pub(crate) fn show(
     let changed = known.warning(certificate.host()).map(Into::into);
     let mut lines = lines(&certificate, Time::now(), format);
     lines.extend(known.before().map(|before| before_line(before, format)));
-    let view = cx.new(|_| Details { lines, changed });
+    let view = cx.new(|_| Details {
+        lines,
+        changed,
+        has_file: question != Question::Distrust,
+    });
     let fingerprint = certificate.fingerprint();
     let decide: Rc<RefCell<Option<Decide>>> = Rc::new(RefCell::new(Some(Box::new(on_decision))));
     let decisive = cx.new(|cx| Decisive {
         fingerprint,
-        offer: explain::offer(&certificate),
+        offer: explain::offer(&certificate).filter(|_| question != Question::Distrust),
+        meaning: match question {
+            Question::Trust => MEANING,
+            Question::Nothing => REFUSED,
+            Question::Distrust => REMEMBERED,
+        },
         fetch: cx.focus_handle().tab_index(0).tab_stop(true),
         decide: decide.clone(),
         copy: cx.focus_handle().tab_index(0).tab_stop(true),
         certificate,
         said,
+        decided,
         copied: false,
         copy_details: cx.focus_handle().tab_index(0).tab_stop(true),
     });
-    let dialog = Dialog::new("s3certificate", title, "Trust this certificate")
+    let (primary, secondary) = match question {
+        Question::Trust => ("Trust this certificate", "Choose file\u{2026}"),
+        Question::Nothing => ("Close", "Choose file\u{2026}"),
+        Question::Distrust => ("Close", "Don't trust it"),
+    };
+    let mut dialog = Dialog::new("s3certificate", title, primary)
         .content(view)
         // Whoever made the certificate decides how much there is to read above.
         .pinned(decisive)
-        .cancel_is_main(*known != Known::Nothing)
         .wide()
-        .secondary("Choose file\u{2026}")
+        .secondary(secondary);
+    dialog = if question == Question::Trust {
         // Enter alone must not trust anybody.
-        .start_on_cancel()
-        .on_answer(move |answer, window, cx| {
-            let decision = match answer {
-                DialogAnswer::Primary => Decision::Trust,
-                DialogAnswer::Secondary => Decision::ChooseFile,
-                DialogAnswer::Cancel => return,
-            };
-            let decide = decide.take();
-            if let Some(decide) = decide {
-                decide(decision, window, cx);
-            }
-        });
+        dialog
+            .cancel_is_main(*known != Known::Nothing)
+            .start_on_cancel()
+    } else {
+        dialog.without_cancel()
+    };
+    let dialog = dialog.on_answer(move |answer, window, cx| {
+        let decision = match (answer, question) {
+            (DialogAnswer::Primary, Question::Trust) => Decision::Trust,
+            (DialogAnswer::Secondary, Question::Distrust) => Decision::Distrust,
+            (DialogAnswer::Secondary, _) => Decision::ChooseFile,
+            (DialogAnswer::Primary | DialogAnswer::Cancel, _) => return,
+        };
+        let decide = decide.take();
+        if let Some(decide) = decide {
+            decide(decision, window, cx);
+        }
+    });
     show_dialog(dialog, window, cx);
 }
 
@@ -375,9 +418,14 @@ impl Kept {
                 let origin = Origin::of(fetched);
                 let from = fetched_from(&origin, format);
                 format!(
-                    "Bex {from}, because somebody asked for it. It helps Windows to check the server, and nobody is trusted because of it. Address: {}. SHA-256 {}",
+                    "Bex {from}{why}. It helps Windows to check the server, and nobody is trusted because of it. Address: {}. SHA-256 {}",
                     origin.from,
-                    bex_s3::fingerprint(&origin.sha256)
+                    bex_s3::fingerprint(&origin.sha256),
+                    why = if fetched.by_itself {
+                        " by itself"
+                    } else {
+                        ", because somebody asked for it"
+                    }
                 )
             }
         }
@@ -393,7 +441,14 @@ fn in_short(accepted: &AcceptedCertificate, format: &dyn Format) -> String {
     let until = accepted.valid_until.map_or_else(String::new, |until| {
         format!(", valid until {}", format.date(Time::from_unix(until, 0)))
     });
-    format!("{address}: {print}\u{2026}{until}")
+    let on = match (accepted.by_itself, accepted.accepted_on) {
+        (Some(_), Some(on)) => {
+            let on = format.date(Time::from_unix(on, 0));
+            format!(", remembered by Bex on {on}")
+        }
+        _ => String::new(),
+    };
+    format!("{address}: {print}\u{2026}{until}{on}")
 }
 
 /// The same with everything that is known, for a tooltip or a screen reader.
@@ -401,8 +456,19 @@ fn in_full(accepted: &AcceptedCertificate, format: &dyn Format) -> String {
     let on = accepted.accepted_on.map_or_else(String::new, |on| {
         format!(" on {}", format.date(Time::from_unix(on, 0)))
     });
+    let how = match accepted.by_itself {
+        None => "Trusted",
+        Some(_) => "Remembered by Bex",
+    };
+    let why = match (accepted.by_itself, ServerCertificate::of(accepted)) {
+        (Some(ByItself::First), Some(certificate)) => {
+            format!(", although {}", explain::reasons(&certificate))
+        }
+        (Some(ByItself::Renewed), _) => ", in place of an older one from the same authority".into(),
+        _ => String::new(),
+    };
     format!(
-        "Trusted{on} for {}. Issued to {} by {}. SHA-256 {}",
+        "{how}{on} for {}{why}. Issued to {} by {}. SHA-256 {}",
         accepted.address,
         accepted.issued_to,
         accepted.issued_by,
@@ -415,6 +481,8 @@ struct Details {
     lines: Vec<Line>,
     /// That it is another one than before.
     changed: Option<SharedString>,
+    /// Whether a file from IT can be chosen here.
+    has_file: bool,
 }
 
 /// What a person has to see to decide: the fingerprint, and what trusting means. Always in sight, above the buttons.
@@ -424,11 +492,14 @@ struct Decisive {
     certificate: Arc<ServerCertificate>,
     /// The sentence that brought the person here.
     said: String,
+    decided: String,
     copied: bool,
     copy_details: FocusHandle,
     /// Whom Bex could ask for the certificate that is missing above this one.
     offer: Option<Offer>,
     fetch: FocusHandle,
+    /// What trusting means.
+    meaning: &'static str,
     decide: Rc<RefCell<Option<Decide>>>,
 }
 
@@ -496,13 +567,15 @@ impl Render for Details {
                     .child(changed)
             }))
             .children(rows)
-            .child(
-                div()
-                    .control("s3.certificate.file", Role::Label, FILE)
-                    .pt(metrics::SPACE_S)
-                    .text_color(colors.text_fill_color_secondary)
-                    .child(FILE),
-            )
+            .when(self.has_file, |view| {
+                view.child(
+                    div()
+                        .control("s3.certificate.file", Role::Label, FILE)
+                        .pt(metrics::SPACE_S)
+                        .text_color(colors.text_fill_color_secondary)
+                        .child(FILE),
+                )
+            })
     }
 }
 
@@ -541,8 +614,8 @@ impl Render for Decisive {
             )
             .child(
                 div()
-                    .control("s3.certificate.meaning", Role::Label, MEANING)
-                    .child(MEANING),
+                    .control("s3.certificate.meaning", Role::Label, self.meaning)
+                    .child(self.meaning),
             )
             .child(
                 div()
@@ -570,7 +643,8 @@ impl Render for Decisive {
                         .on_press(cx.listener(|this, _, _, cx| {
                             let shown = &this.certificate;
                             let evidence = Some(shown.evidence.clone());
-                            details::copy(evidence, shown.address.clone(), this.said.clone(), cx);
+                            let (said, decided) = (this.said.clone(), this.decided.clone());
+                            details::copy(evidence, shown.address.clone(), said, decided, cx);
                             this.copied = true;
                             cx.notify();
                         })),
@@ -622,10 +696,10 @@ mod tests {
         let format = bex_platform::Services::fallback().format;
         cx.update(|window, cx| {
             window.activate_window();
-            let said = "It isn't trusted.".into();
+            let said = ("It isn't trusted.".into(), String::new());
             show(
                 Arc::new(shown),
-                &known,
+                (Question::Trust, &known),
                 said,
                 &*format,
                 |_, _, _| {},

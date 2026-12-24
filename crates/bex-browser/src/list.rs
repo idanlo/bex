@@ -159,6 +159,7 @@ impl FilesTab {
             .size_full()
             .flex()
             .flex_col()
+            .children(self.render_notice(cx))
             .child(self.render_header(cx))
             .child(list)
             .into_any_element()

@@ -192,6 +192,8 @@ fn connection(args: &mut Args) -> Result<(Connection, Option<Secret>), Failure> 
         trust,
         accepted: accepted.into_iter().collect(),
         fetched: Vec::new(),
+        ask_at: Vec::new(),
+        told: Vec::new(),
         proxy,
     };
     Ok((connection, secret))
@@ -236,6 +238,8 @@ impl Session<'_> {
                 trust: Trust::System,
                 accepted: Vec::new(),
                 fetched: Vec::new(),
+                ask_at: Vec::new(),
+                told: Vec::new(),
                 proxy: Proxy::Automatic,
                 ..connection.clone()
             };

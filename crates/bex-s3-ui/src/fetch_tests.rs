@@ -163,6 +163,8 @@ async fn whom_a_button_names_is_asked_when_it_is_pressed(cx: &mut TestAppContext
         trust: Trust::File(root),
         accepted: Vec::new(),
         fetched: Vec::new(),
+        ask_at: Vec::new(),
+        told: Vec::new(),
         proxy: Default::default(),
     };
     s3.save(connection.clone(), None).unwrap();
@@ -198,7 +200,7 @@ async fn whom_a_button_names_is_asked_when_it_is_pressed(cx: &mut TestAppContext
     let error = list().unwrap_err();
     let first = say(&error, &mut cx);
     assert!(
-        first.text.ends_with("Other programs fetch such a certificate from the network by themselves. Bex does it only when you ask, and would ask 127.0.0.1:47816."),
+        first.text.ends_with("Other programs fetch such a certificate from the network without a word. Bex can ask 127.0.0.1:47816 for it."),
         "{}",
         first.text
     );
@@ -298,7 +300,10 @@ fn in_the_dialog(connection: &Connection, pki: &Pki, cx: &mut VisualTestContext)
     cx.update(|window, cx| dialog::press_test(&view, window, cx));
     wait(cx, "the test", |cx| dialog::outcome(&view, cx).is_some());
     let (text, labels) = dialog::outcome(&view, cx).unwrap();
-    assert!(text.contains("would ask 127.0.0.1:47816."), "{text}");
+    assert!(
+        text.contains("Bex can ask 127.0.0.1:47816 for it."),
+        "{text}"
+    );
     assert_eq!(
         labels,
         [

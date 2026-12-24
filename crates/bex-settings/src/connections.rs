@@ -50,20 +50,36 @@ pub struct Connection {
     /// Whom to trust.
     #[serde(default)]
     pub trust: Trust,
-    /// Certificates that somebody has looked at and accepted, although `trust` refuses them.
+    /// Certificates that are accepted although `trust` refuses them: by somebody who has looked at them, or by Bex the
+    /// first time it met them. See [`AcceptedCertificate::by_itself`].
     #[serde(
         default,
         deserialize_with = "skip_bad",
         skip_serializing_if = "Vec::is_empty"
     )]
     pub accepted: Vec<AcceptedCertificate>,
-    /// Certificates of authorities that a server doesn't send, fetched because somebody asked for it.
+    /// Certificates of authorities that a server doesn't send, fetched by Bex.
     #[serde(
         default,
         deserialize_with = "skip_bad",
         skip_serializing_if = "Vec::is_empty"
     )]
     pub fetched: Vec<FetchedCertificate>,
+    /// Addresses, as in [`AcceptedCertificate`], where the person has taken trust back. Bex decides nothing there by itself
+    /// any more: it asks.
+    #[serde(
+        default,
+        deserialize_with = "skip_bad",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub ask_at: Vec<String>,
+    /// The SHA-256 of certificates that Bex remembered by itself, of which the person has read that and closed the line.
+    #[serde(
+        default,
+        deserialize_with = "skip_bad",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub told: Vec<String>,
     /// How to get there.
     #[serde(default)]
     pub proxy: Proxy,
@@ -108,9 +124,10 @@ pub enum Trust {
     File(PathBuf),
 }
 
-/// One certificate of one server, accepted by a person who has seen it. No secret.
+/// One certificate of one server, accepted for one location. No secret.
 ///
-/// Only `address` and `sha256` decide. The rest is there to say later what was accepted.
+/// Only `address` and `sha256` decide about that certificate, and `certificate` and `issuer_key` about its renewal. The rest
+/// is there to say later what was accepted.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcceptedCertificate {
     /// The only address it counts for, with its port and in small letters: `https://minio.local:9000`.
@@ -132,10 +149,30 @@ pub struct AcceptedCertificate {
     /// When it was accepted, in seconds since 1970.
     #[serde(default)]
     pub accepted_on: Option<i64>,
+    /// Bex accepted it, and no person has decided about it. `None`: a person did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_itself: Option<ByItself>,
+    /// The certificate itself, DER in Base64. Empty if it was accepted before Bex 0.1.2.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub certificate: String,
+    /// The SHA-256 of the public key that signed it, if the server sent the certificate of its issuer along and the
+    /// signature was right. Empty otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub issuer_key: String,
+}
+
+/// Why Bex accepted a certificate without asking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ByItself {
+    /// It was the first one at its address.
+    First,
+    /// It took the place of one from the same authority, for the same names.
+    Renewed,
 }
 
 /// The certificate of an authority between a server and one that Windows knows. Bex fetched it once, from the address that
-/// the certificate below it names, because the person at the PC asked for that.
+/// the certificate below it names.
 ///
 /// It trusts nothing and nobody. Windows gets it as a link that was missing, and decides about the whole chain by the
 /// authorities it knows itself.
@@ -149,6 +186,9 @@ pub struct FetchedCertificate {
     /// When it was fetched, in seconds since 1970.
     #[serde(default)]
     pub fetched_on: Option<i64>,
+    /// Bex fetched it without being asked. Otherwise a person pressed the button for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_itself: bool,
 }
 
 /// A certificate that Windows accepted at an address. See [`Connections::vouched`].

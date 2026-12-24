@@ -73,6 +73,9 @@ pub(crate) struct Form {
     pub accepted: Vec<AcceptedCertificate>,
     /// Certificates of issuers that were fetched, because the server leaves them out.
     pub fetched: Vec<FetchedCertificate>,
+    /// [`Connection::ask_at`] and [`Connection::told`].
+    pub ask_at: Vec<String>,
+    pub told: Vec<String>,
     pub proxy: Proxy,
 }
 
@@ -95,6 +98,8 @@ impl Default for Form {
             trust: Trust::System,
             accepted: Vec::new(),
             fetched: Vec::new(),
+            ask_at: Vec::new(),
+            told: Vec::new(),
             proxy: Proxy::Automatic,
         }
     }
@@ -119,6 +124,8 @@ impl Form {
             trust: c.trust,
             accepted: c.accepted,
             fetched: c.fetched,
+            ask_at: c.ask_at,
+            told: c.told,
             proxy: c.proxy,
             ..Self::default()
         };
@@ -164,6 +171,8 @@ impl Form {
             trust: self.trust.clone(),
             accepted: self.accepted.clone(),
             fetched: self.fetched.clone(),
+            ask_at: self.ask_at.clone(),
+            told: self.told.clone(),
             proxy: self.proxy.clone(),
         }
     }

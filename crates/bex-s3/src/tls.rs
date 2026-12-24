@@ -29,6 +29,7 @@ use ureq::{
 
 use crate::{
     certificate::ServerCertificate,
+    decide::Keeper,
     evidence::Evidence,
     greeting::Listener,
     issuer::{self, Origin},
@@ -46,6 +47,8 @@ pub(crate) struct Judge {
     roots: Option<Vec<Vec<u8>>>,
     /// Hears of the ones that Windows accepts.
     vouched: Option<Vouched>,
+    /// Decides about the others, if there is anybody but the person to decide.
+    keeper: Option<Arc<Keeper>>,
 }
 
 /// The certificates that a person trusts for one location. All connections of a saved location look at the same list, at
@@ -62,10 +65,22 @@ impl Accepted {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = accepted;
     }
 
-    fn has(&self, address: &str, sha256: &str) -> bool {
+    pub fn find(&self, address: &str, sha256: &str) -> Option<AcceptedCertificate> {
         let list = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         list.iter()
-            .any(|one| one.address == address && one.sha256 == sha256)
+            .find(|one| one.address == address && one.sha256 == sha256)
+            .cloned()
+    }
+
+    /// Whether a connection may go on that was made because of this one. Its renewal is as good: servers behind one name
+    /// can each have one, and a copy to the first must not end because somebody met the second.
+    fn still_has(&self, basis: &AcceptedCertificate) -> bool {
+        let list = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        list.iter().any(|one| {
+            one.address == basis.address
+                && (one.sha256 == basis.sha256
+                    || !basis.issuer_key.is_empty() && one.issuer_key == basis.issuer_key)
+        })
     }
 }
 
@@ -91,6 +106,10 @@ impl Links {
         let read = |one| Some((issuer::der(one)?, Origin::of(one)));
         let links = Arc::new(fetched.iter().filter_map(read).collect());
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = links;
+    }
+
+    pub fn has(&self, der: &[u8]) -> bool {
+        self.get().iter().any(|one| one.0 == der)
     }
 
     fn get(&self) -> Arc<Vec<Link>> {
@@ -120,7 +139,13 @@ impl Judge {
             links,
             roots,
             vouched: None,
+            keeper: None,
         }
+    }
+
+    pub fn kept_by(mut self, keeper: Option<Arc<Keeper>>) -> Self {
+        self.keeper = keeper;
+        self
     }
 
     pub fn telling(mut self, vouched: Option<Vouched>) -> Self {
@@ -129,40 +154,123 @@ impl Judge {
     }
 
     /// `der` is the certificate that the server at `address` has shown, and `verdict` what Windows says about it. An error
-    /// ends the connection, and carries the certificate for the person to look at, with the `evidence`.
+    /// ends the connection, and carries the certificate for the person to look at, with the `evidence`. What the connection
+    /// rests on, if not on Windows, goes into `basis`.
+    ///
+    /// `evidence(false)` leaves out where Windows found each certificate, which takes longer than all the rest.
     fn judge(
         &self,
         address: &str,
         der: &[u8],
         verdict: io::Result<()>,
-        evidence: impl FnOnce() -> Evidence,
+        basis: &Basis,
+        evidence: impl Fn(bool) -> Evidence,
     ) -> io::Result<()> {
         let Err(refusal) = verdict else {
             // With a file of one's own, it wasn't Windows that decided.
             if let (Some(Vouched(tell)), None) = (&self.vouched, &self.roots) {
                 tell(address, &sign::sha256_hex(der));
             }
+            basis.set(On::Windows);
             return Ok(());
         };
         let sha256 = sign::sha256_hex(der);
         let (problem, code) = wire::why_refused(&refusal);
         let words = wire::plain(&refusal);
-        if self.accepted.has(address, &sha256) {
+        let accepted = self.accepted.find(address, &sha256);
+        if let Some(one) = &accepted
+            && self.keeper.is_none()
+        {
             log::debug!("{address}: the certificate {sha256} was accepted before. {words}");
+            basis.set(On::Accepted(one.clone()));
             return Ok(());
         }
-        log::info!("{address}: the certificate {sha256} is refused. {words}");
-        let evidence = Evidence {
-            address: address.into(),
-            chosen: self.roots.as_ref().map(Vec::len),
-            fetched: self.links.get().iter().map(|one| one.1.clone()).collect(),
-            ..evidence()
+        let certificate = |evidence| {
+            let evidence = Evidence {
+                address: address.into(),
+                chosen: self.roots.as_ref().map(Vec::len),
+                fetched: self.links.get().iter().map(|one| one.1.clone()).collect(),
+                ..evidence
+            };
+            ServerCertificate::new(address, der, problem, code).with(evidence)
         };
-        let certificate = ServerCertificate::new(address, der, problem, code).with(evidence);
-        Err(wire::carry_io(Fault {
-            certificate: Some(Arc::new(certificate)),
-            ..Fault::new(problem, format!("{words} (SHA-256 {sha256})"))
-        }))
+        if let (Some(one), Some(keeper)) = (accepted, &self.keeper)
+            && keeper.counts(&certificate(evidence(false)))
+        {
+            log::debug!("{address}: the certificate {sha256} was accepted before. {words}");
+            basis.set(On::Accepted(one));
+            return Ok(());
+        }
+        let certificate = Arc::new(certificate(evidence(true)));
+        if let Some(keeper) = &self.keeper
+            && keeper.would_keep(&certificate)
+            && basis.set(On::Decision(certificate.clone()))
+        {
+            return Ok(());
+        }
+        Err(refuse(certificate, &words))
+    }
+
+    /// The handshake is over, so the server has the key of what it has shown. Now what was left open is decided.
+    fn conclude(&self, basis: &Basis) -> Result<Option<AcceptedCertificate>, ureq::Error> {
+        match basis.close() {
+            On::Decision(certificate) => {
+                let is_kept = self.keeper.as_ref().is_some_and(|k| k.keep(&certificate));
+                let one = self
+                    .accepted
+                    .find(&certificate.address, &certificate.sha256)
+                    .filter(|_| is_kept);
+                match one {
+                    Some(one) => Ok(Some(one)),
+                    None => Err(refuse(certificate, "decided otherwise meanwhile").into()),
+                }
+            }
+            On::Accepted(one) => Ok(Some(one)),
+            On::Windows | On::Closed => Ok(None),
+        }
+    }
+}
+
+fn refuse(certificate: Arc<ServerCertificate>, words: &str) -> io::Error {
+    let (address, sha256) = (&certificate.address, &certificate.sha256);
+    log::info!("{address}: the certificate {sha256} is refused. {words}");
+    wire::carry_io(Fault {
+        certificate: Some(certificate.clone()),
+        ..Fault::new(certificate.problem, format!("{words} (SHA-256 {sha256})"))
+    })
+}
+
+/// What a connection rests on that is being made.
+#[derive(Clone, Debug, Default)]
+struct Basis(Arc<Mutex<On>>);
+
+#[derive(Clone, Debug, Default)]
+enum On {
+    /// Windows accepts the certificate, or none was judged yet.
+    #[default]
+    Windows,
+    /// Somebody has accepted it before.
+    Accepted(AcceptedCertificate),
+    /// Bex will, once the server has proved that it is its own.
+    Decision(Arc<ServerCertificate>),
+    /// The handshake is over.
+    Closed,
+}
+
+impl Basis {
+    /// False if the handshake is over. A server can ask for another one later, and then there is nobody to conclude it.
+    fn set(&self, on: On) -> bool {
+        let mut now = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_open = !matches!(*now, On::Closed);
+        if is_open {
+            *now = on;
+        }
+        is_open
+    }
+
+    fn close(&self) -> On {
+        let mut now = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::replace(&mut now, On::Closed)
     }
 }
 
@@ -203,13 +311,18 @@ impl<In: Transport> Connector<In> for Secure {
             listener: Some(listener.clone()),
         };
         let address = address_of(details.uri);
-        let mut stream = system::connect(host, address.clone(), self.0.clone(), below)
+        let basis = Basis::default();
+        let judge = self.0.clone();
+        let mut stream = system::connect(host, address.clone(), judge, basis.clone(), below)
             .map_err(|error| not_encrypted(address, &listener, failure.take(), error))?;
         stream.get_mut().listener = None;
+        // Nothing of ours was sent yet. If this fails, the connection is closed.
+        let rests_on = self.0.conclude(&basis)?;
         let config = details.config;
         Ok(Some(Either::B(Encrypted {
             stream,
             failure,
+            rests_on: rests_on.map(|one| (self.0.accepted.clone(), one)),
             buffers: LazyBuffers::new(config.input_buffer_size(), config.output_buffer_size()),
         })))
     }
@@ -325,7 +438,26 @@ impl Write for Below {
 pub(crate) struct Encrypted {
     stream: system::Stream,
     failure: Failure,
+    /// The certificate that somebody has accepted for it, and where that can be taken back.
+    rests_on: Option<(Accepted, AcceptedCertificate)>,
     buffers: LazyBuffers,
+}
+
+impl Encrypted {
+    fn is_trusted(&self) -> bool {
+        let still = |(accepted, one): &(Accepted, _)| accepted.still_has(one);
+        self.rests_on.as_ref().is_none_or(still)
+    }
+
+    /// Ends a connection whose certificate somebody has just taken trust back from. Whoever uses it tries again, and hears
+    /// why from the next one.
+    fn check(&self) -> Result<(), ureq::Error> {
+        if self.is_trusted() {
+            return Ok(());
+        }
+        log::info!("a connection ends, because its certificate isn't trusted any more");
+        Err(io::Error::from(io::ErrorKind::ConnectionAborted).into())
+    }
 }
 
 impl fmt::Debug for Encrypted {
@@ -340,6 +472,7 @@ impl Transport for Encrypted {
     }
 
     fn transmit_output(&mut self, amount: usize, most: NextTimeout) -> Result<(), ureq::Error> {
+        self.check()?;
         self.stream.get_mut().transport.set_timeout(most);
         let sent = self.stream.write_all(&self.buffers.output()[..amount]);
         match self.failure.take() {
@@ -349,6 +482,7 @@ impl Transport for Encrypted {
     }
 
     fn await_input(&mut self, most: NextTimeout) -> Result<bool, ureq::Error> {
+        self.check()?;
         self.stream.get_mut().transport.set_timeout(most);
         let got = self.stream.read(self.buffers.input_append_buf());
         if let Some(error) = self.failure.take() {
@@ -360,7 +494,7 @@ impl Transport for Encrypted {
     }
 
     fn is_open(&mut self) -> bool {
-        self.stream.get_mut().transport.get_mut().is_open()
+        self.is_trusted() && self.stream.get_mut().transport.get_mut().is_open()
     }
 
     fn is_tls(&self) -> bool {
@@ -390,6 +524,7 @@ mod system {
         host: &str,
         address: String,
         judge: Arc<Judge>,
+        basis: super::Basis,
         below: Below,
     ) -> io::Result<Stream> {
         let mut asking = SchannelCred::builder();
@@ -437,13 +572,14 @@ mod system {
                 }
             }
             let own = found.server_certificate().to_der();
-            judge.judge(&address, own, verdict, || Evidence {
+            judge.judge(&address, own, verdict, &basis, |whole| Evidence {
                 greeting: listener.as_ref().map(|l| l.heard()).unwrap_or_default(),
                 ..said(
                     own,
                     found.judgement(),
                     judge.roots.as_deref().unwrap_or_default(),
                     &links,
+                    whole,
                 )
             })
         });
@@ -473,12 +609,13 @@ mod system {
         judgement: Judgement,
         roots: &[Vec<u8>],
         links: &[super::Link],
+        whole: bool,
     ) -> Evidence {
         let mut sent = judgement.sent;
         // Its own comes first. Windows has them in no order.
         sent.retain(|one| one != own);
         sent.insert(0, own.to_vec());
-        let stores = stores();
+        let stores = if whole { stores() } else { Vec::new() };
         let chain = judgement.chain.into_iter().map(|link| Link {
             found: if sent.contains(&link.der) {
                 Found::Sent
@@ -592,6 +729,7 @@ mod system {
         host: &str,
         address: String,
         judge: Arc<Judge>,
+        basis: super::Basis,
         below: Below,
     ) -> io::Result<Stream> {
         let wrong = |error: security_framework::base::Error| io::Error::other(error.to_string());
@@ -681,7 +819,7 @@ mod system {
             {
                 verdict = Err(io::Error::from_raw_os_error(CERT_E_CHAINING));
             }
-            judge.judge(&address, shown, verdict, || evidence)?;
+            judge.judge(&address, shown, verdict, &basis, |_| evidence.clone())?;
             context = paused.handshake();
         }
     }
@@ -747,6 +885,8 @@ mod tests {
                 trust: Default::default(),
                 accepted: Vec::new(),
                 fetched: Vec::new(),
+                ask_at: Vec::new(),
+                told: Vec::new(),
                 proxy: Default::default(),
             };
             s3.save(connection.clone(), None).unwrap();
@@ -794,12 +934,16 @@ mod tests {
         let refused = || Err(io::Error::other("not trusted"));
         assert!(
             judge
-                .judge(nas, SHOWN, refused(), Evidence::default)
+                .judge(nas, SHOWN, refused(), &Basis::default(), |_| {
+                    Evidence::default()
+                })
                 .is_ok()
         );
         assert!(
             judge
-                .judge(nas, OTHER, refused(), Evidence::default)
+                .judge(nas, OTHER, refused(), &Basis::default(), |_| {
+                    Evidence::default()
+                })
                 .is_err()
         );
         // Another port and another name are other servers.
@@ -810,14 +954,18 @@ mod tests {
         ] {
             assert!(
                 judge
-                    .judge(elsewhere, SHOWN, refused(), Evidence::default)
+                    .judge(elsewhere, SHOWN, refused(), &Basis::default(), |_| {
+                        Evidence::default()
+                    })
                     .is_err()
             );
         }
         // What Windows trusts needs nobody's word.
         assert!(
             judge
-                .judge("https://nas:443", OTHER, Ok(()), Evidence::default)
+                .judge("https://nas:443", OTHER, Ok(()), &Basis::default(), |_| {
+                    Evidence::default()
+                })
                 .is_ok()
         );
 
@@ -837,22 +985,42 @@ mod tests {
             None,
         )
         .telling(Some(tell.clone()));
-        assert!(judge.judge(nas, OTHER, Ok(()), Evidence::default).is_ok());
         assert!(
             judge
-                .judge(nas, SHOWN, refused(), Evidence::default)
+                .judge(
+                    nas,
+                    OTHER,
+                    Ok(()),
+                    &Basis::default(),
+                    |_| Evidence::default()
+                )
                 .is_ok()
         );
         assert!(
             judge
-                .judge(nas, OTHER, refused(), Evidence::default)
+                .judge(nas, SHOWN, refused(), &Basis::default(), |_| {
+                    Evidence::default()
+                })
+                .is_ok()
+        );
+        assert!(
+            judge
+                .judge(nas, OTHER, refused(), &Basis::default(), |_| {
+                    Evidence::default()
+                })
                 .is_err()
         );
         let with_file =
             Judge::new(Accepted::default(), Links::default(), Some(Vec::new())).telling(Some(tell));
         assert!(
             with_file
-                .judge(nas, OTHER, Ok(()), Evidence::default)
+                .judge(
+                    nas,
+                    OTHER,
+                    Ok(()),
+                    &Basis::default(),
+                    |_| Evidence::default()
+                )
                 .is_ok()
         );
         assert_eq!(
@@ -867,7 +1035,9 @@ mod tests {
             let judge = Judge::new(Accepted::new(vec![cut]), Links::default(), None);
             assert!(
                 judge
-                    .judge(nas, SHOWN, refused(), Evidence::default)
+                    .judge(nas, SHOWN, refused(), &Basis::default(), |_| {
+                        Evidence::default()
+                    })
                     .is_err()
             );
         }
@@ -881,7 +1051,8 @@ mod tests {
                 "https://nas:9000",
                 SHOWN,
                 Err(io::Error::other("not trusted")),
-                Evidence::default,
+                &Basis::default(),
+                |_| Evidence::default(),
             )
             .unwrap_err();
         let fault = wire::fault(error.into());

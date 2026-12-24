@@ -47,8 +47,8 @@ pub enum PlacesEvent {
     Saved(Saved),
     /// One is gone, and so is what its tabs show.
     Removed(ConnId),
-    /// A location was reached, or something went wrong with it, or its server is busy: see [`S3Places::reach`] and
-    /// [`S3Places::is_busy`].
+    /// A location was reached, or something went wrong with it, or its server is busy, or Bex has decided something about
+    /// its certificate: see [`S3Places::reach`], [`S3Places::is_busy`] and [`crate::notice`].
     Reach,
     /// Bex began or ended to fetch a certificate for this location. What [`crate::trouble`] says about it is another
     /// sentence now.
@@ -164,6 +164,8 @@ impl S3Places {
         setup
             .s3
             .when_busy(BUSY_AFTER, move |conn, busy| told.set_busy(conn, busy));
+        let told = reports.clone();
+        setup.s3.when_decided(move |_| told.tell());
         let listening = cx.spawn(async move |this, cx| {
             while changed.next().await.is_some() {
                 // One listing can report many times before this gets its turn.

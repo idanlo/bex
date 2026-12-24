@@ -52,6 +52,11 @@ pub struct Settings {
     /// Preview Office files.
     pub preview_office: bool,
 
+    /// What happens when Windows refuses the certificate of an S3 server that Bex doesn't know yet.
+    pub unknown_certificate: UnknownCertificate,
+    /// Fetch the certificate of an issuer that an S3 server leaves out, from the address in the server's own one.
+    pub fetch_certificates: bool,
+
     /// The shell of a new terminal tab, by the name that the terminal gives it. `None`: the first one found.
     pub default_shell: Option<String>,
     /// Text size in the terminal, in pixels at 100%.
@@ -82,6 +87,8 @@ impl Default for Settings {
             preview_pane: false,
             preview_limit: PreviewLimit::Mb100,
             preview_office: true,
+            unknown_certificate: UnknownCertificate::Remember,
+            fetch_certificates: true,
             default_shell: None,
             terminal_text_size: 13,
             confirm_paste_lines: true,
@@ -91,6 +98,19 @@ impl Default for Settings {
 
 impl Document for Settings {
     const FILE: &'static str = "settings.json";
+}
+
+/// What happens when Windows refuses the certificate of an S3 server that Bex doesn't know yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UnknownCertificate {
+    /// The first one of a server is remembered and accepted, and from then on nothing else.
+    #[default]
+    Remember,
+    /// A person looks at each one and decides.
+    Ask,
+    /// None is accepted, also none that was before.
+    Refuse,
 }
 
 /// Light or dark.

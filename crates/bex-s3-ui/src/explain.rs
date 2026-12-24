@@ -5,10 +5,10 @@ use std::{fmt::Write as _, sync::Arc};
 use bex_core::{entry::Time, error::Error};
 use bex_platform::Format;
 use bex_s3::{
-    Action, Cause, CertificateFault, Evidence, Missing, Offer, Problem, Refused, ServerCertificate,
-    Unfetched,
+    Action, Cause, CertificateFault, Decided, Evidence, Missing, Offer, Problem, Refused,
+    ServerCertificate, Unfetched,
 };
-use bex_settings::{Connection, Connections, Trust};
+use bex_settings::{AcceptedCertificate, ByItself, Connection, Connections, Trust};
 
 use gpui::SharedString;
 
@@ -30,6 +30,8 @@ pub enum Remedy {
     OpenTimeSettings,
     /// "Open terminal", for `aws sso login`.
     OpenTerminal,
+    /// "Try to fetch it again", after Bex has tried by itself. The sentence above it names whom it asks.
+    FetchAgain,
     /// "Fetch certificate from …": the one of an issuer that the server leaves out, from the address in the certificate
     /// below it.
     FetchCertificate,
@@ -57,6 +59,7 @@ impl Remedy {
                 Some(offer) => return format!("Fetch certificate from {}", offer.host()).into(),
                 None => "Fetch certificate",
             },
+            Self::FetchAgain => "Try to fetch it again",
             Self::ShowCertificate => "Show certificate\u{2026}",
             Self::ChooseCertificate => "Choose certificate\u{2026}",
             Self::CopyDetails => "Copy details",
@@ -84,6 +87,65 @@ pub(crate) fn unfetched(from: &str, why: Unfetched, host: &str) -> String {
     format!(
         "Bex asked {from} for the missing certificate, but {why}. The certificate for {host} still can't be checked. Ask IT for a file with the certificates above it."
     )
+}
+
+/// Why Windows refuses a certificate, as the end of a sentence: "this PC doesn't know whoever issued it".
+pub(crate) fn reasons(certificate: &ServerCertificate) -> String {
+    let faults = certificate.faults(Time::now());
+    let is_alone = faults.len() == 1;
+    let reasons: Vec<_> = faults
+        .iter()
+        // Nobody vouches for one that vouches for itself: that says it all.
+        .map(|fault| match fault {
+            CertificateFault::SelfSigned => "the server made its certificate itself",
+            CertificateFault::UnknownAuthority => "this PC doesn't know whoever issued it",
+            CertificateFault::IssuerMissing => "the certificate of whoever issued it is missing",
+            CertificateFault::OtherName => "it is made for another name",
+            CertificateFault::Expired => "it is out of date",
+            CertificateFault::NotYetValid => "it isn't valid yet by the clock of this PC",
+            CertificateFault::OtherPurpose => "it isn't made for servers",
+            CertificateFault::Refused if !is_alone => "Windows has something else against it",
+            _ => "Windows refuses it",
+        })
+        .collect();
+    match &reasons[..] {
+        [] => "Windows refuses it".into(),
+        [most @ .., last] if !most.is_empty() => format!("{} and {last}", most.join(", ")),
+        [one, ..] => (*one).into(),
+    }
+}
+
+/// What to say once about a certificate that Bex has remembered by itself. Nothing in it is out of the certificate.
+pub(crate) fn remembered(one: &AcceptedCertificate) -> String {
+    let certificate = ServerCertificate::of(one);
+    let address = one.address.trim_start_matches("https://");
+    let host = certificate.as_ref().map_or(address, |c| c.host());
+    if one.by_itself == Some(ByItself::Renewed) {
+        return format!(
+            "The server {host} has a new certificate from the same authority. Bex has remembered it in place of the old one."
+        );
+    }
+    let why = match &certificate {
+        Some(certificate) => reasons(certificate),
+        None => "Windows refuses it".into(),
+    };
+    let stops = if one.issuer_key.is_empty() {
+        "will stop if it ever changes"
+    } else {
+        "will stop if it ever changes to one that isn't from the same authority"
+    };
+    format!(
+        "Windows doesn't know the certificate of {host}: {why}. Bex has remembered this certificate and {stops}."
+    )
+}
+
+/// While Bex fetches by itself.
+pub(crate) const CHECKING: &str = "Checking the server's certificate\u{2026}";
+
+/// The same sentence where the settings let nobody trust a certificate.
+pub(crate) fn when_refusing(text: &str) -> String {
+    let text = text.replace(ASK, " Ask IT to let Windows trust it.");
+    format!("{text} In Settings, Bex is set to refuse certificates that Windows doesn't know.")
 }
 
 /// That it worked, and the PC trusts the server for it.
@@ -181,6 +243,8 @@ pub(crate) struct Diagnosis {
     pub certificate: Option<Arc<ServerCertificate>>,
     /// For [`Remedy::CopyDetails`].
     pub evidence: Option<Arc<Evidence>>,
+    /// What Bex has decided about the certificate before that.
+    pub decided: Option<Decided>,
 }
 
 /// More exact than [`browsing`], because the person is just typing these settings and can correct them.
@@ -294,6 +358,7 @@ pub(crate) fn diagnose(
         remedies,
         certificate: refused.certificate.clone(),
         evidence: refused.evidence.clone(),
+        decided: refused.decided.as_deref().cloned(),
     }
 }
 
@@ -331,6 +396,8 @@ pub(crate) fn not_encrypted(text: String, evidence: Option<&Evidence>) -> String
     format!("{text} {why}")
 }
 
+const ASK: &str = " Ask IT whether this is the server's certificate before you trust it.";
+
 /// Why a certificate was refused, and what can be done. `text` is the sentence for the problem alone.
 ///
 /// The same words in a tab and in the dialog: they are how a person finds out which of the many reasons it is. They
@@ -344,7 +411,6 @@ fn refused_certificate(
     shown: &ServerCertificate,
     format: &dyn Format,
 ) -> String {
-    const ASK: &str = " Ask IT whether this is the server's certificate before you trust it.";
     let host = shown.host();
     if let Some(warning) = certificate::known(shown, connection, saved).warning(host) {
         return warning;
@@ -401,7 +467,7 @@ fn refused_certificate(
             };
             match missing {
                 Missing::At(offer) => format!(
-                    "{what} Other programs fetch such a certificate from the network by themselves. Bex does it only when you ask, and would ask {}.",
+                    "{what} Other programs fetch such a certificate from the network without a word. Bex can ask {} for it.",
                     offer.host()
                 ),
                 Missing::Nowhere => format!(
@@ -520,6 +586,7 @@ mod tests {
             error: Error::other(format!("{problem:?}: {words}")),
             certificate: shown.cloned().map(Arc::new),
             evidence: None,
+            decided: None,
         };
         let services = bex_platform::Services::fallback();
         diagnose(
@@ -817,6 +884,7 @@ mod tests {
                 error: Error::other("x"),
                 certificate: None,
                 evidence: None,
+                decided: None,
             };
             let found = diagnose(&refused, connection, saved, &*services.format);
             let offers = found.remedies.contains(&Remedy::UsePlainHttp);

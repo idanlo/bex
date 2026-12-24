@@ -24,6 +24,7 @@ use crate::{
     aws_files::Surroundings,
     certificate::ServerCertificate,
     client::{Call, Client, Teller},
+    decide::{Decided, Deciding, Keeper, Rules},
     evidence::Evidence,
     issuer::{self, MOST_IN_A_ROW, Missing, Offer, Unfetched},
     parts::Pending,
@@ -71,9 +72,8 @@ struct Hub {
     secrets: Arc<dyn Secrets>,
     around: Surroundings,
     open: Mutex<HashMap<ConnId, (Connection, Arc<Shared>)>>,
-    /// What each saved location trusts, and what was fetched for it, for everything that is open there, also since before
-    /// it was changed.
-    known: Mutex<HashMap<ConnId, (Accepted, Links)>>,
+    /// Who decides about certificates that Windows refuses, and what each location knows about them.
+    deciding: Arc<Deciding>,
     /// Of all connections, saved or not.
     pending: Arc<Pending>,
     on_busy: Mutex<Option<Arc<OnBusy>>>,
@@ -91,6 +91,8 @@ pub struct Tested {
     pub region: String,
     /// "Connected. The bucket is readable. …"
     pub text: String,
+    /// What Bex has decided about the server's certificate by itself. Save it with the location.
+    pub decided: Option<Decided>,
 }
 
 /// What came of [`S3::fetch`].
@@ -128,6 +130,8 @@ pub struct Refused {
     pub certificate: Option<Arc<ServerCertificate>>,
     /// How far the connection got, if there is no encryption for another reason.
     pub evidence: Option<Arc<Evidence>>,
+    /// As in [`Tested`]: the server can say no after its certificate was accepted.
+    pub decided: Option<Box<Decided>>,
 }
 
 impl S3 {
@@ -153,15 +157,51 @@ impl S3 {
         clock_error: i64,
     ) -> Self {
         Self(Arc::new(Hub {
+            deciding: Arc::new(Deciding::new(store.clone())),
             store,
             secrets,
             around,
             open: Mutex::default(),
-            known: Mutex::default(),
             pending: Arc::default(),
             on_busy: Mutex::default(),
             clock_error,
         }))
+    }
+
+    /// How to decide about certificates that Windows refuses, from now on. `rules` is asked for each of them, on the thread
+    /// that connects, and has to be quick. Until this is called Bex decides nothing by itself, and fetches nothing.
+    pub fn decide_by(&self, rules: impl Fn() -> Rules + Send + Sync + 'static) {
+        *self.0.deciding.rules.lock() = Arc::new(rules);
+    }
+
+    /// The same as [`decide_by`](Self::decide_by) says now.
+    pub fn rules(&self) -> Rules {
+        let rules = self.0.deciding.rules.lock().clone();
+        rules()
+    }
+
+    /// Calls `tell` when Bex has remembered a certificate for a saved location by itself, and when
+    /// [`is_checking`](Self::is_checking) has changed. On the thread that connects, so it has to be quick. There is one such
+    /// listener; the last one counts.
+    pub fn when_decided(&self, tell: impl Fn(&ConnId) + Send + Sync + 'static) {
+        *self.0.deciding.tell.lock() = Some(Arc::new(tell));
+    }
+
+    /// Whether Bex is fetching a certificate for this location by itself, or waiting for that. Quick.
+    pub fn is_checking(&self, id: &ConnId) -> bool {
+        self.0.deciding.is_checking(id)
+    }
+
+    /// Why Bex could not fetch by itself what is missing above this certificate of a server. `None` if it hasn't tried.
+    /// Quick.
+    pub fn unfetched(&self, shown: &ServerCertificate) -> Option<Unfetched> {
+        self.0.deciding.unfetched(&shown.sha256)
+    }
+
+    /// A certificate that a location accepts, with all that is still known about it. `None` if only its fingerprint is.
+    /// Quick.
+    pub fn remembered(&self, one: &AcceptedCertificate) -> Option<Arc<ServerCertificate>> {
+        self.0.deciding.remembered(one)
     }
 
     /// Makes `s3://` locations work everywhere.
@@ -254,13 +294,17 @@ impl S3 {
         })?;
         let mut open = self.0.open.lock();
         let shared = match open.get(conn) {
-            Some((with, shared)) if with == connection => shared.clone(),
+            Some((with, shared)) if is_as_it_was(with, connection) => shared.clone(),
             _ => {
+                let known = self.0.deciding.lists(conn);
+                let (accepted, links) = known.clone();
+                let keeper = Keeper::saved(self.0.deciding.clone(), conn.clone(), accepted, links);
                 let shared = self.shared(
                     connection,
                     None,
                     Some(self.vouched(connection)),
-                    self.known(conn),
+                    known,
+                    Some(keeper),
                 );
                 self.listen(conn, &shared);
                 open.insert(conn.clone(), (connection.clone(), shared.clone()));
@@ -283,24 +327,13 @@ impl S3 {
         }))
     }
 
-    /// The lists of a saved location, brought up to date with what is saved.
-    fn known(&self, id: &ConnId) -> (Accepted, Links) {
-        let mut all = self.0.known.lock();
-        // Read under the lock: an older answer must not bring back what somebody has just forgotten.
-        let saved = self.connections();
-        let (accepted, links) = all.entry(id.clone()).or_default();
-        let saved = saved.get(id);
-        accepted.set(saved.map_or_else(Vec::new, |c| c.accepted.clone()));
-        links.set(saved.map_or(&[], |c| &c.fetched));
-        (accepted.clone(), links.clone())
-    }
-
     fn shared(
         &self,
         connection: &Connection,
         typed: Option<Secret>,
         vouched: Option<Vouched>,
         (accepted, links): (Accepted, Links),
+        keeper: Option<Keeper>,
     ) -> Arc<Shared> {
         let hub = &self.0;
         Arc::new(Shared::new(Client::new(
@@ -310,12 +343,20 @@ impl S3 {
             hub.around.clone(),
             hub.pending.clone(),
             (accepted, links, vouched),
+            keeper.map(Arc::new),
             hub.clock_error,
         )))
     }
 
     /// Opens a connection that isn't saved, for the bucket it names. `secret` is for [`SignIn::AccessKey`]. Quick.
+    ///
+    /// What Bex decides about its certificate counts for this place only: see [`Tested::decided`].
     pub fn unsaved(&self, connection: &Connection, secret: Option<Secret>) -> Place {
+        self.of_its_own(connection, secret, true)
+    }
+
+    /// `decides`: whether Bex may decide about its certificate by itself.
+    fn of_its_own(&self, connection: &Connection, secret: Option<Secret>, decides: bool) -> Place {
         let connection = tidy(connection.clone());
         let bucket = connection.bucket.as_str().into();
         // Of its own: what is trusted in an open dialog counts for nobody else before it is saved.
@@ -323,7 +364,14 @@ impl S3 {
             Accepted::new(connection.accepted.clone()),
             Links::new(&connection.fetched),
         );
-        Place::new(self.shared(&connection, secret, None, known), bucket)
+        let keeper = decides.then(|| {
+            let (accepted, links) = known.clone();
+            Keeper::unsaved(self.0.deciding.clone(), connection.clone(), accepted, links)
+        });
+        Place::new(
+            self.shared(&connection, secret, None, known, keeper),
+            bucket,
+        )
     }
 
     /// Adds a connection, or changes the one with the same id. An empty id gets a new one. Returns it as it was saved:
@@ -391,7 +439,7 @@ impl S3 {
             }
         });
         // Before the next connection of a copy that is running.
-        self.known(&connection.conn_id());
+        self.0.deciding.lists(&connection.conn_id());
         // Its keys may have changed without anything else.
         self.0.open.lock().remove(&connection.conn_id());
         Ok(connection)
@@ -412,25 +460,62 @@ impl S3 {
     }
 
     /// Accepts a certificate for a saved location, at the address that showed it and nowhere else. Only for one that a
-    /// person has seen and decided about. Blocks like [`save`](Self::save).
+    /// person has seen and decided about.
     pub fn accept(&self, id: &ConnId, certificate: &ServerCertificate) -> Result<Connection> {
-        let mut connection = self.saved(id)?;
         let accepted = certificate.accept();
-        connection.accepted.retain(|old| !is_same(old, &accepted));
-        connection.accepted.push(accepted);
-        self.save(connection, None)
+        self.alter(id, |connection| {
+            connection.accepted.retain(|old| !is_same(old, &accepted));
+            connection.ask_at.retain(|at| *at != accepted.address);
+            connection.accepted.push(accepted.clone());
+        })
     }
 
-    /// Takes that back. From the next connection on, also of what is running, the certificate is refused again unless
-    /// Windows trusts it by now. Connections that are open stay so.
+    /// Takes that back, or what Bex has remembered by itself. From the next request on, also of what is running, the
+    /// certificate is refused again unless Windows trusts it by now. Its connections end, and at this address the location
+    /// asks from now on, whatever the settings say: who takes trust back doesn't want it given again behind their back.
     pub fn forget_accepted(
         &self,
         id: &ConnId,
         accepted: &AcceptedCertificate,
     ) -> Result<Connection> {
-        let mut connection = self.saved(id)?;
-        connection.accepted.retain(|old| !is_same(old, accepted));
-        self.save(connection, None)
+        self.alter(id, |connection| {
+            connection.accepted.retain(|old| !is_same(old, accepted));
+            ask_at(connection, &accepted.address);
+        })
+    }
+
+    /// The person has read that Bex remembered this certificate. See [`Connection::told`].
+    pub fn told(&self, id: &ConnId, sha256: &str) {
+        self.0.store.update(|all| {
+            let mut all = all.connections.iter_mut();
+            if let Some(connection) = all.find(|c| c.id == id.as_str()) {
+                connection.told.retain(|one| one != sha256);
+                if connection.told.len() >= MOST_TOLD {
+                    connection.told.remove(0);
+                }
+                connection.told.push(sha256.into());
+            }
+        });
+    }
+
+    /// Changes the certificates of a saved location. In one step: a connection that is being made may change them too.
+    fn alter(&self, id: &ConnId, change: impl FnOnce(&mut Connection)) -> Result<Connection> {
+        let (mut before, mut after) = (None, None);
+        self.0.store.update(|all| {
+            let mut all = all.connections.iter_mut();
+            if let Some(connection) = all.find(|c| c.id == id.as_str()) {
+                before = Some(connection.clone());
+                change(connection);
+                after = Some(connection.clone());
+            }
+        });
+        let gone = || Error::from(Fault::new(Problem::Settings, "the location is gone"));
+        let after = after.ok_or_else(gone)?;
+        log_accepted(before.as_ref(), &after);
+        // Before the next connection of a copy that is running.
+        self.0.deciding.lists(id);
+        self.0.open.lock().remove(id);
+        Ok(after)
     }
 
     /// Fetches the certificate that a server leaves out, from the server that `offer` names, and looks whether that one is
@@ -451,7 +536,7 @@ impl S3 {
         let mut next = offer.clone();
         for _ in 0..MOST_IN_A_ROW {
             let result = self
-                .unsaved(&connection, None)
+                .of_its_own(&connection, None, false)
                 .client()
                 .proxy(&stop)
                 .map_err(|_| Unfetched::Unreachable)
@@ -467,8 +552,8 @@ impl S3 {
                 }
             }
             let looking = Call::test(&stop.clone().within(LOOK_PATIENCE));
-            // A connection of its own, which knows what was just fetched.
-            let place = self.unsaved(&connection, None);
+            // A connection of its own, which knows what was just fetched. The question is what this PC says, not Bex.
+            let place = self.of_its_own(&connection, None, false);
             let verdict = match place.client().look(&looking, &offer.address) {
                 Ok(()) => Verdict::Trusted,
                 Err(fault) => match fault.certificate {
@@ -493,31 +578,28 @@ impl S3 {
         fetched
     }
 
-    /// Saves what was fetched for a location. Copies that are running know it from their next connection on. Blocks like
-    /// [`save`](Self::save).
+    /// Saves what was fetched for a location. Copies that are running know it from their next connection on.
     pub fn keep_fetched(
         &self,
         id: &ConnId,
         certificates: Vec<FetchedCertificate>,
     ) -> Result<Connection> {
-        let mut connection = self.saved(id)?;
-        for one in certificates {
-            issuer::keep(&mut connection.fetched, one);
-        }
-        self.save(connection, None)
+        self.alter(id, |connection| {
+            for one in certificates {
+                issuer::keep(&mut connection.fetched, one);
+            }
+        })
     }
 
     /// Forgets a certificate that was fetched for a location. Unless Windows has it by now, a server that leaves it out is
-    /// refused from the next connection on.
+    /// refused from the next connection on, and Bex doesn't fetch it again without being asked.
     pub fn forget_fetched(&self, id: &ConnId, one: &FetchedCertificate) -> Result<Connection> {
-        let mut connection = self.saved(id)?;
-        connection.fetched.retain(|old| old != one);
-        self.save(connection, None)
-    }
-
-    fn saved(&self, id: &ConnId) -> Result<Connection> {
-        let gone = || Error::from(Fault::new(Problem::Settings, "the location is gone"));
-        self.connections().get(id).cloned().ok_or_else(gone)
+        self.alter(id, |connection| {
+            connection.fetched.retain(|old| old != one);
+            let address = connection.endpoint.as_deref();
+            let address = address.map(crate::certificate_address).unwrap_or_default();
+            ask_at(connection, &address);
+        })
     }
 
     /// Removes a secret that isn't needed any more. It's only untidy if it stays.
@@ -531,7 +613,8 @@ impl S3 {
     pub fn remove(&self, id: &ConnId) -> Result<()> {
         self.0.store.update(|all| all.remove(id));
         self.0.open.lock().remove(id);
-        if let Some((accepted, links)) = self.0.known.lock().remove(id) {
+        let lists = self.0.deciding.known.lock().remove(id);
+        if let Some((accepted, links)) = lists {
             accepted.set(Vec::new());
             links.set(&[]);
         }
@@ -559,7 +642,14 @@ impl S3 {
         let connection = tidy(connection.clone());
         let place = self.unsaved(&connection, secret);
         let result = place.test(&Stop::here().and(cancel).within(TEST_PATIENCE));
+        let decided = place.client().keeper();
+        let decided = decided.and_then(|keeper| keeper.decided(&connection));
+        let result = result.map(|tested| Tested {
+            decided: decided.clone(),
+            ..tested
+        });
         result.map_err(|(fault, action)| Refused {
+            decided: decided.map(Box::new),
             problem: fault.problem,
             text: fault
                 .problem
@@ -605,6 +695,7 @@ impl Place {
                     1 => format!("{} There is 1 bucket.", connected(connection)),
                     _ => format!("{} There are {buckets} buckets.", connected(connection)),
                 },
+                decided: None,
             });
         }
         let folder = match connection.location() {
@@ -621,6 +712,7 @@ impl Place {
                 .region(bucket, stop)
                 .map_err(|fault| (fault, Action::List))?,
             text: describe(access, connection),
+            decided: None,
         })
     }
 }
@@ -674,6 +766,29 @@ fn describe(access: Access, connection: &Connection) -> String {
 
 fn is_same(a: &AcceptedCertificate, b: &AcceptedCertificate) -> bool {
     a.address == b.address && a.sha256 == b.sha256
+}
+
+/// So many certificates a location remembers that the person has read about.
+const MOST_TOLD: usize = 32;
+
+/// Leaves everything at an address of a location to the person from now on.
+fn ask_at(connection: &mut Connection, address: &str) {
+    if !address.is_empty() && !connection.ask_at.iter().any(|at| at == address) {
+        connection.ask_at.push(address.into());
+    }
+}
+
+/// Whether what is open for a location can go on being used. Its certificates don't count: the connections look at them
+/// anew each time.
+fn is_as_it_was(open: &Connection, now: &Connection) -> bool {
+    let without = |connection: &Connection| Connection {
+        accepted: Vec::new(),
+        fetched: Vec::new(),
+        ask_at: Vec::new(),
+        told: Vec::new(),
+        ..connection.clone()
+    };
+    open == now || without(open) == without(now)
 }
 
 /// Whoever looks into it later should find who was trusted, and since when.
@@ -762,6 +877,8 @@ mod tests {
                 trust: Default::default(),
                 accepted: Vec::new(),
                 fetched: Vec::new(),
+                ask_at: Vec::new(),
+                told: Vec::new(),
                 proxy: Proxy::default(),
             };
             assert_eq!(describe(access, &nas), starts);

@@ -1,5 +1,5 @@
-//! Fetching the certificate of an issuer that a server leaves out: only when somebody presses for it, only from the server
-//! they have seen, and never as a reason to trust.
+//! Fetching the certificate of an issuer that a server leaves out: once by itself unless that is switched off, and then only
+//! when somebody presses for it and only from the server they have seen. Never as a reason to trust.
 //!
 //! The certificates of `data/chain` name http://127.0.0.1:47816 as the place of the missing ones. [`Pki`] listens there and
 //! writes down everything that is asked. Runs on the Mac with its own TLS. On Windows, with SChannel, the S3 servers have to
@@ -24,10 +24,10 @@ use std::{
 use bex_core::{backend::Backend as _, error::Error, job::Cancel, location::Location};
 use bex_platform::{MemorySecrets, Secret};
 use bex_s3::{
-    CertificateFault, Found, Missing, Offer, Origin, Problem, S3, ServerCertificate, Unfetched,
-    Verdict,
+    CertificateFault, Found, Missing, Offer, Origin, Problem, Rules, S3, ServerCertificate,
+    Unfetched, Verdict,
 };
-use bex_settings::{Connection, DataFolder, FetchedCertificate, SignIn, Trust};
+use bex_settings::{Connection, DataFolder, FetchedCertificate, SignIn, Trust, UnknownCertificate};
 use native_tls::{Identity, TlsAcceptor};
 
 macro_rules! chain {
@@ -225,6 +225,8 @@ impl Server {
             trust,
             accepted: Vec::new(),
             fetched: Vec::new(),
+            ask_at: Vec::new(),
+            told: Vec::new(),
             proxy: Default::default(),
         }
     }
@@ -308,6 +310,20 @@ fn offer(shown: &ServerCertificate) -> Offer {
     }
 }
 
+fn pem(der: &[u8]) -> String {
+    use base64::Engine as _;
+    let text = base64::prelude::BASE64_STANDARD.encode(der);
+    let lines: Vec<_> = text
+        .as_bytes()
+        .chunks(64)
+        .map(|line| std::str::from_utf8(line).unwrap())
+        .collect();
+    format!(
+        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+        lines.join("\n")
+    )
+}
+
 fn fetched(der: &[u8]) -> FetchedCertificate {
     use base64::Engine as _;
     FetchedCertificate {
@@ -387,14 +403,128 @@ fn a_press_fetches_what_is_missing_and_it_stays() {
     assert_eq!(offer.host(), self::offer(&shown).host());
 }
 
-/// Every way to a server, and nobody at the address in its certificate hears of it.
+/// Lets Bex decide as in the settings of a person who hasn't touched them, but for these.
+fn decides(bex: &Bex, unknown: UnknownCertificate, fetch: bool) {
+    bex.s3.decide_by(move || Rules { unknown, fetch });
+}
+
+/// The default: one request to the address in the server's certificate, and the location works as if Windows had known all
+/// along. (The authority of the test is in a file here, and in Windows' store on the PC of a colleague.)
 #[test]
 #[cfg_attr(windows, ignore = "needs data/chain/servers.py")]
-fn nothing_is_fetched_without_a_press() {
+fn what_is_missing_is_fetched_once_by_itself() {
+    let pki = Pki::new(honest);
+    // "far" and "near" need two. With the first one in the file from IT, one is enough.
+    let server = Server::near();
+    let bex = Bex::new(&server, true);
+    let both = [chain!("root.pem"), pem(POLICY).as_bytes()].concat();
+    let file = bex.folder.path().join("both.pem");
+    std::fs::write(&file, both).unwrap();
+    let with_both = Connection {
+        trust: Trust::File(file),
+        ..bex.saved()
+    };
+    bex.s3.save(with_both, None).unwrap();
+    decides(&bex, UnknownCertificate::Remember, true);
+    let checking: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let (seen, s3) = (checking.clone(), bex.s3.clone());
+    bex.s3
+        .when_decided(move |id| seen.lock().unwrap().push(s3.is_checking(id)));
+    thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| bex.list().unwrap());
+        }
+    });
+    assert_eq!(pki.paths(), ["/issuing.cer"]);
+    assert!(checking.lock().unwrap().contains(&true));
+    assert_eq!(checking.lock().unwrap().last(), Some(&false));
+    let saved = bex.saved();
+    assert_eq!((saved.fetched.len(), saved.accepted.len()), (1, 0));
+    assert!(saved.fetched[0].by_itself);
+    let details = bex_s3::by_itself(&saved, None);
+    assert!(
+        details.contains(" from http://127.0.0.1:47816/issuing.cer on "),
+        "{details}"
+    );
+
+    // Taken back: it isn't fetched again behind the person's back.
+    bex.s3
+        .forget_fetched(&saved.conn_id(), &saved.fetched[0])
+        .unwrap();
+    bex.refused();
+    assert_eq!(pki.paths().len(), 1);
+}
+
+/// Fetching doesn't help when nobody here knows the authority, or nobody answers. Then the certificate is remembered, or
+/// the person asked.
+#[test]
+#[cfg_attr(windows, ignore = "needs data/chain/servers.py")]
+fn fetching_by_itself_in_vain() {
     let pki = Pki::new(honest);
     let server = Server::near();
+    let bex = Bex::new(&server, false);
+    decides(&bex, UnknownCertificate::Remember, true);
+    bex.list().unwrap();
+    assert_eq!(pki.paths(), ["/issuing.cer"], "one, and not all the way up");
+    let saved = bex.saved();
+    assert_eq!((saved.fetched.len(), saved.accepted.len()), (1, 1));
+
+    // Whoever wants to be asked is, and the button is still there for the next one.
+    let bex = Bex::new(&server, false);
+    decides(&bex, UnknownCertificate::Ask, true);
+    let shown = bex.refused();
+    assert_eq!(pki.paths().len(), 2);
+    assert_eq!(bex.s3.unfetched(&shown), None);
+    bex.refused();
+    // In the dialog.
+    bex.s3
+        .test(&bex.saved(), Some(Secret::new("x")), &Cancel::new())
+        .unwrap_err();
+    assert_eq!(pki.paths().len(), 2);
+    drop(pki);
+
+    let pki = Pki::new(|_| Some(b"HTTP/1.1 404 No\r\ncontent-length: 0\r\n\r\n".to_vec()));
+    let bex = Bex::new(&server, false);
+    decides(&bex, UnknownCertificate::Ask, true);
+    let shown = bex.refused();
+    bex.refused();
+    assert_eq!(pki.paths(), ["/issuing.cer"], "once");
+    assert_eq!(bex.s3.unfetched(&shown), Some(Unfetched::Status(404)));
+    assert_eq!(offer(&shown).host(), "127.0.0.1:47816");
+    decides(&bex, UnknownCertificate::Remember, true);
+    bex.list().unwrap();
+    assert_eq!(pki.paths().len(), 1);
+    drop(pki);
+
+    // Somebody who never answers costs five seconds, once.
+    let pki = Pki::new(|_| None);
+    let bex = Bex::new(&server, false);
+    decides(&bex, UnknownCertificate::Remember, true);
+    let began = Instant::now();
+    bex.list().unwrap();
+    let took = began.elapsed();
+    assert!(
+        took > Duration::from_secs(4) && took < Duration::from_secs(9),
+        "{took:?}"
+    );
+    assert_eq!(pki.connections.load(SeqCst), 1);
+}
+
+/// With the setting off: every way to a server, and nobody at the address in its certificate hears of it.
+#[test]
+#[cfg_attr(windows, ignore = "needs data/chain/servers.py")]
+fn nothing_is_fetched_when_that_is_off() {
+    let pki = Pki::new(honest);
+    let server = Server::near();
+    {
+        let bex = Bex::new(&server, false);
+        decides(&bex, UnknownCertificate::Remember, false);
+        bex.list().unwrap();
+        assert_eq!(bex.saved().accepted.len(), 1);
+    }
     for with_root in [false, true] {
         let bex = Bex::new(&server, with_root);
+        decides(&bex, UnknownCertificate::Ask, false);
         let saved = bex.saved();
         let shown = bex.refused();
         // Looking at it, and asking whom Bex would ask.

@@ -7,6 +7,7 @@ mod aws_files;
 mod certificate;
 mod client;
 mod copy;
+mod decide;
 mod delete;
 mod download;
 mod evidence;
@@ -33,7 +34,8 @@ mod xml;
 
 pub use address::Pasted;
 pub use certificate::{Fault as CertificateFault, ServerCertificate, fingerprint};
-pub use evidence::{Cause, Evidence, Found, Step, details};
+pub use decide::{Decided, Rules};
+pub use evidence::{Cause, Evidence, Found, Step, by_itself, details};
 pub use hub::{Fetched, Refused, S3, Tested, Verdict};
 pub use issuer::{Missing, Offer, Origin, Unfetched};
 pub use place::{
