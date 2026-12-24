@@ -133,6 +133,10 @@ impl FilesTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The key comes here whatever the command says: a share or a drive that was cut could be pasted anywhere.
+        if intent == FileIntent::Cut && self.changeable().is_none() {
+            return;
+        }
         let mut ours = self.chosen_elsewhere(cx);
         if let Location::Archive { .. } = self.place() {
             let items = self.selection(cx).items();
