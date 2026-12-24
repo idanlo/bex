@@ -43,4 +43,4 @@ pub use settings::{
     WindowBackground,
 };
 pub use state::{RecentFile, State, TabState, WindowState};
-pub use store::{DataFolder, Document, Store};
+pub use store::{DataFolder, Document, Store, Unread};
