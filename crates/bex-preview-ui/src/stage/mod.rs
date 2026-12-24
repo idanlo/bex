@@ -437,21 +437,24 @@ impl Render for Stage {
         let theme = cx.theme();
         let dark = theme.mode == ThemeMode::Dark;
         let leads = self.leads(cx);
-        let (shown, state, generation, subject) = self.previews.update(cx, |previews, _| {
-            if leads {
-                previews.set_dark(dark);
-            }
-            let generation = previews.generation();
-            let view = previews.view();
-            let shown = match Shown::of(view.preview) {
-                // Without a browser its source is all there is.
-                Shown::Web(doc) if previews.web.is_missing(&doc) => Shown::Text(doc.source),
-                shown => shown,
-            };
-            let subject =
-                matches!(previews.subject(), Subject::One(_)) || self.place == Place::QuickLook;
-            (shown, view.state, generation, subject)
-        });
+        let (shown, no_browser, state, generation, subject) =
+            self.previews.update(cx, |previews, _| {
+                if leads {
+                    previews.set_dark(dark);
+                }
+                let generation = previews.generation();
+                let view = previews.view();
+                let (shown, no_browser) = match Shown::of(view.preview) {
+                    // Without a browser its source is all there is.
+                    Shown::Web(doc) if previews.web.is_missing(&doc) => {
+                        (Shown::Text(doc.source), previews.web.why_missing())
+                    }
+                    shown => (shown, None),
+                };
+                let subject =
+                    matches!(previews.subject(), Subject::One(_)) || self.place == Place::QuickLook;
+                (shown, no_browser, view.state, generation, subject)
+            });
         let shown = if subject { shown } else { Shown::Nothing };
         // The content of the item before stays where it was scrolled to until the new one is there.
         let is_page = self.seen == (generation, Kind::Text) && shown.kind() == Kind::Web;
@@ -486,9 +489,21 @@ impl Render for Stage {
                 stage.tell_page(cx);
                 pages
             }),
-            Shown::Text(doc) => Self::in_room(cx, |stage, room, window, cx| {
-                text::render(stage, doc, room, window, cx)
-            }),
+            Shown::Text(doc) => {
+                let text = Self::in_room(cx, |stage, room, window, cx| {
+                    text::render(stage, doc, room, window, cx)
+                });
+                match no_browser {
+                    None => text,
+                    Some(why) => div()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .child(div().flex_1().min_h_0().child(text))
+                        .child(table::line_below(self, "no_browser", why.into(), cx))
+                        .into_any_element(),
+                }
+            }
             Shown::Blocks(blocks) => blocks::render(self, blocks, window, cx),
             Shown::Table(doc) => table::render(self, doc, window, cx),
             Shown::Tree(doc) => tree::render(self, doc, window, cx),

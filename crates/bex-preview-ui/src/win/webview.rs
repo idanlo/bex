@@ -465,7 +465,7 @@ fn find_runtime() -> Result<()> {
     unsafe {
         let mut version = PWSTR::null();
         GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), &mut version)?;
-        log::debug!("WebView2 {}", take_pwstr(version));
+        log::info!("WebView2 {}", take_pwstr(version));
     }
     Ok(())
 }
