@@ -133,7 +133,16 @@ pub struct Tree {
 impl Tree {
     /// A tree in which nothing is known yet.
     pub(crate) fn new(root: Location) -> Self {
-        let mut tree = Self {
+        let mut tree = Self::blank(Arc::new(root));
+        let region = Region::of(&tree.root);
+        let title = tree.root.title();
+        tree.add_root(title.as_bytes(), region);
+        tree
+    }
+
+    /// Not even the top is in it. Takes no memory, and nothing can be asked of it.
+    pub(crate) fn blank(root: Arc<Location>) -> Self {
+        Self {
             nodes: Nodes::default(),
             folders: Chunks::default(),
             folder_count: 0,
@@ -141,12 +150,8 @@ impl Tree {
             links: links::Links::default(),
             dead: 0,
             generation: 0,
-            root: Arc::new(root),
-        };
-        let region = Region::of(&tree.root);
-        let title = tree.root.title();
-        tree.add_root(title.as_bytes(), region);
-        tree
+            root,
+        }
     }
 
     /// The place that was scanned.

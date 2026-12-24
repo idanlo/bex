@@ -87,7 +87,7 @@ impl Tree {
             }
         }
         let links = self.links.moved(&numbers);
-        put(&mut to, links.len() as u32)?;
+        put(&mut to, links.iter().count() as u32)?;
         for part in links.iter().flatten() {
             put(&mut to, *part)?;
         }

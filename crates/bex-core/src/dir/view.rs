@@ -18,6 +18,12 @@ pub enum SortBy {
     Size,
     /// The text in the Type column, not the extension.
     Type,
+    /// The order in which items arrived: relevance, when a search pushes its best hits first.
+    Arrival,
+    /// The folder an item is in, for search results. In an ordinary folder this is name order.
+    Folder,
+    /// The storage class of S3 objects, by its name. Items without one come last.
+    StorageClass,
 }
 
 /// A complete sort order. Items that are equal in the chosen column are always in name order, A to Z.
@@ -34,13 +40,13 @@ pub struct Sort {
 impl Sort {
     /// The order a first click on a column header gives (ux-spec.md, sections 4 and 10): names and types from A to Z
     /// with folders first, dates and sizes from the top with folders in between, because a new or big folder is what
-    /// people look for then.
+    /// people look for then. The order of arrival is kept as it is, and so is what lies in one folder.
     pub fn new(by: SortBy) -> Self {
-        let text = matches!(by, SortBy::Name | SortBy::Type);
+        let from_the_top = matches!(by, SortBy::Modified | SortBy::Created | SortBy::Size);
         Self {
             by,
-            descending: !text,
-            folders_first: text,
+            descending: from_the_top,
+            folders_first: matches!(by, SortBy::Name | SortBy::Type | SortBy::StorageClass),
         }
     }
 
@@ -64,8 +70,8 @@ impl Default for Sort {
 pub struct ViewOptions {
     /// The order.
     pub sort: Sort,
-    /// Show only names that contain every word of this text, in any order and any case. A word with `*` or `?` must
-    /// match the whole name instead, so `*.pdf` finds PDF files. Empty: no filter.
+    /// Show only names that contain every word of this text, in any order, ignoring case and accents. A word with `*`
+    /// or `?` must match the whole name instead, so `*.pdf` finds PDF files. Empty: no filter.
     pub filter: String,
     /// Show hidden items.
     pub show_hidden: bool,
@@ -105,7 +111,7 @@ impl Matcher {
         let words: Vec<_> = text
             .split_whitespace()
             .map(|word| {
-                let word = wtf8::folded(word.as_bytes());
+                let word = wtf8::plain(word.as_bytes());
                 if word.contains(&b'*') || word.contains(&b'?') {
                     Word::Wildcard(word)
                 } else {
@@ -116,18 +122,18 @@ impl Matcher {
         (!words.is_empty()).then_some(Self(words))
     }
 
-    /// Whether and how well a name matches. `folded` is a buffer to reuse between names.
-    pub fn fit(&self, name: NameRef<'_>, folded: &mut Vec<u8>) -> Option<Fit> {
-        folded.clear();
-        wtf8::push_folded(name.as_bytes(), folded);
-        self.matches(folded).then(|| match self.0.first() {
-            Some(Word::Contains(first)) if folded.starts_with(first.needle()) => Fit::Starts,
+    /// Whether and how well a name matches. `plain` is a buffer to reuse between names.
+    pub fn fit(&self, name: NameRef<'_>, plain: &mut Vec<u8>) -> Option<Fit> {
+        plain.clear();
+        wtf8::push_plain(name.as_bytes(), plain);
+        self.matches(plain).then(|| match self.0.first() {
+            Some(Word::Contains(first)) if plain.starts_with(first.needle()) => Fit::Starts,
             _ => Fit::Contains,
         })
     }
 
-    /// `name` must be folded with [`wtf8::push_folded`].
-    pub(super) fn matches(&self, name: &[u8]) -> bool {
+    /// `name` must come from [`wtf8::push_plain`].
+    pub fn matches(&self, name: &[u8]) -> bool {
         self.0.iter().all(|word| match word {
             Word::Contains(finder) => finder.find(name).is_some(),
             Word::Wildcard(pattern) => wildcard(pattern, name),
@@ -176,31 +182,12 @@ fn char_len(first: u8) -> usize {
     }
 }
 
-/// Whether `name` starts with `typed`, ignoring case. Allocates only for text outside ASCII.
-pub(super) fn starts_with(name: NameRef<'_>, typed: &[u8]) -> bool {
-    let bytes = name.as_bytes();
-    if bytes.is_ascii() {
-        return bytes
-            .get(..typed.len())
-            .is_some_and(|start| start.eq_ignore_ascii_case(typed));
-    }
-    // A quick no for most names, so that a folder of 100,000 Hebrew names stays cheap to search.
-    if bytes[0].is_ascii()
-        && typed
-            .first()
-            .is_some_and(|t| *t != bytes[0].to_ascii_lowercase())
-    {
-        return false;
-    }
-    wtf8::folded(bytes).starts_with(typed)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn matches(filter: &str, name: &str) -> bool {
-        Matcher::new(filter).is_none_or(|m| m.matches(&wtf8::folded(name.as_bytes())))
+        Matcher::new(filter).is_none_or(|m| m.matches(&wtf8::plain(name.as_bytes())))
     }
 
     #[test]
@@ -211,6 +198,7 @@ mod tests {
         assert!(matches(".pdf", "a.PDF"));
         assert!(matches("חשבונית", "חשבונית מס 2019.pdf"));
         assert!(matches("É", "café.txt") && matches("caf", "CAFÉ"));
+        assert!(matches("resume", "Mon Résumé.pdf") && matches("résumé", "resume.pdf"));
         assert!(Matcher::new("   ").is_none());
     }
 
@@ -235,16 +223,6 @@ mod tests {
         assert_eq!(fit("*.pdf", "Report 2026.pdf"), Some(Fit::Contains));
         assert_eq!(fit("rep 25", "Report 2026.pdf"), None);
         assert!(Fit::Starts > Fit::Contains);
-    }
-
-    #[test]
-    fn prefixes() {
-        let starts = |name: &str, typed: &str| {
-            starts_with(NameRef::new(name), &wtf8::folded(typed.as_bytes()))
-        };
-        assert!(starts("Report.pdf", "rep") && !starts("Report.pdf", "port"));
-        assert!(starts("ÜBERSICHT", "über") && !starts("a", "ab") && starts("aé", "A"));
-        assert!(!starts("aé", "b"));
     }
 
     #[test]

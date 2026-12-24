@@ -36,18 +36,12 @@ pub const EXTENDED_NAME: usize = 88;
 /// All entries in a buffer, without `.` and `..`. Stops at anything that makes no sense.
 pub fn read(buffer: &[u8], class: Class) -> Vec<Entry> {
     let mut entries = Vec::with_capacity(buffer.len() / 160); // about right for names of 30 characters
-    each(buffer, class, &mut |entry, _| entries.push(entry));
+    each(buffer, class, &mut |entry| entries.push(entry));
     entries
 }
 
-/// The same one by one, and with the bytes that each item takes on the disk.
-///
-/// `None`: it says that a file takes nothing, but that can't be. Files that Windows compressed for its own `CompactOS`, or
-/// somebody with `compact /exe`, have their content in a stream that isn't counted here.
-pub fn each(buffer: &[u8], class: Class, found: &mut dyn FnMut(Entry, Option<u64>)) {
-    // Files with one of these may really take nothing: sparse, compressed by NTFS, or not on this disk. Folders and links
-    // have no content of their own.
-    const MAYBE_NOTHING: u32 = 0x200 | 0x800 | 0x1000 | 0x4_0000 | 0x40_0000 | 0x10 | 0x400;
+/// The same one by one.
+pub fn each(buffer: &[u8], class: Class, found: &mut dyn FnMut(Entry)) {
     let mut units = Vec::with_capacity(260);
     let mut at = 0;
     while let Some(record) = buffer.get(at..) {
@@ -55,10 +49,7 @@ pub fn each(buffer: &[u8], class: Class, found: &mut dyn FnMut(Entry, Option<u64
             break;
         };
         if let Some(entry) = entry {
-            let allocated = i64_at(record, ALLOCATED).unwrap_or(0).max(0) as u64;
-            let attributes = u32_at(record, ATTRIBUTES).unwrap_or(0);
-            let odd = allocated == 0 && entry.size > 0 && attributes & MAYBE_NOTHING == 0;
-            found(entry, (!odd).then_some(allocated));
+            found(entry);
         }
         if next == 0 {
             break;
@@ -67,15 +58,37 @@ pub fn each(buffer: &[u8], class: Class, found: &mut dyn FnMut(Entry, Option<u64
     }
 }
 
+/// Whether the listing says that a file with something in it takes nothing, and nothing says why.
+///
+/// Files that Windows compressed for its own `CompactOS`, or somebody with `compact /exe`, have their content in a
+/// stream that isn't counted here. Some servers say 0 for everything.
+pub fn is_unexplained(entry: &Entry) -> bool {
+    let reasons = Attrs::SPARSE | Attrs::COMPRESSED | Attrs::DEHYDRATED | Attrs::REPARSE_POINT;
+    entry.allocated == Some(0) && entry.size > 0 && !entry.attrs.intersects(reasons)
+}
+
+/// Whether the bytes on the disk may be from when the file was still empty.
+///
+/// NTFS writes them into the folder when the length of a file changes, but not when data later comes into a hole of a
+/// sparse file, or into a compressed one that was given its length first.
+pub fn may_be_old(entry: &Entry) -> bool {
+    let Some(allocated) = entry.allocated.filter(|_| !entry.attrs.is_dehydrated()) else {
+        return false;
+    };
+    entry.attrs.contains(Attrs::SPARSE) && allocated < entry.size
+        || entry.attrs.contains(Attrs::COMPRESSED) && allocated == 0 && entry.size > 0
+}
+
+/// A number at an offset in what Windows filled. `None` if it isn't all in there.
 fn bytes<const N: usize>(record: &[u8], at: usize) -> Option<[u8; N]> {
     record.get(at..at + N)?.try_into().ok()
 }
 
-fn u32_at(record: &[u8], at: usize) -> Option<u32> {
+pub fn u32_at(record: &[u8], at: usize) -> Option<u32> {
     bytes(record, at).map(u32::from_le_bytes)
 }
 
-fn i64_at(record: &[u8], at: usize) -> Option<i64> {
+pub fn i64_at(record: &[u8], at: usize) -> Option<i64> {
     bytes(record, at).map(i64::from_le_bytes)
 }
 
@@ -104,37 +117,50 @@ fn read_one(record: &[u8], class: Class, units: &mut Vec<u16>) -> Option<(usize,
     }
     let entry = Entry {
         name: Name::from_utf16(units),
-        ..entry(
+        ..Facts {
             attributes,
             tag,
-            i64_at(record, SIZE)?,
-            i64_at(record, MODIFIED)?,
-            i64_at(record, CREATED)?,
+            size: i64_at(record, SIZE)?,
+            allocated: Some(i64_at(record, ALLOCATED)?),
+            modified: i64_at(record, MODIFIED)?,
+            created: i64_at(record, CREATED)?,
             id,
-        )
+        }
+        .entry()
     };
     Some((next, Some(entry)))
 }
 
-/// An entry without a name, from what Windows reports about a file.
-pub fn entry(
-    attributes: u32,
-    tag: u32,
-    size: i64,
-    modified: i64,
-    created: i64,
-    id: Option<FileId>,
-) -> Entry {
-    const DIRECTORY: u32 = 0x10;
-    let folder = attributes & DIRECTORY != 0;
-    Entry {
-        name: Name::default(),
-        kind: if folder { Kind::Folder } else { Kind::File },
-        size: if folder { 0 } else { size.max(0) as u64 },
-        modified: Time::from_filetime(modified),
-        created: Time::from_filetime(created),
-        attrs: Attrs::from_windows(attributes, tag),
-        id,
+/// What Windows reports about a file, in its own numbers.
+#[derive(Clone, Copy, Debug)]
+pub struct Facts {
+    pub attributes: u32,
+    pub tag: u32,
+    pub size: i64,
+    pub allocated: Option<i64>,
+    pub modified: i64,
+    pub created: i64,
+    pub id: Option<FileId>,
+}
+
+impl Facts {
+    /// The entry, without a name.
+    pub fn entry(self) -> Entry {
+        const DIRECTORY: u32 = 0x10;
+        let folder = self.attributes & DIRECTORY != 0;
+        let bytes = |n: i64| n.max(0) as u64;
+        Entry {
+            name: Name::default(),
+            kind: if folder { Kind::Folder } else { Kind::File },
+            size: if folder { 0 } else { bytes(self.size) },
+            // What NTFS says for folders depends on who asks, and is next to nothing.
+            allocated: self.allocated.filter(|_| !folder).map(bytes),
+            modified: Time::from_filetime(self.modified),
+            created: Time::from_filetime(self.created),
+            attrs: Attrs::from_windows(self.attributes, self.tag),
+            id: self.id,
+            extra: None,
+        }
     }
 }
 
@@ -197,6 +223,10 @@ mod tests {
             assert_eq!(names, ["dir", "ü.txt", "link"], "{class:?}");
             assert_eq!((entries[0].kind, entries[0].size), (Kind::Folder, 0));
             assert_eq!((entries[1].kind, entries[1].size), (Kind::File, 77));
+            assert_eq!(
+                (entries[0].allocated, entries[1].allocated),
+                (None, Some(78))
+            );
             assert_eq!(entries[1].modified.filetime(), 2000);
             assert_eq!(entries[1].created.filetime(), 1000);
             assert!(entries[2].attrs.contains(Attrs::JUNCTION));
@@ -204,12 +234,37 @@ mod tests {
                 entries[1].id.map(FileId::get),
                 (class == Class::Extended).then_some(4)
             );
-            let mut allocated = Vec::new();
-            each(&build(class, &items), class, &mut |_, bytes| {
-                allocated.push(bytes)
-            });
-            assert_eq!(allocated, [Some(4097), Some(78), Some(1)]);
         }
+    }
+
+    #[test]
+    fn numbers_that_need_another_look() {
+        let file = |attributes: u32, size: i64, allocated: i64| {
+            Facts {
+                attributes,
+                tag: 0,
+                size,
+                allocated: Some(allocated),
+                modified: 0,
+                created: 0,
+                id: None,
+            }
+            .entry()
+        };
+        let doubts = |entry: Entry| (is_unexplained(&entry), may_be_old(&entry));
+        // Attributes: archive, folder, sparse, compressed, reparse point, offline, recall on data access.
+        assert_eq!(doubts(file(0x20, 9000, 12288)), (false, false));
+        assert_eq!(doubts(file(0x20, 0, 0)), (false, false));
+        assert_eq!(doubts(file(0x20, 9000, 0)), (true, false));
+        assert_eq!(doubts(file(0x10, 9000, 0)), (false, false));
+        assert_eq!(doubts(file(0x220, 90_000, 0)), (false, true));
+        assert_eq!(doubts(file(0x220, 90_000, 65536)), (false, true));
+        assert_eq!(doubts(file(0x220, 90_000, 131_072)), (false, false));
+        assert_eq!(doubts(file(0x820, 90_000, 4096)), (false, false));
+        assert_eq!(doubts(file(0x820, 90_000, 0)), (false, true));
+        assert_eq!(doubts(file(0x420, 90_000, 0)), (false, false));
+        // Only in the cloud. What takes nothing there is right, and it is best left alone.
+        assert_eq!(doubts(file(0x40_1620, 90_000, 0)), (false, false));
     }
 
     #[test]

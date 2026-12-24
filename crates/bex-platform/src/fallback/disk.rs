@@ -9,7 +9,7 @@ use std::{
 
 use bex_core::{
     backend::{Backend, Caps, Sink, VolumeKey, WriteOpts},
-    entry::{Attrs, Entry, Kind, Time},
+    entry::{Attrs, Entry, FileId, Kind, Time},
     error::{Error, Result},
     job::Cancel,
     location::Location,
@@ -32,35 +32,32 @@ impl StdDisk {
         Self { root }
     }
 
-    /// Lists a folder and tells for each item how many bytes of the disk it takes: see the one for Windows. Here the
-    /// entries have ids as well, for telling hard links.
+    /// Lists a folder for adding up what takes up space: see the one for Windows. Here the entries have ids as well, for
+    /// telling hard links.
     #[cfg_attr(windows, allow(dead_code))] // `LocalBackend` is another type there
     pub fn list_usage(
         &self,
         at: &Location,
         _: &mut Vec<u64>,
         cancel: &Cancel,
-        found: &mut dyn FnMut(Entry, u64),
+        found: &mut dyn FnMut(Entry),
     ) -> Result<()> {
         for item in fs::read_dir(path(at)?.to_path_buf()).map_err(|e| Error::from(e).at(at))? {
             cancel.check()?;
             let item = item.map_err(|e| Error::from(e).at(at))?;
             let Ok(about) = item.metadata() else { continue };
-            let entry = entry(Name::from_os(&item.file_name()), &about);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                let id = (about.dev() as u128) << 64 | about.ino() as u128;
-                let id = Some(bex_core::entry::FileId::new(id));
-                found(Entry { id, ..entry }, about.blocks() * 512);
-            }
-            #[cfg(not(unix))]
-            {
-                let size = entry.size;
-                found(entry, size);
-            }
+            found(Entry {
+                id: id(&about),
+                ..entry(Name::from_os(&item.file_name()), &about)
+            });
         }
         Ok(())
+    }
+
+    /// One item as [`list_usage`](Self::list_usage) gives it.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn stat_usage(&self, at: &Location) -> Result<Entry> {
+        self.stat(at)
     }
 }
 
@@ -78,6 +75,29 @@ fn time(result: io::Result<SystemTime>) -> Time {
     }
 }
 
+#[cfg(unix)]
+fn allocated(about: &fs::Metadata) -> Option<u64> {
+    Some(std::os::unix::fs::MetadataExt::blocks(about) * 512)
+}
+
+#[cfg(not(unix))]
+fn allocated(_: &fs::Metadata) -> Option<u64> {
+    None // the standard library doesn't say
+}
+
+#[cfg(unix)]
+fn id(about: &fs::Metadata) -> Option<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    Some(FileId::new(
+        (about.dev() as u128) << 64 | about.ino() as u128,
+    ))
+}
+
+#[cfg(not(unix))]
+fn id(_: &fs::Metadata) -> Option<FileId> {
+    None
+}
+
 /// `about` describes the item itself, not what a link leads to.
 fn entry(name: Name, about: &fs::Metadata) -> Entry {
     let mut attrs = Attrs::empty();
@@ -91,6 +111,7 @@ fn entry(name: Name, about: &fs::Metadata) -> Entry {
         modified: time(about.modified()),
         created: time(about.created()),
         attrs,
+        allocated: allocated(about).filter(|_| !folder),
         ..Entry::new(name, Kind::File)
     }
 }
@@ -182,7 +203,12 @@ impl Backend for StdDisk {
         Err(Error::unsupported())
     }
 
-    fn delete_many(&self, _: &[Location], _: &Cancel) -> Result<Vec<(Location, Error)>> {
+    fn delete_many(
+        &self,
+        _: &[Location],
+        _: &Cancel,
+        _: &mut dyn FnMut(u64, &Location) -> ControlFlow<()>,
+    ) -> Result<Vec<(Location, Error)>> {
         Err(Error::unsupported())
     }
 }
@@ -246,18 +272,22 @@ mod tests {
         assert_eq!(disk.volume(&at("a.txt")), disk.volume(&at("not there yet")));
 
         let mut usage = Vec::new();
-        disk.list_usage(
-            &folder,
-            &mut Vec::new(),
-            &Cancel::new(),
-            &mut |entry, bytes| usage.push((entry, bytes)),
-        )
-        .unwrap();
-        usage.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+        let mut add = |entry| usage.push(entry);
+        disk.list_usage(&folder, &mut Vec::new(), &Cancel::new(), &mut add)
+            .unwrap();
+        usage.sort_by(|a: &Entry, b| a.name.cmp(&b.name));
         assert_eq!(usage.len(), all.len());
-        assert_eq!(usage[1].0.name, all[1].name);
-        assert!(usage[1].1 >= 10, "takes at least its size");
-        assert_eq!(usage[1].0.id.is_some(), cfg!(unix));
+        assert_eq!(usage[1].id.is_some(), cfg!(unix));
+        assert!(usage[1].allocated.unwrap() >= 10, "takes at least its size");
+        for (usage, listed) in usage.iter().zip(&all) {
+            assert_eq!(
+                &Entry {
+                    id: None,
+                    ..usage.clone()
+                },
+                listed
+            );
+        }
 
         let missing = disk
             .list(&at("nope"), &Cancel::new(), &mut |_| {

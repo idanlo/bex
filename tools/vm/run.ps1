@@ -30,10 +30,16 @@ if (-not (Test-Path (Join-Path $source $Exe))) { throw "No $Exe in $source. Run 
 
 $name = [IO.Path]::GetFileNameWithoutExtension($Exe)
 Get-Process -Name $name -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 300
 
 New-Item -ItemType Directory -Force $dest | Out-Null
-Copy-Item (Join-Path $source "*") $dest -Force
+# Windows can hold on to an .exe for a moment after its process is gone, so a copy right after a stop may be refused.
+for ($try = 1; ; $try++) {
+    try { Copy-Item (Join-Path $source "*") $dest -Force; break }
+    catch [IO.IOException] {
+        if ($try -ge 20) { throw }
+        Start-Sleep -Milliseconds 250
+    }
+}
 if (-not $KeepData -and (Test-Path $data)) { Remove-Item $data -Recurse -Force }
 New-Item -ItemType Directory -Force $data | Out-Null
 

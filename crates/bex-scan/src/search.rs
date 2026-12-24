@@ -42,8 +42,8 @@ const NEAR: u32 = 4;
 /// What to look for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Query {
-    /// Words that must all be in the name, in any order and any case. A word with `*` or `?` must match all of it. The
-    /// same as [`ViewOptions::filter`], so a folder's own list and the search agree.
+    /// Words that must all be in the name, in any order, ignoring case and accents. A word with `*` or `?` must match
+    /// all of it. The same as [`ViewOptions::filter`], so a folder's own list and the search agree.
     pub text: String,
     /// Find hidden items, and look into hidden folders.
     pub show_hidden: bool,
@@ -227,7 +227,7 @@ impl Shared {
                 hits: Vec::new(),
                 oldest: None,
                 buffer: Vec::new(),
-                folded: Vec::new(),
+                plain: Vec::new(),
             },
             move || done.finish_one(),
         );
@@ -275,7 +275,7 @@ struct Finder {
     /// Since when `hits` isn't empty.
     oldest: Option<Instant>,
     buffer: Vec<u64>,
-    folded: Vec<u8>,
+    plain: Vec<u8>,
 }
 
 impl Visit<Job> for Finder {
@@ -285,20 +285,20 @@ impl Visit<Job> for Finder {
             return;
         };
         let report = job.depth > 0 || !shared.only_below;
-        let (hits, oldest, folded) = (&mut self.hits, &mut self.oldest, &mut self.folded);
-        let mut look = |entry: Entry, _on_disk: u64| {
+        let (hits, oldest, plain) = (&mut self.hits, &mut self.oldest, &mut self.plain);
+        let mut look = |entry: Entry| {
             if shared.view.hides(entry.attrs) {
                 return;
             }
             if can_enter(&entry)
-                && let Some(at) = job.at.child(entry.name.as_ref(), entry.kind)
+                && let Some(at) = job.at.child(&entry.name, entry.kind)
             {
                 found.push(Job {
                     at: Arc::new(at),
                     depth: job.depth + 1,
                 });
             }
-            if report && let Some(fit) = matcher.fit(entry.name.as_ref(), folded) {
+            if report && let Some(fit) = matcher.fit(entry.name.as_ref(), plain) {
                 oldest.get_or_insert_with(Instant::now);
                 hits.push(Hit {
                     folder: job.at.clone(),

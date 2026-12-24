@@ -1,5 +1,6 @@
 use std::{
     collections::BTreeMap,
+    ops::ControlFlow,
     sync::mpsc::{Receiver, channel},
 };
 
@@ -93,6 +94,11 @@ impl Running {
         let usage = self.usage(path);
         (usage.size, usage.files, usage.folders)
     }
+}
+
+/// For [`Backend::delete_many`].
+fn go_on(_: u64, _: &Location) -> ControlFlow<()> {
+    ControlFlow::Continue(())
 }
 
 /// All there is to know about a tree, by path.
@@ -204,14 +210,21 @@ fn links_are_not_followed_and_online_folders_left_alone() {
     test.disk
         .add_file(&at(r"C:\OneDrive\local.txt"), vec![0; 5]);
     test.disk.edit(&at(r"C:\OneDrive\big.iso"), |e| {
-        e.attrs |= Attrs::DEHYDRATED
+        e.attrs |= Attrs::DEHYDRATED;
+        e.allocated = Some(0);
     });
     test.disk.add_file(&at(r"C:\OneDrive\far\x"), vec![0; 7]);
-    test.disk
-        .edit(&at(r"C:\OneDrive\far"), |e| e.attrs |= Attrs::DEHYDRATED);
+    test.disk.edit(&at(r"C:\OneDrive\far"), |e| {
+        e.attrs |= Attrs::from_windows(0x40_0010, 0);
+    });
+    // Marked by hand, as backup programs did. It is here all the same.
+    test.disk.add_file(&at(r"C:\old\backup.bak"), vec![0; 60]);
+    test.disk.edit(&at(r"C:\old"), |e| {
+        e.attrs |= Attrs::from_windows(0x1010, 0);
+    });
     let listed = test.disk.calls(Op::List);
     let running = test.scan(r"C:\");
-    assert_eq!(test.disk.calls(Op::List) - listed, 5, "not the two");
+    assert_eq!(test.disk.calls(Op::List) - listed, 6, "not the two");
 
     let tree = running.scan.tree();
     let junction = running.find(r"C:\loop");
@@ -220,6 +233,7 @@ fn links_are_not_followed_and_online_folders_left_alone() {
     assert_eq!(running.sums(r"C:\loop"), (0, 0, 0));
     let online = running.usage(r"C:\OneDrive");
     assert_eq!((online.size, online.on_disk, online.files), (9005, 5, 2));
+    assert_eq!(running.sums(r"C:\old"), (60, 1, 0));
     assert_eq!(
         tree.state(running.find(r"C:\OneDrive\far")),
         FolderState::Online
@@ -380,7 +394,7 @@ fn changes_are_found() {
     assert_eq!(running.sums(r"C:\photos"), (5050, 2, 2));
     // A folder that is gone.
     test.disk
-        .delete_many(&[at(r"C:\src\new")], &Cancel::new())
+        .delete_many(&[at(r"C:\src\new")], &Cancel::new(), &mut go_on)
         .unwrap();
     running.scan.refresh(vec![at(r"C:\src\new")]);
     running.wait();
@@ -435,7 +449,9 @@ fn a_folder_in_the_place_of_another() {
     let test = Test::new(PROJECT);
     let running = test.scan(r"C:\");
     let before = running.usage(r"C:\src");
-    let gone = test.disk.delete_many(&[at(r"C:\src")], &Cancel::new());
+    let gone = test
+        .disk
+        .delete_many(&[at(r"C:\src")], &Cancel::new(), &mut go_on);
     assert!(gone.unwrap().is_empty());
     test.disk.add_file(&at(r"C:\src\lib\new.rs"), "1234");
     running.scan.refresh(vec![at(r"C:\")]);
@@ -655,7 +671,7 @@ fn damaged_files() {
                 // Wrong, but nothing that could go wrong with it.
                 let mut tree = Tree::clone(&read.tree);
                 tree.for_each_below(NodeId::ROOT, |node| _ = tree.location(node));
-                tree.settle_links();
+                tree.settle_links(&mut |_| None);
                 assert!(tree.compacted().total().files < 100);
             }
         }
@@ -720,7 +736,7 @@ proptest! {
                     at(&path)
                 }
                 Change::Delete(path) => {
-                    let _ = test.disk.delete_many(&[at(&path)], &Cancel::new());
+                    let _ = test.disk.delete_many(&[at(&path)], &Cancel::new(), &mut go_on);
                     at(&path)
                 }
             };

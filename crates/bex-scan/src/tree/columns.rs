@@ -125,7 +125,7 @@ impl Flags {
 }
 
 /// Everything about an item but its name: 28 bytes. The name takes about 14 more on real disks.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Node {
     /// Number of the folder it is in, among the folders. [`NONE`] for the top.
     pub inside: u32,

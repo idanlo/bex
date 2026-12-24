@@ -52,11 +52,17 @@ Three rules follow from the table, and they apply to every crate:
 | Menus, dialogs, tooltips | Drawn inside the window by GPUI | They are clipped to the window; accepted for v1. "Show more options" opens the real shell menu |
 | Terminal | `alacritty_terminal` 0.26 with its own ConPTY code; our GPUI grid element. Fallback: the 80-line ConPTY wrapper in research/windows-shell.md section 16 | Never copy code from Zed's terminal crates (GPL) |
 | PDF | `hayro` first, `Windows.Data.Pdf` as fallback | 1-16 ms for a first page against 48-1,587 ms |
-| PPTX, DOCX, XLSX | Our own readers (research/preview.md section 5) | No Office needed, nothing to install |
+| PPTX, DOCX, XLSX | Two steps. Our own readers show a file at once (research/preview.md section 5). Then the exact layout replaces it: an office suite found on the PC turns the file into a PDF in a helper process, our PDF engine draws it, and the PDF is remembered for that version of the file. Two converters behind one interface: Microsoft Office, and LibreOffice | The user's work PCs have Office, and they asked for previews that match the real layout (24 December). They have no Office licence for the test VMs, so everything around the converter is built and verified with LibreOffice, and the step that drives Microsoft Office is checked on a work PC with a self-test they run. LibreOffice's layout is close to Office's, not identical; it is what a PC without Office gets. Bex never ships an office suite. This replaces "layer 2 only on request", "no COM automation" and "no LibreOffice" in research/preview.md section 5.1 |
 | HTML | WebView2, locked down, created on first use, closed after 60 s unused | Only correct renderer available |
 | Sort order | Windows sort keys (`LCMapStringEx`, digits as numbers), compared as bytes; a pure Rust key elsewhere | Matches Explorer in every script, and sorting 500,000 names takes about 20 ms |
 | Settings format | JSON files in the data folder (section 8) | Readable, easy to reset in tests |
 | Panics | `panic = "unwind"` in every profile | The terminal's parser thread and the preview workers must be able to fail without taking the app down |
+| The PC it is for | Intel (x86-64) Windows 11. `x86_64-pc-windows-msvc` is the build that ships; ARM64 is built because the test VMs are ARM64 | The user's answer, 24 December. Speed is judged on a real Intel PC: the VMs run x64 code translated, so their x64 timings mean nothing |
+| Network drives | First-class in version 1: mapped drives and `\\server\share` paths list, copy and preview without ever freezing the window, a copy survives a dropped connection, and one rule (`Caps::remote` plus a setting) decides what may be read unasked | The user works on network drives every day. Tested between two VMs over SMB, with the serving VM paused to play a dead server |
+| SFTP, FTP | Not in version 1. `Backend` and `Location` leave room for another scheme | Asked on 24 December; the answer named network drives only |
+| Two folders side by side | Later | The user: "not critical for the first version" |
+| No internet | Bex opens no connection the user did not ask for: no update check, telemetry or crash upload, nothing downloaded at run time or first start, no cloud lookups. The only traffic is to file shares and S3 endpoints the user named; HTML previews load nothing from the network | The user's PCs are on a company network with no internet (their definition of done, 24 December). Checked before a build is handed over by running it with outbound connections logged |
+| How it ships | One `bex.exe` for x86-64 that runs from any folder with nothing to install. A zip or an installer only for a part that cannot live inside the exe | The user's definition of done, 24 December: "ideally a standalone exe but an installer is fine", and it must "just work" on a PC with no internet |
 
 ## 3. Crates
 
@@ -279,7 +285,7 @@ The user's own PC is most likely x86-64, so releases are built for both.
 
 ```
 cargo test --workspace                   tests on the Mac (pure logic and GPUI's headless test window)
-cargo clippy --workspace --all-targets   lints, on the Mac
+tools/clippy --workspace                 lints, warnings as errors, on the Mac
 cargo check --workspace --target aarch64-pc-windows-msvc     type-check the Windows code
 tools/build-win [--release] [--x64]      build bex.exe and bex-cli.exe, staged to ~/.cache/bex/out/<stage>/
 tools/vm/lane acquire | release <n>      exclusive use of one test VM
@@ -297,8 +303,17 @@ files for operations. Measure speed only in a release build, on a process that n
 Profiles: `dev` builds dependencies optimized and without debug info, so the debug exe is usable and the target
 folder stays small. `release` is `opt-level 3`, thin LTO, one codegen unit, stripped.
 
-**Disk.** The Mac has a hard floor of 40 GB free. `tools/build-win` refuses to run below it. Do not add target
-folders, do not turn debug info on, do not copy the seed corpus or VM images.
+**One target folder, many checkouts.** Every checkout and agent worktree builds into the same target folder, to
+save disk. Cargo names a workspace crate's files after its place in the workspace, so without help two checkouts
+write the same files, and Cargo links one checkout's `bex-core` into another's build whenever the sources there are
+older. `.cargo/config.toml` therefore runs rustc for our crates through `tools/rustc-here`, whose path gives each
+checkout its own file names; third-party crates stay shared. `cargo clippy` replaces that wrapper with its own, so
+lints run through `tools/clippy`. `bex.exe` itself still lands in one place, which is why `tools/build-win` builds
+and copies under a lock.
+
+**Disk.** The Mac has a hard floor of 20 GB free, set by the user. `tools/build-win` refuses to run below it, and
+the orchestrator clears build caches when it is reached. Do not add target folders, do not turn debug info on, do not
+copy the seed corpus or VM images.
 
 ## 10. Conventions
 

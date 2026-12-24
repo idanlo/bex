@@ -17,11 +17,13 @@ pub(crate) struct Source {
     lister: Lister,
     /// Kept, because finding them out means opening the drive.
     caps: Caps,
+    /// `\\server`, and not a share of it.
+    is_server: bool,
 }
 
 #[derive(Clone)]
 enum Lister {
-    /// Gives sizes on disk and tells hard links apart.
+    /// Without a vector for each folder, and with the bytes on disk corrected where a listing is wrong about them.
     Disk(Arc<LocalBackend>),
     Other(Arc<dyn Backend>),
 }
@@ -38,7 +40,12 @@ impl Source {
             }
             _ => Lister::Other(backend),
         };
-        Ok(Self { lister, caps })
+        let is_server = at.local().is_some_and(|path| path.is_server());
+        Ok(Self {
+            lister,
+            caps,
+            is_server,
+        })
     }
 
     /// Whether it is a disk of this computer or a server's, which Windows lists.
@@ -66,34 +73,56 @@ impl Source {
         self.caps.remote || !self.is_disk()
     }
 
-    /// Lists a folder and tells for each item how many bytes of the disk it takes. Elsewhere than on a disk that is
-    /// its size. What was found before an error is good.
+    /// Lists a folder. What was found before an error is good.
     pub fn list(
         &self,
         at: &Location,
         buffer: &mut Vec<u64>,
         cancel: &Cancel,
-        found: &mut dyn FnMut(Entry, u64),
+        found: &mut dyn FnMut(Entry),
     ) -> Result<()> {
+        // The shares of a server have nothing to do with each other, and their files can have the same numbers.
+        let one_volume = !self.is_server;
         match &self.lister {
             Lister::Disk(disk) => disk.list_usage(at, buffer, cancel, found),
             Lister::Other(backend) => backend.list(at, cancel, &mut |batch| {
                 for entry in batch {
-                    let on_disk = if entry.attrs.is_dehydrated() {
-                        0
-                    } else {
-                        entry.size
-                    };
-                    found(entry, on_disk);
+                    let id = entry.id.filter(|_| one_volume);
+                    found(Entry { id, ..entry });
                 }
                 ControlFlow::Continue(())
             }),
         }
     }
+
+    /// Looks at one file itself, and not at what its folder says about it. `None` if it can't be asked, or if that
+    /// would take a trip to a server.
+    pub fn ask(&self, at: &Location) -> Option<Entry> {
+        if self.caps.remote {
+            return None;
+        }
+        let entry = match &self.lister {
+            Lister::Disk(disk) => disk.stat_usage(at),
+            Lister::Other(backend) => backend.stat(at),
+        };
+        entry.ok()
+    }
+}
+
+/// How many bytes a file takes where it is. If that isn't known, as many as it has.
+pub(crate) fn on_disk(entry: &Entry) -> u64 {
+    entry.allocated.unwrap_or(entry.size)
 }
 
 /// Whether to look into a folder. Not into links and junctions, which can lead in circles and to things that are
-/// counted elsewhere, and not into folders that are only in the cloud: listing one asks the provider for it.
+/// counted elsewhere, and not into folders that are only in the cloud.
 pub(crate) fn can_enter(entry: &Entry) -> bool {
-    entry.kind.is_container() && !entry.attrs.is_link() && !entry.attrs.contains(Attrs::DEHYDRATED)
+    entry.kind.is_container() && !entry.attrs.is_link() && !is_online_folder(entry)
+}
+
+/// Whether listing a folder asks a cloud provider for it. That is what the two attributes for it say, and not
+/// [`Attrs::DEHYDRATED`], which a folder also gets from an "offline" that anybody can set, for whatever reason.
+pub(crate) fn is_online_folder(entry: &Entry) -> bool {
+    let fetches = Attrs::RECALL_ON_DATA_ACCESS | Attrs::RECALL_ON_OPEN;
+    entry.kind.is_container() && entry.attrs.intersects(fetches)
 }

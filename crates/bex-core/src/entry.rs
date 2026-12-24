@@ -2,6 +2,7 @@
 
 use std::{
     fmt,
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -18,6 +19,12 @@ pub struct Entry {
     pub kind: Kind,
     /// Size of the content in bytes. 0 for folders: their size is unknown until somebody counts it.
     pub size: u64,
+    /// Bytes it takes up on the disk: less than `size` when compressed, sparse or only in the cloud, more because
+    /// disks give out whole clusters. `None` where the listing doesn't say.
+    ///
+    /// What storage analysis adds up. Hard links share their bytes and each of them says the full number, so count
+    /// every [`id`](Self::id) once. The directory model doesn't keep it.
+    pub allocated: Option<u64>,
     /// When the content last changed.
     pub modified: Time,
     /// When the item was created here.
@@ -26,6 +33,21 @@ pub struct Entry {
     pub attrs: Attrs,
     /// Identity that survives a rename, where the file system has one and the listing gives it.
     pub id: Option<FileId>,
+    /// What only some places know. `None` when there is nothing to say, which costs no allocation.
+    pub extra: Option<Arc<Extra>>,
+}
+
+/// Facts about an item that disks don't have. Fill in what you know: `Extra { version, ..Default::default() }`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Extra {
+    /// Names exactly this content, such as an object's ETag. Opaque: compare it, don't take it apart. Give it to
+    /// [`Backend::open_version`](crate::backend::Backend::open_version) to read more of the same content later.
+    pub version: Option<Box<str>>,
+    /// The storage class as S3 spells it: `STANDARD`, `GLACIER`. For the "Storage class" column.
+    ///
+    /// A class that has to be restored before it can be read also sets [`Attrs::OFFLINE`] and [`Attrs::DEHYDRATED`],
+    /// so nothing tries to preview it.
+    pub storage_class: Option<Arc<str>>,
 }
 
 impl Entry {
@@ -174,9 +196,15 @@ impl Attrs {
         self.intersects(Self::LINK | Self::JUNCTION)
     }
 
-    /// Whether it is safe to read the content without being asked to. See [`Attrs::DEHYDRATED`].
+    /// Whether the content is somewhere else, so that reading it downloads it. See [`Attrs::DEHYDRATED`].
     pub fn is_dehydrated(self) -> bool {
         self.contains(Self::DEHYDRATED)
+    }
+
+    /// Whether previews, thumbnails, hashes and searches may read the content: it is here, and there is some. The
+    /// question to ask before reading anything the person didn't open.
+    pub fn can_read_unasked(self) -> bool {
+        !self.intersects(Self::DEHYDRATED | Self::APP_ALIAS)
     }
 }
 
@@ -328,7 +356,7 @@ mod tests {
 
     #[test]
     fn an_entry_is_compact() {
-        assert!(size_of::<Entry>() <= 104, "{}", size_of::<Entry>());
+        assert!(size_of::<Entry>() <= 120, "{}", size_of::<Entry>());
     }
 
     #[test]
@@ -338,6 +366,7 @@ mod tests {
         assert!(of(0x410, REPARSE_MOUNT_POINT).contains(Attrs::JUNCTION));
         assert!(of(0x410, REPARSE_MOUNT_POINT).is_link());
         assert!(of(0x420, REPARSE_APP_EXEC_LINK).contains(Attrs::APP_ALIAS));
+        assert!(!of(0x420, REPARSE_APP_EXEC_LINK).can_read_unasked());
         // A tag without the attribute is leftover data in the listing.
         assert!(!of(0x20, REPARSE_SYMLINK).is_link());
 
@@ -345,8 +374,10 @@ mod tests {
         for tag in [0x9000_001A, 0x9000_301A, 0x9000_F01A] {
             let online = of(0x40_0420, tag);
             assert!(online.contains(Attrs::CLOUD) && online.is_dehydrated() && !online.is_link());
+            assert!(!online.can_read_unasked());
             let local = of(0x420, tag);
             assert!(local.contains(Attrs::CLOUD) && !local.is_dehydrated());
+            assert!(local.can_read_unasked());
         }
         assert!(of(0x1000, 0).is_dehydrated());
         assert!(of(0x4_0000, 0).is_dehydrated());

@@ -26,13 +26,17 @@ or Win32" questions with code that ran.
    smallest one that unblocks you only if your task allows it, and list it in your report either way.
 4. **`Z:\Downloads` in the VMs is a person's real folder.** Never write, move, rename or delete there, and do not use it
    as test data. Destructive tests run in `C:\BexTest\ops` or a temp folder the test created.
-5. **Disk: the Mac must keep 40 GB free.** Check `df -g /` before anything large. Never add a second cargo target
+5. **Disk: the Mac must keep 20 GB free.** Check `df -g /` before anything large. Never add a second cargo target
    folder, turn on debug info, or copy VM images or the seed corpus. If you hit the floor, stop and report.
 6. **Privacy.** Nothing about this user, machine or project goes to outside services. Fetch public sources anonymously.
 7. **Licences.** No GPL, LGPL or AGPL code or crates. Do not copy from Zed's `terminal` or other GPL crates. GPUI itself
    and gpui-component are Apache-2.0: ideas and small pieces are fine with the notice kept.
 8. **GPUI is pinned** to one git commit in the workspace `Cargo.toml`. Do not change it, and do not let another `gpui`
    in through a dependency (`cargo tree -d`).
+9. **No internet.** Bex runs on company PCs that have none. It opens no connection the user did not ask for: no update
+   check, telemetry or crash upload, nothing downloaded at run time or at first start, no cloud lookups (metadata
+   services, region discovery, certificate or font fetches of our own). The only network traffic is to the file shares
+   and S3 endpoints the user named. Everything Bex needs is inside the exe or already part of Windows 11.
 
 ## Commands
 
@@ -40,11 +44,12 @@ Everything is built on the Mac. The VMs only run the result.
 
 ```
 cargo test -p <crate>                      tests on the Mac
-cargo clippy -p <crate> --all-targets -- -D warnings
+tools/clippy -p <crate>                    clippy with warnings as errors (not `cargo clippy`: it mixes up checkouts)
 cargo check -p <crate> --target aarch64-pc-windows-msvc     the Windows code must type-check too
 tools/build-win [--release] [-p bex-cli]   cross-build and stage to ~/.cache/bex/out/<stage>/  (use this for any .exe)
 tools/vm/lane acquire --owner <you>        take a test VM: prints LANE=<n> VM=<id>
-tools/vm/lane release <n>                  give it back, always, also after a failure
+tools/vm/lane release <n> --owner <you>    give it back, always, also after a failure of your work. If `acquire`
+                                           itself failed you hold nothing: do not release, do not touch a VM
 ```
 
 `<stage>` is the name of your checkout's folder. In every VM that folder is `Z:\bex-out\<stage>\`.
