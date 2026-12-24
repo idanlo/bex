@@ -1336,7 +1336,7 @@ impl NavigationRow {
                                 .size(metrics::SMALL_BUTTON_SIZE, metrics::SMALL_BUTTON_SIZE)
                                 .icon_size(metrics::CHEVRON_SIZE)
                                 .occlude()
-                                .menu(self.menu.is(SCOPE))
+                                .expanded(self.menu.is(SCOPE))
                                 .track_focus(&self.scope)
                                 .on_press(cx.listener(|row, press: &Press, window, cx| {
                                     row.open_scopes(press, window, cx);

@@ -244,7 +244,9 @@ fn the_search_box_says_where_and_how_it_goes(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["a"], cx);
     assert!(!fixture.shown("search.scope"), "not while nobody searches");
     fixture.keys("ctrl-f");
-    assert!(fixture.shown("search.scope"));
+    // One chevron, in the room that the field keeps free for it: it must not cover the button that clears the box.
+    let scope = fixture.cx.debug_bounds("search.scope").expect("a chevron");
+    assert_eq!(scope.size.width, bex_ui::metrics::SMALL_BUTTON_SIZE);
     fixture.type_text("nothing");
     assert!(fixture.shown("search.note"));
     fixture.click("search.scope");
