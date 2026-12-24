@@ -675,7 +675,7 @@ in `text-fill-color-secondary`, and only where the name isn't enough.
 ## 9. Density and scale
 
 Row height is one setting with three values. It changes list rows and navigation rows, and nothing else. Text stays 12 px, times Settings > Accessibility > Text size in Windows.
-A larger text size makes rows and menu items taller by as much as their line of text grew. Bars and tabs keep their height.
+A larger text size makes rows and menu items taller by as much as their line of text grew. Tabs, the navigation row and the command bar keep their height.
 
 At 125%, 150% and 200%, multiply everything, then round positions to whole device pixels. Never scale a rendered bitmap: ask for shell icons at the real size (16 px at 150% is a 24 px icon).
 

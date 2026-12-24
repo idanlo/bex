@@ -650,7 +650,7 @@ impl Menu {
         };
         self.render_control(spot, item, cx)
             .flex_none()
-            .h(theme.sizes.menu_item_height)
+            .h(theme.sizes.menu_item_height - metrics::MENU_ITEM_MARGIN_Y * 2.)
             .mx(metrics::MENU_ITEM_MARGIN_X)
             .px(metrics::MENU_ITEM_PADDING)
             .gap(metrics::SPACE_M)
