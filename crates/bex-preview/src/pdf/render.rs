@@ -20,7 +20,14 @@ use bex_core::worker::IDLE;
 use hayro::{
     RenderCache,
     hayro_interpret::{InterpreterCache, InterpreterSettings, TransformExt},
-    hayro_syntax::{LoadPdfError, Pdf, page::Page},
+    hayro_syntax::{
+        LoadPdfError, Pdf,
+        object::{
+            Array, Dict, Name, Object,
+            dict::keys::{ANNOTS, AP, F, PARENT, SUBTYPE, V},
+        },
+        page::Page,
+    },
     kurbo::Affine,
     vello_cpu::{self, color::palette::css::WHITE, peniko::ImageAlphaType},
 };
@@ -259,7 +266,8 @@ impl Shared {
                 What::Draw(part, reply) => {
                     let bitmap = draw(page, *part, &cache, &settings);
                     // A missing font is only asked for once, so it counts for every page after that.
-                    if incomplete.load(Relaxed) || no_font.load(Relaxed) {
+                    if incomplete.load(Relaxed) || no_font.load(Relaxed) || leaves_annotations(page)
+                    {
                         self.left_out[job.page].store(true, Relaxed);
                     }
                     _ = reply.send(bitmap.ok_or(Fail::Damaged));
@@ -285,6 +293,54 @@ impl Shared {
         }
         false
     }
+}
+
+/// Whether the page has an annotation without a picture of itself that the system's renderer can draw: files may leave
+/// that to the viewer, and hayro skips those without a warning.
+fn leaves_annotations(page: &Page) -> bool {
+    /// Hidden, or not for the screen.
+    const UNSEEN: u32 = 1 << 1 | 1 << 5;
+    /// Tried one by one on Windows 11. It leaves out stamps, free text and carets too.
+    const DRAWN: [&[u8]; 10] = [
+        b"Highlight",
+        b"Underline",
+        b"StrikeOut",
+        b"Squiggly",
+        b"Square",
+        b"Circle",
+        b"Line",
+        b"Polygon",
+        b"PolyLine",
+        b"Ink",
+    ];
+    let Some(annotations) = page.raw().get::<Array>(ANNOTS) else {
+        return false;
+    };
+    annotations.filter_iter::<Dict>().any(|annotation| {
+        !annotation.contains_key(AP)
+            && annotation.get::<u32>(F).unwrap_or(0) & UNSEEN == 0
+            && match annotation.get::<Name>(SUBTYPE).as_deref() {
+                Some(b"Widget") => has_text(annotation),
+                Some(kind) => DRAWN.contains(&kind),
+                None => false,
+            }
+    })
+}
+
+/// Whether a form field is filled in with text or a choice. The value may be with the field this one belongs to.
+fn has_text(field: Dict) -> bool {
+    let mut field = Some(field);
+    for _ in 0..16 {
+        let Some(at) = field else { break };
+        match at.get::<Object>(V) {
+            None | Some(Object::Null(_)) => field = at.get::<Dict>(PARENT),
+            Some(Object::String(text)) => return !text.is_empty(),
+            Some(Object::Array(choices)) => return choices.raw_iter().next().is_some(),
+            // A long text may be a stream. A name is a button's state, and the system draws no button on its own.
+            Some(value) => return matches!(value, Object::Stream(_)),
+        }
+    }
+    false
 }
 
 fn draw<'a>(

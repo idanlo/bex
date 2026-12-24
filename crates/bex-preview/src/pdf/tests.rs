@@ -3,6 +3,11 @@ use crate::source::MemSource;
 
 /// A document with one page per string, using a font it doesn't carry.
 pub fn pdf(pages: &[&str]) -> Vec<u8> {
+    pdf_with(pages, "")
+}
+
+/// The same, with more in the dictionary of every page.
+fn pdf_with(pages: &[&str], more: &str) -> Vec<u8> {
     let mut objects = vec![
         "<</Type/Catalog/Pages 2 0 R>>".to_string(),
         format!(
@@ -16,7 +21,7 @@ pub fn pdf(pages: &[&str]) -> Vec<u8> {
     ];
     for (i, page) in pages.iter().enumerate() {
         objects.push(format!(
-            "<</Type/Page/Parent 2 0 R/Resources<</Font<</F 3 0 R>>>>/Contents {} 0 R{}>>",
+            "<</Type/Page/Parent 2 0 R/Resources<</Font<</F 3 0 R>>>>/Contents {} 0 R{}{more}>>",
             5 + i * 2,
             if i % 2 == 1 { "/Rotate 90" } else { "" }
         ));
@@ -84,6 +89,30 @@ fn draws_pages_at_the_size_asked_for() {
 
     assert!(doc.refine(0, (400, 400), &cancel).unwrap().is_none());
     assert!(matches!(doc.render(2, (9, 9), &cancel), Err(Fail::Damaged)));
+}
+
+#[test]
+fn notices_annotations_that_are_left_to_the_viewer() {
+    let left_out = |annotation: &str| {
+        let more = format!("/Annots[<</Rect[10 10 90 30]{annotation}>>]");
+        let doc = open(pdf_with(&[RED_CORNER], &more)).unwrap();
+        doc.render(0, (100, 100), &Cancel::new()).unwrap();
+        match &doc.engine {
+            Engine::Hayro { doc, .. } => doc.left_out(0),
+            Engine::System(_) => panic!("hayro can read this"),
+        }
+    };
+    assert!(left_out("/Subtype/Widget/FT/Tx/V(filled in)"));
+    assert!(left_out("/Subtype/Widget/Parent<</V(filled in)>>"));
+    assert!(left_out("/Subtype/Widget/FT/Ch/V[(one)(two)]"));
+    assert!(left_out(
+        "/Subtype/Highlight/QuadPoints[10 30 90 30 10 10 90 10]"
+    ));
+    assert!(!left_out("/Subtype/Widget/FT/Tx/V()"));
+    assert!(!left_out("/Subtype/Widget/FT/Tx"));
+    assert!(!left_out("/Subtype/Widget/FT/Btn/V/Yes"));
+    assert!(!left_out("/Subtype/Widget/FT/Tx/V(hidden)/F 2"));
+    assert!(!left_out("/Subtype/Link/V(no field)"));
 }
 
 #[test]
