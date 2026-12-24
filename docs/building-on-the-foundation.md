@@ -392,7 +392,7 @@ The stack draws the shadow, moves the panel in, closes it with Esc and gives the
 A menu is a list of `MenuEntry` for `show_menu`. Take the lines from the commands where there is one:
 `MenuItem::command("files.rename", &scope, cx)` brings name, icon, key and whether it is enabled. **Build it in
 `window.defer`**, because asking a command reads your view, which is borrowed inside its own handlers. `open_menu` in
-`crates/bex-app/src/placeholder.rs` does it.
+`crates/bex-browser/src/context_menu.rs` does it.
 
 ## Settings, search and address words of your own
 
@@ -867,6 +867,171 @@ fn terminal() -> (bex_term::Session, bex_term::Screen) {
   their `stamp()`: the same stamp is the same row.
 - Keys go through `keys::action` and the mouse through `mouse::encode`, which know what the terminal keeps for itself.
 - Before Bex ends, close every session and call `wait_closed` off the main thread.
+
+## The parts of the window
+
+What the crates above the engines have to offer each other. They don't know each other: `open_workbench` in
+`crates/bex-app/src/main.rs` calls their `init` and connects them, and the order there matters. When two crates register a
+command with the same id, the later one counts, and the Files tab comes last because it knows its list.
+
+The blocks that name `crates/bex-app/src/guide.rs` are compiled by `cargo test -p bex-app`.
+
+### Controls
+
+`bex-ui` has the text field, the column header, scroll bars, breadcrumbs, menus, a dropdown, radio buttons, progress, info
+bars and badges. The table on the first page of the crate says which one to take when. Controls that remember something are
+entities and emit events; all others are built again in every `render`.
+
+```rust
+use bex_ui::{TextField, TextFieldEvent};
+use gpui::{AppContext as _, Context, Entity, Subscription, Window};
+
+struct Filter {
+    field: Entity<TextField>,
+    _changed: Subscription,
+}
+
+impl Filter {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let field = cx.new(|cx| {
+            TextField::new("palette.filter", "Filter", window, cx).placeholder("Type a command")
+        });
+        let changed = cx.subscribe(&field, |_, field, event, cx| {
+            // Enter, Esc, Tab, Up and Down are for whoever has the field: bind them around it.
+            if matches!(event, TextFieldEvent::Changed) {
+                log::debug!("{}", field.read(cx).text());
+                cx.notify();
+            }
+        });
+        Self { field, _changed: changed }
+    }
+}
+```
+
+### Menus and dropdowns
+
+Entries for `show_menu` come from commands, or are made by hand. A submenu that has to be looked up is a `LazySubmenu` with
+a `Task`; it says "Loading…" until that is done.
+
+```rust
+use bex_ui::IconName;
+use bex_workbench::{MenuEntry, MenuItem, MenuOptions, Placement, Workbench, show_menu};
+use gpui::{App, Pixels, Point, Window};
+
+fn open_menu(at: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    window.defer(cx, move |window, cx| {
+        let Some(workbench) = Workbench::of(window, cx) else { return };
+        let scope = workbench.read(cx).command_scope(window, cx);
+        let mut entries: Vec<MenuEntry> = Vec::new();
+        // Name, icon, key and whether it can be done now. Nothing when nobody has registered it.
+        entries.extend(MenuItem::command("files.open", &scope, cx).map(MenuEntry::from));
+        entries.push(MenuEntry::Separator);
+        let pin = MenuItem::new("pin", "Pin to Quick access").icon(IconName::Pin);
+        entries.push(pin.disabled_because("It is there already").into());
+        let options = MenuOptions {
+            name: "Context menu".into(),
+            placement: Placement::At(at),
+            by_keyboard: false, // true chooses the first line and leaves the motion out
+        };
+        show_menu(entries, options, window, cx);
+    });
+}
+```
+
+`Dropdown` is the box with a list, as on the settings page. It is drawn with the choice it has now, and `on_change` says
+which one was taken.
+
+### The window
+
+`init_addresses(backends, places, cx)` makes the address bar understand paths and names, completes them, and asks no server
+while somebody types. `open_session(launch, cx)` opens the windows from last time, or the folder of the command line, and
+`Instance::claim` in `bex-platform` hands a second start to the Bex that runs already. A settings page row that nothing
+obeys is not shown: whoever starts to obey `folder_sizes`, `confirm_recycle` or `open_folders_from_other_apps` says so.
+
+```rust
+use bex_workbench::{OpenIn, Workbench, setting_is_obeyed};
+use bex_core::Location;
+use gpui::{App, Window};
+
+fn init(cx: &mut App) {
+    setting_is_obeyed("folder_sizes", cx);
+}
+
+/// In the kind of tab that is for this place.
+fn show(place: Location, window: &mut Window, cx: &mut App) {
+    if let Some(workbench) = Workbench::of(window, cx) {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_location(place, None, OpenIn::NewTab, window, cx);
+        });
+    }
+}
+```
+
+### The Files tab
+
+`bex-browser` registers the kind `files`, which serves every folder that a `Backend` can list, an archive too. Other crates
+rarely need it: `TabItem::location` and `TabItem::selection` say where a tab is and what is selected. Its own functions are
+for what only a list has.
+
+```rust,ignore
+// crates/bex-app/src/guide.rs
+/// The largest first, in the current tab if it shows files.
+fn largest_first(window: &Window, cx: &mut App) {
+    let workbench = Workbench::of(window, cx);
+    let tab = workbench.and_then(|workbench| Some(workbench.read(cx).active_tab()?.view()));
+    if let Some(Ok(files)) = tab.map(|tab| tab.downcast::<FilesTab>()) {
+        files.update(cx, |files, cx| files.sort_by(SortBy::Size, cx));
+    }
+}
+```
+
+- `set_quick_look` and `set_operations_ui` are the two places where `bex-app` puts something in.
+- The tab emits `TabEvent::Selection` also when the selected file is renamed or written, so a preview is never old.
+
+### Operations
+
+`bex-ops-ui` shows every job of the one `Engine`: the line in the status bar, the flyout, the questions and what is said at
+the end with its "Undo". It has the commands for tabs that have none of their own. From another crate:
+
+```rust,ignore
+// crates/bex-app/src/guide.rs
+/// The person dropped something. Progress, conflicts, failures and "Undo" are taken care of.
+fn dropped(items: Vec<Location>, folder: Location, window: &Window, cx: &mut App) {
+    let items = items.into_iter().map(Into::into).collect();
+    bex_ops_ui::copy(items, folder, window, cx);
+}
+
+/// A job that you started yourself, for example with `engine.run(..)`: its questions come up in this window.
+fn started(job: &Job, window: &Window, cx: &mut App) {
+    bex_ops_ui::follow(job, window, cx);
+}
+```
+
+`bex_ops_ui::delete` asks what has to be asked: before deleting for good, where a drive has no Recycle Bin, and always when
+the settings say so. Never start a `Request::delete` for a person without it.
+
+### The preview pane and Quick Look
+
+`bex-preview-ui` follows the selection of the current tab, whatever kind that is. A tab gets previews by answering
+`TabItem::selection` and emitting `TabEvent::Selection`.
+
+```rust,ignore
+// crates/bex-app/src/guide.rs
+/// Before a file is replaced or its drive is removed: nothing holds it open any more.
+fn let_go(window: &mut Window, cx: &mut App) {
+    bex_preview_ui::close_files(window, cx);
+}
+
+/// Space, for a tab that handles the key itself.
+fn quick_look(window: &mut Window, cx: &mut App) {
+    if !bex_preview_ui::is_quick_look_open(window, cx) {
+        bex_preview_ui::open_quick_look(window, cx);
+    }
+}
+```
+
+HTML is shown by WebView2 with scripts and the network blocked. It starts with the first HTML file and ends a minute after
+the last one.
 
 ## A bex-cli command
 

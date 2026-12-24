@@ -7,9 +7,10 @@ use std::{
 };
 
 use bex_archive::ExtractOptions;
+use bex_browser::FilesTab;
 use bex_core::{
     Entry, LocalPath, Location,
-    dir::{Dir, ViewOptions},
+    dir::{Dir, SortBy, ViewOptions},
     error::Result,
     job::Cancel,
 };
@@ -24,7 +25,9 @@ use bex_scan::{
     map::{MapStyle, Rect, Tile},
 };
 use bex_settings::{Connections, Store};
+use bex_workbench::Workbench;
 use futures::channel::oneshot;
+use gpui::{App, Window};
 
 use crate::services::Services;
 
@@ -150,6 +153,38 @@ fn terminal() -> (bex_term::Session, bex_term::Screen) {
     let mut screen = bex_term::Screen::new();
     session.update(&mut screen); // before drawing a frame, and only then
     (session, screen)
+}
+
+/// The largest first, in the current tab if it shows files.
+fn largest_first(window: &Window, cx: &mut App) {
+    let workbench = Workbench::of(window, cx);
+    let tab = workbench.and_then(|workbench| Some(workbench.read(cx).active_tab()?.view()));
+    if let Some(Ok(files)) = tab.map(|tab| tab.downcast::<FilesTab>()) {
+        files.update(cx, |files, cx| files.sort_by(SortBy::Size, cx));
+    }
+}
+
+/// The person dropped something. Progress, conflicts, failures and "Undo" are taken care of.
+fn dropped(items: Vec<Location>, folder: Location, window: &Window, cx: &mut App) {
+    let items = items.into_iter().map(Into::into).collect();
+    bex_ops_ui::copy(items, folder, window, cx);
+}
+
+/// A job that you started yourself, for example with `engine.run(..)`: its questions come up in this window.
+fn started(job: &Job, window: &Window, cx: &mut App) {
+    bex_ops_ui::follow(job, window, cx);
+}
+
+/// Before a file is replaced or its drive is removed: nothing holds it open any more.
+fn let_go(window: &mut Window, cx: &mut App) {
+    bex_preview_ui::close_files(window, cx);
+}
+
+/// Space, for a tab that handles the key itself.
+fn quick_look(window: &mut Window, cx: &mut App) {
+    if !bex_preview_ui::is_quick_look_open(window, cx) {
+        bex_preview_ui::open_quick_look(window, cx);
+    }
 }
 
 fn services(folder: &std::path::Path) -> Services {

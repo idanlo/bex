@@ -32,7 +32,7 @@
 //! [`Workbench::open_location`] opens any place, in the kind of tab that [`TabKind::serves`] it.
 //!
 //! A whole feature crate, small. `docs/building-on-the-foundation.md` has a piece of code for each line of the table above,
-//! and `crates/bex-app/src/placeholder.rs` is a longer tab, with a list, a history, breadcrumbs and a context menu.
+//! and `bex-browser` is a real tab, with a list, a history, breadcrumbs and a context menu.
 //!
 //! ```no_run
 //! use bex_ui::{ControlExt as _, IconName, IconSource};
