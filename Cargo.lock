@@ -119,6 +119,7 @@ dependencies = [
  "bzip2",
  "chardetng",
  "crossbeam-channel",
+ "crossbeam-utils",
  "encoding_rs",
  "flate2",
  "image",

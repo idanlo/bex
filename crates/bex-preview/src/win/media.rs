@@ -98,9 +98,14 @@ pub fn properties(path: &Path) -> Result<Properties, Fail> {
     })
 }
 
+/// `None` for zero too: no video is 0 pixels wide, and some handlers say so of what they don't know.
 fn number(value: &PROPVARIANT) -> Option<u64> {
+    if value.is_empty() {
+        return None; // it would convert to zero
+    }
     // SAFETY: a valid value, which is only read.
-    unsafe { PropVariantToUInt64(value) }.ok()
+    let number = unsafe { PropVariantToUInt64(value) }.ok();
+    number.filter(|n| *n > 0)
 }
 
 fn text(value: &PROPVARIANT) -> Option<String> {

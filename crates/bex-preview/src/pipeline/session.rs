@@ -495,7 +495,7 @@ impl<P: Clone> Session<P> {
         })
     }
 
-    fn put(&self, lane: Lane, task: &Arc<Task>, depth: Depth) {
+    fn put(&mut self, lane: Lane, task: &Arc<Task>, depth: Depth) {
         let (job, tools) = (task.clone(), self.tools.clone());
         let rules = self.env.rules.clone();
         let run = move || match lane {
@@ -503,9 +503,9 @@ impl<P: Clone> Session<P> {
             _ => load::open(job, depth, &tools, &rules),
         };
         let pool = if depth == Depth::Ahead {
-            &self.ahead_worker
+            &mut self.ahead_worker
         } else {
-            &self.workers
+            &mut self.workers
         };
         pool.put(
             lane,
@@ -1057,8 +1057,11 @@ impl<P: Clone> Session<P> {
             }
             let limit = self.env.rules.thumbnails / 4;
             self.thumbs.shrink(limit, &mut self.dropped);
-            self.env.blocks.clear();
-            self.workers.chore(crate::text::forget_grammars);
+            let blocks = self.env.blocks.clone();
+            self.workers.chore(move || {
+                blocks.clear();
+                crate::text::forget_grammars();
+            });
             changed = true; // there are pictures to free
         }
         if self.previous.is_some() && now >= self.hold_until() {
@@ -1197,7 +1200,7 @@ impl<P: Clone> Session<P> {
     }
 
     /// Sets the alarm for the next moment at which something is due.
-    fn arm(&self) {
+    fn arm(&mut self) {
         let now = Instant::now();
         let mut next = [
             self.ahead_due,

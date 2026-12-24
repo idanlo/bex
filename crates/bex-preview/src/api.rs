@@ -518,8 +518,8 @@ pub trait Provider: Send + Sync {
     /// Facts about the content that the list of files doesn't show: `("Dimensions", "4032 × 3024")`,
     /// `("Pages", "6, A4 portrait")`. Shown below the preview.
     ///
-    /// Asked for after the full tier has succeeded, on the same worker, and only for what is on screen. Blocks. Read no
-    /// more than a header for it.
+    /// Asked for after the full tier has succeeded, on the same worker, so that a preview made ahead has them too.
+    /// Blocks. Read no more than a header for it.
     fn facts(&self, req: &Request) -> Result<Vec<Fact>, Fail> {
         let _ = req;
         Ok(Vec::new())

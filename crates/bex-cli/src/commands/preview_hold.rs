@@ -60,11 +60,7 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
 
     // What a window would see, and how long its thread was busy with it.
     let (mut own, mut blank) = (0, 0);
-    let (mut busiest, mut busy) = (Duration::ZERO, Duration::ZERO);
-    let mut work = |took: Duration| {
-        busiest = busiest.max(took);
-        busy += took;
-    };
+    let (mut shows, mut polls) = (Vec::with_capacity(count), Vec::new());
     let mut ready = Vec::new();
     let start = Instant::now();
     let mut shown = start;
@@ -89,7 +85,7 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
                     session.poll();
                     drop(session.take_dropped());
                     look_lines(&mut session, px);
-                    work(now.elapsed());
+                    polls.push(now.elapsed());
                     look(&session, shown, &mut was_ready);
                 }
                 Err(RecvTimeoutError::Timeout) => break,
@@ -106,7 +102,7 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
         shown = Instant::now();
         was_ready = false;
         session.show(next, near);
-        work(shown.elapsed());
+        shows.push(shown.elapsed());
         look(&session, shown, &mut was_ready);
     }
     // The key is let go.
@@ -115,7 +111,7 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
             let now = Instant::now();
             session.poll();
             look_lines(&mut session, px);
-            work(now.elapsed());
+            polls.push(now.elapsed());
         }
         look(&session, shown, &mut was_ready);
     }
@@ -150,15 +146,23 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
             ready.len()
         )?;
     }
-    writeln!(
-        out,
-        "the main thread was busy for {:.1} ms in all, {:.2} ms at once at most",
-        ms(busy),
-        ms(busiest)
-    )?;
+    for (name, mut took) in [("show", shows), ("poll", polls)] {
+        took.sort();
+        let part = |of: usize| ms(took.get(took.len() * of / 100).copied().unwrap_or_default());
+        writeln!(
+            out,
+            "main thread, {} calls of {name}: {:.1} ms in all, half within {:.3} ms, 99 of 100 within {:.2} ms, \
+             longest {:.2} ms",
+            took.len(),
+            ms(took.iter().sum()),
+            part(50),
+            part(99),
+            took.last().map_or(0.0, |t| ms(*t))
+        )?;
+    }
     writeln!(out, "{counters:#?}")?;
     writeln!(out, "stored: {} bytes", session.stored_bytes())?;
-    writeln!(out, "memory: {}", memory())?;
+    writeln!(out, "memory: {}, {}", memory(), private())?;
     if idle {
         out.flush()?;
         session.clear();
@@ -171,12 +175,20 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
         }
         writeln!(
             out,
-            "after 33 s of nothing: stored {} bytes, {}",
+            "after 33 s of nothing: stored {} bytes, {}, {}",
             session.stored_bytes(),
-            memory()
+            memory(),
+            private()
         )?;
     }
     Ok(())
+}
+
+/// What this process has for itself. The working set also counts the codecs' code, which Windows shares.
+fn private() -> String {
+    bex_platform::process::memory().map_or("-".into(), |m| {
+        format!("private {:.1} MB", m.committed as f64 / f64::from(1 << 20))
+    })
 }
 
 /// Asks for what a pane would show of a document.

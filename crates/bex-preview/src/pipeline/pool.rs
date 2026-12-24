@@ -1,14 +1,20 @@
 //! The threads that read and decode, with one-job mailboxes: work that nobody waits for any more never queues up.
+//!
+//! The main thread posts to them at every step of a held arrow key, so there is no lock between it and them. With one,
+//! it would wait for as long as Windows lets a worker rest that was interrupted while holding it.
 
 use std::{
-    collections::VecDeque,
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::SeqCst, fence},
+    },
     thread,
     time::{Duration, Instant},
 };
 
-use parking_lot::{Condvar, Mutex, MutexGuard};
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use crossbeam_utils::atomic::AtomicCell;
 
 use crate::api::Cancel;
 
@@ -26,9 +32,11 @@ pub(super) enum Lane {
     Full,
 }
 
+type Run = Box<dyn FnOnce() + Send>;
+
 pub(super) struct Job {
     pub cancel: Cancel,
-    pub run: Box<dyn FnOnce() + Send>,
+    pub run: Run,
 }
 
 /// What a pool has done so far.
@@ -46,39 +54,89 @@ pub(super) struct Counts {
     pub given_up: u64,
 }
 
-pub(super) struct Pool(Arc<Shared>);
-
-struct Shared {
-    name: &'static str,
+/// The main thread's side.
+pub(super) struct Pool {
+    shared: Arc<Shared>,
+    chores: Sender<Run>,
     /// Threads at the same time, without the ones given up.
     size: usize,
+    threads: Vec<Thread>,
+    /// Those that hang, until their job ends after all.
+    given_up: Vec<Thread>,
+    /// Jobs that have not ended, as far as was noticed.
+    posted: Vec<Posted>,
+    last_id: u64,
+    counts: Counts,
+}
+
+/// What the main thread and the workers both see. Nobody ever waits for anything in here.
+struct Shared {
+    name: &'static str,
     /// Behind everything else on the machine.
     low: bool,
     idle: Duration,
-    state: Mutex<State>,
-    wake: Condvar,
+    lanes: [AtomicCell<Option<Box<Letter>>>; 3],
+    /// Small things that must not happen on the main thread, such as closing files. All of them are done.
+    chores: Receiver<Run>,
+    closed: AtomicBool,
+    started: AtomicU64,
+    cancelled: AtomicU64,
 }
 
-#[derive(Default)]
-struct State {
-    lanes: [Option<Job>; 3],
-    /// Small things that must not happen on the main thread, such as closing files. All of them are done.
-    chores: VecDeque<Box<dyn FnOnce() + Send>>,
-    threads: Vec<Thread>,
-    given_up: usize,
-    last_id: u64,
-    closed: bool,
-    counts: Counts,
+/// A job in a mailbox.
+struct Letter {
+    job: Job,
+    progress: Arc<AtomicU64>,
+}
+
+/// [`Letter::progress`]: in its mailbox, or ended. Anything else is the number of the thread that runs it.
+const WAITING: u64 = 0;
+const ENDED: u64 = u64::MAX;
+
+/// A job as the main thread remembers it.
+struct Posted {
+    cancel: Cancel,
+    progress: Arc<AtomicU64>,
+    /// When it was first seen to be cancelled but running.
+    cancelled: Option<Instant>,
 }
 
 struct Thread {
     id: u64,
     number: usize,
-    /// Set while a job runs.
-    job: Option<Cancel>,
-    /// When the job was first seen to be cancelled.
-    cancelled: Option<Instant>,
-    waiting: bool,
+    seat: Arc<Seat>,
+    handle: thread::Thread,
+}
+
+/// What the main thread and one worker have between them.
+struct Seat {
+    id: u64,
+    /// [`BUSY`], [`RESTING`] or [`GONE`].
+    state: AtomicU8,
+    given_up: AtomicBool,
+}
+
+/// It looks into the mailboxes before it does anything else.
+const BUSY: u8 = 0;
+/// It needs to be woken.
+const RESTING: u8 = 1;
+/// It has ended, or is about to without looking again.
+const GONE: u8 = 2;
+
+impl Thread {
+    fn is(&self, state: u8) -> bool {
+        self.seat.state.load(SeqCst) == state
+    }
+
+    /// Wakes it, if it rests.
+    fn wake(&self) -> bool {
+        let state = &self.seat.state;
+        let rested = state.compare_exchange(RESTING, BUSY, SeqCst, SeqCst);
+        if rested.is_ok() {
+            self.handle.unpark();
+        }
+        rested.is_ok()
+    }
 }
 
 /// What [`Pool::check`] found.
@@ -89,224 +147,273 @@ pub(super) enum Health {
     Stuck,
 }
 
-impl State {
-    fn waiting(&self) -> usize {
-        self.lanes.iter().flatten().count()
-    }
-
-    fn take(&mut self) -> Option<Job> {
-        self.lanes.iter_mut().find_map(Option::take)
-    }
-
-    /// Since when a cancelled job keeps the last free thread from what is waiting.
-    fn blocked_since(&mut self, now: Instant, size: usize) -> Option<Instant> {
-        for thread in &mut self.threads {
-            if thread.job.as_ref().is_some_and(Cancel::is_cancelled) {
-                thread.cancelled.get_or_insert(now);
-            }
-        }
-        let busy = self.threads.iter().filter(|t| !t.waiting).count();
-        if self.waiting() == 0 || busy < size {
-            return None;
-        }
-        self.threads.iter().filter_map(|t| t.cancelled).min()
-    }
-}
-
 impl Pool {
     /// No thread starts before there is work.
     pub fn new(name: &'static str, size: usize, low: bool, idle: Duration) -> Self {
-        Self(Arc::new(Shared {
-            name,
+        let (sender, chores) = unbounded();
+        Self {
+            shared: Arc::new(Shared {
+                name,
+                low,
+                idle,
+                lanes: Default::default(),
+                chores,
+                closed: AtomicBool::new(false),
+                started: AtomicU64::new(0),
+                cancelled: AtomicU64::new(0),
+            }),
+            chores: sender,
             size,
-            low,
-            idle,
-            state: Mutex::default(),
-            wake: Condvar::new(),
-        }))
+            threads: Vec::new(),
+            given_up: Vec::new(),
+            posted: Vec::new(),
+            last_id: 0,
+            counts: Counts::default(),
+        }
     }
 
     /// Puts a job into a mailbox, in place of the one that may be waiting there.
-    pub fn put(&self, lane: Lane, job: Job) {
-        let mut state = self.0.state.lock();
-        if let Some(old) = state.lanes[lane as usize].replace(job) {
-            old.cancel.cancel();
-            state.counts.replaced += 1;
-        }
-        state.counts.most_waiting = state.counts.most_waiting.max(state.waiting());
-        self.0.need_thread(&mut state);
+    pub fn put(&mut self, lane: Lane, job: Job) {
+        let progress = Arc::new(AtomicU64::new(WAITING));
+        self.posted.retain(|p| p.progress.load(SeqCst) != ENDED);
+        self.posted.push(Posted {
+            cancel: job.cancel.clone(),
+            progress: progress.clone(),
+            cancelled: None,
+        });
+        let letter = Box::new(Letter { job, progress });
+        let old = self.shared.lanes[lane as usize].swap(Some(letter));
+        self.discard(old);
+        self.counts.most_waiting = self.counts.most_waiting.max(self.waiting());
+        self.need_thread();
     }
 
     /// Empties a mailbox.
-    pub fn clear(&self, lane: Lane) {
-        let mut state = self.0.state.lock();
-        if let Some(old) = state.lanes[lane as usize].take() {
-            old.cancel.cancel();
-            state.counts.replaced += 1;
+    pub fn clear(&mut self, lane: Lane) {
+        let old = self.shared.lanes[lane as usize].take();
+        self.discard(old);
+    }
+
+    fn discard(&mut self, old: Option<Box<Letter>>) {
+        if let Some(old) = old {
+            old.job.cancel.cancel();
+            old.progress.store(ENDED, SeqCst);
+            self.counts.replaced += 1;
+            // It may be the last thing that keeps a file open.
+            self.chore(move || drop(old));
         }
     }
 
     /// Does something small when a worker has time.
-    pub fn chore(&self, chore: impl FnOnce() + Send + 'static) {
-        let mut state = self.0.state.lock();
-        state.chores.push_back(Box::new(chore));
-        self.0.need_thread(&mut state);
+    pub fn chore(&mut self, chore: impl FnOnce() + Send + 'static) {
+        let _ = self.chores.send(Box::new(chore));
+        self.need_thread();
     }
 
     /// When a thread that hangs in a cancelled job has to be replaced. `None` while there is a free one for what is
     /// waiting, or the busy ones do what is wanted.
-    pub fn check_at(&self, now: Instant, patience: Duration) -> Option<Instant> {
-        self.0
-            .state
-            .lock()
-            .blocked_since(now, self.0.size)
-            .map(|t| t + patience)
+    pub fn check_at(&mut self, now: Instant, patience: Duration) -> Option<Instant> {
+        self.blocked_since(now).map(|t| t + patience)
     }
 
     /// Replaces threads that hang in a cancelled job for longer than `patience` while there is work waiting.
-    pub fn check(&self, now: Instant, patience: Duration, most: usize) -> Health {
-        let mut state = self.0.state.lock();
-        let Some(first) = state.blocked_since(now, self.0.size) else {
+    pub fn check(&mut self, now: Instant, patience: Duration, most: usize) -> Health {
+        let Some(first) = self.blocked_since(now) else {
             return Health::Good;
         };
         if now < first + patience {
             return Health::Good;
         }
-        if state.given_up >= most {
+        self.given_up.retain(|t| !t.is(GONE));
+        if self.given_up.len() >= most {
             return Health::Stuck;
         }
-        // It ends by itself when its job does, if ever.
-        state.threads.retain(|t| t.cancelled != Some(first));
-        let lost = self.0.size - state.threads.len();
-        state.given_up += lost;
-        state.counts.given_up += lost as u64;
+        for hung in self.posted.extract_if(.., |p| p.cancelled == Some(first)) {
+            let on = hung.progress.load(SeqCst);
+            for thread in self.threads.extract_if(.., |t| t.id == on) {
+                // It ends by itself when its job does, if ever.
+                thread.seat.given_up.store(true, SeqCst);
+                self.given_up.push(thread);
+                self.counts.given_up += 1;
+            }
+        }
         log::warn!(
             "a preview decoder does not react; {} going on without it",
-            self.0.name
+            self.shared.name
         );
-        self.0.need_thread(&mut state);
+        self.need_thread();
         Health::Good
     }
 
+    /// Since when a cancelled job keeps the last free thread from what is waiting.
+    fn blocked_since(&mut self, now: Instant) -> Option<Instant> {
+        for posted in &mut self.posted {
+            let running = ![WAITING, ENDED].contains(&posted.progress.load(SeqCst));
+            if running && posted.cancel.is_cancelled() {
+                posted.cancelled.get_or_insert(now);
+            } else {
+                posted.cancelled = None;
+            }
+        }
+        let busy = self.threads.iter().filter(|t| t.is(BUSY)).count();
+        if self.waiting() == 0 || busy < self.size {
+            return None;
+        }
+        self.posted.iter().filter_map(|p| p.cancelled).min()
+    }
+
+    fn waiting(&self) -> usize {
+        let waits = |p: &&Posted| p.progress.load(SeqCst) == WAITING;
+        self.posted.iter().filter(waits).count()
+    }
+
     pub fn counts(&self) -> Counts {
-        self.0.state.lock().counts
+        Counts {
+            started: self.shared.started.load(SeqCst),
+            cancelled: self.shared.cancelled.load(SeqCst),
+            ..self.counts
+        }
     }
 
     /// Threads that exist now, with the ones given up.
     #[cfg(test)]
     pub fn threads(&self) -> usize {
-        let state = self.0.state.lock();
-        state.threads.len() + state.given_up
+        let all = self.threads.iter().chain(&self.given_up);
+        all.filter(|t| !t.is(GONE)).count()
     }
 
     /// Whether nothing runs and nothing waits.
     pub fn is_idle(&self) -> bool {
-        let state = self.0.state.lock();
-        let busy = state.threads.iter().any(|t| !t.waiting);
-        !busy && state.waiting() == 0 && state.chores.is_empty()
+        self.waiting() == 0
+            && self.shared.chores.is_empty()
+            && !self.threads.iter().any(|t| t.is(BUSY))
+    }
+
+    /// Wakes a worker, or starts one if all are busy.
+    fn need_thread(&mut self) {
+        // Together with the one in `run`: either we see that a worker rests, or it sees what we have just posted.
+        fence(SeqCst);
+        self.threads.retain(|t| !t.is(GONE));
+        if self.threads.iter().any(Thread::wake) || self.threads.len() >= self.size {
+            return;
+        }
+        let number = (1..)
+            .find(|n| self.threads.iter().all(|t| t.number != *n))
+            .unwrap_or(1);
+        let name = if self.size > 1 {
+            format!("{}-{number}", self.shared.name)
+        } else {
+            self.shared.name.to_owned()
+        };
+        self.last_id += 1;
+        let id = self.last_id;
+        let seat = Arc::new(Seat {
+            id,
+            state: AtomicU8::new(BUSY),
+            given_up: AtomicBool::new(false),
+        });
+        let (shared, its) = (self.shared.clone(), seat.clone());
+        let started = thread::Builder::new()
+            .name(name)
+            .stack_size(STACK)
+            .spawn(move || shared.run(&its));
+        match started {
+            Ok(thread) => self.threads.push(Thread {
+                id,
+                number,
+                seat,
+                handle: thread.thread().clone(),
+            }),
+            // The system is out of memory or threads. The next job tries again.
+            Err(e) => log::error!("can't start thread {}: {e}", self.shared.name),
+        }
     }
 }
 
 impl Drop for Pool {
     fn drop(&mut self) {
-        let mut state = self.0.state.lock();
-        state.closed = true;
-        for job in state.lanes.iter_mut().filter_map(Option::take) {
-            job.cancel.cancel();
+        self.shared.closed.store(true, SeqCst);
+        for posted in &self.posted {
+            posted.cancel.cancel();
         }
-        for thread in &state.threads {
-            if let Some(cancel) = &thread.job {
-                cancel.cancel();
-            }
+        for thread in &self.threads {
+            thread.handle.unpark();
         }
-        drop(state);
-        self.0.wake.notify_all();
     }
 }
 
+enum Work {
+    Job(Box<Letter>),
+    Chore(Run),
+}
+
 impl Shared {
-    /// Wakes a worker, or starts one if all are busy.
-    fn need_thread(self: &Arc<Self>, state: &mut MutexGuard<'_, State>) {
-        let free = state.threads.iter().filter(|t| t.waiting).count();
-        let work = state.waiting() + usize::from(!state.chores.is_empty());
-        if work <= free || state.threads.len() >= self.size {
-            self.wake.notify_one();
-            return;
-        }
-        let number = (1..)
-            .find(|n| state.threads.iter().all(|t| t.number != *n))
-            .unwrap_or(1);
-        let name = if self.size > 1 {
-            format!("{}-{number}", self.name)
-        } else {
-            self.name.to_owned()
-        };
-        state.last_id += 1;
-        let id = state.last_id;
-        let shared = self.clone();
-        let started = thread::Builder::new()
-            .name(name)
-            .stack_size(STACK)
-            .spawn(move || shared.run(id));
-        match started {
-            Ok(_) => state.threads.push(Thread {
-                id,
-                number,
-                job: None,
-                cancelled: None,
-                waiting: false,
-            }),
-            // The system is out of memory or threads. The next job tries again.
-            Err(e) => log::error!("can't start thread {}: {e}", self.name),
-        }
+    fn next(&self) -> Option<Work> {
+        let job = self.lanes.iter().find_map(AtomicCell::take);
+        job.map(Work::Job)
+            .or_else(|| self.chores.try_recv().ok().map(Work::Chore))
     }
 
-    fn run(&self, id: u64) {
+    fn run(&self, seat: &Seat) {
         #[cfg(windows)]
         if self.low {
             crate::win::lower_priority();
         }
         #[cfg(not(windows))]
         let _ = self.low;
-        let mut state = self.state.lock();
+        let ends = || self.closed.load(SeqCst) || seat.given_up.load(SeqCst);
         let mut idle_since = Instant::now();
-        loop {
-            let me = |state: &State| state.threads.iter().position(|t| t.id == id);
-            let Some(at) = me(&state) else {
-                state.given_up -= 1; // while it was in its last job
-                return;
-            };
-            if let Some(job) = state.take() {
-                state.threads[at].job = Some(job.cancel.clone());
-                state.counts.started += 1;
-                let cancel = job.cancel;
-                MutexGuard::unlocked(&mut state, || {
-                    if catch_unwind(AssertUnwindSafe(job.run)).is_err() {
-                        log::error!("a preview job panicked"); // the panic hook has logged the details
+        while !seat.given_up.load(SeqCst) {
+            let mut work = self.next();
+            if work.is_none() {
+                seat.state.store(RESTING, SeqCst);
+                fence(SeqCst);
+                // What was posted before that wakes nobody.
+                work = self.next();
+                if work.is_none() {
+                    if ends() {
+                        break;
                     }
-                });
-                if cancel.is_cancelled() {
-                    state.counts.cancelled += 1;
+                    let left = self.idle.saturating_sub(idle_since.elapsed());
+                    if left.is_zero() {
+                        let rested = &seat.state;
+                        if rested
+                            .compare_exchange(RESTING, GONE, SeqCst, SeqCst)
+                            .is_ok()
+                        {
+                            return;
+                        }
+                    } else {
+                        thread::park_timeout(left);
+                    }
                 }
-                if let Some(at) = me(&state) {
-                    (state.threads[at].job, state.threads[at].cancelled) = (None, None);
+                seat.state.store(BUSY, SeqCst);
+            }
+            match work {
+                Some(Work::Job(letter)) => {
+                    self.run_job(*letter, seat.id);
+                    idle_since = Instant::now();
                 }
-                idle_since = Instant::now();
-            } else if let Some(chore) = state.chores.pop_front() {
-                MutexGuard::unlocked(&mut state, || {
+                Some(Work::Chore(chore)) => {
                     let _ = catch_unwind(AssertUnwindSafe(chore));
-                });
-            } else if state.closed || idle_since.elapsed() >= self.idle {
-                state.threads.retain(|t| t.id != id);
-                return;
-            } else {
-                state.threads[at].waiting = true;
-                self.wake.wait_until(&mut state, idle_since + self.idle);
-                if let Some(at) = me(&state) {
-                    state.threads[at].waiting = false;
                 }
+                None => {}
             }
         }
+        seat.state.store(GONE, SeqCst);
+    }
+
+    fn run_job(&self, letter: Letter, thread: u64) {
+        let Letter { job, progress } = letter;
+        progress.store(thread, SeqCst);
+        self.started.fetch_add(1, SeqCst);
+        if catch_unwind(AssertUnwindSafe(job.run)).is_err() {
+            log::error!("a preview job panicked"); // the panic hook has logged the details
+        }
+        if job.cancel.is_cancelled() {
+            self.cancelled.fetch_add(1, SeqCst);
+        }
+        progress.store(ENDED, SeqCst);
     }
 }
 
@@ -338,7 +445,7 @@ mod tests {
 
     #[test]
     fn only_the_newest_waiting_job_runs() {
-        let pool = Pool::new("bex-test-pool", 1, false, WAIT);
+        let mut pool = Pool::new("bex-test-pool", 1, false, WAIT);
         let (first, began, end) = deaf();
         pool.put(Lane::Open, first);
         began.recv_timeout(WAIT).unwrap();
@@ -360,7 +467,7 @@ mod tests {
 
     #[test]
     fn deaf_threads_are_replaced() {
-        let pool = Pool::new("bex-test-deaf", 1, false, WAIT);
+        let mut pool = Pool::new("bex-test-deaf", 1, false, WAIT);
         let start = Instant::now();
         let patience = Duration::from_millis(500);
         let mut ends = Vec::new();
@@ -396,7 +503,7 @@ mod tests {
 
     #[test]
     fn threads_end() {
-        let pool = Pool::new("bex-test-end", 2, false, Duration::from_millis(30));
+        let mut pool = Pool::new("bex-test-end", 2, false, Duration::from_millis(30));
         let (tx, rx) = channel();
         for lane in [Lane::Open, Lane::Full] {
             let tx = tx.clone();
@@ -410,5 +517,49 @@ mod tests {
             thread::sleep(Duration::from_millis(2));
         }
         assert!(pool.is_idle());
+    }
+
+    #[test]
+    fn nothing_is_forgotten() {
+        assert!(AtomicCell::<Option<Box<Letter>>>::is_lock_free());
+        // Posted at every moment of a worker's way to rest, awake and gone. A wake that is missed leaves it lying.
+        for idle in [Duration::from_micros(50), WAIT] {
+            let mut pool = Pool::new("bex-test-race", 2, false, idle);
+            let (tx, rx) = channel();
+            let mut spin = 0u32;
+            for i in 0..20_000 {
+                let sender = tx.clone();
+                if i % 3 == 0 {
+                    pool.chore(move || sender.send(i).unwrap());
+                } else {
+                    pool.put(
+                        [Lane::Open, Lane::Full][i % 2],
+                        job(move |_| sender.send(i).unwrap()),
+                    );
+                }
+                assert_eq!(rx.recv_timeout(WAIT), Ok(i));
+                spin = (spin * 7 + 3) % 1000;
+                for _ in 0..spin {
+                    std::hint::spin_loop();
+                }
+            }
+            assert_eq!(pool.counts().replaced, 0);
+            assert!(pool.threads() <= 2);
+        }
+    }
+
+    #[test]
+    fn a_flood_ends_with_the_newest() {
+        let mut pool = Pool::new("bex-test-flood", 2, false, WAIT);
+        let (tx, rx) = channel();
+        for round in 0..300 {
+            for i in 0..=50 {
+                let tx = tx.clone();
+                pool.put(Lane::Open, job(move |_| tx.send((round, i)).unwrap()));
+            }
+            while rx.recv_timeout(WAIT).unwrap() != (round, 50) {}
+        }
+        let counts = pool.counts();
+        assert_eq!(counts.started + counts.replaced, 300 * 51);
     }
 }

@@ -1,93 +1,120 @@
 //! Wakes the UI when a moment has come: the end of a rest, the time for a spinner.
+//!
+//! The main thread moves the moment at every step of a held arrow key, so there is no lock here either: see
+//! [`pool`](super::pool).
 
 use std::{
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering::SeqCst},
+    },
     thread,
     time::{Duration, Instant},
 };
 
-use parking_lot::{Condvar, Mutex};
-
 /// One moment that can be moved. Its thread exists only while there is one to wait for.
-pub(super) struct Alarm(Arc<Shared>);
+pub(super) struct Alarm {
+    shared: Arc<Shared>,
+    thread: Option<thread::Thread>,
+}
 
 struct Shared {
-    state: Mutex<State>,
-    wake: Condvar,
+    /// What the moments are counted from.
+    start: Instant,
+    /// In nanoseconds, or [`NEVER`].
+    at: AtomicU64,
+    /// Whether the thread will look at `at` again.
+    running: AtomicBool,
+    closed: AtomicBool,
     ring: Box<dyn Fn() + Send + Sync>,
 }
 
-#[derive(Default)]
-struct State {
-    at: Option<Instant>,
-    running: bool,
-}
+const NEVER: u64 = u64::MAX;
 
 /// The thread waits this long for a new moment after the last. Moments come in quick succession.
 const LINGER: Duration = Duration::from_secs(1);
 
 impl Alarm {
     pub fn new(ring: impl Fn() + Send + Sync + 'static) -> Self {
-        Self(Arc::new(Shared {
-            state: Mutex::default(),
-            wake: Condvar::new(),
-            ring: Box::new(ring),
-        }))
+        Self {
+            shared: Arc::new(Shared {
+                start: Instant::now(),
+                at: AtomicU64::new(NEVER),
+                running: AtomicBool::new(false),
+                closed: AtomicBool::new(false),
+                ring: Box::new(ring),
+            }),
+            thread: None,
+        }
     }
 
     /// Rings at this moment instead of the one set before.
-    pub fn set(&self, at: Option<Instant>) {
-        let mut state = self.0.state.lock();
-        if state.at == at {
-            return;
-        }
+    pub fn set(&mut self, at: Option<Instant>) {
+        let shared = &self.shared;
+        let at = at.map_or(NEVER, |at| shared.count(at));
         // A thread that wakes too early looks again, so only an earlier moment has to wake it.
-        let sooner = at.is_some_and(|at| state.at.is_none_or(|old| at < old));
-        state.at = at;
-        if !sooner {
+        if at >= shared.at.swap(at, SeqCst) {
             return;
         }
-        if state.running {
-            self.0.wake.notify_one();
+        if shared.running.swap(true, SeqCst) {
+            if let Some(thread) = &self.thread {
+                thread.unpark();
+            }
             return;
         }
-        let shared = self.0.clone();
+        let shared = self.shared.clone();
         let started = thread::Builder::new()
             .name("bex-preview-time".into())
             .stack_size(64 << 10)
             .spawn(move || shared.run());
         match started {
-            Ok(_) => state.running = true,
-            Err(e) => log::error!("can't start the preview timer: {e}"),
+            Ok(thread) => self.thread = Some(thread.thread().clone()),
+            Err(e) => {
+                self.shared.running.store(false, SeqCst);
+                self.shared.at.store(NEVER, SeqCst); // so that the next one tries again
+                log::error!("can't start the preview timer: {e}");
+            }
         }
     }
 }
 
 impl Drop for Alarm {
     fn drop(&mut self) {
-        self.0.state.lock().at = None;
-        self.0.wake.notify_one();
+        self.shared.closed.store(true, SeqCst);
+        if let Some(thread) = &self.thread {
+            thread.unpark();
+        }
     }
 }
 
 impl Shared {
+    fn count(&self, at: Instant) -> u64 {
+        at.saturating_duration_since(self.start).as_nanos() as u64
+    }
+
     fn run(&self) {
-        let mut state = self.state.lock();
-        loop {
-            match state.at {
-                Some(at) if at <= Instant::now() => {
-                    state.at = None;
-                    parking_lot::MutexGuard::unlocked(&mut state, || (self.ring)());
+        let mut last = Instant::now();
+        while !self.closed.load(SeqCst) {
+            let at = self.at.load(SeqCst);
+            let now = self.count(Instant::now());
+            if at <= now {
+                // Unless it has just been moved.
+                if self.at.compare_exchange(at, NEVER, SeqCst, SeqCst).is_ok() {
+                    (self.ring)();
                 }
-                Some(at) => {
-                    self.wake.wait_until(&mut state, at);
-                }
-                None => {
-                    let waited = self.wake.wait_for(&mut state, LINGER);
-                    if waited.timed_out() && state.at.is_none() {
-                        state.running = false;
-                        return;
-                    }
+                last = Instant::now();
+            } else if at != NEVER {
+                thread::park_timeout(Duration::from_nanos(at - now));
+                last = Instant::now();
+            } else if let left = LINGER.saturating_sub(last.elapsed())
+                && !left.is_zero()
+            {
+                thread::park_timeout(left);
+            } else {
+                self.running.store(false, SeqCst);
+                // A moment that was set before that relies on this thread, unless there is a new one for it.
+                if self.at.load(SeqCst) == NEVER || self.running.swap(true, SeqCst) {
+                    return;
                 }
             }
         }
@@ -103,7 +130,7 @@ mod tests {
     fn rings_once_at_the_last_moment_set() {
         let (tx, rx) = channel();
         let start = Instant::now();
-        let alarm = Alarm::new(move || tx.send(start.elapsed()).unwrap());
+        let mut alarm = Alarm::new(move || tx.send(start.elapsed()).unwrap());
         let ms = |n| start + Duration::from_millis(n);
         alarm.set(Some(ms(5000)));
         alarm.set(Some(ms(10)));
@@ -113,5 +140,23 @@ mod tests {
         assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
         alarm.set(Some(ms(0)));
         rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        // The thread has gone, and comes back.
+        let gone = || !alarm.shared.running.load(SeqCst);
+        while !gone() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        alarm.set(Some(ms(0)));
+        rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    }
+
+    #[test]
+    fn never_misses_a_moment() {
+        let (tx, rx) = channel();
+        let mut alarm = Alarm::new(move || tx.send(()).unwrap());
+        for i in 0..5000u64 {
+            alarm.set(Some(Instant::now() + Duration::from_secs(9)));
+            alarm.set(Some(Instant::now() + Duration::from_micros(i % 40)));
+            rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        }
     }
 }

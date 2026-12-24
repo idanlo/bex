@@ -132,11 +132,6 @@ impl Colours {
         }
     }
 
-    /// The language.
-    pub fn syntax(&self) -> Syntax {
-        self.syntax.clone()
-    }
-
     /// Pages from the top that have been parsed.
     pub fn pages(&self) -> usize {
         self.states.len().saturating_sub(1)

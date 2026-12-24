@@ -109,18 +109,24 @@ pub struct TextFile {
     /// Held while one more stretch of the file is being counted, so that two threads don't count the same.
     counting: Mutex<()>,
     /// Comes after the first lines have been shown: loading a grammar takes longer than they do.
-    colours: OnceLock<Mutex<Colours>>,
+    colours: OnceLock<Colouring>,
 }
 
-struct State {
+struct Colouring {
+    syntax: Syntax,
+    /// Held while lines are being coloured, which can take long: not for the main thread.
+    done: Mutex<Option<Colours>>,
+}
+
+/// Where the lines are, as far as the file has been counted.
+#[derive(Clone, Copy)]
+struct Index {
     encoding: &'static Encoding,
     /// Nothing but ASCII was seen yet, so the encoding is not settled.
     open: bool,
     /// Bytes of the byte order mark.
     mark: usize,
     ends: Ends,
-    /// How many lines end before each block, for the blocks counted so far.
-    before: Vec<u64>,
     /// Bytes counted so far. All, or a multiple of [`BLOCK`].
     counted: u64,
     /// Lines that end in them.
@@ -128,6 +134,12 @@ struct State {
     /// Bytes after the last line end.
     rest: u64,
     complete: bool,
+}
+
+struct State {
+    index: Index,
+    /// How many lines end before each block, for the blocks counted so far.
+    before: Vec<u64>,
     pages: HashMap<u64, Page>,
     bytes: usize,
     tick: u64,
@@ -142,26 +154,23 @@ struct Page {
     used: u64,
 }
 
-impl State {
+impl Index {
     fn new(guess: encoding::Guess, ends: Ends) -> Self {
         Self {
             encoding: guess.encoding,
             open: guess.open,
             mark: guess.mark,
             ends,
-            before: Vec::new(),
             counted: 0,
             lines: 0,
             rest: 0,
             complete: false,
-            pages: HashMap::new(),
-            bytes: 0,
-            tick: 0,
         }
     }
 
-    /// Takes in the next stretch of the file.
-    fn count(&mut self, chunk: &[u8], len: u64) {
+    /// Takes in the next stretch of the file. Returns how many lines end before each of its blocks.
+    fn count(&mut self, chunk: &[u8], len: u64) -> Vec<u64> {
+        let mut before = Vec::with_capacity(chunk.len().div_ceil(BLOCK));
         if self.open && !chunk.is_ascii() {
             // The start was plain ASCII, so the lines that were decoded already are right in any encoding.
             let from = chunk.iter().position(|b| !b.is_ascii()).unwrap_or(0);
@@ -173,7 +182,7 @@ impl State {
             self.open = false;
         }
         for block in chunk.chunks(BLOCK) {
-            self.before.push(self.lines);
+            before.push(self.lines);
             let mut last = None;
             let mut lines = 0;
             match self.ends {
@@ -197,6 +206,7 @@ impl State {
         if self.counted >= len || chunk.is_empty() {
             self.complete = true;
         }
+        before
     }
 
     /// Lines that can be shown.
@@ -209,6 +219,18 @@ impl State {
             self.rest >= MOST_BYTES as u64 + self.mark as u64
         };
         self.lines + u64::from(last)
+    }
+}
+
+impl State {
+    fn new(index: Index, before: Vec<u64>) -> Self {
+        Self {
+            index,
+            before,
+            pages: HashMap::new(),
+            bytes: 0,
+            tick: 0,
+        }
     }
 
     fn touch(&mut self) -> u64 {
@@ -259,7 +281,7 @@ impl TextFile {
         syntax: Option<Syntax>,
     ) -> Self {
         let ends = Ends::of(guess.encoding, head);
-        let mut state = State::new(guess, ends);
+        let mut index = Index::new(guess, ends);
         let whole = head.len() as u64 >= source.len();
         // Without the last, incomplete block, unless the file ends in it.
         let usable = if whole {
@@ -267,11 +289,11 @@ impl TextFile {
         } else {
             head.len() / BLOCK * BLOCK
         };
-        state.count(&head[..usable], source.len());
+        let before = index.count(&head[..usable], source.len());
         let file = Self {
             colours: OnceLock::new(),
             source,
-            state: Mutex::new(state),
+            state: Mutex::new(State::new(index, before)),
             counting: Mutex::new(()),
         };
         // The first lines come from what was read anyway.
@@ -285,15 +307,22 @@ impl TextFile {
     /// Colours the text as this language from now on, unless it is too large for that or has one already.
     pub fn set_syntax(&self, syntax: Syntax) {
         if self.source.len() <= MOST_COLOURED {
-            let _ = self.colours.set(Mutex::new(Colours::new(syntax)));
+            let done = Mutex::default();
+            let _ = self.colours.set(Colouring { syntax, done });
         }
     }
 
     /// Decodes the pages at the start from bytes in memory.
     fn decode_from(&self, head: &[u8], usable: usize) {
         let mut state = self.state.lock();
-        let known = state.known().min(PAGE * 8);
-        let (ends, encoding, mark) = (state.ends, state.encoding, state.mark);
+        let Index {
+            ends,
+            encoding,
+            mark,
+            complete,
+            ..
+        } = state.index;
+        let known = state.index.known().min(PAGE * 8);
         let mut lines = Vec::new();
         let mut start = mark.min(usable);
         ends.each(&head[..usable], |after| {
@@ -304,10 +333,9 @@ impl TextFile {
             (lines.len() as u64) < known
         });
         if (lines.len() as u64) < known && start < usable {
-            lines.push(line(&head[start..usable], encoding, !state.complete));
+            lines.push(line(&head[start..usable], encoding, !complete));
         }
         lines.truncate(known as usize);
-        let complete = state.complete;
         for (at, chunk) in lines.chunks(PAGE as usize).enumerate() {
             let page = Page {
                 bytes: weight(chunk),
@@ -322,7 +350,7 @@ impl TextFile {
 
     /// Whether the whole file has been counted.
     pub fn is_complete(&self) -> bool {
-        self.state.lock().complete
+        self.state.lock().index.complete
     }
 
     /// Whether there is a colouring for this file.
@@ -333,11 +361,9 @@ impl TextFile {
     /// Counts the next stretch of the file. `false` when there is no more.
     pub fn count_more(&self, cancel: &Cancel) -> Result<bool, Fail> {
         let _one_at_a_time = self.counting.lock();
-        let (from, complete) = {
-            let state = self.state.lock();
-            (state.counted, state.complete)
-        };
-        if complete {
+        // Counted apart, because the window asks for lines meanwhile. Nobody else changes it.
+        let mut index = self.state.lock().index;
+        if index.complete {
             return Ok(false);
         }
         let step = match self.source.reach() {
@@ -345,9 +371,11 @@ impl TextFile {
             Reach::Share => STEP / 4,
             Reach::Remote => BLOCK,
         };
-        let chunk = self.source.read_up_to(from, step, cancel)?;
+        let chunk = self.source.read_up_to(index.counted, step, cancel)?;
+        let before = index.count(&chunk, self.source.len());
         let mut state = self.state.lock();
-        state.count(&chunk, self.source.len());
+        state.index = index;
+        state.before.extend(before);
         // What was the unfinished last line has to be read again.
         let unfinished: Vec<u64> = state
             .pages
@@ -360,7 +388,7 @@ impl TextFile {
                 state.bytes -= page.bytes;
             }
         }
-        Ok(!state.complete)
+        Ok(!index.complete)
     }
 
     /// Reads and decodes one page. `None` when it is past the end.
@@ -368,7 +396,7 @@ impl TextFile {
         let first = at * PAGE;
         let (ends, encoding, mark, known, block, skip) = {
             let state = self.state.lock();
-            let known = state.known();
+            let known = state.index.known();
             if first >= known {
                 return Ok(None);
             }
@@ -378,7 +406,8 @@ impl TextFile {
                 .partition_point(|&n| n < first)
                 .saturating_sub(1);
             let skip = first - state.before.get(block).copied().unwrap_or(0);
-            (state.ends, state.encoding, state.mark, known, block, skip)
+            let index = &state.index;
+            (index.ends, index.encoding, index.mark, known, block, skip)
         };
         let want = (known - first).min(PAGE) as usize;
         let mut lines = Vec::with_capacity(want);
@@ -428,7 +457,7 @@ impl TextFile {
                     // `to` is the first block with more line ends before it, so the end is in the one before that.
                     if to > next + 1 {
                         offset = (to - 1) as u64 * BLOCK as u64;
-                    } else if to >= state.before.len() && state.lines <= done {
+                    } else if to >= state.before.len() && state.index.lines <= done {
                         break; // it never ends
                     }
                 }
@@ -453,7 +482,7 @@ impl TextFile {
             let mut state = self.state.lock();
             let page = Page {
                 bytes: weight(&lines),
-                whole: state.complete || lines.len() == PAGE as usize,
+                whole: state.index.complete || lines.len() == PAGE as usize,
                 lines,
                 coloured: false,
                 used: 0,
@@ -475,8 +504,9 @@ impl TextFile {
         let Some(colours) = self.colours.get() else {
             return Ok(true);
         };
-        let mut colours = colours.lock();
-        let known = self.state.lock().known();
+        let mut done = colours.done.lock();
+        let colours = done.get_or_insert_with(|| Colours::new(colours.syntax.clone()));
+        let known = self.state.lock().index.known();
         let last = range.end.min(known).div_ceil(PAGE);
         // What a line looks like depends on everything above it, so begin where the parser has been.
         let first = (range.start / PAGE).min(colours.pages() as u64);
@@ -579,13 +609,13 @@ pub fn is_rtl(text: &str) -> bool {
 impl TextDoc for TextFile {
     fn line_count(&self) -> (u64, bool) {
         let state = self.state.lock();
-        (state.known(), state.complete)
+        (state.index.known(), state.index.complete)
     }
 
     fn lines(&self, range: Range<u64>) -> Vec<Option<TextLine>> {
         let mut state = self.state.lock();
         let now = state.touch();
-        let range = range.start..range.end.min(state.known()).max(range.start);
+        let range = range.start..range.end.min(state.index.known()).max(range.start);
         range
             .map(|n| {
                 let page = state.pages.get_mut(&(n / PAGE))?;
@@ -596,7 +626,7 @@ impl TextDoc for TextFile {
     }
 
     fn fetch(&self, range: Range<u64>, cancel: &Cancel) -> Result<(), Fail> {
-        while self.state.lock().known() < range.end && self.count_more(cancel)? {}
+        while self.state.lock().index.known() < range.end && self.count_more(cancel)? {}
         self.load_missing(range.clone(), cancel)?;
         // Coloured before it is shown, if that is quick. Otherwise as far as it got, and the rest the next time.
         let start = std::time::Instant::now();
@@ -606,10 +636,10 @@ impl TextDoc for TextFile {
 
     fn wants(&self, range: Range<u64>) -> bool {
         let state = self.state.lock();
-        if !state.complete && state.known() < range.end {
+        if !state.index.complete && state.index.known() < range.end {
             return true;
         }
-        let end = range.end.min(state.known());
+        let end = range.end.min(state.index.known());
         let mut pages = range.start / PAGE..end.div_ceil(PAGE);
         pages.any(|at| match state.pages.get(&at) {
             Some(page) => self.colours.get().is_some() && !page.coloured && page.whole,
@@ -623,22 +653,27 @@ impl TextDoc for TextFile {
         let ends = if encoding == UTF_16LE || encoding == UTF_16BE {
             Ends::of(encoding, &[])
         } else {
-            match state.ends {
+            match state.index.ends {
                 Ends::Byte(b) => Ends::Byte(b),
                 Ends::Wide { .. } => Ends::Byte(b'\n'),
             }
         };
         let guess = encoding::Guess {
             encoding,
-            mark: state.mark,
+            mark: state.index.mark,
             open: false,
         };
-        let mut new = State::new(guess, ends);
-        if ends == state.ends {
-            new.before = state.before.clone();
-            (new.counted, new.lines, new.rest) = (state.counted, state.lines, state.rest);
-            new.complete = state.complete;
-        }
+        // The lines are where they were, unless the letters have another width now.
+        let new = if ends == state.index.ends {
+            let index = Index {
+                encoding,
+                open: false,
+                ..state.index
+            };
+            State::new(index, state.before.clone())
+        } else {
+            State::new(Index::new(guess, ends), Vec::new())
+        };
         let new = Self {
             source: self.source.clone(),
             state: Mutex::new(new),
@@ -646,7 +681,7 @@ impl TextDoc for TextFile {
             colours: OnceLock::new(),
         };
         if let Some(colours) = self.colours.get() {
-            new.set_syntax(colours.lock().syntax());
+            new.set_syntax(colours.syntax.clone());
         }
         Some(Arc::new(new))
     }
@@ -654,7 +689,12 @@ impl TextDoc for TextFile {
     fn encoding(&self) -> Arc<str> {
         let state = self.state.lock();
         // The names in the menus are the official ones, which write Windows' own in lower case.
-        state.encoding.name().replace("windows-", "Windows-").into()
+        state
+            .index
+            .encoding
+            .name()
+            .replace("windows-", "Windows-")
+            .into()
     }
 
     fn byte_len(&self) -> usize {

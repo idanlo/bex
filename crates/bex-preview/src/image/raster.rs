@@ -187,6 +187,14 @@ mod tests {
     fn damaged_and_cancelled() {
         let good = encode(&sample(400, 300), ImageFormat::Png);
         let req = request(good[..good.len() / 2].to_vec(), "a.png", (100, 100));
+        // Windows shows as much as there is, which is more use than being told that it isn't all.
+        #[cfg(windows)]
+        {
+            let half = load(Tier::Full, &req).unwrap();
+            assert_eq!((half.width(), half.height()), (100, 75));
+            assert!(at(&half, 10, 2)[2] > 240);
+        }
+        #[cfg(not(windows))]
         assert!(matches!(load(Tier::Full, &req), Err(Fail::Damaged)));
         let req = request(vec![0x5A; 5000], "a.jpg", (100, 100));
         assert!(matches!(load(Tier::Full, &req), Err(Fail::Damaged)));
