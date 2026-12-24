@@ -54,6 +54,8 @@ pub(crate) struct Renaming {
     busy: bool,
     /// Tab was pressed.
     next: bool,
+    /// The last change was our own, taking out a character that no name can have.
+    refused: bool,
     _events: Subscription,
 }
 
@@ -169,6 +171,7 @@ impl FilesTab {
             hidden,
             busy: false,
             next: false,
+            refused: false,
             _events: events,
         });
         // The field is drawn first: only what is on the screen can have the keyboard.
@@ -178,14 +181,21 @@ impl FilesTab {
 
     /// Takes characters out that no name can have, and says so.
     fn name_changed(&mut self, cx: &mut Context<Self>) {
-        let Some(renaming) = &self.renaming else {
+        let Some(renaming) = &mut self.renaming else {
             return;
         };
-        renaming.field.update(cx, |field, cx| {
+        let field = renaming.field.clone();
+        let refused = &mut renaming.refused;
+        field.update(cx, |field, cx| {
             let text = field.text().clone();
             if !text.contains(REFUSED) {
-                return field.set_error(None, cx);
+                // The text without the refused character is a change too, and must not take the message away again.
+                if !std::mem::take(refused) {
+                    field.set_error(None, cx);
+                }
+                return;
             }
+            *refused = true;
             let caret = field.selection().end;
             let before = text.get(..caret).unwrap_or(&text);
             let caret = before.replace(REFUSED, "").len();

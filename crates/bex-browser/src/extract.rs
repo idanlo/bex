@@ -199,14 +199,15 @@ impl FilesTab {
             vec![archive.clone()],
             Some(Location::Local(folder.clone())),
             move |job| {
-                let done = archives.extract(
-                    &backends,
-                    &file,
-                    &into,
-                    &options,
-                    &Asker(questions),
-                    job.ctl(),
-                )?;
+                let asker = Asker(questions);
+                let done = archives
+                    .extract(&backends, &file, &into, &options, &asker, job.ctl())
+                    .inspect_err(|error| {
+                        // Cancel in one of its questions: the person knows, so it is no failure to report.
+                        if error.is_cancelled() {
+                            job.ctl().cancel();
+                        }
+                    })?;
                 for path in &done.created {
                     let at = Location::Local(path.clone());
                     let entry = backends.for_location(&at).and_then(|b| b.stat(&at));

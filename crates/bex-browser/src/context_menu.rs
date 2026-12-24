@@ -485,9 +485,13 @@ fn empty_space_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
         entries.push(submenu("new", "New", IconName::Add, new));
     }
     separator(&mut entries);
+    let in_archive =
+        tab_of(scope).is_some_and(|tab| matches!(tab.read(cx).place(), Location::Archive { .. }));
+    if in_archive {
+        entries.extend(command_entries(&["files.extract_all"], scope, cx));
+    }
     entries.extend(command_entries(
         &[
-            "files.extract_all",
             "terminal.open_here",
             "storage.show",
             "files.copy_path",
