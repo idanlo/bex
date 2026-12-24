@@ -215,7 +215,10 @@ impl FilesTab {
     /// Goes to what contains this place, with the folder one came out of selected.
     pub(crate) fn go_up(&mut self, cx: &mut Context<Self>) {
         if let Some(parent) = self.place().parent() {
-            let name = self.place().file_name();
+            let place = self.place();
+            // A drive has no name of its own, only its letter: `C:`.
+            let drive = || Some(place.local()?.name_or_root());
+            let name = place.file_name().or_else(drive);
             self.go(parent, name, cx);
         }
     }
@@ -472,10 +475,13 @@ impl FilesTab {
             places.drives().iter().find(|d| d.location.is_same(&root))?;
             Some(())
         };
-        if failed && self.active && drive_is_there().is_some() && self.slowly.is_none() {
-            if let Some(listing) = &self.listing {
-                listing.dir.refresh();
-            }
+        if failed
+            && self.active
+            && drive_is_there().is_some()
+            && self.slowly.is_none()
+            && let Some(listing) = &self.listing
+        {
+            listing.dir.refresh();
         }
         cx.emit(TabEvent::Title);
         cx.emit(TabEvent::Location);

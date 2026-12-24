@@ -130,9 +130,7 @@ impl NavSection for Section {
         let places = self.places.read(cx);
         match self.kind {
             Kind::Home => {
-                return vec![
-                    NavNode::new("nav.home", "Home", IconName::Home).location(Location::Home),
-                ];
+                vec![NavNode::new("nav.home", "Home", IconName::Home).location(Location::Home)]
             }
             Kind::Pinned => {
                 let rows = places.pinned().iter().map(|pinned| {
