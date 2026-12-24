@@ -31,12 +31,13 @@
 //! # For the tab that lists files
 //!
 //! - [`trouble`]: the sentence for an error of a listing, and the buttons below it. [`follow`] does what a button says.
+//! - [`waiting`]: the same while a listing still runs, when the server has been busy for long.
 //! - [`title`] and [`address`]: what a tab and its address bar call a place. A saved location has a name of its own.
 //! - [`menu_entries`]: "Copy S3 URI", "Copy link" and "Properties", for the context menu.
 //! - [`storage_class_name`]: what the column "Storage class" says.
 //! - [`open_address`]: finds the saved location for an address somebody typed.
-//! - [`PlacesEvent`]: a location has other settings now, so its tabs have to read again. Or somebody got through to it,
-//!   and a tab that shows an error can try again: [`is_back`].
+//! - [`PlacesEvent`]: a location has other settings now, so its tabs have to read again, maybe somewhere else:
+//!   [`Saved::place_for`]. Or somebody got through to it, and a tab that shows an error can try again: [`is_back`].
 
 mod combo;
 mod commands;
@@ -70,7 +71,7 @@ pub use commands::{
 };
 pub use explain::Remedy;
 pub use properties::show as show_properties;
-pub use state::{PlacesEvent, S3Places, Setup, places};
+pub use state::{PlacesEvent, S3Places, Saved, Setup, places};
 pub use watched::{Reach, storage_class_name};
 
 /// Makes `s3://` locations work, and adds what this crate has to the window. After `bex_workbench::init`.
@@ -170,6 +171,19 @@ pub fn trouble(error: &Error, at: &Location, action: Action, cx: &App) -> Option
     })
 }
 
+/// What to say at a place whose listing still runs, when its server has been asking to come back later for more than 30
+/// seconds. `None` otherwise. Ask again on [`PlacesEvent::Reach`].
+///
+/// Bex goes on trying by itself, so the only button is [`Remedy::Stop`]: `Dir::stop`, as Esc does.
+pub fn waiting(at: &Location, cx: &App) -> Option<Trouble> {
+    let places = places(cx).read(cx);
+    let connection = places.connection_of(at)?;
+    places.is_busy(&connection.conn_id()).then(|| Trouble {
+        text: explain::BUSY.into(),
+        remedies: vec![Remedy::Stop],
+    })
+}
+
 /// Whether a listing that failed is worth another try, because somebody got through to its location since. For tabs that
 /// show an error: ask on [`PlacesEvent::Reach`], and refresh.
 pub fn is_back(error: &Error, at: &Location, cx: &App) -> bool {
@@ -180,7 +194,8 @@ pub fn is_back(error: &Error, at: &Location, cx: &App) -> bool {
             .is_some_and(|connection| places.reach(&connection.conn_id()) == Reach::Online)
 }
 
-/// Does what a button of a [`Trouble`] says. False for what only the caller can do: trying again, and opening a terminal.
+/// Does what a button of a [`Trouble`] says. False for what only the caller can do: trying again, stopping, and opening a
+/// terminal.
 pub fn follow(remedy: Remedy, at: &Location, window: &mut Window, cx: &mut App) -> bool {
     match remedy {
         Remedy::EditLocation => {
@@ -210,8 +225,13 @@ pub fn title(at: &Location, cx: &App) -> Option<SharedString> {
 /// What the address bar shows at an S3 place: "S3", the saved location, and the folders below it.
 ///
 /// Folders above the start of a saved location are left out: the person said where it starts, and may see nothing there.
+/// At a place outside of it, which somebody can type, the way begins at the bucket.
 pub fn address(at: &Location, cx: &App) -> Option<Address> {
     let connection = places(cx).read(cx).connection_of(at)?;
+    Some(address_in(at, &connection))
+}
+
+fn address_in(at: &Location, connection: &bex_settings::Connection) -> Address {
     let start = connection.location();
     let mut crumbs = Vec::new();
     let mut place = Some(at.clone());
@@ -226,9 +246,13 @@ pub fn address(at: &Location, cx: &App) -> Option<Address> {
             has_menu: true,
             location: Some(here.clone()),
         });
+        // Above a bucket is the list of all buckets, which this location may not have.
+        let is_top = is_start
+            || !connection.bucket.is_empty()
+                && matches!(&here, Location::S3 { key, .. } if key.is_empty());
         place = here
             .parent()
-            .filter(|parent| !is_start && parent.scheme() == Scheme::S3);
+            .filter(|parent| !is_top && parent.scheme() == Scheme::S3);
     }
     crumbs.push(Crumb {
         name: "S3".into(),
@@ -236,10 +260,10 @@ pub fn address(at: &Location, cx: &App) -> Option<Address> {
         location: None,
     });
     crumbs.reverse();
-    Some(Address {
+    Address {
         crumbs,
         text: at.to_string().into(),
-    })
+    }
 }
 
 /// Finds the saved location for an address that somebody typed, `s3://bucket/key`, and returns the place in it.
@@ -292,6 +316,24 @@ mod tests {
         bex_settings::Connections {
             connections: places.iter().enumerate().map(connection).collect(),
         }
+    }
+
+    #[test]
+    fn an_address_begins_with_s3_once() {
+        let crumbs = |(bucket, prefix): (&str, &str), at: &str| {
+            let mut connection = saved(&[(bucket, prefix)]).connections.remove(0);
+            connection.name = "Mine".into();
+            let at = Location::parse(at).unwrap().without_archives();
+            let address = address_in(&at.with_conn(&connection.conn_id()), &connection);
+            let names: Vec<_> = address.crumbs.iter().map(|c| c.name.to_string()).collect();
+            names.join(" > ")
+        };
+        assert_eq!(crumbs(("logs", ""), "s3://logs/a/b/"), "S3 > Mine > a > b");
+        assert_eq!(crumbs(("logs", "a/"), "s3://logs/a/b/"), "S3 > Mine > b");
+        assert_eq!(crumbs(("", ""), "s3://logs/a/"), "S3 > Mine > logs > a");
+        // Typed, and outside of what was saved.
+        assert_eq!(crumbs(("logs", "a/"), "s3://logs/c/"), "S3 > logs > c");
+        assert_eq!(crumbs(("logs", "a/"), "s3://logs/"), "S3 > logs");
     }
 
     #[test]

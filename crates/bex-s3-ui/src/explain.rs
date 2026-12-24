@@ -9,11 +9,16 @@ use bex_settings::{Connection, Trust};
 
 use crate::{form, peer, peer::Peer};
 
+/// While a listing still runs.
+pub(crate) const BUSY: &str = "S3 is busy. Still trying\u{2026}";
+
 /// Something the person can do about a problem.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Remedy {
     /// "Try again".
     TryAgain,
+    /// "Stop": the listing goes on by itself until then.
+    Stop,
     /// "Edit location".
     EditLocation,
     /// "Open time settings".
@@ -31,6 +36,7 @@ impl Remedy {
     pub fn label(self) -> &'static str {
         match self {
             Self::TryAgain => "Try again",
+            Self::Stop => "Stop",
             Self::EditLocation => "Edit location",
             Self::OpenTimeSettings => "Open time settings",
             Self::OpenTerminal => "Open terminal",
@@ -55,7 +61,10 @@ pub(crate) fn browsing(
     let remedies = match problem {
         Problem::ClockWrong { .. } => vec![Remedy::OpenTimeSettings, Remedy::TryAgain],
         Problem::SignInExpired => vec![Remedy::OpenTerminal, Remedy::TryAgain],
-        Problem::HostUnknown => vec![Remedy::TryAgain, Remedy::EditLocation],
+        // The server may only be off, and the address may be wrong.
+        Problem::HostUnknown | Problem::ConnectionRefused => {
+            vec![Remedy::TryAgain, Remedy::EditLocation]
+        }
         problem if problem.is_about_settings() => vec![Remedy::EditLocation],
         _ => vec![Remedy::TryAgain],
     };
@@ -74,12 +83,18 @@ pub(crate) fn in_short(problem: Problem) -> &'static str {
         Problem::NoAccess => "No access",
         Problem::NoSuchBucket => "No such bucket",
         Problem::CertificateUntrusted
+        | Problem::CertificateIssuerMissing
         | Problem::CertificateName
         | Problem::CertificateExpired
         | Problem::Tls => "Not trusted",
-        Problem::Settings | Problem::NotS3 | Problem::PlainHttp | Problem::WrongRegion => {
-            "Check settings"
-        }
+        Problem::Settings
+        | Problem::NoCertificateFile
+        | Problem::NotACertificate
+        | Problem::NotS3
+        | Problem::PlainHttp
+        | Problem::WrongRegion => "Check settings",
+        Problem::Busy => "Busy",
+        Problem::ServerError => "Server error",
         _ => "Offline",
     }
 }
@@ -101,7 +116,10 @@ pub(crate) fn diagnose(
     let endpoint = connection.endpoint.as_deref().unwrap_or_default();
     let looks = matches!(
         refused.problem,
-        Problem::CertificateUntrusted | Problem::CertificateName | Problem::CertificateExpired
+        Problem::CertificateUntrusted
+            | Problem::CertificateIssuerMissing
+            | Problem::CertificateName
+            | Problem::CertificateExpired
     );
     // With a proxy the way to the server is another one, and going there directly may not be allowed.
     let direct = !matches!(connection.proxy, bex_settings::Proxy::Url(_));
@@ -128,7 +146,7 @@ fn describe(
         Problem::HostUnknown => format!(
             "This PC can't find a server named {host}. Check the spelling of the endpoint, or the network and VPN."
         ),
-        Problem::CantConnect if was_turned_away(&refused.error) => format!(
+        Problem::ConnectionRefused => format!(
             "{host} refuses connections on port {port}. Check the port, and whether the S3 server is running."
         ),
         Problem::CantConnect => format!(
@@ -143,6 +161,22 @@ fn describe(
         Problem::CertificateUntrusted => {
             remedy = Some(Remedy::ChooseCertificate);
             untrusted(refused, connection, peer)
+        }
+        Problem::CertificateIssuerMissing => {
+            remedy = Some(Remedy::ChooseCertificate);
+            issuer_missing(host, peer)
+        }
+        Problem::NoCertificateFile => {
+            remedy = Some(Remedy::ChooseCertificate);
+            // The system's reason: the file is gone, or somebody else's.
+            match words(&refused.error) {
+                Some(words) => format!("{} The system says: {words}", refused.text),
+                None => refused.text.clone(),
+            }
+        }
+        Problem::NotACertificate => {
+            remedy = Some(Remedy::ChooseCertificate);
+            refused.text.clone()
         }
         Problem::CertificateName => {
             // Another certificate to trust wouldn't help: this one is genuine, and for somebody else.
@@ -162,7 +196,16 @@ fn describe(
             remedy = Some(Remedy::OpenTimeSettings);
             refused.text.clone()
         }
-        Problem::Settings | Problem::Other | Problem::Unsupported => {
+        Problem::Busy => match refused.error.code() {
+            Some(status) => format!("{host} is busy ({status}). Try again in a moment."),
+            None => format!("{host} is busy. Try again in a moment."),
+        },
+        // The reason is one of Bex, and not of a server.
+        Problem::Settings => match words(&refused.error) {
+            Some(words) => format!("{}: {words}.", refused.text.trim_end_matches('.')),
+            None => refused.text.clone(),
+        },
+        Problem::Other | Problem::Unsupported => {
             let mut text = refused.text.clone();
             // The server's own words are all there is to go by.
             if let Some(words) = words(&refused.error) {
@@ -171,9 +214,35 @@ fn describe(
             }
             text
         }
+        // An answer that isn't the one of S3, or none about this bucket.
+        Problem::NotS3 | Problem::NoSuchBucket | Problem::NotFound
+            if form::path(endpoint).is_some() =>
+        {
+            let path = form::path(endpoint).unwrap_or_default();
+            let last = path.rsplit('/').next().unwrap_or(path);
+            format!(
+                "{address} doesn't answer like S3 at /{path}. If {last} is a bucket, enter it in Bucket and take it out of Endpoint."
+            )
+        }
         _ => refused.text.clone(),
     };
     Diagnosis { text, remedy }
+}
+
+/// The server sent its own certificate and nothing above it. Browsers get the rest from the internet, so whoever runs the
+/// server may not have noticed.
+fn issuer_missing(host: &str, peer: Option<&Peer>) -> String {
+    match peer
+        .map(|peer| peer.issuer.as_str())
+        .filter(|i| !i.is_empty())
+    {
+        Some(issuer) => format!(
+            "The certificate for {host} was issued by \u{201C}{issuer}\u{201D}. Neither the server nor Windows has the certificate of that issuer. Choose it, or have it installed in Windows."
+        ),
+        None => format!(
+            "The certificate for {host} can't be checked: neither the server nor Windows has the certificate of whoever issued it. Choose it, or have it installed in Windows."
+        ),
+    }
 }
 
 fn untrusted(refused: &Refused, connection: &Connection, peer: Option<&Peer>) -> String {
@@ -208,16 +277,6 @@ fn expired(refused: &Refused, host: &str, peer: Option<&Peer>, format: &dyn Form
     }
     let day = format.date(until);
     format!("The certificate for {host} expired on {day}. Whoever runs the server has to renew it.")
-}
-
-/// Whether somebody is there and said no, rather than nobody.
-fn was_turned_away(error: &Error) -> bool {
-    let text = error.text().unwrap_or_default();
-    // By number, because Windows says it in the person's language: WSAECONNREFUSED, and the same on Mac and Linux.
-    ["os error 10061", "os error 61", "os error 111"]
-        .iter()
-        .any(|code| text.contains(code))
-        || text.to_ascii_lowercase().contains("refused")
 }
 
 /// What the server or the system said, without our word in front.
@@ -272,8 +331,10 @@ mod tests {
     fn unreachable_servers() {
         let text = say(Problem::HostUnknown, "", "https://minio.lokal:9000", None).text;
         assert!(text.contains("named minio.lokal."), "{text}");
-        let refused = "connection refused (os error 10061)";
-        let text = say(Problem::CantConnect, refused, "http://127.0.0.1:7071", None).text;
+        // Whatever language Windows says it in.
+        let refused = "\u{5E9}\u{5D2}\u{5D9}\u{5D0}\u{5D4}";
+        let there = "http://127.0.0.1:7071";
+        let text = say(Problem::ConnectionRefused, refused, there, None).text;
         assert!(
             text.starts_with("127.0.0.1 refuses connections on port 7071."),
             "{text}"
@@ -283,6 +344,52 @@ mod tests {
             text.starts_with("Can't connect to nas on port 443."),
             "{text}"
         );
+        let text = say(Problem::Busy, "SlowDown: later", there, None).text;
+        assert_eq!(text, "127.0.0.1 is busy. Try again in a moment.");
+    }
+
+    #[test]
+    fn a_bucket_in_the_endpoint_is_pointed_out() {
+        for problem in [Problem::NotS3, Problem::NotFound, Problem::NoSuchBucket] {
+            let text = say(problem, "", "https://nas:9000/s3/backups", None).text;
+            assert!(
+                text.starts_with("nas:9000 doesn't answer like S3 at /s3/backups. If backups is"),
+                "{text}"
+            );
+            let text = say(problem, "", "https://nas:9000", None).text;
+            assert!(!text.contains("Endpoint"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_certificate_file_is_named_and_can_be_replaced() {
+        let nothing = connection("https://nas");
+        let chosen = Connection {
+            trust: Trust::File("C:\\certs\\notes.txt".into()),
+            ..nothing
+        };
+        for (problem, words, expected) in [
+            (
+                Problem::NotACertificate,
+                "C:\\certs\\notes.txt",
+                "There's no certificate in C:\\certs\\notes.txt. Choose a .pem, .crt or .cer file.",
+            ),
+            (
+                Problem::NoCertificateFile,
+                "Access is denied.",
+                "Can't open C:\\certs\\notes.txt, which has the certificate to trust. The system says: Access is denied.",
+            ),
+        ] {
+            let refused = Refused {
+                problem,
+                text: problem.explain(&chosen, "b", Action::List),
+                error: Error::other(format!("{problem:?}: {words}")),
+            };
+            let services = bex_platform::Services::fallback();
+            let found = describe(&refused, &chosen, None, &*services.format);
+            assert_eq!(found.text, expected);
+            assert_eq!(found.remedy, Some(Remedy::ChooseCertificate));
+        }
     }
 
     #[test]
@@ -305,6 +412,14 @@ mod tests {
                 .contains("issued by \u{201C}Example Corp Root CA\u{201D}")
         );
         assert_eq!(found.remedy, Some(Remedy::ChooseCertificate));
+
+        let nas = "https://nas";
+        for (peer, name) in [(Some(&peer), true), (None, false)] {
+            let found = say(Problem::CertificateIssuerMissing, "", nas, peer);
+            assert_eq!(found.text.contains("Example Corp Root CA"), name);
+            assert!(found.text.contains("Neither") || found.text.contains("neither"));
+            assert_eq!(found.remedy, Some(Remedy::ChooseCertificate));
+        }
 
         let itself = Peer {
             self_signed: true,
@@ -346,6 +461,9 @@ mod tests {
         for problem in [
             Problem::WrongKey,
             Problem::CantConnect,
+            Problem::ConnectionRefused,
+            Problem::NotACertificate,
+            Problem::CertificateIssuerMissing,
             Problem::SignInExpired,
             Problem::ClockWrong { seconds: 540 },
             Problem::Other,

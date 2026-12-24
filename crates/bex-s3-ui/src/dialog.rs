@@ -51,7 +51,7 @@ pub(crate) fn show(
     show_overlay(view, OverlayOptions::dialog(), window, cx);
 }
 
-/// What a test found, below the fields.
+/// What a test found, between the fields and the buttons.
 #[derive(Clone, Debug, PartialEq)]
 enum Outcome {
     Works(SharedString),
@@ -110,13 +110,17 @@ pub(crate) struct LocationDialog {
     secret_shown: bool,
     /// The person gave it a name, which stays whatever the bucket is called.
     name_typed: bool,
-    bucket_length: usize,
+    /// What was in Endpoint and Bucket before the last change, to tell what is pasted from what is typed.
+    endpoint_before: SharedString,
+    bucket_before: SharedString,
     outcome: Option<Outcome>,
     /// The settings that `outcome` is about.
     tried: Option<Form>,
     working: Option<Working>,
     stops: Stops,
     scroll: ScrollHandle,
+    /// The row with the keyboard that was last scrolled to.
+    focused_row: Option<usize>,
     on_saved: Option<OnSaved>,
     _profiles: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -215,7 +219,8 @@ impl LocationDialog {
             kind: form.sign_in,
             path_style: form.path_style,
             trust: form.trust.clone(),
-            bucket_length: form.bucket.len(),
+            endpoint_before: form.endpoint.clone().into(),
+            bucket_before: form.bucket.clone().into(),
             start: form,
             fields,
             sign_in,
@@ -234,6 +239,7 @@ impl LocationDialog {
                 cancel: stop(cx),
             },
             scroll: ScrollHandle::new(),
+            focused_row: None,
             on_saved: Some(on_saved),
             _profiles: Task::ready(()),
             _subscriptions: subscriptions,
@@ -304,40 +310,72 @@ impl LocationDialog {
         match event {
             TextFieldEvent::Changed => {
                 field.update(cx, |field, cx| field.set_error(None, cx));
+                let text = field.read(cx).text().clone();
+                let was_pasted = |before: &mut SharedString| {
+                    let before = std::mem::replace(before, text.clone());
+                    form::inserted(&before, &text) > PASTED
+                };
                 if field == self.fields.name {
-                    self.name_typed = !field.read(cx).text().is_empty();
-                } else if field == self.fields.bucket {
-                    let length = field.read(cx).text().len();
-                    let pasted = length > self.bucket_length + PASTED;
-                    self.bucket_length = length;
-                    if pasted {
-                        self.take_apart(cx);
+                    // An empty one stays empty while the keyboard is in it, or nobody could type another name.
+                    self.name_typed = !text.is_empty();
+                } else if field == self.fields.endpoint {
+                    if was_pasted(&mut self.endpoint_before) {
+                        self.take_endpoint_apart(cx);
                     }
+                    self.fill_name(cx);
+                } else if field == self.fields.bucket {
+                    if was_pasted(&mut self.bucket_before) {
+                        self.take_bucket_apart(cx);
+                    }
+                    self.fill_name(cx);
                 }
-                self.fill_name(cx);
                 self.changed(cx);
             }
-            TextFieldEvent::Blurred if field == self.fields.endpoint => {
-                // Shown and not only assumed, because it decides whether anybody can listen in.
-                let text = field.read(cx).text().clone();
-                let complete = form::complete_endpoint(&text);
-                if complete != *text {
-                    field.update(cx, |field, cx| field.set_text(complete, cx));
-                    cx.notify();
-                }
-            }
-            TextFieldEvent::Blurred if field == self.fields.bucket => self.take_apart(cx),
+            TextFieldEvent::Blurred if field == self.fields.endpoint => self.complete_endpoint(cx),
+            TextFieldEvent::Blurred if field == self.fields.bucket => self.take_bucket_apart(cx),
+            TextFieldEvent::Blurred if field == self.fields.name => self.fill_name(cx),
             TextFieldEvent::Blurred => {}
         }
     }
 
+    /// What leaving a field does to it, for Enter, which leaves none.
+    fn complete(&mut self, cx: &mut Context<Self>) {
+        self.take_bucket_apart(cx);
+        self.complete_endpoint(cx);
+        self.fill_name(cx);
+    }
+
+    /// Shown and not only assumed, because it decides whether anybody can listen in.
+    fn complete_endpoint(&mut self, cx: &mut Context<Self>) {
+        let text = self.fields.endpoint.read(cx).text().clone();
+        let complete = form::complete_endpoint(&text);
+        if complete != *text {
+            self.endpoint_before = complete.clone().into();
+            self.fields
+                .endpoint
+                .update(cx, |field, cx| field.set_text(complete, cx));
+            cx.notify();
+        }
+    }
+
     /// An address in Bucket fills the fields it has something for.
-    fn take_apart(&mut self, cx: &mut Context<Self>) {
+    fn take_bucket_apart(&mut self, cx: &mut Context<Self>) {
         let mut form = self.form(cx);
         let typed = form.bucket.clone();
-        if !typed.contains("://") || !form.paste_bucket(&typed) {
-            return;
+        if typed.contains("://") && form.paste_bucket(&typed) {
+            self.take_from(form, cx);
         }
+    }
+
+    /// The same for one that was pasted into Endpoint.
+    fn take_endpoint_apart(&mut self, cx: &mut Context<Self>) {
+        let mut form = self.form(cx);
+        if form.paste_endpoint() {
+            self.take_from(form, cx);
+        }
+    }
+
+    fn take_from(&mut self, form: Form, cx: &mut Context<Self>) {
         for (field, text) in [
             (&self.fields.endpoint, &form.endpoint),
             (&self.fields.region, &form.region),
@@ -351,12 +389,14 @@ impl LocationDialog {
                 }
             });
         }
-        self.bucket_length = form.bucket.len();
+        self.endpoint_before = form.endpoint.into();
+        self.bucket_before = form.bucket.into();
         self.path_style = form.path_style;
         self.fill_name(cx);
         self.changed(cx);
     }
 
+    /// Gives the location a name of its own while nobody has typed one.
     fn fill_name(&mut self, cx: &mut Context<Self>) {
         if !self.name_typed {
             let name = self.form(cx).suggested_name();
@@ -401,6 +441,8 @@ impl LocationDialog {
                 window.focus(&edit.read(cx).focus_handle(cx), cx);
             }
         }
+        // The keyboard may have been there already, and the field scrolled away.
+        self.focused_row = None;
         cx.notify();
         !problems.is_empty()
     }
@@ -412,6 +454,7 @@ impl LocationDialog {
             working.then_save = true;
             return;
         }
+        self.complete(cx);
         let form = self.form(cx);
         if self.show_problems(&form, window, cx) {
             return;
@@ -424,8 +467,12 @@ impl LocationDialog {
     }
 
     fn press_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.working.is_some() {
+            return;
+        }
+        self.complete(cx);
         let form = self.form(cx);
-        if self.working.is_none() && !self.show_problems(&form, window, cx) {
+        if !self.show_problems(&form, window, cx) {
             self.test(form, false, window, cx);
         }
     }
@@ -507,6 +554,8 @@ impl LocationDialog {
         cx: &mut Context<Self>,
     ) {
         let then_save = self.working.take().is_some_and(|working| working.then_save);
+        // The answer takes room from the fields, and must not cover the one with the keyboard.
+        self.focused_row = None;
         match result {
             Ok(found) => {
                 // Asking the server for it again at each start would be a detour.
@@ -582,7 +631,7 @@ impl LocationDialog {
             }
             Remedy::ChooseCertificate => self.choose_certificate(window, cx),
             Remedy::OpenTimeSettings => cx.open_url("ms-settings:dateandtime"),
-            Remedy::TryAgain | Remedy::EditLocation | Remedy::OpenTerminal => {}
+            Remedy::TryAgain | Remedy::Stop | Remedy::EditLocation | Remedy::OpenTerminal => {}
         }
         // The button may be gone, and the keyboard with it.
         window.focus(&self.stops.test, cx);
@@ -814,7 +863,6 @@ fn result_bar(
         .gap(metrics::SPACE_M)
         .px(px(13.))
         .py(px(12.))
-        .mt(metrics::SPACE_XS)
         .rounded(metrics::CONTROL_CORNER_RADIUS)
         .border_1()
         .border_color(theme.colors.card_stroke_color_default)
@@ -836,6 +884,23 @@ fn result_bar(
                 })
                 .child(div().flex_1().min_w_0().child(text)),
         )
+}
+
+/// The rows of the dialog, and which of them has the keyboard.
+struct Rows<'a> {
+    window: &'a Window,
+    all: Vec<AnyElement>,
+    focused: Option<usize>,
+}
+
+impl Rows<'_> {
+    /// `stops` are the places in the row where the keyboard can be.
+    fn add(&mut self, row: Div, stops: &[&FocusHandle]) {
+        if stops.iter().any(|stop| stop.is_focused(self.window)) {
+            self.focused = Some(self.all.len());
+        }
+        self.all.push(row.into_any_element());
+    }
 }
 
 fn file_name(path: &Path) -> SharedString {
@@ -864,51 +929,74 @@ impl Render for LocationDialog {
         let margin = metrics::OVERLAY_WINDOW_MARGIN * 2.;
 
         let fields = &self.fields;
-        let mut rows: Vec<AnyElement> = [
+        let mut rows = Rows {
+            window,
+            all: Vec::new(),
+            focused: None,
+        };
+        for (name, field) in [
             ("Name", &fields.name),
             ("Endpoint", &fields.endpoint),
             ("Region", &fields.region),
             ("Bucket", &fields.bucket),
             ("Prefix", &fields.prefix),
-        ]
-        .into_iter()
-        .map(|(name, field)| row(&theme, name, field.clone()).into_any_element())
-        .collect();
-        rows.push(row(&theme, "Sign in with", self.sign_in.clone()).into_any_element());
+        ] {
+            let stop = field.read(cx).focus_handle(cx);
+            rows.add(row(&theme, name, field.clone()), &[&stop]);
+        }
+        let stop = self.sign_in.read(cx).focus_handle(cx);
+        rows.add(row(&theme, "Sign in with", self.sign_in.clone()), &[&stop]);
         match self.kind {
             SignInKind::Profile => {
-                rows.push(row(&theme, "Profile", self.profile.clone()).into_any_element());
+                let stop = self.profile.read(cx).focus_handle(cx);
+                rows.add(row(&theme, "Profile", self.profile.clone()), &[&stop]);
             }
             SignInKind::AccessKey => {
-                rows.push(row(&theme, "Access key ID", fields.key_id.clone()).into_any_element());
-                let secret = self.render_secret(cx);
-                rows.push(row(&theme, "Secret access key", secret).into_any_element());
+                let stop = fields.key_id.read(cx).focus_handle(cx);
+                rows.add(
+                    row(&theme, "Access key ID", fields.key_id.clone()),
+                    &[&stop],
+                );
+                let stop = fields.secret.read(cx).focus_handle(cx);
+                rows.add(
+                    row(&theme, "Secret access key", self.render_secret(cx)),
+                    &[&stop, &self.stops.reveal],
+                );
             }
             SignInKind::Environment | SignInKind::None => {}
         }
         if let Some(trust) = self.render_trust(cx) {
-            rows.push(row(&theme, "Certificate", trust).into_any_element());
+            rows.add(
+                row(&theme, "Certificate", trust),
+                &[&self.stops.forget_certificate],
+            );
         }
         let this = cx.weak_entity();
-        rows.push(
-            div()
-                .flex()
-                .flex_none()
-                .pl(LABEL_WIDTH)
-                .child(
-                    Checkbox::new("s3.pathstyle", "Use path-style addresses", self.path_style)
-                        .track_focus(&self.stops.path_style)
-                        .on_change(move |on, _, cx| {
-                            this.update(cx, |dialog, cx| {
-                                dialog.path_style = on;
-                                dialog.changed(cx);
-                            })
-                            .ok();
-                        }),
-                )
-                .into_any_element(),
+        rows.add(
+            div().flex().flex_none().pl(LABEL_WIDTH).child(
+                Checkbox::new("s3.pathstyle", "Use path-style addresses", self.path_style)
+                    .track_focus(&self.stops.path_style)
+                    .on_change(move |on, _, cx| {
+                        this.update(cx, |dialog, cx| {
+                            dialog.path_style = on;
+                            dialog.changed(cx);
+                        })
+                        .ok();
+                    }),
+            ),
+            &[&self.stops.path_style],
         );
-        rows.extend(self.render_outcome(&theme, cx));
+        let Rows {
+            all: rows, focused, ..
+        } = rows;
+        // Who goes through the fields with Tab in a low window sees where that leads.
+        if focused != self.focused_row {
+            self.focused_row = focused;
+            if let Some(row) = focused {
+                self.scroll.scroll_to_item(row);
+            }
+        }
+        let outcome = self.render_outcome(&theme, cx);
 
         let button = |id: &'static str, name: &'static str, stop: &FocusHandle| {
             Button::new(id, name).fill_width().track_focus(stop)
@@ -972,18 +1060,39 @@ impl Render for LocationDialog {
                     )
                     .child(
                         div()
-                            .id("s3.fields")
+                            .relative()
                             .flex()
                             .flex_col()
                             .min_h_0()
-                            .gap(metrics::SPACE_M)
-                            .px(metrics::SPACE_XL)
-                            .pb(metrics::SPACE_XL)
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .children(rows),
+                            .child(
+                                div()
+                                    .id("s3.fields")
+                                    .flex()
+                                    .flex_col()
+                                    .min_h_0()
+                                    .gap(metrics::SPACE_M)
+                                    .px(metrics::SPACE_XL)
+                                    .pb(if outcome.is_some() {
+                                        metrics::SPACE_M
+                                    } else {
+                                        metrics::SPACE_XL
+                                    })
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.scroll)
+                                    .children(rows),
+                            )
+                            .child(Scrollbar::vertical("s3.scroll", &self.scroll)),
                     )
-                    .child(Scrollbar::vertical("s3.scroll", &self.scroll)),
+                    // Not among the fields: in a low window it would be below what can be seen, and it is the answer.
+                    .when_some(outcome, |content, outcome| {
+                        content.child(
+                            div()
+                                .flex_none()
+                                .px(metrics::SPACE_XL)
+                                .pb(metrics::SPACE_XL)
+                                .child(outcome),
+                        )
+                    }),
             )
             .child(buttons)
     }

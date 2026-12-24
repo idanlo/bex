@@ -4,7 +4,7 @@
 //! that when somebody succeeds.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::Read,
     ops::{ControlFlow, Range},
     sync::Arc,
@@ -39,6 +39,7 @@ pub enum Reach {
 /// What is known about all of them. Written by the threads that use a backend, read by the UI.
 pub(crate) struct Reports {
     reach: Mutex<HashMap<ConnId, Reach>>,
+    busy: Mutex<HashSet<ConnId>>,
     changed: UnboundedSender<()>,
 }
 
@@ -47,6 +48,7 @@ impl Reports {
         let (changed, receiver) = unbounded();
         let reports = Self {
             reach: Mutex::default(),
+            busy: Mutex::default(),
             changed,
         };
         (Arc::new(reports), receiver)
@@ -64,9 +66,27 @@ impl Reports {
         }
     }
 
+    pub fn is_busy(&self, conn: &ConnId) -> bool {
+        self.busy.lock().contains(conn)
+    }
+
+    pub fn set_busy(&self, conn: &ConnId, busy: bool) {
+        let changed = {
+            let mut all = self.busy.lock();
+            match busy {
+                true => all.insert(conn.clone()),
+                false => all.remove(conn),
+            }
+        };
+        if changed {
+            _ = self.changed.unbounded_send(());
+        }
+    }
+
     /// The location was changed or removed. What was known about it isn't true any more.
     pub fn forget(&self, conn: &ConnId) {
         self.reach.lock().remove(conn);
+        self.busy.lock().remove(conn);
         _ = self.changed.unbounded_send(());
     }
 }
@@ -130,7 +150,11 @@ impl Watched {
         match problem {
             Problem::NoAccess | Problem::NoSuchBucket => at.is_same(&self.start),
             Problem::Busy | Problem::ServerError => false,
-            Problem::Settings | Problem::NotS3 | Problem::WrongRegion => true,
+            Problem::Settings
+            | Problem::NoCertificateFile
+            | Problem::NotACertificate
+            | Problem::NotS3
+            | Problem::WrongRegion => true,
             _ => matches!(problem.kind(), ErrorKind::Auth | ErrorKind::Offline),
         }
     }

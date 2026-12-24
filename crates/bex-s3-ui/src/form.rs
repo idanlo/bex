@@ -243,6 +243,31 @@ impl Form {
         }
         true
     }
+
+    /// The same for what was pasted in Endpoint, where a whole address is most at hand. Only while there is no bucket: some
+    /// gateways have S3 below a path, and then the path has to stay.
+    pub fn paste_endpoint(&mut self) -> bool {
+        let pasted = self.endpoint.clone();
+        if !self.bucket.trim().is_empty() || !self.paste_bucket(&pasted) {
+            return false;
+        }
+        if self.endpoint == pasted {
+            // `s3://bucket/prefix` doesn't say where the server is.
+            self.endpoint.clear();
+        }
+        true
+    }
+}
+
+/// How much of `new` was put in at once, if `old` was there before.
+pub(crate) fn inserted(old: &str, new: &str) -> usize {
+    let same = |a: &mut dyn Iterator<Item = char>, b: &mut dyn Iterator<Item = char>| {
+        a.zip(b).take_while(|(a, b)| a == b).count()
+    };
+    let (before, after) = (old.chars().count(), new.chars().count());
+    let front = same(&mut old.chars(), &mut new.chars());
+    let back = same(&mut old.chars().rev(), &mut new.chars().rev());
+    after - front - back.min(before.min(after) - front)
 }
 
 /// `https://` in front when there is nothing, and no slash behind.
@@ -285,6 +310,13 @@ pub(crate) fn host_and_port(endpoint: &str) -> Option<String> {
     let (_, rest) = endpoint.split_once("://")?;
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
     (!host.is_empty()).then(|| host.to_owned())
+}
+
+/// `s3/backups` of `https://gateway.local/s3/backups`.
+pub(crate) fn path(endpoint: &str) -> Option<&str> {
+    let (_, rest) = endpoint.split_once("://").unwrap_or(("", endpoint));
+    let (_, path) = rest.split_once('/')?;
+    Some(path.trim_matches('/')).filter(|path| !path.is_empty())
 }
 
 /// The two parts of `s3.company.local:9000` or `[::1]:9000`.
@@ -420,6 +452,57 @@ mod tests {
             (&*form.endpoint, &*form.region, &*form.bucket),
             ("https://s3.eu-west-1.amazonaws.com", "eu-west-1", "public")
         );
+    }
+
+    #[test]
+    fn an_address_pasted_as_the_endpoint_is_taken_apart() {
+        let paste = |endpoint: &str, bucket: &str| {
+            let mut form = Form {
+                endpoint: endpoint.into(),
+                bucket: bucket.into(),
+                ..filled()
+            };
+            let taken = form.paste_endpoint();
+            (taken, form.endpoint, form.bucket, form.prefix)
+        };
+        let found = |endpoint: &str, bucket: &str, prefix: &str| {
+            (true, endpoint.into(), bucket.into(), prefix.into())
+        };
+        assert_eq!(
+            paste("https://s3.local:9000/backups/2026/", ""),
+            found("https://s3.local:9000", "backups", "2026/")
+        );
+        assert_eq!(
+            paste("s3://backups/2026/", ""),
+            found("", "backups", "2026/")
+        );
+        for (endpoint, bucket) in [
+            ("https://s3.local:9000/", ""),
+            ("s3.local", ""),
+            ("https://gateway.local/s3", "backups"),
+        ] {
+            let left = (false, endpoint.into(), bucket.into(), String::new());
+            assert_eq!(paste(endpoint, bucket), left);
+        }
+        assert_eq!(path("https://gateway.local/s3/x/"), Some("s3/x"));
+        assert_eq!(path("https://gateway.local/"), None);
+        assert_eq!(path("gateway.local"), None);
+    }
+
+    #[test]
+    fn pasting_is_told_from_typing() {
+        for (old, new, expected) in [
+            ("", "https://a/b", 11),
+            ("https://a", "https://ab", 1),
+            ("https://old/x", "https://new/x", 3),
+            ("aaa", "aaaa", 1),
+            ("aaaa", "aaa", 0),
+            ("abc", "", 0),
+            ("same", "same", 0),
+            ("\u{5D0}\u{5D1}", "\u{5D0}\u{5D2}\u{5D1}", 1),
+        ] {
+            assert_eq!(inserted(old, new), expected, "{old:?} {new:?}");
+        }
     }
 
     #[test]

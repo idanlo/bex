@@ -593,17 +593,18 @@ Files extracted from an archive that came from the internet keep that mark.
 
 | Field | Rules |
 | --- | --- |
-| Name | Filled with the bucket's name until edited. Must be unique |
-| Endpoint | Empty means Amazon S3. Hint: "Leave empty for Amazon S3." `https://` is added when missing |
-| Region | `us-east-1`. For Amazon it is found from the bucket when left alone |
+| Name | Filled with the bucket's name, or the server's, until edited. Left empty, it fills again. Must be unique |
+| Endpoint | Has to be filled in: Bex goes to no server that nobody typed, not even to Amazon's. Hint: "For example https://s3.company.local:9000". `https://` is added when missing |
+| Region | `us-east-1`. If a test finds another one, that takes its place |
 | Bucket | May be empty, which lists every bucket the account can see |
 | Prefix | "Optional, for example releases/2026/" |
 | Sign in with | "Profile in .aws\credentials" · "Access key" · "Environment variables" · "No sign-in (public bucket)" |
 | Profile, or Access key ID and Secret access key | Depends on the choice above. The secret is hidden and has a show button |
-| Use path-style addresses | On when an endpoint is given, off for Amazon |
+| Use path-style addresses | On |
 
-- Pasting `s3://bucket/prefix`, or a bucket URL, in Bucket fills the matching fields.
-- "Test connection" says what it learned: "Connected. The bucket is readable. Uploading and deleting are not allowed for this profile." or the error below. "Add" runs the same test. If it fails, the button becomes "Add anyway".
+- Pasting `s3://bucket/prefix`, or a bucket URL, in Bucket fills the matching fields. So does pasting one in Endpoint while Bucket is empty.
+- "Test connection" says what it learned: "Connected. The bucket is readable. Uploading and deleting are not allowed for this profile." or the error below. "Add" runs the same test. If it fails, the button becomes "Add anyway". A test takes 25 seconds at most. A server that is busy gets 4 seconds: "s3.company.local is busy (503). Try again in a moment."
+- The answer stands between the fields and the buttons, and doesn't scroll away with the fields in a low window.
 - Secrets go to Windows Credential Manager, never to Bex's settings file. Profiles are read from the AWS files each time and not copied.
 
 ### Browsing
@@ -635,7 +636,10 @@ Files extracted from an archive that came from the internet keep that mark.
 | Wrong region | Fixed silently when S3 says which one is right | |
 | Clock is wrong | "This PC's clock is 9 minutes off, so S3 refuses to sign in. Set the time and try again." | Open time settings |
 | Can't reach it | "Can't reach s3.dc1.example.internal. Check the network or VPN." | Try again |
+| Refuses connections | "s3.dc1.example.internal refuses connections. Check the port in the endpoint, and whether the S3 server is running." | Try again, Edit location |
 | Untrusted certificate | "The certificate for s3.dc1.example.internal isn't trusted by Windows." | Edit location |
+| Issuer's certificate missing | "The certificate for s3.dc1.example.internal can't be checked: neither the server nor Windows has the certificate of whoever issued it." Bex doesn't fetch it from the internet | Edit location |
+| Certificate file is none | "There's no certificate in notes.txt. Choose a .pem, .crt or .cer file." | Edit location |
 | Slow down | Retried with growing pauses. After 30 seconds: "S3 is busy. Still trying…" | Stop |
 
 ## 16. Terminal tab

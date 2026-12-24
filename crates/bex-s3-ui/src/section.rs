@@ -2,8 +2,14 @@
 
 use std::{collections::HashMap, ops::ControlFlow};
 
-use bex_core::{Location, backend::Backends, error::Result, job::Cancel, location::ConnId};
-use bex_s3::Action;
+use bex_core::{
+    Location,
+    backend::Backends,
+    error::{Error, Result},
+    job::Cancel,
+    location::ConnId,
+};
+use bex_s3::{Action, Problem};
 use bex_ui::IconName;
 use bex_workbench::{
     AppState, MenuEntry, MenuItem, NavNode, NavSection, OpenIn, Workbench, nav_key,
@@ -13,6 +19,7 @@ use gpui::{App, Context, Entity, SharedString, Subscription, Task, Window};
 use crate::{
     add_location, commands, edit_location, explain, remove_location,
     state::{PATIENCE, PlacesEvent, S3Places, on_thread},
+    trouble,
     watched::Reach,
 };
 
@@ -39,6 +46,8 @@ struct Branch {
     folders: Option<Vec<Folder>>,
     /// Stops the listing when it goes.
     loading: Option<(Cancel, Task<()>)>,
+    /// Why the last listing failed: a word for the row, and a sentence for its tooltip.
+    failed: Option<(SharedString, SharedString)>,
 }
 
 impl Drop for Branch {
@@ -64,8 +73,10 @@ fn row_id(name: &str) -> SharedString {
 impl S3Section {
     pub fn new(places: Entity<S3Places>, cx: &mut Context<Self>) -> Self {
         let changes = cx.subscribe(&places, |section: &mut Self, places, event, cx| {
-            if let PlacesEvent::Saved(conn) | PlacesEvent::Removed(conn) = event {
-                section.forget(conn, &places, cx);
+            match event {
+                PlacesEvent::Saved(saved) => section.forget(&saved.conn, &places, cx),
+                PlacesEvent::Removed(conn) => section.forget(conn, &places, cx),
+                PlacesEvent::Reach => {}
             }
             cx.notify();
         });
@@ -161,6 +172,11 @@ impl S3Section {
                 .map(|folder| self.node(folder, IconName::Folder))
                 .collect();
         }
+        // A row that closes again without a word looks like a click that got lost.
+        if let Some((word, why)) = branch.and_then(|branch| branch.failed.clone()) {
+            node.detail = Some(word);
+            node.description = Some(why);
+        }
         node
     }
 
@@ -171,6 +187,12 @@ impl S3Section {
             return node;
         };
         match places.reach(&connection.conn_id()) {
+            _ if places.is_busy(&connection.conn_id()) => {
+                node.detail = Some(explain::in_short(Problem::Busy).into());
+                node.description = Some(explain::BUSY.into());
+            }
+            // Something else was wrong with the last listing, such as a server that failed.
+            Reach::Unknown | Reach::Online if node.detail.is_some() => {}
             Reach::Unknown | Reach::Online => {
                 node.description = Some(describe(&connection));
             }
@@ -201,11 +223,13 @@ impl S3Section {
             expanded: true,
             folders: None,
             loading: None,
+            failed: None,
         });
         branch.expanded = true;
         if branch.loading.is_some() {
             return;
         }
+        branch.failed = None;
         let cancel = Cancel::new();
         let backends = self.places.read(cx).backends.clone();
         let (parent, stop) = (folder.clone(), cancel.clone());
@@ -222,15 +246,20 @@ impl S3Section {
     }
 
     fn opened(&mut self, id: &SharedString, result: Result<Vec<Folder>>, cx: &mut Context<Self>) {
+        let failed = result
+            .as_ref()
+            .err()
+            .and_then(|error| self.why_not(id, error, cx));
         let Some(branch) = self.branches.get_mut(id) else {
             return;
         };
         branch.loading = None;
+        branch.failed = failed;
         match result {
             Ok(folders) => branch.folders = Some(folders),
             Err(error) => {
                 log::info!("can't list the folders of {id}: {error}");
-                // The row says why, if it is about the whole location. What was there before stays.
+                // The row says why. What was there before stays.
                 if branch.folders.is_none() {
                     branch.expanded = false;
                 }
@@ -238,6 +267,19 @@ impl S3Section {
         }
         self.continue_reveal(cx);
         cx.notify();
+    }
+
+    fn why_not(
+        &self,
+        id: &SharedString,
+        error: &Error,
+        cx: &App,
+    ) -> Option<(SharedString, SharedString)> {
+        let folder = self.find(id, cx).filter(|_| !error.is_cancelled())?;
+        let word = Problem::of(error).map_or("Can't open", explain::in_short);
+        let why = trouble(error, &folder.location, Action::List, cx)
+            .map_or_else(|| error.to_string().into(), |trouble| trouble.text);
+        Some((word.into(), why))
     }
 
     fn continue_reveal(&mut self, cx: &mut Context<Self>) {
@@ -420,9 +462,11 @@ impl NavSection for S3Section {
             .iter()
             .find(|c| row_id(&c.name) == *id)
             .cloned();
-        if let Some(connection) = &own
-            && matches!(places.reach(&connection.conn_id()), Reach::Trouble(_))
-        {
+        let is_out_of_reach = own
+            .as_ref()
+            .is_some_and(|c| matches!(places.reach(&c.conn_id()), Reach::Trouble(_)));
+        let failed = self.branches.get(id).is_some_and(|b| b.failed.is_some());
+        if is_out_of_reach || failed {
             let (section, id) = (cx.weak_entity(), id.clone());
             entries.push(
                 MenuItem::new("tryagain", "Try again")
