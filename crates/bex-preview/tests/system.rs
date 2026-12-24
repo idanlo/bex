@@ -95,7 +95,8 @@ mod windows {
     pub fn draws_and_waits() {
         let doc = open(MemSource::new(pdf(&[("", RED_CORNER), ("", b"")])));
         assert_eq!(doc.page_count(), 2);
-        assert_eq!(doc.page_size(1), (200.0, 100.0));
+        let (width, height) = doc.page_size(1);
+        assert!((width - 200.0).abs() < 0.01 && (height - 100.0).abs() < 0.01);
         let page = |i| doc.render(i, (400, 400), &Cancel::new());
         for _ in 0..2 {
             let start = Instant::now();

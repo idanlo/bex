@@ -239,9 +239,9 @@ impl PdfDoc {
         match &self.engine {
             Engine::System(system, _) => system.render(page, part, cancel),
             Engine::Hayro { doc, .. } => match doc.render(page, part, cancel) {
-                // Memory is what a drawing takes that hayro has to record first, and the system doesn't.
-                Err(fail @ (Fail::Damaged | Fail::Blocked("limit"))) => {
-                    let system = self.system(cancel)?.ok_or(fail)?;
+                // Not for `Blocked("limit")`: what is too much for hayro takes the system its whole half minute.
+                Err(Fail::Damaged) => {
+                    let system = self.system(cancel)?.ok_or(Fail::Damaged)?;
                     system.render(page, part, cancel)
                 }
                 other => other,
