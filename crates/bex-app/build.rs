@@ -65,6 +65,15 @@ fn resource_script(resources: &Path) -> Result<String, Box<dyn Error>> {
     let numbers = [(); 4]
         .map(|()| numbers.next().unwrap_or(0).to_string())
         .join(",");
+    // Several packages of one version exist while Bex is young. The packager names the commit and the time here, and
+    // Explorer shows them as "Product version" under Properties, Details. Other builds leave it out.
+    println!("cargo:rerun-if-env-changed=BEX_BUILD");
+    let product = match env::var("BEX_BUILD") {
+        Ok(build) if !build.is_empty() && !build.contains(['"', '\\']) => {
+            format!("{version}, build {build}")
+        }
+        _ => version.clone(),
+    };
     let quote = |path: PathBuf| path.display().to_string().replace('\\', "\\\\");
     // Resource 1 of type ICON is the one GPUI puts on its windows, and the one Explorer shows for the file.
     // 24 is RT_MANIFEST and must have id 1 in an exe.
@@ -86,7 +95,7 @@ BEGIN
       VALUE "InternalName", "bex"
       VALUE "OriginalFilename", "bex.exe"
       VALUE "FileVersion", "{version}"
-      VALUE "ProductVersion", "{version}"
+      VALUE "ProductVersion", "{product}"
     END
   END
   BLOCK "VarFileInfo"
