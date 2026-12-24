@@ -24,6 +24,7 @@ mod secret;
 mod sortcheck;
 mod stat;
 mod sys;
+mod term;
 mod thumb;
 mod typename;
 mod watch;
@@ -71,6 +72,7 @@ pub const COMMANDS: &[Command] = &[
     preview_hold::COMMAND,
     preview_doc::COMMAND,
     preview_pptx::COMMAND,
+    term::COMMAND,
 ];
 
 /// Milliseconds with one decimal more than anyone needs.
