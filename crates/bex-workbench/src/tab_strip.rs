@@ -938,7 +938,7 @@ impl Render for TabStrip {
             .size_full()
             .type_list(&theme.fonts)
             .child(strip)
-            .children(self.track_drag(cx))
+            .child(self.track_drag(cx))
     }
 }
 

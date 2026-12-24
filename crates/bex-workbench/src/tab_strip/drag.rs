@@ -76,7 +76,8 @@ impl TabStrip {
         cx.notify();
     }
 
-    fn drag_tab(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+    /// The pointer is at `position` with the button down, or has just let go there.
+    fn drag_tab(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let axis = strip_axis(cx);
         let (first, second) = (
             self.scroll.bounds_for_item(0),
@@ -87,13 +88,7 @@ impl TabStrip {
         let (Some(drag), Some(workbench)) = (&mut self.drag, self.workbench.upgrade()) else {
             return;
         };
-        if event.pressed_button != Some(MouseButton::Left) {
-            // The button came up outside the window.
-            self.drag = None;
-            cx.notify();
-            return;
-        }
-        drag.pointer = event.position;
+        drag.pointer = position;
         let tab = drag.tab;
         let (count, index) = {
             let workbench = workbench.read(cx);
@@ -102,15 +97,14 @@ impl TabStrip {
         };
         let Some(index) = index else {
             // It closed by itself.
-            self.drag = None;
-            cx.notify();
+            self.let_go(cx);
             return;
         };
 
         let held = match drag.held {
             Some(held) => held,
             None => {
-                let moved = event.position - drag.press;
+                let moved = position - drag.press;
                 let (Some(first), true) = (
                     first.filter(|_| count > 1),
                     moved.x.abs() >= THRESHOLD || moved.y.abs() >= THRESHOLD,
@@ -128,8 +122,8 @@ impl TabStrip {
                 })
             }
         };
-        let to = if is_near(event.position, strip, axis) {
-            let start = event.position.along(axis) - held.grip - held.first - scrolled;
+        let to = if is_near(position, strip, axis) {
+            let start = position.along(axis) - held.grip - held.first - scrolled;
             ((start / held.stride).round().max(0.) as usize).min(count - 1)
         } else {
             drag.from.min(count - 1)
@@ -174,37 +168,49 @@ impl TabStrip {
         }
     }
 
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        self.drag = None;
+        cx.notify();
+    }
+
     /// Follows the pointer while a tab is held, wherever it goes.
-    pub(super) fn track_drag(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        self.drag.as_ref()?;
+    ///
+    /// It listens also while nothing is held: a quick hand presses, moves and lets go before the frame that could add
+    /// the listeners, above all when that frame shows a tab for the first time.
+    pub(super) fn track_drag(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let strip = cx.weak_entity();
-        Some(
-            canvas(
-                |_, _, _| {},
-                move |_, _, window, _| {
-                    window.on_mouse_event({
-                        let strip = strip.clone();
-                        move |event: &MouseMoveEvent, phase, _, cx| {
-                            if phase == DispatchPhase::Capture {
-                                strip.update(cx, |strip, cx| strip.drag_tab(event, cx)).ok();
-                            }
-                        }
-                    });
-                    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
-                        if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-                            strip
-                                .update(cx, |strip, cx| {
-                                    strip.drag = None;
-                                    cx.notify();
-                                })
-                                .ok();
-                        }
-                    });
-                },
-            )
-            .absolute()
-            .size_0(),
+        let held = move |phase, cx: &gpui::App| {
+            let strip = strip.upgrade()?;
+            (phase == DispatchPhase::Capture && strip.read(cx).drag.is_some()).then_some(strip)
+        };
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                window.on_mouse_event({
+                    let held = held.clone();
+                    move |event: &MouseMoveEvent, phase, _, cx| {
+                        let Some(strip) = held(phase, cx) else { return };
+                        strip.update(cx, |strip, cx| match event.pressed_button {
+                            Some(MouseButton::Left) => strip.drag_tab(event.position, cx),
+                            // The button came up outside the window.
+                            _ => strip.let_go(cx),
+                        });
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if event.button == MouseButton::Left
+                        && let Some(strip) = held(phase, cx)
+                    {
+                        strip.update(cx, |strip, cx| {
+                            strip.drag_tab(event.position, cx);
+                            strip.let_go(cx);
+                        });
+                    }
+                });
+            },
         )
+        .absolute()
+        .size_0()
     }
 
     /// Draws a tab where it is: held by the pointer, on its way, or simply in its place.
