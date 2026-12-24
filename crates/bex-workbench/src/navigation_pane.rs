@@ -5,7 +5,7 @@ use std::{ops::Range, rc::Rc, time::Instant};
 use bex_core::Location;
 use bex_ui::{
     ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, ControlExt as _, Elevation,
-    ElevationExt as _, FocusExt as _, Icon, IconName, IconSource, Label, Meter, Scrollbar,
+    ElevationExt as _, FocusExt as _, Icon, IconName, IconSource, LIST, Label, Meter, Scrollbar,
     TooltipExt as _, TooltipPlacement, TypeExt as _, metrics,
 };
 use gpui::{
@@ -51,7 +51,8 @@ pub struct NavNode {
     pub location: Option<Location>,
     /// The icon. Section headers have none.
     pub icon: Option<IconSource>,
-    /// Text at the right end: "71 GB free".
+    /// Text at the right end: "71 GB free". Beside a `meter`, which says the same, it is shown only when the whole name
+    /// fits as well.
     pub detail: Option<SharedString>,
     /// What a screen reader adds: "71 GB free of 476 GB, 85% used". Also the row's tooltip.
     pub description: Option<SharedString>,
@@ -652,19 +653,44 @@ impl NavigationPane {
                 ))
             });
 
+        let label = match letter_in(&node.name) {
+            // People know a drive by its letter, so that is never what a long name loses.
+            Some(letter) => {
+                let part = |part: &str| Label::new(part.to_owned());
+                div()
+                    .flex()
+                    .child(part(&node.name[..letter.start]))
+                    .child(
+                        div()
+                            .debug_selector(|| format!("{}.letter", node.id))
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .child(node.name[letter.clone()].to_owned()),
+                    )
+                    .child(part(&node.name[letter.end..]))
+            }
+            None => div().child(Label::new(node.name.clone())),
+        };
         let name = div()
             .flex()
             .items_center()
             .gap(metrics::SPACE_S)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Label::new(node.name.clone())),
-            )
+            .map(|line| {
+                let label = label.min_w_0();
+                if node.meter.is_none() {
+                    return line.child(label.flex_1());
+                }
+                // The meter shows the free space too, so its text goes before the name is cut: it wraps, and the second
+                // line is not seen.
+                line.flex_wrap()
+                    .h(LIST.scaled(theme.fonts.scale).line_height)
+                    .overflow_hidden()
+                    .child(label.flex_auto())
+            })
             .when_some(node.detail.clone(), |line, detail| {
                 line.child(
                     div()
+                        .debug_selector(|| format!("{}.detail", node.id))
                         .flex_none()
                         .tabular_digits()
                         .text_color(colors.text_fill_color_secondary)
@@ -919,6 +945,18 @@ impl Render for NavigationPane {
     }
 }
 
+/// Where the letter is in the name of a drive, with the space before it: "Projects (P:)", "DVD Drive (D:) SETUP".
+fn letter_in(name: &str) -> Option<Range<usize>> {
+    let start = name.rfind(" (").filter(|start| {
+        let mut rest = name[start + 2..].chars();
+        rest.next()
+            .is_some_and(|letter| letter.is_ascii_alphabetic())
+            && rest.next() == Some(':')
+            && rest.next() == Some(')')
+    })?;
+    Some(start..start + " (P:)".len())
+}
+
 /// What was typed to find a name. After a second without typing it starts over.
 #[derive(Default)]
 struct TypeAhead {
@@ -1011,6 +1049,24 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn drives_have_a_letter() {
+        let letter = |name: &'static str| letter_in(name).map(|at| &name[at]);
+        assert_eq!(letter("Windows (C:)"), Some(" (C:)"));
+        assert_eq!(letter(r"projects (\\nas) (P:)"), Some(" (P:)"));
+        assert_eq!(letter("DVD Drive (D:) SETUP"), Some(" (D:)"));
+        for name in [
+            "Downloads",
+            "Photos (old)",
+            "Notes (é:)",
+            "Cut (",
+            "Cut (P:",
+            "",
+        ] {
+            assert_eq!(letter(name), None, "{name}");
+        }
+    }
 
     #[test]
     fn typing_finds_names_and_starts_over_after_a_pause() {

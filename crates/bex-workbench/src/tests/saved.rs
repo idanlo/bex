@@ -258,3 +258,67 @@ fn the_arrangement_is_a_setting(cx: &mut TestAppContext) {
         assert!(cx.reduce_motion());
     });
 }
+
+fn origins(fixture: &mut Fixture) -> Vec<gpui::Point<Pixels>> {
+    fixture.cx.update(|_, cx| {
+        let state = AppState::get(cx);
+        let origins = state.windows.iter().map(|w| point(px(w.x), px(w.y)));
+        origins.collect()
+    })
+}
+
+#[gpui::test]
+fn another_start_opens_beside_the_last_window(cx: &mut TestAppContext) {
+    let mut fixture = remembering(&["a"], Settings::default(), State::default(), cx);
+    // The person is in Explorer, where they start Bex once more.
+    fixture.cx.deactivate_window();
+    for count in 2..=20 {
+        let opening = fixture
+            .cx
+            .update(|_, cx| open_launched(LaunchRequest::default(), cx));
+        opening.detach();
+        fixture.cx.run_until_parked();
+        assert_eq!(written(&mut fixture).len(), count);
+    }
+    let all = origins(&mut fixture);
+    for (index, one) in all.iter().enumerate() {
+        assert!(!all[..index].contains(one), "{all:?}");
+        assert!(one.x + px(1180.) <= px(1920.) && one.y + px(760.) <= px(1080.));
+    }
+}
+
+#[gpui::test]
+fn the_tabs_of_a_closed_window_open_in_another(cx: &mut TestAppContext) {
+    let mut fixture = remembering(&["a", "b"], Settings::default(), State::default(), cx);
+    let first = fixture.workbench.clone();
+    let opening = fixture.cx.update(|_, cx| {
+        let tabs = ["c", "d"].map(|name| TabRequest::with_state(KIND, json!(name)));
+        let request = WindowRequest {
+            tabs: tabs.into(),
+            ..WindowRequest::default()
+        };
+        open_window(request, cx)
+    });
+    fixture.cx.run_until_parked();
+    let other = fixture.cx.foreground_executor().block_on(opening);
+    let other: AnyWindowHandle = other.expect("a window").into();
+    assert_eq!(all_titles(&mut fixture), [["a", "b"], ["c", "d"]]);
+    other
+        .update(&mut fixture.cx, |_, window, cx| {
+            Workbench::close_window(window, cx);
+        })
+        .expect("it is open");
+    fixture.cx.run_until_parked();
+    assert_eq!(all_titles(&mut fixture), [["a", "b"]]);
+    fixture.keys("ctrl-shift-t ctrl-shift-t");
+    assert_eq!(fixture.titles(), ["a", "b", "c", "d"], "in their order");
+    assert!(fixture.workbench == first);
+    let state = fixture.cx.update(|_, cx| AppState::get(cx));
+    assert!(state.closed_tabs.is_empty());
+
+    // The last window comes back by itself, so its tabs were not closed.
+    fixture.act(|_, window, cx| Workbench::close_window(window, cx));
+    let state = cx.update(|cx| AppState::get(cx));
+    assert!(state.closed_tabs.is_empty());
+    assert_eq!(state.windows.len(), 1);
+}
