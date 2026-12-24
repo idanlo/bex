@@ -95,6 +95,8 @@ impl Places for Drives {
                 _ => DriveKind::Fixed,
             },
             remote: None,
+            label: None,
+            connected: true,
         };
         self.letters.lock().iter().map(drive).collect()
     }
