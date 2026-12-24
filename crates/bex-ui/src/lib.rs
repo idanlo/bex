@@ -191,7 +191,7 @@ pub use controls::{
     MenuCommands, MenuEntry, MenuItem, MenuItemKind, MenuKey, MenuPlace, Meter, Press, ProgressBar,
     ProgressRing, RadioGroup, ScrollPane, Scrollbar, Severity, Shorten, ShowAs, Splitter, Switch,
     TextField, TextFieldEvent, TextMenuPlace, TooltipExt, TooltipLayer, TooltipPlacement,
-    name_without_extension,
+    name_from_left, name_without_extension,
 };
 pub use elevation::{Elevation, ElevationExt};
 pub use icons::{Icon, IconName, IconSource};

@@ -698,7 +698,7 @@ impl Render for WorkStatus {
                 .child(
                     div()
                         .control("status.operations", Role::Label, text.clone())
-                        .child(text),
+                        .child(bex_ui::name_from_left(text)),
                 )
                 .children(
                     status
@@ -737,7 +737,7 @@ impl Render for WorkStatus {
         line.child(
             div()
                 .control("status.result", Role::Label, said.text.clone())
-                .child(said.text.clone()),
+                .child(bex_ui::name_from_left(said.text.clone())),
         )
         .children(undo)
     }

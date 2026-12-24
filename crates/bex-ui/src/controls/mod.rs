@@ -10,6 +10,7 @@ mod dropdown;
 mod icon_button;
 mod info_bar;
 mod label;
+mod lines;
 mod menu;
 mod meter;
 mod progress_bar;
@@ -32,7 +33,7 @@ pub use divider::Divider;
 pub use dropdown::{Choice, Dropdown};
 pub use icon_button::IconButton;
 pub use info_bar::{InfoBar, Severity};
-pub use label::{Label, Shorten};
+pub use label::{Label, Shorten, name_from_left};
 pub use menu::{
     LazyEntries, Menu, MenuCommands, MenuEntry, MenuItem, MenuItemKind, MenuKey, MenuPlace,
 };

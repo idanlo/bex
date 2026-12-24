@@ -7,6 +7,7 @@ use gpui::{
     anchored, canvas, div, point, prelude::FluentBuilder as _, px,
 };
 
+use super::lines::lines_from_left;
 use crate::{
     ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, ControlExt as _, Elevation,
     ElevationExt as _, Theme, TypeExt as _, metrics,
@@ -278,7 +279,7 @@ impl Render for TooltipLayer {
         div().children(watch).when_some(target, |layer, target| {
             let tip = tip_surface(&theme)
                 .control("tooltip", Role::Tooltip, target.text.clone())
-                .child(target.text.clone());
+                .child(lines_from_left(target.text.clone()));
             let (corner, anchor, offset, side) = match target.placement {
                 TooltipPlacement::Below => (
                     Anchor::BottomCenter,
