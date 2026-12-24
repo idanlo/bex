@@ -5,16 +5,17 @@
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    KeyBinding, ParentElement as _, Pixels, Render, Role, ScrollHandle,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, Render, Role, ScrollHandle, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px,
 };
 
 use crate::{
-    ActiveTheme as _, Button, CaretStep, Checkbox, ControlExt as _, Divider, EditText, Elevation,
-    ElevationExt as _, FieldLook, Icon, IconButton, IconName, Label, Meter, ProgressBar, Scrollbar,
-    Shorten, ShowAs, Splitter, Switch, TextField, Theme, ThemeMode, ThemeScope, TooltipLayer,
-    TypeExt as _, metrics,
+    ActiveTheme as _, Button, Checkbox, ControlExt as _, Divider, Elevation, ElevationExt as _,
+    FieldLook, Icon, IconButton, IconName, Label, Meter, ProgressBar, Scrollbar, Shorten, ShowAs,
+    Splitter, Switch, TextField, Theme, ThemeMode, ThemeScope, TooltipLayer, TypeExt as _, metrics,
 };
+
+mod live_fields;
 
 /// The gallery's view. Put it in a window of its own.
 pub struct Gallery {
@@ -24,7 +25,7 @@ pub struct Gallery {
     splitter: Pixels,
     toggled: bool,
     fraction: f32,
-    field: Entity<TextField>,
+    live_fields: Vec<Entity<TextField>>,
     /// Fields keep a state, so each half needs its own.
     fields: [Vec<Entity<TextField>>; 2],
     scroll: [ScrollHandle; 2],
@@ -40,33 +41,13 @@ impl Gallery {
         // Follow Windows between light and dark.
         cx.observe_window_appearance(window, |_, _, cx| Theme::appearance_changed(cx))
             .detach();
-        // The gallery opens without a workbench, which binds these for everybody else.
-        let key =
-            |keys: &'static str, action: EditText| KeyBinding::new(keys, action, Some("TextField"));
-        cx.bind_keys([
-            key("left", EditText::Move(CaretStep::Left)),
-            key("right", EditText::Move(CaretStep::Right)),
-            key("shift-left", EditText::Select(CaretStep::Left)),
-            key("shift-right", EditText::Select(CaretStep::Right)),
-            key("home", EditText::Move(CaretStep::Start)),
-            key("end", EditText::Move(CaretStep::End)),
-            key("backspace", EditText::Erase(CaretStep::Left)),
-            key("delete", EditText::Erase(CaretStep::Right)),
-            key("ctrl-a", EditText::SelectAll),
-            key("ctrl-c", EditText::Copy),
-            key("ctrl-v", EditText::Paste),
-            key("ctrl-z", EditText::Undo),
-        ]);
-        let field = cx.new(|cx| {
-            TextField::new("gallery.live.field", "Name", window, cx)
-                .placeholder("Type here")
-                .with_text("Quarterly report.docx")
-        });
+        live_fields::bind_keys(cx);
+        let live_fields = live_fields::fields(window, cx);
         let fields = [ThemeMode::Light, ThemeMode::Dark].map(|mode| fields(mode, window, cx));
         Self {
             focus_handle,
             fraction: 0.4,
-            field,
+            live_fields,
             fields,
             scroll: Default::default(),
             stops: (0..9)
@@ -97,7 +78,14 @@ impl Gallery {
             section("Lines, meters, elevation", surfaces()),
             section("Icons", icons()),
         ];
-        let live = live.then(|| self.live(cx));
+        let live = if live {
+            vec![
+                section("Live: try the pointer, Tab and the arrows", self.live(cx)),
+                section("Live: text", live_fields::show(&self.live_fields)),
+            ]
+        } else {
+            Vec::new()
+        };
         ThemeScope::new(mode, Half { sections, live })
     }
 
@@ -148,7 +136,6 @@ impl Gallery {
                     .track_focus(&stop(3))
                     .on_press(|_, _, _| {}),
             )
-            .child(div().w(px(200.)).child(self.field.clone()))
             .child(
                 Checkbox::new("gallery.live.checkbox", "Preview", self.toggled)
                     .track_focus(&stop(5))
@@ -274,7 +261,7 @@ impl Render for Gallery {
 #[derive(IntoElement)]
 struct Half {
     sections: Vec<Section>,
-    live: Option<gpui::AnyElement>,
+    live: Vec<Section>,
 }
 
 impl gpui::RenderOnce for Half {
@@ -295,9 +282,7 @@ impl gpui::RenderOnce for Half {
                 ThemeMode::Light => "Light",
                 ThemeMode::Dark => "Dark",
             }))
-            .when_some(self.live, |half, live| {
-                half.child(section("Live: try the pointer, Tab and the arrows", live))
-            })
+            .children(self.live)
             .children(self.sections)
     }
 }

@@ -20,7 +20,10 @@ pub use meter::Meter;
 pub use progress_bar::ProgressBar;
 pub use scrollbar::Scrollbar;
 pub use splitter::Splitter;
-pub use text_field::{CaretStep, EditText, FieldLook, TextField, TextFieldEvent, TextMenuPlace};
+pub use text_field::{
+    CaretStep, EditText, FieldLook, TextField, TextFieldEvent, TextMenuPlace,
+    name_without_extension,
+};
 pub use toggles::{Checkbox, Switch};
 pub use tooltip::{TooltipExt, TooltipLayer, TooltipPlacement};
 

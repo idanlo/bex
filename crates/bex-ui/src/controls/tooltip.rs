@@ -1,14 +1,15 @@
 use std::{collections::HashMap, time::Instant};
 
 use gpui::{
-    Anchor, App, AppContext as _, Bounds, Context, Entity, Global, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, WindowId, anchored, div, point, prelude::FluentBuilder as _, px,
+    Anchor, App, AppContext as _, Bounds, Context, Div, Entity, Global, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Task, Window, WindowId, anchored, div, point,
+    prelude::FluentBuilder as _, px,
 };
 
 use crate::{
     ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, ControlExt as _, Elevation,
-    ElevationExt as _, TypeExt as _, metrics,
+    ElevationExt as _, Theme, TypeExt as _, metrics,
     motion::{self, Side},
 };
 
@@ -186,25 +187,30 @@ impl TooltipLayer {
     }
 }
 
+/// What a tooltip is made of, without its shadow. A note under a field looks the same.
+pub(super) fn tip_surface(theme: &Theme) -> Div {
+    let colors = theme.colors;
+    div()
+        .max_w(metrics::TOOLTIP_MAX_WIDTH)
+        .pl(px(9.))
+        .pt(px(6.))
+        .pr(px(9.))
+        .pb(px(8.))
+        .rounded(metrics::CONTROL_CORNER_RADIUS)
+        .bg(colors.solid_background_fill_color_quarternary)
+        .border_1()
+        .border_color(colors.surface_stroke_color_flyout)
+        .type_list(&theme.fonts)
+        .text_color(colors.text_fill_color_primary)
+}
+
 impl Render for TooltipLayer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let colors = theme.colors;
         let target = self.target.as_ref().filter(|_| self.visible);
         div().when_some(target, |layer, target| {
-            let tip = div()
+            let tip = tip_surface(&theme)
                 .control("tooltip", Role::Tooltip, target.text.clone())
-                .max_w(metrics::TOOLTIP_MAX_WIDTH)
-                .pl(px(9.))
-                .pt(px(6.))
-                .pr(px(9.))
-                .pb(px(8.))
-                .rounded(metrics::CONTROL_CORNER_RADIUS)
-                .bg(colors.solid_background_fill_color_quarternary)
-                .border_1()
-                .border_color(colors.surface_stroke_color_flyout)
-                .type_list(&theme.fonts)
-                .text_color(colors.text_fill_color_primary)
                 .child(target.text.clone());
             let (corner, anchor, offset, side) = match target.placement {
                 TooltipPlacement::Below => (
