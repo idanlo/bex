@@ -44,8 +44,9 @@ OTHER WAYS TO RUN IT
 Open a Command Prompt in this folder and type one of these:
 
     "Run benchmark.cmd" --quick
-        A short run, under 5 minutes: three runs for each number instead of
-        seven, and smaller files. For a first look, not for publishing.
+        A short run, about 5 minutes: three runs for each number instead of
+        seven, smaller files, and two parts less. For a first look, not for
+        publishing.
 
     "Run benchmark.cmd" --small
         Seven runs, but smaller files to copy and to pack. It needs 1.7 GB of

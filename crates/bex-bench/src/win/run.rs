@@ -189,24 +189,28 @@ struct Bench<'a> {
     began: Instant,
     /// How many parts there are, and how many have begun.
     parts: (usize, usize),
+    /// What is measured now.
+    title: String,
 }
 
 impl<'a> Bench<'a> {
     fn new(options: &'a Options, home: Home, share: Option<Home>) -> Result<Self, Fail> {
         let mut report = Report::default();
-        let mut amounts = if options.small || options.quick {
+        let mut amounts = if options.quick {
+            Amounts::QUICK
+        } else if options.small {
             Amounts::SMALL
         } else {
             Amounts::NORMAL
         };
         let free = facts::free_room(home.path()).unwrap_or(0);
         if free < amounts.room() {
-            if free < Amounts::SMALL.room() {
+            if options.quick || free < Amounts::SMALL.room() {
                 let gb = |bytes: u64| bytes as f64 / f64::from(1 << 30);
                 return Err(Fail::new(format!(
-                    "there is not enough free disk: {:.1} GB, and even the small mode needs {:.1} GB",
+                    "there is not enough free disk: {:.1} GB, and this needs {:.1} GB at least",
                     gb(free),
-                    gb(Amounts::SMALL.room())
+                    gb(amounts.room().min(Amounts::SMALL.room()))
                 )));
             }
             amounts = Amounts::SMALL;
@@ -282,6 +286,7 @@ impl<'a> Bench<'a> {
             pictures: Vec::new(),
             began: Instant::now(),
             parts: (0, 0),
+            title: String::new(),
         })
     }
 
@@ -293,7 +298,7 @@ impl<'a> Bench<'a> {
         self.describe()?;
         let wants = |part| self.options.wants(part);
         let parts = [
-            ("start", 2),
+            ("start", if self.options.quick { 1 } else { 2 }),
             ("open", 1),
             ("sort", 1),
             ("idle", 1),
@@ -318,34 +323,60 @@ impl<'a> Bench<'a> {
             }
         }
         if self.options.wants("start") {
-            self.start(0)?;
-            self.start(2)?;
+            if !self.options.quick {
+                self.part(|run| run.start(0))?;
+            }
+            self.part(|run| run.start(2))?;
         }
         if self.options.wants("open") {
-            self.open(
-                "Opening a folder in an open window",
-                self.home.join("open"),
-                &[0, 1, 2],
-            )?;
+            let folders: &[usize] = if self.options.quick {
+                &[0, 2]
+            } else {
+                &[0, 1, 2]
+            };
+            let title = "Opening a folder in an open window";
+            let root = self.home.join("open");
+            self.part(|run| run.open(title, root, folders))?;
         }
         if self.options.wants("sort") {
-            self.sort()?;
+            self.part(Self::sort)?;
         }
         if self.options.wants("idle") {
-            self.idle()?;
+            self.part(Self::idle)?;
         }
         if self.options.wants("copy") {
-            self.copy(false)?;
-            self.copy(true)?;
+            self.part(|run| run.copy(false))?;
+            self.part(|run| run.copy(true))?;
         }
         if self.options.wants("zip") {
-            self.zip(false)?;
-            self.zip(true)?;
+            self.part(|run| run.zip(false))?;
+            self.part(|run| run.zip(true))?;
         }
         if self.options.wants("share") && self.share.is_some() {
-            self.on_the_share()?;
+            self.part(Self::on_the_share)?;
         }
         Ok(())
+    }
+
+    /// One part of the run. If it can't be done at all, that is a result too, and the others still have their turn.
+    fn part(&mut self, measure: impl FnOnce(&mut Self) -> Result<(), Fail>) -> Result<(), Fail> {
+        match measure(self) {
+            Err(e) if !e.stopped => {
+                let mut scenario = Scenario {
+                    title: self.title.clone(),
+                    done_means: "this part could not be measured at all.".into(),
+                    ..Scenario::default()
+                };
+                scenario.row("All programs", "everything").fail(&e.why);
+                self.report.scenarios.push(scenario);
+                self.report.warnings.push(format!(
+                    "One part could not be measured at all: {}.",
+                    self.title
+                ));
+                Ok(())
+            }
+            result => result,
+        }
     }
 
     /// Whether pixels can be read at all. A locked PC or a minimized Remote Desktop window has none.
@@ -372,6 +403,11 @@ impl<'a> Bench<'a> {
 
     fn begin(&mut self, title: &str) {
         self.parts.1 += 1;
+        let mut letters = title.chars();
+        self.title = letters
+            .next()
+            .map(|first| first.to_uppercase().chain(letters).collect())
+            .unwrap_or_default();
         let minutes = self.began.elapsed().as_secs_f64() / 60.0;
         let text = format!("Part {} of {}: {title}", self.parts.1, self.parts.0);
         println!("[{minutes:4.1} min]  {text}");
@@ -434,6 +470,8 @@ impl<'a> Bench<'a> {
         self.report.conditions = facts;
         self.report.mode = if self.options.quick {
             "quick"
+        } else if self.options.small {
+            "normal, with smaller files"
         } else {
             "normal"
         }
@@ -441,7 +479,8 @@ impl<'a> Bench<'a> {
         let warnings = &mut self.report.warnings;
         if self.options.quick {
             warnings.push(
-                "A quick run: three runs for each number instead of seven. Not for publishing."
+                "A quick run: three runs for each number instead of seven, smaller files, and no start with 1,000 files \
+                 and no folder of 10,000 files. Not for publishing."
                     .into(),
             );
         }
@@ -524,6 +563,7 @@ impl<'a> Bench<'a> {
             arguments: &arguments,
             raw: None,
             variables: if is_bex { &variables } else { &[] },
+            folder: None,
         };
         let mut program = None;
         let begin = Instant::now();
@@ -813,6 +853,7 @@ impl<'a> Bench<'a> {
                 }
             }
         }
+        scenario.notes.push(own_log_note());
         if contenders.len() > 2 {
             scenario.notes.push(
                 "For the other programs the middle of their window is watched, wherever they open it, and any text or \
@@ -894,8 +935,8 @@ impl<'a> Bench<'a> {
                                     }
                                 }
                             }
-                            if round == 1 && folder == 2 {
-                                self.keep_pictures("open", who, &seen);
+                            if round == 1 {
+                                self.keep_pictures(&format!("{title}, {files} files"), who, &seen);
                             }
                             if let Err(e) = self.back(open) {
                                 scenario
@@ -911,6 +952,7 @@ impl<'a> Bench<'a> {
                 }
             }
         }
+        scenario.notes.push(own_log_note());
         scenario.rows.sort_by_key(|row| folders_first(&row.what));
         self.report.scenarios.push(scenario);
         Ok(())
@@ -1116,7 +1158,7 @@ impl<'a> Bench<'a> {
     /// A minute of nothing, with a window open and with none.
     fn idle(&mut self) -> Result<(), Fail> {
         self.begin("doing nothing");
-        let slice = Duration::from_secs(if self.options.quick { 5 } else { 10 });
+        let slice = Duration::from_secs(if self.options.quick { 4 } else { 10 });
         let mut scenario = Scenario {
             title: "Processor time while nothing is done".into(),
             done_means: format!(
@@ -1241,6 +1283,7 @@ impl<'a> Bench<'a> {
         let journal = self.home.join("bex-journal");
         let timer = Timer {
             why: self.home.join("why.txt"),
+            folder: self.home.path().to_owned(),
         };
         // Name, how it copies, how it deletes.
         let names = [
@@ -1335,19 +1378,17 @@ impl<'a> Bench<'a> {
         let source = self.home.join("zip").join(name);
         let zip = self.home.join("zip").join(format!("{name}.zip"));
         let path = |p: &Path| p.as_os_str().to_owned();
+        let root = self.home.path().to_owned();
+        let inside = |p: &'_ Path| p.strip_prefix(&root).unwrap_or(p).to_owned();
         let words = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
         let pack = |to: &Path| {
             let mut line = words(&["-a", "-cf"]);
-            line.extend([
-                path(to),
-                "-C".into(),
-                path(&self.home.join("zip")),
-                name.into(),
-            ]);
+            line.extend([path(&inside(to)), "-C".into(), "zip".into(), name.into()]);
             line
         };
         let timer = Timer {
             why: self.home.join("why.txt"),
+            folder: self.home.path().to_owned(),
         };
         timer.run(&tar, &pack(&zip), None, 0)?;
         let whole = data::count(&source);
@@ -1393,7 +1434,11 @@ impl<'a> Bench<'a> {
                         1 => timer.run(&kit, &engine("explorer-unzip", &zip, &to), None, 0),
                         _ => timer.run(
                             &tar,
-                            &[words(&["-xf"]), vec![path(&zip), "-C".into(), path(&to)]].concat(),
+                            &[
+                                words(&["-xf"]),
+                                vec![path(&inside(&zip)), "-C".into(), path(&inside(&to))],
+                            ]
+                            .concat(),
                             None,
                             0,
                         ),
@@ -1595,6 +1640,12 @@ impl<'a> Bench<'a> {
     }
 }
 
+fn own_log_note() -> String {
+    "Bex writes a time into its own log when it draws the next picture after the one that the time is about. So the log can \
+     be later than the screen, by up to one picture of the display."
+        .into()
+}
+
 /// The rows of Bex's own times, beside what was seen from outside.
 fn own_log() -> String {
     format!("({BEX}'s own log, only to compare)")
@@ -1694,6 +1745,9 @@ fn folders_first(what: &str) -> usize {
 struct Timer {
     /// Where one of the kit's own processes says why it failed.
     why: PathBuf,
+    /// The folder they run in: the kit's own. Windows' tar.exe can't read names in every alphabet from its arguments, so
+    /// it only gets the part of a path that the kit has named.
+    folder: PathBuf,
 }
 
 impl Timer {
@@ -1713,6 +1767,7 @@ impl Timer {
             arguments,
             raw,
             variables: &variables,
+            folder: Some(&self.folder),
         })?;
         let code = program.wait(Duration::from_secs(600))?;
         let took = ms(start.elapsed());
@@ -1720,9 +1775,10 @@ impl Timer {
             Some(code) if code <= worst_code => Ok(took),
             Some(code) => {
                 let why = fs::read_to_string(&self.why);
-                Err(Fail::new(
-                    why.unwrap_or_else(|_| format!("it ended with code {code}")),
-                ))
+                Err(Fail::new(why.unwrap_or_else(|_| {
+                    let name = exe.file_name().unwrap_or_default().to_string_lossy();
+                    format!("{name} ended with code {code}")
+                })))
             }
             None => Err(Fail::new("it did not finish in ten minutes")),
         }

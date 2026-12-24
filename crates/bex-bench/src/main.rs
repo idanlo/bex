@@ -50,7 +50,7 @@ impl Fail {
 const HELP: &str = "\
 Compares Bex with File Explorer on this PC. Without options: a normal run, about 15 minutes.
 
-  --quick               a short run, under 5 minutes. For a first look, not for publishing
+  --quick               a short run, about 5 minutes. For a first look, not for publishing
   --small               smaller files to copy and pack: needs 1.7 GB of free disk instead of 4.7 GB
   --bex FILE            bex.exe, if it is not beside this program or one folder up
   --data FOLDER         where the test data goes: into a new folder \"BexBench\" in there. It is removed at the end.
@@ -182,7 +182,9 @@ fn run(options: Options) -> ExitCode {
 /// The Mac only builds it and tests the parts that are the same everywhere.
 #[cfg(not(windows))]
 fn run(options: Options) -> ExitCode {
-    let amounts = if options.small {
+    let amounts = if options.quick {
+        data::Amounts::QUICK
+    } else if options.small {
         data::Amounts::SMALL
     } else {
         data::Amounts::NORMAL

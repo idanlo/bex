@@ -55,6 +55,8 @@ pub struct Start<'a> {
     pub raw: Option<&'a str>,
     /// Added to the variables of this process.
     pub variables: &'a [(&'a str, OsString)],
+    /// Its current folder. Without one, that of this process.
+    pub folder: Option<&'a Path>,
 }
 
 impl Program {
@@ -69,6 +71,9 @@ impl Program {
         let failed = |e: windows::core::Error| {
             Fail::new(format!("{name} could not be started: {}", e.message()))
         };
+        let folder: Option<Vec<u16>> = start
+            .folder
+            .map(|folder| folder.as_os_str().encode_wide().chain([0]).collect());
         let mut line = quoted(start.exe.as_os_str().encode_wide().collect());
         for argument in start.arguments {
             line.push(b' '.into());
@@ -148,7 +153,9 @@ impl Program {
                 false,
                 CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
                 Some(environment.as_ptr().cast()),
-                PCWSTR::null(),
+                folder
+                    .as_ref()
+                    .map_or(PCWSTR::null(), |folder| PCWSTR(folder.as_ptr())),
                 &info.StartupInfo,
                 &mut made,
             )

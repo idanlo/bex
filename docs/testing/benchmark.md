@@ -11,7 +11,8 @@ The kit compares **Bex**, **File Explorer** and, if the person names them, other
 1. **One yardstick for every program.** Every compared number is taken from outside the program. On the screen: from the
    input that starts an action, or the creation of the process, to pixels on the screen. Without a window: from the
    creation of a process to its end. Bex writes times into its own log; `results.md` shows them in rows of their own,
-   marked "only to compare", and never instead of a measured number.
+   marked "only to compare", and never instead of a measured number. It writes them when it draws the next picture, so its
+   log can be later than the screen by up to one picture of the display (17 ms at 60 Hz).
 2. **Nobody asks a program for its elements during a run.** Accessibility interfaces (UI Automation) slow programs down,
    each one differently, so none is used, for Explorer neither. Windows are found by process and handle and driven with
    keys and clicks. Before the measurements the kit asks Explorer through its own scripting objects to show the test
@@ -22,9 +23,10 @@ The kit compares **Bex**, **File Explorer** and, if the person names them, other
 4. **Eight runs.** The first one warms everything up and is shown apart. The table shows the median, the lowest and the
    highest of the other seven, and `results.json` has every single one. A program that needs more than 20 seconds for one
    run gets three runs instead of seven, and the table says so. A quick run (`--quick`) has three runs for everything,
-   says so at the top, and is not for publishing.
+   smaller files, no start with 1,000 files and no folder of 10,000 files. It says so at the top and is not for publishing.
 5. **Every scenario is in the results**, also where Bex is slower and where a program failed. A failed run is written as
-   "failed" with the reason and never left out silently.
+   "failed" with the reason and never left out silently. If one part can't be measured at all, that is written too and the
+   others still have their turn.
 
 ## How the screen is read
 
@@ -32,7 +34,8 @@ The kit covers the desktop with a plain grey sheet and puts every measured windo
 (1240 x 820 pixels at a scale of 100%, or what fits on the screen). In the middle of the list it watches one rectangle, the
 same for all programs (440 x 320 pixels at 100%). It copies that rectangle from the screen with `BitBlt`, compares it with the
 copy before, and starts again at once. The column headers, the scroll bar, the navigation pane and the status bar are
-not in it.
+not in it. The programs have columns of different widths, so the rectangle shows icons and names in Bex, and the end of the names,
+dates and types in Explorer. It is the same rows of the same files in both.
 
 - **The clock starts** right before `SendInput` sends the key or the click, or right before `CreateProcess`.
 - **First rows** is the first copy with rows in it: at least one pixel in 200 differs clearly from its left neighbour. An
@@ -45,8 +48,8 @@ not in it.
   picture only as often as the display refreshes; the refresh rate is among the facts about the computer. Differences
   smaller than one look or one picture of the display mean nothing.
 
-The pictures of what counted as "first" and "settled" in the first counted round are beside the results, for the largest
-folder and for sorting.
+The pictures of what counted as "first" and "settled" in the first counted round are beside the results, for the start with
+the largest folder, for every folder that was opened, and for sorting.
 
 ## The scenarios
 
@@ -62,8 +65,9 @@ folder and for sorting.
 | Extracting and making a zip | 2,000 text files of 1 to 16 KB, and one text file of 256 MB. The zips that are extracted are made by Windows' `tar.exe` | What is read is in memory |
 | On a network share (`--share`) | Opening 1,000 and 10,000 files, copying to the share, deleting there | The folders were just made from this PC |
 
-In `--small` runs the large file has 256 MB and the zips have 1,000 files and 64 MB. The titles in the results have the
-real numbers.
+In `--small` runs the large file has 256 MB and the zips have 1,000 files and 64 MB; in quick runs 2,000 files and 256 MB are
+copied, the zips have 500 files and 32 MB, and doing nothing is counted in pieces of 4 seconds. The titles in the results
+have the real numbers.
 
 ### Engines without a window
 
@@ -88,15 +92,16 @@ uses another engine, which is not measured.
 
 Explorer's windows live in the process `explorer.exe` that is also the desktop and the taskbar. The results therefore have the
 whole process and, beside it, how much larger it became since just before the window was opened. Neither is the "true" memory of
-one window. For the processor time there is a row with the same process while no Explorer window is open. Bex is one
+one window. For the processor time there is a row with the same process while no Explorer window is open. If a person
+has set "Launch folder windows in a separate process", the process is the one that the window lives in. Bex is one
 program with one window, and everything it starts itself is counted.
 
 ## The test data
 
-All files are made by the kit from the seed 20261224 with SplitMix64 (`crates/bex-bench/src/data.rs`), so that they are the same on
-every PC: names, sizes, dates and contents. The files in the folders that are opened have names like
-`123 report budget.txt`, which a disk gives in another order (1, 10, 100) than a person reads them (1, 2, 3), six kinds of endings, sizes of 1 to 600 bytes with one in 200 up to 64 KB, and dates over five
-years. They have their size but were never filled, which no list can see.
+All files are made by the kit from the seed 20261224 with SplitMix64 (`crates/bex-bench/src/data.rs`), so that they are the
+same on every PC: names, sizes, dates and contents. The files in the folders that are opened have names like
+`123 report budget.txt`, which a disk gives in another order (1, 10, 100) than a person reads them (1, 2, 3), six kinds of
+endings, sizes of 1 to 600 bytes with one in 200 up to 64 KB, and dates over five years. They have their size but were never filled, which no list can see.
 
 They lie in `%LOCALAPPDATA%\BexBench` unless the person chose another place. Windows' search does not index that folder.
 The antivirus of the PC stays as it is, as it would be for a person.

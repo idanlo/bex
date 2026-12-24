@@ -48,6 +48,13 @@ impl Amounts {
         zip_files: 1_000,
         zip_mb: 64,
     };
+    pub const QUICK: Self = Self {
+        folders: [1_000, 10_000, 100_000],
+        small_files: 2_000,
+        large_mb: 256,
+        zip_files: 500,
+        zip_mb: 32,
+    };
 
     /// What has to be free for it, in bytes: the data, one copy of the largest part, and some air.
     pub fn room(&self) -> u64 {
