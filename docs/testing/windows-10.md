@@ -110,6 +110,13 @@ pressed. Kits from 24 December 16:20 on have neither fault.
 - `clear` in Linux doesn't empty Bex's history. The command "Clear" of Bex does.
 - **A line exactly as wide as the terminal**, such as a ruler, is always joined with the next one when it is copied. The
   console of Windows 11 does that by itself, but not each time: measured on 24H2, `cmd` 10 times of 10, PowerShell 7 of 15.
+- **A copied line that is a guess.** Where a row ends in one space with words on both sides, Bex takes it for one line. A
+  line of its own that is just one character shorter than the terminal can get the next one attached for that reason. And
+  a long line is still cut where a row ends in two spaces, in a space after "...", or in a space right after the whole
+  screen was drawn anew.
+- **Shift+Enter** in PowerShell runs the command and doesn't begin a new line: the console can't be told of Shift there.
+- **Ctrl+Backspace** deletes a word at the prompt of PowerShell, but one character in Command Prompt and in programs that
+  run in either.
 - On 1809 the picture of "Eject" is probably an empty box: the icon font of that time doesn't have it.
 
 Shipping Microsoft's own newer console (`conpty.dll` and `OpenConsole.exe`, MIT) would cure the first three. It is two more
