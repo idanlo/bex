@@ -75,14 +75,24 @@ pub struct ViewOptions {
 
 impl ViewOptions {
     /// Whether the attributes keep an item out of the view.
-    pub(super) fn hides(&self, attrs: Attrs) -> bool {
+    pub fn hides(&self, attrs: Attrs) -> bool {
         attrs.contains(Attrs::HIDDEN)
             && (!self.show_hidden || (attrs.contains(Attrs::SYSTEM) && !self.show_protected))
     }
 }
 
-/// A filter text, prepared for running over many names.
-pub(super) struct Matcher(Vec<Word>);
+/// A filter text, prepared for running over many names. See [`ViewOptions::filter`] for what it means. Searching below
+/// a folder uses the same one, so that both find the same names.
+pub struct Matcher(Vec<Word>);
+
+/// How well a name matches a filter. The better one is the greater.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Fit {
+    /// Every word is somewhere in the name.
+    Contains,
+    /// The name starts with the first word.
+    Starts,
+}
 
 enum Word {
     Contains(memmem::Finder<'static>),
@@ -106,8 +116,18 @@ impl Matcher {
         (!words.is_empty()).then_some(Self(words))
     }
 
+    /// Whether and how well a name matches. `folded` is a buffer to reuse between names.
+    pub fn fit(&self, name: NameRef<'_>, folded: &mut Vec<u8>) -> Option<Fit> {
+        folded.clear();
+        wtf8::push_folded(name.as_bytes(), folded);
+        self.matches(folded).then(|| match self.0.first() {
+            Some(Word::Contains(first)) if folded.starts_with(first.needle()) => Fit::Starts,
+            _ => Fit::Contains,
+        })
+    }
+
     /// `name` must be folded with [`wtf8::push_folded`].
-    pub fn matches(&self, name: &[u8]) -> bool {
+    pub(super) fn matches(&self, name: &[u8]) -> bool {
         self.0.iter().all(|word| match word {
             Word::Contains(finder) => finder.find(name).is_some(),
             Word::Wildcard(pattern) => wildcard(pattern, name),
@@ -203,6 +223,18 @@ mod tests {
         assert!(matches("caf?", "café") && matches("*é", "café"));
         assert!(matches("*", "") && matches("a*b*c", "aXbYbZc") && !matches("a*b*c", "aXbYbZ"));
         assert!(matches("2026 *.pdf", "a 2026.pdf"));
+    }
+
+    #[test]
+    fn how_well_a_name_fits() {
+        let fit = |filter: &str, name: &str| {
+            Matcher::new(filter)?.fit(NameRef::new(name), &mut b"left over".to_vec())
+        };
+        assert_eq!(fit("rep 26", "Report 2026.pdf"), Some(Fit::Starts));
+        assert_eq!(fit("26 rep", "Report 2026.pdf"), Some(Fit::Contains));
+        assert_eq!(fit("*.pdf", "Report 2026.pdf"), Some(Fit::Contains));
+        assert_eq!(fit("rep 25", "Report 2026.pdf"), None);
+        assert!(Fit::Starts > Fit::Contains);
     }
 
     #[test]
