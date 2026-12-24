@@ -140,6 +140,30 @@ pub enum Block {
     PageBreak,
 }
 
+impl Block {
+    /// What this holds in memory, with everything inside it.
+    pub fn byte_len(&self) -> usize {
+        let text = |text: &Rich| text.text.len() + size_of_val(&*text.runs);
+        let inside = match self {
+            Self::Heading(_, rich) | Self::Paragraph(rich) => text(rich),
+            Self::ListItem { text: rich, .. } => text(rich),
+            Self::InItem { block, .. } => block.byte_len(),
+            Self::Quote(blocks) => blocks.iter().map(Self::byte_len).sum(),
+            Self::Code(_, code) => code.len(),
+            Self::Table { rows, .. } => rows
+                .iter()
+                .flatten()
+                .map(|cell| size_of::<Rich>() + text(cell))
+                .sum(),
+            Self::Picture { bitmap, alt, .. } => bitmap.byte_len() + alt.len(),
+            Self::PictureFile { path, alt } => path.len() + alt.len(),
+            Self::PictureMissing(reason) => reason.len(),
+            Self::PictureSpace(_) | Self::Rule | Self::PageBreak => 0,
+        };
+        size_of::<Self>() + inside
+    }
+}
+
 /// What stands before a list item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Marker {
@@ -360,4 +384,25 @@ pub struct WebDoc {
     pub file: PathBuf,
     /// The file came from the internet (it carries the mark): scripts and network stay off.
     pub from_internet: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocks_count_what_is_inside_them() {
+        let picture = || Block::Picture {
+            bitmap: Arc::new(Bitmap::from_bgra(100, 100, vec![0; 40_000]).unwrap()),
+            size: (10.0, 10.0),
+            alt: "".into(),
+        };
+        assert!(picture().byte_len() >= 40_000);
+        let nested = Block::Quote(vec![Block::InItem {
+            depth: 0,
+            block: Box::new(picture()),
+        }]);
+        assert!(nested.byte_len() >= 40_000);
+        assert!(Block::Rule.byte_len() < 1000);
+    }
 }
