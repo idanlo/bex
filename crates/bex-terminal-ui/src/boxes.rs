@@ -1,7 +1,8 @@
-//! Lines, blocks and dots that have to meet the next cell without a gap: box drawing, block elements and Braille.
+//! Lines, blocks and dots that have to meet the next cell without a gap: box drawing, block elements, Braille, and the
+//! arrows between the parts of a Powerline prompt.
 //!
-//! A font draws these for its own line height, so tables get gaps and bars get stripes. Here they are made of rectangles
-//! in whole device pixels of the cell that is really there.
+//! A font draws these for its own line height, so tables get gaps and bars get stripes. Here they are made for the cell
+//! that is really there, mostly of rectangles in whole device pixels. The arrows are in no font that Windows has.
 
 use smallvec::SmallVec;
 
@@ -12,6 +13,19 @@ pub enum Piece {
     Rect([i32; 4], f32),
     /// A quarter of a round corner, as wide as a line, in a rectangle.
     Arc([i32; 4], Corner),
+    /// The triangle between three points, or only the line through them.
+    Triangle([[f32; 2]; 3], Drawn),
+    /// Half an ellipse as high as the cell. It is flat on the left, or on the right.
+    Half { flat_left: bool, drawn: Drawn },
+}
+
+/// What is drawn of a shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Drawn {
+    /// All of it.
+    Filled,
+    /// A thin line.
+    Line,
 }
 
 /// Which corner of its rectangle an [`Piece::Arc`] rounds.
@@ -63,8 +77,39 @@ pub fn pieces(char: char, cell: CellBox) -> Option<Pieces> {
         '\u{2500}'..='\u{257F}' => lines(char, cell),
         '\u{2580}'..='\u{259F}' => Some(blocks(char, cell)),
         '\u{2800}'..='\u{28FF}' => Some(dots(char as u32 as u8, cell)),
+        '\u{E0B0}'..='\u{E0BF}' => Some(Pieces::from_iter([arrow(char as u32 as u8, cell)])),
         _ => None,
     }
+}
+
+/// U+E0B0 to U+E0BF, by the last byte. These places are for private use, and Powerline's symbols are what they are used
+/// for.
+fn arrow(low: u8, cell: CellBox) -> Piece {
+    let (right, bottom) = (cell.width as f32, cell.height as f32);
+    let (middle, half) = (right / 2., bottom / 2.);
+    // Each shape is followed by its line.
+    let drawn = if low & 1 == 0 {
+        Drawn::Filled
+    } else {
+        Drawn::Line
+    };
+    let points = match low {
+        0xB0 | 0xB1 => [[0., 0.], [right, half], [0., bottom]],
+        0xB2 | 0xB3 => [[right, 0.], [0., half], [right, bottom]],
+        0xB4..=0xB7 => {
+            return Piece::Half {
+                flat_left: low < 0xB6,
+                drawn,
+            };
+        }
+        0xB8 => [[0., 0.], [right, bottom], [0., bottom]],
+        0xBA => [[right, 0.], [right, bottom], [0., bottom]],
+        0xBC => [[0., 0.], [right, 0.], [0., bottom]],
+        0xBE => [[0., 0.], [right, 0.], [right, bottom]],
+        0xB9 | 0xBF => [[0., 0.], [middle, half], [right, bottom]],
+        _ => [[right, 0.], [middle, half], [0., bottom]],
+    };
+    Piece::Triangle(points, drawn)
 }
 
 fn lines(char: char, cell: CellBox) -> Option<Pieces> {
@@ -374,7 +419,10 @@ mod tests {
                 };
                 for piece in &pieces {
                     let (Piece::Rect([left, top, right, bottom], _)
-                    | Piece::Arc([left, top, right, bottom], _)) = *piece;
+                    | Piece::Arc([left, top, right, bottom], _)) = *piece
+                    else {
+                        panic!("{char}: {piece:?}");
+                    };
                     assert!(
                         left >= 0 && top >= 0 && right <= width && bottom <= height,
                         "{char}: {piece:?} in {cell:?}"
@@ -388,8 +436,7 @@ mod tests {
                     .unwrap_or_default();
                 let reaches = |test: fn([i32; 4], CellBox) -> bool| {
                     pieces.iter().any(|piece| {
-                        let (Piece::Rect(rect, _) | Piece::Arc(rect, _)) = *piece;
-                        test(rect, cell)
+                        matches!(*piece, Piece::Rect(rect, _) | Piece::Arc(rect, _) if test(rect, cell))
                     })
                 };
                 let edges: [fn([i32; 4], CellBox) -> bool; 4] = [
@@ -418,5 +465,41 @@ mod tests {
         assert_eq!(pieces('\u{2800}', CELL).unwrap().len(), 0);
         assert_eq!(pieces('a', CELL), None);
         assert_eq!(pieces('╱', CELL), None);
+    }
+
+    #[test]
+    fn arrows_fill_the_cell() {
+        let one = |char| {
+            let pieces = pieces(char, CELL).expect("it is drawn");
+            assert_eq!(pieces.len(), 1);
+            pieces[0]
+        };
+        let right = [[0., 0.], [9., 9.], [0., 18.]];
+        assert_eq!(one('\u{E0B0}'), Piece::Triangle(right, Drawn::Filled));
+        assert_eq!(one('\u{E0B1}'), Piece::Triangle(right, Drawn::Line));
+        let left = [[9., 0.], [0., 9.], [9., 18.]];
+        assert_eq!(one('\u{E0B2}'), Piece::Triangle(left, Drawn::Filled));
+        for (char, flat_left, drawn) in [
+            ('\u{E0B4}', true, Drawn::Filled),
+            ('\u{E0B5}', true, Drawn::Line),
+            ('\u{E0B6}', false, Drawn::Filled),
+            ('\u{E0B7}', false, Drawn::Line),
+        ] {
+            assert_eq!(one(char), Piece::Half { flat_left, drawn });
+        }
+        // The four corners: which one of the cell is not in the triangle.
+        for (char, missing) in [
+            ('\u{E0B8}', [9., 0.]),
+            ('\u{E0BA}', [0., 0.]),
+            ('\u{E0BC}', [9., 18.]),
+            ('\u{E0BE}', [0., 18.]),
+        ] {
+            let Piece::Triangle(points, Drawn::Filled) = one(char) else {
+                panic!("not a triangle");
+            };
+            assert!(!points.contains(&missing), "{:x}", char as u32);
+        }
+        assert_eq!(pieces('\u{E0A0}', CELL), None);
+        assert_eq!(pieces('\u{E0C0}', CELL), None);
     }
 }

@@ -7,15 +7,15 @@ use std::{collections::HashMap, ops::Range};
 
 use bex_term::{Cursor, CursorShape, Rgb, Row, Screen, Size, Style};
 use gpui::{
-    BorderStyle, Bounds, Corners, Edges, Font, FontFeatures, FontId, FontStyle, FontWeight,
-    GlyphId, Hsla, Pixels, Point, SharedString, TextRun, UnderlineStyle, Window, fill, outline,
-    point, px, quad, rgb, size, transparent_black,
+    BorderStyle, Bounds, ContentMask, Corners, Edges, Font, FontFeatures, FontId, FontStyle,
+    FontWeight, GlyphId, Hsla, PathBuilder, Pixels, Point, SharedString, TextRun, UnderlineStyle,
+    Window, fill, outline, point, px, quad, rgb, size, transparent_black,
 };
 use smallvec::SmallVec;
 
 use crate::{
     bidi,
-    boxes::{self, CellBox, Corner, Piece, Pieces},
+    boxes::{self, CellBox, Corner, Drawn, Piece, Pieces},
     colors::readable,
 };
 
@@ -689,6 +689,57 @@ fn paint_piece(
                 BorderStyle::Solid,
             ));
         }
+        Piece::Triangle(points, drawn) => {
+            let mut path = path_of(drawn, length(metrics.boxed.line));
+            let points =
+                points.map(|[x, y]| origin + point(px(x / metrics.scale), px(y / metrics.scale)));
+            path.add_polygon(&points, drawn == Drawn::Filled);
+            paint_path(path, origin, color, metrics, window);
+        }
+        Piece::Half { flat_left, drawn } => {
+            let mut path = path_of(drawn, length(metrics.boxed.line));
+            let flat = if flat_left {
+                px(0.)
+            } else {
+                metrics.cell.width
+            };
+            let radii = point(metrics.cell.width, metrics.cell.height / 2.);
+            path.move_to(origin + point(flat, px(0.)));
+            path.arc_to(
+                radii,
+                px(0.),
+                false,
+                flat_left,
+                origin + point(flat, metrics.cell.height),
+            );
+            paint_path(path, origin, color, metrics, window);
+        }
+    }
+}
+
+fn path_of(drawn: Drawn, line: Pixels) -> PathBuilder {
+    match drawn {
+        Drawn::Filled => PathBuilder::fill(),
+        Drawn::Line => PathBuilder::stroke(line),
+    }
+}
+
+/// Only in the cell: half of a line along its edge, or the tip of an angle, would be over the next one.
+fn paint_path(
+    path: PathBuilder,
+    origin: Point<Pixels>,
+    color: Hsla,
+    metrics: Metrics,
+    window: &mut Window,
+) {
+    match path.build() {
+        Ok(path) => {
+            let bounds = Bounds::new(origin, metrics.cell);
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                window.paint_path(path, color);
+            });
+        }
+        Err(error) => log::debug!("a shape of the terminal cannot be drawn: {error:#}"),
     }
 }
 
