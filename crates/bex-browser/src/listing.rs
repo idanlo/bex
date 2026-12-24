@@ -151,6 +151,8 @@ pub(crate) struct Listing {
     pub task: Option<Task<()>>,
     /// These are the results of a search, and not what is in one folder.
     pub tally: Option<Arc<Tally>>,
+    /// S3 has no object below this address. It lists that as an empty folder.
+    pub nothing_there: bool,
 }
 
 impl Listing {
@@ -186,6 +188,7 @@ impl Listing {
             drive_gone: false,
             task: None,
             tally: None,
+            nothing_there: false,
         };
         (listing, wakes)
     }
@@ -219,6 +222,7 @@ impl Listing {
             watch: None,
             task: None,
             tally: Some(tally),
+            nothing_there: false,
         }
     }
 

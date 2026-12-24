@@ -16,7 +16,14 @@ use gpui::{
     Subscription, Window, actions,
 };
 
-use crate::{search::by_folder, shared::Shared, tab::FilesTab, words, work::Then};
+use crate::{
+    objects::{Counting, Stands, holds_any, is_prefix, what_is_at},
+    search::by_folder,
+    shared::Shared,
+    tab::FilesTab,
+    words,
+    work::Then,
+};
 
 actions!(
     rename,
@@ -50,6 +57,16 @@ enum Onward {
     Previous,
 }
 
+/// What was found before folders of S3 are renamed.
+enum Before {
+    /// Nothing has to be asked.
+    Go,
+    /// There are objects in these.
+    Ask(Vec<Source>),
+    /// This new name leads to something.
+    Taken(Name),
+}
+
 /// A name that is being edited.
 pub(crate) struct Renaming {
     pub slot: Slot,
@@ -72,6 +89,48 @@ pub(crate) struct Renaming {
 }
 
 impl Renaming {
+    #[cfg(test)]
+    pub fn is_busy(&self) -> bool {
+        self.busy
+    }
+
+    /// Everything that gets another name, the one with the field first.
+    fn all(&self) -> impl Iterator<Item = &Source> {
+        std::iter::once(&self.item).chain(&self.others)
+    }
+
+    /// What the engine has to do, and which names become which.
+    fn request(&self, name: &Name) -> (Request, Vec<(Name, Name)>) {
+        if self.others.is_empty() {
+            let names = vec![(self.old.clone(), name.clone())];
+            let request = Request::rename(self.item.clone(), name.clone());
+            return (request.on_conflict(OnConflict::Fail), names);
+        }
+        // `Photo (1).jpg`, `Photo (2).jpg`: the stem is what was typed, and every file keeps its own type.
+        let stem = {
+            let text = name.display();
+            text[..stem(&text, self.kind).end].to_owned()
+        };
+        let mut names = Vec::new();
+        let mut items = Vec::new();
+        for (index, item) in self.all().enumerate() {
+            let Some(old) = item.at.file_name() else {
+                continue;
+            };
+            let folder = item.entry.as_ref().is_some_and(|e| e.kind.is_container());
+            let extension = if folder {
+                String::new()
+            } else {
+                old.as_ref().split_for_rename().1.display().into_owned()
+            };
+            let new = Name::from(format!("{stem} ({}){extension}", index + 1).as_str());
+            names.push((old, new.clone()));
+            items.push((item.clone(), new));
+        }
+        let request = Request::rename_many(items).on_conflict(OnConflict::KeepBoth);
+        (request, names)
+    }
+
     fn say(&mut self, problem: Option<SharedString>, cx: &mut Context<FilesTab>) {
         if self.problem != problem {
             self.problem = problem.clone();
@@ -191,10 +250,6 @@ impl FilesTab {
         let (Some(item), Some(at)) = (snapshot.item(slot), snapshot.location_of(slot)) else {
             return;
         };
-        // That is a copy of everything in it, and nobody has said how much it is.
-        if item.kind.is_container() && matches!(at, Location::S3 { .. }) {
-            return;
-        }
         let (old, kind) = (item.name.to_name(), item.kind);
         let item = Source::new(at.clone(), item.to_entry());
         let others = if listing.selection.len() > 1 {
@@ -382,13 +437,7 @@ impl FilesTab {
                     DialogAnswer::Primary => tab.rename_to(name, window, cx),
                     DialogAnswer::Secondary if tab.is_old_name(&kept) => tab.renamed(window, cx),
                     DialogAnswer::Secondary => tab.rename_to(kept, window, cx),
-                    DialogAnswer::Cancel => {
-                        if let Some(renaming) = &mut tab.renaming {
-                            renaming.busy = false;
-                            let field = renaming.field.focus_handle(cx);
-                            window.focus(&field, cx);
-                        }
-                    }
+                    DialogAnswer::Cancel => tab.go_on_editing(window, cx),
                 })
                 .ok();
             });
@@ -406,35 +455,135 @@ impl FilesTab {
             return;
         };
         renaming.busy = true;
-        if renaming.others.is_empty() {
-            let names = vec![(renaming.old.clone(), name.clone())];
-            let request =
-                Request::rename(renaming.item.clone(), name).on_conflict(OnConflict::Fail);
-            return self.start(request, Then::Renamed(names), window, cx);
+        if renaming.all().any(is_prefix) {
+            return self.look_and_rename(name, false, cx);
         }
-        // `Photo (1).jpg`, `Photo (2).jpg`: the stem is what was typed, and every file keeps its own type.
-        let stem = {
-            let text = name.display();
-            text[..stem(&text, renaming.kind).end].to_owned()
+        self.rename_now(name, window, cx);
+    }
+
+    /// Renames folders of S3. Every object in them is copied and then deleted, so what that takes is asked about first,
+    /// unless nothing is in them. `agreed`: that was the answer.
+    fn look_and_rename(&mut self, name: Name, agreed: bool, cx: &mut Context<Self>) {
+        let Some(renaming) = &self.renaming else {
+            return;
         };
-        let all = std::iter::once(&renaming.item).chain(&renaming.others);
-        let mut names = Vec::new();
-        let mut items = Vec::new();
-        for (index, item) in all.enumerate() {
-            let Some(old) = item.at.file_name() else {
-                continue;
-            };
-            let folder = item.entry.as_ref().is_some_and(|e| e.kind.is_container());
-            let extension = if folder {
-                String::new()
+        let folders: Vec<Source> = renaming
+            .all()
+            .filter(|item| is_prefix(item))
+            .cloned()
+            .collect();
+        let item = renaming.item.at.clone();
+        // The engine takes a folder in S3 for one that has to be made, and would put these into one that is there.
+        let targets: Vec<(Name, Location)> = folders
+            .iter()
+            .filter_map(|folder| {
+                let old = folder.at.file_name()?;
+                let mut names = renaming.request(&name).1.into_iter();
+                let (_, new) = names.find(|(from, _)| *from == old)?;
+                let target = folder.at.parent()?.child(&new, Kind::Folder)?;
+                Some((new, target))
+            })
+            .collect();
+        let backends = Shared::of(cx).services.backends.clone();
+        let looked = cx.background_spawn(async move {
+            for (new, target) in targets {
+                if what_is_at(&backends, &target)? != Stands::Nothing {
+                    return Ok(Before::Taken(new));
+                }
+            }
+            let asks = !agreed && holds_any(&backends, &folders)?;
+            Ok(if asks {
+                Before::Ask(folders)
             } else {
-                old.as_ref().split_for_rename().1.display().into_owned()
-            };
-            let new = Name::from(format!("{stem} ({}){extension}", index + 1).as_str());
-            names.push((old, new.clone()));
-            items.push((item.clone(), new));
+                Before::Go
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let looked: Result<Before, bex_core::Error> = looked.await;
+            this.update(cx, |tab, cx| {
+                tab.in_window(cx, move |tab, window, cx| {
+                    // Esc, or another folder: then the name stays.
+                    let still = |renaming: &Renaming| renaming.busy && renaming.item.at == item;
+                    if !tab.renaming.as_ref().is_some_and(still) {
+                        return;
+                    }
+                    match looked {
+                        Ok(Before::Go) if agreed => tab.rename_objects(&name, window, cx),
+                        Ok(Before::Go) => tab.rename_now(name, window, cx),
+                        Ok(Before::Ask(folders)) => {
+                            tab.ask_about_objects(name, folders, window, cx)
+                        }
+                        Ok(Before::Taken(new)) => {
+                            let error = words::name_taken(&new.display(), Kind::Folder);
+                            tab.name_error(error, window, cx);
+                        }
+                        Err(error) => {
+                            log::warn!("can't look before renaming: {error}");
+                            let error = "S3 doesn't answer, so the name stays. Try again.";
+                            tab.name_error(error.into(), window, cx);
+                        }
+                    }
+                });
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn ask_about_objects(
+        &mut self,
+        name: Name,
+        folders: Vec<Source>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title = match folders.len() {
+            1 => "Rename this folder?",
+            _ => "Rename these folders?",
+        };
+        let services = Shared::of(cx).services.clone();
+        let (backends, format) = (services.backends, services.platform.format);
+        let counting =
+            cx.new(|cx| Counting::new(backends, folders, format, words::renames_objects, cx));
+        let ready = counting.clone();
+        let tab = cx.weak_entity();
+        let dialog = Dialog::new("rename", title, "Rename")
+            .content(counting)
+            .ready_when(move |cx| ready.read(cx).is_over())
+            .for_tab(cx.entity_id())
+            .on_answer(move |answer, window, cx| {
+                tab.update(cx, |tab, cx| match answer {
+                    DialogAnswer::Primary => tab.look_and_rename(name, true, cx),
+                    _ => tab.go_on_editing(window, cx),
+                })
+                .ok();
+            });
+        show_dialog(dialog, window, cx);
+    }
+
+    /// Starts copying a folder to its new name. That can take a while, and the operations show how far it is, so the
+    /// list is free for other things.
+    fn rename_objects(&mut self, name: &Name, window: &mut Window, cx: &mut Context<Self>) {
+        let request = self.renaming.as_ref().map(|r| r.request(name));
+        self.end_rename(window, cx);
+        if let Some((request, _)) = request {
+            self.start(request, Then::Select, window, cx);
         }
-        let request = Request::rename_many(items).on_conflict(OnConflict::KeepBoth);
+    }
+
+    /// The question about the name was answered with Cancel.
+    fn go_on_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(renaming) = &mut self.renaming {
+            renaming.busy = false;
+            let field = renaming.field.focus_handle(cx);
+            window.focus(&field, cx);
+        }
+    }
+
+    fn rename_now(&mut self, name: Name, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((request, names)) = self.renaming.as_ref().map(|r| r.request(&name)) else {
+            return;
+        };
         self.start(request, Then::Renamed(names), window, cx);
     }
 

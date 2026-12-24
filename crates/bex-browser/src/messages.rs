@@ -122,6 +122,13 @@ pub(crate) fn message(
         return Some(crate::search::nothing_found(listing, search));
     }
     Some(match snapshot.hidden() {
+        0 if listing.nothing_there => Message {
+            more: Some("Check the address. What you upload here makes the folder.".into()),
+            ..Message::new(
+                format!("There's nothing in S3 at “{}”.", listing.location().title()),
+                &[],
+            )
+        },
         0 => Message::new("This folder is empty.", &[]),
         1 => Message::new("This folder has 1 hidden item.", &[Answer::ShowHidden]),
         hidden => Message::new(

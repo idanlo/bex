@@ -28,6 +28,7 @@ use gpui::{
 use crate::{Ahead, BrowserServices, FilesTab, listing::Listing};
 
 mod archives;
+mod objects;
 mod places;
 
 struct Fixture {
@@ -61,6 +62,8 @@ impl Fixture {
         let backends = Backends::new();
         let shared: Arc<dyn bex_core::backend::Backend> = Arc::new(disk.clone());
         backends.register(Scheme::Local, move |_, _| Ok(shared.clone()));
+        let bucket: Arc<dyn bex_core::backend::Backend> = Arc::new(objects::Bucket(disk.clone()));
+        backends.register(Scheme::S3, move |_, _| Ok(bucket.clone()));
         let archives = Archives::new(platform.places.clone());
         archives.register(&backends);
         let ops = bex_ops::Engine::new(bex_ops::Setup::new(backends.clone(), &platform, None));

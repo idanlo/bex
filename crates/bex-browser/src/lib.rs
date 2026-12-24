@@ -47,6 +47,7 @@ mod messages;
 mod mouse;
 mod nav;
 mod network;
+mod objects;
 mod places;
 mod questions;
 mod rename;
