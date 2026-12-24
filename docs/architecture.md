@@ -216,8 +216,8 @@ error, and the others are simple stand-ins; the first page of the crate says wha
 
 COM threads are Bex's own and named: `bex-shell` for icons and names, `bex-shell-far` for icons of items on network
 drives, two `bex-thumbs` and two `bex-thumbs-far` in the same way, one `bex-menu` per context menu, one `bex-open` per
-file that is opened or whose properties are shown, one `bex-fileop-shell` per use of the Recycle Bin. A slow program that extends the shell can so hold up only
-its own request.
+file that is opened or whose properties are shown, one `bex-fileop-shell` per use of the Recycle Bin. A slow program that
+extends the shell can so hold up only its own request.
 
 `DoDragDrop` has to run on the main thread and has a message loop of its own. It is started from a posted window
 message, as `DragDrop::start_drag` does. Neither an entity update nor a spawned task may start it: from a task it stops
