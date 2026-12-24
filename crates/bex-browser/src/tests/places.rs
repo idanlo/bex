@@ -312,6 +312,41 @@ fn a_share_that_goes_away_takes_its_rows_along(cx: &mut TestAppContext) {
     nothing(&mut f);
 }
 
+/// The scroll bars go with the rows.
+#[gpui::test]
+fn a_message_has_no_scroll_bar(cx: &mut TestAppContext) {
+    let photos = r"E:\photos";
+    let (mut f, watching, drives) = world(cx, photos, "CE", false, |disk| {
+        for number in 0..200 {
+            disk.add_file(&at(&format!(r"E:\photos\{number}.jpg")), vec![]);
+        }
+    });
+    assert!(f.shows("files.scroll"));
+    f.disk.refuse(&at(photos), Some(ErrorKind::NotFound));
+    watching.tell(photos, WatchEvent::Gone);
+    drives.set("C");
+    f.until_message("USB Drive (E:) was removed.");
+    f.settle();
+    assert!(!f.shows("files.scroll"));
+    f.disk.refuse(&at(photos), None);
+    drives.set("CE");
+    f.until("the photos are back", |tab| {
+        tab.listing
+            .as_ref()
+            .is_some_and(|listing| listing.snapshot.len() == 200)
+    });
+    assert!(f.shows("files.scroll"));
+    // Everything in it is deleted.
+    for number in 0..200 {
+        let photo = at(&format!(r"E:\photos\{number}.jpg"));
+        f.disk.delete(&photo).expect("deleted");
+    }
+    watching.tell(photos, WatchEvent::Changed(vec![Notice::Rescan]));
+    f.until_message("This folder is empty.");
+    f.settle();
+    assert!(!f.shows("files.scroll"));
+}
+
 #[gpui::test]
 fn what_is_gone_is_named(cx: &mut TestAppContext) {
     let (mut f, ..) = world(cx, r"C:\work", "CN", false, small);
