@@ -329,6 +329,9 @@ async fn the_examples_with_tabs_work(cx: &mut TestAppContext) {
         let logs = Location::parse("s3://logs/").unwrap();
         assert_eq!(why_not(&Error::unsupported(), &logs, cx), None);
     });
+
+    // These only have to compile here: the crates they call test what happens.
+    let _ = (largest_first, dropped, started, let_go, quick_look);
 }
 
 /// Every block of the guide that names this file is in it, word for word.
