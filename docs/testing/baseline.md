@@ -45,6 +45,22 @@ Settings cost nothing: a thread has read them 0.2 to 2.3 ms after `main`, long b
 The target of 150 ms was met by 3 of 13 starts, and the first rows of a folder are not in it yet. The part that is ours is
 the smaller one. Measure on a quiet Mac, and on a PC, before working on it.
 
+### With an empty file cache
+
+What a start costs once after the PC was turned on. The whole app on `C:\Windows\System32`, ARM64, five starts of each
+build in turn, the VM's standby list emptied before every one, on 24 December with a busy Mac:
+
+| First frame, median | Before (`de30023`) | The drives and icons wait for the first frame |
+| --- | --- | --- |
+| Lane 6, 13:08, with switches in one build | 1,839 ms (1,387 to 2,114) | **844 ms** (762 to 1,383) |
+| Lane 3, 13:32, the final build | 2,081 ms (1,612 to 2,893) | **977 ms** (904 to 1,237) |
+| Lane 3, 13:34, warm, 16 starts | 229 ms (113 to 953) | 176 ms (115 to 1,530) |
+
+On a quieter Mac the earlier build took 721 to 796 ms, so compare the columns and not the days. The target of 150 ms is
+still missed by a cold start. Two other ideas were measured in the same visits and did not move the number by more than
+the spread: reading `bex.exe` ahead with `PrefetchVirtualMemory`, alone or with all its libraries, and loading nine
+libraries (`winhttp`, `urlmon`, `crypt32`, ...) only when they are used.
+
 ## Listing a folder
 
 `C:\BexTest\many-100k`, 100,000 files with mixed names, in natural order, through `DirEngine`, without a window. The folder
