@@ -29,7 +29,9 @@ mod services;
 mod tabs;
 
 use std::{
+    cell::OnceCell,
     path::Path,
+    rc::Rc,
     sync::{Arc, OnceLock},
     time::Duration,
 };
@@ -80,6 +82,9 @@ fn main() {
     // The disk is asked while GPUI starts, and the main thread does not wait for either.
     let (journal, cache) = (folder.journal(), folder.cache());
     let (files, kept) = read_files(folder);
+    // For the end: parts of cancelled uploads are still being removed from their servers then.
+    let s3 = Rc::<OnceCell<bex_s3::S3>>::default();
+    let used = s3.clone();
 
     let application = match application() {
         Ok(application) => application,
@@ -103,6 +108,7 @@ fn main() {
                 let files = files.await.unwrap_or_default();
                 cx.update(|cx| {
                     let services = Services::new(platform, files.connections, journal);
+                    used.set(services.s3.clone()).ok();
                     init_saved(files.saved, cx);
                     apply_variables(cx);
                     if gallery {
@@ -124,6 +130,12 @@ fn main() {
         files.views.flush();
     }
     bex_terminal_ui::wait_for_shells(Duration::from_secs(2));
+    if s3
+        .get()
+        .is_some_and(|s3| !s3.settle(Duration::from_secs(2)))
+    {
+        log::warn!("parts of cancelled uploads stay on their S3 servers");
+    }
     log::info!("Bex is done");
     logger::flush();
 }
