@@ -1,8 +1,11 @@
 //! Drives that come and go, folders that return, and Home.
 
+use std::collections::HashMap;
+
 use bex_core::{Location, dir::Notice, error::Result, path::LocalPath};
 use bex_platform::{
-    Changed, Drive, DriveKind, KnownFolder, Places, Registration, VolumeInfo, WatchEvent, Watcher,
+    Changed, Drive, DriveKind, KnownFolder, OutsidePins, PinSource, PinsVersion, Places,
+    Registration, Reply, VolumeInfo, WatchEvent, Watcher,
 };
 use parking_lot::Mutex;
 
@@ -69,6 +72,8 @@ impl Watching {
 pub(super) struct Drives {
     letters: Arc<Mutex<Vec<char>>>,
     changed: Arc<Mutex<Option<Changed>>>,
+    /// What File Explorer and Clover say. Neither is there without it.
+    pub(super) outside: Arc<Mutex<HashMap<PinSource, Result<OutsidePins>>>>,
 }
 
 impl Drives {
@@ -108,6 +113,16 @@ impl Places for Drives {
     fn on_drives_changed(&self, changed: Changed) -> Result<Registration> {
         *self.changed.lock() = Some(changed);
         Ok(Registration::new(|| {}))
+    }
+
+    fn outside_pins(
+        &self,
+        of: PinSource,
+        _: Option<PinsVersion>,
+        reply: Reply<Option<OutsidePins>>,
+    ) {
+        let pins = self.outside.lock().get(&of).cloned();
+        reply(pins.unwrap_or(Err(ErrorKind::NotFound.into())).map(Some));
     }
 }
 
@@ -175,7 +190,7 @@ impl Fixture {
         })
     }
 
-    fn press(&mut self, id: &'static str, button: MouseButton) {
+    pub(super) fn press(&mut self, id: &'static str, button: MouseButton) {
         let bounds = self.cx.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
         self.cx
             .simulate_mouse_down(bounds.center(), button, Modifiers::none());
@@ -185,7 +200,7 @@ impl Fixture {
         self.settle();
     }
 
-    fn shows(&mut self, id: &'static str) -> bool {
+    pub(super) fn shows(&mut self, id: &'static str) -> bool {
         self.cx.debug_bounds(id).is_some()
     }
 }

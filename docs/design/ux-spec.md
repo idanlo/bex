@@ -341,7 +341,7 @@ If two folder tabs have the same title, each adds its parent: "logs (site-a)", "
 | Section | Contains |
 | --- | --- |
 | Home | One item, no header |
-| Pinned | What Explorer calls Quick access. Starts with Desktop, Downloads, Documents, Pictures |
+| Pinned | What Explorer calls Quick access. Starts with Desktop, Downloads, Documents, Pictures. Then the folders pinned in File Explorer, then Clover's bookmarks: see [below](#pins-of-file-explorer-and-clover) |
 | This PC | Drives, with free space and a meter. Network drives and removable drives too |
 | S3 | Saved locations, then "Add S3 location…", which is always last |
 | Network | Computers, looked up only when opened |
@@ -349,7 +349,7 @@ If two folder tabs have the same title, each adds its parent: "logs (site-a)", "
 - A click opens in the current tab. The chevron only expands. Children are read when a node opens.
 - The highlighted item is the deepest one that contains the current folder. It never opens nodes by itself: Ctrl+Shift+E does.
 - **Pin:** "Pin to navigation pane" in a folder's menu, or drag into the section. **Unpin:** in its menu. **Reorder:** drag, with a 2 px accent line showing the place.
-- A pinned folder that is gone stays, greyed. Clicking it says "“Vendor drops” isn't available." with "Unpin" and "Try again".
+- A pinned folder that is gone stays, greyed. Clicking it says "“Vendor drops” isn't available." with "Unpin" and "Try again". Bex looks for those on the disks of this PC when it starts and when its window comes to the front. It never looks for one on another computer by itself: that turns grey when somebody opens it and it doesn't answer, and is normal again when it does.
 - Drives show "71 GB free". From 90% used, the meter is red. A drive that hasn't answered within a second shows its name only, and never blocks the rest.
 - Network drives that Windows remembers but has not connected show "Not connected" there. Opening one connects it.
 - Free space updates every 30 seconds while the window is active, and after each operation.
@@ -365,6 +365,19 @@ If two folder tabs have the same title, each adds its parent: "logs (site-a)", "
 | Network computer | Open in new tab · Copy as path |
 
 Removing an S3 location asks: "Remove “backups-prod” from Bex? The bucket and its files stay as they are." with "Remove" and "Cancel".
+
+### Pins of File Explorer and Clover
+
+People who come to Bex have their folders pinned in File Explorer, or bookmarked in Clover, an add-on that gives File Explorer tabs and a bookmarks bar. Bex shows both from the first start, without a button or an import.
+
+- **One way, and read-only.** Bex never writes to Explorer's pins or to a file of Clover. Pinning back into Explorer is a later step.
+- **One list:** Bex's own pins, then Explorer's in Explorer's order, then Clover's in Clover's order. The same folder is shown once, where it comes first. Upper and lower case, `/` and `\`, and a separator at the end make no difference. A drive letter and the share behind it count as two places, as in Explorer.
+- **Only folders.** Explorer's "frequent" folders, libraries, the Recycle Bin, searches, files, archives, web pages, and `shell:` and `javascript:` addresses are left out without a word.
+- **Clover's bookmark folders** are rows in the section, closed at first. One within another is a row of its own with both names, "Customers › Acme", so nothing is more than one level down. A bookmark keeps the name it has in Clover. On Home and in the command palette there are no groups.
+- **Where one comes from** is the second line of its tooltip: "Pinned in File Explorer" or "Bookmarked in Clover". The first is its path. A screen reader says it after the name.
+- **Unpin** hides one of these in Bex only, for good, and leaves it where it is. The status bar says so for 8 seconds: "“Team” is hidden in Bex only. It stays pinned in File Explorer." or "It stays in Clover's bookmarks." The same goes for a folder of Bex's own that Explorer or Clover has too. "Pin to navigation pane" brings it back as Bex's own, and Settings brings back all of them.
+- **Changes** outside show when Bex's window comes to the front. There is no timer, and nothing is read before the first frame.
+- A list that can't be read, because the file is in use, damaged or larger than 4 MB, changes nothing: Bex goes on with what it knew, writes a line in its log and tries again the next time.
 
 ## 9. Command bar
 
@@ -744,6 +757,9 @@ A tab, opened with "Settings" in See more or the palette. Every change applies a
 | | Protected system files | Off | "Windows needs these. Turn this on only if you know why." |
 | | Folder sizes | On | "Bex counts folders in view when the disk is idle." |
 | | Ask before moving items to the Recycle Bin | Off | "Deleting permanently always asks." |
+| | Show folders pinned in File Explorer | On | "Bex only reads them. Unpinning one in Bex leaves it in File Explorer." |
+| | Show Clover bookmarks, only where Clover's data is found | On | "The bookmarks that are folders. Bex never changes them." |
+| | Hidden pinned folders, only while there are some, with "Show again" | | "2 folders that you unpinned in Bex are still kept by File Explorer or Clover." |
 | Startup | Open new tabs to | Home · This PC · A folder… · Same as current tab | |
 | | Reopen tabs from last time | On | |
 | | Open folders from other apps in Bex | Off | "File Explorer stays available with Win+E." |
@@ -863,7 +879,9 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `nav.scrollbar` | "Vertical scroll bar", only while there is something to scroll | `ScrollBar` | ScrollBar |
 | `nav.splitter`, `tabs.splitter`, `preview.splitter` | "Resize navigation pane", and so on. Value: the width | `Splitter` | Separator |
 | `nav.pinned`, `nav.thispc`, `nav.s3`, `nav.network` | "Pinned", "This PC", "S3", "Network" | `TreeItem`, expanded | TreeItem |
-| `nav.pinned:Downloads` | "Downloads" | `TreeItem`, selected | TreeItem |
+| `nav.pinned:Downloads` | "Downloads". One from outside: "Team, pinned in File Explorer" or "Team, bookmarked in Clover". Description: its path | `TreeItem`, selected | TreeItem |
+| `nav.pinned:\\files02\team` | The second pin with a name that is there already has its path in the id | `TreeItem`, selected | TreeItem |
+| `nav.pinned.group:Customers` | "Customers, bookmark folder in Clover" | `TreeItem`, expanded | TreeItem |
 | `nav.drive:C` | "Local Disk (C:)". Description: "71 GB free of 476 GB, 85% used" | `TreeItem`, selected, expanded | TreeItem |
 | `nav.s3:backups-prod` | "backups-prod" | `TreeItem` | TreeItem |
 | `nav.s3.add` | "Add S3 location" | `TreeItem` | TreeItem |
@@ -938,6 +956,8 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `palette`, `palette.input`, `palette.row:0` | "Command palette", "Type a command or folder", the row's text | `Dialog`, `TextInput`, `ListItem` | Window, Edit, ListItem |
 | `settings.nav:appearance` | "Appearance" | `ListItem`, selected | ListItem |
 | `settings.theme`, `.rowheight`, `.animation`, `.newtab`, `.shell` | The setting's name | `ComboBox` | ComboBox |
+| `settings.explorerpins`, `.cloverbookmarks` | The setting's name | `Switch`, toggled | Button |
+| `settings.hiddenpins.show` | "Show again" | `Button` | Button |
 | `settings.extensions`, `.hidden`, `.foldersizes`, `.confirmdelete`, `.restore` | The setting's name | `Switch`, toggled | Button |
 | `settings.tabs.top`, `settings.tabs.side` | "Along the top", "Down the side" | `RadioButton` | RadioButton |
 

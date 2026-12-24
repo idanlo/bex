@@ -92,6 +92,8 @@ enum Answer {
 enum Not {
     There,
     AFolder,
+    /// On another computer, when somebody opened it.
+    Answering,
 }
 
 /// One for the process. Observe it to follow.
@@ -110,6 +112,8 @@ pub(crate) struct Places {
     /// Pins that lead to no folder, by [`Location::folder_key`]: seen on a disk of this PC, or when one was opened.
     wrong: HashMap<String, Not>,
     looking: Option<Task<()>>,
+    /// There has been a first frame.
+    is_drawn: bool,
     /// Physical pixels in one of ours, as far as is known here: these icons are shared by all windows.
     scale: f32,
     /// The icons at the last redraw, to know when one has arrived.
@@ -169,6 +173,7 @@ impl Places {
             outside: [PinSource::Explorer, PinSource::Clover].map(Outside::new),
             wrong: HashMap::new(),
             looking: None,
+            is_drawn: false,
             scale: 1.,
             shown: Vec::new(),
             answers,
@@ -224,16 +229,8 @@ impl Places {
                         same.unwrap_or_else(|| self.describe(drive, None, cx))
                     })
                     .collect();
-                // A server that was off may answer now. What is on this PC is looked at again below.
-                let far = |key: &String| {
-                    !self
-                        .pinned
-                        .iter()
-                        .any(|pin| pin.location.folder_key() == *key && self.is_here(&pin.location))
-                };
-                let far: HashSet<String> =
-                    self.wrong.keys().filter(|key| far(key)).cloned().collect();
-                self.wrong.retain(|key, _| !far.contains(key));
+                // It may do so now.
+                self.wrong.retain(|_, not| *not != Not::Answering);
                 self.pins_changed(cx);
                 self.measure();
                 self.look_outside(cx);
@@ -425,11 +422,20 @@ impl Places {
         clover.is_some_and(|clover| clover.is_there)
     }
 
+    /// A window shows its first frame. What Explorer and Clover have waits for it: asking loads parts of the shell, and
+    /// the main thread has its own to load before.
+    pub fn first_frame(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::replace(&mut self.is_drawn, true) {
+            self.look_outside(cx);
+        }
+    }
+
     /// Asks File Explorer and Clover for their pins, if there is anything new, and whether the pinned folders are still
-    /// there: when the drives are known, and when a window comes to the front. There is no timer for it.
+    /// there: when the first frame has been drawn and the drives are known, and whenever a window comes to the front. There
+    /// is no timer for it.
     pub fn look_outside(&mut self, cx: &mut Context<Self>) {
-        if self.arrivals == 0 {
-            return; // The first window is still being made.
+        if self.arrivals == 0 || !self.is_drawn {
+            return;
         }
         let explorer_pins = self.services.settings.get().explorer_pins;
         for outside in &mut self.outside {
@@ -534,7 +540,11 @@ impl Places {
             if is_there {
                 self.wrong.remove(&key);
             } else {
-                self.wrong.insert(key, Not::There);
+                let not = match self.is_here(location) {
+                    true => Not::There,
+                    false => Not::Answering,
+                };
+                self.wrong.insert(key, not);
             }
             self.pins_changed(cx);
             cx.notify();

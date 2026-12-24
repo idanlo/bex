@@ -197,6 +197,10 @@ pub(crate) fn register(cx: &mut App) {
     );
     cx.observe_new::<Workbench>(|_, window, cx| {
         let Some(window) = window else { return };
+        window.on_next_frame(|_, cx| {
+            let places = Shared::of(cx).places.clone();
+            places.update(cx, |places, cx| places.first_frame(cx));
+        });
         cx.observe_window_activation(window, |_, window, cx| {
             if window.is_window_active() {
                 let places = Shared::of(cx).places.clone();
