@@ -200,7 +200,7 @@ impl SettingRow {
         self
     }
 
-    /// Whether every one of these words, in lower case, is somewhere in it.
+    /// Whether every one of these words, in lower case, is the start of a word in it: "tab" is not in "comfortable".
     pub(super) fn matches(&self, section: SettingsSection, words: &[String]) -> bool {
         let mut text = format!("{} {}", section.name(), self.name);
         if let Some(explanation) = &self.explanation {
@@ -218,7 +218,14 @@ impl SettingRow {
             _ => {}
         }
         let text = text.to_lowercase();
-        words.iter().all(|word| text.contains(word))
+        let starts_word = |at: usize| {
+            let before = text[..at].chars().next_back();
+            before.is_none_or(|before| !before.is_alphanumeric())
+        };
+        words.iter().all(|word| {
+            let mut places = text.match_indices(word.as_str());
+            places.any(|(at, _)| starts_word(at))
+        })
     }
 }
 

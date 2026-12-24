@@ -161,6 +161,13 @@ fn the_search_box_filters_the_settings(cx: &mut TestAppContext) {
     assert!(fixture.shown("settings.theme"));
     assert!(!fixture.shown("settings.animation"));
     assert!(!fixture.shown("settings.nav:about"));
+    fixture.keys("ctrl-a");
+    fixture.type_text("tab");
+    assert!(fixture.shown("settings.newtab"));
+    assert!(
+        !fixture.shown("settings.rowheight"),
+        "it is not comfortable"
+    );
     fixture.type_text("xyz");
     assert!(fixture.shown("settings.empty"));
     fixture.keys("escape");

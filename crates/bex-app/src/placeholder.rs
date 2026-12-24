@@ -15,7 +15,8 @@ use bex_workbench::{
     Address, Availability, BarItem, BarMenu, Command, CommandBarLayout, CommandScope, Crumb,
     Dialog, DialogAnswer, History, HistoryEntry, MenuEntry, MenuItem, MenuItemKind, MenuOptions,
     NavNode, NavSection, NavigateTo, Navigation, NewTabEntry, OpenIn, OverlayOptions, Placement,
-    SelectedItem, StatusText, TabEvent, TabItem, TabKind, TabRequest, TabSelection, Workbench,
+    SearchScope, SearchState, SelectedItem, StatusText, TabEvent, TabItem, TabKind, TabRequest,
+    TabSelection, Workbench,
     actions::{MoveInList, ShowContextMenu},
     context, nav_key, register_command, register_nav_section, register_tab_kind, set_default_tab,
     show_dialog, show_menu, show_overlay,
@@ -261,6 +262,8 @@ struct PlaceholderTab {
     /// Whether the made-up item is selected.
     selected: bool,
     searched: Option<SharedString>,
+    search: SearchState,
+    searching: Option<Task<()>>,
     row_bounds: BoundsProbe,
     workbench: WeakEntity<Workbench>,
     focus_handle: FocusHandle,
@@ -281,6 +284,8 @@ impl PlaceholderTab {
             current: 0,
             selected: false,
             searched: None,
+            search: SearchState::default(),
+            searching: None,
             row_bounds: BoundsProbe::new(),
             workbench,
             focus_handle: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -318,7 +323,7 @@ impl PlaceholderTab {
         }
         self.current = step;
         self.selected = false;
-        self.searched = None;
+        self.search_for(None, cx);
         for event in [
             TabEvent::Title,
             TabEvent::Location,
@@ -327,6 +332,33 @@ impl PlaceholderTab {
         ] {
             cx.emit(event);
         }
+        cx.notify();
+    }
+
+    /// Finds more and more for a second, as a search on a slow share does.
+    fn search_for(&mut self, query: Option<SharedString>, cx: &mut Context<Self>) {
+        self.search.found = query.as_ref().map(|_| 0);
+        self.search.running = query.is_some();
+        self.searching = query.as_ref().map(|_| {
+            cx.spawn(async move |tab, cx| {
+                for step in 1..=10 {
+                    let pause = std::time::Duration::from_millis(100);
+                    cx.background_executor().timer(pause).await;
+                    let updated = tab.update(cx, |tab, cx| {
+                        tab.search.found = Some(step * 1214 / 10);
+                        tab.search.running = step < 10;
+                        cx.emit(TabEvent::Search);
+                        cx.emit(TabEvent::Status);
+                    });
+                    if updated.is_err() {
+                        return;
+                    }
+                }
+            })
+        });
+        self.searched = query;
+        cx.emit(TabEvent::Search);
+        cx.emit(TabEvent::Status);
         cx.notify();
     }
 
@@ -667,10 +699,11 @@ impl TabItem for PlaceholderTab {
     }
 
     fn status(&self, _: &App) -> Vec<StatusText> {
-        let mut texts = vec![StatusText {
+        let count = self.search.status().unwrap_or_else(|| StatusText {
             id: "count".into(),
             text: format!("{} items", self.place().items).into(),
-        }];
+        });
+        let mut texts = vec![count];
         if self.selected {
             texts.push(StatusText {
                 id: "selection".into(),
@@ -697,8 +730,23 @@ impl TabItem for PlaceholderTab {
     }
 
     fn search(&mut self, query: Option<&str>, _: &mut Window, cx: &mut Context<Self>) {
-        self.searched = query.map(|query| query.to_owned().into());
-        cx.notify();
+        self.search_for(query.map(|query| query.to_owned().into()), cx);
+    }
+
+    fn search_state(&self, _: &App) -> SearchState {
+        SearchState {
+            scopes: vec![
+                SearchScope::Subfolders,
+                SearchScope::ThisFolder,
+                SearchScope::ThisPc,
+            ],
+            ..self.search.clone()
+        }
+    }
+
+    fn set_search_scope(&mut self, scope: SearchScope, _: &mut Window, cx: &mut Context<Self>) {
+        self.search.scope = scope;
+        self.search_for(self.searched.clone(), cx);
     }
 
     fn save_state(&self, _: &App) -> Option<Value> {
