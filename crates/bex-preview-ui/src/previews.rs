@@ -32,6 +32,9 @@ use crate::{
 
 /// Everything is given back this long after nobody has looked at a preview.
 const RELEASE_AFTER: Duration = Duration::from_secs(60);
+/// The preview of the item before stays no longer than this, also while a key is held. After that the name above it would
+/// claim that it is of another file.
+const OUTDATED: Duration = Duration::from_millis(150);
 /// More selected items than this are only counted: listing them takes time on every key press.
 const MOST_SUMMED: usize = 5_000;
 
@@ -394,13 +397,14 @@ impl Previews {
         self.stages.get(&self.leader())?.upgrade()
     }
 
-    /// The box that a picture has in one place, in device pixels.
-    pub(crate) fn set_box(&mut self, place: Place, px: (u16, u16)) {
+    /// The box that a picture has in one place, in device pixels. Returns whether it is another one than before.
+    pub(crate) fn set_box(&mut self, place: Place, px: (u16, u16)) -> bool {
         let before = self.boxes.insert(place, px);
         if before != Some(px) && self.leader() == place {
             // Until now it was a guess. After that the size changes while an edge is dragged.
             self.resize(before.is_none());
         }
+        before != Some(px)
     }
 
     pub(crate) fn box_of(&self, place: Place) -> (u16, u16) {
@@ -632,7 +636,7 @@ impl Previews {
 
     pub(crate) fn view(&self) -> View<'_, Pic> {
         match &self.session {
-            Some(session) => session.view(),
+            Some(session) => without_outdated(session.view()),
             None => View {
                 item: None,
                 preview: None,
@@ -707,6 +711,12 @@ impl Previews {
         facts
     }
 
+    /// The file whose content is shown, if it is on a disk.
+    #[cfg(windows)]
+    pub(crate) fn shown_file(&self) -> Option<&bex_core::LocalPath> {
+        self.view().preview_of?.location.local()
+    }
+
     /// What kind of content there is now.
     pub(crate) fn kind(&self) -> Kind {
         kind_of_preview(self.view().preview)
@@ -755,6 +765,22 @@ impl Previews {
             }),
         );
         None
+    }
+}
+
+/// Leaves out a preview that is of an item from before and has been for too long. The icon of the file stands there
+/// instead, until something of its own comes.
+fn without_outdated<P>(view: View<'_, P>) -> View<'_, P> {
+    if view.outdated.is_none_or(|since| since <= OUTDATED) {
+        return view;
+    }
+    View {
+        preview: None,
+        preview_of: None,
+        outdated: None,
+        facts: &[],
+        state: State::Waiting,
+        ..view
     }
 }
 

@@ -9,10 +9,12 @@
 //! A page in Downloads is hostile until proven otherwise, and Bex opens no connection that nobody asked for. So:
 //!
 //! - The page is not loaded from the disk but handed over at a made-up address, [`ORIGIN`]. Every request the page makes
-//!   comes to [`answer`], which has the page itself and nothing else. The rest gets a 403 before it leaves the process.
-//! - The page comes with a content security policy that allows inline styles and pictures inside the page, and no more.
-//! - Scripts are off. New windows, downloads, permissions, passwords and other programs' links are refused, and so is
-//!   every navigation away from the page.
+//!   comes to [`answer`], which has the page itself, and then to [`beside`], which has the style sheets, pictures and
+//!   fonts in the folder of the page. The rest gets a 403 before it leaves the process.
+//! - The page comes with a content security policy that allows those and what is inside the page, and no more.
+//! - Scripts are off. New windows, downloads, permissions, passwords and other programs' links are refused.
+//! - The page is navigated to once, by us. A link, a form or a refresh that would load anything is refused, also when it is
+//!   the page's own address: a page that refreshes itself every moment would keep a core busy.
 //! - The browser is started without a proxy, with a name resolver that finds nothing, and without its own errands: updates of
 //!   components, SmartScreen, experiments, crash reports.
 
@@ -26,6 +28,8 @@ use std::{
         mpsc,
     },
 };
+
+use super::beside;
 
 use crate::web::{Said, Spot};
 use webview2_com::{
@@ -48,7 +52,7 @@ use windows::Win32::{
         LibraryLoader::GetModuleHandleW,
     },
     UI::{
-        Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE},
+        Input::KeyboardAndMouse::{GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE},
         Shell::SHCreateMemStream,
         WindowsAndMessaging::*,
     },
@@ -62,8 +66,8 @@ const ORDERS: u32 = WM_APP + 1;
 /// Larger files are shown as text, which the engine does before it comes to this.
 const LARGEST: u64 = 64 * 1024 * 1024;
 
-const POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; \
-     media-src data:; form-action 'none'; base-uri 'none'; frame-src 'none'";
+const POLICY: &str = "default-src 'none'; style-src 'unsafe-inline' 'self'; img-src data: 'self'; \
+     font-src data: 'self'; media-src data:; form-action 'none'; base-uri 'none'; frame-src 'none'";
 
 /// Everything that a browser does on its own over the network, switched off. The resolver is the last net: a request
 /// that all the rest has missed finds no address.
@@ -161,6 +165,10 @@ struct Web {
     page: Option<Page>,
     place: Option<Spot>,
     visible: bool,
+    /// `Navigate` was called and the browser has not asked about it yet.
+    expected: bool,
+    /// The navigation that brings the wanted page. What is said about any other is not about it.
+    navigation: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -172,6 +180,12 @@ struct Page {
 impl Page {
     fn address(&self) -> String {
         format!("{ORIGIN}{}", self.number)
+    }
+
+    /// Whether this only goes to another place in the page.
+    fn is_within(&self, address: &str) -> bool {
+        let rest = address.strip_prefix(&self.address());
+        rest.is_some_and(|rest| rest.starts_with('#'))
     }
 }
 
@@ -227,6 +241,8 @@ fn run(owner: isize, told: &AtomicIsize, orders: mpsc::Receiver<Order>, say: Say
             page: None,
             place: None,
             visible: false,
+            expected: false,
+            navigation: None,
         }));
         WEB.set(Some(web.clone()));
         told.store(host.0 as isize, Ordering::SeqCst);
@@ -238,6 +254,7 @@ fn run(owner: isize, told: &AtomicIsize, orders: mpsc::Receiver<Order>, say: Say
         }
         told.store(0, Ordering::SeqCst);
         WEB.set(None);
+        beside::end();
         let state = std::mem::replace(&mut web.borrow_mut().state, State::Off);
         if let State::On(controller, _) = state {
             controller.Close().ok();
@@ -275,11 +292,35 @@ unsafe extern "system" fn window_procedure(
             }
             LRESULT(0)
         }
+        beside::READ => {
+            beside::answer();
+            LRESULT(0)
+        }
+        WM_WINDOWPOSCHANGING => {
+            // SAFETY: with this message comes a `WINDOWPOS`.
+            let flags = unsafe { (*(l.0 as *const WINDOWPOS)).flags };
+            if flags.contains(SWP_HIDEWINDOW) {
+                return_keyboard(window);
+            }
+            unsafe { DefWindowProcW(window, message, w, l) }
+        }
         WM_DESTROY => {
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(window, message, w, l) },
+    }
+}
+
+/// The page goes away. If it has the keyboard, Bex gets it back: Windows would leave it with a window that nobody sees.
+fn return_keyboard(host: HWND) {
+    // SAFETY: calls with handles that are valid or make them fail. The threads of a window and its child share the keyboard,
+    // so this knows the focus of the browser's own window too.
+    unsafe {
+        let has = GetFocus();
+        if !has.is_invalid() && (has == host || IsChild(host, has).as_bool()) {
+            SetFocus(GetParent(host).ok()).ok();
+        }
     }
 }
 
@@ -445,6 +486,23 @@ fn answer(page: Option<&Page>, address: &str) -> Option<Rc<[u8]>> {
         .map(|page| page.bytes.clone())
 }
 
+/// Asks [`beside`] for what is not the page itself. Returns `false` if the page can't have it.
+fn from_folder(
+    web: &Rc<RefCell<Web>>,
+    args: &ICoreWebView2WebResourceRequestedEventArgs,
+    makes: &ICoreWebView2Environment,
+    address: &str,
+) -> Result<bool> {
+    let Some(rest) = address.strip_prefix(ORIGIN) else {
+        return Ok(false);
+    };
+    let (owner, host) = {
+        let web = web.borrow();
+        (web.owner, web.host)
+    };
+    beside::take(args, makes, rest, owner, host)
+}
+
 fn lock_down(
     web: &Rc<RefCell<Web>>,
     environment: &ICoreWebView2Environment,
@@ -499,6 +557,7 @@ fn lock_down(
                         );
                         makes.CreateWebResourceResponse(&body, 200, w!("OK"), &HSTRING::from(headers))?
                     }
+                    None if from_folder(&this, &args, &makes, &address)? => return Ok(()),
                     None => {
                         log::debug!("the page asked for something else, which was refused");
                         makes.CreateWebResourceResponse(None, 403, w!("Blocked"), w!(""))?
@@ -515,12 +574,21 @@ fn lock_down(
                 let mut address = PWSTR::null();
                 args.Uri(&mut address)?;
                 let address = take_pwstr(address);
-                let own = this
-                    .borrow()
-                    .page
-                    .as_ref()
-                    .is_some_and(|page| address == page.address());
-                args.SetCancel(!own)
+                let mut id = 0;
+                args.NavigationId(&mut id)?;
+                let mut web = this.borrow_mut();
+                let (own, within) = web.page.as_ref().map_or((false, false), |page| {
+                    (address == page.address(), page.is_within(&address))
+                });
+                let ours = own && std::mem::take(&mut web.expected);
+                if ours {
+                    web.navigation = Some(id);
+                }
+                drop(web);
+                if !ours && !within {
+                    log::debug!("the page wanted to load something, which was refused");
+                }
+                args.SetCancel(!ours && !within)
             })),
             &mut token,
         )?;
@@ -562,10 +630,15 @@ fn lock_down(
         let this = web.clone();
         view.add_NavigationCompleted(
             &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
-                let mut worked = windows_core::BOOL::default();
-                if let Some(args) = args {
-                    args.IsSuccess(&mut worked)?;
+                let Some(args) = args else { return Ok(()) };
+                let mut id = 0;
+                args.NavigationId(&mut id)?;
+                // A refused link and a page that another one has replaced end here as well.
+                if this.borrow().navigation != Some(id) {
+                    return Ok(());
                 }
+                let mut worked = windows_core::BOOL::default();
+                args.IsSuccess(&mut worked)?;
                 arrived(&this, worked.as_bool())
             })),
             &mut token,
@@ -652,6 +725,11 @@ fn go(web: &Rc<RefCell<Web>>, view: &ICoreWebView2) -> Result<()> {
     let Some(address) = web.borrow().page.as_ref().map(Page::address) else {
         return Ok(());
     };
+    {
+        let mut web = web.borrow_mut();
+        web.expected = true;
+        web.navigation = None;
+    }
     put(web)?;
     // SAFETY: calls into COM objects of this thread.
     unsafe {
@@ -844,5 +922,8 @@ mod tests {
             assert!(answer(Some(&page), other).is_none(), "{other}");
         }
         assert!(answer(None, "https://bex-preview.invalid/7").is_none());
+        assert!(page.is_within("https://bex-preview.invalid/7#part"));
+        assert!(!page.is_within("https://bex-preview.invalid/7"));
+        assert!(!page.is_within("https://bex-preview.invalid/78#part"));
     }
 }

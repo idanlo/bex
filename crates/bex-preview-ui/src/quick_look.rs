@@ -158,8 +158,10 @@ impl QuickLook {
             device(size.width - PADDING * 2. - px(2.)),
             device(size.height - HEADER - FOOTER - PADDING * 2. - px(2.)),
         );
-        self.previews
-            .update(cx, |previews, _| previews.set_box(Place::QuickLook, space));
+        // The content is drawn after this, so it needs nobody to tell it.
+        self.previews.update(cx, |previews, _| {
+            _ = previews.set_box(Place::QuickLook, space)
+        });
     }
 
     /// Left and Right, and the buttons: to the next of several items, or a page, or a row of the list.

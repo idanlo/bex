@@ -256,9 +256,14 @@ impl Render for PreviewPane {
                 let wide = (bounds.size.width - PADDING * 2.).max(px(16.));
                 let high = (bounds.size.height - HEADER - reserved - PADDING * 2.).max(px(16.));
                 let px = |side: Pixels| (side.as_f32() * scale).floor().min(16_000.) as u16;
-                previews.update(cx, |previews, _| {
-                    previews.set_box(Place::Pane, (px(wide), px(high)));
+                let changed = previews.update(cx, |previews, _| {
+                    previews.set_box(Place::Pane, (px(wide), px(high)))
                 });
+                // Pages were laid out for the box before, and nothing else would draw them again.
+                if changed {
+                    let previews = previews.clone();
+                    cx.defer(move |cx| previews.update(cx, |_, cx| cx.notify()));
+                }
             },
             |_, _, _, _| {},
         )
