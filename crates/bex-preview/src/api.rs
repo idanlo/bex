@@ -14,7 +14,7 @@
 use std::{fmt, io, path::Path, sync::Arc};
 
 pub use bex_core::Cancel;
-use bex_core::{Location, entry::Time};
+use bex_core::{Backend, Location, entry::Time};
 
 use crate::model::{Block, InfoCard, TableDoc, TextDoc, TreeDoc, WebDoc};
 
@@ -116,7 +116,30 @@ pub trait ByteSource: Send + Sync {
     fn read_at(&self, offset: u64, buf: &mut [u8], cancel: &Cancel) -> io::Result<usize>;
 
     /// How far away the bytes are. Providers and the pipeline decide by it how much they may read unasked.
+    ///
+    /// A file that the person asked for with "Load preview" answers [`Reach::Local`] wherever it is.
     fn reach(&self) -> Reach;
+
+    /// The backend and the place behind it, for folders: they have no bytes, but can be listed.
+    fn folder(&self) -> Option<(&Arc<dyn Backend>, &Location)> {
+        None
+    }
+
+    /// Closes the file until the next read, so that it and its folder can be renamed or deleted. The pipeline calls it
+    /// for documents that are no longer shown. Blocks.
+    fn release(&self) {}
+
+    /// Bytes of the file that this keeps in memory, for the cache's accounting. Quick: it doesn't wait for a read that
+    /// is going on.
+    fn held_bytes(&self) -> usize {
+        0
+    }
+
+    /// Whether everything that is read stays in memory, because the file can only be read from its start: one inside an
+    /// archive. Read no more of such a source than is shown, even where [`reach`](Self::reach) is [`Reach::Local`].
+    fn keeps_what_it_reads(&self) -> bool {
+        false
+    }
 
     /// Fills `buf` from `offset`, or fails with `UnexpectedEof`.
     fn read_exact_at(
@@ -256,6 +279,11 @@ pub enum FileKind {
     Audio,
     /// Nothing we know. A card, with "Show as text" and "Show as hex".
     Unknown,
+    // Not found out but chosen by the person, on a card.
+    /// Whatever it is, shown as text.
+    AsText,
+    /// Whatever it is, shown as hex.
+    AsHex,
 }
 
 impl FileKind {
@@ -498,7 +526,20 @@ pub trait Provider: Send + Sync {
     /// Must not panic on any input, read a [`Reach::CloudPlaceholder`] at the `Quick` tier, or follow a path or
     /// address found inside the file.
     fn load(&self, tier: Tier, req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail>;
+
+    /// Facts about the content that the list of files doesn't show: `("Dimensions", "4032 × 3024")`,
+    /// `("Pages", "6, A4 portrait")`. Shown below the preview.
+    ///
+    /// Asked for after the full tier has succeeded, on the same worker, so that a preview made ahead has them too.
+    /// Blocks. Read no more than a header for it.
+    fn facts(&self, req: &Request) -> Result<Vec<Fact>, Fail> {
+        let _ = req;
+        Ok(Vec::new())
+    }
 }
+
+/// A labelled fact about a file: `("Version", "10.0.26100.1")`.
+pub type Fact = (Arc<str>, Arc<str>);
 
 /// A document shown page by page. PDF pages and slides.
 ///
@@ -516,6 +557,21 @@ pub trait PagedDoc: Send + Sync {
     /// The page's own background is drawn, so the result is opaque unless the format says otherwise.
     fn render(&self, page: usize, px: (u16, u16), cancel: &Cancel) -> Result<Bitmap, Fail>;
 
+    /// Draws a part of a page, for zooming in: see [`Part`]. Blocks. `Unsupported` where a format can't.
+    fn render_part(&self, page: usize, part: Part, cancel: &Cancel) -> Result<Bitmap, Fail> {
+        let _ = (page, part, cancel);
+        Err(Fail::Unsupported)
+    }
+
+    /// Draws a page again, more completely, after [`render`](Self::render) could not draw all of it: a font nobody has,
+    /// a picture that did not decode. `None` when `render` left nothing out, which is the usual answer and quick.
+    ///
+    /// Call it once `render`'s bitmap is on screen, at a low priority. Blocks, and can take seconds the first time.
+    fn refine(&self, page: usize, px: (u16, u16), cancel: &Cancel) -> Result<Option<Bitmap>, Fail> {
+        let _ = (page, px, cancel);
+        Ok(None)
+    }
+
     /// A page's text in reading order, for screen readers, search and copying. Blocks.
     fn text(&self, page: usize, cancel: &Cancel) -> Result<String, Fail>;
 
@@ -525,8 +581,38 @@ pub trait PagedDoc: Send + Sync {
         None
     }
 
+    /// Whether something on a page was left out or drawn as a stand-in, so that the UI can say "Simplified preview".
+    /// Quick; known once the page has been drawn, `false` before.
+    fn simplified(&self, page: usize) -> bool {
+        let _ = page;
+        false
+    }
+
     /// What this holds in memory now, for the cache's accounting. Quick.
+    ///
+    /// **Everything that goes away with it**, but not what the source it was opened from keeps: the cache adds
+    /// [`ByteSource::held_bytes`] itself. It knows no more than these numbers: what is left out is kept without limit.
     fn byte_len(&self) -> usize;
+}
+
+/// A rectangle of a page drawn large: what is on screen when zoomed in, or one tile of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Part {
+    /// How large the whole page would be, in device pixels.
+    pub full: (u32, u32),
+    /// The rectangle's left top corner in that page.
+    pub at: (u32, u32),
+    /// The rectangle's size, which is the size of the bitmap.
+    pub size: (u16, u16),
+}
+
+/// The largest size with the proportions of `page` that fits into `px`, at least 1 by 1. What
+/// [`PagedDoc::render`] draws, for whoever has to leave room for it.
+pub fn fit(page: (f32, f32), px: (u16, u16)) -> (u16, u16) {
+    let (w, h) = (f64::from(page.0.max(0.01)), f64::from(page.1.max(0.01)));
+    let scale = (f64::from(px.0.max(1)) / w).min(f64::from(px.1.max(1)) / h);
+    let side = |length: f64, most: u16| ((length * scale).round() as u16).clamp(1, most.max(1));
+    (side(w, px.0), side(h, px.1))
 }
 
 /// Why there is no preview. The UI turns each into a card with the right words and action.
@@ -566,9 +652,19 @@ impl std::error::Error for Fail {}
 
 impl From<io::Error> for Fail {
     fn from(error: io::Error) -> Self {
-        match error.kind() {
-            io::ErrorKind::Interrupted => Fail::Cancelled,
-            _ => Fail::Io(error),
+        if error
+            .get_ref()
+            .is_some_and(|e| e.is::<crate::source::NotHere>())
+        {
+            return Fail::Blocked("placeholder");
+        }
+        let ours = error.get_ref().and_then(|e| e.downcast_ref());
+        if error.kind() == io::ErrorKind::Interrupted
+            || ours.is_some_and(bex_core::Error::is_cancelled)
+        {
+            Fail::Cancelled
+        } else {
+            Fail::Io(error)
         }
     }
 }
@@ -601,6 +697,14 @@ mod tests {
             (straight.width(), straight.height(), straight.byte_len()),
             (2, 1, 8)
         );
+    }
+
+    #[test]
+    fn fits_pages() {
+        assert_eq!(fit((595.0, 842.0), (1000, 10_000)), (1000, 1415));
+        assert_eq!(fit((595.0, 842.0), (1000, 1000)), (707, 1000));
+        assert_eq!(fit((0.0, f32::NAN), (0, 5)), (1, 1));
+        assert_eq!(fit((100_000.0, 1.0), (800, 800)), (800, 1));
     }
 
     #[test]

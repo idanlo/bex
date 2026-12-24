@@ -1,14 +1,15 @@
 use std::{collections::HashMap, time::Instant};
 
 use gpui::{
-    Anchor, App, AppContext as _, Bounds, Context, Entity, Global, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, WindowId, anchored, div, point, prelude::FluentBuilder as _, px,
+    Anchor, App, AppContext as _, Bounds, Context, DispatchPhase, Div, Entity, Global,
+    InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, Pixels, Point, Render, Role,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, WindowId,
+    anchored, canvas, div, point, prelude::FluentBuilder as _, px,
 };
 
 use crate::{
     ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, ControlExt as _, Elevation,
-    ElevationExt as _, TypeExt as _, metrics,
+    ElevationExt as _, Theme, TypeExt as _, metrics,
     motion::{self, Side},
 };
 
@@ -83,6 +84,12 @@ struct Target {
     placement: TooltipPlacement,
 }
 
+/// A control that was pressed, or whose tooltip was put away with a key.
+struct Done {
+    id: SharedString,
+    bounds: Bounds<Pixels>,
+}
+
 /// The one tooltip of a window.
 ///
 /// The window draws this view above everything else. Controls reach it through [`TooltipExt`], so nobody else
@@ -90,6 +97,8 @@ struct Target {
 #[derive(Default)]
 pub struct TooltipLayer {
     target: Option<Target>,
+    /// It has no tooltip until the pointer has been somewhere else.
+    done: Option<Done>,
     visible: bool,
     animated: bool,
     /// When the last visible tooltip went away. The next one is then instant for a while.
@@ -133,12 +142,22 @@ impl TooltipLayer {
         self.visible
     }
 
-    /// Hides the tooltip and forgets the control under the pointer. The pointer has to come back for it.
+    /// Hides the tooltip because the person did something: pressed a key or a button, opened a menu. The control under
+    /// the pointer has none until the pointer has left it, and the next tooltip takes its time again.
     ///
     /// Returns whether there was something to hide.
     pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        let was_visible = self.hide(cx);
+        self.hidden_at = None;
+        if let Some(Target { id, bounds, .. }) = self.target.take() {
+            self.done = Some(Done { id, bounds });
+            cx.notify();
+        }
+        was_visible
+    }
+
+    fn hide(&mut self, cx: &mut Context<Self>) -> bool {
         self.delay = None;
-        self.target = None;
         let was_visible = std::mem::take(&mut self.visible);
         if was_visible {
             self.hidden_at = Some(cx.background_executor().now());
@@ -155,9 +174,11 @@ impl TooltipLayer {
         placement: TooltipPlacement,
         cx: &mut Context<Self>,
     ) {
-        if self.visible {
-            self.dismiss(cx);
+        if self.done.as_ref().is_some_and(|done| done.id == id) {
+            return;
         }
+        self.done = None;
+        self.hide(cx);
         let now = cx.background_executor().now();
         let follows_another = self.hidden_at.is_some_and(|hidden| {
             now.saturating_duration_since(hidden) < motion::TOOLTIP_SKIP_WINDOW
@@ -181,7 +202,29 @@ impl TooltipLayer {
     fn leave(&mut self, id: &SharedString, cx: &mut Context<Self>) {
         // Hover events of two neighbours can arrive in either order.
         if self.target.as_ref().is_some_and(|target| target.id == *id) {
-            self.dismiss(cx);
+            self.hide(cx);
+            self.target = None;
+        }
+    }
+
+    /// The pointer moved, over whatever it is. A control does not say that the pointer left it when it is gone, or when
+    /// a menu has come in between.
+    fn pointer_moved(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if self
+            .done
+            .as_ref()
+            .is_some_and(|done| !done.bounds.contains(&at))
+        {
+            self.done = None;
+        }
+        if self.visible
+            && self
+                .target
+                .as_ref()
+                .is_some_and(|target| !target.bounds.contains(&at))
+        {
+            self.hide(cx);
+            self.target = None;
         }
     }
 
@@ -194,25 +237,47 @@ impl TooltipLayer {
     }
 }
 
+/// What a tooltip is made of, without its shadow. A note under a field looks the same.
+pub(super) fn tip_surface(theme: &Theme) -> Div {
+    let colors = theme.colors;
+    div()
+        .max_w(metrics::TOOLTIP_MAX_WIDTH)
+        .pl(px(9.))
+        .pt(px(6.))
+        .pr(px(9.))
+        .pb(px(8.))
+        .rounded(metrics::CONTROL_CORNER_RADIUS)
+        .bg(colors.solid_background_fill_color_quarternary)
+        .border_1()
+        .border_color(colors.surface_stroke_color_flyout)
+        .type_list(&theme.fonts)
+        .text_color(colors.text_fill_color_primary)
+}
+
 impl Render for TooltipLayer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let colors = theme.colors;
         let target = self.target.as_ref().filter(|_| self.visible);
-        div().when_some(target, |layer, target| {
-            let tip = div()
+        let this = cx.weak_entity();
+        let watches = self.done.is_some() || target.is_some();
+        let watch = watches.then(|| {
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Capture {
+                            this.update(cx, |layer, cx| layer.pointer_moved(event.position, cx))
+                                .ok();
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_0()
+        });
+        div().children(watch).when_some(target, |layer, target| {
+            let tip = tip_surface(&theme)
                 .control("tooltip", Role::Tooltip, target.text.clone())
-                .max_w(metrics::TOOLTIP_MAX_WIDTH)
-                .pl(px(9.))
-                .pt(px(6.))
-                .pr(px(9.))
-                .pb(px(8.))
-                .rounded(metrics::CONTROL_CORNER_RADIUS)
-                .bg(colors.solid_background_fill_color_quarternary)
-                .border_1()
-                .border_color(colors.surface_stroke_color_flyout)
-                .type_list(&theme.fonts)
-                .text_color(colors.text_fill_color_primary)
                 .child(target.text.clone());
             let (corner, anchor, offset, side) = match target.placement {
                 TooltipPlacement::Below => (
@@ -255,5 +320,139 @@ impl Render for TooltipLayer {
                     .child(tip),
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use gpui::{
+        Modifiers, TestAppContext, TestBackgroundExecutorExt as _, VisualTestContext, size,
+    };
+
+    use super::*;
+    use crate::{Theme, ThemeChoice};
+
+    /// Two buttons side by side, 40 px wide.
+    struct Host;
+
+    impl Render for Host {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let button = |id: &'static str| {
+                div()
+                    .control(id, Role::Button, id)
+                    .size(px(40.))
+                    .tooltip_text(id, id, TooltipPlacement::Below)
+            };
+            div()
+                .size_full()
+                .child(div().flex().child(button("one")).child(button("two")))
+                .child(TooltipLayer::of(window, cx))
+        }
+    }
+
+    struct Fixture {
+        cx: VisualTestContext,
+    }
+
+    impl Fixture {
+        fn new(cx: &mut TestAppContext) -> Self {
+            cx.update(|cx| Theme::init(ThemeChoice::Light, cx));
+            let window = cx.add_window(|_, _| Host);
+            let mut cx = VisualTestContext::from_window(window.into(), cx);
+            cx.update(|window, _| window.activate_window());
+            cx.simulate_resize(size(px(400.), px(200.)));
+            let mut fixture = Self { cx };
+            fixture.wait(0);
+            fixture
+        }
+
+        fn wait(&mut self, millis: u64) {
+            self.cx
+                .executor()
+                .advance_clock(Duration::from_millis(millis));
+            self.cx.run_until_parked();
+            for _ in 0..3 {
+                self.cx.platform_window().simulate_scheduled_frame();
+                self.cx.run_until_parked();
+            }
+        }
+
+        fn point_at(&mut self, x: f32) {
+            let at = point(px(x), px(20.));
+            self.cx.simulate_mouse_move(at, None, Modifiers::none());
+            self.wait(0);
+        }
+
+        fn shown(&mut self) -> Option<String> {
+            self.cx.update(|window, cx| {
+                let layer = TooltipLayer::of(window, cx).read(cx);
+                let target = layer.target.as_ref().filter(|_| layer.visible);
+                target.map(|target| target.text.to_string())
+            })
+        }
+    }
+
+    #[gpui::test]
+    fn the_first_waits_and_the_next_does_not(cx: &mut TestAppContext) {
+        let mut f = Fixture::new(cx);
+        f.point_at(20.);
+        f.wait(490);
+        assert_eq!(f.shown(), None);
+        f.wait(20);
+        assert_eq!(f.shown().as_deref(), Some("one"));
+        f.point_at(60.);
+        assert_eq!(f.shown().as_deref(), Some("two"));
+        f.point_at(200.);
+        assert_eq!(f.shown(), None);
+        f.wait(900);
+        f.point_at(60.);
+        assert_eq!(f.shown().as_deref(), Some("two"), "a second is not over");
+        f.point_at(200.);
+        f.wait(1100);
+        f.point_at(60.);
+        assert_eq!(f.shown(), None, "it starts anew");
+        f.wait(510);
+        assert_eq!(f.shown().as_deref(), Some("two"));
+    }
+
+    #[gpui::test]
+    fn a_press_puts_it_away_until_the_pointer_has_left(cx: &mut TestAppContext) {
+        let mut f = Fixture::new(cx);
+        f.point_at(20.);
+        f.wait(510);
+        assert_eq!(f.shown().as_deref(), Some("one"));
+        f.cx.simulate_click(point(px(20.), px(20.)), Modifiers::none());
+        f.wait(0);
+        assert_eq!(f.shown(), None);
+        f.point_at(25.);
+        f.wait(2000);
+        assert_eq!(f.shown(), None, "it is still the control that was pressed");
+        f.point_at(60.);
+        assert_eq!(f.shown(), None, "the next one waits");
+        f.wait(510);
+        assert_eq!(f.shown().as_deref(), Some("two"));
+        f.point_at(20.);
+        assert_eq!(f.shown().as_deref(), Some("one"));
+    }
+
+    #[gpui::test]
+    fn a_control_that_was_pressed_has_one_when_the_pointer_returns(cx: &mut TestAppContext) {
+        let mut f = Fixture::new(cx);
+        f.point_at(20.);
+        f.cx.simulate_click(point(px(20.), px(20.)), Modifiers::none());
+        f.wait(0);
+        f.point_at(200.);
+        f.point_at(20.);
+        f.wait(510);
+        assert_eq!(f.shown().as_deref(), Some("one"));
+        // What a menu does when it opens.
+        f.cx.update(|window, cx| {
+            let layer = TooltipLayer::of(window, cx);
+            assert!(layer.update(cx, |layer, cx| layer.dismiss(cx)));
+        });
+        f.wait(600);
+        assert_eq!(f.shown(), None);
     }
 }

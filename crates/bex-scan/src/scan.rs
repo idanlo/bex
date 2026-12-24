@@ -918,7 +918,7 @@ impl Reader {
         let mut list = list;
         event.result = self
             .source
-            .list(&job.at, &mut self.buffer, &self.cancel, &mut list);
+            .list(&job.at, true, &mut self.buffer, &self.cancel, &mut list);
     }
 }
 

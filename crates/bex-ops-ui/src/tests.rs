@@ -1,0 +1,491 @@
+//! The whole way from a button to the files and back, in a simulated window over a real folder.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use bex_core::{Backends, Location, NameRef};
+use bex_ops::{Engine, Setup, Source};
+use bex_platform::Services;
+use bex_ui::{Theme, ThemeChoice};
+use bex_workbench::{WindowRequest, open_window};
+use gpui::{AnyWindowHandle, App, Modifiers, TestAppContext, VisualTestContext, Window, px, size};
+
+use crate::{demo, model, model::SKEW};
+
+struct Fixture {
+    cx: VisualTestContext,
+    folder: tempfile::TempDir,
+}
+
+fn location(path: &Path) -> Location {
+    Location::parse(&path.to_string_lossy()).expect("an absolute path")
+}
+
+impl Fixture {
+    fn new(cx: &mut TestAppContext) -> Self {
+        SKEW.set(Duration::ZERO);
+        let folder = tempfile::tempdir().expect("a folder");
+        cx.update(|cx| {
+            Theme::init(ThemeChoice::Light, cx);
+            bex_workbench::init(cx);
+            let services = Services::fallback();
+            let backends = Backends::new();
+            bex_platform::register_disks(&backends);
+            let engine = Engine::new(Setup::new(backends.clone(), &services, None));
+            crate::init(&services, &engine, cx);
+            demo::init_inside(folder.path(), &backends, cx);
+        });
+        let opening = cx.update(|cx| open_window(WindowRequest::default(), cx));
+        cx.run_until_parked();
+        let window = cx
+            .foreground_executor()
+            .block_on(opening)
+            .expect("the window opens");
+        let handle: AnyWindowHandle = window.into();
+        let mut cx = VisualTestContext::from_window(handle, cx);
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        let mut fixture = Self { cx, folder };
+        fixture.settle();
+        fixture
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.folder.path().join(name)
+    }
+
+    /// A file with this text, changed this many minutes ago.
+    fn file(&self, name: &str, text: &str, minutes: u64) -> PathBuf {
+        let at = self.path(name);
+        fs::create_dir_all(at.parent().expect("a folder")).expect("make a folder");
+        fs::write(&at, text).expect("write");
+        let date = std::time::SystemTime::now() - Duration::from_secs(minutes * 60);
+        let file = fs::File::options().write(true).open(&at).expect("open");
+        file.set_modified(date).expect("set the date");
+        at
+    }
+
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.path(name)).unwrap_or_default()
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..200 {
+            self.cx.run_until_parked();
+            if !self.cx.platform_window().simulate_scheduled_frame() {
+                return;
+            }
+            self.cx.scheduler().advance_clock(Duration::from_millis(16));
+        }
+        panic!("the window never comes to rest");
+    }
+
+    /// Lets the jobs go on until they are over or ask something.
+    fn work(&mut self) {
+        let engine = self.cx.update(|_, cx| crate::engine(cx)).expect("init");
+        assert!(engine.wait_idle(Duration::from_secs(20)), "a job hangs");
+        self.refresh();
+    }
+
+    fn refresh(&mut self) {
+        self.cx.update(|_, cx| {
+            let operations = model::get(cx).expect("init");
+            operations.update(cx, |operations, cx| operations.follow(cx));
+        });
+        self.settle();
+    }
+
+    /// Time goes by.
+    fn later(&mut self, time: Duration) {
+        SKEW.set(SKEW.get() + time);
+        self.cx.scheduler().advance_clock(time);
+        self.settle();
+        self.refresh();
+    }
+
+    fn act(&mut self, act: impl FnOnce(&mut Window, &mut App)) {
+        self.cx.update(act);
+        self.settle();
+    }
+
+    fn copy(&mut self, names: &[&str], to: &str) {
+        let items: Vec<Source> = names
+            .iter()
+            .map(|name| location(&self.path(name)).into())
+            .collect();
+        let to = location(&self.path(to));
+        self.act(|window, cx| {
+            crate::copy(items, to, window, cx);
+        });
+        self.work();
+    }
+
+    fn shown(&mut self, id: &'static str) -> bool {
+        self.cx.debug_bounds(id).is_some()
+    }
+
+    fn click(&mut self, id: &'static str) {
+        let bounds = self
+            .cx
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("{id} is not on the screen"));
+        self.cx
+            .simulate_click(bounds.center(), Modifiers::default());
+        self.settle();
+    }
+
+    fn keys(&mut self, keys: &str) {
+        self.cx.simulate_keystrokes(keys);
+        self.settle();
+    }
+
+    fn notice(&mut self) -> Option<String> {
+        self.cx.update(|window, cx| {
+            let id = window.window_handle().window_id();
+            let operations = model::get(cx)?;
+            let notice = operations.read(cx).notice_in(id)?;
+            Some(notice.text.to_string())
+        })
+    }
+
+    fn lines(&mut self) -> Vec<String> {
+        self.cx.update(|_, cx| {
+            let operations = model::get(cx).expect("init").read(cx);
+            operations
+                .rows()
+                .map(|row| format!("{}: {}", row.title(), row.second_line(&operations.words)))
+                .collect()
+        })
+    }
+}
+
+fn three_conflicts(fixture: &Fixture) {
+    fixture.file("in/newer.txt", "new", 10);
+    fixture.file("out/newer.txt", "old", 100);
+    fixture.file("in/older.txt", "new", 100);
+    fixture.file("out/older.txt", "old", 10);
+    fixture.file("in/free.txt", "new", 1);
+}
+
+const ALL: [&str; 3] = ["in/newer.txt", "in/older.txt", "in/free.txt"];
+
+#[gpui::test]
+fn a_short_copy_only_leaves_a_line_with_undo(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    fixture.file("in/a.txt", "a", 1);
+    fs::create_dir_all(fixture.path("out")).expect("out");
+    fixture.copy(&["in/a.txt"], "out");
+    assert_eq!(fixture.read("out/a.txt"), "a");
+    assert_eq!(fixture.notice().as_deref(), Some("Copied a.txt"));
+    assert!(!fixture.shown("operations"), "no flyout for that");
+    assert!(!fixture.shown("status.operations"));
+
+    fixture.later(Duration::from_secs(9));
+    assert_eq!(fixture.notice(), None);
+    let waits = fixture.cx.update(|_, cx| {
+        let operations = model::get(cx).expect("init");
+        operations.read(cx).is_waiting_for_time()
+    });
+    assert!(!waits, "an idle Bex has no timer");
+}
+
+#[gpui::test]
+fn a_conflict_is_asked_with_safe_choices(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    three_conflicts(&fixture);
+    fixture.copy(&ALL, "out");
+    assert!(fixture.shown("dialog.conflict"));
+    assert_eq!(
+        fixture.read("out/free.txt"),
+        "new",
+        "what is free goes first"
+    );
+    assert_eq!(
+        fixture.read("out/newer.txt"),
+        "old",
+        "nothing before the answer"
+    );
+
+    fixture.click("dialog.primary");
+    fixture.work();
+    assert!(!fixture.shown("dialog.conflict"));
+    assert_eq!(fixture.read("out/newer.txt"), "new");
+    assert_eq!(
+        fixture.read("out/older.txt"),
+        "old",
+        "an older file never replaces"
+    );
+    assert_eq!(
+        fixture.notice().as_deref(),
+        Some("Copied 2 items, skipped 1"),
+        "it doesn't say that all three were copied"
+    );
+}
+
+#[gpui::test]
+fn the_table_has_straight_columns(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    fixture.file("in/a.txt", "new", 10);
+    fixture.file("out/a.txt", "old", 100);
+    let long = "a much longer name than the other one has.txt";
+    fixture.file(&format!("in/{long}"), "new", 10);
+    fixture.file(&format!("out/{long}"), "old", 100);
+    fixture.copy(&["in/a.txt", &format!("in/{long}")], "out");
+    let mut left = |id| fixture.cx.debug_bounds(id).expect("a row").left();
+    assert_eq!(
+        left("conflict.row:0.choice"),
+        left("conflict.row:1.choice"),
+        "whatever the names are"
+    );
+}
+
+#[gpui::test]
+fn esc_puts_the_question_off(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    three_conflicts(&fixture);
+    fixture.copy(&ALL, "out");
+    fixture.keys("escape");
+    assert!(!fixture.shown("dialog.conflict"));
+    assert!(
+        fixture.shown("operations"),
+        "it says where the question went"
+    );
+    assert_eq!(
+        fixture.lines(),
+        [format!(
+            "Copying 3 items to {}: Waiting for your choice on 2 files",
+            crate::text::place(&location(&fixture.path("out")))
+        )]
+    );
+    // An open flyout costs nothing while the job waits for an answer.
+    fixture.later(Duration::from_secs(5));
+    assert!(fixture.shown("operations"));
+    let timer = fixture.cx.update(|_, cx| {
+        let operations = model::get(cx).expect("init");
+        operations.read(cx).is_waiting_for_time()
+    });
+    assert!(!timer, "nothing changes by itself");
+    fixture.click("operations.item:0.choose");
+    assert!(fixture.shown("dialog.conflict"));
+    fixture.click("conflict.all.keepboth");
+    fixture.click("dialog.primary");
+    fixture.work();
+    assert_eq!(fixture.read("out/newer.txt"), "old");
+    assert_eq!(fixture.read("out/newer (2).txt"), "new");
+    assert_eq!(fixture.read("out/older (2).txt"), "new");
+}
+
+#[gpui::test]
+fn enter_answers_and_down_changes_a_choice(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    three_conflicts(&fixture);
+    fixture.copy(&ALL, "out");
+    // From Continue back to the choice of the last row, which says Skip: one up is Replace.
+    fixture.keys("shift-tab up");
+    fixture.click("dialog.primary");
+    fixture.work();
+    assert_eq!(fixture.read("out/older.txt"), "new");
+}
+
+#[gpui::test]
+fn cancelling_keeps_what_was_copied(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    three_conflicts(&fixture);
+    fixture.copy(&ALL, "out");
+    fixture.click("dialog.cancel");
+    fixture.work();
+    assert_eq!(fixture.read("out/newer.txt"), "old");
+    assert_eq!(fixture.read("out/free.txt"), "new");
+    assert!(!fixture.shown("dialog.conflict"));
+}
+
+#[gpui::test]
+fn undo_and_redo_say_what_they_did(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    fixture.file("in/a.txt", "a", 1);
+    fs::create_dir_all(fixture.path("out")).expect("out");
+    let (item, to) = (
+        location(&fixture.path("in/a.txt")),
+        location(&fixture.path("out")),
+    );
+    fixture.act(|window, cx| {
+        crate::move_to(vec![item.into()], to, window, cx);
+    });
+    fixture.work();
+    assert_eq!(fixture.notice().as_deref(), Some("Moved a.txt"));
+    fixture.click("status.notice.action");
+    fixture.work();
+    assert_eq!(fixture.read("in/a.txt"), "a");
+    assert_eq!(fixture.notice().as_deref(), Some("Undid move of a.txt"));
+    fixture.act(|window, cx| {
+        assert!(crate::redo(window, cx));
+    });
+    fixture.work();
+    assert_eq!(fixture.read("out/a.txt"), "a");
+    assert_eq!(fixture.notice().as_deref(), Some("Redid move of a.txt"));
+
+    fixture.file("out/a.txt", "changed", 0);
+    fixture.act(|window, cx| {
+        assert!(crate::undo(window, cx));
+    });
+    fixture.work();
+    assert_eq!(
+        fixture.read("out/a.txt"),
+        "changed",
+        "nothing is undone then"
+    );
+    assert_eq!(
+        fixture.notice().as_deref(),
+        Some("Can't undo the move. “a.txt” has changed since.")
+    );
+}
+
+#[gpui::test]
+fn deleting_for_good_asks_and_starts_on_cancel(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    fixture.file("in/a.txt", "a", 1);
+    let item = location(&fixture.path("in/a.txt"));
+    let delete = |fixture: &mut Fixture| {
+        let item = item.clone();
+        fixture.act(|window, cx| {
+            crate::delete(vec![item.into()], crate::Deletion::Permanent, window, cx);
+        });
+    };
+    delete(&mut fixture);
+    assert!(fixture.shown("dialog.delete"));
+    fixture.keys("enter");
+    fixture.work();
+    assert_eq!(
+        fixture.read("in/a.txt"),
+        "a",
+        "Enter alone must not lose data"
+    );
+    delete(&mut fixture);
+    fixture.click("dialog.primary");
+    fixture.work();
+    assert!(!fixture.path("in/a.txt").exists());
+}
+
+#[gpui::test]
+fn skipping_everything_is_not_called_copying(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    three_conflicts(&fixture);
+    fixture.copy(&["in/newer.txt", "in/older.txt"], "out");
+    fixture.click("conflict.all.skip");
+    fixture.click("dialog.primary");
+    fixture.work();
+    assert_eq!(fixture.read("out/newer.txt"), "old");
+    assert_eq!(fixture.notice().as_deref(), Some("Skipped 2 items"));
+}
+
+#[gpui::test]
+fn a_full_disk_says_how_much_is_missing(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let at = fixture.file("in/big.iso", &"x".repeat(1_700_000), 1);
+    let to = Location::parse(demo::SMALL_DISK).expect("a place");
+    fixture.act(|window, cx| {
+        crate::copy(vec![location(&at).into()], to, window, cx);
+    });
+    fixture.work();
+    assert!(fixture.shown("dialog.problems"));
+    let engine = fixture.cx.update(|_, cx| crate::engine(cx)).expect("init");
+    let questions = engine.jobs()[0].questions();
+    assert_eq!(questions.len(), 1);
+    let bex_ops::Ask::Problem(problem) = &questions[0].ask else {
+        panic!("a problem, not a conflict");
+    };
+    assert_eq!(
+        (problem.kind, problem.needs),
+        (bex_ops::ProblemKind::DiskFull, 1_700_000)
+    );
+    // "Cancel copy" ends it, and nothing half stays behind.
+    fixture.click("dialog.secondary");
+    fixture.work();
+    assert!(!fixture.shown("dialog.problems"));
+}
+
+#[gpui::test]
+fn what_is_gone_is_a_problem_with_one_button(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    fixture.file("in/a.txt", "a", 1);
+    fs::create_dir_all(fixture.path("out")).expect("out");
+    fixture.copy(&["in/a.txt", "in/missing.txt"], "out");
+    assert!(fixture.shown("dialog.problems"));
+    assert_eq!(fixture.read("out/a.txt"), "a", "the rest goes on");
+    fixture.click("dialog.primary");
+    fixture.work();
+    assert!(!fixture.shown("dialog.problems"));
+    assert!(fixture.notice().is_some());
+}
+
+#[gpui::test]
+fn cut_files_move_once(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    fixture.file("in/a.txt", "a", 1);
+    fs::create_dir_all(fixture.path("out")).expect("out");
+    let item = location(&fixture.path("in/a.txt"));
+    let to = location(&fixture.path("out"));
+    let cut = item.clone();
+    fixture.act(|window, cx| {
+        assert!(crate::cut_to_clipboard(&[item], window, cx));
+    });
+    assert!(fixture.cx.update(|_, cx| crate::is_cut(&cut, cx)));
+    fixture.act(|window, cx| crate::paste(to, window, cx));
+    fixture.settle();
+    fixture.work();
+    fixture.settle();
+    assert_eq!(fixture.read("out/a.txt"), "a");
+    assert!(!fixture.path("in/a.txt").exists());
+    assert!(
+        !fixture.cx.update(|_, cx| crate::can_paste(cx)),
+        "the clipboard lets go of them"
+    );
+}
+
+#[gpui::test]
+fn another_extension_is_asked_about(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    fixture.file("in/notes.txt", "n", 1);
+    let item = location(&fixture.path("in/notes.txt"));
+    let rename = |fixture: &mut Fixture| {
+        let item = item.clone();
+        fixture.act(|window, cx| {
+            let name = NameRef::new("diary.md").to_name();
+            crate::rename(item.into(), name, window, cx);
+        });
+    };
+    rename(&mut fixture);
+    assert!(fixture.shown("dialog.extension"));
+    fixture.click("dialog.cancel");
+    fixture.work();
+    assert_eq!(fixture.read("in/notes.txt"), "n");
+    rename(&mut fixture);
+    fixture.click("dialog.secondary");
+    fixture.work();
+    assert_eq!(fixture.read("in/diary.txt"), "n", "Keep .txt");
+}
+
+#[gpui::test]
+fn the_flyout_opens_by_itself_once(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    fixture.act(|_, cx| {
+        let engine = crate::engine(cx).expect("init");
+        engine.run(bex_ops::JobKind::Extract, Vec::new(), None, |job| {
+            while !job.ctl().is_cancelled() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(())
+        });
+    });
+    fixture.refresh();
+    assert!(
+        !fixture.shown("status.operations"),
+        "not in the first moment"
+    );
+    fixture.later(Duration::from_millis(700));
+    assert!(fixture.cx.debug_bounds("status.operations").is_some());
+    assert!(!fixture.shown("operations"));
+}

@@ -1,0 +1,869 @@
+//! The tab: where it is, where it was, and what the window shows about it.
+
+use std::{rc::Rc, time::Duration};
+
+use bex_core::{
+    Location, Name,
+    dir::{LoadState, Selection, Sort, SortBy, ViewOptions},
+    entry::Kind,
+    error::ErrorKind,
+};
+use bex_platform::{IconOf, KnownFolder};
+use bex_settings::{FolderView, NewTab, perf};
+use bex_ui::{ActiveTheme as _, IconName, IconSource};
+use bex_workbench::{
+    Address, AppState, CommandBarLayout, History, HistoryEntry, MenuEntry, NavigateTo, Navigation,
+    OpenIn, SelectedItem, StatusText, TabEvent, TabItem, TabRequest, TabSelection, Workbench,
+};
+use gpui::{
+    AnyWindowHandle, App, Context, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels,
+    Point, Render, SharedString, Task, WeakEntity, Window, px,
+};
+use serde_json::Value;
+
+use crate::{
+    commands, elsewhere, home,
+    icons::IconHandle,
+    keys::TypeAhead,
+    listing::{Kept, Listing, Wake, next_wakes},
+    messages, mouse,
+    rename::Renaming,
+    shared::Shared,
+    work::{Expected, Leaving},
+};
+
+/// The id of the tab kind. It is saved in the session.
+pub const KIND: &str = "files";
+
+/// Places one tab remembers.
+const HISTORY: usize = 100;
+/// The old list stays this long while the next folder is read, because most are ready by then.
+const OLD_LIST: Duration = Duration::from_millis(100);
+/// After this the waiting bar shows.
+const WAITING_BAR: Duration = Duration::from_millis(300);
+/// After this it says what it waits for.
+const WAITING_TEXT: Duration = Duration::from_secs(5);
+
+/// How long the current folder has taken so far.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Slow {
+    #[default]
+    No,
+    Bar,
+    Text,
+}
+
+/// A place in the history.
+struct Step {
+    location: Location,
+    kept: Kept,
+}
+
+/// A tab with a folder, or with Home or This PC.
+pub struct FilesTab {
+    pub(crate) workbench: WeakEntity<Workbench>,
+    pub(crate) focus_handle: FocusHandle,
+    history: Vec<Step>,
+    current: usize,
+    /// The open folder. `None` on Home and This PC, and before the tab was first looked at.
+    pub(crate) listing: Option<Listing>,
+    /// The folder before this one, drawn until the new one has rows. It answers to nothing any more.
+    pub(crate) old: Option<Listing>,
+    pub(crate) slow: Slow,
+    /// Waits for the moments when a slow folder looks different.
+    slowly: Option<Task<()>>,
+    active: bool,
+    pub(crate) page: home::Page,
+    pub(crate) typed: TypeAhead,
+    pub(crate) pointer: mouse::Pointer,
+    icon: IconHandle,
+    shown_icon: Option<IconSource>,
+    /// What the search box says. Only names with it are shown.
+    pub(crate) search: Option<SharedString>,
+    /// Of a row, when it was drawn last.
+    pub(crate) row_height: Pixels,
+    /// Physical pixels in one of ours, when it was drawn last.
+    pub(crate) scale: f32,
+    pub(crate) window: AnyWindowHandle,
+    /// Grows with everything the person selects.
+    pub(crate) choices: usize,
+    pub(crate) expected: Option<Expected>,
+    pub(crate) leaving: Option<Leaving>,
+    pub(crate) renaming: Option<Renaming>,
+    /// Waits to see whether a second click becomes a double click.
+    pub(crate) second_click: Option<Task<()>>,
+    /// The right button went down in the list.
+    pub(crate) right_button: bool,
+    /// Where the last context menu opened, in the window.
+    pub(crate) menu_at: Point<Pixels>,
+    /// For the performance log: what the next frame shows for the first time.
+    pub(crate) to_mark: Option<&'static str>,
+}
+
+impl EventEmitter<TabEvent> for FilesTab {}
+
+impl Focusable for FilesTab {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl FilesTab {
+    pub(crate) fn new(
+        request: &TabRequest,
+        workbench: WeakEntity<Workbench>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let location = request
+            .location
+            .clone()
+            .unwrap_or_else(|| start_place(&workbench, cx));
+        let shared = Shared::of(cx);
+        let (icons, places) = (shared.icons.clone(), shared.places.clone());
+        cx.observe(&icons, |tab, _, cx| tab.icons_arrived(cx))
+            .detach();
+        cx.observe(&places, |tab, _, cx| tab.places_changed(cx))
+            .detach();
+        cx.observe_window_activation(window, |tab, window, cx| {
+            if window.is_window_active() {
+                tab.look_again(cx);
+            }
+            cx.notify(); // the selection has another colour
+        })
+        .detach();
+        let tab = cx.weak_entity();
+        cx.defer(move |cx| Shared::add_tab(tab, cx));
+        let kept = request.select.clone().map(Kept::select).unwrap_or_default();
+        let mut tab = Self {
+            workbench,
+            focus_handle: cx.focus_handle().tab_index(0).tab_stop(true),
+            history: vec![Step { location, kept }],
+            current: 0,
+            listing: None,
+            old: None,
+            slow: Slow::No,
+            slowly: None,
+            active: false,
+            page: home::Page::default(),
+            typed: TypeAhead::default(),
+            pointer: mouse::Pointer::default(),
+            icon: IconHandle::new(IconName::Folder),
+            shown_icon: None,
+            search: None,
+            row_height: cx.theme().sizes.row_height,
+            scale: window.scale_factor(),
+            window: window.window_handle(),
+            choices: 0,
+            expected: None,
+            leaving: None,
+            renaming: None,
+            second_click: None,
+            right_button: false,
+            menu_at: Point::default(),
+            to_mark: None,
+        };
+        tab.icon = tab.place_icon(cx);
+        tab
+    }
+
+    /// Where the tab is.
+    pub fn place(&self) -> &Location {
+        &self.history[self.current].location
+    }
+
+    /// Whether what is on the screen is the current place, not the one before.
+    pub(crate) fn ready(&self) -> Option<&Listing> {
+        self.listing.as_ref().filter(|_| self.old.is_none())
+    }
+
+    pub(crate) fn ready_mut(&mut self) -> Option<&mut Listing> {
+        self.listing.as_mut().filter(|_| self.old.is_none())
+    }
+
+    /// The item so many rows below the one with the focus, or above it when negative. From memory, for loading a
+    /// preview before it is asked for.
+    pub fn neighbour(&self, offset: isize) -> Option<SelectedItem> {
+        let listing = self.ready()?;
+        let snapshot = &listing.snapshot;
+        let row = listing.selection.focused_row(snapshot)?;
+        let item = snapshot.row(row.checked_add_signed(offset)?)?;
+        Some(SelectedItem {
+            location: snapshot.location_of(item.slot)?,
+            entry: item.to_entry(),
+        })
+    }
+
+    /// Goes to a place, as a new step of the history. `select` is the item to select there once it is loaded.
+    pub fn go(&mut self, location: Location, select: Option<Name>, cx: &mut Context<Self>) {
+        let kept = select.map(Kept::select).unwrap_or_default();
+        if location.is_same(self.place()) {
+            match (&mut self.listing, kept.focus.is_some()) {
+                (Some(listing), true) => {
+                    listing.restore = Some(kept);
+                    listing.dir.refresh();
+                }
+                _ => self.refresh(cx),
+            }
+            return;
+        }
+        self.leave(cx);
+        self.history.truncate(self.current + 1);
+        self.history.push(Step { location, kept });
+        let extra = self.history.len().saturating_sub(HISTORY);
+        self.history.drain(..extra);
+        self.current = self.history.len() - 1;
+        self.arrive(cx);
+    }
+
+    fn go_to_step(&mut self, step: usize, cx: &mut Context<Self>) {
+        if step == self.current || step >= self.history.len() {
+            return;
+        }
+        self.leave(cx);
+        self.current = step;
+        self.arrive(cx);
+    }
+
+    /// Goes to what contains this place, with the folder one came out of selected.
+    pub(crate) fn go_up(&mut self, cx: &mut Context<Self>) {
+        if let Some(parent) = self.above(cx) {
+            let place = self.place();
+            // A drive has no name of its own, only its letter: `C:`.
+            let drive = || Some(place.local()?.name_or_root());
+            let name = place.file_name().or_else(drive);
+            self.go(parent, name, cx);
+        }
+    }
+
+    /// Reads the place again.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if perf::is_on() {
+            perf::mark("refresh");
+        }
+        match &self.listing {
+            None => {
+                let places = Shared::of(cx).places.clone();
+                places.update(cx, |places, _| places.measure());
+            }
+            Some(listing) if matches!(listing.snapshot.state(), LoadState::Failed(_)) => {
+                self.try_again(cx);
+            }
+            Some(listing) => listing.dir.refresh(),
+        }
+    }
+
+    /// Reads a place that failed or was stopped from the start.
+    pub(crate) fn try_again(&mut self, cx: &mut Context<Self>) {
+        self.leave(cx);
+        self.arrive(cx);
+    }
+
+    /// Remembers how the current place looks.
+    fn leave(&mut self, _: &mut Context<Self>) {
+        if self.old.is_some() {
+            return; // it was never shown, and what was to be restored stays to be restored
+        }
+        if let Some(listing) = &self.listing {
+            self.history[self.current].kept = listing.keep(self.row_height);
+        }
+    }
+
+    /// Opens the place the history points to, and tells the window.
+    fn arrive(&mut self, cx: &mut Context<Self>) {
+        self.search = None;
+        self.typed.forget();
+        self.pointer = mouse::Pointer::default();
+        (self.expected, self.leaving) = (None, None);
+        (self.renaming, self.second_click) = (None, None);
+        self.page.focus_first();
+        self.icon = self.place_icon(cx);
+        let location = self.place().clone();
+        if !matches!(location, Location::Home | Location::ThisPc) {
+            AppState::update(cx, |state| state.visited(&location));
+        }
+        self.load(cx);
+        for event in [
+            TabEvent::Title,
+            TabEvent::Location,
+            TabEvent::Selection,
+            TabEvent::Status,
+        ] {
+            cx.emit(event);
+        }
+        cx.notify();
+    }
+
+    /// Starts reading the current place.
+    fn load(&mut self, cx: &mut Context<Self>) {
+        if perf::is_on() {
+            perf::mark("open folder");
+        }
+        self.slow = Slow::No;
+        self.slowly = None;
+        let previous = self.listing.take();
+        if let Some(previous) = previous {
+            previous.dir.stop();
+            if self.old.is_none() && !previous.snapshot.is_empty() {
+                self.old = Some(previous);
+            } else {
+                previous.discard(cx);
+            }
+        }
+        let location = self.place().clone();
+        if matches!(location, Location::Home | Location::ThisPc) {
+            self.drop_old(cx);
+            if let Some(name) = &self.history[self.current].kept.focus {
+                self.page.select_drive(name.display().as_ref(), cx);
+            }
+            let places = Shared::of(cx).places.clone();
+            places.update(cx, |places, _| places.measure());
+            return;
+        }
+        let view = folder_view(&location, cx);
+        let options = view_options(&view, None, cx);
+        let kept = &self.history[self.current].kept;
+        let restore = (kept.focus.is_some() || kept.top.is_some()).then(|| kept.clone());
+        let (mut listing, mut wakes) = Listing::open(&location, view, options, restore, cx);
+        listing.task = Some(cx.spawn(async move |this, cx| {
+            while let Some(wakes) = next_wakes(&mut wakes).await {
+                if this.update(cx, |tab, cx| tab.woken(&wakes, cx)).is_err() {
+                    break;
+                }
+            }
+        }));
+        self.listing = Some(listing);
+        self.slowly = Some(cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let timer = |time| executor.timer(time);
+            timer(OLD_LIST).await;
+            this.update(cx, |tab, cx| {
+                tab.drop_old(cx);
+                cx.notify();
+            })
+            .ok();
+            timer(WAITING_BAR - OLD_LIST).await;
+            this.update(cx, |tab, cx| tab.is_slow(Slow::Bar, cx)).ok();
+            timer(WAITING_TEXT - WAITING_BAR).await;
+            this.update(cx, |tab, cx| tab.is_slow(Slow::Text, cx)).ok();
+        }));
+    }
+
+    fn is_slow(&mut self, slow: Slow, cx: &mut Context<Self>) {
+        self.slow = slow;
+        cx.notify();
+    }
+
+    fn drop_old(&mut self, cx: &mut Context<Self>) {
+        if let Some(old) = self.old.take() {
+            old.discard(cx);
+        }
+    }
+
+    /// Something arrived from another thread.
+    fn woken(&mut self, wakes: &[Wake], cx: &mut Context<Self>) {
+        let Some(listing) = &mut self.listing else {
+            return;
+        };
+        for wake in wakes {
+            match wake {
+                Wake::Snapshot => {}
+                Wake::Missed => {
+                    listing.stale = true;
+                    listing.stop_watching();
+                }
+                Wake::Unwatched => {
+                    listing.stop_watching();
+                    listing.unwatched = true;
+                    // Whether it is still there. If not, this says so.
+                    listing.dir.refresh();
+                }
+            }
+        }
+        if !wakes.contains(&Wake::Snapshot) {
+            return;
+        }
+        let had_rows = !listing.snapshot.is_empty();
+        let was_finished = listing.is_finished();
+        let moved = listing.take_snapshot(self.row_height);
+        listing.name_types(cx);
+        let (finished, empty) = (listing.is_finished(), listing.snapshot.is_empty());
+        if perf::is_on() {
+            if !had_rows && !empty {
+                perf::mark("first rows here");
+                self.to_mark = Some("first rows drawn");
+            }
+            if finished && !was_finished {
+                perf::mark("folder complete");
+                self.to_mark = Some("complete folder drawn");
+                log::info!(
+                    "{:?}, {} rows",
+                    listing.snapshot.timing(),
+                    listing.snapshot.len()
+                );
+            }
+        }
+        if finished {
+            self.slowly = None;
+            self.slow = Slow::No;
+        }
+        if finished || !empty {
+            self.drop_old(cx);
+        }
+        if moved {
+            cx.emit(TabEvent::Selection);
+        } else if finished && !was_finished {
+            cx.emit(TabEvent::Commands); // what can be done here is known now
+        }
+        self.items_left(cx);
+        self.items_arrived(cx);
+        cx.emit(TabEvent::Status);
+        cx.notify();
+    }
+
+    /// The selection, the focus or both were changed by the person.
+    pub(crate) fn selection_changed(&mut self, cx: &mut Context<Self>) {
+        self.choices += 1;
+        if let Some(listing) = &mut self.listing {
+            listing.fresh = false;
+            listing.restore = None;
+        }
+        cx.emit(TabEvent::Selection);
+        cx.emit(TabEvent::Status);
+        cx.notify();
+    }
+
+    /// Changes the selection of the current folder. Nothing happens while the one before is still on the screen.
+    pub(crate) fn change_selection(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Selection, &bex_core::dir::Snapshot),
+    ) {
+        let Some(listing) = self.ready_mut() else {
+            return;
+        };
+        change(Rc::make_mut(&mut listing.selection), &listing.snapshot);
+        self.selection_changed(cx);
+    }
+
+    /// The window came to the front: a folder that nobody watches may have changed.
+    fn look_again(&mut self, cx: &mut Context<Self>) {
+        if let Some(listing) = &self.listing
+            && self.active
+            && listing.unwatched
+            && matches!(listing.location(), Location::Local(_))
+            && listing.is_finished()
+        {
+            self.refresh(cx);
+        }
+    }
+
+    fn icons_arrived(&mut self, cx: &mut Context<Self>) {
+        let icon = self.icon.source();
+        if self.shown_icon.as_ref() != Some(&icon) {
+            self.shown_icon = Some(icon);
+            cx.emit(TabEvent::Title);
+        }
+        if self.active {
+            cx.notify();
+        }
+    }
+
+    /// Drives came, went or were measured.
+    fn places_changed(&mut self, cx: &mut Context<Self>) {
+        self.page.places_changed(cx);
+        let failed = self.listing.as_ref().is_some_and(|listing| {
+            matches!(listing.snapshot.state(), LoadState::Failed(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::Offline))
+                && listing
+                    .location()
+                    .local()
+                    .is_some_and(|path| !path.is_unc())
+        });
+        // A stick that is back in brings its folder back.
+        let drive_is_there = || {
+            let root = Location::Local(self.place().local()?.root());
+            let places = Shared::of(cx).places.read(cx);
+            places.drives().iter().find(|d| d.location.is_same(&root))?;
+            Some(())
+        };
+        if failed
+            && self.active
+            && drive_is_there().is_some()
+            && self.slowly.is_none()
+            && let Some(listing) = &self.listing
+        {
+            listing.dir.refresh();
+        }
+        cx.emit(TabEvent::Title);
+        cx.emit(TabEvent::Location);
+        if self.active {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn settings_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(listing) = &mut self.listing {
+            listing.rows.clear();
+            let options = view_options(&listing.view, self.search.as_deref(), cx);
+            listing.dir.set_view(options);
+        }
+        cx.emit(TabEvent::Commands);
+        cx.notify();
+    }
+
+    /// How the current folder is shown.
+    pub fn view(&self) -> FolderView {
+        self.listing
+            .as_ref()
+            .map(|listing| listing.view.clone())
+            .unwrap_or_default()
+    }
+
+    /// Changes how the current folder is shown, and remembers it for the folder.
+    pub fn set_view(&mut self, view: FolderView, cx: &mut Context<Self>) {
+        let Some(listing) = &mut self.listing else {
+            return;
+        };
+        if listing.view == view {
+            return;
+        }
+        let location = listing.location().clone();
+        let services = &Shared::of(cx).services;
+        services
+            .views
+            .update(|views| views.set(&location, Some(view.clone())));
+        listing.view = view;
+        let options = view_options(&listing.view, self.search.as_deref(), cx);
+        listing.dir.set_view(options);
+        cx.emit(TabEvent::Commands);
+        cx.notify();
+    }
+
+    /// A click on a column header: sorts by it, or turns the order around.
+    pub fn sort_by(&mut self, by: SortBy, cx: &mut Context<Self>) {
+        let mut view = self.view();
+        view.sort = if view.sort.by == by {
+            view.sort.reversed()
+        } else {
+            Sort::new(by)
+        };
+        self.set_view(view, cx);
+    }
+
+    /// Opens a place in this tab, or beside it.
+    pub(crate) fn open_place(
+        &mut self,
+        location: Location,
+        open_in: OpenIn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if open_in == OpenIn::Here {
+            return self.go(location, None, cx);
+        }
+        self.workbench
+            .update(cx, |workbench, cx| {
+                workbench.open_location(location, None, open_in, window, cx);
+            })
+            .ok();
+    }
+
+    /// Stops what is still loading: Esc. Returns whether there was anything to stop.
+    pub(crate) fn stop_loading(&mut self, cx: &mut Context<Self>) -> bool {
+        match &self.listing {
+            Some(listing) if !listing.is_finished() => {
+                listing.dir.stop();
+                self.drop_old(cx);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The places of the crumbs in the address bar.
+    fn crumbs(&self, cx: &App) -> Vec<Option<Location>> {
+        let crumbs = self.address(cx).map(|address| address.crumbs);
+        let crumbs = crumbs.unwrap_or_default().into_iter();
+        crumbs.map(|crumb| crumb.location).collect()
+    }
+
+    fn place_icon(&self, cx: &mut Context<Self>) -> IconHandle {
+        let of = match self.place() {
+            Location::Home => return IconHandle::new(IconName::Home),
+            Location::ThisPc => return IconHandle::new(IconName::Pc),
+            Location::S3 { .. } => return IconHandle::new(IconName::Cloud),
+            // The icon of a folder on a server is that server's business. It may not answer.
+            Location::Local(path) if !path.is_unc() => IconOf::Item(path.clone()),
+            Location::Local(_) => IconOf::Folder,
+            Location::Archive { file, .. } => {
+                let name = file.file_name().unwrap_or_default();
+                let extension = String::from_utf8_lossy(name.as_ref().extension()).to_lowercase();
+                IconOf::Extension(extension.into())
+            }
+        };
+        let size = (16. * self.scale).round() as u32;
+        let icons = Shared::of(cx).icons.clone();
+        icons.update(cx, |icons, _| icons.get(of, size))
+    }
+}
+
+/// What a new tab shows: Home, unless Settings say otherwise.
+fn start_place(workbench: &WeakEntity<Workbench>, cx: &App) -> Location {
+    match &Shared::of(cx).services.settings.get().new_tab {
+        NewTab::Home => Location::Home,
+        NewTab::ThisPc => Location::ThisPc,
+        NewTab::Folder(place) => place.0.clone(),
+        NewTab::SameAsCurrent => workbench
+            .upgrade()
+            .and_then(|workbench| workbench.read(cx).active_tab()?.location(cx))
+            .unwrap_or(Location::Home),
+    }
+}
+
+/// How a folder was shown last. Downloads is about what is new.
+fn folder_view(location: &Location, cx: &App) -> FolderView {
+    let shared = Shared::of(cx);
+    if let Some(view) = shared.services.views.get().get(location) {
+        return view.clone();
+    }
+    let places = shared.places.read(cx);
+    let downloads = places.known(KnownFolder::Downloads);
+    let is_downloads =
+        downloads.is_some_and(|path| location.is_same(&Location::Local(path.clone())));
+    FolderView {
+        sort: Sort::new(if is_downloads {
+            SortBy::Modified
+        } else {
+            SortBy::Name
+        }),
+        ..FolderView::default()
+    }
+}
+
+fn view_options(view: &FolderView, search: Option<&str>, cx: &App) -> ViewOptions {
+    let settings = Shared::of(cx).services.settings.get();
+    ViewOptions {
+        sort: view.sort,
+        filter: search.unwrap_or_default().to_owned(),
+        show_hidden: settings.show_hidden,
+        show_protected: settings.show_protected,
+    }
+}
+
+impl TabItem for FilesTab {
+    fn kind(&self) -> &'static str {
+        KIND
+    }
+
+    fn title(&self, cx: &App) -> SharedString {
+        elsewhere::title(self.place(), cx)
+    }
+
+    fn parent_title(&self, cx: &App) -> Option<SharedString> {
+        Some(elsewhere::title(&self.above(cx)?, cx))
+    }
+
+    fn icon(&self, _: &App) -> IconSource {
+        self.icon.source()
+    }
+
+    fn description(&self, cx: &App) -> SharedString {
+        match self.place() {
+            Location::Home | Location::ThisPc => self.title(cx),
+            place => format!("Folder, {place}").into(),
+        }
+    }
+
+    fn location(&self, _: &App) -> Option<Location> {
+        Some(self.place().clone())
+    }
+
+    fn selection(&self, cx: &App) -> TabSelection {
+        match &self.listing {
+            None => self.page.selection(cx),
+            Some(_) => self
+                .ready()
+                .map(|listing| TabSelection::from_snapshot(&listing.snapshot, &listing.selection))
+                .unwrap_or_default(),
+        }
+    }
+
+    fn address(&self, cx: &App) -> Option<Address> {
+        if let Some(elsewhere) = elsewhere::of(self.place(), cx)
+            && let Some(address) = elsewhere.address(self.place(), cx)
+        {
+            return Some(address);
+        }
+        let mut address = Address::from_location(self.place());
+        let places = Shared::of(cx).places.read(cx);
+        for crumb in &mut address.crumbs {
+            if let Some(location) = &crumb.location {
+                crumb.name = places.title(location);
+                crumb.has_menu = *location != Location::Home;
+            }
+        }
+        Some(address)
+    }
+
+    fn navigation(&self, cx: &App) -> Navigation {
+        Navigation {
+            back: self.current > 0,
+            forward: self.current + 1 < self.history.len(),
+            up: self.above(cx).is_some(),
+            refresh: true,
+        }
+    }
+
+    fn history(&self, cx: &App) -> History {
+        let icon = |location: &Location| match location {
+            Location::Home => IconName::Home,
+            Location::ThisPc => IconName::Pc,
+            Location::S3 { .. } => IconName::Cloud,
+            _ => IconName::Folder,
+        };
+        History {
+            entries: self
+                .history
+                .iter()
+                .map(|step| HistoryEntry {
+                    name: elsewhere::title(&step.location, cx),
+                    icon: icon(&step.location).into(),
+                })
+                .collect(),
+            current: self.current,
+        }
+    }
+
+    fn navigate(&mut self, to: NavigateTo, _: &mut Window, cx: &mut Context<Self>) {
+        match to {
+            NavigateTo::Back if self.current > 0 => self.go_to_step(self.current - 1, cx),
+            NavigateTo::Back => {}
+            NavigateTo::Forward => self.go_to_step(self.current + 1, cx),
+            NavigateTo::History(step) => self.go_to_step(step, cx),
+            NavigateTo::Up => self.go_up(cx),
+            NavigateTo::Refresh => self.refresh(cx),
+            NavigateTo::Crumb(crumb) => {
+                let crumbs = self.crumbs(cx);
+                let Some(target) = crumbs.get(crumb).cloned().flatten() else {
+                    return;
+                };
+                // The folder on the way down is selected, as when going up.
+                let below = crumbs.get(crumb + 1).and_then(|c| c.as_ref()?.file_name());
+                self.go(target, below, cx);
+            }
+        }
+    }
+
+    fn open_here(&mut self, request: &TabRequest, _: &mut Window, cx: &mut Context<Self>) -> bool {
+        let location = request
+            .location
+            .clone()
+            .unwrap_or_else(|| start_place(&self.workbench, cx));
+        self.go(location, request.select.clone(), cx);
+        true
+    }
+
+    fn crumb_menu(
+        &mut self,
+        crumb: usize,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Vec<MenuEntry>> {
+        let crumbs = self.crumbs(cx);
+        let Some(folder) = crumbs.get(crumb).cloned().flatten() else {
+            return Task::ready(Vec::new());
+        };
+        let next = crumbs.get(crumb + 1).cloned().flatten();
+        commands::folders_menu(folder, next, cx)
+    }
+
+    fn command_bar(&self, cx: &App) -> CommandBarLayout {
+        let in_s3 = matches!(self.place(), Location::S3 { .. });
+        commands::bar(!self.archives(cx).is_empty(), in_s3)
+    }
+
+    fn status(&self, cx: &App) -> Vec<StatusText> {
+        let texts = match &self.listing {
+            None => self.page.status(cx),
+            Some(_) => match self.ready() {
+                Some(listing) => messages::status(listing, self.search.is_some(), cx),
+                None => Vec::new(),
+            },
+        };
+        let ids = ["count", "selection"];
+        let texts = ids.into_iter().zip(texts);
+        texts
+            .map(|(id, text)| StatusText {
+                id: id.into(),
+                text,
+            })
+            .collect()
+    }
+
+    fn search_hint(&self, cx: &App) -> Option<SharedString> {
+        // Looking through what is open is all there is so far, and Home has nothing to look through.
+        self.listing.as_ref()?;
+        Some(format!("Search {}", self.title(cx)).into())
+    }
+
+    fn search_text(&self, _: &App) -> Option<SharedString> {
+        self.search.clone()
+    }
+
+    fn search(&mut self, query: Option<&str>, _: &mut Window, cx: &mut Context<Self>) {
+        let query = query.filter(|query| !query.trim().is_empty());
+        self.search = query.map(|query| query.to_owned().into());
+        if let Some(listing) = &self.listing {
+            let options = view_options(&listing.view, self.search.as_deref(), cx);
+            listing.dir.set_view(options);
+        }
+        cx.emit(TabEvent::Status);
+        cx.notify();
+    }
+
+    fn save_state(&self, _: &App) -> Option<Value> {
+        Some(Value::Null)
+    }
+
+    fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
+        self.active = active;
+        match &mut self.listing {
+            Some(listing) => listing.set_active(active, cx),
+            None if active => self.load(cx),
+            None => {}
+        }
+        if active {
+            cx.notify();
+        } else {
+            self.drop_old(cx);
+            self.pointer = mouse::Pointer::default();
+        }
+    }
+}
+
+impl Render for FilesTab {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.row_height = cx.theme().sizes.row_height.max(px(1.));
+        let scale = window.scale_factor();
+        if self.scale != scale {
+            self.scale = scale;
+            self.icon = self.place_icon(cx);
+            if let Some(listing) = &mut self.listing {
+                listing.rows.clear();
+            }
+        }
+        if let Some(mark) = self.to_mark.take() {
+            window.on_next_frame(move |_, _| perf::mark(mark));
+        }
+        match self.old.as_ref().or(self.listing.as_ref()) {
+            Some(_) => self.render_folder(window, cx).into_any_element(),
+            None => home::render(self, window, cx).into_any_element(),
+        }
+    }
+}
+
+/// The name and kind of an item, for tests and the commands.
+pub(crate) fn is_archive_file(name: &Name, kind: Kind) -> bool {
+    kind == Kind::File && name.as_ref().is_archive()
+}

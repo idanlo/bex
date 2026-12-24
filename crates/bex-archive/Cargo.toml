@@ -10,3 +10,24 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+bex-core = { workspace = true }
+bex-platform = { workspace = true }
+bzip2 = { workspace = true }
+crc32fast = { workspace = true }
+crossbeam-channel = { workspace = true }
+encoding_rs = { workspace = true }
+flate2 = { workspace = true }
+log = { workspace = true }
+lzma-rust2 = { workspace = true }
+oem_cp = { workspace = true }
+parking_lot = { workspace = true }
+ruzstd = { workspace = true }
+sevenz-rust2 = { workspace = true }
+tar = { workspace = true }
+tempfile = { workspace = true }
+zip = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+# With its writer, to make archives to test with.
+sevenz-rust2 = { workspace = true, features = ["compress", "util"] }

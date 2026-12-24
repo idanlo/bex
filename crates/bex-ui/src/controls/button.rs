@@ -177,7 +177,8 @@ impl RenderOnce for Button {
                     button.on_click(move |event, window, cx| {
                         let press = Press {
                             event: event.clone(),
-                            bounds: probe.bounds(),
+                            // The probe is inside the border.
+                            bounds: probe.bounds().dilate(metrics::STROKE_WIDTH),
                         };
                         on_press(&press, window, cx);
                     })

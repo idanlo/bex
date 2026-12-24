@@ -1082,6 +1082,11 @@ it hangs on a modal box: our share test did exactly that without `FOF_NOCONFIRMA
 - On `E_ABORT`, ask "This will be deleted permanently" and use our own delete.
 - Never `FOF_WANTNUKEWARNING`: also modal, and `FOF_NO_UI` does not suppress it. **[read]** in the `trash` crate.
 
+**That guard is not enough.** **[ran]** later, with the tests of `bex-platform/src/win/file_operation.rs`: a file that is larger than the bin has the flag `TSF_DELETE_RECYCLE_IF_POSSIBLE` in
+`PreDeleteItem`, and is then deleted for good. With other items in the same operation, the first of them is deleted for good too, however small it is. So Bex measures items against the size of the
+bin before Windows sees them, gives `IFileOperation` one item at a time, and mostly doesn't use it: `win/bin_folder.rs` renames an item into `$Recycle.Bin\<SID>` as `$R…` and writes the `$I…`
+record beside it. A rename can't lose anything, Explorer lists and restores such items like its own, and a folder with 10,000 files is one step instead of 15 to 23 s.
+
 ```rust
 pub enum Op {
     Recycle,
@@ -1389,9 +1394,7 @@ pub fn hdrop_paths(h: HDROP) -> Vec<PathBuf> {
     }
 }
 
-/// After a successful cut+paste that WE moved (`data` from OleGetClipboard): the source un-dims its rows, then
-/// clear so a second paste cannot run. Do not also send PERFORMEDDROPEFFECT=MOVE: both together mean
-/// "I only copied, now you delete the originals".
+/// DO NOT USE. Kept as what the documentation suggests: it loses files. See the third point below.
 pub fn paste_succeeded(data: &IDataObject) -> Result<()> {
     set_u32(data, CFSTR_PASTESUCCEEDED, DROPEFFECT_MOVE.0)?;
     unsafe { OleSetClipboard(None) }
@@ -1416,7 +1419,7 @@ that private clipboard, so **pasting between Bex and Explorer is still untested*
 
 - After a cut, dim the rows. Restore them when the clipboard changes (`AddClipboardFormatListener`, `WM_CLIPBOARDUPDATE`).
 - `OpenClipboard` fails while another program holds it. Retry for about 100 ms.
-- **When we have moved the files, send only `PasteSucceeded`.** Sending `Performed DropEffect = MOVE` as well tells the source to delete the originals. **[docs]**
+- **When we have moved the files, only empty the clipboard. Send neither `Paste Succeeded` nor `Performed DropEffect`.** After `Paste Succeeded = MOVE`, Explorer puts the originals in the Recycle Bin, even with nothing else sent. **[ran, 24 December, in the VM]** `Clipboard::files_were_moved` in `bex-platform` does it right.
 - Reading can block on the program that owns the clipboard. Read on `bex-shell`, except for the cheap test "is there something to paste": `IsClipboardFormatAvailable`.
 - Attachments from Outlook, files from a remote desktop session and entries of a zip open in Explorer arrive as `FileGroupDescriptorW` and `FileContents`, not `CF_HDROP`. Second milestone.
 - Keep GPUI's clipboard for text.

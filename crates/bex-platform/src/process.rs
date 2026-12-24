@@ -19,6 +19,14 @@ pub fn age() -> Option<Duration> {
     None
 }
 
+/// The CPU time that all threads have used so far, for measuring. `None` where that isn't known.
+pub fn cpu_time() -> Option<Duration> {
+    #[cfg(windows)]
+    return crate::win::process::cpu_time();
+    #[cfg(not(windows))]
+    None
+}
+
 /// Memory in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Memory {
