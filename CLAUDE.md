@@ -51,11 +51,6 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   refusal as final, and split mixed batches (`crates/rf-win/src/fileops.rs:337-457`).
 - **bex-ops: a move checks the copy before it removes the source**, also when one server is reached under two names
   (`fastcopy.rs:145-167`). Moves within one drive run on one thread: four took 42.7 s where one took 0.6 s (`:951-956`).
-- **bex-preview: a damaged PDF must not take the machine down.** A reviewer's mutated PDFs drove the renderer to
-  220 GB of memory in two minutes. Bound page and picture size, memory and time per page; the files that failed are in
-  `~/.cache/bex/reference/pdf-fuzz`. Never run such a test without a memory limit of your own.
-- **bex-preview: end the helper process hard after Windows' own PDF code ran.** On Intel graphics it otherwise never
-  exits and keeps a core busy (`crates/rf-win/src/look/pdf.rs:67-86`). The person's PCs are Intel.
 - **bex-platform: a time limit on every shell call for icons and thumbnails**, so that one dead share cannot block
   all icons (`crates/rf-win/src/thumb_limit.rs`).
 

@@ -64,6 +64,8 @@ windows = { workspace = true, features = [
     "Graphics_Imaging",
     "Storage_Streams",
     "Win32_Graphics_DirectWrite",
+    "Win32_Security",
+    "Win32_System_JobObjects",
     "Win32_System_WinRT",
     # --- slides (src/pptx) ---
     "Foundation_Numerics",
@@ -76,3 +78,8 @@ windows = { workspace = true, features = [
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+[[test]]
+# It starts itself again, as Bex does.
+name = "system"
+harness = false

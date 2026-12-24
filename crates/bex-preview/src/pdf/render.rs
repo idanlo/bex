@@ -45,7 +45,7 @@ use crate::api::{Bitmap, Cancel, Fail, Part};
 /// Drawing recurses into forms inside forms. The address space is only reserved, not used.
 const STACK: usize = 16 << 20;
 /// Whoever waits gives up after this.
-const PATIENCE: Duration = Duration::from_secs(30);
+pub const PATIENCE: Duration = Duration::from_secs(30);
 /// How long to wait for a thread that is busy with a page nobody wants any more.
 const COURTESY: Duration = Duration::from_secs(2);
 /// How many such threads there may be.
