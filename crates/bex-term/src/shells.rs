@@ -79,6 +79,8 @@ pub(crate) struct Start {
     pub environment: Vec<(String, Option<String>)>,
     /// Put the marks of [`cmd_prompt`] around the PROMPT that the environment has.
     pub marks_prompt: bool,
+    /// The folder on a share that the shell gets a drive letter for, and says the letter.
+    pub lends_drive: Option<LocalPath>,
 }
 
 impl Shell {
@@ -203,6 +205,7 @@ impl Launch {
                 ("WT_PROFILE_ID".into(), None),
             ],
             marks_prompt: false,
+            lends_drive: None,
         };
         if cfg!(not(windows)) {
             let term = Some("xterm-256color".to_owned());
@@ -219,10 +222,13 @@ impl Launch {
             (ShellKind::Cmd, command) => {
                 let share = self.folder.as_ref().filter(|folder| folder.is_unc());
                 start.marks_prompt = command.is_none();
+                if start.marks_prompt && plain {
+                    start.lends_drive = share.cloned();
+                }
                 if share.is_some() {
                     start.folder = None;
                 }
-                // cmd can't start in a folder on a share. `pushd` gives the share a drive letter for as long.
+                // cmd can't start in a folder on a share. `pushd` gives the share a drive letter.
                 let enter = share.map(|folder| format!("pushd \"{}\"", folder.display()));
                 let run = match (enter, command) {
                     (Some(enter), Some(command)) => Some(format!("{enter} && {command}")),
@@ -417,7 +423,7 @@ mod tests {
         launch.command = None;
         let start = launch.start();
         assert_eq!(line(&start), r#" /s /k "pushd "\\srv\share\x"""#);
-        assert_eq!(start.folder, None);
+        assert_eq!((start.folder, start.lends_drive), (None, launch.folder));
     }
 
     #[test]

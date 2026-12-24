@@ -1,6 +1,7 @@
 //! ConPTY, and what else a terminal needs of Windows.
 
 pub mod conpty;
+pub mod drives;
 pub mod environment;
 pub mod programs;
 pub mod registry;

@@ -48,6 +48,7 @@ mod palette;
 mod pty;
 mod screen;
 mod session;
+mod share;
 pub mod shells;
 mod text;
 #[cfg(windows)]
