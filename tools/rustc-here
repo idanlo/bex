@@ -1,0 +1,10 @@
+#!/bin/sh
+# Cargo runs this in place of rustc for Bex's own crates (.cargo/config.toml). It changes nothing
+# about the compile: the point is its path.
+#
+# Every checkout and worktree shares one target folder. Cargo names what it builds from a crate
+# after the crate's place inside the workspace, not after where the workspace is, so two checkouts
+# would write the same files there. Worse, Cargo calls such a file "fresh" when your sources are
+# older than it, and then links another checkout's bex-core into your build without a word.
+# The path of this wrapper goes into those names, so each checkout gets its own.
+exec "$@"

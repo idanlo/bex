@@ -91,6 +91,9 @@ enum SavedSortBy {
     Created,
     Size,
     Type,
+    Arrival,
+    Folder,
+    StorageClass,
 }
 
 mod saved_group {

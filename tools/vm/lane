@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 # Exclusive use of one Windows test VM ("lane") at a time.
 #
-#   tools/vm/lane acquire [--owner NAME] [--wait SECONDS]   prints: LANE=<n> VM=<id> NAME=<vm name>
-#   tools/vm/lane release <n>
+#   tools/vm/lane acquire [--owner NAME] [--wait SECONDS] [--lane N]   prints: LANE=<n> VM=<id> NAME=<vm name>
+#   tools/vm/lane release <n> [--owner NAME]   refuses a lane that NAME does not hold, and without --owner a lane
+#                                              that was acquired from another checkout
 #   tools/vm/lane touch <n>        keep a lock alive past 15 minutes
 #   tools/vm/lane status
+#
+# --lane N waits for that one VM: for work that needs something installed on only one of them.
+# When `acquire` keeps waiting although `status` shows a free lane, that lane is being kept back for
+# work that everything else waits on (see kept_back_from). Keep waiting; do not work around it.
 #
 # A lane is a VM that nobody else is clicking in or changing files on. Take one for the minutes you
 # need it (stage, launch, drive, screenshot), then release it. Do not hold one while you think or build.
@@ -16,14 +21,40 @@ FILE="${BEX_LANES_FILE:-$ROOT/lanes.tsv}"
 STALE_SECONDS=900
 
 die() { echo "lane: $*" >&2; exit 1; }
+# Where the caller works. Engineers each work in their own git worktree, so this tells them apart
+# without their having to say who they are.
+whereami() { git rev-parse --show-toplevel 2>/dev/null || pwd -P; }
 [ -f "$FILE" ] || die "no lanes file at $FILE"
 
 age() { echo $(( $(date +%s) - $(stat -f %m "$1") )); }
 
-try_acquire() {
-  local owner="$1" n id name lock
+# One lane can be kept back for the work everything else waits on. The file `reserve` next to the
+# lanes file holds an extended regular expression of owner names. While it exists, any other owner
+# leaves the last free lane alone, unless one of those owners already has a lane.
+kept_back_from() {
+  local owner="$1" pat n id name lock free=0 theirs=0
+  [ -f "$ROOT/reserve" ] || return 1
+  pat="$(head -1 "$ROOT/reserve")"
+  [ -n "$pat" ] || return 1
+  if [[ "$owner" =~ $pat ]]; then return 1; fi
   while IFS=$'\t' read -r n id name; do
     [ -n "$n" ] || continue
+    lock="$ROOT/$n.lock"
+    if [ ! -d "$lock" ] || [ "$(age "$lock" 2>/dev/null || echo 0)" -gt "$STALE_SECONDS" ]; then
+      free=$((free + 1))
+    elif [[ "$(cat "$lock/owner" 2>/dev/null)" =~ $pat ]]; then
+      theirs=1
+    fi
+  done < "$FILE"
+  [ "$theirs" = 0 ] && [ "$free" -le 1 ]
+}
+
+try_acquire() {
+  local owner="$1" only="$2" n id name lock
+  if kept_back_from "$owner"; then return 1; fi
+  while IFS=$'\t' read -r n id name; do
+    [ -n "$n" ] || continue
+    [ -z "$only" ] || [ "$only" = "$n" ] || continue
     lock="$ROOT/$n.lock"
     if [ -d "$lock" ] && [ "$(age "$lock")" -gt "$STALE_SECONDS" ]; then
       # Abandoned. Move it aside first so two takers cannot both win.
@@ -31,6 +62,7 @@ try_acquire() {
     fi
     if mkdir "$lock" 2>/dev/null; then
       printf '%s\n' "$owner" > "$lock/owner"
+      whereami > "$lock/where"
       date '+%Y-%m-%d %H:%M:%S' > "$lock/since"
       echo "LANE=$n VM=$id NAME=$name"
       return 0
@@ -42,24 +74,43 @@ try_acquire() {
 cmd="${1:-status}"; shift || true
 case "$cmd" in
   acquire)
-    owner="${USER:-agent}-$$"; wait=900
+    owner="${USER:-agent}-$$"; wait=900; only=""
     while [ $# -gt 0 ]; do
       case "$1" in
         --owner) owner="$2"; shift 2 ;;
         --wait) wait="$2"; shift 2 ;;
+        --lane) only="$2"; shift 2 ;;
         *) die "unknown option $1" ;;
       esac
     done
     deadline=$(( $(date +%s) + wait ))
-    until try_acquire "$owner"; do
-      [ "$(date +%s)" -lt "$deadline" ] || die "no free lane after ${wait}s (see: tools/vm/lane status)"
+    [ -z "$only" ] || grep -q "^$only	" "$FILE" || die "no lane $only"
+    until try_acquire "$owner" "$only"; do
+      [ "$(date +%s)" -lt "$deadline" ] || die "no free lane after ${wait}s. You hold NO lane: do not use a VM and do not run 'lane release' (see: tools/vm/lane status)"
       sleep 5
     done
     ;;
   release)
-    [ $# -eq 1 ] || die "usage: lane release <n>"
-    rm -rf "$ROOT/$1.lock"
-    echo "released $1"
+    # Releasing a lane somebody else holds puts two people in one VM, so say who held it, and
+    # refuse when the caller names itself and is not the holder.
+    n="${1:-}"; [ -n "$n" ] || die "usage: lane release <n> [--owner NAME]"
+    shift; owner=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --owner) owner="${2:-}"; shift 2 ;;
+        *) die "usage: lane release <n> [--owner NAME]" ;;
+      esac
+    done
+    lock="$ROOT/$n.lock"
+    if [ ! -d "$lock" ]; then echo "lane $n was not held"; exit 0; fi
+    holder="$(cat "$lock/owner" 2>/dev/null || echo '?')"
+    if [ -n "$owner" ]; then
+      [ "$owner" = "$holder" ] || die "lane $n is held by $holder, not by $owner. Not released: you do not hold it."
+    elif [ -f "$lock/where" ] && [ "$(cat "$lock/where")" != "$(whereami)" ]; then
+      die "lane $n is held by $holder, who took it from $(cat "$lock/where"). Not released. If that is you, run: tools/vm/lane release $n --owner $holder"
+    fi
+    rm -rf "$lock"
+    echo "released $n (was held by $holder)"
     ;;
   touch)
     [ $# -eq 1 ] || die "usage: lane touch <n>"

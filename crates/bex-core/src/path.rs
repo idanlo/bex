@@ -373,7 +373,7 @@ impl LocalPath {
 
     /// Whether this is `folder` itself or anything below it, ignoring case.
     pub fn is_inside(&self, folder: &LocalPath) -> bool {
-        let (path, folder) = (wtf8::folded(&self.0), wtf8::folded(&folder.0));
+        let (path, folder) = (wtf8::upcased(&self.0), wtf8::upcased(&folder.0));
         path.strip_prefix(&*folder).is_some_and(|rest| {
             rest.is_empty() || rest[0] == self.separator() || folder.ends_with(&[self.separator()])
         })

@@ -1,0 +1,4 @@
+#!/bin/sh
+# What tools/clippy runs for Bex's own crates. A wrapper of this checkout for the reason given in
+# tools/rustc-here: `cargo clippy` uses one wrapper path for every checkout.
+exec clippy-driver "$@"

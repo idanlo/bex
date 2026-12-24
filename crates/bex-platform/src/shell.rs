@@ -76,6 +76,11 @@ pub trait Shell: Send + Sync {
     /// Shows an item in Explorer, for the few things Bex leaves to it.
     fn reveal_in_explorer(&self, path: LocalPath, reply: Reply<()>);
 
+    /// Asks which programs have these files open, by their names for people: "PowerPoint". For the text of an `InUse`
+    /// error, so ask only after one. Empty if nobody has, or if Windows can't tell: that is the case for folders and
+    /// for what other computers do to a share. Windows' own way is the Restart Manager (windows-shell.md, section 8).
+    fn who_uses(&self, files: Vec<LocalPath>, reply: Reply<Vec<String>>);
+
     /// Starts to build the native menu, since that takes up to a second the first time. Call it when our own menu has
     /// been open for 300 ms.
     fn prepare_menu(&self, target: MenuTarget);

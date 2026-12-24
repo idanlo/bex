@@ -5,8 +5,9 @@ use std::{
     env, fs,
     io::{self, Write},
     path::{Path, PathBuf},
+    process,
     sync::Arc,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use bex_core::worker::Worker;
@@ -76,9 +77,11 @@ impl DataFolder {
     /// apart from [`Store::flush`]. Make one store per file and pass clones around.
     pub fn store<T: Document>(&self) -> Store<T> {
         let path = self.path.join(T::FILE);
-        let (value, writable) = load(&path);
+        let stamp = stamp(&path); // before reading: if it changes in between, it is read again
+        let (value, writable) = load::<T>(&path);
+        let value = Arc::new(value);
         let state = Mutex::new(Saved {
-            value: Arc::new(value),
+            value: value.clone(),
             unsaved: false,
             planned: false,
         });
@@ -86,7 +89,7 @@ impl DataFolder {
             path,
             writable,
             state,
-            writing: Mutex::new(()),
+            on_disk: Mutex::new(OnDisk { stamp, value }),
             writer: self.writer.clone(),
         }))
     }
@@ -107,6 +110,11 @@ pub trait Document:
 ///
 /// Reading and changing it never waits for the disk. If it can't be written, because the disk is full or the folder
 /// read-only, everything works until Bex ends, and the log says why.
+///
+/// Normally one Bex runs at a time, but a second one can, as administrator for example. When the other one has written
+/// the file, this one takes over what it changed the next time it saves, and keeps its own changes. That goes by the
+/// top level of the file: of a list that both changed, such as the folders in [`FolderViews`](crate::FolderViews), the
+/// one saved last stays.
 pub struct Store<T>(Arc<Shared<T>>);
 
 impl<T> Clone for Store<T> {
@@ -119,10 +127,19 @@ struct Shared<T> {
     path: PathBuf,
     writable: bool,
     state: Mutex<Saved<T>>,
-    /// Held while writing, so that `flush` and the writer thread don't meet.
-    writing: Mutex<()>,
+    /// Locked while writing, so that `flush` and the writer thread don't meet. Before `state`, if both are needed.
+    on_disk: Mutex<OnDisk<T>>,
     writer: Worker,
 }
+
+/// The file when we read or wrote it last.
+struct OnDisk<T> {
+    stamp: Option<Stamp>,
+    value: Arc<T>,
+}
+
+/// Tells whether somebody else wrote the file.
+type Stamp = (SystemTime, u64);
 
 struct Saved<T> {
     value: Arc<T>,
@@ -131,6 +148,22 @@ struct Saved<T> {
 }
 
 impl<T: Document> Store<T> {
+    /// Values that are kept only while Bex runs. For tests, and until the data folder has been read.
+    pub fn in_memory(value: T) -> Self {
+        let value = Arc::new(value);
+        Self(Arc::new(Shared {
+            path: PathBuf::new(),
+            writable: false,
+            state: Mutex::new(Saved {
+                value: value.clone(),
+                unsaved: false,
+                planned: false,
+            }),
+            on_disk: Mutex::new(OnDisk { stamp: None, value }),
+            writer: Worker::new("bex-settings"),
+        }))
+    }
+
     /// The values now. Cheap.
     pub fn get(&self) -> Arc<T> {
         self.0.state.lock().value.clone()
@@ -179,20 +212,62 @@ impl<T: Document> Shared<T> {
     }
 
     fn save(&self) -> io::Result<()> {
-        let _writing = self.writing.lock();
-        let value = {
+        let mut on_disk = self.on_disk.lock();
+        let ours = {
             let mut state = self.state.lock();
             if !std::mem::take(&mut state.unsaved) {
                 return Ok(());
             }
             state.value.clone()
         };
-        let result = to_bytes(&*value).and_then(|bytes| replace(&self.path, &bytes));
-        if result.is_err() {
-            self.state.lock().unsaved = true;
+        let mut value = ours.clone();
+        if stamp(&self.path) != on_disk.stamp
+            && let Some(theirs) = read_again(&self.path)
+        {
+            log::info!("{} was changed by another process", self.path.display());
+            value = Arc::new(merge(&on_disk.value, &ours, &theirs));
         }
-        result
+        let result = to_bytes(&*value).and_then(|bytes| replace(&self.path, &bytes));
+        let mut state = self.state.lock();
+        if result.is_err() {
+            state.unsaved = true;
+            return result;
+        }
+        if !Arc::ptr_eq(&value, &ours) {
+            state.value = Arc::new(merge(&ours, &state.value, &value)); // it may have changed since
+        }
+        drop(state);
+        *on_disk = OnDisk {
+            stamp: stamp(&self.path),
+            value,
+        };
+        Ok(())
     }
+}
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let about = fs::metadata(path).ok()?;
+    Some((about.modified().ok()?, about.len()))
+}
+
+/// What another process wrote. `None` if it is gone or makes no sense: then ours is the better one.
+fn read_again<T: Document>(path: &Path) -> Option<T> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+/// `theirs`, with everything that differs between `base` and `ours`.
+fn merge<T: Document>(base: &T, ours: &T, theirs: &T) -> T {
+    let merged = || {
+        let object = |value: &T| match serde_json::to_value(value) {
+            Ok(Value::Object(object)) => Some(object),
+            _ => None,
+        };
+        let (base, mut theirs) = (object(base)?, object(theirs)?);
+        let changed = object(ours)?.into_iter();
+        theirs.extend(changed.filter(|(name, value)| base.get(name) != Some(value)));
+        serde_json::from_value(Value::Object(theirs)).ok()
+    };
+    merged().unwrap_or_else(|| ours.clone())
 }
 
 fn to_bytes<T: Document>(value: &T) -> io::Result<Vec<u8>> {
@@ -210,12 +285,15 @@ fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
-    let new = path.with_extension("json.tmp");
-    let mut file = fs::File::create(&new)?;
-    file.write_all(bytes)?;
-    file.sync_all()?; // or the name could reach the disk before the content
-    drop(file);
-    fs::rename(&new, path)
+    let new = path.with_extension(format!("{}.tmp", process::id())); // two processes must not write into one
+    let write = || {
+        let mut file = fs::File::create(&new)?;
+        file.write_all(bytes)?;
+        file.sync_all()?; // or the name could reach the disk before the content
+        drop(file);
+        fs::rename(&new, path)
+    };
+    write().inspect_err(|_| _ = fs::remove_file(&new))
 }
 
 thread_local! {
@@ -389,6 +467,12 @@ mod tests {
             fs::create_dir_all(self.data().path()).unwrap();
             fs::write(self.data().path().join("test.json"), text).unwrap();
         }
+        fn files(&self) -> Vec<String> {
+            let files = fs::read_dir(self.data().path()).unwrap();
+            files
+                .map(|f| f.unwrap().file_name().into_string().unwrap())
+                .collect()
+        }
         fn read(&self, name: &str) -> Option<String> {
             fs::read_to_string(self.data().path().join(name)).ok()
         }
@@ -417,7 +501,7 @@ mod tests {
             start.elapsed()
         );
         assert_eq!(*folder.data().store::<Test>().get(), *store.get());
-        assert_eq!(folder.read("test.json.tmp"), None);
+        assert_eq!(folder.files(), ["test.json"], "nothing is left over");
     }
 
     #[test]
@@ -429,6 +513,44 @@ mod tests {
         store.clone().update(|t| t.on = false);
         store.flush();
         assert!(folder.read("test.json").unwrap().contains("\"on\": false"));
+    }
+
+    #[test]
+    fn two_processes_keep_each_others_changes() {
+        let folder = Folder::new();
+        folder.write("{}");
+        let stores = [(); 2].map(|()| folder.data().store::<Test>());
+        let [ours, theirs] = &stores;
+        theirs.update(|t| t.number = 1);
+        theirs.update(|t| t.list = vec![1]);
+        theirs.flush();
+        ours.update(|t| t.on = false);
+        ours.update(|t| t.list = vec![2, 3]);
+        ours.flush();
+        let both = Test {
+            number: 1,
+            on: false,
+            list: vec![2, 3],
+            ..Default::default()
+        };
+        assert_eq!(*folder.data().store::<Test>().get(), both);
+        assert_eq!(*ours.get(), both, "and it knows what the other one did");
+        // Back and forth. One that has nothing to save leaves the file alone.
+        theirs.flush();
+        assert_eq!(*folder.data().store::<Test>().get(), both);
+        theirs.update(|t| t.group.b = "x".into());
+        theirs.flush();
+        assert_eq!((theirs.get().on, theirs.get().list.len()), (false, 2));
+        // A file that somebody broke, or deleted, is written anew.
+        folder.write("{ \"number\": ");
+        ours.update(|t| t.number = 5);
+        ours.flush();
+        assert_eq!(folder.data().store::<Test>().get().number, 5);
+        fs::remove_file(folder.data().path().join("test.json")).unwrap();
+        ours.update(|t| t.number = 6);
+        ours.flush();
+        assert_eq!(*folder.data().store::<Test>().get(), *ours.get());
+        assert_eq!(folder.files(), ["test.json"]);
     }
 
     #[test]
