@@ -18,7 +18,8 @@ pub enum Why {
 /// A file that was left out.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Problem {
-    /// Its path inside the archive with `/` between the names, or on the disk for a file to be packed.
+    /// Its path inside the archive with `/` between the names. If it went wrong on the disk, the path there: of a file
+    /// to be packed, or of a place that a file could not be moved to.
     pub path: String,
     /// What was wrong with it.
     pub why: Why,
