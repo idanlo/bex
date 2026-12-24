@@ -761,6 +761,10 @@ fn extract(
   question, and for archives that unpack to suspiciously much. `Answers` is for code without a person.
 - Damaged and refused files are in `Summary::problems`, and the rest is extracted. An error means that nothing was.
 - When reading fails with `ErrorKind::Auth`, call `archives.set_password` and try again. `create_zip` makes one.
+- Typed text says it with its end: `C:\a.zip` is the file, `C:\a.zip\` its inside. When a person opens the item, that
+  is `enter_archive()`.
+- When the last tab leaves an archive, call `archives.forget(&file)`: its list, its unpacked copy and its password go at
+  once, and not only after five minutes.
 
 ### S3
 
