@@ -308,7 +308,9 @@ Where to read on:
 - The outlines of PowerPoint's shapes come from Apache POI (Apache-2.0).
 - [rustyfiles](docs/research/rustyfiles-comparison.md) (MIT) was the source of several findings about Windows.
 
-The other libraries are listed in [Cargo.toml](Cargo.toml), and everything they use in [Cargo.lock](Cargo.lock).
+Everything that is in `bex.exe`, with its licence and notices, is in
+[third-party-notices.txt](crates/bex-app/resources/third-party-notices.txt), which `tools/notices` writes. In Bex it is
+under Settings, About, "Open-source licences".
 
 ---
 

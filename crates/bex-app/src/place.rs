@@ -122,9 +122,10 @@ impl Place {
         self.asking = Some(cx.spawn({
             let root = root.clone();
             async move |this, cx| {
-                let Ok(Ok(info)) = answer.await else { return };
+                let Ok(info) = answer.await else { return };
                 this.update(cx, |this, cx| {
-                    let text = free(&info, &*this.format);
+                    // A share that is gone has no room any more either.
+                    let text = info.ok().and_then(|info| free(&info, &*this.format));
                     this.show(Shown::Drive(root, text), cx);
                 })
                 .ok();

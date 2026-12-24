@@ -24,8 +24,9 @@ use bex_ui::{
 use bex_workbench::{Pane, Workbench};
 use gpui::{
     AnyElement, App, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Render, Role, ScrollDelta, ScrollEvent, SharedString, Styled as _,
-    Subscription, TextRun, Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, Render, Role, ScrollDelta, ScrollEvent, SharedString, Size,
+    Styled as _, Subscription, TextRun, Window, container_query, div, prelude::FluentBuilder as _,
+    px,
 };
 
 pub(crate) use card::item_icon;
@@ -295,7 +296,7 @@ impl Stage {
     pub fn go_to_end(&mut self, end: bool, cx: &mut Context<Self>) {
         match self.kind() {
             Kind::Text => self.text.rows.scroll_to(if end { f64::MAX } else { 0. }),
-            Kind::Table => self.table.rows.scroll_to(if end { f64::MAX } else { 0. }),
+            Kind::Table => self.table.go_to_end(end),
             Kind::Blocks if end => self.blocks.list.scroll_to_end(),
             Kind::Blocks => self.blocks.list.scroll_to(Default::default()),
             Kind::Web if end => self.scroll_page(Scroll::End, cx),
@@ -376,6 +377,31 @@ impl Stage {
 
     // --- Drawing ---
 
+    /// Something that is laid out for the room it gets in this very frame. The size in the frame before is no guide: the
+    /// facts below come and go with what is shown, and whatever was laid out for that size moves at the next redraw.
+    fn in_room(
+        cx: &Context<Self>,
+        draw: impl FnOnce(&mut Self, Size<Pixels>, &mut Window, &mut Context<Self>) -> AnyElement
+        + 'static,
+    ) -> AnyElement {
+        let this = cx.entity();
+        container_query(move |room, window, cx| {
+            this.update(cx, |stage, cx| draw(stage, room, window, cx))
+        })
+        .into_any_element()
+    }
+
+    /// The page number is drawn before the pages are. When it turns out to be another one, it is drawn again.
+    fn tell_page(&mut self, cx: &mut Context<Self>) {
+        if self.told != self.page() {
+            self.told = self.page();
+            let this = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                this.update(cx, |_, cx| cx.notify()).ok();
+            });
+        }
+    }
+
     /// What a screen reader says for the whole content.
     fn describe(&self, shown: &Shown, cx: &App) -> SharedString {
         match shown {
@@ -455,27 +481,30 @@ impl Render for Stage {
         let content: AnyElement = match shown {
             Shown::Nothing => card::waiting(self, state, window, cx),
             Shown::Picture(picture) => picture::render(self, picture, state, window, cx),
-            Shown::Pages(doc) => pages::render(self, doc, window, cx),
-            Shown::Text(doc) => text::render(self, doc, window, cx),
+            Shown::Pages(doc) => Self::in_room(cx, |stage, room, window, cx| {
+                let pages = pages::render(stage, doc, room, window, cx);
+                stage.tell_page(cx);
+                pages
+            }),
+            Shown::Text(doc) => Self::in_room(cx, |stage, room, window, cx| {
+                text::render(stage, doc, room, window, cx)
+            }),
             Shown::Blocks(blocks) => blocks::render(self, blocks, window, cx),
             Shown::Table(doc) => table::render(self, doc, window, cx),
             Shown::Tree(doc) => tree::render(self, doc, window, cx),
             Shown::Web(doc) => {
                 let text = doc.source.clone();
-                let source = |stage: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                    text::render(stage, text, window, cx)
+                let source = |cx: &mut Context<Self>| {
+                    Self::in_room(cx, |stage, room, window, cx| {
+                        text::render(stage, text, room, window, cx)
+                    })
                 };
-                self.render_web(doc, source, window, cx)
+                self.render_web(doc, source, cx)
             }
             Shown::Card(info, picture) => card::render(self, *info, picture, state, window, cx),
         };
-        // The page number is drawn before the pages are. When it turns out to be another one, it is drawn again.
-        if self.told != self.page() {
-            self.told = self.page();
-            let this = cx.entity().downgrade();
-            cx.defer(move |cx| {
-                this.update(cx, |_, cx| cx.notify()).ok();
-            });
+        if self.kind() != Kind::Pages {
+            self.tell_page(cx);
         }
         let previews = self.previews.clone();
         div()

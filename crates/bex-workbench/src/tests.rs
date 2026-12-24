@@ -784,6 +784,67 @@ fn tabs_move_with_the_keyboard(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_keyboard_goes_with_the_tab_in_front(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a", "b", "c", "d"], cx);
+    for side in [false, true] {
+        fixture.cx.update(|_, cx| {
+            ShellLayout::update(cx, |layout| layout.side_tabs = side);
+        });
+        fixture.settle();
+        // Another tab than the one with the focus ring, with the mouse and with the keys.
+        fixture.go_to(Pane::Tabs);
+        fixture.click("tabs.tab:3");
+        assert_eq!((fixture.active(), fixture.pane()), (2, Some(Pane::Content)));
+        for (keys, tab) in [("ctrl-tab", 3), ("ctrl-shift-tab", 2), ("ctrl-1", 0)] {
+            fixture.go_to(Pane::Tabs);
+            fixture.keys(keys);
+            assert_eq!(
+                (fixture.active(), fixture.pane()),
+                (tab, Some(Pane::Content)),
+                "{keys}"
+            );
+        }
+        // The arrows went to a tab that is not in front, and the mouse then presses that one.
+        fixture.go_to(Pane::Tabs);
+        fixture.keys("right");
+        fixture.click("tabs.tab:2");
+        assert_eq!((fixture.active(), fixture.pane()), (1, Some(Pane::Content)));
+        // The one that is in front already.
+        fixture.go_to(Pane::Tabs);
+        fixture.click("tabs.tab:2");
+        assert_eq!((fixture.active(), fixture.pane()), (1, Some(Pane::Content)));
+        fixture.keys("space");
+        assert_eq!(fixture.active(), 1);
+        fixture.go_to(Pane::Tabs);
+        fixture.keys("ctrl-1");
+        assert_eq!((fixture.active(), fixture.pane()), (0, Some(Pane::Content)));
+    }
+    // What is made or closed from the strip.
+    fixture.go_to(Pane::Tabs);
+    fixture.click("tabs.new");
+    assert_eq!((fixture.active(), fixture.pane()), (4, Some(Pane::Content)));
+    fixture.go_to(Pane::Tabs);
+    fixture.middle_click("tabs.tab:2");
+    assert_eq!(fixture.titles(), ["a", "c", "d", "home"]);
+    assert_eq!((fixture.active(), fixture.pane()), (3, Some(Pane::Content)));
+    fixture.go_to(Pane::Tabs);
+    fixture.keys("ctrl-w");
+    assert_eq!((fixture.active(), fixture.pane()), (2, Some(Pane::Content)));
+}
+
+#[gpui::test]
+fn pressing_the_current_tab_leaves_a_name_that_is_edited(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a", "b"], cx);
+    let tab = fixture.tab(0);
+    let field = tab.read_with(&fixture.cx, |tab, cx| tab.field.focus_handle(cx));
+    fixture.cx.update(|window, cx| window.focus(&field, cx));
+    fixture.click("tabs.tab:1");
+    fixture
+        .cx
+        .update(|window, _| assert!(field.is_focused(window)));
+}
+
+#[gpui::test]
 fn f6_goes_through_the_panes(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["a"], cx);
     assert_eq!(fixture.pane(), Some(Pane::Content));

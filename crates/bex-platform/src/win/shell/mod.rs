@@ -50,6 +50,7 @@ use crate::{
     hangs::WaitsFor,
     pins,
     pool::{Answer, Lost, Pool, Turn},
+    process,
 };
 use apartment::on_own_thread;
 use icons::IconCache;
@@ -213,9 +214,12 @@ impl Wanted {
         let this = self.clone();
         THREAD.post_or(
             turn,
-            move || match ICONS.icon(&this.of, this.size, None) {
-                Some(icon) => this.answer.send(icon),
-                None => this.look_up_far(),
+            move || {
+                process::wait_for_first_frame();
+                match ICONS.icon(&this.of, this.size, None) {
+                    Some(icon) => this.answer.send(icon),
+                    None => this.look_up_far(),
+                }
             },
             move |why| self.give_up(why, None),
         );

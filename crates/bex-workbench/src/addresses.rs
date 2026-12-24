@@ -279,7 +279,7 @@ impl AddressResolver for Addresses {
         cx.spawn(async move |cx| {
             let found = this.first_of(guessing.await, PATIENCE, cx).await;
             if let Some(place) = found {
-                return Ok(place);
+                return Ok(into_archive(place));
             }
             let words = cx.update(|cx| {
                 ask_words(&text, base.as_ref(), cx).or_else(|| own_words(&text, base.as_ref(), cx))
@@ -525,6 +525,27 @@ fn found(at: Location, entry: Entry) -> Destination {
             location: at,
             select: None,
         },
+    }
+}
+
+/// The path of an archive opens it, as a double click on it does. Only where a person goes to a place: a field that asks
+/// for a folder still means the one that the archive is in.
+fn into_archive(found: Destination) -> Destination {
+    match found {
+        Destination::Place {
+            location,
+            select: Some(name),
+        } if name.as_ref().is_archive() => match location.child(&name, Kind::File) {
+            Some(file) => Destination::Place {
+                location: file.enter_archive(),
+                select: None,
+            },
+            None => Destination::Place {
+                location,
+                select: Some(name),
+            },
+        },
+        other => other,
     }
 }
 

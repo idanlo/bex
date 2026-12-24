@@ -34,7 +34,7 @@ use super::{
 };
 use crate::{
     api::{ByteSource, Cancel, Content, Cost, Fail, FileKind, Provider, Request, Tier},
-    model::{Sheet, TableDoc, TableRow},
+    model::{LeftOut, Sheet, TableDoc, TableRow},
 };
 
 /// Where reading a sheet stops.
@@ -110,46 +110,112 @@ fn load(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> {
         emit(Content::Table(doc));
         return Ok(());
     }
-    let names = sheet_names(&mut package)?;
-    drop(package);
+    let List { sheets, charts } = sheet_list(&mut package)?;
+    let (names, parts): (Vec<_>, Vec<_>) = sheets.into_iter().unzip();
     let book = Book::Closed(source.clone());
     let doc = Arc::new(SheetDoc::new(names, region, Some(book), texts));
+    let mut look = |sheets: Range<usize>| -> Result<bool, Fail> {
+        let mut found = false;
+        for at in sheets {
+            let mut what = match left_out(&mut package, &parts[at]) {
+                Err(Fail::Cancelled) => return Err(Fail::Cancelled),
+                // Whether something is missing is not worth a sheet that can be read.
+                Err(_) => LeftOut::default(),
+                Ok(what) => what,
+            };
+            what.charts |= charts;
+            let mirrored = match right_to_left(&mut package, &parts[at]) {
+                Err(Fail::Cancelled) => return Err(Fail::Cancelled),
+                other => other.unwrap_or_default(),
+            };
+            found |= mirrored || what != LeftOut::default();
+            let sheet = &mut doc.sheets.lock()[at];
+            (sheet.left_out, sheet.right_to_left) = (what, mirrored);
+        }
+        Ok(found)
+    };
+    look(0..1)?;
     if texts > MANY_TEXTS {
         emit(Content::Table(doc.clone()));
     }
     doc.fetch(0, 0..1, cancel)?;
-    emit(Content::Table(doc));
+    emit(Content::Table(doc.clone()));
+    // A few small reads for each sheet, which on a slow share the first does not wait for.
+    if look(1..parts.len())? {
+        emit(Content::Table(doc.clone()));
+    }
     Ok(())
 }
 
-/// The sheets that people see, in order. Charts on sheets of their own are left out.
-fn sheet_names(package: &mut Package) -> Result<Vec<String>, Fail> {
+/// What the workbook says about its sheets.
+struct List {
+    /// The ones that people see, in order: the name, and the part with the cells.
+    sheets: Vec<(String, String)>,
+    /// There are charts on sheets of their own.
+    charts: bool,
+}
+
+fn sheet_list(package: &mut Package) -> Result<List, Fail> {
     let main = package.main_part("xl/workbook.xml")?;
     let relations = package.relations(&main)?;
     let mut xml = package.xml(&main)?.ok_or(Fail::Damaged)?;
-    let (mut shown, mut all) = (Vec::new(), Vec::new());
+    let (mut shown, mut all, mut charts) = (Vec::new(), Vec::new(), false);
     loop {
         match xml.next()? {
             Node::Start if xml.name() == "sheet" => {
+                let visible = !matches!(xml.attr("state"), Some("hidden" | "veryHidden"));
                 let relation = xml.relation("id").and_then(|id| relations.get(id));
-                if relation.is_some_and(|relation| relation.kind != "worksheet") {
+                if let Some(other) = relation.filter(|relation| relation.kind != "worksheet") {
+                    charts |= visible && other.kind == "chartsheet";
                     continue;
                 }
                 let name = xml.attr("name").unwrap_or_default().to_string();
-                if !matches!(xml.attr("state"), Some("hidden" | "veryHidden")) {
-                    shown.push(name.clone());
+                let part = relation.map(|relation| relation.target.clone());
+                let sheet = (name, part.unwrap_or_default());
+                if visible {
+                    shown.push(sheet.clone());
                 }
-                all.push(name);
+                all.push(sheet);
             }
             Node::Eof => break,
             _ => {}
         }
     }
-    let names = if shown.is_empty() { all } else { shown };
-    if names.is_empty() {
+    let sheets = if shown.is_empty() { all } else { shown };
+    if sheets.is_empty() {
         Err(Fail::Damaged)
     } else {
-        Ok(names)
+        Ok(List { sheets, charts })
+    }
+}
+
+/// What lies over the cells of a sheet: a drawing, which refers to what is in it.
+fn left_out(package: &mut Package, sheet: &str) -> Result<LeftOut, Fail> {
+    let mut what = LeftOut::default();
+    let relations = package.relations(sheet)?;
+    for drawing in relations.values().filter(|to| to.kind == "drawing") {
+        for shape in package.relations(&drawing.target)?.values() {
+            what.charts |= matches!(shape.kind.as_str(), "chart" | "chartEx");
+            what.pictures |= shape.kind == "image";
+        }
+    }
+    Ok(what)
+}
+
+/// Whether a sheet is saved with column A at the right. That is said above its cells, so only the start is read.
+fn right_to_left(package: &mut Package, sheet: &str) -> Result<bool, Fail> {
+    let Some(mut xml) = package.main_xml(sheet)? else {
+        return Ok(false);
+    };
+    loop {
+        match xml.next()? {
+            Node::Start if xml.name() == "sheetView" => {
+                return Ok(matches!(xml.attr("rightToLeft"), Some("1" | "true")));
+            }
+            Node::Start if xml.name() == "sheetData" => return Ok(false),
+            Node::Eof => return Ok(false),
+            _ => {}
+        }
     }
 }
 
@@ -261,6 +327,8 @@ struct State {
     complete: bool,
     capped: bool,
     widths: Arc<[u16]>,
+    left_out: LeftOut,
+    right_to_left: bool,
 }
 
 impl SheetDoc {
@@ -429,6 +497,8 @@ impl TableDoc for SheetDoc {
                 complete: sheet.complete,
                 capped: sheet.capped,
                 widths: sheet.widths.clone(),
+                left_out: sheet.left_out,
+                right_to_left: sheet.right_to_left,
             })
             .collect()
     }

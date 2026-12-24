@@ -1133,6 +1133,10 @@ fn remote_files_are_read_in_parts_and_not_ahead() {
     stage.session.show_rows(0, 216..256);
     stage.settle();
     assert_eq!(known(&stage), 512);
+    // Its end is nothing to look for: that would be the whole file.
+    assert!(!stage.session.show_last_row(0, 472..512));
+    stage.settle();
+    assert_eq!(known(&stage), 768);
 
     // Too large for a picture.
     stage.pass(ms(1000));
@@ -1140,6 +1144,42 @@ fn remote_files_are_read_in_parts_and_not_ahead() {
     stage.session.show_at(stage.now, photo, Vec::new());
     stage.settle();
     assert_eq!(stage.reason(), Some(CardReason::TooLarge(11_000_000)));
+}
+
+#[test]
+fn a_table_in_an_archive_has_an_end() {
+    let store = MemBackend::new();
+    let backend: Arc<dyn Backend> = Arc::new(store.clone());
+    let mut stage = Stage::with(move |env| {
+        env.backends
+            .register(Scheme::Archive, move |_, _| Ok(backend.clone()));
+    });
+    let mut rows_of = |name: &str, rows: usize| {
+        let at = at(&format!(r"C:\a.zip\{name}"));
+        store.add_dir(&at.parent().unwrap());
+        store.add_file(&at, "0123456789\n".repeat(rows));
+        let item = Item {
+            entry: store.stat(&at).unwrap(),
+            location: at,
+        };
+        stage.pass(ms(1000));
+        stage.session.show_at(stage.now, item, Vec::new());
+        stage.settle();
+        let known = |stage: &Stage| {
+            let sheet = &table(stage).sheets()[0];
+            (sheet.rows, sheet.complete)
+        };
+        let first = known(&stage);
+        assert!(stage.session.show_last_row(0, 0..40));
+        stage.settle();
+        (first, known(&stage))
+    };
+    assert_eq!(rows_of("small.csv", 5_000), ((5_000, true), (5_000, true)));
+    // All of a large one would stay in memory, so that is done only for somebody who wants to see its end.
+    assert_eq!(
+        rows_of("large.csv", 1_600_000),
+        ((256, false), (1_600_000, true))
+    );
 }
 
 #[test]

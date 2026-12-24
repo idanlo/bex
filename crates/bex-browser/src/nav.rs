@@ -18,7 +18,7 @@ use crate::{
     icons::IconHandle,
     network, pins,
     places::Places,
-    shared::Shared,
+    shared::{Shared, measure_drives},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -65,6 +65,18 @@ pub(crate) fn register(cx: &mut App) {
         });
         register_nav_section(order, section, cx);
     }
+    // Other programs fill disks too. Looking at the window is when it matters, so there is no timer for it.
+    cx.observe_new::<Workbench>(|_, window, cx| {
+        if let Some(window) = window {
+            cx.observe_window_activation(window, |_, window, cx| {
+                if window.is_window_active() {
+                    measure_drives(cx);
+                }
+            })
+            .detach();
+        }
+    })
+    .detach();
 }
 
 /// How the automation id of a bookmark folder starts.

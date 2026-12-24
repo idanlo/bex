@@ -248,8 +248,12 @@ impl Places {
                             self.pins_changed(cx); // it is called like its drive
                         }
                     }
-                    // The name stays. A drive that does not answer never holds up the others.
-                    Err(error) => log::debug!("{}: {error}", root.display()),
+                    // The name stays, but how much was free on it is old news. A drive that does not answer never
+                    // holds up the others.
+                    Err(error) => {
+                        log::debug!("{}: {error}", root.display());
+                        self.drives[index].space = None;
+                    }
                 }
             }
             Answer::DrivesChanged => return self.load(cx),
@@ -338,8 +342,8 @@ impl Places {
         })
     }
 
-    /// Asks every drive for its free space again: after an operation, and when Home or This PC comes to the front.
-    /// There is no timer for it.
+    /// Asks every drive for its free space again: after an operation, when a window or Home comes to the front, and when
+    /// a folder went away or came back with its drive. There is no timer for it.
     pub fn measure(&mut self) {
         for drive in &self.drives {
             let (answers, root) = (self.answers.clone(), drive.drive.root.clone());
@@ -347,6 +351,12 @@ impl Places {
                 answers.unbounded_send(Answer::Volume(root, info)).ok();
             });
         }
+    }
+
+    /// The same, also for a server that has just not answered: it may be back.
+    pub fn measure_again(&mut self) {
+        self.probe.try_again();
+        self.measure();
     }
 
     /// The icons fit a screen with this scale from now on.
@@ -379,6 +389,12 @@ impl Places {
     /// Goes up whenever Windows has said which drives there are.
     pub fn arrivals(&self) -> usize {
         self.arrivals
+    }
+
+    /// Whether a drive is a share with a letter.
+    pub fn is_network(&self, root: &LocalPath) -> bool {
+        let drive = self.drives.iter().find(|d| d.drive.root.is_same(root));
+        drive.is_some_and(|drive| drive.drive.kind == DriveKind::Network)
     }
 
     /// Whether a drive is not there, as far as is known: before Windows has answered, no drive is missing.
