@@ -1,5 +1,6 @@
 //! The services on Windows. See windows-shell.md for why each call is the one used.
 
+mod bin_folder;
 pub mod disk;
 pub mod file_operation;
 pub mod file_ops;
