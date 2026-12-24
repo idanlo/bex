@@ -31,7 +31,7 @@ use bex_core::{
 };
 use parking_lot::Mutex;
 
-use crate::fast_ops::partial_of;
+use crate::fast_ops::{PARTIAL_SUFFIX, partial_of};
 
 /// How the names of the lists end.
 const LIST: &str = ".list";
@@ -74,7 +74,7 @@ struct Left {
     size: u64,
     /// The date of the complete file.
     modified: Time,
-    /// When it was written down.
+    /// When it was first written down, which is right before it is made.
     noted: Time,
     path: LocalPath,
 }
@@ -102,7 +102,7 @@ struct Lines {
 /// Something that is written down. Dropping it strikes it out.
 #[derive(Debug)]
 #[must_use = "it is struck out when this is dropped"]
-pub struct Note(Option<u64>);
+pub struct Note(Option<(u64, Time)>);
 
 impl Note {
     /// For a file with a [`partial_name`](crate::partial_name). `size` and `modified` are what it will have.
@@ -128,25 +128,27 @@ impl Note {
         };
         let id = lines.next;
         lines.next += 1;
+        let noted = Time::now();
         let left = Left {
             kind,
             size,
             modified,
-            noted: Time::now(),
+            noted,
             path: path.clone(),
         };
         lines.add(id, line(id, Some(&left)));
-        Self(Some(id))
+        Self(Some((id, noted)))
     }
 
-    /// The file is complete now, and this is what it is like.
+    /// The content is complete now, and this is what the file is like. For a file that takes long this also says that
+    /// Bex was still at work on it, see [`verdict`].
     pub fn complete(&self, path: &LocalPath, size: u64, modified: Time) {
-        if let (Some(id), Some(lines)) = (self.0, &mut *LINES.lock()) {
+        if let (Some((id, noted)), Some(lines)) = (self.0, &mut *LINES.lock()) {
             let left = Left {
                 kind: Kind::Partial,
                 size,
                 modified,
-                noted: Time::now(),
+                noted, // the file was made then, and is known by it
                 path: path.clone(),
             };
             lines.add(id, line(id, Some(&left)));
@@ -172,7 +174,7 @@ impl Note {
 
 impl Drop for Note {
     fn drop(&mut self) {
-        if let (Some(id), Some(lines)) = (self.0, &mut *LINES.lock()) {
+        if let (Some((id, _)), Some(lines)) = (self.0, &mut *LINES.lock()) {
             lines.strike(id);
         }
     }
@@ -336,30 +338,45 @@ fn is_close(a: Time, b: Time) -> bool {
     a.is_known() && b.is_known() && a.since(b).max(b.since(a)) <= CLOSE
 }
 
-/// Whether the file at the path that was written down is the one Bex left there.
+/// Whether the file at the path that was written down is the one Bex left there. `last` is when that Bex wrote its last
+/// line.
 ///
-/// Under its random name, that is an empty file, or one with exactly the size of what was copied and either its date, or
-/// a last change in the seconds in which the file was made, by the clock of the disk or server: Bex was ended before it
-/// got its date, or its content. In each case it is at most a complete copy of a file that is still where it was,
-/// because a move deletes the original last. If somebody has saved it since, it has another date.
+/// For both kinds it has to be made in the seconds after it was written down. A file that somebody saved under the name
+/// later is another one, whatever its size.
 ///
-/// Under its own name only a file without any content goes, and only if it was made in the seconds after it was written
-/// down and not touched later. Bex makes such a file only where there is none, so whoever wanted to have one of the same
-/// name there would have had to be quicker. A complete one stays: it is the copy that the person wanted.
-fn verdict(left: &Left, found: &Found) -> Verdict {
+/// Under its random name it also must not be changed in any way after the last sign of that Bex: written, renamed to
+/// this name, or given a date. The disk or server keeps that time itself, so a program that saves a file with its old dates
+/// is noticed too. Then an empty file goes, or one with exactly the size of what was copied, and either its date, or a
+/// last write in the seconds in which it was made: Bex was ended before it got its date, or its content. So it is at
+/// most a complete copy of a file that is still where it was, because a move deletes the original last.
+///
+/// Under its own name only a file without any content goes, and only if it was not written to later. Bex makes such a
+/// file only where there is none, so whoever wanted to have one of the same name there would have had to be quicker. A
+/// complete one stays: it is the copy that the person wanted.
+///
+/// A server whose clock is wrong by more than these seconds keeps everything, and so does a disk that can't tell when a
+/// file was changed (FAT) for the files under random names.
+fn verdict(left: &Left, found: &Found, last: Time) -> Verdict {
+    if !is_close(found.created, left.noted) {
+        return Verdict::Stay;
+    }
     let whole = found.size == left.size;
     let dated = is_close(found.modified, left.modified);
     match left.kind {
-        Kind::Partial if found.size == 0 => Verdict::Delete,
-        Kind::Partial if whole && (dated || is_close(found.modified, found.created)) => {
-            Verdict::Delete
+        Kind::Partial => {
+            let untouched = found.changed.is_known()
+                && last.is_known()
+                && found.changed.since(last.max(left.noted)) <= CLOSE;
+            if untouched
+                && (whole || found.size == 0)
+                && (dated || is_close(found.modified, found.created))
+            {
+                Verdict::Delete
+            } else {
+                Verdict::Stay
+            }
         }
-        Kind::OwnName
-            if left.size > 0
-                && !dated
-                && is_close(found.created, left.noted)
-                && is_close(found.modified, left.noted) =>
-        {
+        Kind::OwnName if left.size > 0 && !dated && is_close(found.modified, left.noted) => {
             match found.size {
                 0 => Verdict::Delete,
                 1..=READ if whole => Verdict::DeleteZeros,
@@ -370,13 +387,39 @@ fn verdict(left: &Left, found: &Found) -> Verdict {
     }
 }
 
+/// Whether Bex can have written this path down. Not a reason to delete anything: only a list that somebody else has
+/// made has other ones.
+fn is_likely(left: &Left) -> bool {
+    let is_random = |name: &str| {
+        name.strip_suffix(PARTIAL_SUFFIX)
+            .and_then(|name| name.rsplit_once('.'))
+            .is_some_and(|(_, signs)| {
+                signs.len() == 8 && signs.bytes().all(|sign| sign.is_ascii_alphanumeric())
+            })
+    };
+    let path = left.path.display();
+    !path.split(['/', '\\']).any(|part| part == "..")
+        && (left.kind != Kind::Partial
+            || left
+                .path
+                .file_name()
+                .is_some_and(|name| is_random(&name.display())))
+}
+
+/// Whether the error is about the whole share or drive. The next question would get the same answer, and with a password
+/// that has changed each one may count as another failed sign-in.
+fn is_of_the_root(e: &Error) -> bool {
+    // No such drive, no such share.
+    matches!(e.kind(), ErrorKind::Offline | ErrorKind::Auth) || matches!(e.code(), Some(15 | 67))
+}
+
 /// Deletes what an earlier Bex wrote down and left. Blocks, for long if a server doesn't answer: give it a thread that
 /// nobody waits for.
 pub fn tidy(folder: &Path) {
     let Ok(lists) = fs::read_dir(folder) else {
         return; // nothing was ever copied
     };
-    // One question is enough to a server that doesn't answer.
+    // One question is enough to a server that doesn't answer or doesn't let us in.
     let mut gone: Vec<LocalPath> = Vec::new();
     for list in lists.flatten() {
         let path = list.path();
@@ -392,8 +435,10 @@ pub fn tidy(folder: &Path) {
             log::debug!("a list of unfinished files: {e}");
             continue;
         }
+        let last = file.metadata().and_then(|list| list.modified());
+        let last = last.map_or(Time::UNKNOWN, Time::from);
         let (mut deleted, mut stay) = (0, 0);
-        for left in read(&bytes) {
+        for left in read(&bytes).into_iter().filter(is_likely) {
             let root = left.path.root();
             if gone.contains(&root) {
                 stay += 1;
@@ -401,7 +446,7 @@ pub fn tidy(folder: &Path) {
             }
             let done = match &left.kind {
                 Kind::Folder(token) => tidy_folder(&left.path, token),
-                _ => tidy_file(&left),
+                _ => tidy_file(&left, last),
             };
             match done {
                 Ok(true) => deleted += 1,
@@ -409,7 +454,7 @@ pub fn tidy(folder: &Path) {
                 Err(e) if is_gone(&e) => {}
                 Err(e) => {
                     log::debug!("an unfinished file stays: {e}");
-                    if e.kind() == ErrorKind::Offline {
+                    if is_of_the_root(&e) {
                         gone.push(root);
                     }
                     stay += 1;
@@ -419,10 +464,7 @@ pub fn tidy(folder: &Path) {
         if deleted > 0 {
             log::info!("deleted {deleted} unfinished items of a Bex that was ended");
         }
-        let is_old = file
-            .metadata()
-            .and_then(|list| list.modified())
-            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > GIVE_UP));
+        let is_old = last.is_known() && Time::now().since(last) > GIVE_UP;
         drop(file);
         if (stay == 0 || is_old)
             && let Err(e) = fs::remove_file(&path)
@@ -438,9 +480,9 @@ pub fn is_gone(e: &Error) -> bool {
 }
 
 /// Whether the file was deleted.
-fn tidy_file(left: &Left) -> Result<bool> {
+fn tidy_file(left: &Left, last: Time) -> Result<bool> {
     let mut file = Held::open(&left.path)?;
-    let delete = match verdict(left, &file.found()?) {
+    let delete = match verdict(left, &file.found()?, last) {
         Verdict::Delete => true,
         Verdict::DeleteZeros => file.has_only_zeros()?,
         Verdict::Stay => false,
@@ -452,8 +494,13 @@ fn tidy_file(left: &Left) -> Result<bool> {
 }
 
 /// Deletes the folder of an extraction that was ended, if it has the lock file with the very name that was written down,
-/// and nobody works in it. Each file goes only if it was not touched after Bex was last at work there, by the clock of
-/// the disk or server it is on.
+/// and nobody works in it.
+///
+/// It goes as a whole or it stays as a whole: when there is one file in it that Bex didn't leave there, somebody has found
+/// the folder and uses it. Such a file was changed after Bex was last at work, or made before the extraction began and
+/// moved here since, both by the clock of the disk or server it is on. What this can't tell from an unpacked file is a new
+/// one that somebody else made in this hidden folder while Bex was at work in it, or copied there from another
+/// drive. An extraction that ends in the normal way deletes that too.
 fn tidy_folder(outer: &LocalPath, token: &str) -> Result<bool> {
     let join = |folder: &LocalPath, name: &str| {
         folder
@@ -477,7 +524,16 @@ fn tidy_folder(outer: &LocalPath, token: &str) -> Result<bool> {
     if lock.try_lock().is_err() {
         return Err(ErrorKind::InUse.into());
     }
-    let last_beat = Time::from(lock.metadata()?.modified()?);
+    let about = lock.metadata()?;
+    let last_beat = Time::from(about.modified()?);
+    let began = about.created().map_or(Time::UNKNOWN, Time::from);
+    let is_ours = |found: &Found| {
+        found.changed.is_known()
+            && found.changed.since(last_beat) <= AFTER_BEAT
+            && began.is_known()
+            && found.created >= began
+    };
+    let mut files = Vec::new();
     let mut folders = vec![join(outer, FILES)?];
     let mut next = 0;
     while next < folders.len() {
@@ -501,13 +557,19 @@ fn tidy_folder(outer: &LocalPath, token: &str) -> Result<bool> {
                 folders.push(path);
                 continue;
             }
-            let file = Held::open(&path)?;
-            let changed = file.found()?.changed;
-            if !changed.is_known() || changed.since(last_beat) > AFTER_BEAT {
+            if !is_ours(&Held::open(&path)?.found()?) {
                 return Ok(false);
             }
-            file.delete(&path)?;
+            files.push(path);
         }
+    }
+    for path in files {
+        // Again, because the first look has let go of it.
+        let file = Held::open(&path)?;
+        if !is_ours(&file.found()?) {
+            return Ok(false);
+        }
+        file.delete(&path)?;
     }
     // Only empty ones can be removed like this.
     for folder in folders.iter().rev() {
@@ -745,11 +807,31 @@ mod tests {
         fn file(&self, name: &str, content: &[u8], modified: Time) -> LocalPath {
             let path = self.at(name);
             fs::write(path.to_path_buf(), content).unwrap();
-            if let Some(time) = modified.to_system_time() {
-                let file = File::options().write(true).open(path.to_path_buf());
-                file.unwrap().set_modified(time).unwrap();
+            if modified.is_known() {
+                date(&path, Time::now(), modified);
             }
             path
+        }
+
+        /// Something that Bex wrote down that long ago.
+        fn left(&self, path: &LocalPath, size: u64, ago: Duration) {
+            Note::partial(path, size, *THEN).leave();
+            let mut lines = LINES.lock();
+            let lines = lines.as_mut().unwrap();
+            let id = lines.next - 1;
+            let mut left = read(&lines.open[&id]).remove(0);
+            left.noted = before(ago);
+            lines.add(id, line(id, Some(&left)));
+        }
+
+        /// The process has ended that long ago.
+        fn ended(&self, ago: Duration) {
+            self.end();
+            for list in fs::read_dir(self.temp.path().join("lists")).unwrap() {
+                let list = File::options().write(true).open(list.unwrap().path());
+                let time = before(ago).to_system_time().unwrap();
+                list.unwrap().set_modified(time).unwrap();
+            }
         }
 
         /// The process ends, and another one starts.
@@ -772,6 +854,23 @@ mod tests {
         }
     }
 
+    /// Both at once: macOS moves the creation back when only the other date is set to before it.
+    fn date(path: &LocalPath, created: Time, modified: Time) {
+        #[cfg(target_os = "macos")]
+        use std::os::darwin::fs::FileTimesExt;
+        #[cfg(windows)]
+        use std::os::windows::fs::FileTimesExt;
+        let times = fs::FileTimes::new()
+            .set_created(created.to_system_time().unwrap())
+            .set_modified(modified.to_system_time().unwrap());
+        let file = File::options().write(true).open(path.to_path_buf());
+        file.unwrap().set_times(times).unwrap();
+    }
+
+    fn before(ago: Duration) -> Time {
+        Time::from(std::time::SystemTime::now() - ago)
+    }
+
     fn is_there(path: &LocalPath) -> bool {
         fs::symlink_metadata(path.to_path_buf()).is_ok()
     }
@@ -783,15 +882,15 @@ mod tests {
     fn what_was_left_goes_and_only_that() {
         let b = Bench::new();
         let saved = Time::from_filetime(Time::now().filetime() + 60 * 10_000_000);
-        let whole = b.file("a.txt.1.bex-partial", b"whole", *THEN);
-        let empty = b.file("b.txt.2.bex-partial", b"", Time::UNKNOWN);
-        let zeros = b.file("c.txt.3.bex-partial", &[0; 9], Time::UNKNOWN);
-        let done = b.file("d.txt.4.bex-partial", b"done", *THEN);
+        let whole = b.file("a.txt.00000001.bex-partial", b"whole", *THEN);
+        let empty = b.file("b.txt.00000002.bex-partial", b"", Time::UNKNOWN);
+        let zeros = b.file("c.txt.00000003.bex-partial", &[0; 9], Time::UNKNOWN);
+        let done = b.file("d.txt.00000004.bex-partial", b"done", *THEN);
         // Never written down, whatever they are called.
-        let own = b.file("e.txt.5.bex-partial", b"", Time::UNKNOWN);
-        let changed = b.file("f.txt.6.bex-partial", b"HELLO", saved);
-        let longer = b.file("g.txt.7.bex-partial", b"whole and more", *THEN);
-        let half = b.file("h.txt.8.bex-partial", b"who", *THEN);
+        let own = b.file("e.txt.00000005.bex-partial", b"", Time::UNKNOWN);
+        let changed = b.file("f.txt.00000006.bex-partial", b"HELLO", saved);
+        let longer = b.file("g.txt.00000007.bex-partial", b"whole and more", *THEN);
+        let half = b.file("h.txt.00000008.bex-partial", b"who", *THEN);
         for (path, size) in [(&whole, 5), (&empty, 7), (&zeros, 9)] {
             Note::partial(path, size, *THEN).leave();
         }
@@ -813,16 +912,105 @@ mod tests {
         assert_eq!(b.lists(), 0);
     }
 
+    /// Bex was ended, the person deleted what it left, and saved something of their own under the name.
+    #[test]
+    fn a_file_that_somebody_made_later_stays() {
+        let b = Bench::new();
+        let ago = Duration::from_secs(20);
+        let same_size = b.file("a.txt.00000001.bex-partial", b"MINE!", Time::UNKNOWN);
+        let empty = b.file("b.txt.00000002.bex-partial", b"", Time::UNKNOWN);
+        let same_date = b.file("c.txt.00000003.bex-partial", b"MINE!", *THEN);
+        for path in [&same_size, &empty, &same_date] {
+            b.left(path, 5, ago);
+        }
+        b.end();
+        b.tidy();
+        for path in [&same_size, &empty, &same_date] {
+            assert!(is_there(path), "{path}");
+        }
+        assert_eq!(b.lists(), 0);
+    }
+
+    /// Windows gives a new file the creation date of the one that had its name a moment ago, and some programs give a
+    /// file its old date back after a change.
+    #[test]
+    fn a_file_that_was_changed_after_bex_ended_stays() {
+        let ago = Duration::from_secs(20);
+        for (ended, stays) in [(ago, true), (Duration::ZERO, false)] {
+            let b = Bench::new();
+            let path = b.file("a.txt.00000001.bex-partial", b"MINE!", Time::UNKNOWN);
+            date(&path, before(ago), *THEN);
+            b.left(&path, 5, ago);
+            b.ended(ended);
+            b.tidy();
+            assert_eq!(is_there(&path), stays);
+        }
+    }
+
+    #[test]
+    fn completing_keeps_the_time_it_was_first_written_down() {
+        let b = Bench::new();
+        let path = b.at("a.txt.00000001.bex-partial");
+        let note = Note::partial(&path, 0, Time::UNKNOWN);
+        let first = note.0.unwrap().1;
+        std::thread::sleep(Duration::from_millis(5));
+        note.complete(&path, 7, *THEN);
+        let lines = LINES.lock();
+        let left = read(&lines.as_ref().unwrap().open[&note.0.unwrap().0]).remove(0);
+        drop(lines);
+        assert_eq!((left.size, left.noted), (7, first));
+    }
+
+    #[test]
+    fn a_path_that_bex_does_not_write_down_is_left_alone() {
+        let left = |kind, path: &str| Left {
+            kind,
+            size: 0,
+            modified: *THEN,
+            noted: *THEN,
+            path: LocalPath::from_wtf8(path.as_bytes()).unwrap(),
+        };
+        let root = if cfg!(windows) { r"C:\a\" } else { "/a/" };
+        let sep = if cfg!(windows) { r"\" } else { "/" };
+        let at = |name: &str| format!("{root}{name}");
+        assert!(is_likely(&left(
+            Kind::Partial,
+            &at("a..b.txt.k3x90a1b.bex-partial")
+        )));
+        assert!(is_likely(&left(Kind::OwnName, &at("a.txt"))));
+        for name in ["a.txt", "a.bex-partial", "a.txt.k3x90a1.bex-partial"] {
+            assert!(!is_likely(&left(Kind::Partial, &at(name))), "{name}");
+        }
+        // Not every way to make a path lets these in.
+        let up = at(&format!("in{sep}..{sep}a.txt.k3x90a1b.bex-partial"));
+        if let Some(path) = LocalPath::from_wtf8(up.as_bytes())
+            && path.display().contains("..")
+        {
+            assert!(!is_likely(&left(Kind::Partial, &up)));
+            assert!(!is_likely(&left(Kind::OwnName, &up)));
+        }
+    }
+
+    #[test]
+    fn only_what_is_about_the_share_spares_the_other_questions() {
+        for code in [53, 64, 67, 15, 86, 1326, 1909] {
+            assert!(is_of_the_root(&Error::from_windows(code)), "{code}");
+        }
+        for code in [2, 3, 5, 32] {
+            assert!(!is_of_the_root(&Error::from_windows(code)), "{code}");
+        }
+    }
+
     #[test]
     fn a_folder_or_a_link_of_that_name_stays() {
         let b = Bench::new();
-        let folder = b.at("a.1.bex-partial");
+        let folder = b.at("a.00000001.bex-partial");
         fs::create_dir(folder.to_path_buf()).unwrap();
         Note::partial(&folder, 0, *THEN).leave();
         #[cfg(unix)]
         let (link, target) = {
             let target = b.file("real.txt", b"", Time::UNKNOWN);
-            let link = b.at("b.2.bex-partial");
+            let link = b.at("b.00000002.bex-partial");
             std::os::unix::fs::symlink(target.to_path_buf(), link.to_path_buf()).unwrap();
             Note::partial(&link, 0, *THEN).leave();
             (link, target)
@@ -851,8 +1039,11 @@ mod tests {
             changed: modified,
         };
         let later = Time::from_filetime(now.filetime() + 60 * 10_000_000);
-        assert_eq!(verdict(&left(9), &found(0, now, now)), Verdict::Delete);
-        assert_eq!(verdict(&left(9), &found(9, now, now)), Verdict::DeleteZeros);
+        assert_eq!(verdict(&left(9), &found(0, now, now), now), Verdict::Delete);
+        assert_eq!(
+            verdict(&left(9), &found(9, now, now), now),
+            Verdict::DeleteZeros
+        );
         for (size, there) in [
             (9, found(9, now, *THEN)),   // complete, with its date
             (0, found(0, now, now)),     // it has to be empty
@@ -862,7 +1053,11 @@ mod tests {
             (9, found(0, now, later)),   // emptied by somebody
             (9, found(0, Time::UNKNOWN, now)),
         ] {
-            assert_eq!(verdict(&left(size), &there), Verdict::Stay, "{there:?}");
+            assert_eq!(
+                verdict(&left(size), &there, now),
+                Verdict::Stay,
+                "{there:?}"
+            );
         }
     }
 
@@ -877,17 +1072,39 @@ mod tests {
             noted: now,
             path: LocalPath::parse(r"C:\a.txt").unwrap_or_else(|| LocalPath::parse("/a").unwrap()),
         };
-        let found = |size, modified| Found {
+        let found = |size, created, modified, changed| Found {
             size,
-            created: now,
+            created,
             modified,
-            changed: modified,
+            changed,
         };
-        assert_eq!(verdict(&left, &found(1 << 30, now)), Verdict::Delete);
-        assert_eq!(verdict(&left, &found(1 << 30, *THEN)), Verdict::Delete);
-        assert_eq!(verdict(&left, &found(1 << 30, later)), Verdict::Stay);
-        assert_eq!(verdict(&left, &found(1 << 29, now)), Verdict::Stay);
-        assert_eq!(verdict(&left, &found(1 << 29, *THEN)), Verdict::Stay);
+        let (large, half) = (1 << 30, 1 << 29);
+        // `last` is later than the file for one that took long.
+        for (last, there) in [
+            (now, found(large, now, now, now)),
+            (now, found(large, now, *THEN, now)),
+            (now, found(0, now, now, now)),
+            (later, found(large, now, *THEN, later)),
+        ] {
+            assert_eq!(verdict(&left, &there, last), Verdict::Delete, "{there:?}");
+        }
+        let never = Time::UNKNOWN;
+        for (last, there) in [
+            (now, found(large, now, later, later)),
+            (now, found(half, now, now, now)),
+            (now, found(half, now, *THEN, now)),
+            (now, found(large, later, later, later)), // another file
+            (later, found(large, later, later, later)), // also if Bex was at work long after
+            (later, found(0, later, later, later)),
+            (later, found(large, later, *THEN, later)),
+            (later, found(0, now, later, later)),   // emptied
+            (now, found(large, now, *THEN, later)), // changed, and its date given back
+            (now, found(large, *THEN, *THEN, now)),
+            (now, found(large, never, now, now)),
+            (now, found(large, now, now, never)),
+        ] {
+            assert_eq!(verdict(&left, &there, last), Verdict::Stay, "{there:?}");
+        }
     }
 
     #[test]
@@ -923,7 +1140,8 @@ mod tests {
     #[test]
     fn what_a_lost_server_may_still_have_stays_on_the_list() {
         let b = Bench::new();
-        let paths = ["a", "b", "c", "d"].map(|name| b.file(name, b"", Time::UNKNOWN));
+        let paths = ["1", "2", "3", "4"]
+            .map(|sign| b.file(&format!("a.0000000{sign}.bex-partial"), b"", Time::UNKNOWN));
         let errors = [
             ErrorKind::Offline.into(),
             ErrorKind::NotFound.into(), // without the code that says that it is the file
@@ -944,9 +1162,9 @@ mod tests {
     #[test]
     fn a_long_list_is_written_anew() {
         let b = Bench::new();
-        let first = b.file("x.1.bex-partial", b"", Time::UNKNOWN);
+        let first = b.file("x.00000001.bex-partial", b"", Time::UNKNOWN);
         let note = Note::partial(&first, 1, *THEN);
-        let other = b.at("y.2.bex-partial");
+        let other = b.at("y.00000002.bex-partial");
         for _ in 0..8000 {
             drop(Note::partial(&other, 1, *THEN));
         }
@@ -964,7 +1182,7 @@ mod tests {
     #[test]
     fn a_place_that_is_not_there_is_asked_again() {
         let b = Bench::new();
-        let far = b.at("gone").join("a.1.bex-partial").unwrap();
+        let far = b.at("gone").join("a.00000001.bex-partial").unwrap();
         Note::partial(&far, 1, *THEN).leave();
         // Mapped to nothing today.
         #[cfg(windows)]
@@ -979,13 +1197,11 @@ mod tests {
         let outer = b.at(".a.bex-partial");
         let files = outer.join(FILES).unwrap();
         fs::create_dir_all(files.join("sub").unwrap().to_path_buf()).unwrap();
-        fs::write(
-            files.join("sub").unwrap().join("x").unwrap().to_path_buf(),
-            "x",
-        )
-        .unwrap();
         let token = outer.join("in use 7").unwrap();
         fs::write(token.to_path_buf(), "").unwrap();
+        for name in ["a", "sub/x", "z"] {
+            fs::write(files.to_path_buf().join(name), "x").unwrap();
+        }
         Note::folder(&outer, "in use 7").leave();
         (outer, files, token)
     }
@@ -1007,7 +1223,7 @@ mod tests {
 
     #[test]
     fn an_extraction_that_somebody_else_touched_stays() {
-        for change in 0..3 {
+        for change in 0..5 {
             let b = Bench::new();
             let (outer, files, token) = extraction(&b);
             b.end();
@@ -1019,7 +1235,15 @@ mod tests {
                     let other = outer.join("in use 8").unwrap();
                     fs::rename(token.to_path_buf(), other.to_path_buf()).unwrap();
                 }
-                // A file that is newer than the last sign of life.
+                // A file from before, moved here while Bex was at work.
+                2 => date(&files.join("z").unwrap(), *THEN, *THEN),
+                // One that can't be looked at.
+                #[cfg(unix)]
+                3 => {
+                    let link = files.join("sub").unwrap().join("link").unwrap();
+                    std::os::unix::fs::symlink("/", link.to_path_buf()).unwrap();
+                }
+                // Files that are newer than the last sign of life.
                 _ => {
                     let file = File::options().write(true).open(token.to_path_buf());
                     let old = std::time::SystemTime::now() - Duration::from_secs(60);
@@ -1027,8 +1251,10 @@ mod tests {
                 }
             }
             b.tidy();
-            let x = files.join("sub").unwrap().join("x").unwrap();
-            assert!(is_there(&x), "{change}");
+            // Not only the file that was touched, but all of them.
+            for name in ["a", "sub/x", "z"] {
+                assert!(files.to_path_buf().join(name).exists(), "{change} {name}");
+            }
         }
     }
 

@@ -353,12 +353,29 @@ fn copy(
         DriveKind::Network => Under::Partial,
         _ => Under::PartialHeld,
     };
-    let held = match copy_file_2(from, &partial, flags, under, step) {
+    // Between here and its name the next start knows a file by when Bex was last at work. Small ones follow each other
+    // quickly enough to tell.
+    let complete = || {
+        if size >= SMALL {
+            note.complete(&partial, size, modified);
+        }
+    };
+    let mut step = |done| {
+        if done >= size {
+            complete();
+        }
+        step(done)
+    };
+    let copied = copy_file_2(from, &partial, flags, under, &mut step);
+    if copied.is_ok() {
+        complete();
+    }
+    let held = match copied {
         Ok(held) => held,
         // The person may add files to this folder and not touch them again, which some shares are for. There is nothing
         // to replace then, and renaming would fail.
         Err(Failed::NotThisWay) => {
-            return match copy_file_2(from, to, flags, Under::OwnName, step) {
+            return match copy_file_2(from, to, flags, Under::OwnName, &mut step) {
                 Ok(_) => Ok(()),
                 Err(Failed::With(e)) => Err(too_large(e, size, to)),
                 Err(Failed::NotThisWay) => Err(Error::from_windows(ERROR_ACCESS_DENIED.0)),
