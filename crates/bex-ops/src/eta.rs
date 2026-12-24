@@ -12,6 +12,8 @@ const SPEED_MEMORY: f64 = 2.0;
 const STEP: Duration = Duration::from_millis(100);
 /// Nothing is said about the time left before this much work was seen.
 const ENOUGH: f64 = 1.0;
+/// When nothing has arrived for so long, there is no speed and no time left. Longer if it usually comes in larger steps.
+const QUIET: f64 = 10.0;
 /// What an item and a MiB cost on an SSD, in seconds. Only the ratio matters.
 const USUAL: (f64, f64) = (0.0005, 0.001);
 
@@ -28,6 +30,11 @@ pub(crate) struct Estimator {
     items_time: f64,
     bytes_time: f64,
     seen: f64,
+    /// The time since something was finished. S3 hands over parts of 8 MiB, and on a slow connection many samples in a
+    /// row see none of them. That time belongs to what comes next.
+    quiet: f64,
+    /// About the longest such time lately.
+    gap: f64,
     recent_bytes: f64,
     recent_time: f64,
     shown: Option<f64>,
@@ -45,12 +52,33 @@ impl Estimator {
             return;
         }
         self.last = Some((now, at));
-        let time = time.as_secs_f64();
+        let step = time.as_secs_f64();
         let items = at.items_done.saturating_sub(before.items_done) as f64;
         // In MiB, to keep the sums in the same range.
         let bytes = at.bytes_done.saturating_sub(before.bytes_done) as f64 / 1048576.0;
+        self.seen += step;
+        self.quiet += step;
+        if items > 0.0 || bytes > 0.0 {
+            let time = std::mem::take(&mut self.quiet);
+            self.learn(items, bytes, time);
+        }
 
-        let fade = (-time / MEMORY).exp();
+        let left = self.left(at);
+        self.shown = match (self.shown, left) {
+            // Counts down like a clock and leans towards the new estimate, so that it doesn't jump.
+            (Some(shown), Some(left)) => {
+                let expected = (shown - step).max(0.0);
+                Some(expected + (left - expected) * (1.0 - (-step / 1.5).exp()))
+            }
+            (_, left) => left,
+        };
+    }
+
+    /// Takes in what was finished within `time`.
+    fn learn(&mut self, items: f64, bytes: f64, time: f64) {
+        self.gap = (self.gap * (-time / MEMORY).exp()).max(time);
+        // Several steps have to fit into what is remembered, or it would only be about the last one.
+        let fade = (-time / MEMORY.max(3.0 * self.gap)).exp();
         for (sum, new) in [
             (&mut self.items2, items * items),
             (&mut self.items_bytes, items * bytes),
@@ -60,20 +88,18 @@ impl Estimator {
         ] {
             *sum = *sum * fade + new;
         }
-        self.seen += time;
-        let fade = (-time / SPEED_MEMORY).exp();
+        let fade = (-time / SPEED_MEMORY.max(3.0 * self.gap)).exp();
         self.recent_bytes = self.recent_bytes * fade + bytes;
         self.recent_time = self.recent_time * fade + time;
+    }
 
-        let left = self.left(at);
-        self.shown = match (self.shown, left) {
-            // Counts down like a clock and leans towards the new estimate, so that it doesn't jump.
-            (Some(shown), Some(left)) => {
-                let expected = (shown - time).max(0.0);
-                Some(expected + (left - expected) * (1.0 - (-time / 1.5).exp()))
-            }
-            (_, left) => left,
-        };
+    /// Whether nothing at all was finished during the last second.
+    pub fn is_silent(&self) -> bool {
+        self.quiet >= 1.0
+    }
+
+    fn is_quiet(&self) -> bool {
+        self.quiet > QUIET.max(2.5 * self.gap)
     }
 
     /// The clock stood still: the job was paused or waited. What was learned stays.
@@ -83,7 +109,7 @@ impl Estimator {
 
     /// Bytes per second lately.
     pub fn bytes_per_second(&self) -> u64 {
-        if self.recent_time <= 0.0 {
+        if self.recent_time <= 0.0 || self.is_quiet() {
             return 0;
         }
         (self.recent_bytes / self.recent_time * 1048576.0) as u64
@@ -91,7 +117,8 @@ impl Estimator {
 
     /// The time left, once enough was seen and all the work has been found.
     pub fn remaining(&self) -> Option<Duration> {
-        let shown = self.shown.filter(|_| self.seen >= ENOUGH)?;
+        let known = self.seen >= ENOUGH && !self.is_quiet();
+        let shown = self.shown.filter(|_| known)?;
         Duration::try_from_secs_f64(shown.max(0.0)).ok()
     }
 
@@ -102,7 +129,9 @@ impl Estimator {
         let (per_item, per_mib) = self.costs()?;
         let items = at.items_total.saturating_sub(at.items_done) as f64;
         let bytes = at.bytes_total.saturating_sub(at.bytes_done) as f64 / 1048576.0;
-        Some(per_item * items + per_mib * bytes)
+        // A part of what comes next is on its way already.
+        let begun = self.quiet.min(self.gap);
+        Some((per_item * items + per_mib * bytes - begun).max(0.0))
     }
 
     fn costs(&self) -> Option<(f64, f64)> {
@@ -216,6 +245,88 @@ mod tests {
         eta.sample(start, at(0, false));
         eta.sample(start + Duration::from_secs(3), at(50 * MIB, false));
         assert_eq!(eta.remaining(), None);
+    }
+
+    /// A download that arrives in steps: at which second how many MiB are there. Returns what is said ten times a second.
+    fn watch(steps: &[(f64, u64)], total: u64, until: f64) -> Vec<(f64, Option<f64>, f64)> {
+        let start = Instant::now();
+        let mut eta = Estimator::default();
+        let mut said = Vec::new();
+        for tenth in 0..(until * 10.0) as u64 {
+            let clock = tenth as f64 / 10.0;
+            let there = steps.iter().rfind(|(when, _)| *when <= clock);
+            let at = Progress {
+                bytes_done: there.map_or(0, |(_, mib)| mib * MIB),
+                bytes_total: total * MIB,
+                items_total: 1,
+                total_is_final: true,
+                ..Progress::default()
+            };
+            // Never at exactly the same distance.
+            let clock = clock + (tenth % 3) as f64 * 0.001;
+            eta.sample(start + Duration::from_secs_f64(clock), at);
+            let left = eta.remaining().map(|left| left.as_secs_f64());
+            said.push((clock, left, eta.bytes_per_second() as f64 / MIB as f64));
+        }
+        said
+    }
+
+    #[test]
+    fn progress_that_comes_in_steps_of_8_mib() {
+        // 300 MiB at 7 MiB/s, one part after the other.
+        let whole = 300.0 / 7.0;
+        let steps: Vec<_> = (1..=37)
+            .map(|part| (f64::from(part) * 8.0 / 7.0, part as u64 * 8))
+            .collect();
+        for (clock, left, speed) in watch(&steps, 300, whole - 1.0) {
+            if clock < 6.0 {
+                continue;
+            }
+            let (left, truth) = (left.expect("a time"), whole - clock);
+            assert!(
+                (left - truth).abs() < 0.15 * truth + 1.5,
+                "at {clock:.1} s: {left:.1} instead of {truth:.1}"
+            );
+            assert!((speed - 7.0).abs() < 1.5, "at {clock:.1} s: {speed:.1}");
+        }
+    }
+
+    #[test]
+    fn four_parts_that_arrive_together() {
+        // 300 MiB at 2.5 MiB/s. Four parts share the connection, so they are complete at about the same time.
+        let whole = 300.0 / 2.5;
+        let steps: Vec<_> = (0..36u32)
+            .map(|part| {
+                let round = f64::from(part / 4 + 1) * 32.0 / 2.5;
+                let within = f64::from(part % 4) * 0.2;
+                (round + within, u64::from(part + 1) * 8)
+            })
+            .collect();
+        for (clock, left, speed) in watch(&steps, 300, whole - 8.0) {
+            if clock < 28.0 {
+                continue;
+            }
+            let (left, truth) = (left.expect("a time"), whole - clock);
+            assert!(
+                (left - truth).abs() < 0.3 * truth + 8.0,
+                "at {clock:.1} s: {left:.1} instead of {truth:.1}"
+            );
+            assert!((speed - 2.5).abs() < 1.0, "at {clock:.1} s: {speed:.1}");
+        }
+    }
+
+    #[test]
+    fn says_nothing_while_nothing_arrives() {
+        let steps: Vec<_> = (1..=10)
+            .map(|part| (f64::from(part), part as u64 * 8))
+            .collect();
+        let said = watch(&steps, 300, 60.0);
+        let last = said.last().unwrap();
+        assert_eq!((last.1, last.2), (None, 0.0));
+        let at = |clock: f64| said.iter().find(|(now, ..)| *now >= clock).unwrap();
+        let left = at(9.0).1.unwrap();
+        assert!((left - 28.5).abs() < 5.0, "{left}");
+        assert_eq!(at(21.0).1, None);
     }
 
     #[test]

@@ -67,9 +67,10 @@ impl Body {
         }
     }
 
-    fn open(&mut self, source: &Source, stop: &Stop) -> Result<Found> {
+    fn open(&mut self, source: &Source, call: &Call) -> Result<Found> {
+        let stop = &call.stop;
         let answer = source.client.get(
-            &Call::transfer(stop),
+            call,
             &source.bucket,
             &source.key,
             (self.at, Some(self.end)),
@@ -116,7 +117,7 @@ impl Body {
         }
         loop {
             let result = match &mut self.stream {
-                None => self.open(source, stop).map(|_| None),
+                None => self.open(source, &Call::transfer(stop)).map(|_| None),
                 Some(stream) => match stream.read(&mut buffer[..most], stop) {
                     Ok(0) => Err(cut_short()),
                     result => result.map(Some),
@@ -189,7 +190,7 @@ impl Download {
         // An empty range is asked for one byte: that tells whether the object is there.
         let wanted = end.max(start.saturating_add(1));
         let mut first = Body::new(start, wanted.min(start.saturating_add(FIRST)));
-        let size = match first.open(&source, &stop) {
+        let size = match first.open(&source, &Call::start(&stop)) {
             Ok(found) => {
                 let now = found.etag.as_deref().map(bare);
                 if version.is_some() && now.is_some() && now != version {

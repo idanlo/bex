@@ -381,7 +381,7 @@ fn cannot_undo(about: &About, why: Option<&Problem>, done: u64, words: &Words) -
         ProblemKind::Other => what_the_system_says(why),
         ProblemKind::ConnectionLost => Some(format!(
             "Bex can't reach {}.",
-            server_of(why.to.as_ref().unwrap_or(&why.at), words)
+            server_of(far_side(why), words)
         )),
         _ => Some(problem(why, about, Progress::default(), words)),
     });
@@ -413,6 +413,13 @@ pub(crate) fn second_line(
             counted(status.questions as u64, "file", "files", words)
         ),
         Phase::Stopping => "Stopping…".into(),
+        Phase::Running if let Some(lost) = &status.lost => {
+            let server = server_of(lost, words);
+            match progress.bytes_done + progress.items_done {
+                0 => format!("Can't reach {server}. Still trying…"),
+                _ => format!("Lost the connection to {server}. Still trying…"),
+            }
+        }
         Phase::Running if !progress.total_is_final => match progress.items_total {
             0 => "Counting items…".into(),
             count => format!("Counting items… {}", words.number(count)),
@@ -534,7 +541,8 @@ impl TimeLeft {
     /// Takes in what the engine expects now.
     pub fn update(&mut self, active: Duration, remaining: Option<Duration>) {
         let Some(remaining) = remaining.filter(|_| active >= TIME_AFTER) else {
-            return;
+            // Nobody knows, for example because nothing arrives any more. What was said before isn't true then.
+            return self.clear();
         };
         let raw = remaining.as_secs_f64();
         let next = round_time(raw);
@@ -545,7 +553,7 @@ impl TimeLeft {
         });
     }
 
-    /// Forgets it, for a job that is paused or waits.
+    /// Forgets it, for a job that is paused or waits, or has lost its server.
     pub fn clear(&mut self) {
         self.seconds = None;
     }
@@ -626,7 +634,10 @@ pub(crate) fn problem(
             ),
         },
         ProblemKind::ConnectionLost => {
-            let start = format!("Lost the connection to {}.", server_of(on, words));
+            let start = format!(
+                "Lost the connection to {}.",
+                server_of(far_side(problem), words)
+            );
             if about.direction != Direction::Forward || progress.items_total == 0 {
                 return start;
             }
@@ -637,7 +648,12 @@ pub(crate) fn problem(
                 verb(kind).participle
             )
         }
-        ProblemKind::SignIn => format!("{} wants you to sign in.", server_of(on, words)),
+        ProblemKind::SignIn => {
+            format!(
+                "{} wants you to sign in.",
+                server_of(far_side(problem), words)
+            )
+        }
         ProblemKind::TooLarge => format!(
             "{at} is too large for {}. Files on FAT32 drives can be up to 4 GB.",
             words.disk(on)
@@ -754,6 +770,12 @@ pub(crate) fn one_lock<'a>(problems: impl Iterator<Item = &'a Problem>) -> Optio
     let mut one = Problem::clone(first);
     one.error = one.error.at(&place);
     Some(one)
+}
+
+/// The end of a copy that can't be reached. The engine says which of the two it is.
+fn far_side(problem: &Problem) -> &Location {
+    let known = problem.error.location().or(problem.to.as_ref());
+    known.unwrap_or(&problem.at)
 }
 
 /// `\\files01`.
@@ -1125,6 +1147,46 @@ mod tests {
             problem(&lost, &copy, progress, &words),
             "Lost the connection to backups-prod. 1 of 3 items were copied."
         );
+        // Downloaded to this PC, which isn't what was lost.
+        lost.to = Some(at(r"C:\Users\dana\Downloads\plan.docx"));
+        lost.error = Error::new(ErrorKind::Offline).at(&at("s3://backups-prod/nightly/plan.docx"));
+        assert_eq!(
+            problem(&lost, &copy, progress, &words),
+            "Lost the connection to backups-prod. 1 of 3 items were copied."
+        );
+    }
+
+    #[test]
+    fn a_job_that_waits_for_its_server_says_so() {
+        let words = words();
+        let copy = about(JobKind::Copy, 1, Some(r"C:\Users\dana\Downloads"));
+        let mut status = Status {
+            phase: Phase::Running,
+            progress: Progress {
+                bytes_total: 300 << 20,
+                items_total: 1,
+                total_is_final: true,
+                ..Progress::default()
+            },
+            skipped: 0,
+            fraction: Some(0.),
+            speed: 0,
+            remaining: None,
+            lost: Some(at("s3://backups-prod/nightly/plan.iso")),
+            active: Duration::from_secs(5),
+            questions: 0,
+            problems: 0,
+        };
+        let say = |status: &Status| second_line(&copy, 0, status, None, &words);
+        assert_eq!(say(&status), "Can't reach backups-prod. Still trying…");
+        status.progress.bytes_done = 250 << 20;
+        let lost = "Lost the connection to backups-prod. Still trying…";
+        assert_eq!(say(&status), lost);
+        status.lost = Some(at(r"\\files01\releases\plan.iso"));
+        let lost = r"Lost the connection to \\files01. Still trying…";
+        assert_eq!(say(&status), lost);
+        status.lost = None;
+        assert_eq!(say(&status), "250 MB of 300 MB");
     }
 
     #[test]
@@ -1342,6 +1404,8 @@ mod tests {
             );
             assert_eq!(left.text().as_deref(), Some(text));
         }
+        left.update(Duration::from_secs(9), None);
+        assert_eq!(left.text(), None, "nothing arrives any more");
     }
 
     #[test]

@@ -236,7 +236,7 @@ impl Upload {
             if !self.client.checks_conditions() {
                 self.check_free(&stop)?;
             }
-            let call = Call::transfer(&stop);
+            let call = Call::start(&stop);
             let to = (&*self.bucket, self.key.as_str());
             return self
                 .client

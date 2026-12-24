@@ -32,6 +32,13 @@ pub trait Backend: Send + Sync {
     /// The volume the item itself is on, or would be created on. See [`VolumeKey`].
     fn volume(&self, at: &Location) -> VolumeKey;
 
+    /// Whether transfers that are under way here can't reach their server right now and are trying again by themselves.
+    /// They can do that for half a minute without a word, and somebody is watching. Quick, unlike everything else here:
+    /// may be called on the UI thread.
+    fn is_out_of_reach(&self) -> bool {
+        false
+    }
+
     /// Lists a folder in batches, in whatever order the storage gives them.
     ///
     /// The first batch goes out as early as possible, even if it is small. `Break` from the sink ends the listing with

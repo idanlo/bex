@@ -773,6 +773,76 @@ fn nobody_there() {
     assert_eq!(problem(names(&place)), Problem::HostUnknown);
 }
 
+/// Whoever copies a file tries again as a whole, and shows that. Both being patient would add up to minutes.
+#[test]
+fn the_beginning_of_a_transfer_is_given_up_soon() {
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let server = Server::new(|_| Answer::Silence);
+    let place = server.place_with(connection(port), &[]);
+    let options = WriteOpts {
+        replace: true,
+        ..WriteOpts::default()
+    };
+    let download = || place.open_read(&at("s3://b/k"), None).map(drop);
+    let small = || place.open_write(&at("s3://b/k"), &options)?.commit();
+    let large = || {
+        let mut sink = place.open_write(&at("s3://b/k"), &options)?;
+        sink.write_all(&vec![0; 9 << 20]).map_err(Error::from)
+    };
+    let all: [&dyn Fn() -> Result<(), Error>; 3] = [&download, &small, &large];
+    for work in all {
+        let start = Instant::now();
+        assert_eq!(problem(work()), Problem::ConnectionRefused);
+        let took = start.elapsed();
+        // On Windows it takes two seconds to be refused.
+        assert!(took < Duration::from_secs(7), "{took:?}");
+    }
+}
+
+#[test]
+fn a_download_that_lost_its_server_says_so_while_it_tries_again() {
+    let gone = Arc::new(Mutex::new(false));
+    let server = {
+        let gone = gone.clone();
+        Server::new(move |asked| {
+            match (asked.number, *gone.lock().unwrap()) {
+            (0, _) => Answer::Break(
+                "HTTP/1.1 206 P\r\netag: \"1\"\r\ncontent-length: 10\r\ncontent-range: bytes 0-9/10\r\n\r\n01234"
+                    .into(),
+            ),
+            (_, true) => Answer::Break(String::new()),
+            _ => reply(
+                "206 P",
+                "etag: \"1\"\r\ncontent-range: bytes 5-9/10\r\n",
+                "56789",
+            ),
+        }
+        })
+    };
+    let place = server.place();
+    let mut reader = place.open_read(&at("s3://b/k"), None).unwrap();
+    let mut buffer = [0; 5];
+    reader.read_exact(&mut buffer).unwrap();
+    assert!(!place.is_out_of_reach());
+    *gone.lock().unwrap() = true;
+    let rest = thread::spawn(move || {
+        let mut rest = String::new();
+        reader.read_to_string(&mut rest).map(|_| rest)
+    });
+    let end = Instant::now() + Duration::from_secs(5);
+    while !place.is_out_of_reach() {
+        assert!(Instant::now() < end, "nobody says so");
+        thread::sleep(Duration::from_millis(5));
+    }
+    *gone.lock().unwrap() = false;
+    assert_eq!(rest.join().unwrap().unwrap(), "56789");
+    assert!(!place.is_out_of_reach());
+}
+
 #[test]
 fn a_head_without_a_reason_is_explained() {
     let server = Server::new(|asked| {

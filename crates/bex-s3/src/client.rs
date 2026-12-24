@@ -5,7 +5,10 @@ use std::{
     collections::HashMap,
     hash::{BuildHasher, RandomState},
     io::Read,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
     time::{Duration, Instant},
 };
 
@@ -59,6 +62,9 @@ pub(crate) enum Pace {
     Test,
     /// Part of a long transfer, which should survive a short loss of the network.
     Transfer,
+    /// The beginning of a transfer, or all of a small one. Nothing is lost when it fails, and whoever asked for it tries
+    /// again as a whole: both of them being patient would add up to minutes in which nobody hears of it.
+    Start,
     /// Tidies up behind the scenes, or can wait a little.
     Settle,
     /// Somebody has cancelled and waits. If it doesn't work now, it is done later.
@@ -101,6 +107,13 @@ impl Call {
         }
     }
 
+    pub fn start(stop: &Stop) -> Self {
+        Self {
+            pace: Pace::Start,
+            ..Self::browse(stop)
+        }
+    }
+
     pub fn slow(stop: &Stop) -> Self {
         Self {
             pace: Pace::Slow,
@@ -131,6 +144,7 @@ impl Call {
         let (connect, silence) = match self.pace {
             Pace::Browse | Pace::Test => (5, 10),
             Pace::Transfer => (10, 30),
+            Pace::Start => (5, 30),
             Pace::Settle => (5, 15),
             Pace::Hurry => (2, 3),
             Pace::Begin => (10, 60),
@@ -167,8 +181,12 @@ impl Call {
             // The network can be gone for a moment. Somebody who looks at the pane wants to know at once.
             (
                 Problem::ConnectionRefused | Problem::CantConnect | Problem::HostUnknown,
-                Pace::Transfer | Pace::Slow | Pace::Begin,
+                Pace::Transfer | Pace::Slow,
             ) => (6, 500),
+            (
+                Problem::ConnectionRefused | Problem::CantConnect | Problem::HostUnknown,
+                Pace::Start | Pace::Begin,
+            ) => (1, 400),
             (
                 Problem::ConnectionRefused | Problem::CantConnect | Problem::HostUnknown,
                 Pace::Settle,
@@ -184,6 +202,39 @@ impl Call {
             // The last try is when the patience ends. A whole pause more would double the time of a test.
             pause.min(left)
         })
+    }
+}
+
+/// Counts the requests of transfers that have found nobody to talk to and try again. It is over when this is dropped.
+struct Lost<'a>(&'a AtomicUsize);
+
+impl<'a> Lost<'a> {
+    /// `None` if that isn't what happened, or if nobody watches such a request. `tries` is how often it was before: a
+    /// connection that was kept open can have been closed by the server long ago, which means nothing.
+    fn begin(count: &'a AtomicUsize, pace: Pace, problem: Problem, tries: u32) -> Option<Self> {
+        let is_watched = matches!(
+            pace,
+            Pace::Transfer | Pace::Start | Pace::Begin | Pace::Copy | Pace::Slow
+        );
+        let is_lost = match problem {
+            Problem::HostUnknown
+            | Problem::ConnectionRefused
+            | Problem::CantConnect
+            | Problem::Proxy
+            | Problem::NoAnswer => true,
+            Problem::Disconnected => tries > 0,
+            _ => false,
+        };
+        (is_watched && is_lost).then(|| {
+            count.fetch_add(1, Relaxed);
+            Self(count)
+        })
+    }
+}
+
+impl Drop for Lost<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Relaxed);
     }
 }
 
@@ -377,6 +428,8 @@ pub(crate) struct Client {
     /// Where each bucket turned out to be.
     regions: Mutex<HashMap<String, String>>,
     busy: Busy,
+    /// See [`Lost`].
+    lost: AtomicUsize,
     secrets: Arc<dyn Secrets>,
     /// Aborts uploads, and tries again when the server can't be reached.
     cleaner: Worker,
@@ -490,6 +543,7 @@ impl Client {
             ready: Mutex::default(),
             regions: Mutex::default(),
             busy: Busy::default(),
+            lost: AtomicUsize::new(0),
             secrets,
             cleaner: Worker::new("bex-s3-cleanup"),
             pending,
@@ -520,6 +574,11 @@ impl Client {
     /// How long the server has been telling us to slow down. `None` if it isn't.
     pub fn busy_for(&self) -> Option<Duration> {
         self.busy.since().map(|since| since.elapsed())
+    }
+
+    /// Whether part of a transfer can't reach the server at the moment and is trying again.
+    pub fn is_out_of_reach(&self) -> bool {
+        self.lost.load(Relaxed) > 0
     }
 
     /// Who is told that the server has been busy for long, and when that is over.
@@ -675,7 +734,7 @@ impl Client {
         };
         let mut failures: HashMap<std::mem::Discriminant<Problem>, u32> = HashMap::new();
         let (mut moved, mut renewed, mut unheard) = (false, false, false);
-        let mut busy = None;
+        let (mut busy, mut lost) = (None, None);
         let start = Instant::now();
         loop {
             call.stop.check()?;
@@ -749,6 +808,9 @@ impl Client {
             let Some(pause) = call.pause(fault.problem, *tries, start.elapsed()) else {
                 return Err(fault);
             };
+            if lost.is_none() {
+                lost = Lost::begin(&self.lost, call.pace, fault.problem, *tries);
+            }
             *tries += 1;
             if fault.problem == Problem::Busy {
                 self.busy.sleep(pause, &call.stop)?;

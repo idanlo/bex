@@ -91,8 +91,12 @@ pub struct Status {
     pub fraction: Option<f32>,
     /// Bytes per second during the last seconds. 0 for jobs that copy nothing.
     pub speed: u64,
-    /// The time left. `None` until enough is known, which takes at least a second.
+    /// The time left. `None` until enough is known, which takes at least a second, and while nothing arrives.
     pub remaining: Option<Duration>,
+    /// Something on the share or the server that can't be reached right now, while the job tries again by itself. After
+    /// some attempts it asks: [`ProblemKind::ConnectionLost`](crate::ProblemKind::ConnectionLost). A file that has arrived
+    /// in part is worth waiting for, and there it goes on trying.
+    pub lost: Option<Location>,
     /// How long it has worked, without pauses and waiting.
     pub active: Duration,
     /// Open questions.
@@ -157,10 +161,12 @@ impl Job {
     pub fn status(&self) -> Status {
         let job = &self.0;
         let progress = job.ctl.stats.read();
-        let (phase, active, skipped, skipped_bytes, questions, problems) = {
-            let state = job.state.lock();
+        let (phase, lost, silent, active, skipped, skipped_bytes, questions, problems) = {
+            let mut state = job.state.lock();
             (
                 state.public_phase(&job.ctl),
+                state.lost(progress),
+                state.out_of_reach(),
                 state.active(),
                 state.skipped,
                 state.skipped_bytes,
@@ -175,7 +181,12 @@ impl Job {
             items_total: progress.items_total.saturating_sub(skipped),
             ..progress
         };
-        if phase == Phase::Running {
+        // One of several connections can be lost while the others go on.
+        let lost = lost
+            .or_else(|| silent.filter(|_| eta.is_silent()))
+            .filter(|_| phase == Phase::Running);
+        let is_moving = phase == Phase::Running && lost.is_none();
+        if is_moving {
             eta.sample(Instant::now(), left);
         } else {
             eta.interrupt();
@@ -195,13 +206,10 @@ impl Job {
             _ => None,
         };
         Status {
-            remaining: (phase == Phase::Running).then(|| eta.remaining()).flatten(),
-            speed: if phase == Phase::Running {
-                eta.bytes_per_second()
-            } else {
-                0
-            },
+            remaining: is_moving.then(|| eta.remaining()).flatten(),
+            speed: if is_moving { eta.bytes_per_second() } else { 0 },
             phase,
+            lost,
             progress,
             skipped,
             fraction,
