@@ -44,7 +44,7 @@ Everything is built on the Mac. The VMs only run the result.
 
 ```
 cargo test -p <crate>                      tests on the Mac
-cargo clippy -p <crate> --all-targets -- -D warnings
+tools/clippy -p <crate>                    clippy with warnings as errors (not `cargo clippy`: it mixes up checkouts)
 cargo check -p <crate> --target aarch64-pc-windows-msvc     the Windows code must type-check too
 tools/build-win [--release] [-p bex-cli]   cross-build and stage to ~/.cache/bex/out/<stage>/  (use this for any .exe)
 tools/vm/lane acquire --owner <you>        take a test VM: prints LANE=<n> VM=<id>

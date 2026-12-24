@@ -11,7 +11,7 @@
 #
 # Use this script, not a bare `cargo build`, whenever you need the .exe: all checkouts share one target
 # folder, so another agent's build can replace target/.../bex.exe between your build and your copy.
-# The script holds a lock across both. `cargo check`, `cargo test` and `cargo clippy` need no wrapper.
+# The script holds a lock across both. `cargo check` and `cargo test` need no wrapper; for clippy use tools/clippy.
 set -euo pipefail
 
 ROOT="$(git rev-parse --show-toplevel)"
