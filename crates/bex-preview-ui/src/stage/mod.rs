@@ -117,6 +117,15 @@ impl Kind {
     pub fn is_framed(self) -> bool {
         matches!(self, Self::Picture | Self::Pages)
     }
+
+    /// Something to read from the first line to the last. PageDown and End are for it and not for the list, also when all
+    /// of it fits: how long it is, is known only after it was drawn.
+    pub fn is_document(self) -> bool {
+        matches!(
+            self,
+            Self::Pages | Self::Text | Self::Blocks | Self::Table | Self::Tree
+        )
+    }
 }
 
 /// Draws what the session of a window has, and knows how far it is scrolled.
@@ -127,8 +136,6 @@ pub(crate) struct Stage {
     seen: (u64, Kind),
     /// The page that the frame around this knows of.
     told: Option<(usize, usize)>,
-    /// Whether the frame knows that there is more than fits. It leaves the keys that scroll to the list otherwise.
-    told_to_scroll: bool,
     area: BoundsProbe,
     picture: picture::PictureView,
     pages: pages::PagesView,
@@ -150,7 +157,6 @@ impl Stage {
             previews,
             seen: Default::default(),
             told: None,
-            told_to_scroll: false,
             area: BoundsProbe::new(),
             picture: Default::default(),
             pages: Default::default(),
@@ -235,18 +241,6 @@ impl Stage {
             Kind::Blocks => self.blocks.list.max_offset_for_scrollbar().y > px(1.),
             Kind::Tree => self.tree.scroll.is_scrollable(),
             Kind::Nothing | Kind::Card | Kind::Web => false,
-        }
-    }
-
-    /// Text knows how long it is once it has been laid out, which is after the frame around it was drawn.
-    fn tell_to_scroll(&mut self, cx: &mut Context<Self>) {
-        // The pane has these keys anyway once it has the keyboard.
-        if self.place == Place::QuickLook && self.told_to_scroll != self.can_scroll() {
-            self.told_to_scroll = !self.told_to_scroll;
-            let this = cx.entity().downgrade();
-            cx.defer(move |cx| {
-                this.update(cx, |_, cx| cx.notify()).ok();
-            });
         }
     }
 
@@ -456,7 +450,6 @@ impl Render for Stage {
             });
         }
         let previews = self.previews.clone();
-        let this = cx.entity().downgrade();
         div()
             .size_full()
             .relative()
@@ -472,10 +465,7 @@ impl Render for Stage {
             })
             .child(gpui::canvas(
                 |_, _, _| {},
-                move |_, _, _, cx| {
-                    previews.update(cx, |previews, _| previews.painted());
-                    this.update(cx, Self::tell_to_scroll).ok();
-                },
+                move |_, _, _, cx| previews.update(cx, |previews, _| previews.painted()),
             ))
     }
 }

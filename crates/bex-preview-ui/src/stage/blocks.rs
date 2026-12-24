@@ -168,12 +168,16 @@ impl gpui::RenderOnce for ListBar {
             window.use_keyed_state(self.id.clone(), cx, |_, _| (ScrollHandle::new(), px(0.)));
         let (handle, told) = shared.read(cx).clone();
         let state = self.state;
-        if handle.offset().y != told {
+        // The layout may round the position by a part of a pixel.
+        if (handle.offset().y - told).abs() >= px(1.) {
             // The bar was dragged.
             state.set_offset_from_scrollbar(handle.offset());
         }
-        let now = state.scroll_px_offset_for_scrollbar();
         let hidden = state.max_offset_for_scrollbar().y;
+        let mut now = state.scroll_px_offset_for_scrollbar();
+        // After End the list says that all of it is above the edge. The layout would bring the handle back into its range,
+        // and that would look like the bar being dragged to where the end was before the last blocks were measured.
+        now.y = now.y.max(-hidden);
         handle.set_offset(now);
         shared.update(cx, |shared, _| shared.1 = now.y);
         let view = state.viewport_bounds().size.height;
@@ -532,4 +536,54 @@ fn readable([r, g, b]: [u8; 3], mode: ThemeMode) -> Option<Hsla> {
     };
     let value = u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b);
     fits.then(|| gpui::rgb(value).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use bex_ui::ThemeChoice;
+    use gpui::{Render, TestAppContext};
+
+    use super::*;
+
+    struct Document(ListState);
+
+    impl Render for Document {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(300.))
+                .h(px(400.))
+                .child(
+                    list(self.0.clone(), |_, _, _| {
+                        div().h(px(90.)).into_any_element()
+                    })
+                    .size_full(),
+                )
+                .child(ListBar::new("bar".into(), &self.0))
+        }
+    }
+
+    #[gpui::test]
+    fn end_goes_to_the_end_and_stays_there(cx: &mut TestAppContext) {
+        cx.update(|cx| Theme::init(ThemeChoice::Light, cx));
+        // Blocks far below are not measured until they come near.
+        let list = ListState::new(100, ListAlignment::Top, px(100.));
+        let state = list.clone();
+        let (document, mut cx) = cx.add_window_view(|_, _| Document(state));
+        let mut top_after = |act: &dyn Fn()| {
+            act();
+            // The bar takes part in the second picture.
+            for _ in 0..3 {
+                document.update(&mut cx, |_, cx| cx.notify());
+                cx.run_until_parked_with_frame();
+            }
+            list.logical_scroll_top()
+        };
+        let top = top_after(&|| list.scroll_by(px(360.)));
+        assert_eq!((top.item_ix, top.offset_in_item), (4, px(0.)));
+        // 400 of 9,000 pixels are visible: four blocks and 40 pixels of the one before.
+        let top = top_after(&|| list.scroll_to_end());
+        assert_eq!((top.item_ix, top.offset_in_item), (95, px(50.)));
+        let top = top_after(&|| list.scroll_to(Default::default()));
+        assert_eq!((top.item_ix, top.offset_in_item), (0, px(0.)));
+    }
 }

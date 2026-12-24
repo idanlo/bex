@@ -413,7 +413,7 @@ impl Render for QuickLook {
                         this.step(1, false, window, cx)
                     }))
             })
-            .when(scrolls, |panel| {
+            .when(scrolls || kind.is_document(), |panel| {
                 panel
                     .on_action(Self::on_stage::<actions::PageUp>(
                         |stage, cx| stage.turn_page(-1, cx),
