@@ -24,6 +24,7 @@
 #[cfg(test)]
 mod guide;
 mod look;
+mod notices;
 mod place;
 mod services;
 mod tabs;
@@ -82,6 +83,9 @@ fn main() {
     perf::init(bex_platform::process::age());
     log::info!("Bex {} starting", env!("CARGO_PKG_VERSION"));
     perf::mark("main");
+    if !gallery {
+        bex_platform::process::hold_until_first_frame(HOLD_BACK);
+    }
     // The disk is asked while GPUI starts, and the main thread does not wait for either.
     let (journal, cache) = (folder.journal(), folder.cache());
     let platform = bex_platform::Services::new();
@@ -175,6 +179,10 @@ impl Default for Files {
 /// The window waits so long for the first rows of its folder. A slow folder shows up in a window that is there.
 const FIRST_ROWS: Duration = Duration::from_millis(20);
 
+/// The drives and the icons wait at most so long for the first frame. A window that starts minimized never draws one. It
+/// has to stay well below the five seconds that an icon may take.
+const HOLD_BACK: Duration = Duration::from_secs(2);
+
 /// What a thread of its own makes while GPUI starts: the files, the engines, and the folder of the first tab, which is
 /// being read already.
 type Ready = (Files, Services, Ahead);
@@ -209,6 +217,7 @@ fn read_files(
             );
             // Nobody waits any more when Bex could not start.
             sender.send((files, services, ahead)).ok();
+            bex_platform::process::wait_for_first_frame();
             find_places();
             perf::mark("drives known");
             // The window is there, and nobody waits for this thread.
@@ -331,6 +340,7 @@ fn init_features(services: &Services, views: Store<FolderViews>, cache: &Path, c
         cx,
     );
     tabs::init(services, cache, cx);
+    notices::init(services, cx);
 }
 
 /// Opens the windows of last time. The task ends when the first one is there.
@@ -356,7 +366,10 @@ fn open_workbench(
         // GPUI shows a window only after its first frame, so this is when the person sees it.
         window
             .update(cx, |_, window, cx| {
-                window.on_next_frame(|_, _| perf::mark("first frame"));
+                window.on_next_frame(|_, _| {
+                    perf::mark("first frame");
+                    bex_platform::process::first_frame_is_here();
+                });
                 let storage = std::env::var("BEX_STORAGE").unwrap_or_default();
                 if let Ok(place) = Location::parse(&storage) {
                     // Here the workbench is being updated, and a new tab updates it too.

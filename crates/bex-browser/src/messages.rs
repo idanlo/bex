@@ -4,6 +4,7 @@ use bex_core::{
     Location,
     dir::LoadState,
     error::{Error, ErrorKind, Reason},
+    path::LocalPath,
 };
 use bex_platform::KnownFolder;
 use bex_ui::{ActiveTheme as _, Button, ControlExt as _, TypeExt as _, metrics};
@@ -157,6 +158,24 @@ pub(crate) fn waits_for(location: &Location) -> String {
     }
 }
 
+/// Whether an error is about the share a place is on, and not about a folder in it that was moved or deleted.
+fn is_share_gone(location: &Location, error: &Error) -> bool {
+    /// `ERROR_DEV_NOT_EXIST` and `ERROR_BAD_NET_NAME`: the server is there, and doesn't share this any more.
+    const NOT_SHARED: [Option<u32>; 2] = [Some(55), Some(67)];
+    NOT_SHARED.contains(&error.code())
+        // Nobody moves or renames a whole share where we could see it.
+        || error.kind() == ErrorKind::NotFound && location.local().is_some_and(LocalPath::is_root)
+}
+
+/// `\\server\share`.
+fn share_of(location: &Location) -> String {
+    let path = location.local().map(LocalPath::root);
+    path.map_or_else(
+        || location.title(),
+        |root| root.display().trim_end_matches('\\').to_owned(),
+    )
+}
+
 pub(crate) fn failed(location: &Location, error: &Error, places: &Places) -> Message {
     // A drive that is not there explains it, whatever Windows says about the folder.
     let drive = drive_of(location);
@@ -164,6 +183,7 @@ pub(crate) fn failed(location: &Location, error: &Error, places: &Places) -> Mes
         return Message::new(format!("{name} was removed."), &[Answer::GoHome]);
     }
     let name = places.title(location);
+    let on_share = drive.as_ref().is_some_and(|root| places.is_network(root));
     let drive = drive.map_or(name.clone(), |root| places.title(&Location::Local(root)));
     let on_server = location.local().is_some_and(|path| path.is_unc());
     if let Location::Archive { file, .. } = location {
@@ -186,6 +206,7 @@ pub(crate) fn failed(location: &Location, error: &Error, places: &Places) -> Mes
             );
         }
     }
+    let share_gone = (on_server || on_share) && is_share_gone(location, error);
     match (error.kind(), error.reason()) {
         (_, Some(Reason::NoDisk)) => {
             Message::new(format!("There's no disk in {drive}."), &[Answer::TryAgain])
@@ -201,6 +222,21 @@ pub(crate) fn failed(location: &Location, error: &Error, places: &Places) -> Mes
             format!("\u{201C}{name}\u{201D} is locked with a password."),
             &[],
         ),
+        (kind, None) if on_share && (kind == ErrorKind::Offline || share_gone) => Message {
+            more: Some("Check the network or VPN.".into()),
+            ..Message::new(
+                format!("Can't reach {drive}."),
+                &[Answer::TryAgain, Answer::GoHome],
+            )
+        },
+        // The server answers, so it is the share that is named.
+        (_, None) if share_gone => Message {
+            more: Some("Check the network or VPN.".into()),
+            ..Message::new(
+                format!("Can't reach {}.", share_of(location)),
+                &[Answer::TryAgain],
+            )
+        },
         (ErrorKind::NotFound, _) => Message {
             more: Some("It may have been moved, renamed or deleted.".into()),
             ..Message::new(

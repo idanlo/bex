@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, App, IntoElement, ParentElement as _, Pixels, RenderOnce, Styled as _, Window,
-    container_query, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, IntoElement, ParentElement as _, Pixels, RenderOnce, Size, Styled as _,
+    Window, container_query, div, prelude::FluentBuilder as _, px, size,
 };
 
 use super::Scrollbar;
@@ -53,16 +53,27 @@ impl ScrollPane {
         self.across = Some((bar.alone(), width));
         self
     }
+
+    /// What a pane as large as `room` leaves for content that needs to be `width` wide, for content that has to know it
+    /// before it is laid out: less high than the pane if the bar at the bottom is there.
+    pub fn view(room: Size<Pixels>, width: Pixels) -> Size<Pixels> {
+        // At 125 or 150% a pane can be a part of a pixel narrower than what fits it.
+        let strip = if width >= room.width + px(1.) {
+            metrics::SCROLLBAR_LANE
+        } else {
+            px(0.)
+        };
+        size(room.width, (room.height - strip).max(px(0.)))
+    }
 }
 
 impl RenderOnce for ScrollPane {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         // The strip takes room from the rows, so whether it is there has to be known before they are laid out.
         container_query(move |room, _, _| {
-            // At 125 or 150% a pane can be a part of a pixel narrower than what fits it.
             let across = self
                 .across
-                .filter(|(_, width)| *width >= room.width + px(1.));
+                .filter(|(_, width)| Self::view(room, *width) != room);
             div()
                 .flex()
                 .flex_col()

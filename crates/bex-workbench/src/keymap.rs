@@ -506,12 +506,24 @@ pub fn shortcut(command: &str, cx: &App) -> Option<SharedString> {
 
 /// The same for a command whose own keys are at hand.
 pub(crate) fn shortcut_of(command: &str, own: &[Keys]) -> Option<SharedString> {
-    all()
-        .filter(|keys| keys.command == command)
-        .copied()
-        .chain(own.iter().copied())
+    keys_of(command, own)
         .find(|keys| keys.context != TERMINAL)
         .map(|keys| display_keys(keys.keys))
+}
+
+/// The key that does it while a terminal is in front, where Ctrl+W and most others belong to the program: what the
+/// command has for terminals, or a key that Bex keeps everywhere.
+pub(crate) fn shortcut_in_terminal(command: &str, own: &[Keys]) -> Option<SharedString> {
+    keys_of(command, own)
+        .find(|keys| keys.context == TERMINAL || keys.in_terminal)
+        .map(|keys| display_keys(keys.keys))
+}
+
+fn keys_of(command: &str, own: &[Keys]) -> impl Iterator<Item = Keys> {
+    all()
+        .filter(move |keys| keys.command == command)
+        .copied()
+        .chain(own.iter().copied())
 }
 
 /// Writes `ctrl-shift-t` the way Windows does: "Ctrl+Shift+T".
@@ -754,6 +766,12 @@ mod tests {
         assert_eq!(display_keys("ctrl-shift-,").as_ref(), "Ctrl+Shift+,");
         assert_eq!(shortcut_of("go.refresh", &[]).as_deref(), Some("F5"));
         assert_eq!(shortcut_of("no.such.command", &[]), None);
+        assert_eq!(shortcut_of("tab.close", &[]).as_deref(), Some("Ctrl+W"));
+        let in_terminal = |command| shortcut_in_terminal(command, &[]);
+        assert_eq!(in_terminal("tab.close").as_deref(), Some("Ctrl+Shift+W"));
+        assert_eq!(in_terminal("tab.next").as_deref(), Some("Ctrl+Tab"));
+        assert_eq!(in_terminal("terminal.paste").as_deref(), Some("Ctrl+V"));
+        assert_eq!(in_terminal("tab.new"), None, "Ctrl+T goes to the program");
         let own = [within(IN_LIST, "no.such.command", "ctrl-k")];
         assert_eq!(
             shortcut_of("no.such.command", &own).as_deref(),

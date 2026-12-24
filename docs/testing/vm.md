@@ -25,7 +25,8 @@ describe that older, slower path and are kept for reference only.
 
 A Mac-built exe needs two things to start in the VM, both handled by the workspace: the application manifest
 embedded by `bex-app` (without it the process exits at once with `0xC0000139`), and GPUI's precompiled shaders
-(`third_party/gpui-shaders`). Measured with GPUI main built this way: 0 ms of CPU over 20 s idle, 40 MB working set.
+(`third_party/gpui-shaders`). Measured with GPUI main built this way: less than 16 ms of CPU
+over 20 s idle, 40 MB working set.
 
 ## Run a command
 

@@ -1,11 +1,11 @@
 //! One picture, as large as fits and never larger than it is.
 
 use bex_preview::pipeline::{Picture, State};
-use bex_ui::{ActiveTheme as _, Scrollbar, ThemeMode};
+use bex_ui::{ActiveTheme as _, ScrollPane, Scrollbar, ThemeMode};
 use gpui::{
     AnyElement, Bounds, Context, Corners, InteractiveElement as _, IntoElement, ParentElement as _,
-    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Window, canvas, checkerboard, div,
-    px, rgb, size,
+    Pixels, ScrollHandle, Size, StatefulInteractiveElement as _, Styled as _, Window, canvas,
+    checkerboard, div, px, rgb, size,
 };
 
 use super::Stage;
@@ -103,25 +103,85 @@ pub(super) fn render(
             .into_any_element();
     }
     let scroll = &stage.picture.scroll;
-    div()
-        .size_full()
-        .child(
-            div()
-                .id("picture")
-                .size_full()
-                .overflow_scroll()
-                .track_scroll(scroll)
-                .flex()
-                .child(div().m_auto().flex_none().child(image)),
+    let content = scrolled(scroll, on_screen, image);
+    ScrollPane::new(content, Scrollbar::vertical(stage.id("scroll"), scroll))
+        .across(
+            Scrollbar::horizontal(stage.id("scroll_across"), scroll),
+            on_screen.width,
         )
-        .child(Scrollbar::vertical(stage.id("scroll"), scroll))
-        .child(Scrollbar::horizontal(stage.id("scroll_across"), scroll))
         .into_any_element()
+}
+
+/// A picture that can be scrolled, or that stands in the middle where it is smaller than the space for it.
+fn scrolled(
+    scroll: &ScrollHandle,
+    picture: Size<Pixels>,
+    image: impl IntoElement,
+) -> impl IntoElement {
+    // What holds the picture is at least as large. In something smaller it would stand in the middle all the same, with
+    // its upper edge where nobody can scroll to.
+    let around = div()
+        .min_w_full()
+        .min_h_full()
+        .w(picture.width)
+        .h(picture.height)
+        .flex()
+        .items_center()
+        .justify_center();
+    div()
+        .id("picture")
+        .size_full()
+        .overflow_scroll()
+        .track_scroll(scroll)
+        .child(around.child(image))
 }
 
 #[cfg(test)]
 mod tests {
+    use gpui::{Render, TestAppContext, VisualTestContext, point};
+
     use super::*;
+
+    struct Host {
+        scroll: ScrollHandle,
+        picture: Size<Pixels>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let Size { width, height } = self.picture;
+            let image = div().flex_none().w(width).h(height);
+            let image = image.debug_selector(|| "image".into());
+            div()
+                .size_full()
+                .child(scrolled(&self.scroll, self.picture, image))
+        }
+    }
+
+    #[gpui::test]
+    fn every_edge_of_a_picture_can_be_scrolled_to(cx: &mut TestAppContext) {
+        let scroll = ScrollHandle::new();
+        let mut look = |picture| {
+            let host = Host {
+                scroll: scroll.clone(),
+                picture,
+            };
+            let window = cx.add_window(|_, _| host);
+            let mut cx = VisualTestContext::from_window(window.into(), cx);
+            cx.simulate_resize(size(px(300.), px(200.)));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            (cx.debug_bounds("image").unwrap(), scroll.max_offset())
+        };
+        let (bounds, most) = look(size(px(700.), px(500.)));
+        assert_eq!(bounds.origin, point(px(0.), px(0.)));
+        assert_eq!((most.x, most.y), (px(400.), px(300.)));
+        // Wider than the space and lower.
+        let (bounds, most) = look(size(px(700.), px(100.)));
+        assert_eq!(bounds.origin, point(px(0.), px(50.)));
+        assert_eq!((most.x, most.y), (px(400.), px(0.)));
+        let (bounds, _) = look(size(px(100.), px(100.)));
+        assert_eq!(bounds.origin, point(px(100.), px(50.)));
+    }
 
     #[test]
     fn the_longer_side_is_read_from_the_facts() {

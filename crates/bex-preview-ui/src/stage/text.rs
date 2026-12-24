@@ -6,13 +6,13 @@ use bex_preview::{
     Cancel,
     model::{TextDoc, TextLine, Tone},
 };
-use bex_ui::{ActiveTheme as _, Scrollbar, TERMINAL};
+use bex_ui::{ActiveTheme as _, ScrollPane, Scrollbar, TERMINAL};
 use gpui::{
     AnyElement, AppContext as _, Bounds, ClipboardItem, ClipboardKind, ContentMask, Context,
     CursorStyle, Font, IndentAdjustment, InteractiveElement as _, IntoElement, LineFragment,
     MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, ScrollEvent,
-    ShapedLine, SharedString, StatefulInteractiveElement as _, Styled as _, TextAlign, TextRun,
-    Window, canvas, div, fill, point, px, size,
+    ShapedLine, SharedString, Size, StatefulInteractiveElement as _, Styled as _, TextAlign,
+    TextRun, Window, canvas, div, fill, point, px, size,
 };
 
 use super::{Stage, mark, scroll::Rows, word_around};
@@ -102,6 +102,19 @@ impl TextView {
 
     pub fn has_selection(&self) -> bool {
         self.range().is_some()
+    }
+
+    /// How wide the lines are that were seen so far, with the space at both sides. Broken lines need no more than there is.
+    fn wide(&self) -> Pixels {
+        match self.wrapped {
+            Some(_) => px(0.),
+            None => self.widest + PADDING_X * 2.,
+        }
+    }
+
+    /// The part of `room` that is for the lines and not for the bar at the bottom.
+    fn for_lines(&self, room: Size<Pixels>) -> Size<Pixels> {
+        ScrollPane::view(room, self.wide())
     }
 
     fn range(&self) -> Option<(At, At)> {
@@ -279,9 +292,11 @@ fn cut(runs: &[(usize, Tone)], part: &Range<usize>) -> Vec<(usize, Tone)> {
     kept
 }
 
+/// Draws the text in a place as large as `room`.
 pub(super) fn render(
     stage: &mut Stage,
     doc: Arc<dyn TextDoc>,
+    room: Size<Pixels>,
     window: &mut Window,
     cx: &mut Context<Stage>,
 ) -> AnyElement {
@@ -294,15 +309,7 @@ pub(super) fn render(
         item.is_some_and(|item| words::is_prose(&item.entry))
     };
     let leads = stage.leads(cx);
-    let measured = stage.text.rows.handle.bounds().size.width;
-    let across = match measured > px(1.) {
-        true => measured,
-        // Not measured yet: about what the box says.
-        false => {
-            let space = stage.previews.read(cx).box_of(stage.place).0;
-            px(f32::from(space) / window.scale_factor()) + super::PADDING * 2.
-        }
-    } - PADDING_X * 2.;
+    let across = room.width - PADDING_X * 2.;
     let view = &mut stage.text;
     view.doc = Some(doc.clone());
     if prose {
@@ -314,12 +321,10 @@ pub(super) fn render(
     };
     view.rows.height = style.line_height;
     view.rows.around = PADDING_Y * 2.;
+    // A bar at the bottom has its place under the lines. Once there was a line that needs it, it stays.
+    view.rows.view = view.for_lines(room).height;
     let top = view.rows.top();
-    let many = match view.rows.rows_visible() {
-        // Not measured yet.
-        rows if rows < 1. => 60.,
-        rows => rows,
-    };
+    let many = view.rows.rows_visible();
     let first = top.floor() as u64;
     let visible = first..(first + many.ceil() as u64 + 1).min(view.rows.count.max(1));
     let parts: Vec<(u64, u64, Option<Range<usize>>)> = match &view.wrapped {
@@ -425,6 +430,15 @@ pub(super) fn render(
         view.widest = view.widest.max(row.width());
         view.drawn.push(row);
     }
+    let left = view.for_lines(room).height;
+    if left != view.rows.view {
+        // One of these is the first line that needs the bar, which takes the place of the last one.
+        if view.rows.is_at_end() {
+            view.rows.view = left;
+            view.rows.scroll_to(f64::MAX);
+        }
+        return render(stage, doc, room, window, cx);
+    }
     // Hebrew and Arabic start at the right, which is known when all of them are laid out.
     let edge = across.max(view.widest);
     for row in view.drawn.iter_mut().filter(|row| row.rtl) {
@@ -475,12 +489,9 @@ pub(super) fn render(
     .absolute()
     .inset_0();
     let space = view.rows.space() + PADDING_Y * 2.;
-    let wide = match view.wrapped.is_some() {
-        true => px(0.),
-        false => view.widest + PADDING_X * 2.,
-    };
+    let wide = view.wide();
     let handle = view.rows.handle.clone();
-    div()
+    let content = div()
         .size_full()
         .relative()
         .child(
@@ -509,9 +520,12 @@ pub(super) fn render(
                     MouseButton::Left,
                     cx.listener(|stage, _, _, _| stage.text.selecting = false),
                 ),
+        );
+    ScrollPane::new(content, Scrollbar::vertical(stage.id("scroll"), &handle))
+        .across(
+            Scrollbar::horizontal(stage.id("scroll_across"), &handle),
+            wide,
         )
-        .child(Scrollbar::vertical(stage.id("scroll"), &handle))
-        .child(Scrollbar::horizontal(stage.id("scroll_across"), &handle))
         .into_any_element()
 }
 

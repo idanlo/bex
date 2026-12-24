@@ -2085,9 +2085,16 @@ So a program that wants File Explorer must name a place: `explorer.exe` alone ca
 
 | `bex.exe` is | A press gives |
 | --- | --- |
-| deleted, moved, or on a drive letter that is not there | At once a box of Explorer: title "Explorer.EXE", text "Application not found", button OK. The same at the next press |
+| deleted, moved, or on a drive letter that is not there | At once a box of Explorer: title "Explorer.EXE", text "Application not found", button OK. The same at the next press. The taskbar's button has another box: "This file does not have an app associated with it for performing this action..." |
 | on a server that doesn't answer | Nothing for 21 s, then the same box. Win+E works again at once when the key is removed |
 | slow (5 s to its window) | Nothing until the window comes, with the keyboard in it. A second press starts it a second time |
+
+**How fast** **[ran]**, release build, no accessibility client, from the key press until the new window is in front with the keyboard, 12 presses each, Bex or Explorer already running: Bex median 100 ms (82 to 142), File Explorer 356 ms (259 to 590). When Bex is not running, 0.2 to 0.5 s, once 1.4 s. With `bex.exe` itself on a network share a press took 1.4 s, because each one reads the program again: keep it on the PC's own disk.
+
+- The process that Windows starts hands over through the pipe and ends; it calls `AllowSetForegroundWindow` before it says anything, and that right outlives it. It need not stay until the window is there.
+- 20 presses in 2 s: with Bex running 20 new windows and never more than 2 processes at a time; from nothing 17 windows and at most 5. File Explorer made 13 windows of it. Presses that arrive while a window is on its way open no other.
+- A second press takes the right to the front away from the window that the first one is opening. So the press that opens nothing brings that window forward instead.
+- On another virtual desktop the new window opens there, and the desktop does not change.
 
 **The path** **[ran]**. Spaces, commas, Hebrew, `a=b;c&d^e` and a drive that is a share need only the quotes. Percent signs need nothing: Windows reads which program to start *before* it replaces `%1`, `%L`, `%V` and names of variables, so `100%Lab` and even `%TEMP%` as names of folders start the right program. Only the program's own command line is garbled (`...\100::{52205FD8-...}ab\bex.exe`), so ask `GetModuleFileName`, never `argv[0]`. Doubling the percent signs breaks it. A path of 310 characters gives "Application not found", with `\\?\` too; 210 works, and Bex refuses from 260 on. The current folder is `C:\Windows\System32`.
 
@@ -2107,7 +2114,7 @@ So a program that wants File Explorer must name a place: `explorer.exe` alone ca
 
 - No administrator is needed, and other people on the PC are not touched **[ran]**.
 - The policy "Turn off Windows Key hotkeys" (`NoWinKeys`) turns off Win+E altogether, for File Explorer and for Bex **[docs]**. A policy that locks registry editing tools stops `reg.exe`, not Bex **[docs]**. Where AppLocker or App Control allows only known programs, `bex.exe` doesn't start at all, and this is no exception **[docs]**.
-- **Security software may report it.** A class of the person's own that goes before one of Windows is what attackers use to stay on a PC: MITRE lists it as [T1546.015](https://attack.mitre.org/techniques/T1546/015/), "COM hijacking", and Hexacorn describes this very key as such. Elastic's rule ["Component Object Model Hijacking"](https://www.elastic.co/guide/en/security/8.19/component-object-model-hijacking.html) reports every `DelegateExecute` written for a person, unless the program is signed by a known publisher or lies in `Program Files`; severity low **[docs]**. Bex is not signed. Microsoft Defender in the VM said nothing **[ran]**; what a managed product with its own rules says is not known. So the IT department should hear of it before colleagues turn it on: which program (`bex.exe`), which key, and that a person does it with a switch.
+- **Security software may report it.** A class of the person's own that goes before one of Windows is what attackers use to stay on a PC: MITRE lists it as [T1546.015](https://attack.mitre.org/techniques/T1546/015/), "COM hijacking", and Hexacorn describes this very key as such. Elastic's rule ["Component Object Model Hijacking"](https://www.elastic.co/guide/en/security/8.19/component-object-model-hijacking.html) reports every `DelegateExecute` written for a person, unless the program is signed by a known publisher or lies in `Program Files`; severity low **[docs]**. Bex is not signed. Microsoft Defender in the VM (on, `C:\BexTest` not excluded) reported nothing **[ran]**; what a managed product with its own rules says is not known. So the IT department should hear of it before colleagues turn it on: which program (`bex.exe`), which key, and that a person does it with a switch.
 
 **What Bex keeps in the key.** `Bex.Exe`, `Bex.KeysMade`, and `Bex.Before` and `Bex.BeforeDelegateExecute` when another program had the key, all beside the two values. So the switch asks the registry and nothing else, "off" restores exactly what was there, and the one `reg delete` above removes every trace.
 

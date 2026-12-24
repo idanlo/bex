@@ -23,7 +23,7 @@ use gpui::{
     AnyWindowHandle, App, Context, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels,
     Point, Render, SharedString, Task, WeakEntity, Window, px,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{
     commands, elsewhere, header, home,
@@ -76,6 +76,36 @@ impl Step {
             thing: None,
         }
     }
+}
+
+/// The history as [`TabItem::save_state`] keeps it: the places, and which one the tab is at. A tab that has been nowhere
+/// else needs none.
+fn saved_history(history: &[Step], current: usize) -> Value {
+    if history.len() < 2 {
+        return Value::Null;
+    }
+    let places: Vec<String> = history.iter().map(|step| step.location.to_key()).collect();
+    json!({ "history": places, "current": current })
+}
+
+/// The history of a tab that comes back. `None` when it had none, or when it is damaged or not the one of `location`:
+/// the tab then starts there with nothing to go back to.
+fn history_from(state: Option<&Value>, location: &Location) -> Option<(Vec<Step>, usize)> {
+    let state = state?;
+    let current = usize::try_from(state.get("current")?.as_u64()?).ok()?;
+    let steps: Option<Vec<Step>> = state
+        .get("history")?
+        .as_array()?
+        .iter()
+        .map(|place| {
+            Some(Step::new(
+                Location::from_key(place.as_str()?)?,
+                Kept::default(),
+            ))
+        })
+        .collect();
+    let steps = steps.filter(|steps| steps.len() <= HISTORY)?;
+    (steps.get(current)?.location == *location).then_some((steps, current))
 }
 
 /// A tab with a folder, or with Home or This PC.
@@ -179,11 +209,14 @@ impl FilesTab {
         let tab = cx.weak_entity();
         cx.defer(move |cx| Shared::add_tab(tab, cx));
         let kept = request.select.clone().map(Kept::select).unwrap_or_default();
+        let (mut history, current) = history_from(request.state.as_ref(), &location)
+            .unwrap_or_else(|| (vec![Step::new(location, Kept::default())], 0));
+        history[current].kept = kept;
         let mut tab = Self {
             workbench,
             focus_handle: cx.focus_handle().tab_index(0).tab_stop(true),
-            history: vec![Step::new(location, kept)],
-            current: 0,
+            history,
+            current,
             listing: None,
             old: None,
             slow: Slow::No,
@@ -329,6 +362,8 @@ impl FilesTab {
         if self.results.is_some() {
             return self.search_again(true, cx);
         }
+        let places = Shared::of(cx).places.clone();
+        places.update(cx, |places, _| places.measure_again());
         self.leave(cx);
         self.arrive(cx);
     }
@@ -535,10 +570,11 @@ impl FilesTab {
             return;
         };
         let had_rows = !listing.snapshot.is_empty();
-        let was_finished = listing.is_finished();
+        let (was_finished, had_failed) = (listing.is_finished(), listing.has_failed());
         let moved = listing.take_snapshot(self.row_height);
         listing.name_types(cx);
         let (finished, empty) = (listing.is_finished(), listing.snapshot.is_empty());
+        let failed = listing.has_failed();
         if perf::is_on() {
             if !had_rows && !empty {
                 perf::mark("first rows here");
@@ -561,9 +597,13 @@ impl FilesTab {
         if finished || !empty {
             self.drop_old(cx);
         }
+        if failed && had_rows {
+            self.rows_lost(cx);
+        }
         if moved {
             cx.emit(TabEvent::Selection);
-        } else if finished && !was_finished {
+        }
+        if failed != had_failed || (finished && !was_finished && !moved) {
             cx.emit(TabEvent::Commands); // what can be done here is known now
         }
         self.follow_drive(false, cx);
@@ -578,6 +618,17 @@ impl FilesTab {
         }
         cx.emit(TabEvent::Status);
         cx.notify();
+    }
+
+    /// Lets go of what was going on in rows that are not there any more.
+    fn rows_lost(&mut self, cx: &mut Context<Self>) {
+        self.hide_tip(cx);
+        self.typed.forget();
+        self.pointer = mouse::Pointer::default();
+        self.second_click = None;
+        if self.renaming.is_some() {
+            self.in_window(cx, |tab, window, cx| tab.end_rename(window, cx));
+        }
     }
 
     /// A drive that was pulled out and is back brings the folder on it back. `changed`: Windows has just said something
@@ -632,7 +683,8 @@ impl FilesTab {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Selection, &bex_core::dir::Snapshot),
     ) {
-        let Some(listing) = self.ready_mut() else {
+        // One that failed has nothing to select, and what was selected in it comes back with it.
+        let Some(listing) = self.ready_mut().filter(|listing| !listing.has_failed()) else {
             return;
         };
         change(Rc::make_mut(&mut listing.selection), &listing.snapshot);
@@ -1030,7 +1082,7 @@ impl TabItem for FilesTab {
     }
 
     fn save_state(&self, _: &App) -> Option<Value> {
-        Some(Value::Null)
+        Some(saved_history(&self.history, self.current))
     }
 
     fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {

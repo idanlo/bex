@@ -230,6 +230,11 @@ impl Listing {
         self.dir.location()
     }
 
+    /// It could not be read, and says so where the rows would be.
+    pub fn has_failed(&self) -> bool {
+        matches!(self.snapshot.state(), LoadState::Failed(_))
+    }
+
     /// Everything that will come has come.
     pub fn is_finished(&self) -> bool {
         !matches!(self.snapshot.state(), LoadState::Loading)
@@ -280,6 +285,13 @@ impl Listing {
         if now.sequence() == self.snapshot.sequence() {
             return false;
         }
+        let is_read = matches!(now.state(), LoadState::Loading | LoadState::Refreshing);
+        if self.has_failed() && is_read {
+            return false; // the message stays until there is something else to show
+        }
+        if matches!(now.state(), LoadState::Failed(_)) && !now.is_empty() {
+            return self.lose_rows(&now, row_height);
+        }
         let before = std::mem::replace(&mut self.snapshot, now);
         if !matches!(
             self.snapshot.state(),
@@ -307,6 +319,23 @@ impl Listing {
             Rc::make_mut(&mut self.selection).focus_row(&self.snapshot, 0);
         }
         changed || selected != self.selection.len() || focus != self.selection.focus()
+    }
+
+    /// The folder has just gone away, with a share or a drive. A message stands where the rows were, so nothing may find
+    /// them there any more: no click, no key, no command and no preview. What was selected is, once they are back.
+    fn lose_rows(&mut self, now: &Snapshot, row_height: Pixels) -> bool {
+        let had_any = !self.selection.is_empty() || self.selection.focus().is_some();
+        self.put_selection_away(row_height);
+        self.snapshot = Arc::new(now.without_rows());
+        self.tried_again = false;
+        had_any
+    }
+
+    /// Selects nothing until the folder has been read again.
+    pub fn put_selection_away(&mut self, row_height: Pixels) {
+        self.restore = Some(self.keep(row_height));
+        self.selection = Rc::default();
+        self.fresh = true;
     }
 
     /// Keeps the same item in the first visible row, whatever came or went above it. At the top the list stays at the
