@@ -20,6 +20,7 @@
 #![warn(missing_docs)]
 
 pub mod api;
+mod columns;
 pub mod model;
 pub mod registry;
 pub mod source;

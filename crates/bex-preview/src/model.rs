@@ -20,6 +20,7 @@ use std::{ops::Range, sync::Arc};
 use bex_core::entry::Time;
 
 use crate::api::{Bitmap, Cancel, Fail};
+pub use crate::columns::{Column, Word, columns, is_number};
 
 /// Text shown line by line: plain text, code, logs, and bytes as hex.
 pub trait TextDoc: Send + Sync {
@@ -166,8 +167,8 @@ pub enum Block {
         first: bool,
         /// The block ends here.
         last: bool,
-        /// How the columns of a table share the width, the same in all of its pieces: see [`column_weights`].
-        columns: Option<Arc<[f32]>>,
+        /// What the columns of a table need, the same in all of its pieces: see [`columns`].
+        columns: Option<Arc<[Column]>>,
     },
     /// The table before this one has more rows than are kept: say "First 100,000 rows".
     FirstRows(u64),
@@ -216,10 +217,11 @@ impl Block {
                 .map(|cell| size_of::<Rich>() + text(cell))
                 .sum(),
             Self::Part { block, columns, .. } => {
+                let columns = columns.iter().flat_map(|columns| columns.iter());
                 block.byte_len()
                     + columns
-                        .as_ref()
-                        .map_or(0, |columns| size_of_val(&**columns))
+                        .map(|column| size_of::<Column>() + column.byte_len())
+                        .sum::<usize>()
             }
             Self::Picture { bitmap, alt, .. } => bitmap.byte_len() + alt.len(),
             Self::PictureFile { path, alt } => path.len() + alt.len(),
@@ -228,18 +230,6 @@ impl Block {
         };
         size_of::<Self>() + inside
     }
-}
-
-/// How the columns of a table share the width: by how much is in them, so that a column of numbers does not get as much as
-/// one of sentences.
-pub fn column_weights(rows: &[Vec<Rich>]) -> Vec<f32> {
-    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
-    let weight = |column| {
-        let cells = rows.iter().take(60).filter_map(|row| row.get(column));
-        let longest = cells.map(|cell: &Rich| cell.text.chars().take(40).count());
-        (longest.max().unwrap_or(1) as f32).max(4.)
-    };
-    (0..columns).map(weight).collect()
 }
 
 /// What stands before a list item.

@@ -6,7 +6,7 @@
 
 use std::{ops::Range, sync::Arc};
 
-use crate::model::{Block, Rich, RunStyle, column_weights};
+use crate::model::{Block, Column, Rich, RunStyle, columns};
 
 /// What a table or a quote may be to draw as a whole, in cells with a few words each: 25 rows of 8 columns.
 const MOST: usize = 200;
@@ -192,7 +192,7 @@ fn table(mut rows: Vec<Vec<Rich>>, header_rows: u8, rtl: bool, out: &mut Vec<Blo
             rtl,
         });
     }
-    let columns: Arc<[f32]> = column_weights(&rows).into();
+    let columns = columns(&rows, header_rows);
     let mut groups: Vec<Vec<Vec<Rich>>> = Vec::new();
     let mut room = 0;
     for row in rows {
@@ -265,7 +265,11 @@ fn shorten(row: &mut Vec<Rich>) {
 }
 
 /// Adds the pieces of one block.
-fn parts(pieces: impl Iterator<Item = Block>, columns: Option<Arc<[f32]>>, out: &mut Vec<Block>) {
+fn parts(
+    pieces: impl Iterator<Item = Block>,
+    columns: Option<Arc<[Column]>>,
+    out: &mut Vec<Block>,
+) {
     let mut pieces = pieces.peekable();
     let mut first = true;
     while let Some(block) = pieces.next() {
