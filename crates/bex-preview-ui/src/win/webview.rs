@@ -794,19 +794,20 @@ fn lock_down(
         let this = web.clone();
         controller.add_GotFocus(
             &FocusChangedEventHandler::create(Box::new(move |_, _| {
-                let host = {
+                let (host, say, leaves) = {
                     let mut web = this.borrow_mut();
-                    if web.leaves_keyboard() {
+                    let leaves = web.leaves_keyboard();
+                    if leaves {
                         web.looks = LOOKS;
-                        Some(web.host)
-                    } else {
-                        None
                     }
+                    (web.host, web.say.clone(), leaves)
                 };
                 // The browser takes it again while it handles the click, so giving it back once is not enough.
-                if let Some(host) = host {
+                if leaves {
                     give_keyboard_back(&this);
                     SetTimer(Some(host), KEYBOARD, LOOK_EVERY, None);
+                } else {
+                    say(Said::Entered);
                 }
                 Ok(())
             })),

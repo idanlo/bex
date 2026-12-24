@@ -71,6 +71,8 @@ pub(crate) enum Said {
     Picture(Vec<u8>),
     /// Ctrl and the wheel over the page.
     Zoomed(f32),
+    /// The page was clicked in the pane, and the keyboard is in it.
+    Entered,
     /// The person pressed Escape in the page.
     Left,
 }
@@ -297,7 +299,9 @@ impl WebHost {
                     spot.zoom = zoom;
                 }
             }
-            Said::Shown(_) | Said::Scrolls(..) | Said::Failed(_) | Said::Left => return false,
+            Said::Shown(_) | Said::Scrolls(..) | Said::Failed(_) | Said::Entered | Said::Left => {
+                return false;
+            }
         }
         true
     }
