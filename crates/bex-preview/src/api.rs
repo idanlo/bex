@@ -590,8 +590,8 @@ pub trait PagedDoc: Send + Sync {
 
     /// What this holds in memory now, for the cache's accounting. Quick.
     ///
-    /// **Everything that goes away with it**, also what the source it reads from keeps
-    /// ([`ByteSource::held_bytes`]). The cache knows no more than this number: what is left out is kept without limit.
+    /// **Everything that goes away with it**, but not what the source it was opened from keeps: the cache adds
+    /// [`ByteSource::held_bytes`] itself. It knows no more than these numbers: what is left out is kept without limit.
     fn byte_len(&self) -> usize;
 }
 

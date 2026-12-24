@@ -95,7 +95,7 @@ struct Text {
     source: Arc<dyn ByteSource>,
     password: Option<Arc<str>>,
     doc: Mutex<Option<Arc<render::Document>>>,
-    /// Bytes of the file in memory.
+    /// Bytes of the file in memory, not counting what the source keeps that the document was opened from.
     held: AtomicUsize,
 }
 
@@ -116,7 +116,7 @@ impl Text {
                 let bytes = Arc::new(read_whole(&*self.source, cancel)?);
                 let opened = render::Document::open(bytes, self.password.as_deref());
                 let opened = opened.map_err(|_| Fail::Unsupported)?;
-                self.held.store(self.source.len() as usize, Relaxed);
+                self.held.fetch_add(self.source.len() as usize, Relaxed);
                 doc.insert(Arc::new(opened)).clone()
             }
         };
@@ -195,10 +195,15 @@ impl PdfDoc {
             Err(error) => {
                 log::info!("pdf: hayro can't open this file ({error}), asking the system");
                 let source = Arc::new(Shared(bytes));
-                Self::open_with_system(source, password, cancel).map_err(|fail| match fail {
+                let doc = Self::open_with_system(source, password, cancel);
+                let doc = doc.map_err(|fail| match fail {
                     Fail::Cancelled | Fail::Encrypted => fail,
                     _ => Fail::Damaged,
-                })
+                })?;
+                if let Engine::System(_, text) = &doc.engine {
+                    text.held.store(len as usize, Relaxed);
+                }
+                Ok(doc)
             }
         }
     }
