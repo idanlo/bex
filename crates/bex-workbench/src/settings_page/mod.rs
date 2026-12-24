@@ -15,9 +15,9 @@ use std::collections::HashMap;
 use bex_core::Location;
 use bex_settings::{NewTab, TabPosition};
 use bex_ui::{
-    ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, Button, ControlExt as _, FocusExt as _,
-    Icon, IconName, IconSource, Roving, Scrollbar, Switch, TextField, TextFieldEvent, Theme,
-    TypeExt as _, metrics,
+    ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, Button, ControlExt as _, Dropdown,
+    FocusExt as _, Icon, IconName, IconSource, Roving, Scrollbar, Switch, TextField,
+    TextFieldEvent, Theme, TypeExt as _, metrics,
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -28,8 +28,8 @@ use gpui::{
 use serde_json::Value;
 
 use crate::{
-    Address, AppSettings, ComboBox, Command, Crumb, OpenIn, OverlayStack, ShellLayout, TabEvent,
-    TabItem, TabKind, TabRequest, Workbench, actions::OpenSettings, find_folder, register_action,
+    Address, AppSettings, Command, Crumb, OpenIn, OverlayStack, ShellLayout, TabEvent, TabItem,
+    TabKind, TabRequest, Workbench, actions::OpenSettings, find_folder, register_action,
     register_command, register_tab_kind,
 };
 use rows::{Added, Control};
@@ -44,6 +44,8 @@ const SECTION_GAP: Pixels = px(16.);
 const TITLE_GAP: Pixels = px(6.);
 /// Room for a path.
 const FOLDER_WIDTH: Pixels = px(320.);
+/// Wide enough for "Same as current tab", so that all boxes of the page line up on both sides.
+const CHOICE_WIDTH: Pixels = px(176.);
 /// How far Up and Down scroll.
 const LINE: Pixels = px(48.);
 
@@ -495,9 +497,11 @@ impl SettingsPage {
             } => {
                 let handle = self.handle(&row.id, cx);
                 let set = set.clone();
-                ComboBox::new(id, row.name.clone(), choices.clone(), *current)
+                Dropdown::new(id, row.name.clone(), choices.iter().cloned())
+                    .current(Some(*current))
+                    .width(CHOICE_WIDTH)
                     .track_focus(&handle)
-                    .on_choose(move |index, window, cx| set(index, window, cx))
+                    .on_change(move |index, window, cx| set(index, window, cx))
                     .into_any_element()
             }
             Control::TabPosition => self.render_pictures(cx).into_any_element(),

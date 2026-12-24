@@ -54,8 +54,12 @@ actions!(
         LeaveAddress,
         /// Puts the keyboard in the search box.
         FocusSearch,
-        /// Down or Enter in the search box: to the first result.
+        /// Enter in the search box: to the first result, or to the next match in a tab that marks them in place.
         EnterResults,
+        /// F3 in the search box: the next match.
+        NextMatch,
+        /// Shift+Enter or Shift+F3 in the search box: the match before.
+        PreviousMatch,
         /// Esc in the search box: shows the folder again.
         ClearSearch,
         /// Opens the command palette.

@@ -481,20 +481,20 @@ Connect to `http://127.0.0.1:7070`, region `us-east-1`, key `test`, secret `test
 - Virtual-host addressing: add `--virtual-domain localhost:7070` and connect to `http://localhost:7070`.
 - HTTPS: add `--cert` and `--key` with **absolute** paths.
 
-## Windows ARM64 (not run)
+## Windows ARM64 **[ran]**
 
 ```powershell
-$dir = 'C:\dev\s3'; New-Item -ItemType Directory -Force "$dir\data" | Out-Null; Set-Location $dir
+$dir = 'C:\dev\s3'; New-Item -ItemType Directory -Force "$dir\data", "$dir\meta" | Out-Null; Set-Location $dir
 curl.exe -fLO https://github.com/versity/versitygw/releases/download/v1.12.0/versitygw_v1.12.0_Windows_arm64.zip
 (Get-FileHash versitygw_v1.12.0_Windows_arm64.zip).Hash -eq '70C6C30319257779D4F57035D1602A704C21D053B8C34DEF10A62242D6B8121F'
 Expand-Archive versitygw_v1.12.0_Windows_arm64.zip . -Force
 $env:ROOT_ACCESS_KEY = 'test'; $env:ROOT_SECRET_KEY = 'testsecret'
 $s3 = Start-Process .\versitygw_v1.12.0_Windows_arm64\versitygw.exe -PassThru -WindowStyle Hidden `
-  -ArgumentList '--port','127.0.0.1:7070','--keep-alive','--quiet','posix',"$dir\data"
+  -ArgumentList '--port','127.0.0.1:7070','--keep-alive','--quiet','posix','--sidecar',"$dir\meta","$dir\data"
 # when done:  Stop-Process $s3
 ```
 
-If it complains about attributes or metadata, add `--sidecar C:\dev\s3\meta` after `posix`, or `--nometa`. The program has Windows support in its source and CI. **[read]**
+`--sidecar` is needed on NTFS: without it the program exits at once, and with `--nometa` uploads in parts fail.
 
 ## Test data
 

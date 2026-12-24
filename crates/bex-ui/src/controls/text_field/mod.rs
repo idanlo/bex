@@ -2,23 +2,30 @@
 
 mod buffer;
 mod element;
+mod letters;
+mod name_parts;
 
-use std::{ops::Range, rc::Rc, time::Duration};
+pub use name_parts::name_without_extension;
+
+use std::{borrow::Cow, ops::Range, rc::Rc, time::Duration};
 
 use gpui::{
     AccessibleAction, Action, App, Bounds, BoxShadow, ClipboardItem, ClipboardKind, Context,
     CursorStyle, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Global,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement as _, Pixels, Point, Render, Role, ShapedLine, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, UTF16Selection, Window,
-    accesskit::ActionData, div, point, prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, Point, Render, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, UTF16Selection, Window, accesskit::ActionData, anchored,
+    deferred, div, point, prelude::FluentBuilder as _, px,
 };
 
+use super::tooltip::tip_surface;
 use crate::{
-    ActiveTheme as _, ControlExt as _, Icon, IconButton, IconName, ShowAs, TypeExt as _, metrics,
+    ActiveTheme as _, ControlExt as _, Elevation, ElevationExt as _, Icon, IconButton, IconName,
+    ShowAs, TypeExt as _, metrics,
 };
-use buffer::{Buffer, Edit};
+use buffer::{Buffer, Edit, Words};
 use element::TextLine;
+use letters::Letters;
 
 /// The caret stops blinking after this long without input, so that a window left alone draws nothing.
 const BLINK_FOR: Duration = Duration::from_secs(5);
@@ -164,6 +171,9 @@ pub struct TextField {
     clear: Option<SharedString>,
     trailing: Pixels,
     error: Option<SharedString>,
+    refuses: Option<Refused>,
+    /// Something that is refused was just typed.
+    refused: bool,
     disabled: bool,
     occlude: bool,
     show_as: ShowAs,
@@ -179,8 +189,14 @@ pub struct TextField {
     _focus: [Subscription; 2],
 }
 
+/// Letters that the text can't have, and the sentence that says so.
+struct Refused {
+    letters: &'static str,
+    message: SharedString,
+}
+
 struct Drawn {
-    line: ShapedLine,
+    letters: Letters,
     bounds: Bounds<Pixels>,
 }
 
@@ -205,6 +221,7 @@ impl TextField {
         let blurred = cx.on_blur(&focus_handle, window, |this, window, cx| {
             this.blink = None;
             this.selecting = None;
+            this.refused = false;
             this.buffer.unmark();
             // GPUI also says this when the whole window goes to the back. The field keeps the focus then.
             if !this.focus_handle.is_focused(window) {
@@ -222,6 +239,8 @@ impl TextField {
             clear: None,
             trailing: Pixels::ZERO,
             error: None,
+            refuses: None,
+            refused: false,
             disabled: false,
             occlude: false,
             show_as: ShowAs::Live,
@@ -239,6 +258,11 @@ impl TextField {
     /// Size and frame. [`FieldLook::Form`] unless said otherwise.
     pub fn look(mut self, look: FieldLook) -> Self {
         self.look = look;
+        self.buffer.words = if look == FieldLook::Rename {
+            Words::Names
+        } else {
+            Words::Signs
+        };
         self
     }
 
@@ -266,6 +290,17 @@ impl TextField {
     /// Shows dots instead of the text, and keeps it away from the clipboard and from accessibility tools.
     pub fn password(mut self) -> Self {
         self.role = Role::PasswordInput;
+        self
+    }
+
+    /// Leaves out letters that the text can't have, typed or pasted, and says so with `message` until the next key.
+    ///
+    /// For a new name: `.refusing(r#"\/:*?"<>|"#, "A file name can't contain any of these characters: …")`.
+    pub fn refusing(mut self, letters: &'static str, message: impl Into<SharedString>) -> Self {
+        self.refuses = Some(Refused {
+            letters,
+            message: message.into(),
+        });
         self
     }
 
@@ -313,6 +348,18 @@ impl TextField {
     /// Selects everything.
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
         self.select(0..self.text().len(), cx);
+    }
+
+    /// Selects a name without its extension: what Rename starts with for a file. For a folder call
+    /// [`TextField::select_all`].
+    pub fn select_name(&mut self, cx: &mut Context<Self>) {
+        self.select(name_without_extension(self.text()), cx);
+    }
+
+    /// What F2 does while a name is edited: it selects the name, then the extension, then both.
+    pub fn select_next_part(&mut self, cx: &mut Context<Self>) {
+        let next = name_parts::next_part(self.text(), &self.buffer.selection());
+        self.select(next, cx);
     }
 
     /// Whether there is a change to take back.
@@ -395,10 +442,35 @@ impl TextField {
         if self.disabled {
             return;
         }
-        if self.buffer.replace(range, new, edit) {
+        let allowed = self.allowed(new);
+        // Only what is refused was typed: the selection stays, as if the key had not been pressed.
+        let nothing_left = allowed.is_empty() && !new.is_empty();
+        let refused = allowed.len() < new.len();
+        if !nothing_left && self.buffer.replace(range, &allowed, edit) {
             cx.emit(TextFieldEvent::Changed);
         }
         self.show_caret(cx);
+        self.refused = refused;
+    }
+
+    fn allowed<'a>(&self, new: &'a str) -> Cow<'a, str> {
+        match &self.refuses {
+            Some(refuses) if new.contains(|c| refuses.letters.contains(c)) => Cow::Owned(
+                new.chars()
+                    .filter(|c| !refuses.letters.contains(*c))
+                    .collect(),
+            ),
+            _ => Cow::Borrowed(new),
+        }
+    }
+
+    /// The sentence that goes with the field now.
+    fn message(&self) -> Option<SharedString> {
+        self.refuses
+            .as_ref()
+            .filter(|_| self.refused)
+            .map(|refuses| refuses.message.clone())
+            .or_else(|| self.error.clone())
     }
 
     fn target(&self, step: CaretStep) -> usize {
@@ -519,6 +591,7 @@ impl TextField {
 
     /// Shows the caret now and lets it blink for a while.
     fn show_caret(&mut self, cx: &mut Context<Self>) {
+        self.refused = false;
         self.caret_on = true;
         cx.notify();
         let Some(interval) = cx
@@ -551,7 +624,7 @@ impl TextField {
         self.drawn.as_ref().map_or_else(Point::default, |drawn| {
             let caret = self.to_shown(self.buffer.caret());
             point(
-                drawn.bounds.left() + drawn.line.x_for_index(caret) - self.scroll,
+                drawn.bounds.left() + drawn.letters.caret(caret) - self.scroll,
                 drawn.bounds.bottom(),
             )
         })
@@ -560,7 +633,7 @@ impl TextField {
     fn index_at(&self, position: Point<Pixels>) -> usize {
         self.drawn.as_ref().map_or(0, |drawn| {
             let x = position.x - drawn.bounds.left() + self.scroll;
-            self.byte_of_shown(drawn.line.closest_index_for_x(x))
+            self.byte_of_shown(drawn.letters.nearest(x))
         })
     }
 
@@ -759,8 +832,8 @@ impl Render for TextField {
                     field.aria_placeholder(self.placeholder.clone())
                 })
                 .when(self.disabled, |field| field.aria_disabled(true))
-                .when_some(self.error.clone(), |field, error| {
-                    field.aria_description(error)
+                .when_some(self.message(), |field, message| {
+                    field.aria_description(message)
                 })
                 .key_context(KEY_CONTEXT)
                 .flex()
@@ -858,7 +931,32 @@ impl Render for TextField {
                     field.child(div().flex_none().w(self.trailing))
                 });
 
-        match (self.look, self.error.clone()) {
+        match (self.look, self.message()) {
+            (FieldLook::Rename, message) => div()
+                .relative()
+                .flex()
+                .flex_none()
+                .max_w_full()
+                .child(field)
+                .when_some(message, |place, message| {
+                    let note = tip_surface(&theme)
+                        .control(format!("{}.error", self.id), Role::Alert, message.clone())
+                        .elevation(Elevation::Tooltip, &theme)
+                        .child(message);
+                    // Over the rows below, which stay where they are.
+                    place.child(
+                        div().absolute().left_0().top_full().child(
+                            deferred(
+                                anchored()
+                                    .offset(point(px(0.), metrics::SPACE_XS))
+                                    .snap_to_window_with_margin(metrics::OVERLAY_WINDOW_MARGIN)
+                                    .child(note),
+                            )
+                            .with_priority(1),
+                        ),
+                    )
+                })
+                .into_any_element(),
             (FieldLook::Form, Some(error)) => div()
                 .flex()
                 .flex_col()
@@ -966,11 +1064,11 @@ impl EntityInputHandler for TextField {
     ) -> Option<Bounds<Pixels>> {
         let drawn = self.drawn.as_ref()?;
         let range = self.buffer.bytes_of_utf16(&range);
-        let x =
-            |offset| bounds.left() + drawn.line.x_for_index(self.to_shown(offset)) - self.scroll;
+        let x = |offset| bounds.left() + drawn.letters.caret(self.to_shown(offset)) - self.scroll;
+        let (start, end) = (x(range.start), x(range.end));
         Some(Bounds::from_corners(
-            point(x(range.start), bounds.top()),
-            point(x(range.end), bounds.bottom()),
+            point(start.min(end), bounds.top()),
+            point(start.max(end), bounds.bottom()),
         ))
     }
 

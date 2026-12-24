@@ -99,16 +99,20 @@ pub struct Suggestion {
     pub detail: Option<SharedString>,
 }
 
-/// What the address bar does until somebody registers a resolver: whole paths, and no suggestions.
+/// What the address bar does until somebody registers a resolver: words of other crates, whole paths, no suggestions.
 pub(crate) struct PlainAddresses;
 
 impl AddressResolver for PlainAddresses {
     fn resolve(
         &self,
         text: &str,
-        _: Option<&Location>,
-        _: &mut App,
+        base: Option<&Location>,
+        cx: &mut App,
     ) -> Task<Result<Destination, SharedString>> {
+        let words = Registry::get(cx).address_words.clone();
+        if let Some(answer) = words.iter().find_map(|words| words(text, base, cx)) {
+            return answer;
+        }
         Task::ready(plain_place(text))
     }
 }

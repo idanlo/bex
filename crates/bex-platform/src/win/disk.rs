@@ -10,33 +10,40 @@ use std::{
         fs::OpenOptionsExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
-    ptr::null_mut,
+    ptr::{null, null_mut},
     sync::atomic::{AtomicBool, Ordering::Relaxed},
 };
 
 use bex_core::{
     backend::{Backend, Caps, Meta, Sink, VolumeKey, WriteOpts},
-    entry::{Entry, FileId, Kind, Time},
+    entry::{Attrs, Entry, FileId, Kind, Time},
     error::{Error, ErrorKind, Result},
     job::Cancel,
     location::Location,
     name::{Name, NameRef},
     path::LocalPath,
 };
-use windows::Win32::{
-    Foundation::*,
-    NetworkManagement::NetManagement::{MAX_PREFERRED_LENGTH, NetApiBufferFree},
-    Storage::FileSystem::*,
-    System::{
-        IO::DeviceIoControl,
-        Ioctl::{
-            DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
-            STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
+use smallvec::SmallVec;
+use windows::{
+    Wdk::Storage::FileSystem::{
+        FILE_INFORMATION_CLASS, FILE_STAT_INFORMATION, FileStatInformation,
+    },
+    Win32::{
+        Foundation::*,
+        NetworkManagement::NetManagement::{MAX_PREFERRED_LENGTH, NetApiBufferFree},
+        Storage::FileSystem::*,
+        System::{
+            IO::{DeviceIoControl, IO_STATUS_BLOCK},
+            Ioctl::{
+                DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY,
+                PropertyStandardQuery, STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
+            },
         },
     },
+    core::PWSTR,
 };
 
-use super::{error, pcwstr, places};
+use super::{error, file_ops, pcwstr, places};
 use crate::{
     DriveKind,
     listing::{self, Class, Facts},
@@ -46,8 +53,6 @@ use crate::{
 ///
 /// One value serves one drive or share, because [`caps`](Backend::caps) depends on it. Make them with
 /// [`register_disks`](crate::register_disks).
-///
-/// Deleting, renaming, writing and copying answer `Unsupported` so far.
 pub struct LocalBackend {
     root: LocalPath,
     /// This share refused to give file ids once, and is not asked again.
@@ -83,6 +88,9 @@ const _: () = {
     assert!(offset_of!(FILE_FULL_DIR_INFO, FileName) == listing::FULL_NAME);
 };
 
+/// Takes a folder and its entries, as Windows writes them into the buffer.
+type RawSink<'a> = dyn FnMut(&OwnedHandle, &[u8], Class) -> ControlFlow<()> + 'a;
+
 impl LocalBackend {
     /// The backend for the drive or share with this root. Quick: asks nothing.
     pub fn new(root: LocalPath) -> Self {
@@ -91,14 +99,259 @@ impl LocalBackend {
             no_ids: AtomicBool::new(false),
         }
     }
+
+    /// Whether listings here carry file ids, as far as is known.
+    fn has_ids(&self) -> bool {
+        !self.no_ids.load(Relaxed)
+    }
+
+    /// Lists a folder like [`Backend::list`], one item at a time and not in batches.
+    ///
+    /// `buffer` is for reuse between folders, so that going through 50,000 of them doesn't allocate one for each.
+    pub fn list_each(
+        &self,
+        at: &Location,
+        buffer: &mut Vec<u64>,
+        cancel: &Cancel,
+        found: &mut dyn FnMut(Entry),
+    ) -> Result<()> {
+        self.read_folder(at, buffer, cancel, &mut |_, bytes, class| {
+            listing::each(bytes, class, found);
+            ControlFlow::Continue(())
+        })
+    }
+
+    /// Like [`list_each`](Self::list_each), for adding up what takes up space: with an [`allocated`](Entry::allocated)
+    /// that is right for every file, or `None`.
+    ///
+    /// A listing alone gets some wrong, and by a lot. NTFS keeps a copy of the numbers in the folder and doesn't always
+    /// bring it up to date, so a sparse file that got its length first and its content later, like many downloads,
+    /// shows as taking nothing. Nor does the folder know about files that Windows compressed. Such files are asked
+    /// about one by one, a few microseconds each; all others cost nothing. On a server they are not, because every
+    /// question is a trip.
+    pub fn list_usage(
+        &self,
+        at: &Location,
+        buffer: &mut Vec<u64>,
+        cancel: &Cancel,
+        found: &mut dyn FnMut(Entry),
+    ) -> Result<()> {
+        let remote = self.is_remote();
+        self.read_folder(at, buffer, cancel, &mut |handle, bytes, class| {
+            listing::each(bytes, class, &mut |mut entry| {
+                if !cancel.is_cancelled() {
+                    correct_allocated(at, Some(handle), &mut entry, remote);
+                }
+                found(entry);
+            });
+            ControlFlow::Continue(())
+        })
+    }
+
+    /// One item like [`Backend::stat`], with an [`allocated`](Entry::allocated) as in
+    /// [`list_usage`](Self::list_usage).
+    pub fn stat_usage(&self, at: &Location) -> Result<Entry> {
+        let mut entry = self.stat(at)?;
+        if let Some(folder) = at.parent() {
+            correct_allocated(&folder, None, &mut entry, self.is_remote());
+        }
+        Ok(entry)
+    }
+
+    fn is_remote(&self) -> bool {
+        self.root.is_server() || places::drive_kind(&self.root) == DriveKind::Network
+    }
+
+    fn read_folder(
+        &self,
+        at: &Location,
+        buffer: &mut Vec<u64>, // `u64` for the alignment Windows wants
+        cancel: &Cancel,
+        sink: &mut RawSink<'_>,
+    ) -> Result<()> {
+        let folder = path(at)?;
+        cancel.check()?;
+        // Follows a junction or link, since that is what the person opened.
+        let handle = open(
+            folder,
+            FILE_LIST_DIRECTORY.0 | SYNCHRONIZE.0,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+        )
+        .map_err(|e| e.at(at))?;
+        if buffer.is_empty() {
+            *buffer = vec![0; BUFFER / size_of::<u64>()]; // from the system, which has zeroed it already
+        }
+        let mut class = if self.has_ids() {
+            Class::Extended
+        } else {
+            Class::Full
+        };
+        let mut first = true;
+        loop {
+            cancel.check()?;
+            let info = if class == Class::Extended {
+                FileIdExtdDirectoryInfo
+            } else {
+                FileFullDirectoryInfo
+            };
+            // SAFETY: the buffer is as large as we say, and Windows writes nothing but plain bytes into it.
+            let result = unsafe {
+                GetFileInformationByHandleEx(
+                    HANDLE(handle.as_raw_handle()),
+                    info,
+                    buffer.as_mut_ptr().cast(),
+                    BUFFER as u32,
+                )
+            };
+            if let Err(e) = result {
+                let code = WIN32_ERROR::from_error(&e).unwrap_or_default();
+                match code {
+                    ERROR_NO_MORE_FILES => return Ok(()),
+                    // The root of an empty drive has no `.` to report.
+                    ERROR_FILE_NOT_FOUND if first => return Ok(()),
+                    ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED | ERROR_INVALID_FUNCTION
+                        if first =>
+                    {
+                        // Either it is a file, which can be opened like a folder but not listed, or this file system
+                        // doesn't know the class.
+                        if attributes(&handle).is_ok_and(|(attributes, _)| {
+                            attributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0
+                        }) {
+                            return Err(Error::from_windows(ERROR_DIRECTORY.0).at(at));
+                        }
+                        if class == Class::Extended {
+                            log::debug!("{folder} lists without file ids: {}", error(e));
+                            // Asking costs a trip to the server. Below a drive it costs next to nothing, and there
+                            // can be other file systems mounted in its folders.
+                            if places::drive_kind(&self.root) == DriveKind::Network {
+                                self.no_ids.store(true, Relaxed);
+                            }
+                            class = Class::Full;
+                            continue;
+                        }
+                    }
+                    _ => {}
+                }
+                return Err(error(e).at(at));
+            }
+            first = false;
+            // SAFETY: any `u64` is eight valid bytes, and the slice covers exactly the vector.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), size_of_val(&buffer[..]))
+            };
+            if sink(&handle, bytes, class).is_break() {
+                return Ok(());
+            }
+        }
+    }
 }
+
+/// Finds out how much of the disk a file takes, if what the listing said about it can't be trusted.
+///
+/// `handle` is that of the folder, if it is open.
+fn correct_allocated(
+    folder: &Location,
+    handle: Option<&OwnedHandle>,
+    entry: &mut Entry,
+    remote: bool,
+) {
+    let unexplained = listing::is_unexplained(entry);
+    if remote {
+        if unexplained {
+            entry.allocated = None; // many servers just don't know
+        }
+        return;
+    }
+    if !unexplained && !listing::may_be_old(entry) {
+        return;
+    }
+    let quick = handle.and_then(|handle| allocated_in(handle, entry));
+    let right = quick.or_else(|| {
+        let at = folder.child(&entry.name, entry.kind)?;
+        allocated_at(at.local()?)
+    });
+    if right.is_some() {
+        entry.allocated = right;
+    }
+}
+
+/// How many bytes a file takes, by its path. Opens the file, but only for its attributes: that neither reads nor locks
+/// it, and needs no rights but those to its folder.
+fn allocated_at(path: &LocalPath) -> Option<u64> {
+    let path = path.to_win32();
+    let mut high = 0;
+    // SAFETY: `path` ends with a zero, and both live until the call returns.
+    let low = unsafe { GetCompressedFileSizeW(pcwstr(&path), Some(&mut high)) };
+    (low != INVALID_FILE_SIZE || high != 0).then(|| u64::from(high) << 32 | u64::from(low))
+}
+
+/// The same for a file in an open folder, without opening the file: 3 microseconds and not 20. `None` if that doesn't
+/// work here, which depends on the file system and on what else has a hand in it.
+fn allocated_in(folder: &OwnedHandle, entry: &Entry) -> Option<u64> {
+    if entry.attrs.contains(Attrs::REPARSE_POINT) {
+        return None; // whose number this would be is up to the driver that made it
+    }
+    let mut units: SmallVec<[u16; 128]> = SmallVec::new();
+    entry.name.as_ref().push_utf16(&mut units);
+    let bytes = u16::try_from(size_of_val(&units[..])).ok()?;
+    let name = UNICODE_STRING {
+        Length: bytes,
+        MaximumLength: bytes,
+        Buffer: PWSTR(units.as_mut_ptr()),
+    };
+    let file = ObjectAttributes {
+        length: size_of::<ObjectAttributes>() as u32,
+        folder: HANDLE(folder.as_raw_handle()),
+        name: &name,
+        attributes: OBJ_CASE_INSENSITIVE,
+        security_descriptor: null(),
+        security_quality: null(),
+    };
+    let (mut status, mut stat) = (IO_STATUS_BLOCK::default(), FILE_STAT_INFORMATION::default());
+    // SAFETY: `file` is what an `OBJECT_ATTRIBUTES` is, and everything it points to lives until the call returns. The
+    // two others are written to, and the last is as large as we say.
+    let result = unsafe {
+        NtQueryInformationByName(
+            &file,
+            &mut status,
+            (&raw mut stat).cast(),
+            size_of_val(&stat) as u32,
+            FileStatInformation,
+        )
+    };
+    result.is_ok().then_some(stat.AllocationSize.max(0) as u64)
+}
+
+/// `OBJECT_ATTRIBUTES`. The `windows` crate has it and the function in a feature that would be the only reason for all of
+/// Bex to be built with yet another copy of that crate (see the workspace's `Cargo.toml`).
+#[repr(C)]
+struct ObjectAttributes {
+    length: u32,
+    folder: HANDLE,
+    name: *const UNICODE_STRING,
+    attributes: OBJECT_ATTRIBUTE_FLAGS,
+    security_descriptor: *const c_void,
+    security_quality: *const c_void,
+}
+
+windows::core::link!("ntdll.dll" "system" fn NtQueryInformationByName(
+    file: *const ObjectAttributes,
+    status: *mut IO_STATUS_BLOCK,
+    information: *mut c_void,
+    length: u32,
+    class: FILE_INFORMATION_CLASS,
+) -> NTSTATUS);
 
 fn path(at: &Location) -> Result<&LocalPath> {
     at.local().ok_or_else(Error::unsupported)
 }
 
 /// Opens a file or folder. `flags` decides whether a link is followed.
-fn open(path: &LocalPath, access: u32, flags: FILE_FLAGS_AND_ATTRIBUTES) -> Result<OwnedHandle> {
+pub fn open(
+    path: &LocalPath,
+    access: u32,
+    flags: FILE_FLAGS_AND_ATTRIBUTES,
+) -> Result<OwnedHandle> {
     let path = path.to_win32();
     // Without BACKUP_SEMANTICS folders can't be opened.
     let flags = flags | FILE_FLAG_BACKUP_SEMANTICS;
@@ -153,17 +406,25 @@ fn ask<const N: usize>(file: &OwnedHandle, class: FILE_INFO_BY_HANDLE_CLASS) -> 
 }
 
 /// Attributes and reparse tag.
-fn attributes(file: &OwnedHandle) -> Result<(u32, u32)> {
+pub fn attributes(file: &OwnedHandle) -> Result<(u32, u32)> {
     type Info = FILE_ATTRIBUTE_TAG_INFO;
-    let answer = ask::<{ size_of::<Info>() }>(file, FileAttributeTagInfo)?;
-    Ok((
-        answer.u32(offset_of!(Info, FileAttributes)),
-        answer.u32(offset_of!(Info, ReparseTag)),
-    ))
+    match ask::<{ size_of::<Info>() }>(file, FileAttributeTagInfo) {
+        Ok(answer) => Ok((
+            answer.u32(offset_of!(Info, FileAttributes)),
+            answer.u32(offset_of!(Info, ReparseTag)),
+        )),
+        // FAT has no links, and calls a question about them invalid.
+        Err(e) if e.code() == Some(ERROR_INVALID_PARAMETER.0) => {
+            type Basic = FILE_BASIC_INFO;
+            let basic = ask::<{ size_of::<Basic>() }>(file, FileBasicInfo)?;
+            Ok((basic.u32(offset_of!(Basic, FileAttributes)), 0))
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Serial number of the volume, and the id of the file on it.
-fn id(file: &OwnedHandle) -> Result<(u64, FileId)> {
+pub fn id(file: &OwnedHandle) -> Result<(u64, FileId)> {
     type Info = FILE_ID_INFO;
     let answer = ask::<{ size_of::<Info>() }>(file, FileIdInfo)?;
     let mut id = [0; 16];
@@ -315,77 +576,13 @@ impl Backend for LocalBackend {
             let _ = sink(shares);
             return Ok(());
         }
-        // Follows a junction or link, since that is what the person opened.
-        let handle = open(
-            folder,
-            FILE_LIST_DIRECTORY.0 | SYNCHRONIZE.0,
-            FILE_FLAGS_AND_ATTRIBUTES(0),
-        )
-        .map_err(|e| e.at(at))?;
-        let mut buffer = vec![0u64; BUFFER / size_of::<u64>()]; // `u64` for the alignment Windows wants
-        let mut class = if self.no_ids.load(Relaxed) {
-            Class::Full
-        } else {
-            Class::Extended
-        };
-        let mut first = true;
-        loop {
-            cancel.check()?;
-            let info = if class == Class::Extended {
-                FileIdExtdDirectoryInfo
-            } else {
-                FileFullDirectoryInfo
-            };
-            // SAFETY: the buffer is as large as we say, and Windows writes nothing but plain bytes into it.
-            let result = unsafe {
-                GetFileInformationByHandleEx(
-                    HANDLE(handle.as_raw_handle()),
-                    info,
-                    buffer.as_mut_ptr().cast(),
-                    BUFFER as u32,
-                )
-            };
-            if let Err(e) = result {
-                let code = WIN32_ERROR::from_error(&e).unwrap_or_default();
-                match code {
-                    ERROR_NO_MORE_FILES => return Ok(()),
-                    // The root of an empty drive has no `.` to report.
-                    ERROR_FILE_NOT_FOUND if first => return Ok(()),
-                    ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED | ERROR_INVALID_FUNCTION
-                        if first =>
-                    {
-                        // Either it is a file, which can be opened like a folder but not listed, or this file system
-                        // doesn't know the class.
-                        if attributes(&handle).is_ok_and(|(attributes, _)| {
-                            attributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0
-                        }) {
-                            return Err(Error::from_windows(ERROR_DIRECTORY.0).at(at));
-                        }
-                        if class == Class::Extended {
-                            log::debug!("{folder} lists without file ids: {}", error(e));
-                            // Asking costs a trip to the server. Below a drive it costs next to nothing, and there
-                            // can be other file systems mounted in its folders.
-                            if places::drive_kind(&self.root) == DriveKind::Network {
-                                self.no_ids.store(true, Relaxed);
-                            }
-                            class = Class::Full;
-                            continue;
-                        }
-                    }
-                    _ => {}
-                }
-                return Err(error(e).at(at));
-            }
-            first = false;
-            // SAFETY: any `u64` is eight valid bytes, and the slice covers exactly the vector.
-            let bytes = unsafe {
-                std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), size_of_val(&buffer[..]))
-            };
+        self.read_folder(at, &mut Vec::new(), cancel, &mut |_, bytes, class| {
             let entries = listing::read(bytes, class);
-            if !entries.is_empty() && sink(entries).is_break() {
-                return Ok(());
+            if entries.is_empty() {
+                return ControlFlow::Continue(());
             }
-        }
+            sink(entries)
+        })
     }
 
     fn stat(&self, at: &Location) -> Result<Entry> {
@@ -436,8 +633,9 @@ impl Backend for LocalBackend {
         Ok(Box::new(file.take(range.end.saturating_sub(range.start))))
     }
 
-    fn open_write(&self, _: &Location, _: &WriteOpts) -> Result<Box<dyn Sink + '_>> {
-        Err(Error::unsupported())
+    fn open_write(&self, at: &Location, options: &WriteOpts) -> Result<Box<dyn Sink + '_>> {
+        let sink = file_ops::FileSink::create(path(at)?, options).map_err(|e| e.at(at))?;
+        Ok(Box::new(sink))
     }
 
     fn create_dir(&self, at: &Location) -> Result<()> {
@@ -448,22 +646,85 @@ impl Backend for LocalBackend {
         change(path(at)?, meta).map_err(|e| e.at(at))
     }
 
-    fn delete(&self, _: &Location) -> Result<()> {
-        Err(Error::unsupported())
+    fn delete(&self, at: &Location) -> Result<()> {
+        file_ops::delete(path(at)?, false).map_err(|e| e.at(at))
     }
 
     fn delete_many(
         &self,
-        _: &[Location],
-        _: &Cancel,
-        _: &mut dyn FnMut(u64, &Location) -> ControlFlow<()>,
+        items: &[Location],
+        cancel: &Cancel,
+        progress: &mut dyn FnMut(u64, &Location) -> ControlFlow<()>,
     ) -> Result<Vec<(Location, Error)>> {
-        Err(Error::unsupported())
+        let mut failed = Vec::new();
+        for item in items {
+            self.delete_tree(item, None, cancel, progress, &mut failed)?;
+        }
+        Ok(failed)
+    }
+
+    fn rename(&self, from: &Location, to: &Location, replace: bool) -> Result<()> {
+        file_ops::rename(path(from)?, path(to)?, replace).map_err(|e| e.at(from))
+    }
+}
+
+impl LocalBackend {
+    /// Deletes an item with everything in it, but not what links in it lead to. `known` is its entry from a listing.
+    fn delete_tree(
+        &self,
+        at: &Location,
+        known: Option<&Entry>,
+        cancel: &Cancel,
+        progress: &mut dyn FnMut(u64, &Location) -> ControlFlow<()>,
+        failed: &mut Vec<(Location, Error)>,
+    ) -> Result<()> {
+        cancel.check()?;
+        let is_folder = match known {
+            Some(entry) => Ok(entry.kind.is_container() && !entry.attrs.is_link()),
+            None => self
+                .stat(at)
+                .map(|entry| entry.kind.is_container() && !entry.attrs.is_link()),
+        };
+        let before = failed.len();
+        let result = is_folder.and_then(|is_folder| {
+            if is_folder {
+                let mut all = Vec::new();
+                self.list(at, cancel, &mut |batch| {
+                    all.extend(batch);
+                    ControlFlow::Continue(())
+                })?;
+                for entry in &all {
+                    match at.child(&entry.name, entry.kind) {
+                        Some(child) => {
+                            self.delete_tree(&child, Some(entry), cancel, progress, failed)?;
+                        }
+                        None => failed.push((at.clone(), Error::from(ErrorKind::Other))),
+                    }
+                }
+            }
+            // With something left in it, it can't go, and the reason is known already.
+            if failed.len() > before {
+                return Ok(());
+            }
+            file_ops::delete(path(at)?, false).map_err(|e| e.at(at))?;
+            match progress(1, at) {
+                ControlFlow::Continue(()) => Ok(()),
+                ControlFlow::Break(()) => Err(Error::cancelled()),
+            }
+        });
+        match result {
+            Err(e) if e.is_cancelled() => Err(e),
+            Err(e) => {
+                failed.push((at.clone(), e));
+                Ok(())
+            }
+            Ok(()) => Ok(()),
+        }
     }
 }
 
 /// Sets times and attributes in one step, of the item itself if it is a link.
-fn change(path: &LocalPath, meta: &Meta) -> Result<()> {
+pub fn change(path: &LocalPath, meta: &Meta) -> Result<()> {
     let access = FILE_READ_ATTRIBUTES.0 | FILE_WRITE_ATTRIBUTES.0;
     let file = open(path, access, FILE_FLAG_OPEN_REPARSE_POINT)?;
     // 0 leaves a value as it is, and less than that has meanings of its own.
@@ -496,7 +757,7 @@ fn change(path: &LocalPath, meta: &Meta) -> Result<()> {
 }
 
 /// Everything but the name, from the file itself.
-fn about(file: &OwnedHandle) -> Result<Entry> {
+pub fn about(file: &OwnedHandle) -> Result<Entry> {
     type Basic = FILE_BASIC_INFO;
     type Standard = FILE_STANDARD_INFO;
     let basic = ask::<{ size_of::<Basic>() }>(file, FileBasicInfo)?;
@@ -656,7 +917,8 @@ fn shares(server: NameRef<'_>) -> Result<Vec<Entry>> {
 mod tests {
     use super::*;
     use bex_core::entry::Attrs;
-    use windows::Win32::System::Ioctl::FSCTL_SET_SPARSE;
+    use std::io::Write;
+    use windows::Win32::System::Ioctl::{FSCTL_SET_COMPRESSION, FSCTL_SET_SPARSE};
 
     /// A folder that goes away with everything in it.
     struct Temp {
@@ -690,6 +952,20 @@ mod tests {
             })?;
             all.sort_by(|a, b| a.name.cmp(&b.name));
             Ok((all, batches))
+        }
+
+        /// What [`LocalBackend::list_usage`] says of each file, by name: bytes on the disk, id, size.
+        fn usage(&self) -> Vec<(u64, Option<FileId>, u64)> {
+            let mut all = Vec::new();
+            let cancel = Cancel::new();
+            let mut add = |entry| all.push(entry);
+            self.disk
+                .list_usage(&self.folder, &mut Vec::new(), &cancel, &mut add)
+                .unwrap();
+            all.sort_by(|a: &Entry, b| a.name.cmp(&b.name));
+            all.iter()
+                .map(|e| (e.allocated.unwrap(), e.id, e.size))
+                .collect()
         }
     }
 
@@ -882,6 +1158,92 @@ mod tests {
             }
         }
         assert!(equal > letters.len() + 1500, "{equal}");
+    }
+
+    #[test]
+    fn what_files_take() {
+        let t = Temp::new();
+        let text = "All work and no play makes Jack a dull boy. ".repeat(50_000);
+        for name in ["plain", "lzx", "ntfs"] {
+            fs::write(real(&t.at(name)), &text).unwrap();
+        }
+        fs::hard_link(real(&t.at("plain")), real(&t.at("plain too"))).unwrap();
+        for (how, name) in [(&["/c", "/exe:lzx"][..], "lzx"), (&["/c"], "ntfs")] {
+            // It doesn't know paths that start with `\\?\`, as ours do.
+            let mut compact = std::process::Command::new("compact.exe");
+            let done = compact.args(how).arg(t.temp.path().join(name)).output();
+            assert!(done.unwrap().status.success());
+        }
+        let found = t.usage();
+        let [
+            (lzx, _, size),
+            (ntfs, ..),
+            (plain, id, _),
+            (again, same_id, _),
+        ] = found[..]
+        else {
+            panic!("{found:?}")
+        };
+        assert_eq!(size, text.len() as u64);
+        assert!((1..100_000).contains(&lzx), "{lzx}");
+        assert!((1..1_000_000).contains(&ntfs), "{ntfs}");
+        assert!(plain >= size && plain == again && id == same_id);
+        for (name, (allocated, ..)) in ["lzx", "ntfs", "plain", "plain too"].iter().zip(&found) {
+            let asked = t.disk.stat_usage(&t.at(*name)).unwrap();
+            assert_eq!(asked.allocated, Some(*allocated), "{name}");
+        }
+    }
+
+    /// The way programs download: first the length, then the content, through a handle of its own. For a sparse file
+    /// NTFS leaves the folder with what was true after the first step, or shortly after it.
+    #[test]
+    fn files_that_were_filled_later() {
+        const LENGTH: u64 = 30_000_000;
+        let t = Temp::new();
+        for (name, code) in [
+            ("compressed", FSCTL_SET_COMPRESSION),
+            ("sparse", FSCTL_SET_SPARSE),
+        ] {
+            let file = File::options()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(real(&t.at(name)))
+                .unwrap();
+            let format = COMPRESSION_FORMAT_DEFAULT.0;
+            let (input, size) = if code == FSCTL_SET_COMPRESSION {
+                (Some((&raw const format).cast()), size_of_val(&format))
+            } else {
+                (None, 0)
+            };
+            // SAFETY: the first takes a number of this size, the second nothing, and both give nothing.
+            unsafe {
+                let handle = HANDLE(file.as_raw_handle());
+                DeviceIoControl(handle, code, input, size as u32, None, 0, None, None).unwrap();
+            }
+            file.set_len(LENGTH).unwrap();
+            drop(file);
+            let mut file = File::options().write(true).open(real(&t.at(name))).unwrap();
+            // Something that can't be compressed.
+            let mut state = 1u32;
+            let noise: Vec<u8> = std::iter::repeat_with(|| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            })
+            .take(20_000_000)
+            .collect();
+            file.write_all(&noise).unwrap();
+        }
+        let usage = t.usage();
+        for (name, (allocated, _, size)) in ["compressed", "sparse"].iter().zip(&usage) {
+            assert_eq!(*size, LENGTH, "{name}");
+            assert!(*allocated >= 20_000_000, "{name}: {allocated}");
+            // Both ways to ask give the same.
+            assert_eq!(allocated_at(t.at(*name).local().unwrap()), Some(*allocated));
+        }
+        assert!(usage[1].0 < 21_000_000, "the hole at the end takes nothing");
     }
 
     #[test]

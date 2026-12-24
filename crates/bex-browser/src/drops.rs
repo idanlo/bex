@@ -1,0 +1,379 @@
+//! Dragging files out of the list, and dropping files on folders, breadcrumbs, tabs and the navigation pane.
+//!
+//! One way for all of it, also from one Bex tab to another: Windows drags, and tells the window under the pointer.
+//! What it says is handed to GPUI as its own kind of file drag, so that elements find out by themselves whether the
+//! pointer is on them. They only leave a note here, and the answer for Windows is made from that note.
+
+use std::{cell::RefCell, rc::Rc, time::Duration};
+
+use bex_core::{Location, dir::Slot, path::LocalPath};
+use bex_ops::{OnConflict, Request};
+use bex_platform::{
+    Drag, DragItem, DragState, DropAnswer, DropEffects, DropEvent, Registration,
+    default_drop_effect,
+};
+use bex_ui::ActiveTheme as _;
+use bex_workbench::{DropPart, DropTarget, Workbench, register_drop_targets};
+use gpui::{
+    AnyWindowHandle, App, AppContext as _, Context, Div, DragMoveEvent, Entity, EntityId,
+    ExternalPaths, FileDropEvent, Global, InteractiveElement as _, PlatformInput, Stateful,
+    Styled as _, Task, WeakEntity, Window, point, px,
+};
+
+use crate::{commands::owner_of, elsewhere, shared::Shared, tab::FilesTab, work::Then};
+
+/// Resting on a tab for so long brings it to the front.
+const REST_ON_TAB: Duration = Duration::from_millis(500);
+
+/// The drag that is over one of the windows. There is one pointer, so there is at most one.
+#[derive(Default)]
+struct Dragging {
+    paths: Rc<[LocalPath]>,
+    allowed: DropEffects,
+    over: Option<Over>,
+    /// What is known about the place under the pointer, because thousands of files can be dragged.
+    checked: Option<Checked>,
+    /// The tab the pointer rests on, until it comes to the front.
+    rest: Option<(EntityId, Task<()>)>,
+}
+
+impl Global for Dragging {}
+
+/// What the pointer is on.
+struct Over {
+    into: Location,
+    /// The list, if it is one, and the folder in it.
+    list: Option<(WeakEntity<FilesTab>, Option<Slot>)>,
+}
+
+struct Checked {
+    into: LocalPath,
+    /// One of the files is this folder, or contains it.
+    inside_itself: bool,
+    /// All of them are in it already.
+    there: bool,
+}
+
+/// The windows that take files.
+#[derive(Default)]
+struct Windows(Vec<(AnyWindowHandle, Registration)>);
+
+impl Global for Windows {}
+
+pub(crate) fn register(cx: &mut App) {
+    cx.set_global(Dragging::default());
+    cx.set_global(Windows::default());
+    cx.observe_new::<Workbench>(|_, window, cx| {
+        if let Some(window) = window {
+            // The window is still being made.
+            window.defer(cx, take_files);
+        }
+    })
+    .detach();
+    register_drop_targets(accept, cx);
+}
+
+/// Makes a window take files, in place of GPUI, which knows only "copy" and no keys.
+fn take_files(window: &mut Window, cx: &mut App) {
+    let handle = window.window_handle();
+    let app = cx.to_async();
+    let last = RefCell::new(DropAnswer::NO);
+    let drops = Shared::of(cx).services.platform.drag_drop.accept_drops(
+        owner_of(window),
+        Box::new(move |event| {
+            // Windows can ask in the middle of an update. Then what was true a moment ago has to do.
+            let answer = app
+                .clone()
+                .update_window(handle, |_, window, cx| dragged(event, window, cx));
+            if let Ok(answer) = answer {
+                *last.borrow_mut() = answer;
+            }
+            last.borrow().clone()
+        }),
+    );
+    match drops {
+        Ok(registration) => {
+            let open = cx.windows();
+            let windows = &mut cx.global_mut::<Windows>().0;
+            windows.retain(|(window, _)| open.contains(window));
+            windows.push((handle, registration));
+        }
+        Err(error) => log::debug!("this window takes no files: {error}"),
+    }
+}
+
+/// Something happened to a drag over a window.
+pub(crate) fn dragged(event: DropEvent, window: &mut Window, cx: &mut App) -> DropAnswer {
+    let scale = window.scale_factor();
+    let at = |state: DragState| point(px(state.x as f32 / scale), px(state.y as f32 / scale));
+    match event {
+        DropEvent::Enter {
+            paths,
+            allowed,
+            state,
+        } => {
+            let files = ExternalPaths(paths.iter().map(LocalPath::to_path_buf).collect());
+            *cx.global_mut::<Dragging>() = Dragging {
+                paths: paths.into(),
+                allowed,
+                ..Dragging::default()
+            };
+            let event = FileDropEvent::Entered {
+                position: at(state),
+                paths: files,
+            };
+            look(event, state, window, cx).0
+        }
+        DropEvent::Over(state) => {
+            let position = at(state);
+            look(FileDropEvent::Pending { position }, state, window, cx).0
+        }
+        DropEvent::Leave => {
+            over(window, cx);
+            DropAnswer::NO
+        }
+        DropEvent::Drop(state) => {
+            let position = at(state);
+            let (answer, into) = look(FileDropEvent::Pending { position }, state, window, cx);
+            let tab = cx.global::<Dragging>().over.as_ref().and_then(|over| {
+                let (tab, _) = over.list.as_ref()?;
+                tab.upgrade()
+            });
+            let paths = over(window, cx);
+            if let Some(into) = into.filter(|_| !answer.effect.is_empty()) {
+                put(&paths, into, answer.effect, tab, window, cx);
+            }
+            answer
+        }
+    }
+}
+
+/// Lets the elements say what the pointer is on, and answers with what a drop would do there.
+fn look(
+    event: FileDropEvent,
+    state: DragState,
+    window: &mut Window,
+    cx: &mut App,
+) -> (DropAnswer, Option<Location>) {
+    cx.global_mut::<Dragging>().over = None;
+    window.dispatch_event(PlatformInput::FileDrop(event), cx);
+    let dragging = cx.global_mut::<Dragging>();
+    let into = match &dragging.over {
+        Some(Over { into, .. }) if elsewhere::takes_files(into) => {
+            if !dragging.allowed.contains(DropEffects::COPY) || dragging.paths.is_empty() {
+                return (DropAnswer::NO, None);
+            }
+            let answer = DropAnswer::new(DropEffects::COPY, "Upload to %1", into.title());
+            return (answer, Some(into.clone()));
+        }
+        Some(Over {
+            into: Location::Local(into),
+            ..
+        }) if !into.is_server() => into.clone(),
+        _ => return (DropAnswer::NO, None),
+    };
+    let Some(first) = dragging.paths.first() else {
+        return (DropAnswer::NO, None);
+    };
+    let same_volume = first.root().is_same(&into.root());
+    let checked = match &dragging.checked {
+        Some(checked) if checked.into == into => checked,
+        _ => {
+            let inside = |path: &LocalPath| into.is_same(path) || into.is_inside(path);
+            let there = |path: &LocalPath| path.parent().is_some_and(|at| at.is_same(&into));
+            dragging.checked.insert(Checked {
+                inside_itself: dragging.paths.iter().any(inside),
+                there: dragging.paths.iter().all(there),
+                into: into.clone(),
+            })
+        }
+    };
+    let effect = default_drop_effect(state, same_volume, dragging.allowed);
+    let name = || into.name_or_root().display().into_owned();
+    let answer = if checked.inside_itself {
+        DropAnswer::new(DropEffects::empty(), "Can't move here", "")
+    } else if effect == DropEffects::MOVE && !checked.there {
+        DropAnswer::new(effect, "Move to %1", name())
+    } else if effect == DropEffects::COPY {
+        DropAnswer::new(effect, "Copy to %1", name())
+    } else {
+        DropAnswer::NO
+    };
+    (answer, Some(Location::Local(into)))
+}
+
+/// The drag has gone. Returns what was dragged.
+fn over(window: &mut Window, cx: &mut App) -> Rc<[LocalPath]> {
+    let dragging = std::mem::take(cx.global_mut::<Dragging>());
+    window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Exited), cx);
+    dragging.paths
+}
+
+/// Starts copying or moving what was dropped.
+fn put(
+    paths: &[LocalPath],
+    into: Location,
+    effect: DropEffects,
+    tab: Option<Entity<FilesTab>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let from: Vec<Location> = paths.iter().cloned().map(Location::Local).collect();
+    let request = if effect == DropEffects::MOVE {
+        Request::move_to(from, into)
+    } else {
+        Request::copy(from, into)
+    }
+    .on_conflict(OnConflict::Ask);
+    // The job is followed by a tab, for its questions and what they are about. Any one of this window will do.
+    let handle = window.window_handle();
+    let tab = tab.or_else(|| {
+        let tabs = Shared::tabs(cx);
+        tabs.into_iter().find(|tab| tab.read(cx).window == handle)
+    });
+    match tab {
+        Some(tab) => tab.update(cx, |tab, cx| tab.start(request, Then::Select, window, cx)),
+        None => _ = Shared::of(cx).services.ops.start(request),
+    }
+}
+
+/// Lets files be dropped on a tab, a breadcrumb or a row of the navigation pane.
+fn accept(
+    element: Stateful<Div>,
+    target: DropTarget,
+    workbench: &WeakEntity<Workbench>,
+) -> Stateful<Div> {
+    let DropTarget { location, part } = target;
+    let takes = matches!(location, Location::Local(_)) || elsewhere::takes_files(&location);
+    if !takes && !matches!(part, DropPart::Tab(_)) {
+        return element;
+    }
+    let workbench = workbench.clone();
+    let element = element.on_drag_move(
+        move |event: &DragMoveEvent<ExternalPaths>, window, cx: &mut App| {
+            if !event.bounds.contains(&event.event.position) {
+                return;
+            }
+            cx.global_mut::<Dragging>().over = Some(Over {
+                into: location.clone(),
+                list: None,
+            });
+            if let DropPart::Tab(tab) = part {
+                rest_on(tab, &workbench, window, cx);
+            }
+        },
+    );
+    if !takes {
+        return element;
+    }
+    element.drag_over::<ExternalPaths>(|style, _, _, cx| {
+        style.bg(cx.theme().colors.bex_selection_fill_hover)
+    })
+}
+
+/// Brings the tab to the front that the pointer stays on, to drop something in the list behind it.
+fn rest_on(tab: EntityId, workbench: &WeakEntity<Workbench>, window: &mut Window, cx: &mut App) {
+    let known = cx.global::<Dragging>().rest.as_ref();
+    if known.is_some_and(|(known, _)| *known == tab) {
+        return;
+    }
+    let workbench = workbench.clone();
+    let wait = window.spawn(cx, async move |cx| {
+        cx.background_executor().timer(REST_ON_TAB).await;
+        cx.update(|window, cx| {
+            let on = &cx.global::<Dragging>().over;
+            // It has gone on to the list or out of the window.
+            if on.as_ref().is_none_or(|over| over.list.is_some()) {
+                return;
+            }
+            workbench
+                .update(cx, |workbench, cx| {
+                    let index = workbench.tabs().position(|t| t.entity_id() == tab);
+                    if let Some(index) = index {
+                        workbench.activate_tab(index, window, cx);
+                    }
+                })
+                .ok();
+        })
+        .ok();
+    });
+    cx.global_mut::<Dragging>().rest = Some((tab, wait));
+}
+
+impl FilesTab {
+    /// Files are dragged over the list.
+    pub(crate) fn dragged_over(
+        &mut self,
+        event: &DragMoveEvent<ExternalPaths>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = event.event.position;
+        if !event.bounds.contains(&at) {
+            return;
+        }
+        self.scroll_at_edge(at);
+        let folder = self.row_at(at).and_then(|row| {
+            let snapshot = &self.ready()?.snapshot;
+            let item = snapshot.row(row)?;
+            let into = snapshot.location_of(item.slot)?;
+            // Dropping on one of the dragged folders does nothing, but it is what the pointer is on.
+            let takes = matches!(into, Location::Local(_)) || elsewhere::takes_files(&into);
+            (item.kind.is_container() && takes).then_some((into, item.slot))
+        });
+        let this = cx.weak_entity();
+        let (into, slot) = match folder {
+            Some((into, slot)) => (into, Some(slot)),
+            None => (self.place().clone(), None),
+        };
+        let dragging = cx.global_mut::<Dragging>();
+        dragging.over = Some(Over {
+            into,
+            list: Some((this, slot)),
+        });
+        dragging.rest = None;
+    }
+
+    /// The folder in this list that files would be dropped in.
+    pub(crate) fn drop_row(&self, cx: &Context<Self>) -> Option<Slot> {
+        let over = cx.try_global::<Dragging>()?.over.as_ref()?;
+        let (tab, slot) = over.list.as_ref()?;
+        slot.filter(|_| tab.entity_id() == cx.entity_id())
+    }
+
+    /// Hands the selected files to Windows, which drags them from here on.
+    pub(crate) fn drag_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The button comes up in Windows' hands, not in ours.
+        self.pointer = crate::mouse::Pointer::default();
+        cx.notify();
+        let Some(listing) = self.ready() else {
+            return;
+        };
+        let Some(folder) = listing.location().local() else {
+            return;
+        };
+        let items: Vec<DragItem> = listing
+            .selection
+            .selected_rows(&listing.snapshot)
+            .filter_map(|item| DragItem::new(item.folder.local().unwrap_or(folder), &item))
+            .collect();
+        if items.is_empty() {
+            return;
+        }
+        let drag = Drag {
+            items,
+            allowed: DropEffects::all(),
+            image: None,
+            right_button: false,
+        };
+        let done = Box::new(|result| {
+            if let Err(error) = result {
+                log::warn!("the drag did not work: {error}");
+            }
+        });
+        let service = Shared::of(cx).services.platform.drag_drop.clone();
+        if let Err(error) = service.start_drag(owner_of(window), drag, done) {
+            log::warn!("cannot drag files: {error}");
+        }
+    }
+}

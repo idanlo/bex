@@ -10,3 +10,19 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+bex-core.workspace = true
+bex-platform.workspace = true
+bex-s3.workspace = true
+bex-settings.workspace = true
+bex-ui.workspace = true
+bex-workbench.workspace = true
+anyhow.workspace = true
+futures.workspace = true
+gpui.workspace = true
+log.workspace = true
+native-tls.workspace = true
+parking_lot.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true

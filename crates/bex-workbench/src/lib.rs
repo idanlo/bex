@@ -32,7 +32,7 @@
 //! [`Workbench::open_location`] opens any place, in the kind of tab that [`TabKind::serves`] it.
 //!
 //! A whole feature crate, small. `docs/building-on-the-foundation.md` has a piece of code for each line of the table above,
-//! and `crates/bex-app/src/placeholder.rs` is a longer tab, with a list, a history, breadcrumbs and a context menu.
+//! and `bex-browser` is a real tab, with a list, a history, breadcrumbs and a context menu.
 //!
 //! ```no_run
 //! use bex_ui::{ControlExt as _, IconName, IconSource};
@@ -163,7 +163,6 @@ pub mod actions;
 mod address;
 mod addresses;
 mod caption;
-mod combo_box;
 mod command;
 mod command_bar;
 pub mod keymap;
@@ -186,7 +185,6 @@ mod workbench;
 
 pub use address::{AddressResolver, Destination, Suggestion, find_folder, not_found};
 pub use addresses::init_addresses;
-pub use combo_box::ComboBox;
 pub use command::{
     Availability, BarItem, BarMenu, Command, CommandBarLayout, CommandScope, MenuBuilder,
 };
@@ -212,8 +210,8 @@ pub use settings_page::{
 };
 pub use tab::{
     Address, CloseDecision, Crumb, History, HistoryEntry, NavigateTo, Navigation, NewTabEntry,
-    SearchScope, SearchState, SelectedItem, StatusText, TabEvent, TabHandle, TabItem, TabKind,
-    TabRequest, TabSelection, nav_key,
+    SearchScope, SearchState, SearchStep, SelectedItem, StatusText, TabEvent, TabHandle, TabItem,
+    TabKind, TabRequest, TabSelection, nav_key,
 };
 pub use window::{WindowRequest, open_window};
 pub use workbench::{OpenIn, Pane, TabPosition, Workbench, WorkbenchEvent};
@@ -238,6 +236,8 @@ pub fn init(cx: &mut App) {
     settings_page::init(cx);
     palette::init(cx);
     TextField::set_menu(cx, show_text_menu);
+    Menu::set_presenter(cx, overlay::present_menu);
+    keymap::follow_keyboard(cx);
 
     // Any key puts the tooltip away. Esc does only that, if there is one.
     cx.intercept_keystrokes(|event, window, cx| {
@@ -293,6 +293,8 @@ fn register_shell_commands(cx: &mut App) {
                 tab.is_some_and(|tab| tab.search_hint(cx).is_some())
             }),
         Command::new("search.enter_results", "Go to results", EnterResults).internal(),
+        Command::new("search.next", "Next match", NextMatch).internal(),
+        Command::new("search.previous", "Previous match", PreviousMatch).internal(),
         Command::new("search.clear", "Clear search", ClearSearch).internal(),
         Command::new("window.new", "New window", NewWindow).icon(IconName::NewWindow),
         Command::new("window.full_screen", "Full screen", ToggleFullScreen)
