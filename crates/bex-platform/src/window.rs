@@ -7,11 +7,8 @@ use crate::Owner;
 /// Quick, for the thread that owns the windows. Windows calls the window's procedure before this returns, so it must
 /// not run inside an update of GPUI: call it from a `cx.spawn` task, between two updates.
 pub fn place_behind(window: Owner, front: Owner) {
-    if window == Owner::NONE || front == Owner::NONE {
-        return;
-    }
     #[cfg(windows)]
-    {
+    if window != Owner::NONE && front != Owner::NONE {
         use windows::Win32::{
             Foundation::HWND,
             UI::WindowsAndMessaging::{
@@ -34,4 +31,6 @@ pub fn place_behind(window: Owner, front: Owner) {
             log::warn!("could not put a window behind another one: {error}");
         }
     }
+    #[cfg(not(windows))]
+    let _ = (window, front);
 }
