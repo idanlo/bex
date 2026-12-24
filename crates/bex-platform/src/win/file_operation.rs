@@ -108,10 +108,9 @@ struct Bin {
 impl Bin {
     /// `None` if Windows would delete the item for good.
     fn of(path: &LocalPath) -> Result<Option<Self>> {
-        // Explorer can't open names that need the prefix, also not in the bin.
         if path.is_root()
             || places::drive_kind(&path.root()) != DriveKind::Fixed
-            || !path.works_without_prefix()
+            || has_odd_name(path)
         {
             return Ok(None);
         }
@@ -127,7 +126,12 @@ impl Bin {
 
         // A volume can be mounted in a folder, and then has a bin of its own there. The folder it is mounted in belongs
         // to the volume above.
-        let folder = path.parent().unwrap_or_else(|| path.clone()).to_shell();
+        let folder = path.parent().unwrap_or_else(|| path.clone());
+        // Without the prefix Windows takes no long paths here. With it, the answer has it too, which does no harm.
+        let folder = match folder.works_without_prefix() {
+            true => folder.to_shell(),
+            false => folder.to_win32(),
+        };
         let (mut mount, mut volume) = ([0u16; 512], [0u16; 64]);
         // SAFETY: the texts end with a zero, and Windows is told the size of the buffers.
         let named = unsafe {
@@ -171,6 +175,14 @@ impl Bin {
             capacity,
         }))
     }
+}
+
+/// Whether plain Win32 paths can't lead there, however short they are. Explorer can't open such names, also not in the
+/// bin. A path that is only too long is no trouble: the item gets a short one there.
+fn has_odd_name(path: &LocalPath) -> bool {
+    let ends_oddly = |name: &[u8]| name.ends_with(b".") || name.ends_with(b" ");
+    path.components()
+        .any(|name| ends_oddly(name.as_bytes()) || name.is_reserved())
 }
 
 fn name(text: &str) -> Name {
@@ -243,9 +255,7 @@ impl Bins {
     fn take(&mut self, item: &LocalPath, job: &JobCtl) -> Result<LocalPath> {
         let folder = item.parent().unwrap_or_else(|| item.clone());
         let bin = match &self.last {
-            Some((last, Some(bin))) if *last == folder && item.works_without_prefix() => {
-                bin.clone()
-            }
+            Some((last, Some(bin))) if *last == folder && !has_odd_name(item) => bin.clone(),
             _ => {
                 let bin = Bin::of(item)?;
                 self.last = Some((folder, bin.clone()));
@@ -268,7 +278,10 @@ impl Bins {
                 volume.holds = Some(holds + size.bytes);
                 place
             }
-            // Making the folder and dropping the oldest items is for Windows to do.
+            // Making the folder and dropping the oldest items is for Windows to do, which it can't with a long path.
+            _ if item.utf16_len() >= MAX_PATH as usize => {
+                return Err(Error::other("Its path is too long for the Recycle Bin."));
+            }
             _ => {
                 volume.holds = None;
                 in_apartment(|| recycle_by_shell(item, job))?
@@ -857,6 +870,32 @@ mod tests {
         assert_eq!(bin.can_recycle(&there).unwrap(), Recyclable::NoBin);
         assert!(bin.restore(&done).unwrap()[0].is_ok());
         assert_eq!(fs::read_to_string(tree.join(r"deep\a.txt")).unwrap(), "a");
+    }
+
+    #[test]
+    fn a_long_path_goes_in_and_comes_back() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut deep = LocalPath::from_path(folder.path()).unwrap();
+        while deep.utf16_len() < 320 {
+            deep = deep.join("a folder with a rather long name").unwrap();
+        }
+        fs::create_dir_all(deep.to_path_buf()).unwrap();
+        let file = deep.join("report.txt").unwrap();
+        fs::write(file.to_path_buf(), "long").unwrap();
+        let bin = WindowsRecycleBin;
+        assert_eq!(bin.can_recycle(&file).unwrap(), Recyclable::Yes);
+        // The folder and its file, one after the other.
+        for item in [&file, &deep] {
+            let done = bin.recycle(std::slice::from_ref(item), &JobCtl::new());
+            let done = done.unwrap();
+            assert!(done[0].result.is_ok(), "{done:?}");
+            assert!(fs::symlink_metadata(item.to_path_buf()).is_err());
+            assert!(bin.restore(&done).unwrap()[0].is_ok());
+        }
+        assert_eq!(fs::read_to_string(file.to_path_buf()).unwrap(), "long");
+        // Explorer couldn't open these, not even in the bin.
+        let odd = LocalPath::parse(r"\\?\C:\Windows\notes.").unwrap();
+        assert_eq!(bin.can_recycle(&odd).unwrap(), Recyclable::NoBin);
     }
 
     #[test]

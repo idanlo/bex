@@ -347,6 +347,7 @@ If two folder tabs have the same title, each adds its parent: "logs (site-a)", "
 - **Pin:** "Pin to navigation pane" in a folder's menu, or drag into the section. **Unpin:** in its menu. **Reorder:** drag, with a 2 px accent line showing the place.
 - A pinned folder that is gone stays, greyed. Clicking it says "“Vendor drops” isn't available." with "Unpin" and "Try again".
 - Drives show "71 GB free". From 90% used, the meter is red. A drive that hasn't answered within a second shows its name only, and never blocks the rest.
+- Network drives that Windows remembers but has not connected show "Not connected" there. Opening one connects it.
 - Free space updates every 30 seconds while the window is active, and after each operation.
 - Section headers open and close with a click, and remember it.
 

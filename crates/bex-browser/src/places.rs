@@ -36,6 +36,9 @@ pub(crate) struct DriveInfo {
     pub space: Option<Space>,
 }
 
+/// What is said about a drive that isn't connected, where the free space of others is.
+pub(crate) const NOT_CONNECTED: &str = "Not connected";
+
 /// How full a drive is.
 #[derive(Clone)]
 pub(crate) struct Space {
@@ -201,7 +204,10 @@ impl Places {
         let (icon, icon_large) = match drive.kind {
             // Asking for the icon of a share goes to its server, which may be off.
             DriveKind::Network => {
-                let glyph = IconHandle::new(IconName::MapDrive);
+                let glyph = IconHandle::new(match drive.connected {
+                    true => IconName::MapDrive,
+                    false => IconName::Disconnect,
+                });
                 (glyph.clone(), glyph)
             }
             _ => self.icon_pair(&drive.root, DRIVE_ICON, cx),

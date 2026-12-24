@@ -33,7 +33,7 @@ use windows::Win32::{
 use super::{
     error,
     events::{self, Ejection},
-    pcwstr,
+    network, pcwstr,
     places::drive_kind,
 };
 use crate::{
@@ -255,7 +255,9 @@ impl Watch {
         self.is_remote = drive_kind(&self.folder.root()) == DriveKind::Network;
         let mut again = false;
         loop {
-            let end = match self.open() {
+            // Not in `open`, which can be interrupted: reading the folder may wait for the same connection.
+            let reached = network::connect_drive_of(&self.folder);
+            let end = match reached.and_then(|()| self.open()) {
                 Ok(folder) => {
                     let ejection = self.on_ejection(&folder);
                     let end = self.watch(folder, again); // and closes it
