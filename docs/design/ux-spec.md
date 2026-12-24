@@ -504,13 +504,14 @@ pointer crosses toward it. Clicking outside closes the menu, and that click does
 
 Items that have arrived in the folder on screen show up as they finish and are selected at the end, if the selection hasn't changed since.
 
-**Flyout.** Title "File operations". Newest first. Each has a title, a meter, "812 MB of 1.84 GB, 610 MB/s" and "About 2 seconds left". Time appears after 2 seconds, rounds to 5 seconds under a minute and to minutes above, and never jumps up and down.
+**Flyout.** Title "File operations". Newest first. Each has a title, a meter, "812 MB of 1.84 GB, 610 MB/s" and "About 2 seconds left". Time appears after 2 seconds, rounds to 5 seconds under a minute and to minutes above, and never jumps up and down. It goes up only when it was much too short, or too short for 3 seconds. None shows while nothing arrives.
 
 | State | Second line | Action |
 | --- | --- | --- |
 | Getting ready | "Counting items… 1,914" | Cancel |
 | Running | Amount, speed, time left | Pause, Cancel |
 | Waiting | "Waiting for another operation on Projects (P:)" | "Start now" |
+| Server doesn't answer | "Lost the connection to \\files01. Still trying…", or "Can't reach \\files01. Still trying…" while nothing is done yet. No speed and no time left. For S3 it names the bucket | Pause, Cancel |
 | Paused | "Paused at 43%" | Resume, Cancel |
 | Needs an answer | "Waiting for your choice on 3 files" | "Choose…" |
 | Finished | "148 MB in 0.4 seconds" | "Undo" |

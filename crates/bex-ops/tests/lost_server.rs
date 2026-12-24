@@ -288,6 +288,19 @@ fn a_server_that_is_not_there_is_named() {
     assert_eq!(lab.ends(&job).items, 2);
 }
 
+#[test]
+fn nothing_is_not_all_of_it() {
+    let (lab, plug) = lab();
+    put(&lab, "one", content(1, 9));
+    plug.pulled.store(true, Relaxed);
+    let job = lab.engine.start(Request::copy([at(FROM)], at(r"D:\out")));
+    until_lost(&job);
+    lab.asks(&job);
+    assert_eq!(job.status().fraction, Some(0.0));
+    job.cancel();
+    lab.ends(&job);
+}
+
 /// S3 tries again by itself, and says so only when it is asked.
 #[test]
 fn a_server_that_is_silent_is_noticed() {

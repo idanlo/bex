@@ -201,8 +201,10 @@ impl Job {
                 let done = weight(left.bytes_done, left.items_done);
                 Some(if total > 0.0 {
                     (done / total).min(1.0) as f32
+                } else if progress.items_total > 0 {
+                    1.0 // the rest was skipped
                 } else {
-                    1.0
+                    0.0 // not even the first item could be looked at yet
                 })
             }
             _ => None,

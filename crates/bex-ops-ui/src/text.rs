@@ -532,10 +532,15 @@ pub(crate) fn percent(fraction: f32) -> u32 {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct TimeLeft {
     seconds: Option<u64>,
+    /// Since when, in time worked, it has been clearly more than what is shown.
+    more_since: Option<Duration>,
 }
 
 /// Time is shown after this much work: before that it is a guess.
 const TIME_AFTER: Duration = Duration::from_secs(2);
+
+/// A time that has been too short for so long wasn't only a slow moment.
+const TOO_SHORT_FOR: Duration = Duration::from_secs(3);
 
 impl TimeLeft {
     /// Takes in what the engine expects now.
@@ -546,16 +551,26 @@ impl TimeLeft {
         };
         let raw = remaining.as_secs_f64();
         let next = round_time(raw);
+        let is_more = |shown| next > shown && raw >= shown as f64 * 1.2 + 1.;
+        let since = self.more_since.unwrap_or(active);
+        self.more_since = self.seconds.is_some_and(is_more).then_some(since);
+        let lasts = |since| active.saturating_sub(since) >= TOO_SHORT_FOR;
         self.seconds = Some(match self.seconds {
             // Going up again needs more than a slow moment: otherwise the line flickers between two values.
-            Some(shown) if next > shown && raw < shown as f64 * 1.5 + 5. => shown,
+            Some(shown)
+                if next > shown
+                    && raw < shown as f64 * 1.5 + 5.
+                    && !self.more_since.is_some_and(lasts) =>
+            {
+                shown
+            }
             _ => next,
         });
     }
 
     /// Forgets it, for a job that is paused or waits, or has lost its server.
     pub fn clear(&mut self) {
-        self.seconds = None;
+        *self = Self::default();
     }
 
     /// "About 2 minutes left".
@@ -1367,6 +1382,25 @@ mod tests {
             delete_question(&one, None, Some(NoBin::Network), &words).1,
             "It's on a network drive, which has no Recycle Bin. You can't undo this."
         );
+    }
+
+    #[test]
+    fn a_first_guess_that_was_too_low_does_not_stay() {
+        let mut left = TimeLeft::default();
+        let mut said = |active: f64, seconds: f64| {
+            let [active, seconds] = [active, seconds].map(Duration::from_secs_f64);
+            left.update(active, Some(seconds));
+            left.seconds
+        };
+        assert_eq!(said(2., 10.), Some(10));
+        assert_eq!(said(3., 18.), Some(10), "it may be a slow moment");
+        assert_eq!(said(4., 9.), Some(10), "it was one");
+        assert_eq!(said(5., 18.), Some(10));
+        assert_eq!(said(7.9, 16.), Some(10));
+        assert_eq!(said(8.1, 16.), Some(20));
+        // Nearly the same isn't worth a change.
+        assert_eq!(said(9., 20.5), Some(20));
+        assert_eq!(said(20., 20.5), Some(20));
     }
 
     #[test]

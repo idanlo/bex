@@ -79,6 +79,9 @@ impl Estimator {
         self.gap = (self.gap * (-time / MEMORY).exp()).max(time);
         // Several steps have to fit into what is remembered, or it would only be about the last one.
         let fade = (-time / MEMORY.max(3.0 * self.gap)).exp();
+        // Counted by how much work it was. Otherwise a few MiB that vanish into a buffer at once would weigh more than
+        // all the seconds in which little arrives, and the time left would have nothing to do with the speed.
+        let weight = 1.0 / (USUAL.0 * items + USUAL.1 * bytes);
         for (sum, new) in [
             (&mut self.items2, items * items),
             (&mut self.items_bytes, items * bytes),
@@ -86,7 +89,7 @@ impl Estimator {
             (&mut self.items_time, items * time),
             (&mut self.bytes_time, bytes * time),
         ] {
-            *sum = *sum * fade + new;
+            *sum = *sum * fade + new * weight;
         }
         let fade = (-time / SPEED_MEMORY.max(3.0 * self.gap)).exp();
         self.recent_bytes = self.recent_bytes * fade + bytes;
@@ -288,6 +291,24 @@ mod tests {
                 "at {clock:.1} s: {left:.1} instead of {truth:.1}"
             );
             assert!((speed - 7.0).abs() < 1.5, "at {clock:.1} s: {speed:.1}");
+        }
+    }
+
+    #[test]
+    fn what_vanishes_into_a_buffer_at_once_is_not_the_speed() {
+        // 120 MiB at 4 MiB/s, the first 4 of them at once, and now and then a MiB in no time.
+        let mut steps = vec![(0.1, 4)];
+        steps.extend((5..=120).map(|mib| (f64::from(mib - 4 - mib % 3) / 4.0, mib as u64)));
+        for (clock, left, speed) in watch(&steps, 120, 27.0) {
+            if clock < 4.0 {
+                continue;
+            }
+            let (left, truth) = (left.expect("a time"), 29.0 - clock);
+            assert!(
+                (left - truth).abs() < 0.25 * truth + 1.0,
+                "at {clock:.1} s: {left:.1} instead of {truth:.1}"
+            );
+            assert!((speed - 4.0).abs() < 1.5, "at {clock:.1} s: {speed:.1}");
         }
     }
 
