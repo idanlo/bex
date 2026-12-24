@@ -39,6 +39,9 @@ use crate::{secbuf, secbuf_desc, Inner, ACCEPT_REQUESTS, INIT_REQUESTS};
 const CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL: u32 = 0x4;
 const CERT_CHAIN_DISABLE_AUTH_ROOT_AUTO_UPDATE: u32 = 0x100;
 const CERT_CHAIN_DISABLE_AIA: u32 = 0x2000;
+const CERT_TRUST_IS_PARTIAL_CHAIN: u32 = 0x0001_0000;
+const CERT_E_UNTRUSTEDROOT: u32 = 0x800B_0109;
+const CERT_E_CHAINING: u32 = 0x800B_010A;
 
 /// A builder type for `TlsStream`s.
 pub struct Builder {
@@ -772,6 +775,11 @@ where
             );
             if res == 0 {
                 return Err(io::Error::last_os_error());
+            }
+            // Bex: nobody has the issuer's certificate, which Windows calls a root that isn't trusted here.
+            let trust = (*cert_chain.0).TrustStatus.dwErrorStatus;
+            if status.dwError == CERT_E_UNTRUSTEDROOT && trust & CERT_TRUST_IS_PARTIAL_CHAIN != 0 {
+                status.dwError = CERT_E_CHAINING;
             }
 
             let mut verify_result = if status.dwError != ERROR_SUCCESS as u32 {

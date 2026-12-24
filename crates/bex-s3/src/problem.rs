@@ -338,14 +338,18 @@ impl Problem {
                 out,
                 "Can't reach {host} through the proxy. Check the proxy."
             ),
-            Self::CertificateUntrusted => match &connection.trust {
-                Trust::File(path) => write!(
+            Self::CertificateUntrusted | Self::CertificateIssuerMissing
+                if let Trust::File(path) = &connection.trust =>
+            {
+                write!(
                     out,
                     "The certificate for {host} isn't signed by the one in {}.",
                     path.display()
-                ),
-                _ => write!(out, "The certificate for {host} isn't trusted by Windows."),
-            },
+                )
+            }
+            Self::CertificateUntrusted => {
+                write!(out, "The certificate for {host} isn't trusted by Windows.")
+            }
             Self::CertificateIssuerMissing => write!(
                 out,
                 "The certificate for {host} can't be checked: neither the server nor Windows has the certificate of whoever issued it."

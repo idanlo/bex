@@ -164,7 +164,11 @@ fn describe(
         }
         Problem::CertificateIssuerMissing => {
             remedy = Some(Remedy::ChooseCertificate);
-            issuer_missing(host, peer)
+            // With a chosen certificate, that one is the point: it is the wrong one, or too far up.
+            match connection.trust {
+                Trust::File(_) => untrusted(refused, connection, peer),
+                _ => issuer_missing(host, peer),
+            }
         }
         Problem::NoCertificateFile => {
             remedy = Some(Remedy::ChooseCertificate);
@@ -420,6 +424,21 @@ mod tests {
             assert!(found.text.contains("Neither") || found.text.contains("neither"));
             assert_eq!(found.remedy, Some(Remedy::ChooseCertificate));
         }
+        // With a chosen certificate that isn't the issuer's, that one is the point.
+        let chosen = Connection {
+            trust: Trust::File("C:\\ca.pem".into()),
+            ..connection(nas)
+        };
+        let problem = Problem::CertificateIssuerMissing;
+        let refused = Refused {
+            problem,
+            text: problem.explain(&chosen, "b", Action::List),
+            error: Error::other(format!("{problem:?}: ")),
+        };
+        let services = bex_platform::Services::fallback();
+        let found = describe(&refused, &chosen, Some(&peer), &*services.format);
+        assert!(found.text.contains("C:\\ca.pem"), "{}", found.text);
+        assert!(found.text.contains("Example Corp Root CA"));
 
         let itself = Peer {
             self_signed: true,

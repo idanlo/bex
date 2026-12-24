@@ -1,9 +1,9 @@
-# schannel 0.1.31, with one change
+# schannel 0.1.31, with two changes
 
 [schannel](https://github.com/steffengy/schannel-rs) (MIT, `LICENSE.md`) is what `ureq` and `native-tls` use for TLS on
 Windows. The workspace `Cargo.toml` replaces the published crate with this copy (`[patch.crates-io]`).
 
-**The change.** `TlsStream::validate` in `src/tls_stream.rs` asks Windows to judge the server's certificate with three
+**It stays offline.** `TlsStream::validate` in `src/tls_stream.rs` asks Windows to judge the server's certificate with three
 more flags, so that Windows opens no connection of its own inside `bex.exe` to do it (`CLAUDE.md`, rule 9):
 
 | Flag | Without it |
@@ -13,6 +13,10 @@ more flags, so that Windows opens no connection of its own inside `bex.exe` to d
 
 A certificate is trusted when the server sent the certificates between it and a root, or Windows has them, and the root
 is installed in Windows or is the file the person chose. `bex-s3` and `bex-s3-ui` say in words what is missing.
+
+**It says when an issuer is missing.** For a chain that ends before a root, because neither the server nor Windows has
+the certificate of an issuer, `CertVerifyCertificateChainPolicy` gives `CERT_E_UNTRUSTEDROOT`. Without downloads that is
+an everyday case with a remedy of its own, so `validate` returns `CERT_E_CHAINING` for it, as Windows' basic policy does.
 
 `VALIDATES_OFFLINE` in `src/lib.rs` is there for `bex-s3` to refer to: without the patch, the Windows build fails instead
 of quietly going online again.
