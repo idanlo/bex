@@ -342,8 +342,9 @@ pub fn new_file(inside: Location, name: &str, window: &Window, cx: &mut App) -> 
     start(Request::new_file(inside, name), window, cx)
 }
 
-/// Undoes the latest operation of the program. False when there is nothing to undo, and while another undo or redo runs:
-/// then this one follows by itself as soon as that one has worked, and shows up like every job.
+/// Undoes the latest operation of the program, or says why that one can't be undone. False when there is nothing to undo,
+/// and when it comes before anybody can have read that. False also while another undo or redo runs: then this one follows
+/// by itself as soon as that one has worked, and shows up like every job.
 pub fn undo(window: &Window, cx: &mut App) -> bool {
     with(window, cx, |operations, window, cx| {
         operations.undo(None, Some(window), cx)
