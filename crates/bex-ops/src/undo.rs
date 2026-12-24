@@ -56,6 +56,7 @@ impl Inner {
             }
         }
         *self.had.lock() = had;
+        let folders = folders(&steps);
         let stages = plan(steps, in_order);
         let totals = stages
             .iter()
@@ -67,7 +68,9 @@ impl Inner {
                 _ => 0,
             });
         self.ctl.stats.add_total(totals.sum(), 0);
-        self.state.lock().stages.extend(stages);
+        let mut state = self.state.lock();
+        state.stages.extend(stages);
+        state.folders = folders;
     }
 
     /// Nothing was undone, and it won't be: the record goes.
@@ -255,6 +258,35 @@ fn put_into_new(steps: &[Step]) -> HashMap<String, Content> {
         }
     }
     more
+}
+
+/// Where something will come back or go away, for [`Outcome::folders`](crate::Outcome::folders).
+fn folders(steps: &[Step]) -> Vec<Location> {
+    let mut folders = Vec::new();
+    let mut known = HashSet::new();
+    for step in steps {
+        let places = match step {
+            Step::Made { at, .. }
+            | Step::Restored { at, .. }
+            | Step::Emptied { at, .. }
+            | Step::Refilled { at } => [Some(at), None],
+            Step::Tree {
+                at,
+                from,
+                top: true,
+                ..
+            } => [Some(at), from.as_ref()],
+            Step::Moved { from, to, .. } => [Some(to), Some(from)],
+            Step::Recycled { from, .. } => [Some(from), None],
+            Step::Tree { .. } | Step::Had { .. } | Step::Lost { .. } => [None, None],
+        };
+        for folder in places.into_iter().flatten().filter_map(|at| at.0.parent()) {
+            if known.insert(folder.clone()) {
+                folders.push(folder);
+            }
+        }
+    }
+    folders
 }
 
 /// The way back: what has to be there first, then the moves, then what is left over.
