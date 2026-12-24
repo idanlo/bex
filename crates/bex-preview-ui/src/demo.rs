@@ -171,7 +171,7 @@ impl Demo {
             && window.last_input_was_keyboard();
         div()
             .h(theme.sizes.row_height)
-            .mx(px(4.))
+            .w_full()
             .px(px(8.))
             .flex()
             .items_center()
@@ -313,7 +313,7 @@ impl Render for Demo {
         )
         .track_scroll(&self.scroll)
         .size_full()
-        .py(px(4.));
+        .p(px(4.));
         div()
             .size_full()
             .relative()

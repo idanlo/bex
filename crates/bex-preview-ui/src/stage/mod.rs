@@ -5,6 +5,7 @@ mod card;
 mod pages;
 mod picture;
 mod scroll;
+mod strip;
 mod table;
 mod text;
 mod tree;
@@ -45,6 +46,22 @@ enum Shown {
     Tree(Arc<dyn TreeDoc>),
     Web(WebDoc),
     Card(Box<InfoCard>, Option<Picture<Pic>>),
+}
+
+/// What kind of content the window's session has now. The views are drawn after the frame around them, so the frame asks
+/// here and not at the views.
+pub(crate) fn kind_of_preview(preview: Option<&Preview<Pic>>) -> Kind {
+    match preview {
+        None => Kind::Nothing,
+        Some(Preview::Picture(_)) => Kind::Picture,
+        Some(Preview::Pages(_)) => Kind::Pages,
+        Some(Preview::Text(_)) => Kind::Text,
+        Some(Preview::Blocks(_)) => Kind::Blocks,
+        Some(Preview::Table(_)) => Kind::Table,
+        Some(Preview::Tree(_)) => Kind::Tree,
+        Some(Preview::Web(_)) => Kind::Web,
+        Some(Preview::Card(_)) => Kind::Card,
+    }
 }
 
 impl Shown {
@@ -370,7 +387,7 @@ impl Render for Stage {
         } else if state != State::Previous && self.seen != (generation, shown.kind()) {
             self.seen = (generation, shown.kind());
             self.picture = Default::default();
-            self.pages.reset();
+            self.pages.reset(cx);
             self.text = Default::default();
             self.blocks.reset(cx);
             self.table = Default::default();

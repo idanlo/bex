@@ -1,6 +1,6 @@
 //! The scroll position of something with many equal rows.
 
-use gpui::{Pixels, Point, ScrollHandle, point, px};
+use gpui::{Pixels, ScrollHandle, point, px};
 
 /// GPUI's positions are `f32`: beyond this, rows would be a visible part of a pixel off. A log with a million lines is
 /// 18 million pixels high.
@@ -78,12 +78,6 @@ impl Rows {
     /// How many rows fit on the screen.
     pub fn rows_visible(&self) -> f64 {
         self.view() / f64::from(self.height.as_f32().max(1.))
-    }
-
-    pub fn reset(&mut self) {
-        self.top = 0.;
-        self.told = px(0.);
-        self.handle.set_offset(Point::default());
     }
 }
 

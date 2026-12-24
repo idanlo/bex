@@ -8,7 +8,7 @@ use std::{
 };
 
 use bex_core::{Backends, Entry, Location};
-use bex_platform::{IconOf, Services};
+use bex_platform::{Format, IconOf, Services};
 use bex_preview::{
     Bitmap,
     pipeline::{Env, Item, Preview, Session, State, View},
@@ -23,7 +23,11 @@ use gpui::{
     Subscription, Task, WeakEntity, Window,
 };
 
-use crate::{stage::Stage, web::WebHost, words};
+use crate::{
+    stage::{Kind, Stage, kind_of_preview},
+    web::WebHost,
+    words,
+};
 
 /// Everything is given back this long after nobody has looked at a preview.
 const RELEASE_AFTER: Duration = Duration::from_secs(60);
@@ -575,6 +579,74 @@ impl Previews {
                 state: State::Nothing,
             },
         }
+    }
+
+    /// What the list does not say about the item. The engine knows about pictures and media; what can be told from the
+    /// content that is there is added here.
+    pub(crate) fn facts(&self, format: &dyn Format) -> Vec<(SharedString, SharedString)> {
+        let view = self.view();
+        let given = view.facts.iter();
+        let mut facts: Vec<(SharedString, SharedString)> = given
+            .map(|(name, value)| (name.to_string().into(), value.to_string().into()))
+            .collect();
+        if view.state == State::Previous {
+            return facts;
+        }
+        let mut add = |name: &'static str, value: String| {
+            if !facts.iter().any(|(known, _)| known.as_ref() == name) {
+                facts.push((name.into(), value.into()));
+            }
+        };
+        match view.preview {
+            Some(Preview::Pages(pages)) => {
+                let count = format.number(pages.doc.page_count() as u64);
+                let first = pages.doc.page_size(0);
+                let name = if first.0 > first.1 { "Slides" } else { "Pages" };
+                match words::paper(first) {
+                    Some(paper) => add(name, format!("{count}, {paper}")),
+                    None => add(name, count),
+                }
+            }
+            Some(Preview::Text(doc)) => {
+                let (lines, complete) = doc.line_count();
+                if complete {
+                    add("Lines", format.number(lines));
+                }
+                add("Encoding", doc.encoding().to_string());
+            }
+            Some(Preview::Table(doc)) => {
+                let sheets = doc.sheets();
+                if sheets.len() > 1 {
+                    add("Sheets", format.number(sheets.len() as u64));
+                }
+                if let [sheet] = &*sheets
+                    && sheet.complete
+                {
+                    add("Rows", format.number(sheet.rows));
+                }
+            }
+            Some(Preview::Tree(doc)) => {
+                let all = doc.summary();
+                let more = if all.complete && !all.cut {
+                    ""
+                } else {
+                    " so far"
+                };
+                let contents = words::contents(all.files, all.folders, format);
+                add("Contents", format!("{contents}{more}"));
+                add("Size", format!("{}{more}", format.size(all.size)));
+                if all.encrypted {
+                    add("Protected", "With a password".into());
+                }
+            }
+            _ => {}
+        }
+        facts
+    }
+
+    /// What kind of content there is now.
+    pub(crate) fn kind(&self) -> Kind {
+        kind_of_preview(self.view().preview)
     }
 
     pub(crate) fn session(&mut self) -> Option<&mut Session<Pic>> {

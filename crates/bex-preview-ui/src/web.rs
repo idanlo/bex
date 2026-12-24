@@ -37,6 +37,7 @@ pub(crate) struct Spot {
 
 /// What the control says.
 #[derive(Debug)]
+#[cfg_attr(not(windows), allow(dead_code, reason = "only the control speaks"))]
 pub(crate) enum Said {
     /// The page with this number is on the screen.
     Shown(u64),
@@ -154,6 +155,7 @@ impl WebHost {
         }));
     }
 
+    #[cfg_attr(not(windows), allow(dead_code, reason = "only the control speaks"))]
     fn hear(&mut self, what: Said, cx: &mut Context<Previews>) {
         match what {
             Said::Shown(number) if number == self.number && self.page.is_some() => {

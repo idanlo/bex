@@ -217,31 +217,30 @@ impl Render for PreviewPane {
         let previews = self.previews.read(cx);
         let entry = previews.item().map(|item| item.entry.clone());
         let mut rows: Vec<(SharedString, SharedString)> = Vec::new();
-        let name: SharedString = match previews.subject() {
-            // Quick Look is open and shows one of them.
-            Subject::Several(several) => {
-                rows.push(("Total size".into(), format.size(several.size).into()));
-                rows.extend(
-                    several
-                        .types
-                        .iter()
-                        .take(6)
-                        .map(|(name, count)| (name.clone(), format.number(*count as u64).into())),
-                );
-                words::selected(several.count)
-            }
-            Subject::One(item) => {
-                let facts = previews.view().facts.iter();
-                rows.extend(
-                    facts.map(|(name, value)| (name.to_string().into(), value.to_string().into())),
-                );
-                item.entry.name.display().to_string().into()
-            }
-            Subject::Nothing => SharedString::default(),
+        let name: SharedString =
+            match previews.subject() {
+                // Quick Look is open and shows one of them.
+                Subject::Several(several) => {
+                    rows.push(("Total size".into(), format.size(several.size).into()));
+                    rows.extend(
+                        several.types.iter().take(6).map(|(name, count)| {
+                            (name.clone(), format.number(*count as u64).into())
+                        }),
+                    );
+                    words::selected(several.count)
+                }
+                Subject::One(item) => {
+                    rows.extend(previews.facts(format.as_ref()));
+                    item.entry.name.display().to_string().into()
+                }
+                Subject::Nothing => SharedString::default(),
+            };
+        let kind = match previews.subject() {
+            Subject::One(_) => previews.kind(),
+            _ => Kind::Nothing,
         };
         let nothing = matches!(previews.subject(), Subject::Nothing);
         let several = matches!(previews.subject(), Subject::Several(_));
-        let kind = self.stage.read(cx).kind();
         let framed = kind.is_framed();
         let page = self.stage.read(cx).page();
 

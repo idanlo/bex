@@ -321,17 +321,15 @@ impl Render for QuickLook {
             Subject::Several(several) => Some((several.at, several.items.len())),
             _ => None,
         };
-        // Of a picture or a document, the one thing that says most about it.
-        let fact =
-            previews.view().facts.iter().find(|(name, _)| {
-                matches!(name.as_ref(), "Dimensions" | "Pages" | "Slides" | "Lines")
-            });
-        let fact = fact.map(|(name, value)| match name.as_ref() {
-            "Dimensions" => value.to_string(),
-            name => format!("{value} {}", name.to_lowercase()),
+        // The one thing that says most about the content.
+        let facts = previews.facts(format.as_ref());
+        let fact = facts.iter().find_map(|(name, value)| match name.as_ref() {
+            "Dimensions" | "Contents" => Some(value.to_string()),
+            "Lines" | "Rows" | "Sheets" => Some(format!("{value} {}", name.to_lowercase())),
+            _ => None,
         });
+        let kind = previews.kind();
         let stage = self.stage.read(cx);
-        let kind = stage.kind();
         let scrolls = stage.can_scroll();
         let copies = stage.has_selection();
         let place = stage.page().map(|(page, count)| {

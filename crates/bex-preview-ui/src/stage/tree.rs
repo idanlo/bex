@@ -80,7 +80,7 @@ pub(super) fn render(
     })
     .track_scroll(&stage.tree.scroll)
     .size_full()
-    .py(px(4.));
+    .p(px(4.));
     div()
         .size_full()
         .child(list)
@@ -116,7 +116,7 @@ fn row(
     };
     div()
         .h(theme.sizes.row_height)
-        .mx(px(4.))
+        .w_full()
         .pl(px(4.) + metrics::NAVPANE_INDENT * depth as f32)
         .pr(px(16.))
         .flex()

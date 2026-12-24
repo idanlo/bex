@@ -105,6 +105,27 @@ pub(crate) fn size_and_date(
     )
 }
 
+/// "A4 portrait", or the proportions of a slide. `size` is in points. `None` for sizes that have no name.
+pub(crate) fn paper(size: (f32, f32)) -> Option<&'static str> {
+    let (wide, high) = size;
+    let is = |w: f32, h: f32| (wide - w).abs() < 4. && (high - h).abs() < 4.;
+    let shape = wide / high.max(1.);
+    Some(match () {
+        () if is(595., 842.) => "A4 portrait",
+        () if is(842., 595.) => "A4 landscape",
+        () if is(842., 1191.) => "A3 portrait",
+        () if is(1191., 842.) => "A3 landscape",
+        () if is(420., 595.) => "A5 portrait",
+        () if is(612., 792.) => "Letter portrait",
+        () if is(792., 612.) => "Letter landscape",
+        () if is(612., 1008.) => "Legal portrait",
+        () if (shape - 16. / 9.).abs() < 0.01 => "16:9",
+        () if (shape - 16. / 10.).abs() < 0.01 => "16:10",
+        () if (shape - 4. / 3.).abs() < 0.01 => "4:3",
+        () => return None,
+    })
+}
+
 /// Letters and digits that work in an automation id: "Date taken" is `date_taken`.
 pub(crate) fn id_part(name: &str) -> String {
     name.to_lowercase().replace([' ', ':'], "_")
