@@ -22,7 +22,7 @@ mod system_look;
 use std::time::Instant;
 
 use bex_ui::{Theme, ThemeChoice, gallery::Gallery};
-use bex_workbench::{ShellLayout, WindowRequest, open_window};
+use bex_workbench::{OverlayStack, ShellLayout, WindowRequest, open_window};
 use gpui::{
     App, AppContext as _, Application, Bounds, QuitMode, TitlebarOptions, Window, WindowBounds,
     WindowOptions, px, size,
@@ -109,6 +109,8 @@ fn log_first_frame(started: Instant, window: &Window) {
 }
 
 fn open_gallery(cx: &mut App) {
+    // Its menus need the keys and the overlay stack.
+    bex_workbench::init(cx);
     let bounds = Bounds::centered(None, size(px(1240.), px(820.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -118,8 +120,11 @@ fn open_gallery(cx: &mut App) {
         }),
         ..WindowOptions::default()
     };
-    cx.open_window(options, |window, cx| cx.new(|cx| Gallery::new(window, cx)))
-        .detach();
+    cx.open_window(options, |window, cx| {
+        let overlays = OverlayStack::of(window, cx);
+        cx.new(|cx| Gallery::new(window, cx).overlays(overlays))
+    })
+    .detach();
 }
 
 #[cfg(windows)]

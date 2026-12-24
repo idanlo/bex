@@ -3,17 +3,19 @@
 //! When you add a control, add a `section` here in the same change: it is the first place a reviewer looks, and
 //! the place to compare against the mockups. The left half is always light and the right half always dark.
 
+mod menus;
+
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    KeyBinding, ParentElement as _, Pixels, Render, Role, ScrollHandle,
+    AnyView, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyBinding, ParentElement as _, Pixels, Render, Role, ScrollHandle,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::{
     ActiveTheme as _, Button, CaretStep, Checkbox, ControlExt as _, Divider, EditText, Elevation,
-    ElevationExt as _, FieldLook, Icon, IconButton, IconName, Label, Meter, ProgressBar, Scrollbar,
-    Shorten, ShowAs, Splitter, Switch, TextField, Theme, ThemeMode, ThemeScope, TooltipLayer,
-    TypeExt as _, metrics,
+    ElevationExt as _, FieldLook, Icon, IconButton, IconName, Label, Menu, Meter, ProgressBar,
+    Scrollbar, Shorten, ShowAs, Splitter, Switch, TextField, Theme, ThemeMode, ThemeScope,
+    TooltipLayer, TypeExt as _, metrics,
 };
 
 /// The gallery's view. Put it in a window of its own.
@@ -28,6 +30,10 @@ pub struct Gallery {
     /// Fields keep a state, so each half needs its own.
     fields: [Vec<Entity<TextField>>; 2],
     scroll: [ScrollHandle; 2],
+    menus: [Vec<Entity<Menu>>; 2],
+    /// The choice of the live dropdown.
+    choice: usize,
+    overlays: Option<AnyView>,
 }
 
 const SPLITTER_START: Pixels = px(160.);
@@ -63,18 +69,29 @@ impl Gallery {
                 .with_text("Quarterly report.docx")
         });
         let fields = [ThemeMode::Light, ThemeMode::Dark].map(|mode| fields(mode, window, cx));
+        let menus = [(); 2].map(|()| menus::panels(cx));
         Self {
             focus_handle,
             fraction: 0.4,
             field,
             fields,
             scroll: Default::default(),
-            stops: (0..9)
+            menus,
+            choice: 0,
+            overlays: None,
+            stops: (0..14)
                 .map(|_| cx.focus_handle().tab_index(0).tab_stop(true))
                 .collect(),
             splitter: SPLITTER_START,
             toggled: true,
         }
+    }
+
+    /// Draws this above everything else: the overlay stack of the window, which shows the menus of the live part. This
+    /// crate has none of its own.
+    pub fn overlays(mut self, overlays: impl Into<AnyView>) -> Self {
+        self.overlays = Some(overlays.into());
+        self
     }
 
     fn half(&self, mode: ThemeMode, live: bool, cx: &mut Context<Self>) -> ThemeScope {
@@ -92,6 +109,8 @@ impl Gallery {
                 ),
             ),
             section("Check boxes, switches, progress", toggles(mode)),
+            section("Dropdowns", menus::dropdowns(mode)),
+            section("Menus", menus::show_panels(&self.menus[index])),
             section("Scroll bar", scrolling(mode, &self.scroll[index])),
             section("Text", text()),
             section("Lines, meters, elevation", surfaces()),
@@ -115,7 +134,13 @@ impl Gallery {
             }
         };
         let this = cx.weak_entity();
-        div()
+        let menus = menus::live(
+            self.choice,
+            std::array::from_fn(|index| stop(9 + index)),
+            this.clone(),
+            cx,
+        );
+        let controls = div()
             .flex()
             .flex_wrap()
             .items_center()
@@ -224,7 +249,13 @@ impl Gallery {
                                 }),
                             ),
                     ),
-            )
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap(metrics::SPACE_M)
+            .child(controls)
+            .child(menus)
             .into_any_element()
     }
 }
@@ -266,6 +297,7 @@ impl Render for Gallery {
                             )),
                     ),
             )
+            .children(self.overlays.clone())
             .child(TooltipLayer::of(window, cx))
     }
 }
