@@ -1969,12 +1969,12 @@ fn a_double_click_never_answers_the_question_it_opened(cx: &mut TestAppContext) 
     fixture.cx.update(|_, cx| set_double_click_time(time, cx));
     fixture.click("tabs.tab:1");
     let (_, answers) = show_form(&mut fixture, |dialog, _| dialog);
-    fixture.click("dialog.primary");
+    fixture.click("dialog.cancel");
     assert_eq!(*answers.borrow(), [], "nobody has read it yet");
     assert!(fixture.shown("dialog.test"));
     fixture.wait(time);
-    fixture.click("dialog.primary");
-    assert_eq!(*answers.borrow(), [DialogAnswer::Primary]);
+    fixture.click("dialog.cancel");
+    assert_eq!(*answers.borrow(), [DialogAnswer::Cancel]);
 
     // No click opened this one, so the pointer is not in the middle of anything.
     fixture.keys("ctrl-1");
