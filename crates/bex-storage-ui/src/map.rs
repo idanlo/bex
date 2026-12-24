@@ -23,7 +23,7 @@ use bex_scan::{
 };
 use bex_ui::{
     ActiveTheme as _, Colors, ControlExt as _, Elevation, ElevationExt as _, GROUP_LABEL, LIST,
-    Theme, ThemeMode, TypeExt as _, TypeStyle, metrics, motion, name_from_left,
+    Sentence, Theme, ThemeMode, TypeExt as _, TypeStyle, metrics, motion, name_from_left,
 };
 use bex_workbench::{
     actions::{
@@ -950,7 +950,7 @@ impl MapView {
         let secondary = |text: SharedString| {
             div()
                 .text_color(colors.text_fill_color_secondary)
-                .child(name_from_left(text))
+                .child(Sentence::new(text))
         };
         let whole = self.picture.read(cx).board()?.whole_name.clone();
         let bubble = div()
@@ -969,10 +969,13 @@ impl MapView {
             .child(
                 div()
                     .type_group_label(&theme.fonts)
-                    .child(name_from_left(details.name.clone())),
+                    .child(Sentence::new(details.name.clone())),
             )
             .child(secondary(details.folder.clone()))
-            .child(format!("{}, {} of {whole}", details.size, details.share))
+            .child(Sentence::new(format!(
+                "{}, {} of {whole}",
+                details.size, details.share
+            )))
             .children(details.other_size.clone())
             .children(details.modified.clone().map(secondary));
         Some(
