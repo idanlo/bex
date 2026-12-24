@@ -1,12 +1,63 @@
 //! Which encoding a text is in.
 
+use std::borrow::Cow;
+
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252};
+
+use crate::tree::names::Legacy;
+
+/// How letters are written as bytes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Charset {
+    /// One that browsers know.
+    Web(&'static Encoding),
+    /// Code page 862. The command prompt of a Hebrew Windows writes it into files, and old programs do; browsers never
+    /// knew it.
+    HebrewDos,
+}
+
+/// What [`Charset::HebrewDos`] is called.
+const HEBREW_DOS: &str = "IBM862";
+
+impl Charset {
+    /// By one of its names, in any case.
+    pub fn for_label(label: &str) -> Option<Self> {
+        if label.eq_ignore_ascii_case(HEBREW_DOS) {
+            return Some(Self::HebrewDos);
+        }
+        Encoding::for_label(label.as_bytes()).map(Self::Web)
+    }
+
+    /// The name for the menus. The official ones write Windows' own in lower case.
+    pub fn name(self) -> String {
+        match self {
+            Self::Web(encoding) => encoding.name().replace("windows-", "Windows-"),
+            Self::HebrewDos => HEBREW_DOS.into(),
+        }
+    }
+
+    pub fn decode(self, bytes: &[u8]) -> Cow<'_, str> {
+        match self {
+            Self::Web(encoding) => encoding.decode_without_bom_handling(bytes).0,
+            Self::HebrewDos => Legacy::HebrewDos.decode(bytes).into(),
+        }
+    }
+
+    /// For letters of two bytes: whether the zero of an ASCII letter comes first.
+    pub fn wide(self) -> Option<bool> {
+        match self {
+            Self::Web(encoding) if encoding == UTF_16LE => Some(false),
+            Self::Web(encoding) if encoding == UTF_16BE => Some(true),
+            _ => None,
+        }
+    }
+}
 
 /// What the start of a file says about how to read it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Guess {
     /// The encoding.
-    pub encoding: &'static Encoding,
+    pub encoding: Charset,
     /// Bytes of a byte order mark, to skip.
     pub mark: usize,
     /// Only ASCII so far, so nearly every encoding would do. Look again when other bytes turn up.
@@ -17,13 +68,13 @@ pub struct Guess {
 pub fn guess(head: &[u8], whole: bool) -> Guess {
     if let Some((encoding, mark)) = Encoding::for_bom(head) {
         return Guess {
-            encoding,
+            encoding: Charset::Web(encoding),
             mark,
             open: false,
         };
     }
     let sure = |encoding| Guess {
-        encoding,
+        encoding: Charset::Web(encoding),
         mark: 0,
         open: false,
     };
@@ -40,9 +91,71 @@ pub fn guess(head: &[u8], whole: bool) -> Guess {
         Ok(_) => return sure(UTF_8),
         // The cut went through a letter, which is not a mistake.
         Err(e) if !whole && e.error_len().is_none() => return sure(UTF_8),
+        Err(_) if is_nearly_utf8(head) => return sure(UTF_8),
         Err(_) => {}
     }
+    if is_hebrew_dos(head) {
+        return Guess {
+            encoding: Charset::HebrewDos,
+            mark: 0,
+            open: false,
+        };
+    }
     sure(legacy(head))
+}
+
+/// Whether this is UTF-8 with a few mistakes in it: a log that was cut in the middle of a letter, a stray byte. Letters
+/// of other encodings hardly ever make up one of UTF-8 by chance.
+fn is_nearly_utf8(bytes: &[u8]) -> bool {
+    // Cut at the start, up to three bytes of a letter are left.
+    let torn = bytes.iter().take(3).take_while(|b| **b & 0xC0 == 0x80);
+    let bytes = &bytes[torn.count()..];
+    let (mut letters, mut mistakes) = (0usize, 0usize);
+    let mut chunks = bytes.utf8_chunks().peekable();
+    while let Some(chunk) = chunks.next() {
+        letters += chunk.valid().chars().filter(|c| !c.is_ascii()).count();
+        let wrong = chunk.invalid();
+        let cut = chunks.peek().is_none()
+            && std::str::from_utf8(wrong).is_err_and(|e| e.error_len().is_none());
+        mistakes += usize::from(!wrong.is_empty() && !cut);
+    }
+    match mistakes {
+        0 => letters >= 2,
+        1 => letters >= 5,
+        _ => letters >= mistakes * 10,
+    }
+}
+
+/// Whether this is Hebrew in code page 862. Detectors take it for Russian.
+///
+/// Its letters are where Windows' own code pages have dashes and quotes, and Western DOS its accents: neither come as
+/// whole words. Russian DOS has its capitals there, but its small letters elsewhere.
+fn is_hebrew_dos(bytes: &[u8]) -> bool {
+    let (mut hebrew, mut other) = (0, 0);
+    let mut at = 0;
+    for run in bytes.split_inclusive(u8::is_ascii) {
+        let start = at;
+        at += run.len();
+        let run = run
+            .strip_suffix(&[bytes[at - 1]])
+            .filter(|_| bytes[at - 1].is_ascii())
+            .unwrap_or(run);
+        // Tables are drawn with these.
+        if run.iter().all(|b| (0xB0..=0xDF).contains(b)) {
+            continue;
+        }
+        let is_letter = |at: Option<usize>| {
+            at.and_then(|at| bytes.get(at))
+                .is_some_and(u8::is_ascii_alphabetic)
+        };
+        let within = is_letter(start.checked_sub(1)) || is_letter(Some(start + run.len()));
+        if within || run.iter().any(|b| !(0x80..=0x9A).contains(b)) {
+            other += run.len();
+        } else if run.len() > 1 {
+            hebrew += run.len();
+        }
+    }
+    hebrew >= 4 && hebrew > other * 4
 }
 
 /// The most likely code page of bytes that are not UTF-8.
@@ -96,10 +209,17 @@ pub fn is_binary(head: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use encoding_rs::{ISO_8859_8, WINDOWS_1255};
+    use encoding_rs::{ISO_8859_8, WINDOWS_1251, WINDOWS_1255};
 
     const HEBREW: &str =
         "רשימת ציוד\r\nשלום עולם, זו שורה בעברית עם מספרים 12345\r\nמחשב נייד, מדפסת, כיסא\r\n";
+
+    fn found(bytes: &[u8], whole: bool) -> &'static Encoding {
+        match guess(bytes, whole).encoding {
+            Charset::Web(encoding) => encoding,
+            other => panic!("{other:?}"),
+        }
+    }
 
     fn utf16(text: &str, big: bool) -> Vec<u8> {
         let bytes = |u: u16| {
@@ -115,25 +235,89 @@ mod tests {
     #[test]
     fn marks() {
         assert_eq!(guess(b"\xEF\xBB\xBFabc", true).mark, 3);
-        assert_eq!(guess(b"\xFF\xFEa\0", true).encoding, UTF_16LE);
-        assert_eq!(guess(b"\xFE\xFF\0a", true).encoding, UTF_16BE);
+        assert_eq!(found(b"\xFF\xFEa\0", true), UTF_16LE);
+        assert_eq!(found(b"\xFE\xFF\0a", true), UTF_16BE);
     }
 
     #[test]
     fn without_marks() {
         assert!(guess(b"plain text", true).open);
-        assert_eq!(guess(HEBREW.as_bytes(), true).encoding, UTF_8);
+        assert_eq!(found(HEBREW.as_bytes(), true), UTF_8);
         // Cut in the middle of a letter.
-        assert_eq!(guess(&HEBREW.as_bytes()[..11], false).encoding, UTF_8);
-        assert_eq!(guess(&utf16(HEBREW, false), true).encoding, UTF_16LE);
-        assert_eq!(guess(&utf16(HEBREW, true), true).encoding, UTF_16BE);
+        assert_eq!(found(&HEBREW.as_bytes()[..11], false), UTF_8);
+        assert_eq!(found(&utf16(HEBREW, false), true), UTF_16LE);
+        assert_eq!(found(&utf16(HEBREW, true), true), UTF_16BE);
         let (bytes, _, lost) = WINDOWS_1255.encode(HEBREW);
         assert!(!lost);
-        let found = guess(&bytes, true).encoding;
-        assert!(found == WINDOWS_1255 || found == ISO_8859_8, "{found:?}");
+        let hebrew = found(&bytes, true);
+        assert!(hebrew == WINDOWS_1255 || hebrew == ISO_8859_8, "{hebrew:?}");
         let (bytes, _, _) =
             WINDOWS_1252.encode("Un café à la crème, s'il vous plaît. Où êtes-vous ?");
-        assert_eq!(guess(&bytes, true).encoding, WINDOWS_1252);
+        assert_eq!(found(&bytes, true), WINDOWS_1252);
+    }
+
+    #[test]
+    fn utf8_with_a_mistake_in_it() {
+        let log = "2026-12-24 08:00:01 INFO שלום עולם, הפעולה הושלמה\n".repeat(200);
+        let log = log.as_bytes();
+        assert!(std::str::from_utf8(&log[26..]).is_err());
+        for (what, bytes) in [
+            ("a stray byte", [log, b"\xFF", log].concat()),
+            ("cut at the start", log[26..].to_vec()),
+            ("cut at the end", log[..log.len() - 2].to_vec()),
+            ("cut at both", log[26..log.len() - 2].to_vec()),
+            ("one line of it", [&log[26..70], b"\xE9\n"].concat()),
+        ] {
+            for whole in [true, false] {
+                assert_eq!(found(&bytes, whole), UTF_8, "{what}");
+            }
+        }
+        // These stay what they are, also when they are short.
+        for text in [
+            "שלום",
+            "שלום עולם",
+            "ERROR: הקובץ לא נמצא",
+            "name;שם\r\n1;דוד",
+        ] {
+            let (bytes, _, _) = WINDOWS_1255.encode(text);
+            assert_eq!(guess(&bytes, true).encoding.decode(&bytes), text);
+        }
+        for (text, encoding) in [
+            ("Größe: 12 cm", WINDOWS_1252),
+            ("naïve café", WINDOWS_1252),
+            ("It’s “quoted” — with dashes – and … dots”", WINDOWS_1252),
+            ("Привет мир", WINDOWS_1251),
+        ] {
+            let (bytes, _, _) = encoding.encode(text);
+            assert_eq!(found(&bytes, true), encoding, "{text}");
+        }
+    }
+
+    #[test]
+    fn hebrew_from_dos() {
+        // As `dir > list.txt` writes it on a Hebrew Windows.
+        let dir = " ספריה של C:\\כלים\r\n\r\n24/12/2026  08:00    <DIR>  חשבוניות\r\n  12 קבצים\r\n ┌──┐\r\n";
+        let one = |c: char| match c {
+            'א'..='ת' => vec![(c as u32 - 0x5D0) as u8 + 0x80],
+            '┌' => vec![0xDA],
+            '─' => vec![0xC4],
+            '┐' => vec![0xBF],
+            c => vec![c as u8],
+        };
+        let bytes: Vec<u8> = dir.chars().flat_map(one).collect();
+        let guess = guess(&bytes, true);
+        assert_eq!(guess.encoding, Charset::HebrewDos);
+        assert_eq!(guess.encoding.decode(&bytes), dir);
+        assert_eq!(Charset::for_label("ibm862"), Some(Charset::HebrewDos));
+
+        // French, and Russian with its small letters.
+        assert!(!is_hebrew_dos(
+            b"La facture a \x82t\x82 cr\x82\x82e hier, \x85 midi"
+        ));
+        assert!(!is_hebrew_dos(
+            b"\x8F\xE0\xA8\xA2\xA5\xE2 \xAC\xA8\xE0, \x8A\x80\x8A \xA4\xA5\xAB\xA0"
+        ));
+        assert!(!is_hebrew_dos(b"one \x97 two \x97 \x93three\x94 \x85\x94"));
     }
 
     #[test]

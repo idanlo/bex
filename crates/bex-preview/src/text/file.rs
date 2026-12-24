@@ -3,15 +3,18 @@
 use std::{
     collections::HashMap,
     ops::Range,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
 };
 
-use encoding_rs::{Encoding, UTF_16BE, UTF_16LE, WINDOWS_1252};
+use encoding_rs::WINDOWS_1252;
 use parking_lot::Mutex;
 
 use super::{
     colour::{Colours, Syntax},
-    encoding,
+    encoding::{self, Charset},
 };
 use crate::{
     api::{ByteSource, Cancel, Fail, Reach},
@@ -37,6 +40,9 @@ const STEP: usize = 1 << 20;
 /// Decoded lines in memory, at most.
 const KEPT: usize = 8 << 20;
 
+/// What a parser remembers for each page that it has coloured, about.
+const PARSED: usize = 1 << 10;
+
 /// Larger files are not coloured: it would take seconds.
 pub const MOST_COLOURED: u64 = 1 << 20;
 
@@ -50,11 +56,9 @@ enum Ends {
 }
 
 impl Ends {
-    fn of(encoding: &'static Encoding, head: &[u8]) -> Self {
-        if encoding == UTF_16LE || encoding == UTF_16BE {
-            return Self::Wide {
-                zero_first: encoding == UTF_16BE,
-            };
+    fn of(encoding: Charset, head: &[u8]) -> Self {
+        if let Some(zero_first) = encoding.wide() {
+            return Self::Wide { zero_first };
         }
         let has = |b| memchr::memchr(b, head).is_some();
         Self::Byte(if has(b'\r') && !has(b'\n') {
@@ -116,12 +120,14 @@ struct Colouring {
     syntax: Syntax,
     /// Held while lines are being coloured, which can take long: not for the main thread.
     done: Mutex<Option<Colours>>,
+    /// Pages from the top that have been parsed, for whoever can't wait for that.
+    pages: AtomicUsize,
 }
 
 /// Where the lines are, as far as the file has been counted.
 #[derive(Clone, Copy)]
 struct Index {
-    encoding: &'static Encoding,
+    encoding: Charset,
     /// Nothing but ASCII was seen yet, so the encoding is not settled.
     open: bool,
     /// Bytes of the byte order mark.
@@ -176,8 +182,8 @@ impl Index {
             let from = chunk.iter().position(|b| !b.is_ascii()).unwrap_or(0);
             let sample = &chunk[from..chunk.len().min(from + BLOCK)];
             self.encoding = encoding::guess(sample, false).encoding;
-            if matches!(self.ends, Ends::Byte(_)) && [UTF_16LE, UTF_16BE].contains(&self.encoding) {
-                self.encoding = WINDOWS_1252; // it can't change its width half way
+            if matches!(self.ends, Ends::Byte(_)) && self.encoding.wide().is_some() {
+                self.encoding = Charset::Web(WINDOWS_1252); // it can't change its width half way
             }
             self.open = false;
         }
@@ -307,8 +313,11 @@ impl TextFile {
     /// Colours the text as this language from now on, unless it is too large for that or has one already.
     pub fn set_syntax(&self, syntax: Syntax) {
         if self.source.len() <= MOST_COLOURED {
-            let done = Mutex::default();
-            let _ = self.colours.set(Colouring { syntax, done });
+            let _ = self.colours.set(Colouring {
+                syntax,
+                done: Mutex::default(),
+                pages: AtomicUsize::new(0),
+            });
         }
     }
 
@@ -504,6 +513,7 @@ impl TextFile {
         let Some(colours) = self.colours.get() else {
             return Ok(true);
         };
+        let parsed = &colours.pages;
         let mut done = colours.done.lock();
         let colours = done.get_or_insert_with(|| Colours::new(colours.syntax.clone()));
         let known = self.state.lock().index.known();
@@ -524,6 +534,7 @@ impl TextFile {
                 _ => return Ok(false),
             };
             let spans = colours.page(at as usize, &lines);
+            parsed.store(colours.pages(), Relaxed);
             let mut state = self.state.lock();
             let tick = state.touch();
             let mut change = 0;
@@ -550,9 +561,9 @@ fn add(line: &mut Vec<u8>, more: &[u8]) {
 }
 
 /// Decodes one line. `goes_on` says that the file has more of it than `bytes`.
-fn line(bytes: &[u8], encoding: &'static Encoding, goes_on: bool) -> TextLine {
+fn line(bytes: &[u8], encoding: Charset, goes_on: bool) -> TextLine {
     let part = &bytes[..bytes.len().min(MOST_BYTES)];
-    let (text, _) = encoding.decode_without_bom_handling(part);
+    let text = encoding.decode(part);
     let body = text.trim_end_matches(['\r', '\n']);
     let mut cut = goes_on || part.len() < bytes.len() || (part.len() == MOST_BYTES);
     let end = match body.char_indices().nth(MOST_CHARS) {
@@ -648,9 +659,9 @@ impl TextDoc for TextFile {
     }
 
     fn reopen_as(&self, label: &str) -> Option<Arc<dyn TextDoc>> {
-        let encoding = Encoding::for_label(label.as_bytes())?;
+        let encoding = Charset::for_label(label)?;
         let state = self.state.lock();
-        let ends = if encoding == UTF_16LE || encoding == UTF_16BE {
+        let ends = if encoding.wide().is_some() {
             Ends::of(encoding, &[])
         } else {
             match state.index.ends {
@@ -687,19 +698,14 @@ impl TextDoc for TextFile {
     }
 
     fn encoding(&self) -> Arc<str> {
-        let state = self.state.lock();
-        // The names in the menus are the official ones, which write Windows' own in lower case.
-        state
-            .index
-            .encoding
-            .name()
-            .replace("windows-", "Windows-")
-            .into()
+        self.state.lock().index.encoding.name().into()
     }
 
     fn byte_len(&self) -> usize {
+        let colours = self.colours.get();
+        let parsed = colours.map_or(0, |c| c.pages.load(Relaxed)) * PARSED;
         let state = self.state.lock();
-        state.bytes + state.before.len() * 8
+        state.bytes + state.before.len() * 8 + parsed + self.source.held_bytes()
     }
 }
 
@@ -708,11 +714,7 @@ mod tests {
     use super::*;
     use crate::source::MemSource;
     use encoding_rs::{UTF_8, WINDOWS_1255};
-    use std::{
-        io,
-        path::Path,
-        sync::atomic::{AtomicU64, Ordering::Relaxed},
-    };
+    use std::{io, path::Path, sync::atomic::AtomicU64};
 
     fn open(bytes: &[u8]) -> TextFile {
         let source: Arc<dyn ByteSource> = Arc::new(MemSource::new(bytes));
@@ -801,7 +803,9 @@ mod tests {
             );
         }
         assert_eq!(file.line_count(), (200_000, true));
-        assert!(file.byte_len() < KEPT + (1 << 20));
+        // With the text itself, which is in memory here.
+        let held = file.byte_len() - text.len();
+        assert!(held < KEPT + (1 << 20), "{held}");
         assert!(file.lines(199_999..200_005).len() == 1);
     }
 
@@ -874,6 +878,15 @@ mod tests {
         assert_eq!(lines[20_000], "שלום, זו רשימת ציוד");
         assert_ne!(&*file.encoding(), "UTF-8");
 
+        // A stray byte in it doesn't turn all the rest into nonsense.
+        let mut late = "plain ascii line\n".repeat(20_000).into_bytes();
+        late.extend_from_slice(b"\xFF ");
+        late.extend_from_slice(hebrew.as_bytes());
+        let lines = all(&open(&late));
+        assert_eq!(lines[20_000], "\u{FFFD} שלום, זו רשימת ציוד");
+        let file = open(&[b"plain ascii line\n".repeat(20_000), bytes.to_vec()].concat());
+        let lines = all(&file);
+
         // The person knows better.
         let greek = file.reopen_as("windows-1253").unwrap();
         assert_eq!(&*greek.encoding(), "Windows-1253");
@@ -884,6 +897,10 @@ mod tests {
         );
         assert_eq!(greek.line_count(), file.line_count());
         assert!(file.reopen_as("no-such-encoding").is_none());
+        for name in crate::model::ENCODINGS {
+            let as_shown = file.reopen_as(name).unwrap().encoding();
+            assert!(as_shown.eq_ignore_ascii_case(name), "{as_shown}");
+        }
         assert_eq!(UTF_8.name(), "UTF-8");
     }
 
