@@ -15,6 +15,7 @@ use parking_lot::{Condvar, Mutex};
 use crate::{
     client::{Call, Client, Stream, bare},
     problem::{Fault, Problem, Result},
+    transit::OnWay,
     wire::Stop,
 };
 
@@ -165,6 +166,8 @@ pub(crate) struct Download {
     at: u64,
     end: u64,
     ahead: Option<Ahead>,
+    /// What was fetched ahead and isn't given out yet.
+    way: Arc<OnWay>,
     part: Vec<u8>,
     in_part: usize,
 }
@@ -219,6 +222,7 @@ impl Download {
             at: start,
             end,
             ahead: None,
+            way: OnWay::here(),
             part: Vec::new(),
             in_part: 0,
         })
@@ -237,7 +241,8 @@ impl Download {
             && self.first.end < self.end
             && self.at - self.start >= EAGER_AFTER.min(self.first.end - self.start)
         {
-            self.ahead = Ahead::start(&self.source, &self.stop, self.first.end..self.end);
+            let rest = self.first.end..self.end;
+            self.ahead = Ahead::start(&self.source, &self.stop, &self.way, rest);
             if self.ahead.is_none() {
                 self.first.end = self.end; // without threads it goes on as one stream
                 self.first.stream = None;
@@ -254,6 +259,7 @@ impl Download {
             let got = left.len().min(buffer.len());
             buffer[..got].copy_from_slice(&left[..got]);
             self.in_part += got;
+            self.way.take(got);
             got
         } else {
             0
@@ -275,6 +281,7 @@ struct Ahead(Arc<Shared>);
 
 struct Shared {
     source: Arc<Source>,
+    way: Arc<OnWay>,
     /// Those of the reader, and `abandoned`.
     stop: Stop,
     abandoned: Cancel,
@@ -295,11 +302,17 @@ struct State {
 
 impl Ahead {
     /// `None` if there can be no threads.
-    fn start(source: &Arc<Source>, stop: &Stop, range: Range<u64>) -> Option<Self> {
+    fn start(
+        source: &Arc<Source>,
+        stop: &Stop,
+        way: &Arc<OnWay>,
+        range: Range<u64>,
+    ) -> Option<Self> {
         let parts = (range.end - range.start).div_ceil(PART);
         let abandoned = Cancel::new();
         let shared = Arc::new(Shared {
             source: source.clone(),
+            way: way.clone(),
             stop: stop.and(&abandoned),
             abandoned,
             range,
@@ -389,7 +402,11 @@ impl Shared {
         let mut body = Body::new(start, end);
         let mut at = 0;
         while at < bytes.len() {
-            at += body.read(&self.source, &mut bytes[at..], &self.stop)?;
+            let got = body
+                .read(&self.source, &mut bytes[at..], &self.stop)
+                .inspect_err(|_| self.way.take(at))?;
+            at += got;
+            self.way.add(got);
         }
         Ok(())
     }

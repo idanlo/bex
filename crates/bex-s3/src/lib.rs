@@ -19,6 +19,7 @@ mod sign;
 #[cfg(test)]
 mod tests;
 mod time;
+mod transit;
 mod upload;
 #[cfg(windows)]
 mod win;

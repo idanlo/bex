@@ -34,6 +34,7 @@ use crate::{
     proxy,
     sign::{self, Credentials, Scope, ToSign},
     time,
+    transit::Sending,
     wire::{self, Dial, Later, Limits, Stop},
     xml::{self, OpenUpload, Page},
 };
@@ -83,6 +84,8 @@ pub(crate) enum Pace {
 pub(crate) struct Call {
     pub stop: Stop,
     pub pace: Pace,
+    /// Is told how much of the request was sent.
+    sending: Option<Arc<Sending>>,
 }
 
 impl Call {
@@ -90,6 +93,15 @@ impl Call {
         Self {
             stop: stop.clone(),
             pace: Pace::Browse,
+            sending: None,
+        }
+    }
+
+    /// The same, for a request with content that somebody watches.
+    pub fn sending(self, sending: &Arc<Sending>) -> Self {
+        Self {
+            sending: Some(sending.clone()),
+            ..self
         }
     }
 
@@ -133,6 +145,7 @@ impl Call {
         Self {
             stop: Stop::default(),
             pace,
+            sending: None,
         }
     }
 
@@ -155,6 +168,7 @@ impl Call {
             stop: self.stop.clone(),
             connect: Duration::from_secs(connect),
             silence: Duration::from_secs(silence),
+            sending: self.sending.clone(),
         }
     }
 
@@ -182,7 +196,8 @@ impl Call {
             (
                 Problem::ConnectionRefused | Problem::CantConnect | Problem::HostUnknown,
                 Pace::Transfer | Pace::Slow,
-            ) => (6, 500),
+                // About a minute and a half. What has arrived of all the parts is worth that, and `Lost` tells.
+            ) => (13, 500),
             (
                 Problem::ConnectionRefused | Problem::CantConnect | Problem::HostUnknown,
                 Pace::Start | Pace::Begin,
@@ -352,6 +367,7 @@ impl Stream {
     pub fn read(&mut self, buffer: &mut [u8], stop: &Stop) -> Result<usize> {
         let limits = Limits {
             stop: stop.clone(),
+            sending: None,
             ..self.limits
         };
         limits
@@ -758,6 +774,9 @@ impl Client {
                 }
                 Err(fault) => fault,
             };
+            if let Some(sending) = &call.sending {
+                sending.failed();
+            }
             if fault.is_cancelled() {
                 return Err(fault);
             }

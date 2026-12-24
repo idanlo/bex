@@ -1633,7 +1633,7 @@ impl Inner {
                 let mut state = self.state.lock();
                 if let Some(lost) = lost {
                     log::debug!("lost the connection to {lost}: {}", problem.error);
-                    state.lose(lost, self.ctl.stats.read());
+                    state.lose(lost, self.progress());
                 }
                 return state.push_later(work, delay);
             }

@@ -61,9 +61,10 @@ pub(crate) fn copy(
             })
         }
         // Watched, so that a request to S3 that is under way ends with the job.
-        _ => job
-            .cancel_flag()
-            .watch(|| copy_elsewhere(job, item, sides, target, &mut count)),
+        _ => job.transit.watch(|| {
+            job.cancel_flag()
+                .watch(|| copy_elsewhere(job, item, sides, target, &mut count))
+        }),
     };
     match &copied {
         // The size in the listing is what the totals were made of, also if the file has grown since.

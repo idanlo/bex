@@ -690,7 +690,7 @@ impl Inner {
         open: impl Fn() -> Result<T>,
     ) -> Result<T> {
         log::info!("lost the connection to {at}, waiting for it: {why}");
-        self.state.lock().lose(at.clone(), self.ctl.stats.read());
+        self.state.lock().lose(at.clone(), self.progress());
         self.while_waiting(|| {
             let mut pauses = PAUSES.iter();
             loop {

@@ -18,7 +18,7 @@ use bex_core::{
     backend::{Backend, WriteOpts},
     entry::{Entry, Kind},
     error::{Error, ErrorKind, Reason},
-    job::Cancel,
+    job::{Cancel, Transit},
     location::{ConnId, Location},
 };
 use bex_platform::{MemorySecrets, Secret, Secrets};
@@ -841,6 +841,99 @@ fn a_download_that_lost_its_server_says_so_while_it_tries_again() {
     *gone.lock().unwrap() = false;
     assert_eq!(rest.join().unwrap().unwrap(), "56789");
     assert!(!place.is_out_of_reach());
+}
+
+fn wait_for(what: &str, mut is_so: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while !is_so() {
+        assert!(Instant::now() < end, "{what}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn what_is_fetched_ahead_is_on_its_way() {
+    const ALL: usize = 24 << 20;
+    let server = Server::new(|asked| {
+        let range = asked.header("range").strip_prefix("bytes=").unwrap();
+        let (from, to) = range.split_once('-').unwrap();
+        let from: usize = from.parse().unwrap();
+        let to = to.parse().unwrap_or(ALL - 1);
+        reply(
+            "206 P",
+            &format!("etag: \"1\"\r\ncontent-range: bytes {from}-{to}/{ALL}\r\n"),
+            &"x".repeat(to + 1 - from),
+        )
+    });
+    let place = server.place();
+    let transit = Transit::default();
+    for reads_all in [true, false] {
+        let mut reader = transit
+            .watch(|| place.open_read(&at("s3://b/k"), Some(0..ALL as u64)))
+            .unwrap();
+        let mut start = vec![0; 9 << 20];
+        reader.read_exact(&mut start).unwrap();
+        // The first 16 MiB come in one stream, which is only as fast as it is read.
+        wait_for("nothing is fetched ahead", || transit.get() == 8 << 20);
+        if reads_all {
+            let rest = std::io::copy(&mut reader, &mut std::io::sink()).unwrap();
+            assert_eq!(rest, 15 << 20);
+            assert_eq!(transit.get(), 0);
+        }
+        drop(reader);
+        wait_for("something is left", || transit.get() == 0);
+    }
+}
+
+#[test]
+fn what_is_written_and_not_sent_is_on_its_way() {
+    let options = WriteOpts {
+        replace: true,
+        ..WriteOpts::default()
+    };
+    let transit = Transit::default();
+    // Nobody reads, so little more than the head leaves this machine.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || listener.incoming().collect::<Vec<_>>());
+    let server = Server::new(|asked| match &asked.line[..4] {
+        "POST" if !asked.line.contains("uploadId") => {
+            reply("200 OK", "", "<R><UploadId>u</UploadId></R>")
+        }
+        "POST" => reply("200 OK", "", "<R><ETag>\"1-2\"</ETag></R>"),
+        _ => reply("200 OK", "etag: \"1\"\r\n", ""),
+    });
+    let place = server.place_with(connection(port), &[]);
+    let cancel = Cancel::new();
+    thread::scope(|scope| {
+        let upload = scope.spawn(|| {
+            transit.watch(|| {
+                cancel.watch(|| {
+                    let mut sink = place.open_write(&at("s3://b/k"), &options)?;
+                    sink.write_all(&vec![0; 7 << 20])?;
+                    sink.commit()
+                })
+            })
+        });
+        wait_for("nothing was written", || transit.get() < 0);
+        thread::sleep(Duration::from_millis(300));
+        let way = transit.get();
+        assert!((-(7 << 20)..-(3 << 20)).contains(&way), "{way}");
+        cancel.cancel();
+        assert!(upload.join().unwrap().is_err());
+    });
+    assert_eq!(transit.get(), 0);
+
+    let place = server.place();
+    let mut sink = transit
+        .watch(|| place.open_write(&at("s3://b/k"), &options))
+        .unwrap();
+    sink.write_all(&vec![0; 9 << 20]).unwrap();
+    wait_for("the first part didn't arrive", || {
+        transit.get() == -(1 << 20)
+    });
+    sink.commit().unwrap();
+    assert_eq!(transit.get(), 0);
 }
 
 #[test]

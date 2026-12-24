@@ -8,7 +8,7 @@ use std::{
 };
 
 use bex_core::{
-    job::{JobCtl, Progress},
+    job::{JobCtl, Progress, Transit},
     location::Location,
     name::Name,
 };
@@ -122,6 +122,8 @@ pub(crate) struct Inner {
     pub keeps: Mutex<Option<Arc<Shared>>>,
     pub tools: Arc<Tools>,
     pub ctl: JobCtl,
+    /// What S3 has fetched ahead or not sent yet.
+    pub transit: Transit,
     pub state: Mutex<State>,
     /// Wakes the job's own threads.
     pub wake: Condvar,
@@ -160,7 +162,7 @@ impl Job {
     /// Where it is right now.
     pub fn status(&self) -> Status {
         let job = &self.0;
-        let progress = job.ctl.stats.read();
+        let progress = job.progress();
         let (phase, lost, silent, active, skipped, skipped_bytes, questions, problems) = {
             let mut state = job.state.lock();
             (
@@ -440,6 +442,16 @@ impl fmt::Debug for Job {
 }
 
 impl Inner {
+    /// How far it is, for whoever looks.
+    pub fn progress(&self) -> Progress {
+        let read = self.ctl.stats.read();
+        let done = read.bytes_done.saturating_add_signed(self.transit.get());
+        Progress {
+            bytes_done: done.min(read.bytes_total.max(read.bytes_done)),
+            ..read
+        }
+    }
+
     /// Tells whoever listens that something other than the counters has changed.
     pub fn changed(self: &Arc<Self>) {
         self.over.notify_all();

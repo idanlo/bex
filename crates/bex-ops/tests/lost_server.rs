@@ -8,7 +8,7 @@ use std::{
     io::Read,
     ops::{ControlFlow, Range},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
     },
     thread,
@@ -19,7 +19,7 @@ use bex_core::{
     backend::{Backend, Caps, Sink, VolumeKey, WriteOpts},
     entry::{Entry, Extra},
     error::{Error, ErrorKind, Result},
-    job::Cancel,
+    job::{Cancel, Transit},
     location::{Location, Scheme},
     testing::{MemBackend, at},
 };
@@ -38,6 +38,8 @@ struct Plug {
     read: AtomicU64,
     /// Bex asks whether the server is there.
     silent: AtomicBool,
+    /// Where the latest reader reports what it has fetched ahead.
+    transit: Mutex<Option<Transit>>,
 }
 
 impl Plug {
@@ -94,6 +96,7 @@ impl Backend for Cloud {
     }
     fn open_read(&self, at: &Location, range: Option<Range<u64>>) -> Result<Box<dyn Read + Send>> {
         self.1.check()?;
+        *self.1.transit.lock().unwrap() = Transit::current();
         let content = self.0.open_read(at, range)?;
         Ok(Box::new(Reader(content, self.1.clone())))
     }
@@ -166,6 +169,27 @@ fn until_lost(job: &Job) -> Status {
         thread::sleep(Duration::from_millis(5));
     }
     panic!("nobody noticed: {:?}", job.status());
+}
+
+#[test]
+fn what_is_on_its_way_counts_as_it_moves() {
+    let (lab, plug) = lab();
+    put(&lab, "one", content(1, 7 * MIB));
+    plug.at.store(4 * MIB, Relaxed);
+    let job = lab.engine.start(Request::copy([at(FROM)], at(r"D:\out")));
+    assert_eq!(until_lost(&job).progress.bytes_done, 4 * MIB);
+    let transit = plug.transit.lock().unwrap().clone().unwrap();
+    transit.add(-(MIB as i64));
+    let status = job.status();
+    assert_eq!(status.progress.bytes_done, 3 * MIB);
+    assert_eq!(status.lost, Some(at(FROM)));
+    // One of the other connections is back first.
+    transit.add(3 * MIB as i64);
+    let status = job.status();
+    assert_eq!((status.progress.bytes_done, status.lost), (6 * MIB, None));
+    transit.add(-2 * MIB as i64);
+    plug.pulled.store(false, Relaxed);
+    assert_eq!(lab.ends(&job).bytes, 7 * MIB);
 }
 
 #[test]
