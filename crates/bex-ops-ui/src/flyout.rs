@@ -22,7 +22,7 @@ use gpui::{
 use crate::{
     link::Link,
     model::{Operations, Row},
-    questions,
+    questions, text,
 };
 
 /// The flyout of the design: 380 wide, 12 from the right edge, 8 above the status bar.
@@ -139,7 +139,9 @@ impl Flyout {
             Phase::Finished if row.has_problems() => {
                 Icon::new(IconName::Warning).color(colors.system_fill_color_caution)
             }
-            Phase::Finished => Icon::new(IconName::Done),
+            Phase::Finished if !row.outcome.as_ref().is_some_and(text::nothing_done) => {
+                Icon::new(IconName::Done)
+            }
             _ => Icon::new(kind_icon(row.about.kind)),
         };
         let small = |id: String, icon: IconName, name: &'static str| {

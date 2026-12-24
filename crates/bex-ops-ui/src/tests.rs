@@ -217,6 +217,28 @@ fn a_conflict_is_asked_with_safe_choices(cx: &mut TestAppContext) {
         "old",
         "an older file never replaces"
     );
+    assert_eq!(
+        fixture.notice().as_deref(),
+        Some("Copied 2 items, skipped 1"),
+        "it doesn't say that all three were copied"
+    );
+}
+
+#[gpui::test]
+fn the_table_has_straight_columns(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    fixture.file("in/a.txt", "new", 10);
+    fixture.file("out/a.txt", "old", 100);
+    let long = "a much longer name than the other one has.txt";
+    fixture.file(&format!("in/{long}"), "new", 10);
+    fixture.file(&format!("out/{long}"), "old", 100);
+    fixture.copy(&["in/a.txt", &format!("in/{long}")], "out");
+    let mut left = |id| fixture.cx.debug_bounds(id).expect("a row").left();
+    assert_eq!(
+        left("conflict.row:0.choice"),
+        left("conflict.row:1.choice"),
+        "whatever the names are"
+    );
 }
 
 #[gpui::test]
@@ -237,6 +259,14 @@ fn esc_puts_the_question_off(cx: &mut TestAppContext) {
             crate::text::place(&location(&fixture.path("out")))
         )]
     );
+    // An open flyout costs nothing while the job waits for an answer.
+    fixture.later(Duration::from_secs(5));
+    assert!(fixture.shown("operations"));
+    let timer = fixture.cx.update(|_, cx| {
+        let operations = model::get(cx).expect("init");
+        operations.read(cx).is_waiting_for_time()
+    });
+    assert!(!timer, "nothing changes by itself");
     fixture.click("operations.item:0.choose");
     assert!(fixture.shown("dialog.conflict"));
     fixture.click("conflict.all.keepboth");
@@ -336,6 +366,18 @@ fn deleting_for_good_asks_and_starts_on_cancel(cx: &mut TestAppContext) {
     fixture.click("dialog.primary");
     fixture.work();
     assert!(!fixture.path("in/a.txt").exists());
+}
+
+#[gpui::test]
+fn skipping_everything_is_not_called_copying(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    three_conflicts(&fixture);
+    fixture.copy(&["in/newer.txt", "in/older.txt"], "out");
+    fixture.click("conflict.all.skip");
+    fixture.click("dialog.primary");
+    fixture.work();
+    assert_eq!(fixture.read("out/newer.txt"), "old");
+    assert_eq!(fixture.notice().as_deref(), Some("Skipped 2 items"));
 }
 
 #[gpui::test]

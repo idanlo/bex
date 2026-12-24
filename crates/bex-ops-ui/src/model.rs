@@ -477,6 +477,13 @@ impl Operations {
             if row.status.phase.is_over() {
                 row.outcome = row.job.outcome();
                 row.finished = Some(now);
+                if let Some(what) = row
+                    .outcome
+                    .as_ref()
+                    .and_then(|outcome| text::what_was_done(&row.about, outcome, &self.words))
+                {
+                    row.what = what.into();
+                }
                 finished.push(row.id());
             }
         }

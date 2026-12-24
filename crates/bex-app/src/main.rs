@@ -71,8 +71,8 @@ fn open_workbench(started: Instant, ops_demo: bool, cx: &mut App) {
     bex_workbench::init(cx);
     if ops_demo {
         // Not together with the placeholder: what is selected there is made up, and these commands delete real files.
-        init_operations(cx);
-        bex_ops_ui::demo::init(cx);
+        let backends = init_operations(cx);
+        bex_ops_ui::demo::init(&backends, cx);
     } else {
         placeholder::init(cx);
     }
@@ -107,11 +107,12 @@ fn open_workbench(started: Instant, ops_demo: bool, cx: &mut App) {
 }
 
 /// The operations and their commands, over the services of this system.
-fn init_operations(cx: &mut App) {
+fn init_operations(cx: &mut App) -> bex_core::Backends {
     let services = bex_platform::Services::new();
     let backends = bex_core::Backends::new();
     bex_platform::register_disks(&backends);
     bex_ops_ui::init(&services, &backends, None, cx);
+    backends
 }
 
 /// Writes how long the start took. GPUI shows a window only after its first frame, so this is when the person sees it.

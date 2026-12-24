@@ -3,7 +3,6 @@
 //! Nothing is replaced before "Continue". The buttons above the table only set the choices in it, so a wrong press can be
 //! taken back. Esc never decides anything: the copy waits in the flyout.
 
-use bex_core::{NameRef, sort::natural_key};
 use bex_ops::{Age, Answer, Ask, Conflict, JobId, JobKind, OnConflict, QuestionId};
 use bex_ui::{
     ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, Button, ControlExt as _, FocusExt as _,
@@ -177,12 +176,7 @@ impl ConflictDialog {
                 conflict,
             })
             .collect();
-        new.sort_by_cached_key(|row| {
-            let mut name = Vec::new();
-            natural_key(NameRef::new(&text::name(&row.conflict.to)), &mut name);
-            let folder = row.conflict.to.parent();
-            (folder.map(|folder| folder.folder_key()), name)
-        });
+        new.sort_by_cached_key(|row| text::order(&row.conflict.to));
         self.rows.append(&mut new);
         while self.choices.len() < self.rows.len() {
             self.choices.push(stop(cx));
@@ -311,6 +305,8 @@ impl ConflictDialog {
             .aria_description(description)
             .aria_position_in_set(index + 1)
             .aria_size_of_set(self.rows.len())
+            // The list gives its rows the width of what is in them.
+            .w_full()
             .flex()
             .items_center()
             .gap(metrics::SPACE_M)
@@ -594,6 +590,7 @@ impl Render for ConflictDialog {
                                     }),
                                 )
                                 .track_scroll(&self.scroll)
+                                .w_full()
                                 .h(ROW_HEIGHT * shown as f32),
                             )
                             .when(count > ROWS, |table| {

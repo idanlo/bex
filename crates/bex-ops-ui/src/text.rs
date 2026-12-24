@@ -4,7 +4,7 @@
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use bex_core::{Location, Progress, Time};
+use bex_core::{Location, NameRef, Progress, Time, sort::natural_key};
 use bex_ops::{
     About, Age, Conflict, Direction, JobKind, Outcome, Phase, Problem, ProblemKind, Status,
 };
@@ -79,6 +79,13 @@ pub(crate) fn quoted(at: &Location) -> String {
 pub(crate) fn name(at: &Location) -> String {
     at.file_name()
         .map_or_else(|| at.title(), |name| name.display().into_owned())
+}
+
+/// Sorts places as a list of files does: folder by folder, and "Invoice 2" before "Invoice 10".
+pub(crate) fn order(at: &Location) -> (Option<String>, Vec<u8>) {
+    let mut key = Vec::new();
+    natural_key(NameRef::new(&name(at)), &mut key);
+    (at.parent().map(|folder| folder.folder_key()), key)
 }
 
 /// Where things go: `P:\releases`, or only the folder's name when the path is long.
@@ -192,8 +199,22 @@ pub(crate) fn title(about: &About, what: &str, phase: &Phase, outcome: Option<&O
         };
         return format!("Couldn't {} {what}{to}", verb.plain);
     }
+    if finished && outcome.is_some_and(nothing_done) {
+        return format!("Skipped {what}");
+    }
     let word = if finished { verb.done } else { verb.doing };
     format!("{word} {what}{how}{to}")
+}
+
+/// Whether every item was skipped: then nothing was copied, and nothing may say so.
+pub(crate) fn nothing_done(outcome: &Outcome) -> bool {
+    outcome.items == 0 && outcome.skipped > 0
+}
+
+/// What an operation did in the end, when that is less than it was asked to: of 15 chosen items 12 were moved.
+pub(crate) fn what_was_done(about: &About, outcome: &Outcome, words: &Words) -> Option<String> {
+    (about.items > 1 && outcome.items > 0 && outcome.skipped > 0)
+        .then(|| items(outcome.items, words))
 }
 
 /// What the status bar says when an operation is over: "Moved 12 items". `None` for one that was stopped before it did
@@ -234,14 +255,18 @@ pub(crate) fn notice(
             )
         });
     }
-    if about.direction == Direction::Forward && outcome.items == 0 && outcome.skipped > 0 {
+    if about.direction == Direction::Forward && nothing_done(outcome) {
         return Some(format!("Skipped {}", items(outcome.skipped, words)));
     }
     let to_nowhere = About {
         to: None,
         ..about.clone()
     };
-    Some(title(&to_nowhere, what, &Phase::Finished, None))
+    let done = title(&to_nowhere, what, &Phase::Finished, None);
+    Some(match outcome.skipped {
+        0 => done,
+        skipped => format!("{done}, skipped {}", words.number(skipped)),
+    })
 }
 
 /// "Can't undo the move. “report.pdf” has changed since."
@@ -372,7 +397,7 @@ pub(crate) fn took(time: Duration) -> String {
 
 /// "57": never 100 before the end.
 pub(crate) fn percent(fraction: f32) -> u32 {
-    ((fraction * 100.) as u32).min(99)
+    ((fraction * 100.).round() as u32).min(99)
 }
 
 /// The time left as it is shown. It appears after two seconds of work and doesn't jump up and down.
@@ -712,6 +737,15 @@ mod tests {
         assert_eq!(
             title(&delete, Phase::Running, None),
             "Deleting 12 items permanently"
+        );
+        let left_out = Outcome {
+            skipped: 1,
+            ..done(0, 0)
+        };
+        assert_eq!(
+            title(&one, Phase::Finished, Some(&left_out)),
+            "Skipped report.pdf",
+            "it was not moved"
         );
         let undo = About {
             direction: Direction::Undo,

@@ -5,15 +5,20 @@
 //! (`docs/testing/seed-corpus.md`). The demo makes its own files in `demo` there and removes only those. It never writes
 //! anywhere else, whatever is pressed. The list beside the buttons shows one of its folders; what is selected in it is
 //! what the commands and their keys work on.
+//!
+//! "Not enough space" copies to a disk that only exists in memory and takes one megabyte: nothing real gets full.
 
 use std::{
     collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 
-use bex_core::{Entry, Location, NameRef};
+use bex_core::{
+    Backend, Backends, Entry, Location, Name, NameRef, location::Scheme, testing::MemBackend,
+};
 use bex_ops::Source;
 use bex_ui::{
     ActiveTheme as _, Button, ControlExt as _, Icon, IconName, IconSource, Label, Scrollbar,
@@ -89,6 +94,8 @@ enum Act {
     Delete,
     /// To a name with another extension.
     Rename,
+    /// To [`SMALL_DISK`].
+    CopyToSmallDisk,
     /// The files are only made: to be copied by hand.
     Nothing,
 }
@@ -120,7 +127,7 @@ const GROUPS: &[(&str, &[Step])] = &[
         &[
             step("tree", "Copy the test tree (326 files)", tree, Act::Copy),
             step("big", "Copy three 200 MB files", big, Act::Copy),
-            step("two", "Copy twice at once", big, Act::CopyTwice),
+            step("two", "Copy twice at once", twice, Act::CopyTwice),
             step("few", "Copy 12 small files", few, Act::Copy),
             step("move", "Move 12 small files", few, Act::Move),
             step("many", "Copy 3,000 small files", many, Act::Copy),
@@ -146,7 +153,7 @@ const GROUPS: &[(&str, &[Step])] = &[
             step("denied", "A file without permission", denied, Act::Copy),
             step("readonly", "Replace a read-only file", read_only, Act::Copy),
             step("gone", "A file that is gone", gone, Act::Copy),
-            step("full", "Not enough space", huge, Act::Copy),
+            step("full", "Not enough space", three, Act::CopyToSmallDisk),
             step("several", "Several problems", several, Act::Move),
         ],
     ),
@@ -156,6 +163,12 @@ const GROUPS: &[(&str, &[Step])] = &[
             step("recycle", "Delete three files", three, Act::Recycle),
             step("delete", "Delete three permanently", three, Act::Delete),
             step("deleteone", "Delete one permanently", one, Act::Delete),
+            step(
+                "toolarge",
+                "Delete a small and a huge file",
+                huge,
+                Act::Recycle,
+            ),
             step(
                 "nobin",
                 "Delete on a network drive",
@@ -186,6 +199,16 @@ fn tree(folders: &Folders) -> io::Result<Vec<PathBuf>> {
 
 fn big(folders: &Folders) -> io::Result<Vec<PathBuf>> {
     children(&folders.tree.join("big"))
+}
+
+/// The two folders that [`Act::CopyTwice`] copies to.
+const TWICE: [&str; 2] = ["first", "second"];
+
+fn twice(folders: &Folders) -> io::Result<Vec<PathBuf>> {
+    for name in TWICE {
+        fs::create_dir_all(folders.to.join(name))?;
+    }
+    big(folders)
 }
 
 fn children(folder: &Path) -> io::Result<Vec<PathBuf>> {
@@ -308,7 +331,7 @@ fn gone(folders: &Folders) -> io::Result<Vec<PathBuf>> {
     Ok(vec![at])
 }
 
-/// A file that says it is larger than any disk and takes no room itself.
+/// A file that says it is larger than any Recycle Bin and takes no room itself.
 fn huge(folders: &Folders) -> io::Result<Vec<PathBuf>> {
     let at = write(&folders.from.join("win-build.vhdx"), 10, 5)?;
     run("fsutil", &["sparse", "setflag", &at.to_string_lossy()]);
@@ -316,7 +339,9 @@ fn huge(folders: &Folders) -> io::Result<Vec<PathBuf>> {
         .write(true)
         .open(&at)?
         .set_len(8 << 40)?;
-    Ok(vec![at])
+    let mut items = one(folders)?;
+    items.push(at);
+    Ok(items)
 }
 
 fn several(folders: &Folders) -> io::Result<Vec<PathBuf>> {
@@ -400,8 +425,18 @@ fn run(program: &str, arguments: &[&str]) {
     }
 }
 
-/// Makes the demo the tab that windows start with.
-pub fn init(cx: &mut App) {
+/// The disk that is always too small, in memory.
+const SMALL_DISK: &str = "s3://small-disk/backup";
+
+/// Makes the demo the tab that windows start with. In `backends` it takes the place of S3, which the demo doesn't have.
+pub fn init(backends: &Backends, cx: &mut App) {
+    let small = MemBackend::new();
+    small.set_capacity(1_000_000);
+    if let Ok(at) = Location::parse(SMALL_DISK) {
+        small.add_dir(&at);
+    }
+    let small: Arc<dyn Backend> = Arc::new(small);
+    backends.register(Scheme::S3, move |_, _| Ok(small.clone()));
     init_with(Folders::new(), cx);
 }
 
@@ -427,7 +462,10 @@ struct Demo {
     /// The folder in the list.
     shown: PathBuf,
     entries: Vec<SelectedItem>,
-    selected: BTreeSet<usize>,
+    /// By name: after something was made or deleted, another file is in the same place of the list.
+    selected: BTreeSet<Name>,
+    /// Everything is being deleted and made again. Nothing can be started meanwhile.
+    resetting: bool,
     /// What went wrong while files were made.
     trouble: Option<SharedString>,
     focus: FocusHandle,
@@ -452,6 +490,7 @@ impl Demo {
             folders,
             entries: Vec::new(),
             selected: BTreeSet::new(),
+            resetting: false,
             trouble: None,
             focus: cx.focus_handle().tab_index(0).tab_stop(true),
             buttons: (0..count)
@@ -465,21 +504,20 @@ impl Demo {
                 })
             }),
         };
-        let folders = demo.folders.clone();
-        demo.work(cx, move || folders.reset());
+        demo.reset(cx);
         demo
     }
 
-    /// Does something with files on a worker, then reads the list again.
-    fn work(
-        &mut self,
-        cx: &mut Context<Self>,
-        work: impl FnOnce() -> io::Result<()> + Send + 'static,
-    ) {
-        let work = cx.background_spawn(async move { work() });
+    /// Starts over with empty folders.
+    fn reset(&mut self, cx: &mut Context<Self>) {
+        self.resetting = true;
+        cx.notify();
+        let folders = self.folders.clone();
+        let work = cx.background_spawn(async move { folders.reset() });
         cx.spawn(async move |this, cx| {
             let done = work.await;
             this.update(cx, |demo, cx| {
+                demo.resetting = false;
                 demo.trouble = done.err().map(|error| error.to_string().into());
                 demo.read(cx);
             })
@@ -501,7 +539,9 @@ impl Demo {
             let entries = read.await;
             this.update(cx, |demo, cx| {
                 demo.entries = entries;
-                demo.selected.retain(|index| *index < demo.entries.len());
+                let entries = &demo.entries;
+                demo.selected
+                    .retain(|name| entries.iter().any(|item| item.entry.name == *name));
                 cx.emit(TabEvent::Selection);
                 cx.emit(TabEvent::Status);
                 cx.notify();
@@ -546,8 +586,12 @@ impl Demo {
         if !add {
             self.selected.clear();
         }
-        if !self.selected.insert(index) {
-            self.selected.remove(&index);
+        let Some(item) = self.entries.get(index) else {
+            return;
+        };
+        let name = item.entry.name.clone();
+        if !self.selected.remove(&name) {
+            self.selected.insert(name);
         }
         cx.emit(TabEvent::Selection);
         cx.emit(TabEvent::Status);
@@ -563,7 +607,7 @@ impl Demo {
             .iter()
             .enumerate()
             .map(|(index, item)| {
-                let selected = self.selected.contains(&index);
+                let selected = self.selected.contains(&item.entry.name);
                 let name = item.entry.name.display().into_owned();
                 let size = match (&words, item.entry.kind.is_container()) {
                     (Some(words), false) => words.read(cx).words.size(item.entry.size),
@@ -658,10 +702,16 @@ fn act(act: Act, items: Vec<Source>, to: &Path, window: &mut Window, cx: &mut Ap
             crate::copy(items, into, window, cx);
         }
         Act::CopyTwice => {
-            for name in ["first", "second"] {
+            for name in TWICE {
                 crate::copy(items.clone(), location(&to.join(name)), window, cx);
             }
         }
+        Act::CopyToSmallDisk => match Location::parse(SMALL_DISK) {
+            Ok(small) => {
+                crate::copy(items, small, window, cx);
+            }
+            Err(error) => log::warn!("{SMALL_DISK}: {error:?}"),
+        },
         Act::Move => {
             crate::move_to(items, into, window, cx);
         }
@@ -696,9 +746,10 @@ impl TabItem for Demo {
 
     fn selection(&self, _: &App) -> TabSelection {
         let items: Vec<_> = self
-            .selected
+            .entries
             .iter()
-            .filter_map(|index| self.entries.get(*index).cloned())
+            .filter(|item| self.selected.contains(&item.entry.name))
+            .cloned()
             .collect();
         TabSelection::new(items.last().cloned(), true, items.len(), move || {
             items.clone()
@@ -754,6 +805,7 @@ impl Render for Demo {
                 .zip(&mut stops)
                 .map(|(step, stop)| {
                     Button::new(format!("demo.{}", step.id), step.name)
+                        .disabled(self.resetting)
                         .track_focus(stop)
                         .on_press(cx.listener(move |demo, _, window, cx| {
                             demo.press(step, window, cx);
@@ -778,7 +830,6 @@ impl Render for Demo {
         let from = self.folders.from.clone();
         let to = self.folders.to.clone();
         let shows_from = self.shown == from;
-        let folders = self.folders.clone();
         let mut stop = || stops.next().cloned().unwrap_or_else(|| cx.focus_handle());
         let bar = [
             Button::new("demo.from", "from")
@@ -794,10 +845,8 @@ impl Render for Demo {
                 .on_press(cx.listener(|demo, _, _, cx| demo.read(cx))),
             Button::new("demo.reset", "Start over")
                 .track_focus(&stop())
-                .on_press(cx.listener(move |demo, _, _, cx| {
-                    let folders = folders.clone();
-                    demo.work(cx, move || folders.reset());
-                })),
+                .disabled(self.resetting)
+                .on_press(cx.listener(|demo, _, _, cx| demo.reset(cx))),
         ];
         div()
             .size_full()

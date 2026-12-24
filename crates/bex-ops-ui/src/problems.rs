@@ -22,6 +22,11 @@ use crate::{actions::ask_name, clipboard, flyout::OpenedBy, model::Operations, s
 /// About five problems with their buttons. More of them scroll.
 const LIST_HEIGHT: Pixels = px(300.);
 
+/// Room for "Continue as administrator" beside a button of the same width.
+const WIDTH_FOR_LONG_BUTTONS: Pixels = px(448.);
+/// Letters that fit on a button of the narrowest dialog.
+const SHORT_BUTTON: usize = 12;
+
 /// What a button does about one problem.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Help {
@@ -199,6 +204,13 @@ impl ProblemsDialog {
             cx.emit(DismissEvent);
             return;
         }
+        // The engine tells them in the order its threads get to them. What is on the screen stays where it is, because
+        // its buttons act at once and somebody may be about to press one. The rest comes after it, sorted.
+        let shown = |id: &QuestionId| self.rows.iter().position(|row| row.id == Some(*id));
+        open.sort_by_cached_key(|(id, problem)| {
+            let place = id.as_ref().and_then(shown).unwrap_or(usize::MAX);
+            (place, text::order(&problem.at))
+        });
         let same = open.len() == self.rows.len()
             && open
                 .iter()
@@ -443,6 +455,12 @@ impl Render for ProblemsDialog {
                 .fill_width()
                 .track_focus(&self.buttons[stop])
         };
+        let long = asks
+            && alone
+            && helps(&self.rows[0].problem).iter().any(|help| {
+                let name = help.name(&self.rows[0].problem, self.kind);
+                name.chars().count() > SHORT_BUTTON
+            });
         const IDS: [&str; 3] = ["dialog.primary", "dialog.secondary", "dialog.cancel"];
         let mut buttons = Vec::new();
         if !asks {
@@ -497,7 +515,11 @@ impl Render for ProblemsDialog {
             }))
             .flex()
             .flex_col()
-            .min_w(metrics::DIALOG_MIN_WIDTH)
+            .min_w(if long {
+                WIDTH_FOR_LONG_BUTTONS
+            } else {
+                metrics::DIALOG_MIN_WIDTH
+            })
             .when(!alone, |dialog| {
                 dialog.w(metrics::DIALOG_MAX_WIDTH
                     .min(window.viewport_size().width - metrics::OVERLAY_WINDOW_MARGIN * 2.))
