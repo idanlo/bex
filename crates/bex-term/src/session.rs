@@ -4,7 +4,8 @@
 //! what it shows. `bex-term-write` types, and exists only while there is something to type.
 
 use std::{
-    io::{Read, Write},
+    hash::{BuildHasher as _, Hasher as _, RandomState},
+    io::{self, Read, Write},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, OnceLock,
@@ -15,24 +16,26 @@ use std::{
 };
 
 use bex_core::{error::Error, path::LocalPath, worker::Worker};
+use memchr::memchr_iter;
 use parking_lot::{Condvar, Mutex, MutexGuard};
 
 use crate::{
     emulator::{At, Effects, Emulator, Scroll, Select, Size},
     find::{Direction, Found, Query},
     links::Link,
-    osc::Mark,
+    osc::{self, Mark},
     palette::Palette,
     pty::{self, Alarm, Woken},
     screen::{Modes, Screen},
-    share::LentDrive,
+    share::{self, LentDrive},
     shells::{Launch, Shell, ShellKind},
 };
 
 /// How a terminal behaves, whatever runs in it.
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
-    /// Lines kept above the screen. Each needs 24 bytes for every column, but only once there is output for it.
+    /// Lines kept above the screen. Each needs 24 bytes for every column, but only once there is output for it: a full
+    /// history of 10,000 lines takes 24 MB at 100 columns, and 58 MB in a maximized window with 240.
     pub history: usize,
     /// Colours.
     pub palette: Palette,
@@ -62,9 +65,12 @@ pub enum Status {
 }
 
 /// What the shell is doing, as far as it tells. PowerShell and Command Prompt do, with what Bex adds to their prompts.
+///
+/// Command Prompt doesn't say when a command starts, so that is taken from Enter. If the person has given it another
+/// prompt with `prompt`, it doesn't say either when one has ended. [`Session::running_programs`] finds that out.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Activity {
-    /// It hasn't said.
+    /// It hasn't said, or nothing of it can be seen to run.
     #[default]
     Unknown,
     /// It waits for a command.
@@ -125,6 +131,10 @@ struct State {
     status: Status,
     activity: Activity,
     exit_code: Option<i32>,
+    /// How many commands were typed.
+    commands: u64,
+    /// The next folder comes from a prompt of Bex.
+    own_prompt: bool,
     title: Option<String>,
     folder: Option<LocalPath>,
     news: News,
@@ -135,6 +145,8 @@ struct State {
 
 /// One run of a shell.
 struct Run {
+    /// What only the prompts know that Bex gave this shell.
+    secret: String,
     /// The session doesn't want to know more from it.
     closing: AtomicBool,
     requests: Mutex<Requests>,
@@ -163,7 +175,41 @@ struct Requests {
 struct Typed {
     waiting: Vec<u8>,
     /// Not there before the shell has started, after it has ended, and while it is in use.
-    to: Option<Box<dyn Write + Send>>,
+    to: Option<Input>,
+}
+
+/// The way to the console, which reads a certain number of bytes at a time and doesn't care what they are. It takes a
+/// sequence that arrives in two for something else: a program that is told of a paste would never hear that it ended.
+struct Input {
+    to: Box<dyn Write + Send>,
+    /// At most so much hasn't been read yet.
+    unread: usize,
+}
+
+/// The console reads at least this much at once: 4096 bytes in Windows 11 24H2. Less than there is only costs time.
+const READ_AT_ONCE: usize = 256;
+/// No sequence that is sent is longer.
+const LONGEST_SEQUENCE: usize = 64;
+
+impl Input {
+    /// Writes so that each sequence is read in one piece. Blocks until there is room for everything.
+    fn write(&mut self, mut bytes: &[u8]) -> io::Result<()> {
+        while !bytes.is_empty() {
+            let torn = |at: &usize| {
+                let end = bytes.len().min(at + LONGEST_SEQUENCE);
+                self.unread + end > READ_AT_ONCE
+            };
+            let end = memchr_iter(0x1b, bytes).find(torn).unwrap_or(bytes.len());
+            self.to.write_all(&bytes[..end])?;
+            self.unread += end;
+            bytes = &bytes[end..];
+            if !bytes.is_empty() {
+                self.to.flush()?;
+                self.unread = 0;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -305,9 +351,11 @@ impl Session {
     /// Takes what happened since the last time.
     pub fn take_news(&self) -> News {
         self.shared.news_due.store(false, Ordering::SeqCst);
+        let news = std::mem::take(&mut self.shared.state.lock().news);
         News {
+            // Looked at last, so that nobody hears of a prompt and not of the screen that has it.
             screen: self.shared.screen_due.load(Ordering::SeqCst),
-            ..std::mem::take(&mut self.shared.state.lock().news)
+            ..news
         }
     }
 
@@ -344,9 +392,10 @@ impl Session {
             self.shared.tell(|state| {
                 // The next prompt may be the one after this command, and what it printed has to stay.
                 state.clearing = None;
+                state.commands += 1;
                 // Command Prompt doesn't say when a command starts, but it can only be after Enter.
                 let silent = self.shared.launch.shell.kind == ShellKind::Cmd;
-                if silent && state.activity == Activity::Prompt {
+                if silent && state.activity != Activity::Running {
                     state.activity = Activity::Running;
                     state.news.activity = true;
                 }
@@ -523,6 +572,10 @@ impl Session {
 
     /// The folder the shell is in: where it was started until it says something else. `None` is the person's home
     /// folder.
+    ///
+    /// Any program and any file that is shown can say so, until the next prompt. But a folder on another server than
+    /// the one where the terminal was opened is only taken from Bex's own prompts: to look at `\\\\server\\share` sends the
+    /// person's name and a proof of their password there.
     pub fn folder(&self) -> Option<LocalPath> {
         self.shared.state.lock().folder.clone()
     }
@@ -530,17 +583,31 @@ impl Session {
     /// Names of the programs that would end with this terminal, such as `robocopy`. For the question before closing.
     ///
     /// Blocks: asks Windows for all processes. Empty if only the shell runs.
+    ///
+    /// If that is Command Prompt, [`activity`](Self::activity) says that a command runs, and the shell doesn't do
+    /// anything, then the person has given it a prompt that says nothing. The activity is unknown after that.
     pub fn running_programs(&self) -> Vec<String> {
-        let shell = self.process();
         #[cfg(windows)]
-        return shell
-            .map(crate::win::programs::started_by)
-            .unwrap_or_default();
-        #[cfg(not(windows))]
-        {
-            let _ = shell;
-            Vec::new()
+        if let Some(shell) = self.process() {
+            use crate::win::programs;
+            let runs = |state: &State| state.activity == Activity::Running;
+            let (commands, seems_to_run) = {
+                let state = self.shared.state.lock();
+                (state.commands, runs(&state))
+            };
+            let programs = programs::started_by(shell);
+            let guessed = self.shell().kind == ShellKind::Cmd && seems_to_run;
+            if guessed && programs.is_empty() && programs::is_idle(shell) {
+                self.shared.tell(|state| {
+                    if state.commands == commands && runs(state) {
+                        state.activity = Activity::Unknown;
+                        state.news.activity = true;
+                    }
+                });
+            }
+            return programs;
         }
+        Vec::new()
     }
 
     /// The shell's process, while there is one.
@@ -576,7 +643,11 @@ impl std::fmt::Debug for Session {
 
 impl Run {
     fn new() -> Arc<Self> {
+        // Nobody who writes a file that is shown in a terminal can guess it: the standard library asks the system for
+        // these numbers.
+        let number = || RandomState::new().build_hasher().finish();
         Arc::new(Self {
+            secret: format!("{:016x}{:016x}", number(), number()),
             closing: AtomicBool::new(false),
             requests: Mutex::default(),
             typed: Mutex::default(),
@@ -651,8 +722,7 @@ impl Run {
                     }
                     std::mem::take(&mut typed.waiting)
                 };
-                // In one piece: the console takes an escape sequence that arrives in two for the Escape key.
-                if let Err(e) = to.write_all(&bytes) {
+                if let Err(e) = to.write(&bytes) {
                     log::debug!("the terminal takes no more input: {e}");
                     return;
                 }
@@ -713,7 +783,7 @@ impl Shared {
     /// Starts the shell and stays with it until it has ended. This is the `bex-term` thread.
     fn watch(self: &Arc<Self>, run: &Arc<Run>) -> Status {
         let mut size = self.emulator.lock().size();
-        let mut start = self.launch.start();
+        let mut start = self.launch.start(&run.secret);
         if let Some(folder) = self.state.lock().folder.clone()
             && self.launch.folder.as_ref() != Some(&folder)
         {
@@ -721,9 +791,11 @@ impl Shared {
                 folder: Some(folder),
                 ..self.launch.clone()
             };
-            start = launch.start();
+            start = launch.start(&run.secret);
         }
+        let mut letters = 0;
         if let Some(folder) = start.lends_drive.take() {
+            letters = share::drive_letters();
             let _ = run.lends_drive.set(folder);
         }
         let pty = match pty::start(&start, size) {
@@ -755,7 +827,10 @@ impl Shared {
         }
         {
             let mut typed = run.typed.lock();
-            typed.to = Some(pty.input);
+            typed.to = Some(Input {
+                to: pty.input,
+                unread: 0,
+            });
             run.write(typed);
         }
 
@@ -789,8 +864,11 @@ impl Shared {
         if !read.wait(LAST_WORDS) {
             log::warn!("the output of a terminal hasn't ended with it");
         }
-        if let Some(Some(drive)) = run.drive.get() {
-            drive.take_back();
+        match (run.lends_drive.get(), run.drive.get()) {
+            (_, Some(Some(drive))) => drive.take_back(),
+            // Closed before the first prompt, so nobody knows which letter it is, or whether there is one.
+            (Some(folder), None) => share::take_back_new(folder, letters),
+            _ => {}
         }
         // Without a code the session doesn't listen any more.
         Status::Exited(code.unwrap_or_default())
@@ -858,45 +936,69 @@ impl Shared {
         if !effects.replies.is_empty() {
             run.reply(std::mem::take(&mut effects.replies));
         }
+        // Before the news: see `take_news`.
+        if effects.drawn {
+            self.changed();
+        }
         let mut cleared = false;
         if effects.has_news() {
+            // Reading the text takes long enough to do it without a lock.
+            let copy = effects.marks.iter().rev().find_map(|mark| match mark {
+                Mark::Copy(command) => osc::copied_text(command),
+                _ => None,
+            });
             self.tell(|state| {
                 // What an earlier shell had to say must not get into the state of the next.
                 if !run.is_closing() {
-                    cleared = self.take_in(run, state, &mut effects);
+                    cleared = self.take_in(run, state, &effects);
+                    state.news.copy = copy.or(state.news.copy.take());
                 }
             });
         }
         if cleared {
             self.emulator.lock().clear_history();
-        }
-        if effects.drawn {
             self.changed();
         }
     }
 
+    /// Whether a folder can be taken from anybody who says that the shell is there. See [`Session::folder`].
+    fn is_near(&self, folder: &LocalPath) -> bool {
+        let Some(server) = folder.server() else {
+            return true;
+        };
+        // `Shell::folder` makes this one of a folder in Linux.
+        let linux = matches!(self.launch.shell.kind, ShellKind::Wsl(_))
+            && server.eq_ignore_case("wsl.localhost".into());
+        let opened = self.launch.folder.as_ref();
+        let opened = opened.and_then(|folder| folder.server());
+        linux || opened.is_some_and(|opened| server.eq_ignore_case(opened))
+    }
+
     /// Returns whether the shell has just emptied its screen for [`Session::clear`].
-    fn take_in(&self, run: &Run, state: &mut State, effects: &mut Effects) -> bool {
+    fn take_in(&self, run: &Run, state: &mut State, effects: &Effects) -> bool {
         let shell = &self.launch.shell;
         let mut cleared = false;
         for mark in &effects.marks {
             let activity = state.activity;
             match mark {
                 Mark::Folder(reported) => {
+                    let ours = std::mem::take(&mut state.own_prompt);
                     let folder = shell.folder(reported).map(|folder| run.meant(folder));
+                    let folder = folder.filter(|folder| ours || self.is_near(folder));
                     if folder.is_some() && state.folder != folder {
                         state.folder = folder;
                         state.news.folder = true;
                     }
                 }
-                Mark::Prompt => {
+                Mark::Prompt(from) => {
+                    state.own_prompt = from.as_ref() == Some(&run.secret);
                     state.activity = Activity::Prompt;
                     let clearing = state.clearing.take();
                     cleared |= clearing.is_some_and(|until| Instant::now() <= until);
                 }
                 Mark::Running => state.activity = Activity::Running,
                 Mark::Done(code) => state.exit_code = *code,
-                Mark::Win32Input(_) => {}
+                Mark::Copy(_) | Mark::Win32Input(_) => {}
             }
             // Also when a command was so quick that it has ended by now.
             state.news.activity |= state.activity != activity;
@@ -909,9 +1011,6 @@ impl Shared {
             }
         }
         state.news.bell |= effects.bell;
-        if effects.copy.is_some() {
-            state.news.copy = effects.copy.take();
-        }
         cleared
     }
 }

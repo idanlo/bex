@@ -79,6 +79,8 @@ pub(crate) struct Start {
     pub environment: Vec<(String, Option<String>)>,
     /// Put the marks of [`cmd_prompt`] around the PROMPT that the environment has.
     pub marks_prompt: bool,
+    /// What the prompts say so that they can be told from anything else that is shown.
+    pub secret: String,
     /// The folder on a share that the shell gets a drive letter for, and says the letter.
     pub lends_drive: Option<LocalPath>,
 }
@@ -192,7 +194,8 @@ impl Shell {
 }
 
 impl Launch {
-    pub(crate) fn start(&self) -> Start {
+    /// `secret` goes into the prompts.
+    pub(crate) fn start(&self, secret: &str) -> Start {
         let mut start = Start {
             program: self.shell.program.clone(),
             arguments: Vec::new(),
@@ -205,6 +208,7 @@ impl Launch {
                 ("WT_PROFILE_ID".into(), None),
             ],
             marks_prompt: false,
+            secret: secret.to_owned(),
             lends_drive: None,
         };
         if cfg!(not(windows)) {
@@ -248,7 +252,8 @@ impl Launch {
                     .extend([exact("-NoLogo"), exact("-Command"), exact(command)]);
             }
             (ShellKind::PowerShell, None) if plain => {
-                let arguments = ["-NoLogo", "-NoExit", "-Command", POWERSHELL_PROMPT];
+                let prompt = POWERSHELL_PROMPT.replace("SECRET", secret);
+                let arguments = ["-NoLogo", "-NoExit", "-Command", &prompt];
                 start.arguments.extend(arguments.map(exact));
             }
             (ShellKind::Wsl(distribution), command) => {
@@ -279,34 +284,50 @@ impl Launch {
 
 /// The value of PROMPT that shows `prompt` and reports the folder and the ends of the prompt around it.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) fn cmd_prompt(prompt: &str) -> String {
-    format!(r"$e]133;D$e\$e]133;A$e\$e]9;9;$P$e\{prompt}$e]133;B$e\")
+pub(crate) fn cmd_prompt(prompt: &str, secret: &str) -> String {
+    format!(r"$e]133;D$e\$e]133;A;aid={secret}$e\$e]9;9;$P$e\{prompt}$e]133;B$e\")
 }
 
 /// Runs after the person's profile and wraps the prompt they have, whether it is their own, oh-my-posh or the default.
 ///
 /// Only single quotes, because it travels on a command line. What a prompt may show is kept: `$?` and
 /// `$LASTEXITCODE` are what the last command left. Reading a line goes through PSReadLine's function, which is wrapped
-/// to say when a command starts.
+/// to say when a command starts. It is also the one to say where the shell is if the prompt didn't, because somebody
+/// has put another in its place: loading the profile again does that.
+///
+/// Where a company allows only its own programs, PowerShell doesn't let scripts call .NET. `Write-Host` works there,
+/// but ends up in transcripts.
 const POWERSHELL_PROMPT: &str = concat!(
-    "$global:__bex=@{prompt=$function:prompt;read=$function:PSConsoleHostReadLine;ran=$false};",
+    "$global:__bex=@{prompt=$function:prompt;read=$function:PSConsoleHostReadLine;ran=$false;told=$false;",
+    "here={",
+    "$e=[string][char]27;$st=$e+'\\';$out=$e+']133;A;aid=SECRET'+$st;",
+    "$at=$ExecutionContext.SessionState.Path.CurrentLocation;",
+    "if($at.Provider.Name -eq 'FileSystem'){$out+=$e+']9;9;'+$at.ProviderPath+$st};",
+    "$out};",
+    "say={",
+    "if($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage'){[Console]::Write($args[0])}",
+    "else{Write-Host $args[0] -NoNewline}}};",
     "function global:prompt{",
     "$ok=$?;$code=$global:LASTEXITCODE;Set-StrictMode -Off;",
     "$e=[string][char]27;$st=$e+'\\';$out='';",
     "if($global:__bex.ran){",
     "$out+=$e+']133;D;'+$(if($ok){0}elseif($code){$code}else{1})+$st};",
-    "$global:__bex.ran=$true;",
-    "$out+=$e+']133;A'+$st;",
-    "$at=$ExecutionContext.SessionState.Path.CurrentLocation;",
-    "if($at.Provider.Name -eq 'FileSystem'){$out+=$e+']9;9;'+$at.ProviderPath+$st};",
+    "$global:__bex.ran=$true;$global:__bex.told=$true;",
+    "$out+=& $global:__bex.here;",
     "$global:LASTEXITCODE=$code;",
     "if(-not $ok){Write-Error 'x' -ErrorAction Ignore};",
     "$text=(& $global:__bex.prompt) -join ' ';",
     "$global:LASTEXITCODE=$code;",
     "$out+$text+$e+']133;B'+$st};",
     "if($global:__bex.read){function global:PSConsoleHostReadLine{",
+    "$ok=$?;Set-StrictMode -Off;",
+    "$e=[string][char]27;$st=$e+'\\';",
+    "if(-not $global:__bex.told){",
+    "& $global:__bex.say ($e+']133;D'+$st+(& $global:__bex.here)+$e+']133;B'+$st)};",
+    "$global:__bex.told=$false;",
+    "if(-not $ok){Write-Error 'x' -ErrorAction Ignore};",
     "$line=& $global:__bex.read;",
-    "[Console]::Write([char]27+']133;C'+[char]27+'\\');",
+    "& $global:__bex.say ($e+']133;C'+$st);",
     "$line}}",
 );
 
@@ -409,19 +430,19 @@ mod tests {
     #[test]
     fn cmd() {
         let mut launch = Launch::new(shell(ShellKind::Cmd), Some(local(r"C:\a b")));
-        let start = launch.start();
+        let start = launch.start("s3cret");
         assert_eq!(
             (line(&start), start.folder),
             (String::new(), launch.folder.clone())
         );
         launch.command = Some(r#"dir "C:\Program Files" & echo hi"#.into());
         assert_eq!(
-            line(&launch.start()),
+            line(&launch.start("")),
             r#" /s /c "dir "C:\Program Files" & echo hi""#
         );
         launch.folder = Some(local(r"\\srv\share\x"));
         launch.command = None;
-        let start = launch.start();
+        let start = launch.start("s3cret");
         assert_eq!(line(&start), r#" /s /k "pushd "\\srv\share\x"""#);
         assert_eq!((start.folder, start.lends_drive), (None, launch.folder));
     }
@@ -429,13 +450,14 @@ mod tests {
     #[test]
     fn powershell() {
         let mut launch = Launch::new(shell(ShellKind::PowerShell), Some(local(r"\\srv\share")));
-        let start = launch.start();
+        let start = launch.start("s3cret");
         assert!(line(&start).starts_with(" -NoLogo -NoExit -Command \"$global:__bex="));
         assert_eq!(start.folder, launch.folder);
         assert!(!POWERSHELL_PROMPT.contains('"'));
+        assert!(line(&start).contains("aid=s3cret") && !line(&start).contains("SECRET"));
         launch.command = Some("Write-Host \"a b\"".into());
         assert_eq!(
-            line(&launch.start()),
+            line(&launch.start("")),
             r#" -NoLogo -Command "Write-Host \"a b\"""#
         );
     }
@@ -447,15 +469,15 @@ mod tests {
             (git.program.as_str(), &git.kind),
             (r"C:\Program Files\Git\bin\bash.exe", &ShellKind::Other)
         );
-        assert_eq!(line(&Launch::new(git.clone(), None).start()), " -l -i");
+        assert_eq!(line(&Launch::new(git.clone(), None).start("")), " -l -i");
         assert_eq!(git.program_name(), "bash.exe");
         let dev = Shell::custom("Dev", r#"%comspec% /k "C:\vs\vars.bat""#);
         assert_eq!(dev.program, "%comspec%");
         let mine = Shell::custom("Mine", r"C:\tools\PWSH.EXE");
         assert_eq!(mine.kind, ShellKind::PowerShell);
-        assert!(line(&Launch::new(mine, None).start()).contains("-NoExit"));
+        assert!(line(&Launch::new(mine, None).start("")).contains("-NoExit"));
         let bare = Shell::custom("Bare", "powershell -NoProfile");
-        assert_eq!(line(&Launch::new(bare, None).start()), " -NoProfile");
+        assert_eq!(line(&Launch::new(bare, None).start("")), " -NoProfile");
     }
 
     #[test]
