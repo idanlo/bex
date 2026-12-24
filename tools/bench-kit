@@ -35,7 +35,8 @@ pe = struct.unpack_from('<I', data, 0x3c)[0]
 machine = struct.unpack_from('<H', data, pe + 4)[0]
 if machine != {'x64': 0x8664, 'arm64': 0xaa64}[sys.argv[2]]:
     sys.exit(f'bench-kit: bex.exe is not for {sys.argv[2]} (it says {machine:#x})')
-at = data.find(struct.pack('<I', 0xfeef04bd))
+# The signature and the version of the structure: the signature alone is also in code that looks for it.
+at = data.find(struct.pack('<II', 0xfeef04bd, 0x10000))
 if at < 0:
     sys.exit('bench-kit: bex.exe does not say its version')
 high, low = struct.unpack_from('<II', data, at + 8)
