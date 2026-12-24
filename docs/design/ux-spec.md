@@ -748,8 +748,8 @@ A tab, opened with "Settings" in See more or the palette. Every change applies a
 | | Ask before moving items to the Recycle Bin | Off | "Deleting permanently always asks." |
 | Startup | Open new tabs to | Home · This PC · A folder… · Same as current tab | |
 | | Reopen tabs from last time | On | |
-| | Open folders from other apps in Bex | Off | "File Explorer stays available with Win+E." |
-| | Open Bex with Win+E | Off | "Also the File Explorer button on the taskbar, not the one in Start. Turn this off before you delete bex.exe." |
+| | Open folders from other apps in Bex | Off | "File Explorer stays available in Start." |
+| | Open Bex with Win+E | Off | Off: "Also the File Explorer button on the taskbar. On a company PC, ask IT first: security software may report it." On: "Also the File Explorer button on the taskbar, not the one in Start. Turn this off before you delete bex.exe." |
 | Preview | Preview pane | Off | |
 | | Largest file to preview | 100 MB · 20 MB · 1 GB · No limit | |
 | | Preview Office files | On | |

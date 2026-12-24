@@ -74,9 +74,13 @@ fn explanation(opens: Option<&Opens>) -> SharedString {
             }
         )
         .into(),
-        None | Some(Opens::FileExplorer | Opens::ThisBex) => {
-            "Also the File Explorer button on the taskbar, not \
-            the one in Start. Turn this off before you delete bex.exe."
+        // Whoever turns it on has read no more than this line. An alert on a company PC must not be the first they hear.
+        None | Some(Opens::FileExplorer) => "Also the File Explorer button on the taskbar. On a \
+            company PC, ask IT first: security software may report it."
+            .into(),
+        Some(Opens::ThisBex) => {
+            "Also the File Explorer button on the taskbar, not the one in Start. \
+            Turn this off before you delete bex.exe."
                 .into()
         }
     }
@@ -106,6 +110,14 @@ mod tests {
         assert!(other.starts_with("Win+E opens another program now. "));
         let copy = explanation(Some(&Opens::OtherBex(r"D:\Bex\bex.exe".into())));
         assert!(copy.contains(r"another copy of Bex now: D:\Bex\bex.exe. "));
-        assert_eq!(explanation(None), explanation(Some(&Opens::ThisBex)));
+        assert_eq!(explanation(None), explanation(Some(&Opens::FileExplorer)));
+    }
+
+    #[test]
+    fn each_warning_comes_when_it_is_of_use() {
+        let off = explanation(Some(&Opens::FileExplorer));
+        assert!(off.contains("ask IT first"));
+        let on = explanation(Some(&Opens::ThisBex));
+        assert!(on.contains("before you delete bex.exe"));
     }
 }

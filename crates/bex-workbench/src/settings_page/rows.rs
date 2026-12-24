@@ -442,7 +442,7 @@ pub(super) fn rows_of(section: SettingsSection, cx: &App) -> Vec<SettingRow> {
             if obeyed("open_folders_from_other_apps") {
                 rows.push(switch(
                     row("otherapps", "Open folders from other apps in Bex")
-                        .explanation("File Explorer stays available with Win+E."),
+                        .explanation("File Explorer stays available in Start."),
                     settings.open_folders_from_other_apps,
                     |to| &mut to.open_folders_from_other_apps,
                 ));
