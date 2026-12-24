@@ -854,14 +854,16 @@ A tab, opened with "Settings" in See more or the palette. Every change applies a
 | Preview | Preview pane | Off | |
 | | Largest file to preview | 100 MB · 20 MB · 1 GB · No limit | |
 | | Preview Office files | On | |
-| S3 locations | The list, each with Edit… and Remove…, then Add S3 location… | | |
-| | A certificate Windows doesn't know | Remember it the first time, and stop if it changes · Ask me first · Refuse | For the one that is chosen: "Bex connects and tells you once. Nobody has checked that certificate, but a different one later is refused, unless the same authority renewed it." · "Bex connects to a new server after you have looked at its certificate and trusted it. What it remembered before still counts." · "Bex connects only if Windows accepts the certificate, or a file you chose for the location does. What was trusted before doesn't count." |
+| S3 locations | A certificate Windows doesn't know | Remember it the first time, and stop if it changes · Ask me first · Refuse | For the one that is chosen: "Bex connects and tells you once. Nobody has checked that certificate, but a different one later is refused, unless the same authority renewed it." · "Bex connects to a new server after you have looked at its certificate and trusted it. What it remembered before still counts." · "Bex connects only if Windows accepts the certificate, or a file you chose for the location does. What was trusted before doesn't count." |
 | | Fetch a missing issuer certificate | On | On: "If a server leaves it out, Bex asks for it over http at the address in the server's own certificate, once for each certificate." Off: "Nothing is fetched until you press the button for it." |
+| | The list, each with Edit… and Remove…, then Add S3 location… | | |
 | Terminal | Default shell | PowerShell, then the others found | |
 | | Text size | 13 | |
 | | Warn before pasting several lines | On | |
-| About | Version, "Check for updates", "Copy diagnostic info" | | |
+| About | Version, "Check for updates", "Copy diagnostic info", which says "Diagnostic info copied" until the page is left | | |
 | | Open-source software in Bex | "Open-source licences" opens the text in the program for text files | |
+
+A box with choices is as wide as its longest one, and at least 176. If that leaves less than 320 for the name and the sentence, the box goes below them. So no choice is ever cut off while there is room.
 
 "File name extensions" is on, unlike in Windows, because hiding them helps malware look like documents.
 
@@ -1074,7 +1076,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `settings.hiddenpins.show` | "Show again" | `Button` | Button |
 | `settings.extensions`, `.hidden`, `.foldersizes`, `.confirmdelete`, `.restore`, `.wine` | The setting's name | `Switch`, toggled | Button |
 | `settings.tabs.top`, `settings.tabs.side` | "Along the top", "Down the side" | `RadioButton` | RadioButton |
-| `settings.copydiagnostics`, `.licences` | "Copy diagnostic info", "Open-source licences" | `Button` | Button |
+| `settings.copydiagnostics`, `.licences` | "Copy diagnostic info" or "Diagnostic info copied", "Open-source licences" | `Button` | Button |
 
 Notes for building it:
 

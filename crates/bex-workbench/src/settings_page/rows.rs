@@ -137,6 +137,8 @@ pub(super) struct RowButton {
     pub(super) id: SharedString,
     pub(super) name: SharedString,
     pub(super) press: DoIt,
+    /// Its name after it was pressed, for one that does something nobody would see.
+    pub(super) done: Option<SharedString>,
 }
 
 impl SettingRow {
@@ -192,10 +194,21 @@ impl SettingRow {
             id: id.into(),
             name: name.into(),
             press: Rc::new(press),
+            done: None,
         };
         match &mut self.control {
             Control::Buttons(buttons) => buttons.push(button),
             _ => self.control = Control::Buttons(vec![button]),
+        }
+        self
+    }
+
+    /// What the last button says once it was pressed, if nothing else shows that it did something: "Details copied".
+    pub fn then_says(mut self, done: impl Into<SharedString>) -> Self {
+        if let Control::Buttons(buttons) = &mut self.control
+            && let Some(button) = buttons.last_mut()
+        {
+            button.done = Some(done.into());
         }
         self
     }
@@ -502,11 +515,9 @@ pub(super) fn rows_of(section: SettingsSection, cx: &App) -> Vec<SettingRow> {
             rows
         }
         SettingsSection::About => vec![
-            SettingRow::new("version", format!("Bex {}", env!("CARGO_PKG_VERSION"))).button(
-                "copydiagnostics",
-                "Copy diagnostic info",
-                copy_diagnostics,
-            ),
+            SettingRow::new("version", format!("Bex {}", env!("CARGO_PKG_VERSION")))
+                .button("copydiagnostics", "Copy diagnostic info", copy_diagnostics)
+                .then_says("Diagnostic info copied"),
         ],
         _ => Vec::new(),
     };

@@ -197,40 +197,14 @@ const CERTIFICATES: [(UnknownCertificate, &str); 3] = [
     (UnknownCertificate::Refuse, "Refuse"),
 ];
 
-/// The saved S3 locations, each with "Edit" and "Remove", and "Add S3 location" below them.
+/// What is decided for every location, which has to be in sight however many there are. Then the saved ones, each with
+/// "Edit" and "Remove", and "Add S3 location" below them.
 fn s3_rows(cx: &App) -> Vec<SettingRow> {
-    let saved = bex_s3_ui::places(cx).read(cx).connections();
-    let mut rows: Vec<_> = saved
-        .connections
-        .iter()
-        .map(|connection| {
-            let id = connection.id.clone();
-            let (edited, removed) = (connection.conn_id(), connection.conn_id());
-            SettingRow::new(format!("s3:{id}"), connection.name.clone())
-                .explanation(match &connection.endpoint {
-                    Some(server) => format!("{} on {server}", connection.location()),
-                    None => connection.location().to_string(),
-                })
-                .button(
-                    format!("s3.edit:{id}"),
-                    "Edit\u{2026}",
-                    move |window, cx| {
-                        bex_s3_ui::edit_location(&edited, window, cx);
-                    },
-                )
-                .button(
-                    format!("s3.remove:{id}"),
-                    "Remove\u{2026}",
-                    move |window, cx| {
-                        bex_s3_ui::remove_location(&removed, window, cx);
-                    },
-                )
-        })
-        .collect();
     let settings = AppSettings::get(cx);
     let choice = CERTIFICATES
         .iter()
         .position(|(choice, _)| *choice == settings.unknown_certificate);
+    let mut rows = Vec::with_capacity(16);
     rows.push(
         SettingRow::new(
             "s3.certificates",
@@ -268,6 +242,30 @@ fn s3_rows(cx: &App) -> Vec<SettingRow> {
                 AppSettings::update(cx, |to| to.fetch_certificates = on);
             }),
     );
+    let saved = bex_s3_ui::places(cx).read(cx).connections();
+    rows.extend(saved.connections.iter().map(|connection| {
+        let id = connection.id.clone();
+        let (edited, removed) = (connection.conn_id(), connection.conn_id());
+        SettingRow::new(format!("s3:{id}"), connection.name.clone())
+            .explanation(match &connection.endpoint {
+                Some(server) => format!("{} on {server}", connection.location()),
+                None => connection.location().to_string(),
+            })
+            .button(
+                format!("s3.edit:{id}"),
+                "Edit\u{2026}",
+                move |window, cx| {
+                    bex_s3_ui::edit_location(&edited, window, cx);
+                },
+            )
+            .button(
+                format!("s3.remove:{id}"),
+                "Remove\u{2026}",
+                move |window, cx| {
+                    bex_s3_ui::remove_location(&removed, window, cx);
+                },
+            )
+    }));
     rows.push(
         SettingRow::new("s3.new", "Folders on S3 servers, beside the drives").button(
             "s3.add",

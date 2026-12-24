@@ -19,6 +19,12 @@ impl Fixture {
         self.cx.update(|_, cx| AppSettings::get(cx))
     }
 
+    /// Another text on a button makes it another width.
+    fn width(&mut self, id: &'static str) -> Pixels {
+        let bounds = self.cx.debug_bounds(id).expect("it is drawn");
+        bounds.size.width
+    }
+
     /// The text on the rows of the palette.
     fn rows(&mut self) -> usize {
         const IDS: [&str; 4] = [
@@ -44,6 +50,73 @@ fn settings_open_once_and_fill_the_window(cx: &mut TestAppContext) {
     fixture.run("settings.open");
     assert_eq!(fixture.titles(), ["a", "Settings", "b"]);
     assert_eq!(fixture.active(), 1);
+}
+
+/// A choice that is cut off can't be told from another one that begins the same.
+#[gpui::test]
+fn a_box_is_as_wide_as_its_longest_choice(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    fixture.cx.update(|_, cx| {
+        register_settings_rows(
+            SettingsSection::Appearance,
+            |_| {
+                let row = |id, long| {
+                    SettingRow::new(id, "A name")
+                        .explanation("A sentence that has to stay readable. ".repeat(4))
+                        .choice(["Short", long], 0, |_, _, _| {})
+                };
+                vec![
+                    row("few", "Some more words than usual"),
+                    row(
+                        "many",
+                        "So many words that the box can't be beside them, however wide the window is made",
+                    ),
+                ]
+            },
+            cx,
+        );
+    });
+    fixture.run("settings.open");
+    let mut at = |id| fixture.cx.debug_bounds(id).expect("a box");
+    let (short, height) = (at("settings.background"), at("settings.rowheight"));
+    let (few, many) = (at("settings.few"), at("settings.many"));
+    assert_eq!(short.left(), height.left(), "short ones line up");
+    assert_eq!(short.size.width, px(176.));
+    assert_eq!(few.right(), short.right());
+    assert!(few.left() < short.left(), "{few:?}");
+    assert!(many.size.width > px(400.), "{many:?}");
+    assert!(many.left() < few.left() && many.right() <= short.right());
+    assert!(many.size.height == few.size.height);
+
+    fixture.cx.simulate_resize(size(px(500.), px(900.)));
+    fixture.settle();
+    let mut at = |id| fixture.cx.debug_bounds(id).expect("a box");
+    let page = at("settings.page");
+    for id in ["settings.theme", "settings.few", "settings.many"] {
+        let field = at(id);
+        assert!(
+            field.left() > page.left() && field.right() < page.right(),
+            "{id}: {field:?} in {page:?}"
+        );
+    }
+}
+
+/// Nobody sees the clipboard, so the button says that something is there.
+#[gpui::test]
+fn copying_the_diagnostics_shows(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    fixture.run("settings.open");
+    fixture.click("settings.nav:about");
+    let before = fixture.width("settings.copydiagnostics");
+    fixture.click("settings.copydiagnostics");
+    let copied = (fixture.cx).update(|_, cx| cx.read_clipboard(gpui::ClipboardKind::Standard));
+    let copied = copied.and_then(|item| item.text()).unwrap_or_default();
+    assert!(copied.starts_with("Bex "), "{copied}");
+    assert_ne!(fixture.width("settings.copydiagnostics"), before);
+    // The next time it is about another copy.
+    fixture.keys("ctrl-1");
+    fixture.run("settings.open");
+    assert_eq!(fixture.width("settings.copydiagnostics"), before);
 }
 
 #[gpui::test]
