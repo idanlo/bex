@@ -43,7 +43,7 @@ use bex_settings::{Connections, DataFolder, FolderViews, Store, logger, perf};
 use bex_ui::{Theme, ThemeChoice, gallery::Gallery};
 use bex_workbench::{
     LaunchRequest, OpenIn, OverlayStack, SavedFiles, ShellLayout, for_this_run, init_addresses,
-    init_saved, open_launched, open_session,
+    init_saved, open_launched, open_session, show_last_window,
 };
 use futures::{
     StreamExt as _,
@@ -286,19 +286,27 @@ fn open_for_others(listener: Listener, first: Task<()>, cx: &mut App) {
         first.await;
         loop {
             // Whoever pressed again before there was anything to see wanted one window, and has it now.
-            let mut next = None;
+            let (mut next, mut again) = (None, false);
             while let Ok(launch) = launches.try_recv() {
                 if !launch.open.is_empty() {
                     next = Some(launch);
                     break;
                 }
+                again = true;
             }
             let launch = match next {
                 Some(launch) => launch,
-                None => match launches.next().await {
-                    Some(launch) => launch,
-                    None => break,
-                },
+                None => {
+                    if again {
+                        // The key press took the right to the front from the window that was just opened. The process
+                        // that it started has given it back.
+                        cx.update(show_last_window);
+                    }
+                    match launches.next().await {
+                        Some(launch) => launch,
+                        None => break,
+                    }
+                }
             };
             cx.update(|cx| open_launched(launch, cx)).await;
         }

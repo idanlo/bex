@@ -75,8 +75,8 @@ fn explanation(opens: Option<&Opens>) -> SharedString {
         )
         .into(),
         None | Some(Opens::FileExplorer | Opens::ThisBex) => {
-            "The File Explorer button on the taskbar opens Bex too. \
-            File Explorer stays in Start. Turn this off before you delete bex.exe."
+            "Also the File Explorer button on the taskbar, not \
+            the one in Start. Turn this off before you delete bex.exe."
                 .into()
         }
     }

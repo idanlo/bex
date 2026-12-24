@@ -747,7 +747,7 @@ A tab, opened with "Settings" in See more or the palette. Every change applies a
 | Startup | Open new tabs to | Home · This PC · A folder… · Same as current tab | |
 | | Reopen tabs from last time | On | |
 | | Open folders from other apps in Bex | Off | "File Explorer stays available with Win+E." |
-| | Open Bex with Win+E | Off | "The File Explorer button on the taskbar opens Bex too. File Explorer stays in Start. Turn this off before you delete bex.exe." |
+| | Open Bex with Win+E | Off | "Also the File Explorer button on the taskbar, not the one in Start. Turn this off before you delete bex.exe." |
 | Preview | Preview pane | Off | |
 | | Largest file to preview | 100 MB · 20 MB · 1 GB · No limit | |
 | | Preview Office files | On | |

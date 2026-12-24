@@ -476,6 +476,15 @@ pub fn open_launched(launch: LaunchRequest, cx: &mut App) -> Task<()> {
     })
 }
 
+/// Brings the window that was used last to the front, with the keyboard in it.
+pub fn show_last_window(cx: &mut App) {
+    if let Some(window) = last_in_front(cx) {
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .ok();
+    }
+}
+
 /// The tabs for the places on the command line. What comes from there is only ever opened as a place, never run.
 fn find_places(launch: LaunchRequest, patience: Duration, cx: &mut App) -> Task<Vec<TabRequest>> {
     let base = launch

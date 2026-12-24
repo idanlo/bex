@@ -206,7 +206,7 @@ pub use registry::{
     register_preview, register_status_item, register_tab_kind, set_default_tab, take_dropped_paths,
 };
 pub use saved::{AppSettings, AppState, SavedFiles, for_this_run, init_saved};
-pub use session::{LaunchRequest, open_launched, open_session};
+pub use session::{LaunchRequest, open_launched, open_session, show_last_window};
 pub use settings_page::{
     SettingRow, SettingsSection, Shell, register_settings_rows, set_shells, setting_is_obeyed,
     settings_rows_changed,
