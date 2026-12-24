@@ -823,8 +823,8 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | **Navigation pane** | | | |
 | `nav` | "Navigation pane" | `Tree` | Tree |
 | `nav.home` | "Home" | `TreeItem`, selected | TreeItem |
-| `nav.scrollbar` | "Vertical scroll bar" | `ScrollBar` | ScrollBar |
-| `nav.splitter`, `tabs.splitter`, `preview.splitter` | "Resize navigation pane", and so on. Value: the width | `Splitter` | Thumb |
+| `nav.scrollbar` | "Vertical scroll bar", only while there is something to scroll | `ScrollBar` | ScrollBar |
+| `nav.splitter`, `tabs.splitter`, `preview.splitter` | "Resize navigation pane", and so on. Value: the width | `Splitter` | Separator |
 | `nav.pinned`, `nav.thispc`, `nav.s3`, `nav.network` | "Pinned", "This PC", "S3", "Network" | `TreeItem`, expanded | TreeItem |
 | `nav.pinned:Downloads` | "Downloads" | `TreeItem`, selected | TreeItem |
 | `nav.drive:C` | "Local Disk (C:)". Description: "71 GB free of 476 GB, 85% used" | `TreeItem`, selected, expanded | TreeItem |

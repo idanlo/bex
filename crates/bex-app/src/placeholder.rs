@@ -552,7 +552,12 @@ impl TabItem for PlaceholderTab {
     }
 
     fn selection(&self, _: &App) -> TabSelection {
-        let item = self.place().location().and_then(|folder| {
+        // On Home, which is no folder itself, the files are somewhere else.
+        let folder = self
+            .place()
+            .location()
+            .or_else(|| PLACES.last()?.location());
+        let item = folder.and_then(|folder| {
             let mut entry = Entry::new(FILE, Kind::File);
             entry.size = FILE_SIZE;
             Some(SelectedItem {
