@@ -1,6 +1,6 @@
 //! Where the person is, as one button for each folder on the way.
 
-use std::ops::Range;
+use std::{cell::OnceCell, ops::Range};
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, EventEmitter, FocusHandle, Focusable,
@@ -109,6 +109,8 @@ pub struct BreadcrumbBar {
     open_menu: Option<BreadcrumbMenu>,
     /// The crumb with the keyboard, for the menus it opens.
     current: BoundsProbe,
+    /// Around the bar. It takes the keyboard as long as there are no crumbs on the screen, and hands it on to them.
+    around: OnceCell<FocusHandle>,
 }
 
 impl EventEmitter<BreadcrumbEvent> for BreadcrumbBar {}
@@ -131,7 +133,12 @@ impl BreadcrumbBar {
             roving: Roving::new(),
             open_menu: None,
             current: BoundsProbe::new(),
+            around: OnceCell::new(),
         }
+    }
+
+    fn around(&self, cx: &App) -> &FocusHandle {
+        self.around.get_or_init(|| cx.focus_handle())
     }
 
     /// The folders from the outermost to the one the person is in.
@@ -371,6 +378,13 @@ impl BreadcrumbBar {
         if let Some(last) = self.crumbs.len().checked_sub(1) {
             self.roving
                 .rest_on(&self.part_id(Part::Crumb(last)), window);
+            if self.around(cx).is_focused(window) {
+                let this = cx.weak_entity();
+                window.defer(cx, move |window, cx| {
+                    this.update(cx, |this, cx| this.roving.focus(window, cx))
+                        .ok();
+                });
+            }
         }
 
         let hidden = shown.start;
@@ -449,7 +463,7 @@ impl Focusable for BreadcrumbBar {
         self.roving
             .current()
             .and_then(|current| self.roving.handle(current))
-            .unwrap_or_else(|| cx.focus_handle())
+            .unwrap_or_else(|| self.around(cx).clone())
     }
 }
 
@@ -459,6 +473,7 @@ impl Render for BreadcrumbBar {
         let this = cx.weak_entity();
         div()
             .control(self.id.clone(), Role::Group, "Address")
+            .track_focus(self.around(cx))
             .flex()
             .items_center()
             .size_full()
@@ -516,6 +531,35 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().h(px(32.)).w_full().child(self.bar.clone())
         }
+    }
+
+    #[gpui::test]
+    fn it_can_have_the_keyboard_before_it_is_drawn(cx: &mut TestAppContext) {
+        cx.update(|cx| Theme::init(ThemeChoice::Light, cx));
+        let window = cx.add_window(|window, cx| {
+            let bar = cx.new(|cx| {
+                let mut bar = BreadcrumbBar::new("path");
+                bar.set_crumbs(["This PC", "Users"].map(Breadcrumb::new).to_vec(), cx);
+                bar
+            });
+            let handle = bar.focus_handle(cx);
+            window.focus(&handle, cx);
+            Host { bar }
+        });
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_resize(size(px(600.), px(100.)));
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.platform_window().simulate_scheduled_frame();
+        }
+        let on = window.update(&mut cx, |host, window, cx| {
+            host.bar.read(cx).roving.focused_id(window)
+        });
+        assert_eq!(
+            on.expect("the window is open").as_deref(),
+            Some("path.crumb:1")
+        );
     }
 
     #[gpui::test]
