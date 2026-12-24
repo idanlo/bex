@@ -1,0 +1,344 @@
+//! What the list says when it has no rows to show, and the texts of the status bar (ux-spec.md, sections 19 and 20).
+
+use bex_core::{
+    Location,
+    dir::LoadState,
+    error::{Error, ErrorKind, Reason},
+};
+use bex_platform::KnownFolder;
+use bex_ui::{ActiveTheme as _, Button, ControlExt as _, TypeExt as _, metrics};
+use bex_workbench::AppSettings;
+use gpui::{
+    AnyElement, App, ClipboardItem, Context, IntoElement, ParentElement as _, Role, SharedString,
+    Styled as _, Window, div,
+};
+
+use crate::{
+    elsewhere,
+    listing::Listing,
+    shared::Shared,
+    tab::{FilesTab, Slow},
+};
+
+/// What a button below a message does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Answer {
+    TryAgain,
+    Stop,
+    ShowHidden,
+    GoToDownloads,
+    GoHome,
+    CopyDetails,
+    /// A button of [`crate::elsewhere::Trouble`], with its number.
+    Elsewhere(&'static str, usize),
+}
+
+impl Answer {
+    fn text(self) -> &'static str {
+        match self {
+            Self::TryAgain => "Try again",
+            Self::Stop => "Stop",
+            Self::ShowHidden => "Show hidden items",
+            Self::GoToDownloads => "Go to Downloads",
+            Self::GoHome => "Go home",
+            Self::CopyDetails => "Copy details",
+            Self::Elsewhere(name, _) => name,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Message {
+    pub text: String,
+    pub more: Option<String>,
+    pub answers: Vec<Answer>,
+}
+
+impl Message {
+    fn new(text: impl Into<String>, answers: &[Answer]) -> Self {
+        Self {
+            text: text.into(),
+            more: None,
+            answers: answers.to_vec(),
+        }
+    }
+}
+
+/// What to say instead of rows. `None` while there are rows, or while they may still come.
+pub(crate) fn message(
+    listing: &Listing,
+    slow: Slow,
+    search: Option<&str>,
+    cx: &App,
+) -> Option<Message> {
+    let snapshot = &listing.snapshot;
+    match snapshot.state() {
+        LoadState::Failed(error) => {
+            let at = listing.location();
+            let theirs = elsewhere::of(at, cx).and_then(|e| e.trouble(error, at, cx));
+            return Some(theirs.map_or_else(|| failed(at, error), their_words));
+        }
+        LoadState::Loading if snapshot.is_empty() && slow == Slow::Text => {
+            let what = waits_for(listing.location());
+            return Some(Message::new(
+                format!("Still waiting for {what}\u{2026}"),
+                &[Answer::Stop],
+            ));
+        }
+        LoadState::Loading => return None,
+        LoadState::Stopped if snapshot.is_empty() => {
+            return Some(Message::new("Loading was stopped.", &[Answer::TryAgain]));
+        }
+        _ => {}
+    }
+    if !snapshot.is_empty() {
+        return None;
+    }
+    if let Some(search) = search {
+        return Some(Message::new(
+            format!("No items match \u{201C}{}\u{201D}.", search.trim()),
+            &[],
+        ));
+    }
+    Some(match snapshot.hidden() {
+        0 => Message::new("This folder is empty.", &[]),
+        1 => Message::new("This folder has 1 hidden item.", &[Answer::ShowHidden]),
+        hidden => Message::new(
+            format!("This folder has {hidden} hidden items."),
+            &[Answer::ShowHidden],
+        ),
+    })
+}
+
+fn their_words(trouble: elsewhere::Trouble) -> Message {
+    let buttons = trouble.buttons.into_iter().enumerate();
+    let answers: Vec<_> = buttons
+        .map(|(index, name)| Answer::Elsewhere(name, index))
+        .collect();
+    Message::new(trouble.text, &answers)
+}
+
+/// The server, the drive or the folder that takes so long.
+fn waits_for(location: &Location) -> String {
+    match location.local() {
+        Some(path) => match path.server() {
+            Some(server) => format!(r"\\{}", server.display()),
+            None => path.root().display().into_owned(),
+        },
+        None => location.title(),
+    }
+}
+
+fn failed(location: &Location, error: &Error) -> Message {
+    let name = location.title();
+    let on_server = location.local().is_some_and(|path| path.is_unc());
+    match (error.kind(), error.reason()) {
+        (_, Some(Reason::NoDisk)) => {
+            let drive = location.local().map_or(name, |path| {
+                path.root().display().trim_end_matches('\\').to_owned()
+            });
+            Message::new(
+                format!("There's no disk in drive ({drive})."),
+                &[Answer::TryAgain],
+            )
+        }
+        (_, Some(Reason::Locked)) => {
+            Message::new(format!("{name} is locked."), &[Answer::TryAgain])
+        }
+        (_, Some(Reason::Damaged)) => Message::new(
+            "Windows can't read this folder. The drive may be damaged.",
+            &[Answer::TryAgain],
+        ),
+        (_, Some(Reason::NeedsPassword | Reason::WrongPassword)) => Message::new(
+            format!("\u{201C}{name}\u{201D} is locked with a password."),
+            &[],
+        ),
+        (ErrorKind::NotFound, _) => Message {
+            more: Some("It may have been moved, renamed or deleted.".into()),
+            ..Message::new(
+                format!("\u{201C}{name}\u{201D} isn't here any more."),
+                &[Answer::GoToDownloads, Answer::TryAgain],
+            )
+        },
+        (ErrorKind::AccessDenied, _) => {
+            Message::new("You don't have permission to open this folder.", &[])
+        }
+        (ErrorKind::Offline, _) if on_server => Message {
+            more: Some("Check the network or VPN.".into()),
+            ..Message::new(
+                format!("Can't reach {}.", waits_for(location)),
+                &[Answer::TryAgain],
+            )
+        },
+        (ErrorKind::Offline, _) => Message::new(
+            format!("Can't reach {name}."),
+            &[Answer::TryAgain, Answer::GoHome],
+        ),
+        (ErrorKind::Auth, _) => Message::new(
+            format!("{} needs a user name and password.", waits_for(location)),
+            &[Answer::TryAgain],
+        ),
+        _ => Message {
+            more: Some(details(error)),
+            ..Message::new(
+                "Something went wrong opening this folder.",
+                &[Answer::TryAgain, Answer::CopyDetails],
+            )
+        },
+    }
+}
+
+/// The system's own words and the code, for somebody who can do something with them.
+pub(crate) fn details(error: &Error) -> String {
+    error.to_string()
+}
+
+impl FilesTab {
+    pub(crate) fn render_message(&self, message: Message, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let colors = theme.colors;
+        let spoken: SharedString = match &message.more {
+            Some(more) => format!("{} {more}", message.text).into(),
+            None => message.text.clone().into(),
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .p(metrics::SPACE_XL)
+            .gap(metrics::SPACE_XS)
+            .type_body(&theme.fonts)
+            .text_color(colors.text_fill_color_primary)
+            .child(
+                div()
+                    .control("files.message", Role::Label, spoken)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(metrics::SPACE_XS)
+                    .child(div().text_center().child(message.text))
+                    .children(message.more.map(|more| {
+                        div()
+                            .text_center()
+                            .text_color(colors.text_fill_color_secondary)
+                            .child(more)
+                    })),
+            )
+            .children((!message.answers.is_empty()).then(|| {
+                div()
+                    .mt(metrics::SPACE_M)
+                    .flex()
+                    .gap(metrics::SPACE_S)
+                    .children(
+                        message
+                            .answers
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, answer)| {
+                                let press =
+                                    cx.listener(move |tab, _: &bex_ui::Press, window, cx| {
+                                        tab.answer_message(answer, window, cx);
+                                    });
+                                Button::new(format!("files.message.action:{index}"), answer.text())
+                                    .on_press(press)
+                            }),
+                    )
+            }))
+            .into_any_element()
+    }
+
+    pub(crate) fn answer_message(
+        &mut self,
+        answer: Answer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match answer {
+            Answer::Elsewhere(_, button) => {
+                let at = self.place().clone();
+                let (Some(elsewhere), Some(error)) = (elsewhere::of(&at, cx), self.failure())
+                else {
+                    return;
+                };
+                let tab = cx.weak_entity();
+                // A dialog looks at the current tab, which is being changed right now.
+                window.defer(cx, move |window, cx| {
+                    if !elsewhere.answer(button, &error, &at, window, cx) {
+                        tab.update(cx, |tab, cx| tab.try_again(cx)).ok();
+                    }
+                });
+            }
+            Answer::TryAgain => self.try_again(cx),
+            Answer::Stop => _ = self.stop_loading(cx),
+            Answer::ShowHidden => {
+                AppSettings::update(cx, |settings| settings.show_hidden = true);
+            }
+            Answer::GoToDownloads => {
+                let places = Shared::of(cx).places.read(cx);
+                let downloads = places.known(KnownFolder::Downloads).cloned();
+                self.go(downloads.map_or(Location::Home, Location::Local), None, cx);
+            }
+            Answer::GoHome => self.go(Location::Home, None, cx),
+            Answer::CopyDetails => {
+                if let Some(listing) = &self.listing
+                    && let LoadState::Failed(error) = listing.snapshot.state()
+                {
+                    let text = format!("{}\n{}", listing.location(), details(error));
+                    cx.write_clipboard(
+                        gpui::ClipboardKind::Standard,
+                        ClipboardItem::new_string(text),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// "26 items, 2 hidden" and "3 items selected, 1.86 GB".
+pub(crate) fn status(listing: &Listing, searching: bool, cx: &App) -> Vec<SharedString> {
+    let format = &Shared::of(cx).services.platform.format;
+    let snapshot = &listing.snapshot;
+    let items = |count: usize| match count {
+        1 => "1 item".to_owned(),
+        count => format!("{} items", format.number(count as u64)),
+    };
+    let mut count = if searching {
+        match snapshot.len() {
+            1 => "1 result".to_owned(),
+            results => format!("{} results", format.number(results as u64)),
+        }
+    } else {
+        items(snapshot.len())
+    };
+    match snapshot.state() {
+        LoadState::Failed(_) => return Vec::new(),
+        LoadState::Loading if snapshot.is_empty() => return Vec::new(),
+        LoadState::Loading => count.push_str(", loading\u{2026}"),
+        LoadState::Partial => count = format!("First {count}, more when you scroll"),
+        _ if snapshot.hidden() > 0 && !searching => {
+            count = format!(
+                "{count}, {} hidden",
+                format.number(snapshot.hidden() as u64)
+            );
+        }
+        _ => {}
+    }
+    let mut texts = vec![count.into()];
+    if !listing.selection.is_empty() {
+        let summary = listing.selection.summary(snapshot);
+        let selected = summary.files + summary.folders;
+        let mut text = format!("{} selected", items(selected));
+        // Folders that nobody has counted say nothing about a size, unless files add up to something.
+        if summary.files > 0 || (summary.complete && summary.bytes > 0) {
+            text = format!("{text}, {}", format.size(summary.bytes));
+            if !summary.complete {
+                text.push('+');
+            }
+        }
+        texts.push(text.into());
+    }
+    texts
+}

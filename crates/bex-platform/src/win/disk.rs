@@ -44,7 +44,7 @@ use windows::{
     core::PWSTR,
 };
 
-use super::{error, pcwstr, places};
+use super::{error, file_ops, pcwstr, places};
 use crate::{
     DriveKind,
     listing::{self, Class, Facts},
@@ -54,8 +54,6 @@ use crate::{
 ///
 /// One value serves one drive or share, because [`caps`](Backend::caps) depends on it. Make them with
 /// [`register_disks`](crate::register_disks).
-///
-/// Deleting, renaming, writing and copying answer `Unsupported` so far.
 pub struct LocalBackend {
     root: LocalPath,
     /// This share refused to give file ids once, and is not asked again.
@@ -358,7 +356,11 @@ fn path(at: &Location) -> Result<&LocalPath> {
 }
 
 /// Opens a file or folder. `flags` decides whether a link is followed.
-fn open(path: &LocalPath, access: u32, flags: FILE_FLAGS_AND_ATTRIBUTES) -> Result<OwnedHandle> {
+pub fn open(
+    path: &LocalPath,
+    access: u32,
+    flags: FILE_FLAGS_AND_ATTRIBUTES,
+) -> Result<OwnedHandle> {
     let path = path.to_win32();
     // Without BACKUP_SEMANTICS folders can't be opened.
     let flags = flags | FILE_FLAG_BACKUP_SEMANTICS;
@@ -413,17 +415,25 @@ fn ask<const N: usize>(file: &OwnedHandle, class: FILE_INFO_BY_HANDLE_CLASS) -> 
 }
 
 /// Attributes and reparse tag.
-fn attributes(file: &OwnedHandle) -> Result<(u32, u32)> {
+pub fn attributes(file: &OwnedHandle) -> Result<(u32, u32)> {
     type Info = FILE_ATTRIBUTE_TAG_INFO;
-    let answer = ask::<{ size_of::<Info>() }>(file, FileAttributeTagInfo)?;
-    Ok((
-        answer.u32(offset_of!(Info, FileAttributes)),
-        answer.u32(offset_of!(Info, ReparseTag)),
-    ))
+    match ask::<{ size_of::<Info>() }>(file, FileAttributeTagInfo) {
+        Ok(answer) => Ok((
+            answer.u32(offset_of!(Info, FileAttributes)),
+            answer.u32(offset_of!(Info, ReparseTag)),
+        )),
+        // FAT has no links, and calls a question about them invalid.
+        Err(e) if e.code() == Some(ERROR_INVALID_PARAMETER.0) => {
+            type Basic = FILE_BASIC_INFO;
+            let basic = ask::<{ size_of::<Basic>() }>(file, FileBasicInfo)?;
+            Ok((basic.u32(offset_of!(Basic, FileAttributes)), 0))
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Serial number of the volume, and the id of the file on it.
-fn id(file: &OwnedHandle) -> Result<(u64, FileId)> {
+pub fn id(file: &OwnedHandle) -> Result<(u64, FileId)> {
     type Info = FILE_ID_INFO;
     let answer = ask::<{ size_of::<Info>() }>(file, FileIdInfo)?;
     let mut id = [0; 16];
@@ -632,8 +642,9 @@ impl Backend for LocalBackend {
         Ok(Box::new(file.take(range.end.saturating_sub(range.start))))
     }
 
-    fn open_write(&self, _: &Location, _: &WriteOpts) -> Result<Box<dyn Sink + '_>> {
-        Err(Error::unsupported())
+    fn open_write(&self, at: &Location, options: &WriteOpts) -> Result<Box<dyn Sink + '_>> {
+        let sink = file_ops::FileSink::create(path(at)?, options).map_err(|e| e.at(at))?;
+        Ok(Box::new(sink))
     }
 
     fn create_dir(&self, at: &Location) -> Result<()> {
@@ -644,22 +655,85 @@ impl Backend for LocalBackend {
         change(path(at)?, meta).map_err(|e| e.at(at))
     }
 
-    fn delete(&self, _: &Location) -> Result<()> {
-        Err(Error::unsupported())
+    fn delete(&self, at: &Location) -> Result<()> {
+        file_ops::delete(path(at)?, false).map_err(|e| e.at(at))
     }
 
     fn delete_many(
         &self,
-        _: &[Location],
-        _: &Cancel,
-        _: &mut dyn FnMut(u64, &Location) -> ControlFlow<()>,
+        items: &[Location],
+        cancel: &Cancel,
+        progress: &mut dyn FnMut(u64, &Location) -> ControlFlow<()>,
     ) -> Result<Vec<(Location, Error)>> {
-        Err(Error::unsupported())
+        let mut failed = Vec::new();
+        for item in items {
+            self.delete_tree(item, None, cancel, progress, &mut failed)?;
+        }
+        Ok(failed)
+    }
+
+    fn rename(&self, from: &Location, to: &Location, replace: bool) -> Result<()> {
+        file_ops::rename(path(from)?, path(to)?, replace).map_err(|e| e.at(from))
+    }
+}
+
+impl LocalBackend {
+    /// Deletes an item with everything in it, but not what links in it lead to. `known` is its entry from a listing.
+    fn delete_tree(
+        &self,
+        at: &Location,
+        known: Option<&Entry>,
+        cancel: &Cancel,
+        progress: &mut dyn FnMut(u64, &Location) -> ControlFlow<()>,
+        failed: &mut Vec<(Location, Error)>,
+    ) -> Result<()> {
+        cancel.check()?;
+        let is_folder = match known {
+            Some(entry) => Ok(entry.kind.is_container() && !entry.attrs.is_link()),
+            None => self
+                .stat(at)
+                .map(|entry| entry.kind.is_container() && !entry.attrs.is_link()),
+        };
+        let before = failed.len();
+        let result = is_folder.and_then(|is_folder| {
+            if is_folder {
+                let mut all = Vec::new();
+                self.list(at, cancel, &mut |batch| {
+                    all.extend(batch);
+                    ControlFlow::Continue(())
+                })?;
+                for entry in &all {
+                    match at.child(&entry.name, entry.kind) {
+                        Some(child) => {
+                            self.delete_tree(&child, Some(entry), cancel, progress, failed)?;
+                        }
+                        None => failed.push((at.clone(), Error::from(ErrorKind::Other))),
+                    }
+                }
+            }
+            // With something left in it, it can't go, and the reason is known already.
+            if failed.len() > before {
+                return Ok(());
+            }
+            file_ops::delete(path(at)?, false).map_err(|e| e.at(at))?;
+            match progress(1, at) {
+                ControlFlow::Continue(()) => Ok(()),
+                ControlFlow::Break(()) => Err(Error::cancelled()),
+            }
+        });
+        match result {
+            Err(e) if e.is_cancelled() => Err(e),
+            Err(e) => {
+                failed.push((at.clone(), e));
+                Ok(())
+            }
+            Ok(()) => Ok(()),
+        }
     }
 }
 
 /// Sets times and attributes in one step, of the item itself if it is a link.
-fn change(path: &LocalPath, meta: &Meta) -> Result<()> {
+pub fn change(path: &LocalPath, meta: &Meta) -> Result<()> {
     let access = FILE_READ_ATTRIBUTES.0 | FILE_WRITE_ATTRIBUTES.0;
     let file = open(path, access, FILE_FLAG_OPEN_REPARSE_POINT)?;
     // 0 leaves a value as it is, and less than that has meanings of its own.
@@ -692,7 +766,7 @@ fn change(path: &LocalPath, meta: &Meta) -> Result<()> {
 }
 
 /// Everything but the name, from the file itself.
-fn about(file: &OwnedHandle) -> Result<Entry> {
+pub fn about(file: &OwnedHandle) -> Result<Entry> {
     type Basic = FILE_BASIC_INFO;
     type Standard = FILE_STANDARD_INFO;
     let basic = ask::<{ size_of::<Basic>() }>(file, FileBasicInfo)?;

@@ -1,9 +1,8 @@
-use bex_ui::{ActiveTheme as _, Button, ControlExt as _, TypeExt as _, metrics};
+use bex_ui::{Button, DialogFrame};
 use gpui::{
     AnyView, App, AppContext as _, Context, DismissEvent, EntityId, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _,
+    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    Window, div, prelude::FluentBuilder as _,
 };
 
 use super::{OverlayId, OverlayOptions, show_overlay};
@@ -24,6 +23,7 @@ pub enum DialogAnswer {
 }
 
 type OnAnswer = Box<dyn FnOnce(DialogAnswer, &mut Window, &mut App)>;
+type Ready = Box<dyn Fn(&App) -> bool>;
 
 /// A question that has to be answered before anything else in the window.
 ///
@@ -38,6 +38,8 @@ pub struct Dialog {
     secondary: Option<SharedString>,
     cancel: Option<SharedString>,
     start_on_cancel: bool,
+    wide: bool,
+    ready: Option<Ready>,
     tab: Option<EntityId>,
     on_answer: Option<OnAnswer>,
 }
@@ -58,6 +60,8 @@ impl Dialog {
             secondary: None,
             cancel: Some("Cancel".into()),
             start_on_cancel: false,
+            wide: false,
+            ready: None,
             tab: None,
             on_answer: None,
         }
@@ -90,6 +94,20 @@ impl Dialog {
     /// Starts the keyboard on Cancel. For everything that cannot be undone: Enter alone must not lose data.
     pub fn start_on_cancel(mut self) -> Self {
         self.start_on_cancel = true;
+        self
+    }
+
+    /// Makes room for a table: 680 px instead of at most 548.
+    pub fn wide(mut self) -> Self {
+        self.wide = true;
+        self
+    }
+
+    /// Greys the main button out, and ignores Enter, while `ready` says no: a name that is empty or wrong.
+    ///
+    /// It is asked whenever the dialog is drawn, which happens when the view in [`Dialog::content`] notifies.
+    pub fn ready_when(mut self, ready: impl Fn(&App) -> bool + 'static) -> Self {
+        self.ready = Some(Box::new(ready));
         self
     }
 
@@ -139,7 +157,14 @@ impl Focusable for DialogView {
 }
 
 impl DialogView {
+    fn is_ready(&self, cx: &App) -> bool {
+        self.dialog.ready.as_ref().is_none_or(|ready| ready(cx))
+    }
+
     fn answer(&mut self, answer: DialogAnswer, window: &mut Window, cx: &mut Context<Self>) {
+        if answer == DialogAnswer::Primary && !self.is_ready(cx) {
+            return;
+        }
         let Some(on_answer) = self.dialog.on_answer.take() else {
             cx.emit(DismissEvent);
             return;
@@ -150,83 +175,42 @@ impl DialogView {
 }
 
 impl Render for DialogView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let colors = theme.colors;
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ready = self.is_ready(cx);
         let dialog = &self.dialog;
         let button = |id: &'static str, name: &SharedString, stop: usize, answer: DialogAnswer| {
+            let main = answer == DialogAnswer::Primary;
             Button::new(id, name.clone())
-                .accent(answer == DialogAnswer::Primary)
-                .fill_width()
+                .accent(main)
+                .disabled(main && !ready)
                 .track_focus(&self.stops[stop])
                 .on_press(cx.listener(move |view, _, window, cx| view.answer(answer, window, cx)))
         };
-        let buttons = div()
-            .flex()
-            .gap(metrics::SPACE_S)
-            .p(metrics::SPACE_XL)
-            .child(button(
+        let frame = DialogFrame::new(format!("dialog.{}", dialog.id), dialog.title.clone())
+            .wide(dialog.wide)
+            .when_some(dialog.message.clone(), DialogFrame::message)
+            .children(dialog.content.clone())
+            .button(button(
                 "dialog.primary",
                 &dialog.primary,
                 0,
                 DialogAnswer::Primary,
             ))
-            .when_some(dialog.secondary.as_ref(), |row, name| {
-                row.child(button("dialog.secondary", name, 1, DialogAnswer::Secondary))
+            .when_some(dialog.secondary.as_ref(), |frame, name| {
+                frame.button(button("dialog.secondary", name, 1, DialogAnswer::Secondary))
             })
-            .when_some(dialog.cancel.as_ref(), |row, name| {
-                row.child(button("dialog.cancel", name, 2, DialogAnswer::Cancel))
+            .when_some(dialog.cancel.as_ref(), |frame, name| {
+                frame.button(button("dialog.cancel", name, 2, DialogAnswer::Cancel))
             });
 
         div()
-            .control(
-                format!("dialog.{}", dialog.id),
-                Role::Dialog,
-                dialog.title.clone(),
-            )
             .key_context(context::DIALOG)
-            .when_some(dialog.message.clone(), |view, message| {
-                view.aria_description(message)
-            })
             .on_action(cx.listener(|view, _: &ConfirmDialog, window, cx| {
                 view.answer(DialogAnswer::Primary, window, cx);
             }))
             .on_action(cx.listener(|view, _: &Dismiss, window, cx| {
                 view.answer(DialogAnswer::Cancel, window, cx);
             }))
-            .flex()
-            .flex_col()
-            .min_w(metrics::DIALOG_MIN_WIDTH)
-            .max_w(
-                metrics::DIALOG_MAX_WIDTH
-                    .min(window.viewport_size().width - metrics::OVERLAY_WINDOW_MARGIN * 2.),
-            )
-            .rounded(metrics::OVERLAY_CORNER_RADIUS)
-            .bg(colors.solid_background_fill_color_base)
-            .border_1()
-            .border_color(colors.surface_stroke_color_default)
-            .text_color(colors.text_fill_color_primary)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(metrics::SPACE_M)
-                    .p(metrics::SPACE_XL)
-                    // GPUI clips to rectangles, so the inner surface follows the dialog's corners itself.
-                    .rounded_t(metrics::OVERLAY_CORNER_RADIUS - metrics::STROKE_WIDTH)
-                    .bg(colors.solid_background_fill_color_quarternary)
-                    .border_b_1()
-                    .border_color(colors.card_stroke_color_default)
-                    .child(
-                        div()
-                            .type_subtitle(&theme.fonts)
-                            .child(dialog.title.clone()),
-                    )
-                    .when_some(dialog.message.clone(), |body, message| {
-                        body.child(div().type_body(&theme.fonts).child(message))
-                    })
-                    .when_some(dialog.content.clone(), |body, content| body.child(content)),
-            )
-            .child(buttons)
+            .child(frame)
     }
 }

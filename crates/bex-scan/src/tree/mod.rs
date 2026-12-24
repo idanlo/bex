@@ -18,8 +18,9 @@ use bex_core::{
     entry::{Attrs, Kind, Time},
     error::ErrorKind,
     location::Location,
-    name::NameRef,
+    name::{Name, NameRef},
 };
+use hashbrown::HashMap;
 
 pub(crate) use build::{Listing, NO_TICKET, Reading};
 use columns::{Chunks, Flags, NONE, Nodes, unpack};
@@ -152,6 +153,10 @@ impl Tree {
             generation: 0,
             root,
         }
+    }
+
+    pub(crate) fn is_blank(&self) -> bool {
+        self.nodes.len() == 0
     }
 
     /// The place that was scanned.
@@ -329,9 +334,12 @@ impl Tree {
             up = up.parent().ok_or(None)?;
         }
         let mut node = NodeId::ROOT;
-        for name in names.iter().rev() {
+        for (left, name) in names.iter().enumerate().rev() {
             let known = |exact: bool| {
                 self.children(node).find(|child| {
+                    if !self.is_what_is_meant(*child, at, left == 0) {
+                        return false;
+                    }
                     let child = self.name(*child);
                     if exact {
                         child.as_bytes() == name.as_bytes()
@@ -345,6 +353,66 @@ impl Tree {
             node = known(true).or_else(any_case).ok_or(Some(node))?;
         }
         Ok(node)
+    }
+
+    /// Whether an item with the right name is also of the right kind. S3 can have an object and a folder with one name,
+    /// and the address says which is meant. `last`: the address ends here, and doesn't go on inside.
+    fn is_what_is_meant(&self, child: NodeId, at: &Location, last: bool) -> bool {
+        match at {
+            Location::S3 { key, .. } => {
+                let folder = !last || key.is_empty() || key.ends_with('/');
+                folder == self.is_folder(child)
+            }
+            _ => true,
+        }
+    }
+
+    /// The items at many places, those that are known: thousands of files of one folder, which somebody deleted. Goes
+    /// through each folder once, where [`find`](Self::find) for each of them would go through it thousands of times.
+    pub(crate) fn find_all(&self, places: &[Location]) -> Vec<NodeId> {
+        struct Wanted<'a> {
+            name: Name,
+            at: &'a Location,
+            node: Option<NodeId>,
+        }
+        let key = |name: NameRef<'_>, at: &Location| match at {
+            Location::Local(_) => name.case_key(),
+            _ => name.to_name(),
+        };
+        let mut folders: HashMap<Location, HashMap<Name, Vec<Wanted>>> = HashMap::new();
+        for at in places {
+            if let (Some(folder), Some(name)) = (at.parent(), at.file_name()) {
+                let wanted = folders.entry(folder).or_default();
+                wanted
+                    .entry(key(name.as_ref(), at))
+                    .or_default()
+                    .push(Wanted {
+                        name,
+                        at,
+                        node: None,
+                    });
+            }
+        }
+        let mut found = Vec::new();
+        for (folder, mut wanted) in folders {
+            let Some(folder) = self.find(&folder) else {
+                continue;
+            };
+            for child in self.children(folder) {
+                let name = self.name(child);
+                let same = wanted.get_mut(&key(name, &self.root));
+                for wanted in same.into_iter().flatten() {
+                    // As in `find_nearest`, the exact name wins.
+                    if self.is_what_is_meant(child, wanted.at, true)
+                        && (wanted.node.is_none() || wanted.name.as_ref() == name)
+                    {
+                        wanted.node = Some(child);
+                    }
+                }
+            }
+            found.extend(wanted.into_values().flatten().filter_map(|it| it.node));
+        }
+        found
     }
 
     /// Orders two items by their paths, folder by folder. Used for sorting thousands of items of the same size, which

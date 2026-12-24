@@ -31,8 +31,20 @@ struct Step {
     caret: usize,
 }
 
+/// Where words end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Words {
+    /// At signs and at spaces. In a path every backslash and dot ends a word, so that Ctrl+Backspace takes one folder at
+    /// a time.
+    #[default]
+    Signs,
+    /// Behind spaces and hyphens only, as in File Explorer's own box over a name: `My ` `report-` `final_v2 ` `(3).tar`.
+    Names,
+}
+
 #[derive(Default)]
 pub(super) struct Buffer {
+    pub(super) words: Words,
     text: SharedString,
     /// Where the selection began. It is the caret's place when nothing is selected.
     anchor: usize,
@@ -90,6 +102,7 @@ impl Buffer {
             text,
             anchor: end,
             caret: end,
+            words: self.words,
             ..Self::default()
         };
     }
@@ -238,6 +251,13 @@ impl Buffer {
 
     /// The start of the word before `offset`, as Ctrl+Left finds it.
     pub(super) fn previous_word(&self, offset: usize) -> usize {
+        if self.words == Words::Names {
+            let before = self.text[..offset].trim_end_matches(ends_name_word);
+            return before
+                .char_indices()
+                .rfind(|(_, c)| ends_name_word(*c))
+                .map_or(0, |(index, c)| index + c.len_utf8());
+        }
         let mut characters = self.text[..offset].char_indices().rev().peekable();
         let mut start = offset;
         while let Some((index, _)) = characters.next_if(|(_, c)| c.is_whitespace()) {
@@ -253,6 +273,12 @@ impl Buffer {
 
     /// The start of the word after `offset`, as Ctrl+Right finds it.
     pub(super) fn next_word(&self, offset: usize) -> usize {
+        if self.words == Words::Names {
+            let after = self.text[offset..]
+                .trim_start_matches(|c| !ends_name_word(c))
+                .trim_start_matches(ends_name_word);
+            return self.text.len() - after.len();
+        }
         let mut characters = self.text[offset..].chars().peekable();
         let mut end = offset;
         if let Some(first) = characters.peek().copied().filter(|c| !c.is_whitespace()) {
@@ -269,6 +295,10 @@ impl Buffer {
     /// The word a double click at `offset` selects: letters, a run of signs, or the space between them.
     pub(super) fn word_at(&self, offset: usize) -> Range<usize> {
         let offset = self.snap(offset);
+        if self.words == Words::Names {
+            let end = self.next_word(offset);
+            return self.previous_word(end)..end;
+        }
         // A click behind the last letter means the last word.
         let Some(hit) = self.text[offset..]
             .chars()
@@ -323,7 +353,10 @@ enum Class {
     Sign,
 }
 
-/// In a path every backslash and dot ends a word, so that Ctrl+Backspace takes one folder at a time.
+fn ends_name_word(c: char) -> bool {
+    c.is_whitespace() || c == '-'
+}
+
 fn class(c: char) -> Class {
     if c.is_whitespace() {
         Class::Space
@@ -430,6 +463,36 @@ mod tests {
         assert_eq!(&text[field.word_at(5)], "Users");
         assert_eq!(&text[field.word_at(text.len())], "txt");
         assert_eq!(buffer("").word_at(3), 0..0);
+    }
+
+    #[test]
+    fn words_in_a_name_end_where_explorer_ends_them() {
+        // Every stop here was read from File Explorer's own box over this name.
+        let mut field = buffer("My report-final_v2 (3).tar");
+        field.words = Words::Names;
+        let end = field.text().len();
+        let forward: Vec<_> =
+            std::iter::successors(Some(0), |at| (*at < end).then(|| field.next_word(*at)))
+                .collect();
+        assert_eq!(forward, [0, 3, 10, 19, 26]);
+        let back: Vec<_> =
+            std::iter::successors(Some(end), |at| (*at > 0).then(|| field.previous_word(*at)))
+                .collect();
+        assert_eq!(back, [26, 19, 10, 3, 0]);
+        assert_eq!(
+            field.word_at(5),
+            3..10,
+            "a double click takes the hyphen too"
+        );
+        assert_eq!(field.word_at(3), 3..10);
+        assert_eq!(field.word_at(2), 0..3, "on the space");
+        assert_eq!(field.word_at(0), 0..3);
+        assert_eq!(field.word_at(end), 19..26);
+        field.reset("".into());
+        assert_eq!(field.word_at(0), 0..0);
+        field.reset("שלום a".into());
+        assert_eq!(field.word_at(3), 0..9);
+        assert_eq!(field.word_at(9), 9..10, "the rule outlives the text");
     }
 
     #[test]

@@ -462,6 +462,114 @@ fn removing_while_the_scan_runs() {
     assert_eq!(running.sums(r"C:\"), (10, 1, 0));
 }
 
+#[test]
+fn removing_places() {
+    let test = Test::new(PROJECT);
+    test.disk.add_file(&at(r"C:\src\lib\ONE.RS.bak"), "12345");
+    let running = test.scan(r"C:\");
+    let before = running.scan.tree();
+    let remove = |places: &[&str]| {
+        let places = places.iter().map(|path| at(path)).collect();
+        running.scan.remove_places(places);
+        running.wait();
+    };
+    // Nothing that is known: elsewhere, unknown, the place itself.
+    remove(&[r"D:\a.txt", r"C:\src\nope", r"C:\nope\a.txt", r"C:\"]);
+    assert!(Arc::ptr_eq(&running.scan.tree(), &before), "no news");
+    // Windows doesn't tell case apart. One twice, one inside another.
+    remove(&[
+        r"c:\SRC\Lib\one.RS",
+        r"C:\src\lib\one.rs",
+        r"C:\photos",
+        r"C:\photos\1.jpg",
+        r"C:\nope",
+    ]);
+    assert_eq!(running.sums(r"C:\"), (255, 4, 2));
+    assert_eq!(running.sums(r"C:\src\lib"), (45, 2, 0));
+    // It was on the disk all the time.
+    running.scan.refresh(vec![at(r"C:\"), at(r"C:\src\lib")]);
+    running.wait();
+    assert_eq!(dump(&running.scan.tree()), dump(&before));
+}
+
+/// S3 tells case apart, and a folder from an object with the same name.
+#[test]
+fn removing_objects() {
+    let test = Test::new(&[
+        ("s3://bucket/a", 1),
+        ("s3://bucket/A", 20),
+        ("s3://bucket/a/b", 300),
+    ]);
+    let running = test.scan("s3://bucket/");
+    let tree = running.scan.tree();
+    let is_folder = |path| tree.is_folder(tree.find(&at(path)).unwrap());
+    assert!(is_folder("s3://bucket/a/") && !is_folder("s3://bucket/a"));
+    let left = |path| {
+        let running = test.scan("s3://bucket/");
+        running.scan.remove_places([at(path)].into());
+        running.wait();
+        running.sums("s3://bucket/").0
+    };
+    assert_eq!(left("s3://bucket/a"), 320);
+    assert_eq!(left("s3://bucket/A"), 301);
+    assert_eq!(left("s3://bucket/a/"), 21);
+}
+
+#[test]
+fn removing_places_while_the_scan_runs() {
+    let test = Test::new(PROJECT);
+    let gate = test.disk.stall(Op::List, 2); // some folder at the top
+    let running = test.start(r"C:\");
+    gate.wait();
+    running.wait_until("the top", |scan| scan.tree().find(&at(r"C:\src")).is_some());
+    running
+        .scan
+        .remove_places([at(r"C:\src"), at(r"C:\photos")].into());
+    running.wait_until("gone", |scan| scan.tree().find(&at(r"C:\src")).is_none());
+    gate.release();
+    assert_eq!(running.wait(), Phase::Done);
+    assert_eq!(running.sums(r"C:\"), (10, 1, 0));
+}
+
+/// Something changed, but not in what this scan looks at.
+#[test]
+fn changes_elsewhere_are_not_looked_at() {
+    let test = Test::new(PROJECT);
+    let running = test.scan(r"C:\src");
+    let (before, woken) = (running.scan.tree(), running.woken.try_iter().count());
+    assert!(woken > 0);
+    running
+        .scan
+        .refresh(vec![at(r"C:\"), at(r"C:\photos"), at(r"D:\src")]);
+    assert_eq!(running.wait(), Phase::Done);
+    assert!(Arc::ptr_eq(&running.scan.tree(), &before));
+    assert_eq!(running.woken.try_iter().count(), 0);
+}
+
+/// A command that is still waiting when the scan is dropped finds nothing to work on, which is no reason to panic.
+#[test]
+fn nothing_is_done_for_a_scan_that_is_dropped() {
+    let test = Test::new(PROJECT);
+    let running = test.scan(r"C:\");
+    let shared = running.scan.0.clone();
+    let tree = running.scan.tree();
+    drop(running);
+    assert!(shared.last_tree().is_none());
+    let list = test.disk.calls(Op::List);
+    for command in [
+        Command::Remove(vec![NodeId::ROOT], tree.generation()),
+        Command::RemovePlaces([at(r"C:\src")].into()),
+        Command::Read {
+            folders: vec![at(r"C:\src")],
+            deep: true,
+        },
+    ] {
+        shared.commands.0.send(command).unwrap();
+        serve(&Arc::downgrade(&shared), &shared.commands.1);
+    }
+    assert_eq!(test.disk.calls(Op::List), list);
+}
+
 /// A folder that is deleted and made again between two looks isn't the one that is known.
 #[test]
 fn a_folder_in_the_place_of_another() {

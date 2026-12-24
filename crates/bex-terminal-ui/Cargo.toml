@@ -10,3 +10,15 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+bex-core.workspace = true
+bex-term.workspace = true
+bex-ui.workspace = true
+bex-workbench.workspace = true
+futures.workspace = true
+gpui.workspace = true
+log.workspace = true
+serde_json.workspace = true
+smallvec.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }

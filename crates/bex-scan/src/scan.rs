@@ -186,6 +186,7 @@ enum Command {
         deep: bool,
     },
     Remove(Vec<NodeId>, u32),
+    RemovePlaces(Arc<[Location]>),
     /// Only wakes the thread. The flag says what to do.
     Stop,
 }
@@ -321,7 +322,8 @@ impl Scan {
     /// Reads folders again without looking into the folders they contained before. New ones are read completely. For
     /// what a watcher reports, for undoing a deletion, and for the target of a move: cheap, a listing for each.
     ///
-    /// A folder that isn't known is found by reading the nearest one above it that is.
+    /// A folder that isn't known is found by reading the nearest one above it that is. Folders outside of the place are
+    /// skipped.
     pub fn refresh(&self, folders: Vec<Location>) {
         self.read(folders, false);
     }
@@ -334,6 +336,12 @@ impl Scan {
     /// To put them back after an undo, [`refresh`](Self::refresh) their folder.
     pub fn remove(&self, tree: &Tree, items: Vec<NodeId>) {
         self.0.send(Command::Remove(items, tree.generation()));
+    }
+
+    /// The same for whoever knows only where the items were. Places that aren't in the tree are skipped, and it doesn't
+    /// matter how many there are: they are looked up on the `bex-scan` thread.
+    pub fn remove_places(&self, places: Arc<[Location]>) {
+        self.0.send(Command::RemovePlaces(places));
     }
 }
 
@@ -354,6 +362,12 @@ impl Shared {
         self.worker.post(move || serve(&shared, &commands));
     }
 
+    /// A copy of the tree to change. `None` when the last [`Scan`] is just being dropped and took it away.
+    fn last_tree(&self) -> Option<Tree> {
+        let tree = Tree::clone(&self.tree.lock());
+        (!tree.is_blank()).then_some(tree)
+    }
+
     fn publish(&self, tree: &Tree) {
         let new = Arc::new(tree.clone());
         {
@@ -364,6 +378,13 @@ impl Shared {
         let old = std::mem::replace(&mut *self.tree.lock(), new);
         drop(old); // outside the lock: freeing a large tree takes a moment
         (self.notify)();
+    }
+
+    /// After something was taken out while no scan runs.
+    fn publish_what_is_left(&self, mut tree: Tree) {
+        tree.settle_links(&mut |_| None); // the names agree since they were settled last
+        self.look_at_volume();
+        self.publish(&tree);
     }
 
     /// The source of listings, and whether the numbers of its files are those of NTFS itself.
@@ -401,11 +422,19 @@ fn serve(shared: &Weak<Shared>, commands: &Receiver<Command>) {
         match command {
             Command::Stop => {}
             Command::Remove(items, generation) => {
-                let mut tree = Tree::clone(&owner.tree.lock());
+                let Some(mut tree) = owner.last_tree() else {
+                    return;
+                };
                 if remove(&mut tree, &items, generation) {
-                    tree.settle_links(&mut |_| None); // the names agree since they were settled last
-                    owner.look_at_volume();
-                    owner.publish(&tree);
+                    owner.publish_what_is_left(tree);
+                }
+            }
+            Command::RemovePlaces(places) => {
+                let Some(mut tree) = owner.last_tree() else {
+                    return;
+                };
+                if remove_places(&mut tree, &places) {
+                    owner.publish_what_is_left(tree);
                 }
             }
             Command::Read { folders, deep } => {
@@ -419,10 +448,17 @@ fn read(
     shared: &Weak<Shared>,
     owner: Arc<Shared>,
     commands: &Receiver<Command>,
-    folders: Vec<Location>,
+    mut folders: Vec<Location>,
     deep: bool,
     later: &mut Vec<Command>,
 ) {
+    folders.retain(|folder| folder.names_below(&owner.root).is_some());
+    if folders.is_empty() {
+        return; // something changed, but not here
+    }
+    let Some(tree) = owner.last_tree() else {
+        return;
+    };
     let cancel = Cancel::new();
     *owner.cancel.lock() = cancel.clone();
     let whole = deep && folders.contains(&owner.root);
@@ -449,7 +485,7 @@ fn read(
     if deep && before != Phase::Scanning {
         (owner.notify)();
     }
-    let session = Session::begin(&owner, cancel.clone(), whole);
+    let session = Session::begin(&owner, tree, cancel.clone(), whole);
     // The scan ends when the last `Scan` is dropped, so it must not hold one.
     drop(owner);
     let end = session.map(|session| session.run(shared, commands, folders, deep, later));
@@ -507,6 +543,12 @@ fn remove(tree: &mut Tree, items: &[NodeId], generation: u32) -> bool {
     changed
 }
 
+fn remove_places(tree: &mut Tree, places: &[Location]) -> bool {
+    let items = tree.find_all(places);
+    let generation = tree.generation();
+    remove(tree, &items, generation)
+}
+
 /// A folder to read.
 struct Job {
     at: Location,
@@ -550,9 +592,8 @@ struct Session {
 }
 
 impl Session {
-    fn begin(owner: &Arc<Shared>, cancel: Cancel, whole: bool) -> Result<Self> {
+    fn begin(owner: &Arc<Shared>, tree: Tree, cancel: Cancel, whole: bool) -> Result<Self> {
         let (source, ids_are_records) = owner.source(whole)?;
-        let tree = Tree::clone(&owner.tree.lock());
         let (tx, events) = bounded(WAITING_LISTINGS);
         let tickets = Arc::new(AtomicU32::new(0));
         let threads = source.threads();
@@ -653,6 +694,11 @@ impl Session {
                     }
                     Ok(Command::Remove(items, generation)) => {
                         if remove(&mut self.tree, &items, generation) {
+                            (changed, publish_at) = (true, Instant::now());
+                        }
+                    }
+                    Ok(Command::RemovePlaces(places)) => {
+                        if remove_places(&mut self.tree, &places) {
                             (changed, publish_at) = (true, Instant::now());
                         }
                     }

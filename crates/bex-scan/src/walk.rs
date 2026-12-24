@@ -3,6 +3,8 @@
 //! One shared list with a lock. Reading a folder takes a hundred times longer than taking one off the list, so nothing
 //! cleverer would be faster. Threads start when there is work for them and end with it. Nobody ever waits for them:
 //! one that is stuck in a call to a dead server ends when that call does.
+//!
+//! There are as many of them as cores, and on a fast disk they are busy all the time, so they give way to the window.
 
 use std::{
     collections::VecDeque,
@@ -142,6 +144,7 @@ impl<J: Send + 'static> Shared<J> {
     }
 
     fn run(self: Arc<Self>) {
+        bex_platform::process::give_way();
         let mut visitor = (self.visitor)();
         let mut found = Vec::new();
         let mut queue = self.queue.lock();

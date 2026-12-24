@@ -28,7 +28,7 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
     let stop_after = args.option("--stop-after")?.unwrap_or(usize::MAX);
     let time = args.flag("--time");
     let place = args.place()?;
-    let text = args.text()?;
+    let text = args.word("the text to look for")?;
     args.done()?;
 
     let (tx, rx) = channel();
