@@ -389,7 +389,7 @@ pub(crate) fn hand_on<A: gpui::Action>(id: &'static str, cx: &mut App) {
 }
 
 pub(crate) fn or_the_one_before(command: Command, cx: &App) -> Command {
-    let Some(before) = Command::find(&command.id, cx) else {
+    let Some(before) = Command::find(command.id, cx) else {
         return command;
     };
     let own = command.clone();
