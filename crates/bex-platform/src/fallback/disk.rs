@@ -1,0 +1,250 @@
+//! Disks through the standard library.
+
+use std::{
+    fs, io,
+    io::{Read, Seek, SeekFrom},
+    ops::{ControlFlow, Range},
+    time::SystemTime,
+};
+
+use bex_core::{
+    backend::{Backend, Caps, Sink, VolumeKey, WriteOpts},
+    entry::{Attrs, Entry, Kind, Time},
+    error::{Error, Result},
+    job::Cancel,
+    location::Location,
+    name::Name,
+    path::LocalPath,
+};
+
+/// Lists and reads disks with `std::fs`, one system call per file. For tests and for the Mac.
+///
+/// It can't write yet: deleting, renaming and copying come with the file operations.
+pub struct StdDisk {
+    root: LocalPath,
+}
+
+const BATCH: usize = 256;
+
+impl StdDisk {
+    /// The disk with this root.
+    pub fn new(root: LocalPath) -> Self {
+        Self { root }
+    }
+}
+
+fn path(at: &Location) -> Result<&LocalPath> {
+    at.local().ok_or_else(Error::unsupported)
+}
+
+fn time(result: io::Result<SystemTime>) -> Time {
+    let Ok(time) = result else {
+        return Time::UNKNOWN;
+    };
+    match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(after) => Time::from_unix(after.as_secs() as i64, after.subsec_nanos()),
+        Err(before) => Time::from_unix(-(before.duration().as_secs_f64().ceil() as i64), 0),
+    }
+}
+
+#[cfg(unix)]
+fn allocated(about: &fs::Metadata) -> Option<u64> {
+    Some(std::os::unix::fs::MetadataExt::blocks(about) * 512)
+}
+
+#[cfg(not(unix))]
+fn allocated(_: &fs::Metadata) -> Option<u64> {
+    None // the standard library doesn't say
+}
+
+/// `about` describes the item itself, not what a link leads to.
+fn entry(name: Name, about: &fs::Metadata) -> Entry {
+    let mut attrs = Attrs::empty();
+    attrs.set(Attrs::HIDDEN, name.as_bytes().starts_with(b"."));
+    attrs.set(Attrs::READ_ONLY, about.permissions().readonly());
+    attrs.set(Attrs::LINK, about.is_symlink());
+    let folder = about.is_dir();
+    Entry {
+        kind: if folder { Kind::Folder } else { Kind::File },
+        size: if folder { 0 } else { about.len() },
+        modified: time(about.modified()),
+        created: time(about.created()),
+        attrs,
+        allocated: allocated(about).filter(|_| !folder),
+        ..Entry::new(name, Kind::File)
+    }
+}
+
+impl Backend for StdDisk {
+    fn caps(&self) -> Caps {
+        Caps {
+            real_paths: true,
+            write: true,
+            ..Caps::default()
+        }
+    }
+
+    fn volume(&self, at: &Location) -> VolumeKey {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let mut up = at.local().cloned();
+            while let Some(path) = up {
+                if let Ok(about) = fs::symlink_metadata(path.to_path_buf()) {
+                    return VolumeKey::new(format!("disk:{}", about.dev()));
+                }
+                up = path.parent();
+            }
+        }
+        VolumeKey::new(format!(
+            "disk:{}",
+            at.local()
+                .map_or_else(|| self.root.clone(), LocalPath::root)
+        ))
+    }
+
+    fn list(
+        &self,
+        at: &Location,
+        cancel: &Cancel,
+        sink: &mut dyn FnMut(Vec<Entry>) -> ControlFlow<()>,
+    ) -> Result<()> {
+        let folder = path(at)?;
+        let mut batch = Vec::with_capacity(BATCH);
+        for item in fs::read_dir(folder.to_path_buf()).map_err(|e| Error::from(e).at(at))? {
+            cancel.check()?;
+            let item = item.map_err(|e| Error::from(e).at(at))?;
+            // An item that was deleted since is left out.
+            let Ok(about) = item.metadata() else { continue };
+            batch.push(entry(Name::from_os(&item.file_name()), &about));
+            if batch.len() == BATCH
+                && sink(std::mem::replace(&mut batch, Vec::with_capacity(BATCH))).is_break()
+            {
+                return Ok(());
+            }
+        }
+        if !batch.is_empty() {
+            let _ = sink(batch);
+        }
+        Ok(())
+    }
+
+    fn stat(&self, at: &Location) -> Result<Entry> {
+        let path = path(at)?;
+        let about = fs::symlink_metadata(path.to_path_buf()).map_err(|e| Error::from(e).at(at))?;
+        let mut entry = entry(path.name_or_root(), &about);
+        if path.is_root() {
+            entry.kind = Kind::Drive;
+        }
+        Ok(entry)
+    }
+
+    fn open_read(&self, at: &Location, range: Option<Range<u64>>) -> Result<Box<dyn Read + Send>> {
+        let mut file =
+            fs::File::open(path(at)?.to_path_buf()).map_err(|e| Error::from(e).at(at))?;
+        let Some(range) = range else {
+            return Ok(Box::new(file));
+        };
+        file.seek(SeekFrom::Start(range.start))
+            .map_err(|e| Error::from(e).at(at))?;
+        Ok(Box::new(file.take(range.end.saturating_sub(range.start))))
+    }
+
+    fn open_write(&self, _: &Location, _: &WriteOpts) -> Result<Box<dyn Sink + '_>> {
+        Err(Error::unsupported())
+    }
+
+    fn create_dir(&self, at: &Location) -> Result<()> {
+        fs::create_dir(path(at)?.to_path_buf()).map_err(|e| Error::from(e).at(at))
+    }
+
+    fn delete(&self, _: &Location) -> Result<()> {
+        Err(Error::unsupported())
+    }
+
+    fn delete_many(
+        &self,
+        _: &[Location],
+        _: &Cancel,
+        _: &mut dyn FnMut(u64, &Location) -> ControlFlow<()>,
+    ) -> Result<Vec<(Location, Error)>> {
+        Err(Error::unsupported())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bex_core::error::ErrorKind;
+
+    #[test]
+    fn lists_reads_and_creates() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("a.txt"), "0123456789").unwrap();
+        fs::write(temp.path().join(".hidden"), "").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("nowhere", temp.path().join("link")).unwrap();
+        let folder = Location::Local(LocalPath::from_path(temp.path()).unwrap());
+        let disk = StdDisk::new(folder.local().unwrap().root());
+        let at = |name: &str| folder.child(name, Kind::File).unwrap();
+
+        disk.create_dir(&at("new")).unwrap();
+        assert_eq!(
+            disk.create_dir(&at("new")).unwrap_err().kind(),
+            ErrorKind::AlreadyExists
+        );
+        assert_eq!(
+            disk.create_dir(&at("x").child("y", Kind::File).unwrap())
+                .unwrap_err()
+                .kind(),
+            ErrorKind::NotFound
+        );
+
+        let mut all = Vec::new();
+        disk.list(&folder, &Cancel::new(), &mut |batch| {
+            all.extend(batch);
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+        all.sort_by(|a, b| a.name.cmp(&b.name));
+        let names: Vec<_> = all.iter().map(|e| e.name.display().into_owned()).collect();
+        assert_eq!(
+            names,
+            if cfg!(unix) {
+                &[".hidden", "a.txt", "link", "new"][..]
+            } else {
+                &[".hidden", "a.txt", "new"]
+            }
+        );
+        assert!(all[0].attrs.contains(Attrs::HIDDEN));
+        assert_eq!((all[1].kind, all[1].size), (Kind::File, 10));
+        assert!(Time::now().since(all[1].modified).as_secs() < 60);
+        assert_eq!(disk.stat(&at("a.txt")).unwrap(), all[1]);
+        assert_eq!(all.last().unwrap().kind, Kind::Folder);
+
+        let mut text = String::new();
+        disk.open_read(&at("a.txt"), Some(3..6))
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "345");
+        assert_eq!(disk.volume(&at("a.txt")), disk.volume(&at("not there yet")));
+
+        let missing = disk
+            .list(&at("nope"), &Cancel::new(), &mut |_| {
+                ControlFlow::Continue(())
+            })
+            .unwrap_err();
+        assert_eq!(
+            (missing.kind(), missing.location()),
+            (ErrorKind::NotFound, Some(&at("nope")))
+        );
+        let cancel = Cancel::new();
+        cancel.cancel();
+        assert!(
+            disk.list(&folder, &cancel, &mut |_| ControlFlow::Continue(()))
+                .unwrap_err()
+                .is_cancelled()
+        );
+    }
+}
