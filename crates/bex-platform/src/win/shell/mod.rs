@@ -5,10 +5,13 @@
 //! | `bex-shell` | Icons, type names, lists of programs; hears about changes | With Bex |
 //! | `bex-shell-far` | Icons of what is on other computers | With Bex |
 //! | `bex-thumbs`, two | Thumbnails | With Bex |
+//! | `bex-thumbs-far`, two | Thumbnails of what is on other computers | With Bex |
 //! | `bex-menu`, one per menu | The native context menu | After the command, or 30 s after it was prepared |
 //! | `bex-open`, one per request | Opening, properties, showing in Explorer, the list of new items | When the last window on it is closed |
 //!
-//! Nothing here is ever called on the thread of the caller except to put a request in a queue.
+//! Nothing here is ever called on the thread of the caller except to put a request in a queue, and no answer is given on
+//! it. Icons and thumbnails have a time limit: a thread that takes longer than five seconds is left behind, its request
+//! is answered, and what it hung on isn't asked again for a while ([`hangs`](crate::hangs)).
 
 pub mod apartment;
 mod bitmap;
@@ -17,12 +20,14 @@ mod icons;
 mod items;
 mod launch;
 mod menu;
+mod reach;
 mod templates;
 mod thumbs;
 
 use std::{
     sync::{Arc, LazyLock},
-    time::Duration,
+    time::{Duration, Instant},
+    vec::IntoIter,
 };
 
 use bex_core::{error::Result, path::LocalPath};
@@ -33,7 +38,8 @@ pub use thumbs::WindowsThumbnails;
 use crate::{
     App, Changed, IconOf, Icons, Image, MenuChoice, MenuItem, MenuTarget, NewItem, OpenAs, Owner,
     Registration, Reply, Shell,
-    pool::{Answer, Pool, Turn},
+    hangs::WaitsFor,
+    pool::{Answer, Lost, Pool, Turn},
 };
 use apartment::on_own_thread;
 use events::Topic;
@@ -50,7 +56,7 @@ static THREAD: LazyLock<Pool> = LazyLock::new(|| {
 });
 
 /// `bex-shell-far`, for the icons of what is on other computers. While one of those doesn't answer, everything on this
-/// one still gets its icon.
+/// one still gets its icon. Discs are treated the same, since they can take seconds to spin up.
 static FAR: LazyLock<Pool> =
     LazyLock::new(|| Pool::new("bex-shell-far", 1, Duration::from_secs(5)));
 
@@ -82,13 +88,51 @@ fn ask<T: 'static>(
     question: impl FnOnce() -> Result<T> + Send + 'static,
 ) {
     let answer = Answer::new(reply);
-    THREAD.post(turn, move || answer.send(question()));
+    let none = answer.clone();
+    THREAD.post_or(
+        turn,
+        move || answer.send(question()),
+        move |why| none.send(Err(why.error())),
+    );
 }
 
 /// Runs something that may show a window, on a thread of its own.
 fn act<T: 'static>(reply: Reply<T>, action: impl FnOnce() -> Result<T> + Send + 'static) {
     let answer = Answer::new(reply);
     on_own_thread("bex-open", move |_| answer.send(action()));
+}
+
+/// Drops something that may answer a request, which must not happen on the thread that asked.
+fn drop_elsewhere(what: impl Send + 'static) {
+    THREAD.post(Turn::First, move || drop(what));
+}
+
+/// How long naming types may keep icons waiting.
+const SLICE: Duration = Duration::from_millis(10);
+
+/// Finds the names of `left`, a few at a time. A folder of old logs can have thousands of "types", one per day.
+fn name_types(
+    turn: Turn,
+    mut left: IntoIter<Arc<str>>,
+    mut named: launch::TypeNames,
+    answer: Answer<launch::TypeNames>,
+) {
+    let none = answer.clone();
+    THREAD.post_or(
+        turn,
+        move || {
+            let start = Instant::now();
+            while start.elapsed() < SLICE {
+                let Some(extension) = left.next() else {
+                    return answer.send(Ok(named));
+                };
+                let name = ICONS.type_name(&extension);
+                named.push((extension, name));
+            }
+            name_types(Turn::Last, left, named, answer);
+        },
+        move |why| none.send(Err(why.error())),
+    );
 }
 
 /// Calls back when drives come or go.
@@ -101,21 +145,63 @@ pub fn on_drives_changed(changed: Changed) -> Registration {
 /// Icons from the system image list.
 pub struct WindowsIcons;
 
-impl Icons for WindowsIcons {
-    fn icon(&self, of: IconOf, size: u32, reply: Reply<Arc<Image>>) {
-        let turn = match of {
+/// A request for an icon.
+#[derive(Clone)]
+struct Wanted {
+    of: IconOf,
+    size: u32,
+    answer: Answer<Arc<Image>>,
+}
+
+impl Wanted {
+    fn look_up(self) {
+        let turn = match self.of {
             IconOf::Item(_) => Turn::Next,
             _ => Turn::First, // for many rows
         };
-        let answer = Answer::new(reply);
-        THREAD.post(turn, move || match ICONS.icon(&of, size, false) {
-            Some(icon) => answer.send(icon),
-            None => FAR.post(Turn::Next, move || {
-                if let Some(icon) = ICONS.icon(&of, size, true) {
-                    answer.send(icon);
+        let this = self.clone();
+        THREAD.post_or(
+            turn,
+            move || match ICONS.icon(&this.of, this.size, None) {
+                Some(icon) => this.answer.send(icon),
+                None => this.look_up_far(),
+            },
+            move |why| self.give_up(why, None),
+        );
+    }
+
+    fn look_up_far(self) {
+        let this = self.clone();
+        let waits = WaitsFor::default();
+        let seen = waits.clone();
+        FAR.post_or(
+            Turn::Next,
+            move || {
+                if let Some(icon) = ICONS.icon(&this.of, this.size, Some(&waits)) {
+                    this.answer.send(icon);
                 }
-            }),
-        });
+            },
+            move |why| self.give_up(why, seen.who()),
+        );
+    }
+
+    /// An item that takes too long gets the icon of its type. `server` is who it waits for, if that is a server.
+    fn give_up(self, why: Lost, server: Option<Arc<str>>) {
+        match (&self.of, server) {
+            (IconOf::Item(_), Some(server)) if why == Lost::Hangs => reach::SERVERS.add(server),
+            (IconOf::Item(path), None) if why == Lost::Hangs && !ICONS.stuck.contains(path) => {
+                ICONS.stuck.add(path);
+            }
+            _ => return self.answer.send(Err(why.error())),
+        }
+        self.look_up(); // which now leaves it alone
+    }
+}
+
+impl Icons for WindowsIcons {
+    fn icon(&self, of: IconOf, size: u32, reply: Reply<Arc<Image>>) {
+        let answer = Answer::new(reply);
+        Wanted { of, size, answer }.look_up();
     }
 
     fn clear(&self) {
@@ -134,13 +220,13 @@ impl WindowsShell {
 
 impl Shell for WindowsShell {
     fn type_names(&self, extensions: Vec<Arc<str>>, reply: Reply<launch::TypeNames>) {
-        ask(Turn::First, reply, move || {
-            let name = |extension: Arc<str>| {
-                let name = ICONS.type_name(&extension);
-                (extension, name)
-            };
-            Ok(extensions.into_iter().map(name).collect())
-        });
+        let named = Vec::with_capacity(extensions.len());
+        name_types(
+            Turn::First,
+            extensions.into_iter(),
+            named,
+            Answer::new(reply),
+        );
     }
 
     fn apps_for(&self, extension: Arc<str>, reply: Reply<Vec<App>>) {
@@ -189,7 +275,7 @@ impl Shell for WindowsShell {
     }
 
     fn who_uses(&self, _: Vec<LocalPath>, reply: Reply<Vec<String>>) {
-        reply(Err(bex_core::Error::unsupported()));
+        act(reply, || Err(bex_core::Error::unsupported()));
     }
 
     fn prepare_menu(&self, target: MenuTarget) {
@@ -219,59 +305,4 @@ impl Shell for WindowsShell {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::mpsc::channel;
-
-    fn answer<T: Send + 'static>(ask: impl FnOnce(Reply<T>)) -> Result<T> {
-        let (tx, rx) = channel();
-        ask(Box::new(move |result| {
-            let _ = tx.send(result);
-        }));
-        rx.recv_timeout(Duration::from_secs(30)).expect("no answer")
-    }
-
-    #[test]
-    fn icons_have_the_size_that_was_asked_for() {
-        for size in [16, 20, 24, 32, 48, 256] {
-            for of in [
-                IconOf::Extension("txt".into()),
-                IconOf::Folder,
-                IconOf::Item(LocalPath::parse(r"C:\Windows\explorer.exe").unwrap()),
-            ] {
-                let icon = answer(|reply| WindowsIcons.icon(of.clone(), size, reply)).unwrap();
-                assert_eq!((icon.width, icon.height), (size, size), "{of:?}");
-                assert_eq!(icon.pixels.len() as u32, size * size * 4);
-                assert!(icon.pixels.as_chunks::<4>().0.iter().any(|p| p[3] == 255));
-                let again = answer(|reply| WindowsIcons.icon(of.clone(), size, reply)).unwrap();
-                assert!(Arc::ptr_eq(&icon, &again), "{of:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn an_item_that_is_gone_gets_the_icon_of_its_type() {
-        let gone = IconOf::Item(LocalPath::parse(r"C:\no such folder\a.exe").unwrap());
-        let gone = answer(|reply| WindowsIcons.icon(gone, 16, reply)).unwrap();
-        let class = IconOf::Extension("exe".into());
-        let class = answer(|reply| WindowsIcons.icon(class, 16, reply)).unwrap();
-        assert!(Arc::ptr_eq(&gone, &class));
-    }
-
-    #[test]
-    fn the_menu_of_a_file_and_what_can_be_made() {
-        let shell = WindowsShell::new();
-        let file = LocalPath::parse(r"C:\Windows\win.ini").unwrap();
-        let target = MenuTarget::Items(vec![file]);
-        let items = answer(|reply| shell.menu_items(target, false, reply)).unwrap();
-        for verb in ["copy", "properties"] {
-            assert!(
-                items.iter().any(|item| item.verb.as_deref() == Some(verb)),
-                "{verb}"
-            );
-        }
-        let new = answer(|reply| shell.new_items(reply)).unwrap();
-        assert!(new.iter().any(|item| &*item.extension == "zip"));
-        assert!(new.iter().all(|item| &*item.extension != "lnk"));
-    }
-}
+mod tests;
