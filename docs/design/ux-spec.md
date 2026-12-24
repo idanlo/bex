@@ -596,6 +596,7 @@ Undo and redo cover move, copy, rename, new folder or file, delete to the Recycl
 | Encrypted | "“payroll.7z” is protected." Field "Password", buttons "Extract", or "Open" when it was opened, and "Cancel" |
 | Wrong password | "That password doesn't open this archive." |
 | Damaged | "“logs.zip” is damaged. 212 of 230 files could be extracted." or "Nothing could be extracted." Button "Show problems" |
+| Damaged, when it is opened | "“logs.zip” is damaged or is not an archive." Button "Try again" |
 | Unsafe names | "3 files in “x.zip” tried to extract outside this folder and were skipped." |
 | Missing part | "Part 3 of “backup.7z” is missing. Put backup.7z.003 in the same folder and try again." |
 | Unsupported | "Bex can't open RAR archives.", for one that is called .zip |

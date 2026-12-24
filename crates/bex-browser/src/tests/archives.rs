@@ -217,6 +217,19 @@ fn who_cancels_is_asked_again_when_a_file_opens(cx: &mut TestAppContext) {
     panic!("nobody asks");
 }
 
+/// The drive has nothing to do with it, and Windows was not asked.
+#[gpui::test]
+fn a_file_that_is_no_archive_is_called_that(cx: &mut TestAppContext) {
+    let cut = &NOVEMBER[..NOVEMBER.len() / 2];
+    for bytes in [&b""[..], b"only some text", cut] {
+        let real = tempfile::tempdir().expect("a folder");
+        let mut f = Fixture::with_archive(cx, real.path(), "x.zip", bytes);
+        f.go(local(&real.path().join("x.zip")).enter_archive());
+        let said = f.says().expect("it can't be opened");
+        assert_eq!(said.text, "“x.zip” is damaged or is not an archive.");
+    }
+}
+
 /// An archive that hides even the names has nothing to show until then.
 #[gpui::test]
 fn a_locked_list_says_what_it_needs(cx: &mut TestAppContext) {

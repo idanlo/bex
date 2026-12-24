@@ -172,6 +172,12 @@ pub(crate) fn failed(location: &Location, error: &Error, places: &Places) -> Mes
         {
             return Message::new(format!("Bex can't open {kind} archives."), &[]);
         }
+        if bex_archive::is_damaged(error) {
+            return Message::new(
+                format!("\u{201C}{archive}\u{201D} is damaged or is not an archive."),
+                &[Answer::TryAgain],
+            );
+        }
     }
     match (error.kind(), error.reason()) {
         (_, Some(Reason::NoDisk)) => {
