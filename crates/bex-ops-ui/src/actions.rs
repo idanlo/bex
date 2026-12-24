@@ -3,11 +3,8 @@
 //! They take the items, the place and the window it happens in: the window is where a question appears and where the
 //! result is told. Nothing here knows who calls.
 
-use std::{cell::OnceCell, collections::HashMap};
-
 use bex_core::{Location, Name, NameRef, Scheme};
 use bex_ops::{Engine, Job, JobId, Request, Source};
-use bex_platform::{DriveKind, Recyclable, RecycleBin};
 use bex_ui::{TextField, TextFieldEvent};
 use bex_workbench::{AppSettings, Dialog, DialogAnswer, show_dialog};
 use gpui::{App, AppContext as _, Entity, Focusable as _, SharedString, Window};
@@ -88,134 +85,28 @@ pub fn move_to(items: Vec<Source>, to: Location, window: &Window, cx: &mut App) 
     start(Request::move_to(items, to), window, cx)
 }
 
-/// Deletes items. Asks first where the person has to be asked: before deleting for good, where there is no Recycle Bin,
-/// and always when the settings say so.
+/// Deletes items. Asks first when the settings say so, and always before anything is deleted for good.
+///
+/// Only the disk knows whether it has a Recycle Bin and how much that takes, so the engine finds out. What the bin takes
+/// goes there at once, and one question comes up for the rest.
 pub fn delete(items: Vec<Source>, how: Deletion, window: &mut Window, cx: &mut App) {
     if items.is_empty() {
         return;
     }
-    let Some(operations) = model::get(cx) else {
-        return;
-    };
-    if how == Deletion::Permanent {
-        ask_before_deleting(items, None, window, cx);
-        return;
-    }
-    let operations = operations.read(cx);
-    let confirm = AppSettings::get(cx).confirm_recycle;
-    let bin = operations.services.recycle_bin.clone();
-    let places = operations.services.places.clone();
-    // Whether a drive has a bin, and how much it takes, is a question to the drive.
-    let sorted = cx.background_spawn(async move { sort_for_bin(&*bin, &*places, items) });
-    window
-        .spawn(cx, async move |cx| {
-            let ForBin { fits, not } = sorted.await;
-            cx.update(|window, cx| {
-                if !fits.is_empty() {
-                    if confirm {
-                        ask_before_recycling(fits, window, cx);
-                    } else {
-                        start(Request::recycle(fits), window, cx);
-                    }
-                }
-                // Over the other question, if there is one: it is the one that must not be missed.
-                if let Some((items, why)) = not {
-                    ask_before_deleting(items, Some(why), window, cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
-}
-
-/// What the Recycle Bin takes, and the rest with the reason.
-struct ForBin {
-    fits: Vec<Source>,
-    not: Option<(Vec<Source>, NoBin)>,
-}
-
-/// Which items the Recycle Bin takes. **Blocks.**
-///
-/// Windows must never see a file that is larger than the bin: it refuses it at first, and can then try again by itself
-/// and delete it for good. So such files are taken out here, before anything is deleted, and only they are asked about.
-///
-/// For each folder only the largest file is looked at: when that one fits, so do those beside it. When it doesn't, every
-/// one is looked at, because the reason can be its own, such as a name the shell can't open. How much is in a folder is
-/// not known without counting: there the engine has to notice.
-fn sort_for_bin(
-    bin: &dyn RecycleBin,
-    places: &dyn bex_platform::Places,
-    items: Vec<Source>,
-) -> ForBin {
-    let networks = OnceCell::new();
-    let verdict = |at: &Location| -> Option<NoBin> {
-        let Some(path) = at.local() else {
-            return Some(NoBin::S3);
-        };
-        match bin.can_recycle(path) {
-            Ok(Recyclable::Yes) => None,
-            Ok(Recyclable::TooLarge) => Some(NoBin::TooLarge),
-            Ok(Recyclable::NoBin) if path.server().is_some() => Some(NoBin::Network),
-            Ok(Recyclable::NoBin) => {
-                let networks = networks.get_or_init(|| {
-                    places
-                        .drives()
-                        .into_iter()
-                        .filter(|drive| drive.kind == DriveKind::Network)
-                        .map(|drive| text::disk_of(&Location::Local(drive.root)))
-                        .collect::<Vec<_>>()
-                });
-                Some(if networks.contains(&text::disk_of(at)) {
-                    NoBin::Network
-                } else {
-                    NoBin::Drive
-                })
-            }
-            // Then the engine finds out, and says what is wrong with this item.
-            Err(error) => {
-                log::warn!("cannot tell whether {at} has a Recycle Bin: {error}");
-                None
-            }
+    let is_in_s3 = items.iter().all(|item| item.at.scheme() == Scheme::S3);
+    match how {
+        Deletion::Permanent => ask_before_deleting(items, None, window, cx),
+        // That is known without asking anybody.
+        Deletion::ToRecycleBin if is_in_s3 => {
+            ask_before_deleting(items, Some(NoBin::S3), window, cx);
         }
-    };
-    let size = |item: &Source| match &item.entry {
-        Some(entry) if !entry.kind.is_container() => entry.size,
-        _ => 0,
-    };
-    let mut folders: Vec<Vec<Source>> = Vec::new();
-    let mut folder_of = HashMap::new();
-    for item in items {
-        let parent = item.at.parent().map(|parent| parent.folder_key());
-        let at = *folder_of.entry(parent).or_insert_with(|| {
-            folders.push(Vec::new());
-            folders.len() - 1
-        });
-        folders[at].push(item);
-    }
-    let mut fits = Vec::new();
-    let mut not: Option<(Vec<Source>, NoBin)> = None;
-    for items in folders {
-        let known = items.iter().all(|item| item.entry.is_some());
-        let all_fit = known
-            && items
-                .iter()
-                .max_by_key(|item| size(item))
-                .is_some_and(|largest| verdict(&largest.at).is_none());
-        for item in items {
-            let why = if all_fit { None } else { verdict(&item.at) };
-            match (why, &mut not) {
-                (None, _) => fits.push(item),
-                (Some(why), Some((items, first))) => {
-                    items.push(item);
-                    if why != *first {
-                        *first = NoBin::Several;
-                    }
-                }
-                (Some(why), not) => *not = Some((vec![item], why)),
-            }
+        Deletion::ToRecycleBin if AppSettings::get(cx).confirm_recycle => {
+            ask_before_recycling(items, window, cx);
+        }
+        Deletion::ToRecycleBin => {
+            start(Request::recycle(items), window, cx);
         }
     }
-    ForBin { fits, not }
 }
 
 /// The size of all of it, when every item is a file whose size is known. A folder would have to be counted first.
@@ -451,7 +342,8 @@ pub fn new_file(inside: Location, name: &str, window: &Window, cx: &mut App) -> 
     start(Request::new_file(inside, name), window, cx)
 }
 
-/// Undoes the latest operation of the program. False when there is nothing to undo.
+/// Undoes the latest operation of the program. False when there is nothing to undo, and while another undo or redo runs:
+/// then this one follows by itself as soon as that one has worked, and shows up like every job.
 pub fn undo(window: &Window, cx: &mut App) -> bool {
     with(window, cx, |operations, window, cx| {
         operations.undo(None, Some(window), cx)
@@ -459,7 +351,7 @@ pub fn undo(window: &Window, cx: &mut App) -> bool {
     .unwrap_or_default()
 }
 
-/// Undoes this one, also when others came after it.
+/// Undoes this one, also when others came after it. False as for [`undo`].
 pub fn undo_job(job: JobId, window: &Window, cx: &mut App) -> bool {
     with(window, cx, |operations, window, cx| {
         operations.undo(Some(job), Some(window), cx)
@@ -467,7 +359,7 @@ pub fn undo_job(job: JobId, window: &Window, cx: &mut App) -> bool {
     .unwrap_or_default()
 }
 
-/// Does again what was undone last. False when nothing was.
+/// Does again what was undone last. False as for [`undo`].
 pub fn redo(window: &Window, cx: &mut App) -> bool {
     with(window, cx, |operations, window, cx| {
         operations.redo(Some(window), cx)
@@ -478,93 +370,4 @@ pub fn redo(window: &Window, cx: &mut App) -> bool {
 /// Whether files can be put here at all, as far as the kind of place says. Home, This PC and archives can't take any.
 pub fn can_hold_files(at: &Location) -> bool {
     matches!(at.scheme(), Scheme::Local | Scheme::S3)
-}
-
-#[cfg(test)]
-mod tests {
-    use bex_core::{Entry, Error, JobCtl, LocalPath, Result};
-    use bex_platform::{Recycled, Services};
-
-    use super::*;
-
-    /// A bin that takes 100 bytes at most, on `C:` only, and nothing whose name ends with a dot.
-    struct SmallBin;
-
-    impl RecycleBin for SmallBin {
-        fn can_recycle(&self, path: &LocalPath) -> Result<Recyclable> {
-            let name = path.display().to_string();
-            Ok(if !name.contains("/disk/") || name.ends_with('.') {
-                Recyclable::NoBin
-            } else if name.contains("large") {
-                Recyclable::TooLarge
-            } else {
-                Recyclable::Yes
-            })
-        }
-        fn recycle(&self, _: &[LocalPath], _: &JobCtl) -> Result<Vec<Recycled>> {
-            Err(Error::unsupported())
-        }
-        fn restore(&self, _: &[Recycled]) -> Result<Vec<Result<()>>> {
-            Err(Error::unsupported())
-        }
-    }
-
-    fn file(at: &str, size: u64) -> Source {
-        let at = Location::parse(at).expect("a path");
-        let name = at.file_name().expect("a name");
-        Source {
-            entry: Some(Entry::file(name, size)),
-            at,
-        }
-    }
-
-    fn sort(items: Vec<Source>) -> (Vec<String>, Vec<String>, Option<NoBin>) {
-        let names = |items: &[Source]| items.iter().map(|item| text::name(&item.at)).collect();
-        let sorted = sort_for_bin(&SmallBin, &*Services::fallback().places, items);
-        let fits = names(&sorted.fits);
-        match sorted.not {
-            Some((items, why)) => (fits, names(&items), Some(why)),
-            None => (fits, Vec::new(), None),
-        }
-    }
-
-    #[test]
-    fn only_the_file_that_is_too_large_is_asked_about() {
-        let items = vec![
-            file("/disk/a.txt", 5),
-            file("/disk/large.iso", 5000),
-            file("/disk/b.txt", 6),
-        ];
-        let (fits, not, why) = sort(items);
-        assert_eq!(fits, ["a.txt", "b.txt"]);
-        assert_eq!(not, ["large.iso"]);
-        assert_eq!(why, Some(NoBin::TooLarge));
-    }
-
-    #[test]
-    fn an_odd_name_says_nothing_about_the_files_beside_it() {
-        let (fits, not, why) = sort(vec![file("/disk/odd.", 900), file("/disk/a.txt", 5)]);
-        assert_eq!(fits, ["a.txt"]);
-        assert_eq!(not, ["odd."]);
-        assert_eq!(why, Some(NoBin::Drive));
-    }
-
-    #[test]
-    fn a_size_nobody_has_read_is_looked_at() {
-        let mut large = file("/disk/large.iso", 0);
-        large.entry = None;
-        let (fits, not, _) = sort(vec![file("/disk/a.txt", 5), large]);
-        assert_eq!(
-            (fits, not),
-            (vec!["a.txt".into()], vec!["large.iso".into()])
-        );
-    }
-
-    #[test]
-    fn different_reasons_are_not_told_as_one() {
-        let (fits, not, why) = sort(vec![file("/disk/large.iso", 5000), file("/stick/a.txt", 5)]);
-        assert!(fits.is_empty());
-        assert_eq!(not.len(), 2);
-        assert_eq!(why, Some(NoBin::Several));
-    }
 }

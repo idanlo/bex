@@ -3,13 +3,23 @@
 //! While the job is still there, every answer is carried out at once and its row goes away; when the last one is gone the
 //! dialog closes. One problem alone gets the buttons that fit it. For a job that is over the same list only says what
 //! happened.
+//!
+//! When all of it is that there is no Recycle Bin, there is one question and no list: whether to delete it for good.
 
-use bex_core::NameRef;
-use bex_ops::{Answer, Ask, JobId, JobKind, Problem, ProblemKind, QuestionId};
-use bex_ui::{
-    ActiveTheme as _, Button, ControlExt as _, Icon, IconName, Scrollbar, TypeExt as _, metrics,
+use std::collections::HashMap;
+
+use bex_core::{Location, NameRef};
+use bex_ops::{
+    About, Answer, Ask, Direction, Job, JobId, JobKind, Problem, ProblemKind, QuestionId,
 };
-use bex_workbench::{OverlayId, OverlayOptions, actions, context, show_overlay};
+use bex_ui::{
+    ActiveTheme as _, Button, ControlExt as _, DialogFrame, Icon, IconName, Scrollbar,
+    TypeExt as _, metrics,
+};
+use bex_workbench::{
+    OpenIn, OverlayId, OverlayOptions, TabRequest, Workbench, actions, context, has_tab_kind,
+    show_overlay,
+};
 use gpui::{
     App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role, ScrollHandle,
@@ -21,6 +31,8 @@ use crate::{actions::ask_name, clipboard, flyout::OpenedBy, model::Operations, s
 
 /// About five problems with their buttons. More of them scroll.
 const LIST_HEIGHT: Pixels = px(300.);
+/// Nobody goes through more of them one by one. The rest is a number below the list, and "Skip all" is for them too.
+const MOST_ROWS: usize = 100;
 
 /// Room for "Continue as administrator" beside a button of the same width.
 const WIDTH_FOR_LONG_BUTTONS: Pixels = px(448.);
@@ -30,6 +42,7 @@ const SHORT_BUTTON: usize = 12;
 /// What a button does about one problem.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Help {
+    ShowInStorage,
     TryAgain,
     Skip,
     AsAdministrator,
@@ -44,6 +57,7 @@ enum Help {
 impl Help {
     fn id(self) -> &'static str {
         match self {
+            Self::ShowInStorage => "storage",
             Self::TryAgain => "again",
             Self::Skip => "skip",
             Self::AsAdministrator => "administrator",
@@ -56,14 +70,15 @@ impl Help {
         }
     }
 
-    fn name(self, problem: &Problem, kind: JobKind) -> SharedString {
+    fn name(self, problem: &Problem, about: &About) -> SharedString {
         let lost = problem.kind == ProblemKind::ConnectionLost;
         match self {
+            Self::ShowInStorage => "Show in Storage".into(),
             Self::TryAgain if lost => "Resume".into(),
             Self::TryAgain => "Try again".into(),
             Self::Skip => "Skip".into(),
             Self::AsAdministrator => "Continue as administrator".into(),
-            Self::ChangeAnyway => match kind {
+            Self::ChangeAnyway => match about.kind {
                 JobKind::Recycle | JobKind::Delete => "Delete it anyway".into(),
                 _ => "Change it anyway".into(),
             },
@@ -72,15 +87,28 @@ impl Help {
             Self::KeepBoth => "Keep both".into(),
             Self::Rename => "Rename".into(),
             Self::CancelJob if lost => "Stop".into(),
-            Self::CancelJob => format!("Cancel {}", text::plain_verb(kind)).into(),
+            Self::CancelJob => text::cancel(about).into(),
         }
     }
 }
 
+/// The kind of tab that shows what fills a disk.
+const STORAGE: &str = "storage";
+
+/// The full disk, when there is a tab that can show what is on it.
+fn full_disk(problem: &Problem, cx: &App) -> Option<Location> {
+    let on = problem.to.as_ref().unwrap_or(&problem.at).local()?;
+    (problem.kind == ProblemKind::DiskFull && has_tab_kind(STORAGE, cx))
+        .then(|| Location::Local(on.root()))
+}
+
 /// The buttons of the table in the UX spec: the one that helps first.
-fn helps(problem: &Problem) -> Vec<Help> {
+fn helps(problem: &Problem, cx: &App) -> Vec<Help> {
     use ProblemKind as P;
     match problem.kind {
+        P::DiskFull if full_disk(problem, cx).is_some() => {
+            vec![Help::ShowInStorage, Help::TryAgain, Help::CancelJob]
+        }
         P::NoPermission if problem.can_elevate => vec![Help::AsAdministrator, Help::Skip],
         P::DiskFull | P::ConnectionLost | P::SignIn => vec![Help::TryAgain, Help::CancelJob],
         P::TooLarge => vec![Help::Skip, Help::CancelJob],
@@ -104,8 +132,10 @@ struct Row {
 struct ProblemsDialog {
     operations: Entity<Operations>,
     job: JobId,
-    kind: JobKind,
+    about: About,
     rows: Vec<Row>,
+    /// Of the words the sentences were made with: the name of a disk can come later.
+    words: usize,
     /// How many there are, when a finished job had more than it keeps.
     count: usize,
     buttons: [FocusHandle; 3],
@@ -116,8 +146,8 @@ struct ProblemsDialog {
 impl EventEmitter<DismissEvent> for ProblemsDialog {}
 
 impl Focusable for ProblemsDialog {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.buttons[self.first_stop()].clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.buttons[self.first_stop(cx)].clone()
     }
 }
 
@@ -127,7 +157,7 @@ pub(crate) fn show(
     window: &mut Window,
     cx: &mut App,
 ) -> OverlayId {
-    let view = cx.new(|cx| ProblemsDialog::new(operations, job, cx));
+    let view = cx.new(|cx| ProblemsDialog::new(operations, job, window, cx));
     show_overlay(view, OverlayOptions::dialog(), window, cx)
 }
 
@@ -136,22 +166,37 @@ fn stop(cx: &App) -> FocusHandle {
 }
 
 impl ProblemsDialog {
-    fn new(operations: &Entity<Operations>, job: JobId, cx: &mut Context<Self>) -> Self {
-        let kind = operations
-            .read(cx)
-            .row(job)
-            .map_or(JobKind::Copy, |row| row.about.kind);
+    fn new(
+        operations: &Entity<Operations>,
+        job: JobId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let row = operations.read(cx).row(job);
+        let about = row.map_or_else(
+            || About {
+                kind: JobKind::Copy,
+                direction: Direction::Forward,
+                items: 0,
+                first: None,
+                to: None,
+            },
+            |row| row.about.clone(),
+        );
         let mut dialog = Self {
             operations: operations.clone(),
             job,
-            kind,
+            about,
             rows: Vec::new(),
+            words: 0,
             count: 0,
             buttons: [(); 3].map(|()| stop(cx)),
             scroll: ScrollHandle::new(),
-            _changed: cx.observe(operations, |dialog: &mut Self, _, cx| dialog.follow(cx)),
+            _changed: cx.observe_in(operations, window, |dialog: &mut Self, _, window, cx| {
+                dialog.follow(window, cx);
+            }),
         };
-        dialog.follow(cx);
+        dialog.follow(window, cx);
         dialog
     }
 
@@ -159,28 +204,40 @@ impl ProblemsDialog {
         self.rows.iter().any(|row| row.id.is_some())
     }
 
+    /// Nothing went wrong except that there is no Recycle Bin. Then it is the question that Shift+Delete asks.
+    fn is_about_the_bin(&self) -> bool {
+        self.is_open_question()
+            && self
+                .rows
+                .iter()
+                .all(|row| row.problem.kind == ProblemKind::NoRecycleBin)
+    }
+
     /// Deleting for good is never where the keyboard starts.
-    fn first_stop(&self) -> usize {
+    fn first_stop(&self, cx: &App) -> usize {
         let risky = |row: &Row| {
             matches!(
-                helps(&row.problem).first(),
+                helps(&row.problem, cx).first(),
                 Some(Help::DeletePermanently | Help::ChangeAnyway | Help::MoveAnyway)
             )
         };
         match self.rows.as_slice() {
             _ if !self.is_open_question() => 0,
+            _ if self.is_about_the_bin() => 2,
             [only] => usize::from(risky(only)),
             // Without "Try again", "Skip all" is the first button.
-            _ => usize::from(!self.can_retry()),
+            _ => usize::from(!self.can_retry(cx)),
         }
     }
 
-    fn follow(&mut self, cx: &mut Context<Self>) {
+    fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let operations = self.operations.read(cx);
         let Some(row) = operations.row(self.job) else {
             cx.emit(DismissEvent);
             return;
         };
+        let words = operations.words.version;
+        self.about = row.about.clone();
         let mut open: Vec<(Option<QuestionId>, Problem)> = row
             .job
             .questions()
@@ -211,10 +268,18 @@ impl ProblemsDialog {
         }
         // The engine tells them in the order its threads get to them. What is on the screen stays where it is, because
         // its buttons act at once and somebody may be about to press one. The rest comes after it, sorted.
-        let shown = |id: &QuestionId| self.rows.iter().position(|row| row.id == Some(*id));
+        let shown: HashMap<_, _> = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(place, row)| Some((row.id?, place)))
+            .collect();
         open.sort_by_cached_key(|(id, problem)| {
-            let place = id.as_ref().and_then(shown).unwrap_or(usize::MAX);
-            (place, text::order(&problem.at))
+            let place = id.and_then(|id| shown.get(&id).copied());
+            match place {
+                Some(place) => (place, (None, Vec::new())),
+                None => (usize::MAX, text::order(&problem.at)),
+            }
         });
         let same = open.len() == self.rows.len()
             && open
@@ -223,24 +288,58 @@ impl ProblemsDialog {
                 .all(|((id, _), row)| *id == row.id);
         self.count = count;
         if same {
+            if std::mem::replace(&mut self.words, words) != words {
+                cx.notify();
+            }
             return;
         }
-        let mut old = std::mem::take(&mut self.rows);
+        self.words = words;
+        let mut old: HashMap<_, _> = std::mem::take(&mut self.rows)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(place, row)| Some((row.id?, (place, row.stops))))
+            .collect();
         self.rows = open
             .into_iter()
-            .map(|(id, problem)| {
-                let known = id.and_then(|_| old.iter().position(|row| row.id == id));
-                Row {
-                    id,
-                    problem,
-                    stops: match known {
-                        Some(at) => old.swap_remove(at).stops,
-                        None => [stop(cx), stop(cx)],
-                    },
-                }
+            .map(|(id, problem)| Row {
+                id,
+                problem,
+                stops: id
+                    .and_then(|id| old.remove(&id))
+                    .map_or_else(|| [stop(cx), stop(cx)], |(_, stops)| stops),
             })
             .collect();
+        let had_keyboard = old.into_values().find_map(|(place, stops)| {
+            let button = stops.iter().position(|stop| stop.is_focused(window))?;
+            Some((place, button))
+        });
+        if let Some((place, button)) = had_keyboard {
+            self.keep_keyboard(place, button, window, cx);
+        }
         cx.notify();
+    }
+
+    /// The button with the keyboard is gone together with its row. The same button of the row that took its place has it
+    /// now, so that a list can be answered with one key. A last problem has no row, and its buttons are below.
+    fn keep_keyboard(&self, place: usize, button: usize, window: &mut Window, cx: &mut App) {
+        let last = self.rows.len().min(MOST_ROWS).saturating_sub(1);
+        let stop = match self.rows.get(place.min(last)) {
+            Some(row) if last > 0 => {
+                let buttons = self.row_helps(row, cx).len().max(1);
+                &row.stops[button.min(buttons - 1)]
+            }
+            _ => &self.buttons[self.first_stop(cx)],
+        };
+        window.focus(stop, cx);
+    }
+
+    /// The buttons at the end of a row.
+    fn row_helps(&self, row: &Row, cx: &App) -> Vec<Help> {
+        let mut helps = helps(&row.problem, cx);
+        // It ends all of them, so it is below the list.
+        helps.retain(|help| *help != Help::CancelJob);
+        helps.truncate(row.stops.len());
+        helps
     }
 
     fn help(&mut self, index: usize, help: Help, window: &mut Window, cx: &mut Context<Self>) {
@@ -255,6 +354,10 @@ impl ProblemsDialog {
             Help::MoveAnyway => Answer::GoOn,
             Help::DeletePermanently => Answer::DeletePermanently,
             Help::KeepBoth => Answer::KeepBoth,
+            Help::ShowInStorage => {
+                self.show_in_storage(index, window, cx);
+                return;
+            }
             Help::AsAdministrator => Answer::AsAdministrator(clipboard::owner(window)),
             Help::CancelJob => {
                 self.cancel_job(cx);
@@ -268,6 +371,33 @@ impl ProblemsDialog {
         self.with_job(cx, |job| {
             job.answer(id, answer);
         });
+    }
+
+    /// Opens the full disk in the Storage tab. The copy waits in the flyout until there is room.
+    fn show_in_storage(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(disk) = full_disk(&self.rows[index].problem, cx) else {
+            return;
+        };
+        self.put_off(cx);
+        window.defer(cx, move |window, cx| {
+            if let Some(workbench) = Workbench::of(window, cx) {
+                workbench.update(cx, |workbench, cx| {
+                    let mut request = TabRequest::new(STORAGE);
+                    request.location = Some(disk);
+                    workbench.open(request, OpenIn::NewTab, window, cx);
+                });
+            }
+        });
+    }
+
+    fn put_off(&mut self, cx: &mut Context<Self>) {
+        let id = self.job;
+        self.operations.update(cx, |operations, _| {
+            if let Some(row) = operations.row_mut(id) {
+                row.put_off();
+            }
+        });
+        cx.emit(DismissEvent);
     }
 
     fn ask_for_name(
@@ -305,7 +435,7 @@ impl ProblemsDialog {
         });
     }
 
-    fn with_job(&mut self, cx: &mut Context<Self>, act: impl FnOnce(&bex_ops::Job)) {
+    fn with_job(&mut self, cx: &mut Context<Self>, act: impl FnOnce(&Job)) {
         let id = self.job;
         self.operations.update(cx, |operations, cx| {
             operations.touch(id);
@@ -317,10 +447,10 @@ impl ProblemsDialog {
     }
 
     /// Whether trying again is an answer to any of these.
-    fn can_retry(&self) -> bool {
+    fn can_retry(&self, cx: &App) -> bool {
         self.rows
             .iter()
-            .any(|row| helps(&row.problem).contains(&Help::TryAgain))
+            .any(|row| helps(&row.problem, cx).contains(&Help::TryAgain))
     }
 
     /// "Try again" for all: only for those that offer it. Above all not for what the Recycle Bin has refused, because
@@ -329,7 +459,7 @@ impl ProblemsDialog {
         let answers: Vec<_> = self
             .rows
             .iter()
-            .filter(|row| helps(&row.problem).contains(&Help::TryAgain))
+            .filter(|row| helps(&row.problem, cx).contains(&Help::TryAgain))
             .filter_map(|row| Some((row.id?, Answer::TryAgain)))
             .collect();
         self.with_job(cx, |job| {
@@ -338,17 +468,51 @@ impl ProblemsDialog {
     }
 
     fn cancel_job(&mut self, cx: &mut Context<Self>) {
-        self.with_job(cx, bex_ops::Job::cancel);
+        self.with_job(cx, Job::cancel);
         cx.emit(DismissEvent);
     }
 
-    fn later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// "Delete permanently", for everything the question was about and nothing that came since.
+    fn delete_for_good(&mut self, cx: &mut Context<Self>) {
+        let answers: Vec<_> = self
+            .rows
+            .iter()
+            .filter_map(|row| Some((row.id?, Answer::DeletePermanently)))
+            .collect();
+        self.with_job(cx, |job| {
+            job.answer_many(answers);
+        });
+    }
+
+    /// "Cancel" for the same question. What went to the Recycle Bin already stays there, and that is told. When nothing
+    /// did, it is as if nobody had asked.
+    fn keep_them(&mut self, cx: &mut Context<Self>) {
+        let is_undo = self.about.direction != Direction::Forward;
+        let answers: Vec<_> = self
+            .rows
+            .iter()
+            .filter_map(|row| Some((row.id?, Answer::Skip)))
+            .collect();
+        self.with_job(cx, |job| {
+            if is_undo || job.status().progress.items_done == 0 {
+                job.cancel();
+            } else {
+                job.answer_many(answers);
+            }
+        });
         cx.emit(DismissEvent);
-        if self.is_open_question() {
-            window.defer(cx, |window, cx| {
-                status::show_flyout(OpenedBy::Answer, window, cx)
-            });
+    }
+
+    /// Esc, and "Decide later" where there is such a button.
+    fn later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_open_question() {
+            cx.emit(DismissEvent);
+            return;
         }
+        self.put_off(cx);
+        window.defer(cx, |window, cx| {
+            status::show_flyout(OpenedBy::Answer, window, cx)
+        });
     }
 
     /// Enter: the button that has the accent.
@@ -356,31 +520,56 @@ impl ProblemsDialog {
         match self.rows.as_slice() {
             _ if !self.is_open_question() => cx.emit(DismissEvent),
             [only] => {
-                let help = helps(&only.problem)[0];
+                let help = helps(&only.problem, cx)[0];
                 self.help(0, help, window, cx);
             }
-            _ if self.can_retry() => self.retry(cx),
+            _ if self.can_retry(cx) => self.retry(cx),
             _ => {}
         }
     }
 
     fn title(&self, cx: &App) -> String {
         let words = &self.operations.read(cx).words;
-        let verb = text::plain_verb(self.kind);
         match (self.rows.as_slice(), self.count) {
             ([only], 1) => match only.problem.kind {
                 ProblemKind::DiskFull => format!(
-                    "Not enough space to {verb} {}",
-                    match self.operations.read(cx).row(self.job) {
-                        Some(row) if row.about.items != 1 => "everything".to_owned(),
-                        _ => text::quoted(&only.problem.at),
+                    "Not enough space to {} {}",
+                    text::plain_verb(self.about.kind),
+                    match self.about.items {
+                        0 | 1 => text::quoted(&only.problem.at),
+                        _ => "everything".to_owned(),
                     }
                 ),
                 ProblemKind::ConnectionLost => "The connection was lost".into(),
-                _ => format!("Couldn't {verb} {}", text::quoted(&only.problem.at)),
+                _ => text::could_not(&self.about, &text::quoted(&only.problem.at)),
             },
-            (_, count) => format!("Couldn't {verb} {}", text::items(count as u64, words)),
+            (_, count) => text::could_not(&self.about, &text::items(count as u64, words)),
         }
+    }
+
+    /// The same dialog that Shift+Delete opens.
+    fn render_bin_question(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let problems = self.rows.iter().map(|row| &row.problem);
+        let words = &self.operations.read(cx).words;
+        let (title, message) = text::no_bin_question(&self.about, problems, words);
+        div()
+            .key_context(context::DIALOG)
+            .on_action(cx.listener(|dialog, _: &actions::Dismiss, _, cx| dialog.keep_them(cx)))
+            .child(
+                DialogFrame::new("dialog.delete", title)
+                    .message(message)
+                    .button(
+                        Button::new("dialog.primary", "Delete permanently")
+                            .accent(true)
+                            .track_focus(&self.buttons[0])
+                            .on_press(cx.listener(|dialog, _, _, cx| dialog.delete_for_good(cx))),
+                    )
+                    .button(
+                        Button::new("dialog.cancel", "Cancel")
+                            .track_focus(&self.buttons[2])
+                            .on_press(cx.listener(|dialog, _, _, cx| dialog.keep_them(cx))),
+                    ),
+            )
     }
 
     fn render_row(
@@ -398,19 +587,17 @@ impl ProblemsDialog {
             .map(|row| row.status.progress)
             .unwrap_or_default();
         let sentence: SharedString =
-            text::problem(&row.problem, self.kind, progress, &operations.words).into();
+            text::problem(&row.problem, &self.about, progress, &operations.words).into();
         let item = format!("problems.row:{index}");
         let buttons = (!alone && row.id.is_some()).then(|| {
             div().flex().flex_none().gap(metrics::SPACE_S).children(
-                helps(&row.problem)
+                self.row_helps(row, cx)
                     .into_iter()
-                    // It ends all of them, so it is below the list.
-                    .filter(|help| *help != Help::CancelJob)
                     .zip(&row.stops)
                     .map(|(help, stop)| {
                         Button::new(
                             format!("{item}.{}", help.id()),
-                            help.name(&row.problem, self.kind),
+                            help.name(&row.problem, &self.about),
                         )
                         .track_focus(stop)
                         .on_press(cx.listener(
@@ -451,11 +638,14 @@ impl ProblemsDialog {
 
 impl Render for ProblemsDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.is_about_the_bin() {
+            return self.render_bin_question(cx).into_any_element();
+        }
         let theme = cx.theme();
         let colors = theme.colors;
-        let title: SharedString = self.title(cx).into();
         let asks = self.is_open_question();
         let alone = self.rows.len() == 1;
+        let title: SharedString = self.title(cx).into();
         let button = |id: &'static str, name: SharedString, stop: usize| {
             Button::new(id, name)
                 .fill_width()
@@ -463,8 +653,8 @@ impl Render for ProblemsDialog {
         };
         let long = asks
             && alone
-            && helps(&self.rows[0].problem).iter().any(|help| {
-                let name = help.name(&self.rows[0].problem, self.kind);
+            && helps(&self.rows[0].problem, cx).iter().any(|help| {
+                let name = help.name(&self.rows[0].problem, &self.about);
                 name.chars().count() > SHORT_BUTTON
             });
         const IDS: [&str; 3] = ["dialog.primary", "dialog.secondary", "dialog.cancel"];
@@ -476,9 +666,9 @@ impl Render for ProblemsDialog {
             );
         } else if alone {
             let problem = &self.rows[0].problem;
-            for (stop, help) in helps(problem).into_iter().enumerate() {
+            for (stop, help) in helps(problem, cx).into_iter().enumerate() {
                 buttons.push(
-                    button(IDS[stop], help.name(problem, self.kind), stop)
+                    button(IDS[stop], help.name(problem, &self.about), stop)
                         .accent(stop == 0)
                         .on_press(cx.listener(move |dialog, _, window, cx| {
                             dialog.help(0, help, window, cx);
@@ -486,7 +676,7 @@ impl Render for ProblemsDialog {
                 );
             }
         } else {
-            if self.can_retry() {
+            if self.can_retry(cx) {
                 buttons.push(
                     button(IDS[0], "Try again".into(), 0)
                         .accent(true)
@@ -495,7 +685,7 @@ impl Render for ProblemsDialog {
             }
             buttons.push(button(IDS[1], "Skip all".into(), 1).on_press(cx.listener(
                 |dialog, _, _, cx| {
-                    dialog.with_job(cx, bex_ops::Job::skip_problems);
+                    dialog.with_job(cx, Job::skip_problems);
                 },
             )));
             buttons.push(
@@ -503,10 +693,11 @@ impl Render for ProblemsDialog {
                     .on_press(cx.listener(|dialog, _, window, cx| dialog.later(window, cx))),
             );
         }
-        let rows: Vec<_> = (0..self.rows.len())
+        let shown = self.rows.len().min(MOST_ROWS);
+        let rows: Vec<_> = (0..shown)
             .map(|index| self.render_row(index, alone, cx))
             .collect();
-        let hidden = self.count.saturating_sub(self.rows.len());
+        let hidden = self.count.saturating_sub(shown);
 
         div()
             .control("dialog.problems", Role::Dialog, title.clone())
@@ -586,5 +777,6 @@ impl Render for ProblemsDialog {
                     .p(metrics::SPACE_XL)
                     .children(buttons),
             )
+            .into_any_element()
     }
 }

@@ -85,6 +85,12 @@ impl Dialog {
         self
     }
 
+    /// What Cancel is called, where the plain word could mean two things: "Keep Bex open".
+    pub fn cancel(mut self, name: impl Into<SharedString>) -> Self {
+        self.cancel = Some(name.into());
+        self
+    }
+
     /// Leaves Cancel out, for a message that can only be acknowledged. Esc still closes it.
     pub fn without_cancel(mut self) -> Self {
         self.cancel = None;

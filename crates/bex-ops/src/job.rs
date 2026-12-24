@@ -1,6 +1,7 @@
 //! One running operation, as the UI sees it.
 
 use std::{
+    collections::HashMap,
     fmt,
     sync::{Arc, Weak},
     time::{Duration, Instant},
@@ -216,6 +217,13 @@ impl Job {
         state.questions.iter().map(|open| open.public()).collect()
     }
 
+    /// The latest of the open questions. Their numbers grow, so a higher one than before means that there is a new
+    /// question, also when another one was answered meanwhile.
+    pub fn latest_question(&self) -> Option<QuestionId> {
+        let state = self.0.state.lock();
+        state.questions.iter().map(|open| QuestionId(open.id)).max()
+    }
+
     /// Answers one question. False if it isn't open any more, or if the answer doesn't fit it.
     pub fn answer(&self, id: QuestionId, answer: Answer) -> bool {
         self.answer_many([(id, answer)]) == 1
@@ -232,19 +240,19 @@ impl Job {
         answers: impl IntoIterator<Item = (QuestionId, Answer)>,
         for_all: bool,
     ) -> usize {
+        let mut answers: HashMap<_, _> = answers.into_iter().collect();
         let mut elevated: Option<(Vec<Work>, Owner)> = None;
         let mut taken = 0;
         let mut state = self.0.state.lock();
-        for (id, answer) in answers {
-            let Some(at) = state.questions.iter().position(|q| q.id == id.0) else {
+        // Once through all of them: a folder of ten thousand names that are taken is answered on the UI thread.
+        for open in std::mem::take(&mut state.questions) {
+            let answer = answers.remove(&QuestionId(open.id));
+            let Some(answer) = answer.filter(|answer| fits(&open.ask, answer, open.external))
+            else {
+                state.questions.push(open);
                 continue;
             };
-            let open = &state.questions[at];
-            if !fits(&open.ask, &answer, open.external) {
-                continue;
-            }
             taken += 1;
-            let open = state.questions.remove(at);
             let answer = decided(&open.ask, answer, for_all);
             if open.stops {
                 state.halted = false;

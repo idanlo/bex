@@ -285,7 +285,7 @@ impl Flyout {
         let operations = self.operations.clone();
         let choose = |text: SharedString| {
             Link::new(format!("{item}.choose"), text, move |_, window, cx| {
-                questions::show(&operations, id, window, cx);
+                questions::show(&operations, id, false, window, cx);
             })
             .track_focus(stop)
             .into_any_element()

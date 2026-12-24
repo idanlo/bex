@@ -47,6 +47,8 @@ pub struct Crowd {
 }
 
 pub type Meanwhile = dyn FnMut(&Location) + Send;
+/// Paths, and the content of those that are files.
+pub type Everything = Vec<(String, Option<Vec<u8>>)>;
 pub type Afterwards = dyn FnMut(&Location) -> Result<()> + Send;
 
 /// Only administrators may delete what is in here.
@@ -513,7 +515,7 @@ impl Lab {
     }
 
     /// Every file with its content and every folder, without the bin.
-    pub fn everything(&self) -> Vec<(String, Option<Vec<u8>>)> {
+    pub fn everything(&self) -> Everything {
         self.disk
             .tree()
             .into_iter()

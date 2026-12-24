@@ -805,15 +805,38 @@ impl Workbench {
                     (None, guard(&workbench, window, cx))
                 }
             };
-            match (decision, tab) {
-                (
-                    CloseDecision::Ask {
-                        title,
-                        message,
-                        confirm,
-                    },
-                    _,
-                ) => {
+            let id = if tab.is_some() {
+                "closetab"
+            } else {
+                "closewindow"
+            };
+            let question = match decision {
+                CloseDecision::Close => None,
+                CloseDecision::Ask {
+                    title,
+                    message,
+                    confirm,
+                } => {
+                    let dialog = Dialog::new(id, title, confirm).message(message);
+                    Some((dialog, DialogAnswer::Primary, None))
+                }
+                CloseDecision::AskOrWait {
+                    title,
+                    message,
+                    wait,
+                    on_wait,
+                    confirm,
+                    stay,
+                } => {
+                    let dialog = Dialog::new(id, title, wait)
+                        .message(message)
+                        .secondary(confirm)
+                        .cancel(stay);
+                    Some((dialog, DialogAnswer::Secondary, Some(on_wait)))
+                }
+            };
+            match (question, tab) {
+                (Some((dialog, closes, on_wait)), _) => {
                     // The person should see what they are asked about.
                     if let Some(index) = tab.and_then(|id| workbench.read(cx).index_of(id)) {
                         let previous = workbench.read(cx).active;
@@ -821,18 +844,13 @@ impl Workbench {
                             Self::show_tab(&workbench, index, Some(previous), window, cx);
                         }
                     }
-                    let id = if tab.is_some() {
-                        "closetab"
-                    } else {
-                        "closewindow"
-                    };
                     let this = this.clone();
-                    let mut dialog = Dialog::new(id, title, confirm).message(message).on_answer(
-                        move |answer, window, cx| {
-                            let close = answer == DialogAnswer::Primary;
-                            Self::close_answered(&this, tab, close, window, cx);
-                        },
-                    );
+                    let mut dialog = dialog.on_answer(move |answer, window, cx| {
+                        Self::close_answered(&this, tab, answer == closes, window, cx);
+                        if let (DialogAnswer::Primary, Some(on_wait)) = (answer, on_wait) {
+                            (on_wait.0)(window, cx);
+                        }
+                    });
                     if let Some(tab) = tab {
                         dialog = dialog.for_tab(tab);
                     }
@@ -843,10 +861,10 @@ impl Workbench {
                         }
                     });
                 }
-                (CloseDecision::Close, Some(tab)) if !whole_window => {
+                (None, Some(tab)) if !whole_window => {
                     Self::let_tab_go(this, tab, window, cx);
                 }
-                (CloseDecision::Close, _) => {}
+                (None, _) => {}
             }
         }
     }

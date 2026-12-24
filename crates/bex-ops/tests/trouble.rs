@@ -4,15 +4,26 @@
 
 mod lab;
 
-use std::{collections::BTreeMap, thread, time::Duration};
+use std::{
+    collections::BTreeMap,
+    io::Read,
+    ops::{ControlFlow, Range},
+    sync::Arc,
+    thread,
+    time::Duration,
+};
 
 use bex_core::{
-    backend::Backend as _,
-    entry::{Attrs, Time},
-    error::{ErrorKind, Reason},
-    testing::{Op, at},
+    backend::{Backend, Caps, Sink, VolumeKey, WriteOpts},
+    entry::{Attrs, Entry, Extra, Time},
+    error::{Error, ErrorKind, Reason, Result},
+    job::{Cancel, JobCtl},
+    location::{ConnId, Location, Scheme},
+    path::LocalPath,
+    testing::{MemBackend, Op, at},
 };
 use bex_ops::*;
+use bex_platform::FastOps;
 use lab::*;
 
 /// Three files that meet another of the same name, one newer, one older, one the same, and one that meets nobody.
@@ -560,6 +571,166 @@ fn an_item_is_never_replaced_by_itself() {
     lab.ends(&job);
     assert_eq!(lab.text(r"C:\in\a.txt").unwrap(), "precious");
     assert_eq!(lab.text(r"X:\in\a.txt").unwrap(), "precious");
+}
+
+/// `C:\in\team` shared as the drive `S:`. Windows can't look above the top of a share, so nothing tells beforehand
+/// that a folder on it is inside `C:\in`.
+struct Share(MemBackend);
+
+fn behind(at_: &Location) -> Location {
+    let text = at_.to_string();
+    text.strip_prefix(r"S:\")
+        .map_or(at_.clone(), |rest| at(&format!(r"C:\in\team\{rest}")))
+}
+
+impl Backend for Share {
+    fn caps(&self) -> Caps {
+        self.0.caps()
+    }
+    fn volume(&self, at: &Location) -> VolumeKey {
+        self.0.volume(at)
+    }
+    fn list(
+        &self,
+        at: &Location,
+        cancel: &Cancel,
+        sink: &mut dyn FnMut(Vec<Entry>) -> ControlFlow<()>,
+    ) -> Result<()> {
+        self.0.list(&behind(at), cancel, sink)
+    }
+    fn stat(&self, at: &Location) -> Result<Entry> {
+        self.0.stat(&behind(at))
+    }
+    fn open_read(&self, at: &Location, range: Option<Range<u64>>) -> Result<Box<dyn Read + Send>> {
+        self.0.open_read(&behind(at), range)
+    }
+    fn open_write(&self, at: &Location, options: &WriteOpts) -> Result<Box<dyn Sink + '_>> {
+        self.0.open_write(&behind(at), options)
+    }
+    fn create_dir(&self, at: &Location) -> Result<()> {
+        self.0.create_dir(&behind(at))
+    }
+    fn delete(&self, at: &Location) -> Result<()> {
+        self.0.delete(&behind(at))
+    }
+    fn delete_many(
+        &self,
+        items: &[Location],
+        cancel: &Cancel,
+        each: &mut dyn FnMut(u64, &Location) -> ControlFlow<()>,
+    ) -> Result<Vec<(Location, Error)>> {
+        let items: Vec<_> = items.iter().map(behind).collect();
+        self.0.delete_many(&items, cancel, each)
+    }
+}
+
+struct ShareFast(MemFast);
+
+impl FastOps for ShareFast {
+    fn is_same(&self, a: &LocalPath, b: &LocalPath) -> Result<bool> {
+        let behind = |path: &LocalPath| behind(&Location::Local(path.clone()));
+        Ok(behind(a).is_same(&behind(b)))
+    }
+    fn is_inside(&self, _: &LocalPath, _: &LocalPath) -> Result<bool> {
+        Ok(false)
+    }
+    fn rename(&self, from: &LocalPath, to: &LocalPath, replace: bool) -> Result<()> {
+        self.0.rename(from, to, replace)
+    }
+    fn copy(
+        &self,
+        from: &LocalPath,
+        to: &LocalPath,
+        replace: bool,
+        job: &JobCtl,
+        progress: &mut dyn FnMut(u64) -> ControlFlow<()>,
+    ) -> Result<()> {
+        self.0.copy(from, to, replace, job, progress)
+    }
+    fn delete(&self, path: &LocalPath) -> Result<()> {
+        self.0.delete(path)
+    }
+    fn is_link(&self, path: &LocalPath) -> Result<bool> {
+        self.0.is_link(path)
+    }
+}
+
+#[test]
+fn a_copy_never_goes_into_itself_through_a_share() {
+    for merge in [false, true] {
+        let lab = Lab::with(false, |setup| {
+            let disk = MemBackend::new();
+            for (path, text) in [(r"C:\in\a.txt", "a"), (r"C:\in\team\b.txt", "b")] {
+                disk.add_file(&at(path), text);
+            }
+            if merge {
+                disk.add_file(&at(r"C:\in\team\in\old.txt"), "old");
+            }
+            setup.fast_ops = Arc::new(ShareFast(MemFast(disk.clone(), Arc::default())));
+            let disk = Arc::new(Share(disk));
+            let scheme = Scheme::Local;
+            setup
+                .backends
+                .register(scheme, move |_, _| Ok(disk.clone()));
+        });
+        let job = lab.engine.start(Request::copy([at(r"C:\in")], at(r"S:\")));
+        let questions = lab.asks(&job);
+        assert_eq!(questions.len(), 1, "{questions:?}");
+        assert_eq!(problem(&questions[0]).kind, ProblemKind::IntoItself);
+        assert_eq!(problem(&questions[0]).at, at(r"C:\in\team\in"));
+        job.skip_problems();
+        let outcome = lab.ends(&job);
+        assert_eq!(
+            (outcome.items, outcome.skipped),
+            (4, 1),
+            "the rest is there"
+        );
+    }
+}
+
+#[test]
+fn an_object_is_not_deleted_as_its_own_original() {
+    // Two connections to one server. The copy has replaced the original: same content, same version, a new date.
+    let lab = Lab::new(false);
+    let place = |conn: &str| Location::S3 {
+        conn: ConnId::new(conn),
+        bucket: "bucket".into(),
+        key: "a.txt".into(),
+    };
+    let day = |day: i64| Time::from_unix(day * 86_400, 0);
+    let describe = |conn: &str, date: i64| {
+        lab.cloud.edit(&place(conn), |entry| {
+            entry.modified = day(date);
+            entry.extra = Some(Arc::new(Extra {
+                version: Some("same".into()),
+                ..Extra::default()
+            }));
+        });
+    };
+    for one_server in [true, false] {
+        for conn in ["work", "admin"] {
+            lab.cloud.add_file(&place(conn), "precious");
+            describe(conn, 1);
+        }
+        let copying = lab.cloud.stall(Op::CopyNative, 1);
+        let to = place("admin").parent().unwrap();
+        let request = Request::move_to([place("work")], to).on_conflict(OnConflict::Replace);
+        let job = lab.engine.start(request.on_error(OnError::Skip));
+        copying.wait();
+        if one_server {
+            lab.cloud
+                .edit(&place("work"), |entry| entry.modified = day(9));
+        }
+        copying.release();
+        let outcome = lab.ends(&job);
+        let kinds: Vec<_> = outcome.problems.iter().map(|p| p.kind).collect();
+        assert_eq!(
+            lab.cloud.content(&place("work")).is_some(),
+            one_server,
+            "{kinds:?}"
+        );
+        assert_eq!(kinds == [ProblemKind::IntoItself], one_server);
+    }
 }
 
 #[test]

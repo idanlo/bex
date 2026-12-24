@@ -470,6 +470,9 @@ pub struct Outcome {
     pub folders: Vec<Location>,
     /// Whether it can be undone.
     pub undo: Undoable,
+    /// How many files an undo leaves as they are, because they replaced another one or were deleted for good. A folder
+    /// that was deleted for good counts once.
+    pub not_undoable: u64,
 }
 
 /// How much of a job can be undone.

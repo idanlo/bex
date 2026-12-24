@@ -171,6 +171,11 @@ pub fn register_command(command: Command, cx: &mut App) {
     registry.commands.insert(command.id, command);
 }
 
+/// Whether tabs of this kind can be opened: the crate that makes them is part of this program.
+pub fn has_tab_kind(id: &str, cx: &App) -> bool {
+    Registry::get(cx).tab_kinds.iter().any(|kind| kind.id == id)
+}
+
 /// Adds a kind of tab.
 pub fn register_tab_kind(kind: TabKind, cx: &mut App) {
     let registry = cx.global_mut::<Registry>();

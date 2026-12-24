@@ -378,6 +378,22 @@ fn mark_of(from: &Location) -> Option<ZoneMark> {
     }
 }
 
+/// Two saved connections can lead to one server, and nothing says whether they do. Then a copy that replaces the object
+/// at the same place replaces the original: with the same content, so that only its date tells.
+fn is_one_object_perhaps(a: &Location, b: &Location) -> bool {
+    match (a, b) {
+        (
+            Location::S3 { bucket, key, .. },
+            Location::S3 {
+                bucket: other_bucket,
+                key: other_key,
+                ..
+            },
+        ) => bucket == other_bucket && key == other_key,
+        _ => false,
+    }
+}
+
 /// "Change it anyway": takes the read-only attribute away.
 fn make_writable(backend: &dyn Backend, at: &Location) -> Result<(), Error> {
     let attrs = backend.stat(at)?.attrs - Attrs::READ_ONLY;
@@ -619,11 +635,12 @@ impl Inner {
             }
             return Ok(Next::Enter);
         }
+        if self.is_own_target(item) {
+            let error = Error::unsupported().at(&item.from);
+            return Err(Fault::of(ProblemKind::IntoItself, error));
+        }
         if item.merge {
             return Ok(Next::Enter);
-        }
-        if self.is_own_target(item) {
-            return Err(Fault::of(ProblemKind::IntoItself, Error::unsupported()));
         }
         let target = item.target()?.clone();
         let to = sides.to.as_ref().ok_or_else(Error::unsupported)?;
@@ -638,24 +655,6 @@ impl Inner {
             self.let_go(item, true);
         }
         Ok(Next::Enter)
-    }
-
-    /// Whether a folder that was found is the one its content is being copied to. A share can lead to a place below the
-    /// folder that is copied, and its path doesn't tell. Then the copy would copy itself until no path is long enough.
-    fn is_own_target(&self, item: &Item) -> bool {
-        let above = std::iter::successors(item.folder.as_ref(), |above| above.item.folder.as_ref());
-        let Some(target) = above.last().and_then(|chosen| chosen.item.to.as_ref()) else {
-            return false;
-        };
-        let same_name = target
-            .file_name()
-            .is_some_and(|name| name.as_ref().eq_ignore_case(item.entry.name.as_ref()));
-        match (item.from.local(), target.local()) {
-            (Some(at), Some(target)) if same_name => {
-                self.fast().is_same(at, target).unwrap_or(false)
-            }
-            _ => false,
-        }
     }
 
     // Names
@@ -856,6 +855,25 @@ impl Inner {
         from.is_same(to) || self.fast().is_same(from, to).unwrap_or(false)
     }
 
+    /// Whether a folder that was found in the source is the one this job fills. [`is_inside`](Self::is_inside) finds that
+    /// out before anything is copied, except when the target is a share that begins somewhere below the source: nothing
+    /// above the top of a share can be asked. Going in would copy the copy, and never end.
+    fn is_own_target(&self, item: &Item) -> bool {
+        let Some(mut folder) = item.folder.as_ref() else {
+            return false;
+        };
+        while let Some(above) = &folder.item.folder {
+            folder = above;
+        }
+        let Some(target) = &folder.item.to else {
+            return false;
+        };
+        // The name first: only a folder with the same one is worth a question to the disk.
+        let names = item.from.file_name().zip(target.file_name());
+        names.is_some_and(|(a, b)| a.as_ref().eq_ignore_case(b.as_ref()))
+            && self.is_same_item(item, target)
+    }
+
     fn copy(&self, item: &mut Item) -> Stepped {
         let sides = item.sides()?.clone();
         let target = item.target()?.clone();
@@ -1029,6 +1047,11 @@ impl Inner {
             // S3 lists dates in more detail than it tells them for one object.
             _ => same_date(now.modified, item.entry.modified),
         };
+        if is_one_object_perhaps(&item.from, target)
+            && !same_date(now.modified, item.entry.modified)
+        {
+            return Err(ErrorKind::AlreadyExists.into()); // our copy has replaced its own original
+        }
         let is_there = copy.is_ok_and(|copy| copy.size == now.size);
         if !unchanged || !is_there || now.size != item.entry.size {
             return Err(ErrorKind::Changed.into());

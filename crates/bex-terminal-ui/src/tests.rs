@@ -186,7 +186,9 @@ impl Fixture {
             .update(|window, cx| tab.update(cx, |tab, cx| tab.before_close(window, cx)));
         match decision {
             CloseDecision::Close => None,
-            CloseDecision::Ask { message, .. } => Some(message.to_string()),
+            CloseDecision::Ask { message, .. } | CloseDecision::AskOrWait { message, .. } => {
+                Some(message.to_string())
+            }
         }
     }
 }
