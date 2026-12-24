@@ -3,6 +3,7 @@
 pub mod conpty;
 pub mod drives;
 pub mod environment;
+pub mod keyboard;
 pub mod programs;
 pub mod registry;
 pub mod shells;

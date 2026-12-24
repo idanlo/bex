@@ -130,8 +130,9 @@ impl Write for Pipe {
     fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
         self.0.write(buffer)
     }
+    /// Waits until the console has read everything.
     fn flush(&mut self) -> std::io::Result<()> {
-        Ok(()) // FlushFileBuffers would wait until the console has read everything
+        self.0.sync_all() // FlushFileBuffers, which does that for pipes
     }
 }
 

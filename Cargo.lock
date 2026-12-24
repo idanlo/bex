@@ -506,6 +506,7 @@ dependencies = [
  "bex-platform",
  "bex-settings",
  "bex-term",
+ "windows",
 ]
 
 [[package]]
@@ -587,6 +588,7 @@ name = "bex-term"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "base64 0.22.1",
  "bex-core",
  "bitflags",
  "log",
@@ -594,6 +596,7 @@ dependencies = [
  "parking_lot 0.12.5",
  "proptest",
  "rustix",
+ "unicode-width",
  "windows",
 ]
 

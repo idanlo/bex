@@ -15,8 +15,9 @@ use parking_lot::Mutex;
 
 use crate::{
     find::{Direction, Found, Query},
+    limits::Limited,
     links::{self, Link},
-    osc::{Mark, Tap},
+    osc::{Mark, Piece, REST, Tap},
     palette::{Palette, Rgb},
     screen::{Cursor, CursorShape, Modes, Row, Screen, ScrollPosition, Selected},
     text::{self, start_of, wraps},
@@ -126,8 +127,6 @@ pub(crate) struct Effects {
     /// A new title, or back to none.
     pub title: Option<Option<String>>,
     pub bell: bool,
-    /// Text for the clipboard (OSC 52).
-    pub copy: Option<String>,
     pub marks: Vec<Mark>,
     /// The screen looks different.
     pub drawn: bool,
@@ -136,7 +135,7 @@ pub(crate) struct Effects {
 impl Effects {
     /// Anything that isn't on the screen and not an answer.
     pub fn has_news(&self) -> bool {
-        self.title.is_some() || self.bell || self.copy.is_some() || !self.marks.is_empty()
+        self.title.is_some() || self.bell || !self.marks.is_empty()
     }
 }
 
@@ -170,9 +169,6 @@ pub(crate) struct Emulator {
     repaint: bool,
     stamp: u64,
 }
-
-/// More text than this from a program is not put on the clipboard.
-const MAX_COPY: usize = 8 << 20;
 
 impl Emulator {
     pub fn new(size: Size, history: usize, palette: Palette) -> Self {
@@ -208,16 +204,23 @@ impl Emulator {
     /// Reads a piece of output.
     pub fn feed(&mut self, bytes: &[u8]) -> Effects {
         let mut effects = Effects::default();
-        self.tap.feed(bytes, |mark| effects.marks.push(mark));
-        for mark in &effects.marks {
-            if let Mark::Win32Input(on) = mark {
-                self.windows_keys = *on;
+        let (mut read, mut output) = (0, false);
+        let term = &mut Limited(&mut self.term);
+        self.tap.feed(bytes, |piece| match piece {
+            Piece::Output(bytes) => {
+                self.parser.advance(term, bytes);
+                (read, output) = (read + bytes.len(), true);
             }
-        }
-        self.parser.advance(&mut self.term, bytes);
+            Piece::Skipped => {
+                self.parser.advance(term, REST);
+                read += REST.len();
+            }
+            Piece::Mark(Mark::Win32Input(on)) => self.windows_keys = on,
+            Piece::Mark(mark) => effects.marks.push(mark),
+        });
         self.stay_in_history();
         // Inside a synchronized update nothing is drawn until it ends.
-        effects.drawn = self.parser.sync_bytes_count() < bytes.len();
+        effects.drawn = output && self.parser.sync_bytes_count() < read;
         if self.unused && self.term.history_size() > 0 {
             self.forget_empty_history();
         }
@@ -252,7 +255,7 @@ impl Emulator {
 
     /// Shows what a synchronized update has held back.
     pub fn release(&mut self) -> Effects {
-        self.parser.stop_sync(&mut self.term);
+        self.parser.stop_sync(&mut Limited(&mut self.term));
         self.stay_in_history();
         let mut effects = Effects {
             drawn: true,
@@ -285,11 +288,8 @@ impl Emulator {
                 }
                 Event::Title(title) => effects.title = Some(Some(title)),
                 Event::ResetTitle => effects.title = Some(None),
-                Event::ClipboardStore(_, text) if text.len() <= MAX_COPY => {
-                    effects.copy = Some(text);
-                }
                 Event::Bell => effects.bell = true,
-                // Reading the clipboard is never answered: any web page shown with `curl` could ask for it.
+                // What is about the clipboard stops at the tap.
                 Event::ClipboardStore(..)
                 | Event::ClipboardLoad(..)
                 | Event::MouseCursorDirty

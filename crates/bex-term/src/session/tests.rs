@@ -54,6 +54,168 @@ fn news() {
     }
 }
 
+/// Any file can say where the shell is. It must not send people to a server that they don't know.
+#[test]
+fn folders_on_servers_need_the_secret() {
+    let session = |folder: Option<&str>, kind| {
+        let mut launch = Launch::new(Shell::new("x", "x", kind, String::new()), None);
+        launch.folder = folder.and_then(LocalPath::parse);
+        let size = Size::new(20, 4);
+        let session = Session::new(launch, size, Options::default(), Box::new(|| {}));
+        let secret = session.shared.run.lock().secret.clone();
+        (session, secret)
+    };
+    let at = |session: &Session| session.folder().map(|at| at.display().into_owned());
+    let say = |folder: &str| format!("\x1b]9;9;{folder}\x07");
+
+    let (one, secret) = session(Some(r"C:\x"), ShellKind::Cmd);
+    one.feed(say(r"\\evil\share").as_bytes());
+    one.feed(format!("\x1b]133;A\x07{}", say(r"\\evil\share")).as_bytes());
+    one.feed(format!("\x1b]133;A;aid=0123\x07{}", say(r"\\evil\share")).as_bytes());
+    assert_eq!(at(&one).as_deref(), Some(r"C:\x"));
+    assert!(!one.take_news().folder);
+    // A drive is the person's own.
+    one.feed(say(r"D:\y").as_bytes());
+    assert_eq!(at(&one).as_deref(), Some(r"D:\y"));
+    let prompt = format!("\x1b]133;A;aid={secret}\x07");
+    one.feed(format!("{prompt}{}", say(r"\\srv\share\a")).as_bytes());
+    assert_eq!(at(&one).as_deref(), Some(r"\\srv\share\a"));
+    // One prompt, one folder. The secret doesn't last, and is another one for the next shell.
+    one.feed(say(r"\\evil\share").as_bytes());
+    assert_eq!(at(&one).as_deref(), Some(r"\\srv\share\a"));
+    assert!(secret.len() == 32 && session(None, ShellKind::Cmd).1 != secret);
+
+    // On the server where the terminal was opened, and in Linux.
+    let (two, _) = session(Some(r"\\srv\share"), ShellKind::Other);
+    two.feed(say(r"\\SRV\other").as_bytes());
+    assert_eq!(at(&two).as_deref(), Some(r"\\SRV\other"));
+    two.feed(say(r"\\evil\share").as_bytes());
+    assert_eq!(at(&two).as_deref(), Some(r"\\SRV\other"));
+    let (three, _) = session(None, ShellKind::Wsl("U".into()));
+    three.feed(b"\x1b]7;file://host/home/me\x07");
+    assert_eq!(at(&three).as_deref(), Some(r"\\wsl.localhost\U\home\me"));
+}
+
+/// Who hears of something that a program did can see what it showed before that.
+#[test]
+fn the_screen_comes_with_its_news() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let session = Arc::new(detached(20, 4));
+    let writer = {
+        let session = session.clone();
+        thread::spawn(move || {
+            for number in 0..5000 {
+                let copied = STANDARD.encode(format!("{number:04}"));
+                session.feed(format!("{number:04}\x1b]52;c;{copied}\x07\r").as_bytes());
+            }
+        })
+    };
+    let mut screen = Screen::new();
+    while !writer.is_finished() {
+        let news = session.take_news();
+        if news.screen {
+            session.update(&mut screen);
+        }
+        if let Some(number) = news.copy {
+            assert!(screen.text() >= number, "{} {number}", screen.text());
+        }
+    }
+    writer.join().unwrap();
+}
+
+/// A program can't fill the memory with what takes no room on the screen.
+#[test]
+fn memory_has_an_end() {
+    let session = detached(20, 4);
+    session.feed("a".as_bytes());
+    let marks = "\u{301}".repeat(8000);
+    for _ in 0..100 {
+        session.feed(marks.as_bytes());
+    }
+    let mut screen = Screen::new();
+    session.update(&mut screen);
+    let combining = |screen: &Screen| screen.rows()[0].extra(0).unwrap().combining.clone();
+    assert_eq!(combining(&screen).chars().count(), 8);
+    session.feed(format!("\x1b]0;{}\x07", "long ".repeat(600)).as_bytes());
+    assert!(session.title().unwrap().len() <= 256);
+    // Longer than a title can be: the old one stays, and what comes after it is shown.
+    session.feed(b"\x1b]0;new\x07\x1b]0;");
+    for _ in 0..100 {
+        session.feed(&[b'x'; 10_000]);
+    }
+    session.feed(b"\x07\r\nafter");
+    session.update(&mut screen);
+    assert_eq!(session.title().as_deref(), Some("new"));
+    assert_eq!(screen.rows()[1].text(), "after");
+}
+
+/// The console reads a certain number of bytes at a time, from where it stopped.
+#[test]
+fn sequences_are_read_whole() {
+    /// What a pipe holds, and what was read from it.
+    #[derive(Default)]
+    struct Pipe {
+        waiting: Vec<u8>,
+        reads: Vec<Vec<u8>>,
+    }
+    /// The pipe's reader. Like the console it takes what there is, but only so much.
+    #[derive(Clone, Default)]
+    struct Reader(Arc<Mutex<Pipe>>, usize);
+    impl Reader {
+        fn read(&self) {
+            let pipe = &mut *self.0.lock();
+            while !pipe.waiting.is_empty() {
+                let length = pipe.waiting.len().min(self.1);
+                pipe.reads.push(pipe.waiting.drain(..length).collect());
+            }
+        }
+    }
+    impl Write for Reader {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().waiting.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.read();
+            Ok(())
+        }
+    }
+    let end = b"\x1b[201~";
+    for at_once in [READ_AT_ONCE, 4096] {
+        for length in (0..600).chain(4000..4200).chain([100_000]) {
+            let reader = Reader(Arc::default(), at_once);
+            let mut input = Input {
+                to: Box::new(reader.clone()),
+                unread: 0,
+            };
+            // Something from before is still on its way, and more keys come after it.
+            input.write(b"\x1b[A").unwrap();
+            let text = [
+                &vec![b'x'; length],
+                &end[..],
+                b"\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_",
+            ];
+            input.write(&text.concat()).unwrap();
+            input.write(b"\x1b[B").unwrap();
+            reader.read();
+            for read in &reader.0.lock().reads {
+                let last = read.iter().rposition(|byte| *byte == 0x1b);
+                let whole = last.is_none_or(|at| {
+                    let ends = |byte: &u8| (0x40..0x7f).contains(byte) && *byte != b'[';
+                    read[at..].iter().any(ends)
+                });
+                assert!(
+                    whole,
+                    "{length} {at_once}: {:?}",
+                    String::from_utf8_lossy(read)
+                );
+            }
+            let all = reader.0.lock().reads.concat();
+            assert_eq!(all.len(), 3 + text.concat().len() + 3);
+        }
+    }
+}
+
 #[test]
 fn copies_only_what_changed() {
     let session = detached(20, 4);

@@ -41,7 +41,7 @@ impl Environment {
         }
         if what.marks_prompt {
             let prompt = environment.get("PROMPT").unwrap_or("$P$G".into());
-            environment.set("PROMPT", Some(&cmd_prompt(&prompt)));
+            environment.set("PROMPT", Some(&cmd_prompt(&prompt, &what.secret)));
         }
         environment
     }
