@@ -56,6 +56,10 @@ const UNBUFFERED: u64 = 256 << 20;
 
 /// Below this size, a copy is written under its own name (see [`doom`]), which saves a rename for each file. A larger one
 /// takes long enough for somebody to look at it, or for the PC to lose power.
+///
+/// It leaves a gap: Windows makes the file a moment before [`doom`] can mark it. Of 20 copies of small files killed on
+/// purpose, that left 91 empty files and 6 of the right size without their content. Another name for every file closes
+/// it, but 3,000 small files then took 957 ms instead of 655, and 7.2 s instead of 2.2 on a share (Windows 11 VM).
 const SMALL: u64 = 1 << 20;
 
 /// Compressing these again on the way to a server only costs time.
