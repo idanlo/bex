@@ -246,7 +246,7 @@ impl IconCache {
                 let link = !folder;
                 return class().map(|found| Found { link, ..found });
             }
-            if !may_wait && LocalPath::from_utf16(&source).is_some_and(|source| is_far(&source)) {
+            if !may_wait && path_of(&source).is_some_and(|source| is_far(&source)) {
                 return None;
             }
         }
@@ -415,6 +415,11 @@ fn icon_in_file(text: &str) -> Option<(Arc<[u16]>, i32)> {
     is_file.then(|| (buffer[..=end].into(), number))
 }
 
+/// A text from Windows, with a zero at the end, as a path.
+fn path_of(text: &[u16]) -> Option<LocalPath> {
+    LocalPath::from_utf16(text.split(|&unit| unit == 0).next()?)
+}
+
 /// Whether looking at a file tells nobody outside who is signed in: it is on this computer, or on a server that Windows
 /// counts as part of the company's network, or on one that this item or a drive is on as well.
 fn is_trusted(file: &[u16], item: &LocalPath) -> bool {
@@ -427,7 +432,7 @@ fn is_trusted(file: &[u16], item: &LocalPath) -> bool {
         return true; // a drive letter: whoever mapped it is signed in there already
     }
     let server = |path: &LocalPath| Some(path.server()?.display().to_lowercase());
-    if let Some(wanted) = LocalPath::from_utf16(file).as_ref().and_then(server) {
+    if let Some(wanted) = path_of(file).as_ref().and_then(server) {
         let drives = WindowsPlaces
             .drives()
             .into_iter()
@@ -550,4 +555,40 @@ fn extract(source: &Source, size: u32) -> Option<Image> {
         return None;
     }
     Icon(icon).image().ok().filter(|image| image.width == size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::win::shell::apartment::{Apartment, Waker};
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain([0]).collect()
+    }
+
+    #[test]
+    fn unknown_servers_are_left_alone() {
+        let _com = Apartment::enter(Waker::new());
+        let here = LocalPath::parse(r"C:\a\b.lnk").unwrap();
+        let there = LocalPath::parse(r"\\192.0.2.1\other\b.lnk").unwrap();
+        assert!(is_trusted(&wide(r"C:\a.ico"), &here));
+        assert!(!is_trusted(&wide(r"\\192.0.2.1\share\a.ico"), &here));
+        assert!(!is_trusted(&wide("//192.0.2.1/share/a.ico"), &here));
+        assert!(!is_trusted(&wide("http://192.0.2.1/a.ico"), &here));
+        assert!(is_trusted(&wide(r"\\192.0.2.1\share\a.ico"), &there));
+    }
+
+    #[test]
+    fn icon_locations() {
+        let (file, number) = icon_in_file(r"%SystemRoot%\system32\shell32.dll,-4").unwrap();
+        assert!(
+            String::from_utf16_lossy(&file)
+                .to_lowercase()
+                .ends_with("shell32.dll\0")
+        );
+        assert_eq!(number, -4);
+        for none in ["", "%1", "@{App_1.0?ms-resource://App/Files/a.png}"] {
+            assert_eq!(icon_in_file(none), None, "{none}");
+        }
+    }
 }
