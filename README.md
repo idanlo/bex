@@ -71,8 +71,8 @@ here.*
 
 ### Look inside files without opening them
 
-Select a file and press **Space** for Quick Look, or press **Alt+P** to keep a preview pane open beside the list. The
-arrow keys go on to the next file while either is open.
+Select a file and the preview pane beside the list shows it. **Alt+P** closes the pane and opens it again. **Space** opens
+Quick Look, a larger preview over the window. The arrow keys go on to the next file while either is open.
 
 - **Documents:** PDF, Word (`.docx`), PowerPoint (`.pptx`) and Excel files. Bex draws them itself, so Office does not
   have to be installed.

@@ -443,6 +443,8 @@ Tooltips on icon-only buttons give name and shortcut: "Rename (F2)". Buttons wit
 
 Shows the focused item when one is selected. Terminal, Storage and Settings tabs have no preview pane beside them, also when it is switched on. In Storage, Alt+P opens Quick Look for the selected tile, as in a narrow window.
 
+The pane is open until the person closes it (Alt+P, the Preview button, Settings), and then stays closed over every start. Before 0.1.4 it was closed at first: the first start of a newer Bex on the settings of an older one opens it, once.
+
 | Selection | Shows |
 | --- | --- |
 | Nothing | "Select a file to preview it." |
@@ -856,7 +858,7 @@ A tab, opened with "Settings" in See more or the palette. Every change applies a
 | | Reopen tabs from last time | On | |
 | | Open folders from other apps in Bex | Off | "File Explorer stays available in Start." |
 | | Open Bex with Win+E | Off | Off: "Also the File Explorer button on the taskbar. On a company PC, ask IT first: security software may report it." On: "Also the File Explorer button on the taskbar, not the one in Start. Turn this off before you delete bex.exe." |
-| Preview | Preview pane | Off | |
+| Preview | Preview pane | On | |
 | | Largest file to preview | 100 MB · 20 MB · 1 GB · No limit | |
 | | Preview Office files | On | |
 | S3 locations | A certificate Windows doesn't know | Remember it the first time, and stop if it changes · Ask me first · Refuse | For the one that is chosen: "Bex connects and tells you once. Nobody has checked that certificate, but a different one later is refused, unless the same authority renewed it." · "Bex connects to a new server after you have looked at its certificate and trusted it. What it remembered before still counts." · "Bex connects only if Windows accepts the certificate, or a file you chose for the location does. What was trusted before doesn't count." |

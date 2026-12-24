@@ -47,6 +47,10 @@ pub struct Settings {
 
     /// The preview pane is open.
     pub preview_pane: bool,
+    /// Bex has opened the preview pane by itself, or need not: see [`open_preview_once`](Self::open_preview_once). A file
+    /// in which this is missing is from before 0.1.4, so missing doesn't mean the default here.
+    #[serde(default)]
+    pub preview_pane_opened_once: bool,
     /// Larger files are not previewed.
     pub preview_limit: PreviewLimit,
     /// Preview Office files.
@@ -84,7 +88,8 @@ impl Default for Settings {
             new_tab: NewTab::Home,
             reopen_tabs: true,
             open_folders_from_other_apps: false,
-            preview_pane: false,
+            preview_pane: true,
+            preview_pane_opened_once: true,
             preview_limit: PreviewLimit::Mb100,
             preview_office: true,
             unknown_certificate: UnknownCertificate::Remember,
@@ -92,6 +97,16 @@ impl Default for Settings {
             default_shell: None,
             terminal_text_size: 13,
             confirm_paste_lines: true,
+        }
+    }
+}
+
+impl Settings {
+    /// Opens the preview pane for those whose settings are from before 0.1.4. There it was closed at first, and the file
+    /// says so although hardly anybody chose it. Once: who closes it after that keeps it closed.
+    pub fn open_preview_once(&mut self) {
+        if !std::mem::replace(&mut self.preview_pane_opened_once, true) {
+            self.preview_pane = true;
         }
     }
 }
@@ -261,9 +276,9 @@ mod tests {
 
     #[test]
     fn an_empty_file_means_defaults() {
-        assert_eq!(
-            serde_json::from_str::<Settings>("{}").unwrap(),
-            Settings::default()
-        );
+        let mut settings = serde_json::from_str::<Settings>("{}").unwrap();
+        assert!(!settings.preview_pane_opened_once, "it could be an old one");
+        settings.open_preview_once();
+        assert_eq!(settings, Settings::default());
     }
 }
