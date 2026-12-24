@@ -104,6 +104,12 @@ pub trait Document:
 
     /// Whether people may want to read the file.
     const READABLE: bool = true;
+
+    /// `theirs`, which another process wrote, with everything that differs between `base` and `ours`. `None`: by the top
+    /// level of the file.
+    fn merge(_base: &Self, _ours: &Self, _theirs: &Self) -> Option<Self> {
+        None
+    }
 }
 
 /// A file of the data folder, in memory. Clones are the same file.
@@ -114,7 +120,7 @@ pub trait Document:
 /// Normally one Bex runs at a time, but a second one can, as administrator for example. When the other one has written
 /// the file, this one takes over what it changed the next time it saves, and keeps its own changes. That goes by the
 /// top level of the file: of a list that both changed, such as the folders in [`FolderViews`](crate::FolderViews), the
-/// one saved last stays.
+/// one saved last stays. [`Connections`](crate::Connections) go by the location, and by each of its certificates.
 pub struct Store<T>(Arc<Shared<T>>);
 
 impl<T> Clone for Store<T> {
@@ -186,6 +192,14 @@ impl<T: Document> Store<T> {
         true
     }
 
+    /// Takes over what another process has written since, before something is decided by it. Blocks like reading one small
+    /// file, and hardly at all if there is nothing new.
+    pub fn read_again(&self) {
+        if self.0.writable {
+            self.0.read_again();
+        }
+    }
+
     /// Writes what isn't on disk yet, and waits for it. Call it when Bex ends.
     pub fn flush(&self) {
         if self.0.writable
@@ -209,6 +223,24 @@ impl<T: Document> Shared<T> {
                 self.plan(TRY_AGAIN_AFTER, tries - 1);
             }
         });
+    }
+
+    fn read_again(&self) {
+        let mut on_disk = self.on_disk.lock();
+        let stamp = stamp(&self.path); // before reading, as in `store`
+        if stamp == on_disk.stamp {
+            return;
+        }
+        let Some(theirs) = read_again::<T>(&self.path) else {
+            return;
+        };
+        let mut state = self.state.lock();
+        state.value = Arc::new(merge(&on_disk.value, &state.value, &theirs));
+        drop(state);
+        *on_disk = OnDisk {
+            stamp,
+            value: Arc::new(theirs),
+        };
     }
 
     fn save(&self) -> io::Result<()> {
@@ -267,7 +299,9 @@ fn merge<T: Document>(base: &T, ours: &T, theirs: &T) -> T {
         theirs.extend(changed.filter(|(name, value)| base.get(name) != Some(value)));
         serde_json::from_value(Value::Object(theirs)).ok()
     };
-    merged().unwrap_or_else(|| ours.clone())
+    T::merge(base, ours, theirs)
+        .or_else(merged)
+        .unwrap_or_else(|| ours.clone())
 }
 
 fn to_bytes<T: Document>(value: &T) -> io::Result<Vec<u8>> {
@@ -313,13 +347,16 @@ pub(crate) fn mark_bad<'de, D: Deserializer<'de>, T: DeserializeOwned>(
     from: D,
 ) -> Result<Vec<Option<T>>, D::Error> {
     let items = Vec::<Value>::deserialize(from)?;
-    let good = |item| {
-        serde_json::from_value(item).inspect_err(|e| {
-            log::warn!("left out an item: {e}");
-            SKIPPED.set(true);
-        })
-    };
-    Ok(items.into_iter().map(|item| good(item).ok()).collect())
+    Ok(items.into_iter().map(good).collect())
+}
+
+/// Reads one item, or leaves it out.
+pub(crate) fn good<T: DeserializeOwned>(item: Value) -> Option<T> {
+    let read = serde_json::from_value(item).inspect_err(|e| {
+        log::warn!("left out an item: {e}");
+        SKIPPED.set(true);
+    });
+    read.ok()
 }
 
 /// The content of a file, and whether it may be written.
