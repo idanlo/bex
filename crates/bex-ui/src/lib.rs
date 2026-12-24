@@ -16,6 +16,8 @@
 //! | A button in a dialog or a page | [`Button`] |
 //! | One line of text that shortens | [`Label`] |
 //! | One line of text to edit | [`TextField`], an entity |
+//! | One of several choices | [`Dropdown`] |
+//! | What is in a menu | [`MenuItem`]s in [`MenuEntry`]s; `bex_workbench::show_menu` opens it |
 //! | On and off | [`Checkbox`] in a dialog, [`Switch`] on a settings page |
 //! | A scroll bar | [`Scrollbar`] |
 //! | A tooltip on your own element | [`TooltipExt::tooltip_text`] |
@@ -179,8 +181,9 @@ mod typography;
 pub use colors::{AccentRamp, Colors};
 pub use control::{BoundsProbe, BoundsProbeExt, ControlExt, FocusExt, focus_ring_shadows};
 pub use controls::{
-    Button, CaretStep, Checkbox, Divider, EditText, FieldLook, IconButton, Label, Meter, Press,
-    ProgressBar, Scrollbar, Shorten, ShowAs, Splitter, Switch, TextField, TextFieldEvent,
+    Button, CaretStep, Checkbox, Choice, Divider, Dropdown, EditText, FieldLook, IconButton, Label,
+    LazyEntries, Menu, MenuCommands, MenuEntry, MenuItem, MenuItemKind, MenuKey, MenuPlace, Meter,
+    Press, ProgressBar, Scrollbar, Shorten, ShowAs, Splitter, Switch, TextField, TextFieldEvent,
     TextMenuPlace, TooltipExt, TooltipLayer, TooltipPlacement,
 };
 pub use elevation::{Elevation, ElevationExt};

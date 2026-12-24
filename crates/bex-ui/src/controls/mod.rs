@@ -2,8 +2,10 @@
 
 mod button;
 mod divider;
+mod dropdown;
 mod icon_button;
 mod label;
+mod menu;
 mod meter;
 mod progress_bar;
 mod scrollbar;
@@ -14,8 +16,12 @@ mod tooltip;
 
 pub use button::Button;
 pub use divider::Divider;
+pub use dropdown::{Choice, Dropdown};
 pub use icon_button::IconButton;
 pub use label::{Label, Shorten};
+pub use menu::{
+    LazyEntries, Menu, MenuCommands, MenuEntry, MenuItem, MenuItemKind, MenuKey, MenuPlace,
+};
 pub use meter::Meter;
 pub use progress_bar::ProgressBar;
 pub use scrollbar::Scrollbar;

@@ -22,17 +22,18 @@ mod dialog;
 mod menu;
 
 pub use dialog::{Dialog, DialogAnswer, show_dialog};
+pub(crate) use menu::present as present_menu;
 pub use menu::{LazyEntries, Menu, MenuEntry, MenuItem, MenuItemKind, MenuOptions, show_menu};
 
 use std::{collections::HashMap, time::Duration};
 
-use bex_ui::{ActiveTheme as _, Elevation, TooltipLayer, metrics, motion};
+use bex_ui::{ActiveTheme as _, Elevation, MenuKey, TooltipLayer, metrics, motion};
 use gpui::{
     Anchor, AnyElement, AnyView, App, AppContext as _, Bounds, Context, DismissEvent, Entity,
     EntityId, FocusHandle, Global, InteractiveElement as _, IntoElement, KeystrokeEvent,
-    ManagedView, MouseButton, ParentElement as _, Pixels, Point, Render, SharedString, Styled as _,
-    Subscription, Window, WindowControlArea, WindowId, anchored, div, point,
-    prelude::FluentBuilder as _, px,
+    ManagedView, MouseButton, MouseDownEvent, ParentElement as _, Pixels, PlatformInput, Point,
+    Render, SharedString, Size, Styled as _, Subscription, Window, WindowControlArea, WindowId,
+    anchored, div, point, prelude::FluentBuilder as _, px,
 };
 
 use crate::{
@@ -50,8 +51,11 @@ const MENU_TRAVEL: Pixels = px(4.);
 pub enum Placement {
     /// Under a button, left edges aligned. Above it when there is no room below.
     Below(Bounds<Pixels>),
-    /// With its top left corner at a point: a context menu at the pointer.
+    /// With a corner at a point: a context menu at the pointer. It opens to the lower right, and to the other side where
+    /// there is no room, as in Windows.
     At(Point<Pixels>),
+    /// With its top left corner here, moved inwards as far as the window needs: the choices of a dropdown over its box.
+    Over(Point<Pixels>),
     /// Exactly here.
     Fixed(Bounds<Pixels>),
     /// In the middle of the window.
@@ -184,6 +188,7 @@ struct Layer {
     id: OverlayId,
     view: AnyView,
     options: OverlayOptions,
+    is_menu: bool,
     /// Around the view. Focus is "in the overlay" when it is in here.
     container: FocusHandle,
     /// The view's own handle, which got the keyboard first.
@@ -285,6 +290,7 @@ impl OverlayStack {
             },
         );
         let focus = view.read(cx).focus_handle(cx);
+        let view = AnyView::from(view);
         let mut return_to = None;
         if options.takes_focus {
             return_to = window.focused(cx);
@@ -293,7 +299,8 @@ impl OverlayStack {
         self.layers.push(Layer {
             id,
             focus,
-            view: view.into(),
+            is_menu: view.clone().downcast::<Menu>().is_ok(),
+            view,
             options,
             container: cx.focus_handle(),
             return_to,
@@ -535,8 +542,14 @@ impl OverlayStack {
                     }))
                 },
             )
+            .when(layer.is_menu, menu::with_keys)
             .on_action(cx.listener(move |stack, _: &Dismiss, window, cx| {
-                stack.remove(id, Reason::of(&options, window), window, cx);
+                // Esc closes the submenu it is in and leaves the menu.
+                if window.is_action_available(&MenuKey::Dismiss, cx) {
+                    window.dispatch_action(Box::new(MenuKey::Dismiss), cx);
+                } else {
+                    stack.remove(id, Reason::of(&options, window), window, cx);
+                }
             }))
             .on_action(cx.listener(move |stack, _: &FocusNext, window, cx| {
                 stack.cycle_focus(id, true, window, cx);
@@ -601,7 +614,13 @@ impl OverlayStack {
                 .child(content)
                 .into_any_element(),
             Placement::At(position) => anchored()
-                .position(position)
+                .attach(Bounds::new(position, Size::default()), Anchor::BottomRight)
+                .anchor(Anchor::TopLeft)
+                .snap_to_window_with_margin(metrics::OVERLAY_WINDOW_MARGIN)
+                .child(content)
+                .into_any_element(),
+            Placement::Over(corner) => anchored()
+                .position(corner)
                 .snap_to_window_with_margin(metrics::OVERLAY_WINDOW_MARGIN)
                 .child(content)
                 .into_any_element(),
@@ -658,16 +677,26 @@ impl OverlayStack {
             .left_0()
             .size_full()
             .when(options.blocks_pointer && !layer.closing, |sheet| {
-                sheet
-                    .occlude()
-                    .on_any_mouse_down(cx.listener(move |stack, _, window, cx| {
+                sheet.occlude().on_any_mouse_down(cx.listener(
+                    move |stack, press: &MouseDownEvent, window, cx| {
                         // The keyboard stays in the overlay, whatever is under the pointer.
                         window.prevent_default();
                         cx.stop_propagation();
                         if options.closes_on_press_outside {
-                            stack.remove(id, Reason::Fades, window, cx);
+                            // The right button asks for the menu of what is there now.
+                            let asks_again = press.button == MouseButton::Right;
+                            let reason = if asks_again {
+                                Reason::Immediate
+                            } else {
+                                Reason::Fades
+                            };
+                            stack.remove(id, reason, window, cx);
+                            if asks_again {
+                                press_again(press.clone(), window);
+                            }
                         }
-                    }))
+                    },
+                ))
             })
             .children(smoke)
             // A window can still be moved while it waits for an answer. The strip hides the sheet below it, which would
@@ -749,6 +778,17 @@ impl Render for OverlayStack {
             })
             .children(layers)
     }
+}
+
+/// Repeats a press that an overlay took, for what was behind the overlay.
+fn press_again(press: MouseDownEvent, window: &mut Window) {
+    // Until the next frame is drawn, the overlay is still what is under the pointer. The first call comes before that
+    // frame and the second one after it.
+    window.on_next_frame(move |window, _| {
+        window.on_next_frame(move |window, cx| {
+            window.dispatch_event(PlatformInput::MouseDown(press), cx);
+        });
+    });
 }
 
 /// Which button of a bar has its menu open.

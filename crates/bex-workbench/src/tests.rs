@@ -909,6 +909,70 @@ fn menus_open_choose_and_give_the_keyboard_back(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_menu_opens_where_there_is_room(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    let mut open = |at: gpui::Point<Pixels>| {
+        fixture.cx.update(|window, cx| {
+            let entries = (0..10)
+                .map(|n| MenuItem::new(format!("item:{n}"), "Item").into())
+                .collect();
+            let options = MenuOptions {
+                name: "Test".into(),
+                placement: Placement::At(at),
+                by_keyboard: true,
+            };
+            show_menu(entries, options, window, cx);
+        });
+        fixture.settle();
+        let menu = fixture.cx.debug_bounds("menu").expect("it is open");
+        fixture.keys("escape");
+        assert!(!fixture.shown("menu"));
+        menu
+    };
+    let at = point(px(400.), px(300.));
+    assert_eq!(open(at).origin, at);
+    // The window is 1440 by 900.
+    let at = point(px(1400.), px(850.));
+    assert_eq!(
+        open(at).bottom_right(),
+        at,
+        "to the upper left of the pointer"
+    );
+    let menu = open(point(px(1400.), px(300.)));
+    assert_eq!((menu.right(), menu.top()), (px(1400.), px(300.)));
+}
+
+#[gpui::test]
+fn the_right_button_opens_the_next_menu(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a", "b", "c", "d"], cx);
+    let right = |fixture: &mut Fixture, id: &'static str| {
+        let at = fixture.center(id);
+        fixture
+            .cx
+            .simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        fixture.settle();
+        fixture
+            .cx
+            .simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        fixture.settle();
+        at
+    };
+    let first = right(&mut fixture, "tabs.tab:1");
+    let menu = fixture.cx.debug_bounds("menu").expect("the menu of a tab");
+    assert_eq!(menu.origin, first);
+    // Somewhere the first menu does not cover.
+    let second = right(&mut fixture, "tabs.tab:4");
+    let menu = fixture
+        .cx
+        .debug_bounds("menu")
+        .expect("the menu of the other");
+    assert_eq!(menu.origin, second);
+    fixture.keys("escape");
+    assert!(!fixture.shown("menu"));
+    assert_eq!(fixture.pane(), Some(Pane::Content));
+}
+
+#[gpui::test]
 fn a_busy_tab_asks_first(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["a", "busy"], cx);
     fixture.keys("ctrl-2 ctrl-w");
