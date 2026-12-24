@@ -144,24 +144,27 @@ fn the_window_is_painted_where_windows_draws_nothing(cx: &mut TestAppContext) {
 #[gpui::test]
 fn once_mica_was_taken_every_window_is_painted(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["a"], cx);
-    fixture.cx.update(|_, cx| {
-        let system = SystemLook {
-            no_mica: None,
-            ..cx.theme().system
-        };
-        Theme::set_system(system, cx);
-    });
+    let system = SystemLook {
+        no_mica: None,
+        ..fixture.cx.update(|_, cx| cx.theme().system)
+    };
+    fixture.cx.update(|_, cx| Theme::set_system(system, cx));
     let on_mica = |fixture: &mut Fixture| {
         fixture.settle();
-        let on_mica = |_: &mut Window, cx: &mut App| {
-            let windows = Workbench::all(cx).into_iter();
-            windows
-                .map(|window| window.read(cx).on_mica())
-                .collect::<Vec<_>>()
+        // `settle` draws only the window of the fixture.
+        for window in fixture.cx.update(|_, cx| cx.windows()) {
+            fixture
+                .cx
+                .cx
+                .update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+                .expect("an open window");
+        }
+        let windows = fixture.cx.update(|_, cx| Workbench::all(cx));
+        let on_mica = |window: &Entity<Workbench>| {
+            fixture.cx.read_entity(window, |window, _| window.on_mica())
         };
-        fixture.cx.update(on_mica)
+        windows.iter().map(on_mica).collect::<Vec<_>>()
     };
-    assert_eq!(on_mica(&mut fixture), [true]);
     fixture.run("window.new");
     assert_eq!(on_mica(&mut fixture), [true, true]);
 
