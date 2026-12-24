@@ -520,6 +520,7 @@ impl TabItem for DemoTab {
         };
         let count = self.format.number(snapshot.total() as u64);
         let text = match snapshot.state() {
+            LoadState::Loading if snapshot.total() == 0 => "Loading\u{2026}".into(),
             LoadState::Loading => format!("{count} objects, loading more\u{2026}"),
             LoadState::Partial => format!("{count} objects, more when you scroll"),
             // What was there before stays in the list, so this is the only place that says why it isn't newer.
