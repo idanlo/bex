@@ -47,7 +47,7 @@ The rest was measured for Bex alone, on the same day:
 | Processor time with the window open and nobody touching it | 141 ms in 10 minutes |
 
 These come from ARM64 release builds of that day, made before version 0.1.2, in virtual machines (4 cores, 6 GB) on a
-Mac that was busy with other work. **Bex has not been measured on an Intel PC yet.** Not everything is faster: archives
+Mac that was busy with other work. Where no preview is named, the preview pane was closed. **Bex has not been measured on an Intel PC yet.** Not everything is faster: archives
 with thousands of small files take as long to extract as in File Explorer. How the measuring is done is in
 [docs/testing/baseline.md](docs/testing/baseline.md).
 
@@ -72,7 +72,8 @@ here.*
 ### Look inside files without opening them
 
 Select a file and the preview pane beside the list shows it. **Alt+P** closes the pane and opens it again. **Space** opens
-Quick Look, a larger preview over the window. The arrow keys go on to the next file while either is open.
+Quick Look, a larger preview over the window. The arrow keys go on to the next file while either is open. If you had a
+Bex older than 0.1.4, the pane opens once after the update. If you close it, it stays closed.
 
 - **Documents:** PDF, Word (`.docx`), PowerPoint (`.pptx`) and Excel files. Bex draws them itself, so Office does not
   have to be installed.
@@ -320,6 +321,9 @@ These are only in the way:
 - **Replacing thousands of small files on a network drive** is slow: 15,000 took more than a minute in our test.
 - **Files cut in another program** turn pale in Bex a third of a second later than before. If that program hangs, they
   do not turn pale at all. Pasting works.
+- **The open preview pane takes room and memory.** In a window of the first size, the list leaves out the "Type" column
+  while the pane is open. Going through 380 documents with it took about 145 MB of memory in our test, and 73 MB without.
+  Alt+P closes it.
 - **Tables of many columns** in previews of Word, Markdown and RTF files can be wider than the pane. Numbers and dates
   stay whole, and you scroll sideways for the rest, with Shift and the wheel. A number at the edge that does not fit is
   shown as ####.
