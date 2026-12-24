@@ -317,6 +317,8 @@ impl FilesTab {
         if self.results.is_some() {
             return self.search_again(true, cx);
         }
+        let places = Shared::of(cx).places.clone();
+        places.update(cx, |places, _| places.measure_again());
         self.leave(cx);
         self.arrive(cx);
     }
@@ -522,10 +524,11 @@ impl FilesTab {
             return;
         };
         let had_rows = !listing.snapshot.is_empty();
-        let was_finished = listing.is_finished();
+        let (was_finished, had_failed) = (listing.is_finished(), listing.has_failed());
         let moved = listing.take_snapshot(self.row_height);
         listing.name_types(cx);
         let (finished, empty) = (listing.is_finished(), listing.snapshot.is_empty());
+        let failed = listing.has_failed();
         if perf::is_on() {
             if !had_rows && !empty {
                 perf::mark("first rows here");
@@ -548,9 +551,13 @@ impl FilesTab {
         if finished || !empty {
             self.drop_old(cx);
         }
+        if failed && had_rows {
+            self.rows_lost(cx);
+        }
         if moved {
             cx.emit(TabEvent::Selection);
-        } else if finished && !was_finished {
+        }
+        if failed != had_failed || (finished && !was_finished && !moved) {
             cx.emit(TabEvent::Commands); // what can be done here is known now
         }
         self.follow_drive(false, cx);
@@ -561,6 +568,17 @@ impl FilesTab {
         }
         cx.emit(TabEvent::Status);
         cx.notify();
+    }
+
+    /// Lets go of what was going on in rows that are not there any more.
+    fn rows_lost(&mut self, cx: &mut Context<Self>) {
+        self.hide_tip(cx);
+        self.typed.forget();
+        self.pointer = mouse::Pointer::default();
+        self.second_click = None;
+        if self.renaming.is_some() {
+            self.in_window(cx, |tab, window, cx| tab.end_rename(window, cx));
+        }
     }
 
     /// A drive that was pulled out and is back brings the folder on it back. `changed`: Windows has just said something
@@ -614,7 +632,8 @@ impl FilesTab {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Selection, &bex_core::dir::Snapshot),
     ) {
-        let Some(listing) = self.ready_mut() else {
+        // One that failed has nothing to select, and what was selected in it comes back with it.
+        let Some(listing) = self.ready_mut().filter(|listing| !listing.has_failed()) else {
             return;
         };
         change(Rc::make_mut(&mut listing.selection), &listing.snapshot);

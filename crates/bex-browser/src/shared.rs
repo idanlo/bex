@@ -131,6 +131,12 @@ pub(crate) fn install(services: BrowserServices, cx: &mut App) {
     .detach();
 }
 
+/// Asks all drives how much is free on them, for the navigation pane and Home.
+pub(crate) fn measure_drives(cx: &mut App) {
+    let places = Shared::of(cx).places.clone();
+    places.update(cx, |places, _| places.measure());
+}
+
 /// When Bex asks for what the first window doesn't need.
 const AFTER_START: std::time::Duration = std::time::Duration::from_millis(1500);
 

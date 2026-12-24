@@ -33,7 +33,7 @@ use crate::{
     commands::{Redo, Undo},
     elsewhere,
     search::by_folder,
-    shared::Shared,
+    shared::{Shared, measure_drives},
     tab::FilesTab,
     words::{self, NoBin},
 };
@@ -141,6 +141,10 @@ impl Work {
     }
 
     fn changed(&mut self, job: Job, cx: &mut Context<Self>) {
+        // Whoever started it: there is more or less room now.
+        if job.status().phase.is_over() {
+            measure_drives(cx);
+        }
         let Some(index) = self.followed.iter().position(|f| f.job.id() == job.id()) else {
             return;
         };

@@ -351,7 +351,7 @@ If two folder tabs have the same title, each adds its parent: "logs (site-a)", "
 - A pinned folder that is gone stays, greyed. Clicking it says "“Vendor drops” isn't available." with "Unpin" and "Try again".
 - Drives show "71 GB free". From 90% used, the meter is red. A drive that hasn't answered within a second shows its name only, and never blocks the rest.
 - Network drives that Windows remembers but has not connected show "Not connected" there. Opening one connects it.
-- Free space updates every 30 seconds while the window is active, and after each operation.
+- Free space updates after each operation, and when the window comes to the front. There is no timer. A drive that stops answering loses its number.
 - Section headers open and close with a click, and remember it.
 
 | Item | Menu |
@@ -783,6 +783,7 @@ Messages sit in the middle of the list, 14 / 20: one sentence in primary text, a
 | Drive removed | "USB (E:) was removed." | Go home |
 | BitLocker | "Data (D:) is locked." | Unlock |
 | Network | "Can't reach \\files01. Check the network or VPN." | Try again |
+| Network drive, or its share is gone | "Can't reach projects (\\files01) (S:). Check the network or VPN." | Try again, Go home |
 | Share needs a sign-in | "\\files01 needs a user name and password." | Sign in |
 | Damaged | "Windows can't read this folder. The drive may be damaged." | Try again |
 | Unexpected | "Something went wrong opening this folder." then the system's text and code | Try again, Copy details |
@@ -791,7 +792,7 @@ Messages sit in the middle of the list, 14 / 20: one sentence in primary text, a
 | Empty bucket or prefix | "Nothing in nightly/ yet. Drop files here to upload them." | Upload files |
 | Terminal find, none | "No matches" inside the search box. Otherwise "12 matches", and "3 of 12" at one of them | |
 
-If a folder disappears while it is open, the tab stays and shows the message: it doesn't jump to the parent. When it comes back, for example a USB stick, the list returns by itself.
+If a folder disappears while it is open, the tab stays and shows the message: it doesn't jump to the parent. Its rows are gone for the mouse, the keys, the commands and the preview too. When it comes back, for example a USB stick, the list returns by itself.
 
 After a crash, the next start restores the tabs and shows a line under the command bar: "Bex closed unexpectedly. Your tabs are back." with "Copy details" and a close button.
 
