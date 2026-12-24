@@ -139,6 +139,16 @@ pub trait TabItem: Render + Focusable + EventEmitter<TabEvent> + Sized + 'static
         CommandBarLayout::default()
     }
 
+    /// Why a command that would be possible with what is selected isn't in this tab: "Windows uses this file." The person
+    /// reads it in the tooltip of the button and in the menu.
+    ///
+    /// For a tab that knows more about its items than the crate the command comes from. It is asked about commands that
+    /// have an [`enabled`](crate::Command::enabled) function, after that one said yes, and while drawing. Emit
+    /// [`TabEvent::Commands`] when the answer changes, unless the selection does too.
+    fn refusal(&self, _command: &str, _cx: &App) -> Option<SharedString> {
+        None
+    }
+
     /// The texts at the left of the status bar.
     fn status(&self, _cx: &App) -> Vec<StatusText> {
         Vec::new()
@@ -596,6 +606,7 @@ pub trait TabHandle: 'static {
     fn open_here(&self, request: &TabRequest, window: &mut Window, cx: &mut App) -> bool;
     fn crumb_menu(&self, crumb: usize, window: &mut Window, cx: &mut App) -> Task<Vec<MenuEntry>>;
     fn command_bar(&self, cx: &App) -> CommandBarLayout;
+    fn refusal(&self, command: &str, cx: &App) -> Option<SharedString>;
     fn status(&self, cx: &App) -> Vec<StatusText>;
     fn nav_keys(&self, cx: &App) -> Vec<SharedString>;
     fn search_hint(&self, cx: &App) -> Option<SharedString>;
@@ -702,6 +713,10 @@ impl<T: TabItem> TabHandle for Entity<T> {
 
     fn command_bar(&self, cx: &App) -> CommandBarLayout {
         self.read(cx).command_bar(cx)
+    }
+
+    fn refusal(&self, command: &str, cx: &App) -> Option<SharedString> {
+        self.read(cx).refusal(command, cx)
     }
 
     fn status(&self, cx: &App) -> Vec<StatusText> {

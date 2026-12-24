@@ -191,11 +191,19 @@ impl Command {
             .map_or_else(|| self.name.clone(), |name| name(scope, cx))
     }
 
-    /// Whether the command is possible now, and why not.
+    /// Whether the command is possible now, and why not. A command with a condition is also impossible when the tab says
+    /// so: [`TabItem::refusal`](crate::TabItem::refusal).
     pub fn availability(&self, scope: &CommandScope, cx: &App) -> Availability {
-        self.enabled
-            .as_ref()
-            .map_or(Availability::Enabled, |enabled| enabled(scope, cx))
+        let Some(enabled) = &self.enabled else {
+            return Availability::Enabled;
+        };
+        let refusal = || scope.tab.as_ref()?.refusal(self.id, cx);
+        match enabled(scope, cx) {
+            Availability::Enabled => {
+                refusal().map_or(Availability::Enabled, Availability::DisabledBecause)
+            }
+            no => no,
+        }
     }
 
     /// Whether the command is possible now.
