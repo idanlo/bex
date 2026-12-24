@@ -7,6 +7,7 @@ use bex_platform::{Format, Places, VolumeInfo};
 use bex_scan::{NodeId, Phase, Saved, Scan, Show, SizeBy, Status};
 use bex_ui::{
     ActiveTheme as _, Button, ControlExt as _, IconName, IconSource, TypeExt as _, metrics,
+    name_from_left,
 };
 use bex_workbench::{
     Address, BarItem, BarMenu, CommandBarLayout, CommandScope, Crumb, History, HistoryEntry,
@@ -907,7 +908,7 @@ impl StorageTab {
                     .control("storage.message", Role::Label, first.clone())
                     .text_center()
                     .text_color(colors.text_fill_color_primary)
-                    .child(first),
+                    .child(name_from_left(first.into())),
             )
             .children(second.map(|second| {
                 div()

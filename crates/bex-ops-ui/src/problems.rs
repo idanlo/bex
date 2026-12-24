@@ -437,7 +437,7 @@ impl ProblemsDialog {
                     .flex_1()
                     .min_w_0()
                     .type_body(&theme.fonts)
-                    .child(sentence),
+                    .child(bex_ui::name_from_left(sentence)),
             )
             .children(buttons)
     }

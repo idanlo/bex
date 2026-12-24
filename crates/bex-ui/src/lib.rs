@@ -190,7 +190,7 @@ pub use controls::{
     Divider, Dropdown, EditText, FieldLook, IconButton, InfoBar, Label, LazyEntries, Menu,
     MenuCommands, MenuEntry, MenuItem, MenuItemKind, MenuKey, MenuPlace, Meter, Press, ProgressBar,
     ProgressRing, RadioGroup, Scrollbar, Severity, Shorten, ShowAs, Splitter, Switch, TextField,
-    TextFieldEvent, TextMenuPlace, TooltipExt, TooltipLayer, TooltipPlacement,
+    TextFieldEvent, TextMenuPlace, TooltipExt, TooltipLayer, TooltipPlacement, name_from_left,
     name_without_extension,
 };
 pub use elevation::{Elevation, ElevationExt};

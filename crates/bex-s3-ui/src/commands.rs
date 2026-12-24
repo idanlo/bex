@@ -376,7 +376,7 @@ impl Render for NoteView {
                     .control("status.s3", Role::Status, text.clone())
                     .type_list(&theme.fonts)
                     .text_color(theme.colors.text_fill_color_secondary)
-                    .child(text),
+                    .child(bex_ui::name_from_left(text)),
             )
         })
     }

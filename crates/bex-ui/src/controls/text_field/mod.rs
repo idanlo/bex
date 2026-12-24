@@ -18,7 +18,7 @@ use gpui::{
     deferred, div, point, prelude::FluentBuilder as _, px,
 };
 
-use super::tooltip::tip_surface;
+use super::{name_from_left, tooltip::tip_surface};
 use crate::{
     ActiveTheme as _, ControlExt as _, Elevation, ElevationExt as _, Icon, IconButton, IconName,
     ShowAs, TypeExt as _, metrics,
@@ -942,7 +942,7 @@ impl Render for TextField {
                     let note = tip_surface(&theme)
                         .control(format!("{}.error", self.id), Role::Alert, message.clone())
                         .elevation(Elevation::Tooltip, &theme)
-                        .child(message);
+                        .child(name_from_left(message));
                     // Over the rows below, which stay where they are.
                     place.child(
                         div().absolute().left_0().top_full().child(

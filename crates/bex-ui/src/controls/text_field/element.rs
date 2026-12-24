@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use super::{Drawn, FieldLook, TextField, letters::Letters};
-use crate::{ActiveTheme as _, ShowAs};
+use crate::{ActiveTheme as _, ShowAs, name_from_left};
 
 const CARET_WIDTH: Pixels = px(1.);
 
@@ -21,8 +21,11 @@ impl TextLine {
         Self { field }
     }
 
-    /// The text as it is drawn, cut into runs where the selection and a composition begin and end.
-    fn shape(&self, window: &mut Window, cx: &App) -> ShapedLine {
+    /// The text as it is drawn, cut into runs where the selection and a composition begin and end, and how many bytes the
+    /// line has in front of it.
+    ///
+    /// The line runs from left to right, as in every field of Windows: a name that is typed looks as it does in the list.
+    fn shape(&self, window: &mut Window, cx: &App) -> (ShapedLine, usize) {
         let field = self.field.read(cx);
         let colors = cx.theme().colors;
         let style = window.text_style();
@@ -58,7 +61,7 @@ impl TextLine {
             text.len(),
         ];
         cuts.sort_unstable();
-        let runs: Vec<TextRun> = cuts
+        let mut runs: Vec<TextRun> = cuts
             .windows(2)
             .filter(|cut| cut[0] < cut[1])
             .map(|cut| {
@@ -81,10 +84,17 @@ impl TextLine {
                 }
             })
             .collect();
+        let len = text.len();
+        let text = name_from_left(text);
+        let in_front = text.len() - len;
+        if let Some(first) = runs.first_mut() {
+            first.len += in_front;
+        }
         let font_size = style.font_size.to_pixels(window.rem_size());
-        window
+        let line = window
             .text_system()
-            .shape_line(text, font_size, &runs, None)
+            .shape_line(text, font_size, &runs, None);
+        (line, in_front)
     }
 }
 
@@ -120,7 +130,7 @@ impl Element for TextLine {
         let mut style = Style::default();
         style.size.width = if self.field.read(cx).look == FieldLook::Rename {
             // The box over a name grows with it, until the column ends.
-            (self.shape(window, cx).width().ceil() + CARET_WIDTH).into()
+            (self.shape(window, cx).0.width().ceil() + CARET_WIDTH).into()
         } else {
             relative(1.).into()
         };
@@ -139,21 +149,21 @@ impl Element for TextLine {
         window: &mut Window,
         cx: &mut App,
     ) -> (ShapedLine, Letters) {
-        let line = self.shape(window, cx);
+        let (line, in_front) = self.shape(window, cx);
         // The placeholder has no places for a caret.
         let shown = self.field.read(cx).shown();
         let letters = if shown.is_empty() {
             Letters::default()
         } else {
-            Letters::new(&shown, &line)
+            Letters::new(&shown, &line, in_front)
         };
         self.field.update(cx, |field, _| {
             let hidden = line.width() + CARET_WIDTH - bounds.size.width;
             field.scroll = if hidden <= px(0.) {
                 px(0.)
             } else if !field.focus_handle.is_focused(window) {
-                // The beginning of the text, which in Hebrew is on the right.
-                letters.caret(0).min(hidden)
+                // The beginning of the text, which in Hebrew is at the right end of the first words.
+                (letters.caret(0) + CARET_WIDTH - bounds.size.width).clamp(px(0.), hidden)
             } else {
                 let caret = letters.caret(field.to_shown(field.buffer.caret()));
                 field

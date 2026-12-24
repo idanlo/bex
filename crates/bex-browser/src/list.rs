@@ -348,7 +348,7 @@ fn name_tip(problem: SharedString, cx: &Context<FilesTab>) -> impl IntoElement {
                     .border_color(colors.surface_stroke_color_flyout)
                     .type_list(&theme.fonts)
                     .text_color(colors.text_fill_color_primary)
-                    .child(problem),
+                    .child(bex_ui::name_from_left(problem)),
             ),
     )
 }
@@ -364,6 +364,8 @@ fn name_text(name: &SharedString, matched: usize, cx: &Context<FilesTab>) -> Any
         .char_indices()
         .nth(matched)
         .map_or(name.len(), |(index, _)| index);
+    let drawn = bex_ui::name_from_left(name.clone());
+    let in_front = drawn.len() - name.len();
     let mark = HighlightStyle {
         background_color: Some(cx.theme().colors.bex_find_match_fill),
         ..HighlightStyle::default()
@@ -372,6 +374,6 @@ fn name_text(name: &SharedString, matched: usize, cx: &Context<FilesTab>) -> Any
         .min_w_0()
         .overflow_hidden()
         .whitespace_nowrap()
-        .child(StyledText::new(name.clone()).with_highlights([(0..end, mark)]))
+        .child(StyledText::new(drawn).with_highlights([(in_front..in_front + end, mark)]))
         .into_any_element()
 }
