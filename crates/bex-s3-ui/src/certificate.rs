@@ -28,8 +28,8 @@ const LABEL_WIDTH: Pixels = px(112.);
 /// So many bytes of a fingerprint are in a line: half of it.
 const IN_A_LINE: usize = 16;
 
-const WHICH: &str = "The server may have a new one, or somebody is between this PC and the server. Ask IT which it is \
-    before you trust it.";
+const WHICH: &str = "The server may have a new one, it may be several machines with a certificate each, or somebody is \
+    between this PC and the server. Ask IT which it is before you trust it.";
 const MEANING: &str = "Trust it only if it is your company's. If it isn't, somebody between this PC and the server can \
     read and change everything you transfer. Anybody can make a certificate with these names, so ask IT for the \
     SHA-256 fingerprint and compare the two.";
@@ -89,7 +89,9 @@ pub(crate) fn known(
     connection: &Connection,
     saved: &Connections,
 ) -> Known {
-    let here = |one: &&AcceptedCertificate| one.address == shown.address;
+    // The buckets in front of a server are that server.
+    let is_there = bex_s3::same_server(&shown.address, connection, saved);
+    let here = |one: &&AcceptedCertificate| is_there(&one.address);
     let same = |one: &AcceptedCertificate| one.sha256 == shown.sha256;
     // The location's own list comes from `connection`: it may be open in its dialog, and other there than on the disk.
     if let Some(before) = connection.accepted.iter().rfind(here) {
@@ -108,9 +110,9 @@ pub(crate) fn known(
     {
         return Known::TrustedIn(name, before);
     }
-    let mut vouched = saved.vouched_at(&shown.address).peekable();
+    let vouched = saved.vouched.iter().filter(|one| is_there(&one.address));
     // The same one can be refused later: it is too old by now, or its authority isn't in Windows any more.
-    if vouched.peek().is_some() && !vouched.any(|sha256| sha256 == shown.sha256) {
+    if vouched.clone().next().is_some() && !vouched.clone().any(|one| one.sha256 == shown.sha256) {
         return Known::Vouched;
     }
     Known::Nothing
@@ -291,6 +293,10 @@ fn way_up(steps: &[Step], format: &dyn Format) -> String {
     lines.join("\n")
 }
 
+const BEFORE: &str = "Trusted before";
+/// What "Forget" does, before it is pressed.
+pub(crate) const FORGET: &str = "This location stops until somebody trusts a certificate again.";
+
 /// The certificate that was trusted until now, for IT to compare.
 fn before_line(before: &AcceptedCertificate, format: &dyn Format) -> Line {
     let mut text = broken(&bex_s3::fingerprint(&before.sha256));
@@ -310,7 +316,7 @@ fn before_line(before: &AcceptedCertificate, format: &dyn Format) -> Line {
     if !dates.is_empty() {
         text = format!("{text}\n{}", dates.join(", "));
     }
-    ("before", "Trusted before", text.into())
+    ("before", BEFORE, text.into())
 }
 
 /// What is wrong with a certificate, as a sentence about "it". Without its names: whoever made it chose them, and these
@@ -401,21 +407,22 @@ impl Kept {
     pub fn in_short(&self, format: &dyn Format) -> String {
         match self {
             Self::Accepted(accepted) => in_short(accepted, format),
-            Self::Fetched(fetched) => {
-                let origin = Origin::of(fetched);
-                let from = fetched_from(&origin, format);
-                match &*origin.name {
-                    "" => format!("One without a name, {from}"),
-                    name => format!("\u{201C}{name}\u{201D}, {from}"),
-                }
-            }
+            Self::Fetched(fetched) => match &*Origin::of(fetched).name {
+                "" => "One without a name".into(),
+                name => format!("\u{201C}{name}\u{201D}"),
+            },
         }
     }
 
-    /// When and why Bex trusts it by itself. `None` for one that a person has decided about.
+    /// When and why Bex trusts it by itself, or where and when it was fetched. `None` for one that a person has decided
+    /// about.
     pub fn why(&self, format: &dyn Format) -> Option<String> {
-        let Self::Accepted(accepted) = self else {
-            return None;
+        let accepted = match self {
+            Self::Accepted(accepted) => accepted,
+            Self::Fetched(fetched) => {
+                let from = fetched_from(&Origin::of(fetched), format);
+                return Some(from.replacen("fetched from", "Fetched by Bex from", 1));
+            }
         };
         let why = match (accepted.by_itself?, ServerCertificate::of(accepted)) {
             (ByItself::Renewed, _) => "a new one from the same authority".into(),
@@ -547,8 +554,22 @@ impl Render for Details {
                 .flex_1()
                 .min_w_0()
                 .when(is_theirs, |view| view.line_clamp(2))
-                .when(*id == "before", |view| view.type_terminal(&theme.fonts))
-                .child(value.clone());
+                .map(|view| {
+                    if *id != "before" {
+                        return view.child(value.clone());
+                    }
+                    // Its last line are dates.
+                    let (print, dates) = match value.rsplit_once('\n') {
+                        Some((print, dates)) if !dates.contains(':') => (print, Some(dates)),
+                        _ => (&**value, None),
+                    };
+                    view.child(
+                        div()
+                            .type_terminal(&theme.fonts)
+                            .child(SharedString::from(print.to_owned())),
+                    )
+                    .children(dates.map(|dates| SharedString::from(dates.to_owned())))
+                });
             div()
                 .flex()
                 .gap(metrics::SPACE_M)

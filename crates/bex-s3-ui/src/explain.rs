@@ -8,7 +8,9 @@ use bex_s3::{
     Action, Cause, CertificateFault, Decided, Evidence, Missing, Offer, Problem, Refused,
     ServerCertificate, Unfetched,
 };
-use bex_settings::{AcceptedCertificate, ByItself, Connection, Connections, Trust};
+use bex_settings::{
+    AcceptedCertificate, ByItself, Connection, Connections, Trust, UnknownCertificate,
+};
 
 use gpui::SharedString;
 
@@ -87,6 +89,49 @@ pub(crate) fn unfetched(from: &str, why: Unfetched, host: &str) -> String {
     format!(
         "Bex asked {from} for the missing certificate, but {why}. The certificate for {host} still can't be checked. Ask IT for a file with the certificates above it."
     )
+}
+
+/// The sentence and the buttons for a certificate that was refused, with what else there is to say: that Bex couldn't
+/// fetch the one that is missing above it, and that the settings let nobody trust it.
+///
+/// Whoever makes a certificate chooses where its issuer's would be. So nothing about that takes the place of a warning, or
+/// the first button from the one that shows the certificate.
+pub(crate) fn refused(
+    (mut text, mut remedies): (String, Vec<Remedy>),
+    shown: &ServerCertificate,
+    (connection, saved): (&Connection, &Connections),
+    unfetched: Option<(&str, Unfetched)>,
+    unknown: UnknownCertificate,
+) -> (String, Vec<Remedy>) {
+    let host = shown.host();
+    let known = certificate::known(shown, connection, saved);
+    let has_warning = known.warning(host).is_some();
+    if let Some((from, why)) = unfetched {
+        text = if has_warning {
+            format!("{text} Bex asked {from} for a certificate that is missing, but {why}.")
+        } else {
+            self::unfetched(from, why, host)
+        };
+        for remedy in &mut remedies {
+            if *remedy == Remedy::FetchCertificate {
+                *remedy = Remedy::FetchAgain;
+            }
+        }
+    }
+    if has_warning {
+        remedies.sort_by_key(|remedy| *remedy != Remedy::ShowCertificate);
+    }
+    if unknown == UnknownCertificate::Refuse {
+        text = when_refusing(&text);
+    }
+    (text, remedies)
+}
+
+/// That a server which used encryption until now answers without it. `None` if it never did here.
+pub(crate) fn unencrypted_now(connection: &Connection, saved: &Connections) -> Option<String> {
+    let address = form::host_and_port(connection.endpoint.as_deref()?)?;
+    used_encryption(&address, connection, saved)
+        .map(|text| format!("{text} Somebody may be between this PC and the server. Ask IT."))
 }
 
 /// Why Windows refuses a certificate, as the end of a sentence: "this PC doesn't know whoever issued it".
@@ -372,7 +417,7 @@ pub(crate) fn not_encrypted(text: String, evidence: Option<&Evidence>) -> String
     let allow = if evidence.has_tls_1_3() {
         "Ask IT: the server has to allow TLS 1.2 or 1.3, with a cipher that Windows has."
     } else {
-        "Ask IT: the server has to allow TLS 1.2, because this PC doesn't have TLS 1.3. No Windows 10 has it."
+        "Ask IT: the server has to allow TLS 1.2, with a cipher that Windows has, because this PC doesn't have TLS 1.3. No Windows 10 has it."
     };
     let why = match evidence.cause() {
         Cause::NothingInCommon => {
@@ -489,6 +534,16 @@ fn refused_certificate(
     }
 }
 
+/// Whether a certificate is known from an address that now answers without encryption.
+fn used_encryption(address: &str, connection: &Connection, saved: &Connections) -> Option<String> {
+    let here = bex_s3::certificate_address(&format!("https://{address}"));
+    let accepted = |c: &Connection| c.accepted.iter().any(|one| one.address == here);
+    let used = accepted(connection)
+        || saved.connections.iter().any(accepted)
+        || saved.vouched_at(&here).next().is_some();
+    used.then(|| format!("{address} answers without encryption now. It used encryption before."))
+}
+
 /// The location that says `https://` for an address that now answers without encryption, and whether it is known to have
 /// used encryption. Somebody in between can answer like that too, and "Use http://" would then do what they want.
 fn encrypted_until_now(
@@ -496,15 +551,8 @@ fn encrypted_until_now(
     connection: &Connection,
     saved: &Connections,
 ) -> Option<String> {
-    let here = format!("https://{}", address.to_ascii_lowercase());
-    let accepted = |c: &Connection| c.accepted.iter().any(|one| one.address == here);
-    let used = accepted(connection)
-        || saved.connections.iter().any(accepted)
-        || saved.vouched_at(&here).next().is_some();
-    if used {
-        return Some(format!(
-            "{address} answers without encryption now. It used encryption before."
-        ));
+    if let Some(text) = used_encryption(address, connection, saved) {
+        return Some(text);
     }
     let is_https = |c: &Connection| c.endpoint.as_deref().is_some_and(form::is_https);
     let is_this = |c: &Connection| !c.id.is_empty() && c.id == connection.id;

@@ -241,7 +241,7 @@ fn s3_rows(cx: &App) -> Vec<SettingRow> {
                 "Bex connects and tells you once. Nobody has checked that certificate, but a different one later is refused, unless the same authority renewed it."
             }
             UnknownCertificate::Ask => {
-                "Bex connects after you have looked at the certificate and trusted it."
+                "Bex connects to a new server after you have looked at its certificate and trusted it. What it remembered before still counts."
             }
             UnknownCertificate::Refuse => {
                 "Bex connects only if Windows accepts the certificate, or a file you chose for the location does. What was trusted before doesn\u{2019}t count."
@@ -260,7 +260,7 @@ fn s3_rows(cx: &App) -> Vec<SettingRow> {
     rows.push(
         SettingRow::new("s3.fetch", "Fetch a missing issuer certificate")
             .explanation(if settings.fetch_certificates {
-                "If a server leaves it out, Bex asks for it once, over http, at the address in the server\u{2019}s own certificate."
+                "If a server leaves it out, Bex asks for it over http at the address in the server\u{2019}s own certificate, once for each certificate."
             } else {
                 "Nothing is fetched until you press the button for it."
             })

@@ -116,7 +116,10 @@ impl FilesTab {
         let notice = Rc::new(elsewhere.notice(&at, cx)?);
         let press = |button: Option<usize>| {
             let (elsewhere, notice, at) = (elsewhere.clone(), notice.clone(), at.clone());
+            let list = self.focus_handle.clone();
             move |_: &bex_ui::Press, window: &mut Window, cx: &mut App| {
+                // The line may be gone soon, and the keyboard with it.
+                window.focus(&list, cx);
                 let (elsewhere, notice, at) = (elsewhere.clone(), notice.clone(), at.clone());
                 // A dialog looks at the current tab, which is being drawn right now.
                 window.defer(cx, move |window, cx| {
@@ -125,15 +128,20 @@ impl FilesTab {
             }
         };
         let buttons = notice.buttons.iter().enumerate().map(|(index, name)| {
-            Button::new(format!("files.notice.action:{index}"), name.clone())
-                .on_press(press(Some(index)))
+            let button = Button::new(format!("files.notice.action:{index}"), name.clone());
+            match self.notice_stops.get(index) {
+                Some(stop) => button.track_focus(stop),
+                None => button,
+            }
+            .on_press(press(Some(index)))
         });
         let mut bar = InfoBar::new("files.notice", Severity::Info, notice.text.clone());
         if !notice.buttons.is_empty() {
             bar = bar.action(div().flex().gap(metrics::SPACE_S).children(buttons));
         }
         if notice.closes {
-            bar = bar.on_close("Close", press(None));
+            let [.., stop] = &self.notice_stops;
+            bar = bar.on_close("Close", press(None)).close_stop(stop);
         }
         let line = div()
             .flex_none()

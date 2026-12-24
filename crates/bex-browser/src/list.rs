@@ -135,7 +135,6 @@ impl FilesTab {
                     .on_scroll(cx.listener(|tab, _: &ScrollEvent, _, cx| tab.hide_tip(cx)))
                     .children(list)
                     .children(self.render_pointer(cx))
-                    .children(message.map(|message| self.render_message(message, cx)))
                     .when(waiting, |body| {
                         body.child(
                             div()
@@ -154,14 +153,24 @@ impl FilesTab {
                         .child(Scrollbar::for_list("files.scroll", &scroll).shares_corner())
                     }),
             );
-        // Beside the list and not in it: the keys of the list would come first.
+        // Beside the list and not in it, also what has buttons in front of it: the keys of the list would come first.
         div()
             .size_full()
             .flex()
             .flex_col()
             .children(self.render_notice(cx))
             .child(self.render_header(cx))
-            .child(list)
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(list)
+                    .children(message.map(|message| self.render_message(message, cx))),
+            )
             .into_any_element()
     }
 

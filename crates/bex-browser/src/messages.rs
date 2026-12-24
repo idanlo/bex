@@ -335,10 +335,17 @@ impl FilesTab {
                                 let text = answer.text();
                                 let press =
                                     cx.listener(move |tab, _: &bex_ui::Press, window, cx| {
+                                        // The button may be gone soon, and the keyboard with it.
+                                        window.focus(&tab.focus_handle, cx);
                                         tab.answer_message(answer.clone(), window, cx);
                                     });
-                                Button::new(format!("files.message.action:{index}"), text)
-                                    .on_press(press)
+                                let button =
+                                    Button::new(format!("files.message.action:{index}"), text);
+                                match self.message_stops.get(index) {
+                                    Some(stop) => button.track_focus(stop),
+                                    None => button,
+                                }
+                                .on_press(press)
                             }),
                     )
             }))

@@ -61,7 +61,7 @@ use bex_core::{
     error::{Error, ErrorKind},
     location::{ConnId, Scheme},
 };
-use bex_s3::{Offer, Problem, ServerCertificate, Verdict};
+use bex_s3::{Cause, Offer, Problem, ServerCertificate, Verdict};
 use bex_settings::{AcceptedCertificate, UnknownCertificate};
 use bex_ui::IconName;
 use bex_workbench::{
@@ -185,26 +185,32 @@ pub fn trouble(error: &Error, at: &Location, action: Action, cx: &App) -> Option
     };
     let places = places(cx).read(cx);
     let shown = places.s3.refused_certificate(&connection.conn_id());
+    let saved = places.connections();
     let (mut text, mut remedies) = explain::browsing(
         problem,
-        (&connection, &places.connections()),
+        (&connection, &saved),
         bucket,
         action,
         shown.as_deref(),
         &*places.format,
     );
-    let rules = places.s3.rules();
-    if rules.unknown == UnknownCertificate::Refuse && problem.is_about_certificate() {
-        text = explain::when_refusing(&text);
-    }
     if problem == Problem::Tls {
         let evidence = places.s3.unencrypted(&connection.conn_id());
-        text = explain::not_encrypted(text, evidence.as_deref());
+        let is_plain = |e: &std::sync::Arc<bex_s3::Evidence>| e.cause() == Cause::NotEncrypted;
+        let warning = evidence
+            .as_ref()
+            .filter(|e| is_plain(e))
+            .and_then(|_| explain::unencrypted_now(&connection, &saved));
+        text = warning.unwrap_or_else(|| explain::not_encrypted(text, evidence.as_deref()));
     }
-    let fetch = shown.and_then(|shown| Some((explain::offer(&shown)?, shown)));
-    let fetch = fetch.filter(|_| remedies.contains(&Remedy::FetchCertificate));
-    if let Some((_, shown)) = &fetch {
-        match places.fetching(&connection.conn_id()) {
+    let shown = shown.filter(|_| problem.is_about_certificate());
+    let mut fetch = None;
+    if let Some(shown) = shown {
+        let offer = explain::offer(&shown).filter(|_| remedies.contains(&Remedy::FetchCertificate));
+        let fetching = places
+            .fetching(&connection.conn_id())
+            .filter(|_| offer.is_some());
+        let failed = match fetching {
             Some(Fetching::Running { from, .. }) => {
                 return Some(Trouble {
                     text: explain::fetching(from).into(),
@@ -214,24 +220,22 @@ pub fn trouble(error: &Error, at: &Location, action: Action, cx: &App) -> Option
             }
             Some(Fetching::Failed {
                 shown: of,
-                text: why,
-            }) if *of == shown.sha256 => {
-                text.clone_from(why);
-            }
-            _ => {
-                // Bex has tried by itself.
-                if let Some(why) = places.s3.unfetched(shown)
-                    && let Some((offer, _)) = &fetch
-                {
-                    text = explain::unfetched(&offer.host(), why, shown.host());
-                    for remedy in &mut remedies {
-                        if *remedy == Remedy::FetchCertificate {
-                            *remedy = Remedy::FetchAgain;
-                        }
-                    }
-                }
-            }
-        }
+                from,
+                why,
+            }) if *of == shown.sha256 => Some((from.clone(), *why)),
+            // Bex has tried by itself.
+            _ => offer
+                .as_ref()
+                .and_then(|offer| Some((offer.host(), places.s3.unfetched(&shown)?))),
+        };
+        (text, remedies) = explain::refused(
+            (text, remedies),
+            &shown,
+            (&connection, &saved),
+            failed.as_ref().map(|(from, why)| (&**from, *why)),
+            places.s3.rules().unknown,
+        );
+        fetch = offer.map(|offer| (offer, shown));
     }
     Some(Trouble {
         text: text.into(),
@@ -408,7 +412,9 @@ pub fn notice(at: &Location, cx: &App) -> Option<Notice> {
         });
     }
     // The page says what is wrong then, and that may be another certificate.
-    if matches!(reach, Reach::Trouble(_)) {
+    if matches!(reach, Reach::Trouble(problem)
+        if problem.is_about_certificate() || matches!(problem, Problem::Tls | Problem::PlainHttp))
+    {
         return None;
     }
     let untold = |one: &&AcceptedCertificate| {

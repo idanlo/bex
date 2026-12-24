@@ -14,10 +14,7 @@ use bex_settings::{Connection, Connections, Store};
 use futures::{FutureExt as _, StreamExt as _, channel::oneshot};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 
-use crate::{
-    explain,
-    watched::{self, Reach, Reports},
-};
+use crate::watched::{self, Reach, Reports};
 
 /// A server that has asked to come back later for this long is called busy (ux-spec.md, section 15). Until then it is
 /// only slow.
@@ -68,7 +65,8 @@ pub(crate) enum Fetching {
     Failed {
         /// Which certificate of the server it was for.
         shown: String,
-        text: String,
+        from: String,
+        why: Unfetched,
     },
 }
 
@@ -273,7 +271,7 @@ impl S3Places {
             },
         );
         self.fetching_changed(conn, cx);
-        let (conn, host, shown) = (conn.clone(), shown.host().to_owned(), shown.sha256.clone());
+        let (conn, shown) = (conn.clone(), shown.sha256.clone());
         cx.spawn(async move |this, cx| {
             let fetched = asking.await;
             this.update(cx, |places, cx| {
@@ -290,8 +288,7 @@ impl S3Places {
                     .map_or(Some(Unfetched::Stopped), |f| f.failed);
                 if let Some(why) = why {
                     log::info!("no certificate from {from}: {why}");
-                    let text = explain::unfetched(&from, why, &host);
-                    let failed = Fetching::Failed { shown, text };
+                    let failed = Fetching::Failed { shown, from, why };
                     places.fetching.insert(conn.clone(), failed);
                 }
                 places.fetching_changed(&conn, cx);

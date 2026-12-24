@@ -10,9 +10,9 @@ use bex_ui::{
 use bex_workbench::{Dialog, show_dialog};
 use futures::{StreamExt as _, channel::mpsc::unbounded};
 use gpui::{
-    App, AppContext as _, Context, Div, FocusHandle, IntoElement, ParentElement as _, Pixels,
-    Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, Div, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Render, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::{
@@ -33,9 +33,12 @@ pub fn show(location: &Location, window: &mut Window, cx: &mut App) {
         .file_name()
         .map_or_else(|| location.title(), |name| name.display().into_owned());
     let view = cx.new(|cx| Properties::new(location.clone(), cx));
-    let dialog = Dialog::new("s3properties", title, "Close")
-        .content(view)
-        .without_cancel();
+    let mut dialog = Dialog::new("s3properties", title, "Close").without_cancel();
+    if is_folder(location) {
+        // Not on "Forget", which comes before it.
+        dialog = dialog.start_on(&view.read(cx).count_button);
+    }
+    let dialog = dialog.content(view);
     show_dialog(dialog, window, cx);
 }
 
@@ -175,11 +178,21 @@ impl Properties {
                         .tooltip_text(id.clone(), full, TooltipPlacement::Below),
                 )
                 .child(
-                    Button::new(format!("{id}.forget"), "Forget")
-                        .track_focus(stop)
-                        .on_press(cx.listener(move |view, _, window, cx| {
-                            view.forget(kept.clone(), window, cx);
-                        })),
+                    div()
+                        .id(SharedString::from(format!("{id}.forget.place")))
+                        .flex_none()
+                        .child(
+                            Button::new(format!("{id}.forget"), "Forget")
+                                .track_focus(stop)
+                                .on_press(cx.listener(move |view, _, window, cx| {
+                                    view.forget(kept.clone(), window, cx);
+                                })),
+                        )
+                        .tooltip_text(
+                            format!("{id}.forget.tip"),
+                            certificate::FORGET,
+                            TooltipPlacement::Below,
+                        ),
                 )
         })
         .collect()
