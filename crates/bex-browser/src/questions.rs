@@ -2,7 +2,7 @@
 
 use bex_ops::{Answer, Ask, Conflict, Job, OnConflict, Problem, ProblemKind, QuestionId};
 use bex_ui::{ActiveTheme as _, ControlExt as _, Icon, IconName, TypeExt as _, metrics};
-use bex_workbench::{Dialog, DialogAnswer, show_dialog};
+use bex_workbench::{Dialog, DialogAnswer, context, show_dialog};
 use gpui::{
     App, AppContext as _, Context, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
@@ -213,6 +213,8 @@ impl Render for Choices {
                 .control(format!("conflict.all.{id}"), Role::RadioButton, *name)
                 .aria_selected(self.chosen == index)
                 .track_focus(&self.stops[index])
+                // Enter is "Continue", as on the radio buttons of `bex-ui`. Space chooses.
+                .key_context(context::CHOICE)
                 .flex()
                 .items_center()
                 .gap(metrics::SPACE_S)

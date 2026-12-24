@@ -1,7 +1,7 @@
 use gpui::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, Role,
+    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement, Pixels, RenderOnce, Role,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _,
+    prelude::FluentBuilder as _, px,
 };
 
 use super::{Button, Scrollbar};
@@ -64,7 +64,9 @@ impl DialogFrame {
 
     /// Adds a button at the end of the row. The main action comes first and is the only accent button; Cancel is last.
     ///
-    /// They share the width equally. A single one takes the right half, as in Windows.
+    /// They share the width equally. A single one takes the right half, as in Windows. The dialog gets as wide as they need:
+    /// the name of a button is the answer, and is never cut off. When even the widest dialog has no room for equal ones,
+    /// each is as wide as its name, and after that they stand on top of each other.
     pub fn button(mut self, button: Button) -> Self {
         self.buttons.push(button);
         self
@@ -75,6 +77,35 @@ impl ParentElement for DialogFrame {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
         self.children.extend(elements);
     }
+}
+
+/// How the buttons of a dialog stand.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ButtonRow {
+    /// Side by side, all this wide or wider.
+    Equal(Pixels),
+    /// Side by side, each at least as wide as its name.
+    Natural,
+    /// One below the other.
+    Stacked,
+}
+
+/// Finds the first arrangement in which all names of buttons fit in `room`, and how wide the row is then at least.
+/// `widths` is what each button needs.
+fn arrange(widths: &[Pixels], room: Pixels) -> (ButtonRow, Pixels) {
+    let widest = widths.iter().copied().fold(px(0.), Pixels::max);
+    // A single button takes half of the row.
+    let count = widths.len().max(2) as f32;
+    let gaps = |count: f32| metrics::SPACE_S * (count - 1.);
+    let equal = widest * count + gaps(count);
+    if equal <= room {
+        return (ButtonRow::Equal(widest), equal);
+    }
+    let natural = widths.iter().copied().sum::<Pixels>() + gaps(widths.len().max(1) as f32);
+    if natural <= room {
+        return (ButtonRow::Natural, natural);
+    }
+    (ButtonRow::Stacked, widest.min(room))
 }
 
 impl RenderOnce for DialogFrame {
@@ -93,16 +124,23 @@ impl RenderOnce for DialogFrame {
             let margin = metrics::OVERLAY_WINDOW_MARGIN * 2.;
             gpui::size(margin, margin)
         };
+        let most = if self.wide {
+            metrics::DIALOG_WIDE_WIDTH
+        } else {
+            metrics::DIALOG_MAX_WIDTH
+        }
+        .min(room.width);
+        let beside = (metrics::SPACE_XL + metrics::STROKE_WIDTH) * 2.;
+        let widths: Vec<_> = self
+            .buttons
+            .iter()
+            .map(|button| button.natural_width(&theme.fonts, window))
+            .collect();
+        let (buttons, least) = arrange(&widths, most - beside);
         let has_body = self.message.is_some() || !self.children.is_empty();
-        let single = self.buttons.len() == 1;
-        // They share the width of the dialog, which a short sentence doesn't make wide enough for their names.
-        let count = self.buttons.len() as f32;
-        let min_width = metrics::DIALOG_MIN_WIDTH.max(
-            metrics::DIALOG_BUTTON_MIN_WIDTH * count
-                + metrics::SPACE_S * (count - 1.)
-                + metrics::SPACE_XL * 2.,
-        );
-        let scrolls = scroll.max_offset().y > gpui::px(0.);
+        let single = self.buttons.len() == 1 && matches!(buttons, ButtonRow::Equal(_));
+        let scrolls = scroll.max_offset().y > px(0.);
+        let message_id = format!("{}.message", self.id);
 
         div()
             .control(self.id.clone(), Role::Dialog, self.title.clone())
@@ -114,11 +152,11 @@ impl RenderOnce for DialogFrame {
             .max_h(room.height)
             .map(|dialog| {
                 if self.wide {
-                    dialog.w(metrics::DIALOG_WIDE_WIDTH.min(room.width))
+                    dialog.w(most)
                 } else {
                     dialog
-                        .min_w(min_width.min(room.width))
-                        .max_w(metrics::DIALOG_MAX_WIDTH.min(room.width))
+                        .min_w(metrics::DIALOG_MIN_WIDTH.max(least + beside).min(most))
+                        .max_w(most)
                 }
             })
             .rounded(metrics::OVERLAY_CORNER_RADIUS)
@@ -170,7 +208,18 @@ impl RenderOnce for DialogFrame {
                                         .track_scroll(&scroll)
                                         .type_body(&theme.fonts)
                                         .when_some(self.message, |body, message| {
-                                            body.child(div().flex_none().child(message))
+                                            // An element of its own, so that a screen reader can go to it and read it
+                                            // again.
+                                            body.child(
+                                                div()
+                                                    .control(
+                                                        message_id,
+                                                        Role::Label,
+                                                        message.clone(),
+                                                    )
+                                                    .flex_none()
+                                                    .child(message),
+                                            )
                                         })
                                         .children(self.children),
                                 )
@@ -182,6 +231,7 @@ impl RenderOnce for DialogFrame {
                 dialog.child(
                     div()
                         .flex()
+                        .when(buttons == ButtonRow::Stacked, |row| row.flex_col())
                         .flex_none()
                         .gap(metrics::SPACE_S)
                         .p(metrics::SPACE_XL)
@@ -192,9 +242,19 @@ impl RenderOnce for DialogFrame {
                             colors.card_stroke_color_default
                         })
                         .when(single, |row| row.child(div().flex_1()))
-                        .children(self.buttons.into_iter().map(|button| {
-                            div().flex().flex_1().min_w_0().child(button.fill_width())
-                        })),
+                        .children(
+                            self.buttons
+                                .into_iter()
+                                .zip(widths)
+                                .map(|(button, natural)| {
+                                    let place = div().flex().child(button.fill_width());
+                                    match buttons {
+                                        ButtonRow::Equal(widest) => place.flex_1().min_w(widest),
+                                        ButtonRow::Natural => place.flex_auto().min_w(natural),
+                                        ButtonRow::Stacked => place.flex_none().w_full(),
+                                    }
+                                }),
+                        ),
                 )
             })
     }
@@ -283,6 +343,66 @@ mod tests {
         let button = cx.debug_bounds("primary").expect("the button");
         assert_eq!(dialog.size.width, px(320.));
         assert!(button.left() > dialog.center().x);
+    }
+
+    #[test]
+    fn buttons_are_never_too_narrow_for_their_names() {
+        let widths = |widths: &[f32]| widths.iter().map(|width| px(*width)).collect::<Vec<_>>();
+        for (buttons, expected) in [
+            (vec![60., 90., 70.], (ButtonRow::Equal(px(90.)), px(286.))),
+            // One alone has the right half.
+            (vec![90.], (ButtonRow::Equal(px(90.)), px(188.))),
+            (vec![60., 200., 70.], (ButtonRow::Natural, px(346.))),
+            (vec![260.], (ButtonRow::Natural, px(260.))),
+            (vec![200., 250.], (ButtonRow::Stacked, px(250.))),
+        ] {
+            assert_eq!(
+                arrange(&widths(&buttons), px(400.)),
+                expected,
+                "{buttons:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn the_names_of_the_buttons_make_the_dialog_wider(cx: &mut TestAppContext) {
+        struct Question(Vec<&'static str>);
+        impl Render for Question {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().flex().items_start().child(self.0.iter().fold(
+                    DialogFrame::new("dialog.test", "Notepad").message("Save?"),
+                    |dialog, name| dialog.button(Button::new(*name, *name)),
+                ))
+            }
+        }
+        cx.update(|cx| Theme::init(ThemeChoice::Light, cx));
+        for names in [
+            vec!["Save", "Don't save the changes", "Cancel"],
+            vec!["Continue as administrator", "Cancel"],
+            vec![
+                "Replace the files in the destination",
+                "Skip these files",
+                "Cancel",
+            ],
+            vec![
+                "Turn off this thing and everything that goes with it",
+                "Cancel",
+            ],
+        ] {
+            let window = cx.add_window(|_, _| Question(names.clone()));
+            let mut cx = VisualTestContext::from_window(window.into(), cx);
+            cx.simulate_resize(size(px(700.), px(400.)));
+            settle(&mut cx);
+            let dialog = cx.debug_bounds("dialog.test").expect("the dialog");
+            for name in names {
+                let needed = cx.update(|window, cx| {
+                    Button::new(name, name).natural_width(&cx.theme().fonts, window)
+                });
+                let button = cx.debug_bounds(name).expect("a button");
+                assert!(button.size.width >= needed, "{name}: {button:?} {needed:?}");
+                assert!(button.right() < dialog.right() && dialog.size.width <= px(548.));
+            }
+        }
     }
 
     #[gpui::test]

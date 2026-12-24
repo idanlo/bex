@@ -165,9 +165,18 @@ fn apply<E: Styled>(element: E, family: &Font, style: TypeStyle) -> E {
 ///
 /// GPUI keeps shaped lines from one frame to the next, so asking for the same text again costs next to nothing.
 pub fn list_text_width(text: &SharedString, fonts: &Fonts, window: &Window) -> Pixels {
+    text_width(text, &fonts.small, LIST.scaled(fonts.scale), window)
+}
+
+/// The same for the [`BODY`] style, for buttons.
+pub(crate) fn body_text_width(text: &SharedString, fonts: &Fonts, window: &Window) -> Pixels {
+    text_width(text, &fonts.text, BODY.scaled(fonts.scale), window)
+}
+
+fn text_width(text: &SharedString, font: &Font, style: TypeStyle, window: &Window) -> Pixels {
     let run = TextRun {
         len: text.len(),
-        font: fonts.small.clone(),
+        font: font.clone(),
         color: black(),
         background_color: None,
         underline: None,
@@ -175,7 +184,7 @@ pub fn list_text_width(text: &SharedString, fonts: &Fonts, window: &Window) -> P
     };
     window
         .text_system()
-        .shape_line(text.clone(), LIST.scaled(fonts.scale).size, &[run], None)
+        .shape_line(text.clone(), style.size, &[run], None)
         .width()
         .ceil()
 }

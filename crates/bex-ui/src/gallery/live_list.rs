@@ -11,7 +11,7 @@ use gpui::{
 
 use crate::{
     ActiveTheme as _, Column, ColumnHeader, ColumnHeaderEvent, ControlExt as _, Icon, IconName,
-    Label, Scrollbar, Shorten, TypeExt as _, list_text_width, metrics,
+    Label, ScrollPane, Scrollbar, Shorten, TypeExt as _, list_text_width, metrics,
 };
 
 const ROWS: usize = 500_000;
@@ -160,10 +160,24 @@ impl Render for LiveList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let this = cx.weak_entity();
-        let width = self.header.read(cx).row_width();
+        let width = self.header.read(cx).list_width();
         let base = self.rows.0.borrow().base_handle.clone();
-        let wide = width + metrics::LIST_MARGIN_START + metrics::LIST_MARGIN_END
-            > base.bounds().size.width;
+        let list = uniform_list("gallery.live.rows", ROWS, {
+            let list = cx.entity();
+            move |rows, _: &mut Window, cx: &mut App| {
+                list.update(cx, |list, cx| list.draw(rows, cx))
+            }
+        })
+        .size_full()
+        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+        .track_scroll(&self.rows);
+        let down =
+            Scrollbar::for_list("gallery.live.scrollbar", &self.rows).drag_label(move |cx| {
+                let first = this.upgrade()?.read(cx).loaded().next()?;
+                Some(format!("Row {first}").into())
+            });
+        let pane = ScrollPane::new(list, down)
+            .across(Scrollbar::horizontal("gallery.live.across", &base), width);
         div()
             .flex()
             .flex_col()
@@ -176,38 +190,7 @@ impl Render for LiveList {
                     .border_1()
                     .border_color(theme.colors.card_stroke_color_default)
                     .child(self.header.clone())
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_h_0()
-                            .child(
-                                uniform_list("gallery.live.rows", ROWS, {
-                                    let list = cx.entity();
-                                    move |rows, _: &mut Window, cx: &mut App| {
-                                        list.update(cx, |list, cx| list.draw(rows, cx))
-                                    }
-                                })
-                                .size_full()
-                                // The last row ends above the bar.
-                                .when(wide, |list| list.pb(metrics::SCROLLBAR_LANE))
-                                .with_horizontal_sizing_behavior(
-                                    ListHorizontalSizingBehavior::Unconstrained,
-                                )
-                                .track_scroll(&self.rows),
-                            )
-                            .child(
-                                Scrollbar::horizontal("gallery.live.across", &base).shares_corner(),
-                            )
-                            .child(
-                                Scrollbar::for_list("gallery.live.scrollbar", &self.rows)
-                                    .shares_corner()
-                                    .drag_label(move |cx| {
-                                        let first = this.upgrade()?.read(cx).loaded().next()?;
-                                        Some(format!("Row {first}").into())
-                                    }),
-                            ),
-                    ),
+                    .child(div().flex_1().min_h_0().child(pane)),
             )
             .child(
                 div()

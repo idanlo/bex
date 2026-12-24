@@ -6,7 +6,7 @@ use std::{
 };
 
 use bex_core::{Entry, Kind, Location, NameRef};
-use bex_ui::{ControlExt as _, IconName, IconSource, Theme, ThemeChoice};
+use bex_ui::{Checkbox, ControlExt as _, IconName, IconSource, RadioGroup, Theme, ThemeChoice};
 use gpui::{
     AnyWindowHandle, App, AppContext as _, ClipboardKind, Context, DismissEvent, Entity, EntityId,
     EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, Modifiers,
@@ -1693,6 +1693,165 @@ fn a_dialog_waits_until_it_is_ready(cx: &mut TestAppContext) {
     fixture.settle();
     assert!(!fixture.shown("dialog.test"));
     assert_eq!(*answers.borrow(), [DialogAnswer::Primary]);
+}
+
+/// What a dialog asks with: a name, a check box and radio buttons.
+struct Form {
+    name: Entity<TextField>,
+    all: bool,
+    choice: usize,
+    stops: [FocusHandle; 2],
+}
+
+impl Form {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            name: cx.new(|cx| TextField::new("form.name", "Name", window, cx)),
+            all: false,
+            choice: 0,
+            stops: [(); 2].map(|()| cx.focus_handle().tab_index(0).tab_stop(true)),
+        }
+    }
+}
+
+impl Render for Form {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .child(self.name.clone())
+            .child(
+                Checkbox::new("form.all", "Do this for all", self.all)
+                    .track_focus(&self.stops[0])
+                    .on_change(cx.processor(|form: &mut Form, all, _, cx| {
+                        form.all = all;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                RadioGroup::new("form.choice", "Choice", Some(self.choice))
+                    .option("form.one", "One")
+                    .option("form.two", "Two")
+                    .track_focus(&self.stops[1])
+                    .on_select(cx.processor(|form: &mut Form, choice, _, cx| {
+                        form.choice = choice;
+                        cx.notify();
+                    })),
+            )
+    }
+}
+
+/// Opens a dialog with a form that is ready when it has a name.
+fn show_form(
+    fixture: &mut Fixture,
+    more: impl FnOnce(Dialog, &Form) -> Dialog,
+) -> (Entity<Form>, Rc<RefCell<Vec<DialogAnswer>>>) {
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let told = answers.clone();
+    let form = fixture.cx.update(|window, cx| {
+        let form = cx.new(|cx| Form::new(window, cx));
+        let name = form.read(cx).name.clone();
+        let dialog = Dialog::new("test", "New folder", "Create")
+            .content(form.clone())
+            .ready_when(move |cx| !name.read(cx).text().is_empty())
+            .on_answer(move |answer, _, _| told.borrow_mut().push(answer));
+        let dialog = more(dialog, form.read(cx));
+        show_dialog(dialog, window, cx);
+        form
+    });
+    fixture.settle();
+    (form, answers)
+}
+
+#[gpui::test]
+fn a_dialog_starts_where_the_answer_goes(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    let (form, answers) = show_form(&mut fixture, |dialog, _| dialog);
+    fixture.type_text("Holiday");
+    let name = form.read_with(&fixture.cx, |form, cx| form.name.read(cx).text().clone());
+    assert_eq!(name, "Holiday");
+    fixture.keys("enter");
+    assert_eq!(*answers.borrow(), [DialogAnswer::Primary]);
+
+    // In something else than the first field, if the owner says so.
+    let (form, answers) = show_form(&mut fixture, |dialog, form| dialog.start_on(&form.stops[1]));
+    fixture.keys("down");
+    assert_eq!(form.read_with(&fixture.cx, |form, _| form.choice), 1);
+    fixture.keys("escape");
+    assert_eq!(*answers.borrow(), [DialogAnswer::Cancel]);
+
+    // On Cancel, if a wrong Enter would do harm, also with fields.
+    let (_, answers) = show_form(&mut fixture, |dialog, _| dialog.start_on_cancel());
+    fixture.keys("enter");
+    assert_eq!(*answers.borrow(), [DialogAnswer::Cancel]);
+
+    // Never on a button that is greyed out.
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let told = answers.clone();
+    fixture.cx.update(|window, cx| {
+        let dialog = Dialog::new("test", "Wait", "Go on")
+            .ready_when(|_| false)
+            .on_answer(move |answer, _, _| told.borrow_mut().push(answer));
+        show_dialog(dialog, window, cx);
+    });
+    fixture.settle();
+    fixture.keys("enter");
+    assert_eq!(*answers.borrow(), [DialogAnswer::Cancel]);
+    assert_eq!(fixture.pane(), Some(Pane::Content));
+
+    // Nor behind the dialog, when it has nothing for the keyboard yet.
+    let ready = Rc::new(Cell::new(false));
+    let is_ready = ready.clone();
+    let page = fixture.cx.update(|window, cx| {
+        let page = cx.new(|_| Vanishing { focus_handle: None });
+        let dialog = Dialog::new("test", "Wait", "Close")
+            .content(page.clone())
+            .without_cancel()
+            .ready_when(move |_| is_ready.get());
+        show_dialog(dialog, window, cx);
+        page
+    });
+    fixture.settle();
+    fixture.keys("delete");
+    assert_eq!(fixture.current(|tab| tab.deleted), 0);
+    ready.set(true);
+    page.update(&mut fixture.cx, |_, cx| cx.notify());
+    fixture.settle();
+    fixture.keys("enter");
+    assert!(!fixture.shown("dialog.test"));
+}
+
+#[gpui::test]
+fn tab_goes_around_in_a_dialog(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    let (form, answers) = show_form(&mut fixture, |dialog, _| dialog);
+    fixture.type_text("a");
+    // Check box, radio buttons, Create, Cancel, and the name again. Shift+Tab goes back to the check box.
+    fixture.keys("tab tab tab tab tab b tab tab shift-tab space");
+    let (name, all) = form.read_with(&fixture.cx, |form, cx| {
+        (form.name.read(cx).text().clone(), form.all)
+    });
+    assert!(name.contains('b') && all, "{name} {all}");
+    assert_eq!(*answers.borrow(), []);
+}
+
+#[gpui::test]
+fn enter_on_a_check_box_answers_the_dialog(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    for stop in 0..2 {
+        let (form, answers) = show_form(&mut fixture, |dialog, form| {
+            dialog.start_on(&form.stops[stop])
+        });
+        // Not yet: there is no name. And Enter does not check the box instead.
+        fixture.keys("enter");
+        assert_eq!(*answers.borrow(), []);
+        assert!(!form.read_with(&fixture.cx, |form, _| form.all));
+
+        let name = form.read_with(&fixture.cx, |form, _| form.name.clone());
+        name.update(&mut fixture.cx, |name, cx| name.set_text("a", cx));
+        fixture.settle();
+        fixture.keys("space enter");
+        assert_eq!(form.read_with(&fixture.cx, |form, _| form.all), stop == 0);
+        assert_eq!(*answers.borrow(), [DialogAnswer::Primary]);
+    }
 }
 
 #[gpui::test]

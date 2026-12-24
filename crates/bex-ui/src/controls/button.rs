@@ -1,17 +1,20 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, BoxShadow, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
+    App, BoxShadow, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, black,
     div, prelude::FluentBuilder as _, px, white,
 };
 
 use crate::{
-    ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, ControlExt as _, FocusExt as _, Label,
-    ThemeMode, TypeExt as _, focus_ring_shadows, metrics,
+    ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, ControlExt as _, FocusExt as _, Fonts,
+    Label, ThemeMode, TypeExt as _, focus_ring_shadows, metrics, typography::body_text_width,
 };
 
 use super::{Press, PressHandler, ShowAs, reachable};
+
+/// Space beside the text.
+const PADDING: Pixels = px(11.);
 
 /// A push button with a text: dialogs, settings, messages in an empty list.
 #[derive(IntoElement)]
@@ -70,6 +73,12 @@ impl Button {
     pub fn show_as(mut self, state: ShowAs) -> Self {
         self.show_as = state;
         self
+    }
+
+    /// How wide the button has to be for all of its text.
+    pub(super) fn natural_width(&self, fonts: &Fonts, window: &Window) -> Pixels {
+        // One pixel more, or rounding cuts the last letter.
+        body_text_width(&self.text, fonts, window) + (PADDING + metrics::STROKE_WIDTH) * 2. + px(1.)
     }
 
     /// What the button does.
@@ -134,7 +143,7 @@ impl RenderOnce for Button {
             .items_center()
             .justify_center()
             .h(theme.sizes.control_height)
-            .px(px(11.))
+            .px(PADDING)
             .rounded(metrics::CONTROL_CORNER_RADIUS)
             .border_1()
             .border_color(border)
