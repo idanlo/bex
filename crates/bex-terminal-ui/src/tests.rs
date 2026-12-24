@@ -160,7 +160,7 @@ impl Fixture {
         self.settle();
     }
 
-    /// Takes what the engine's own thread has to say, until the status bar says this.
+    /// Takes what the engine's own thread has to say, until the search box says this.
     fn until_note(&mut self, wanted: &str) {
         let tab = self.tab(0);
         let started = std::time::Instant::now();
@@ -486,6 +486,13 @@ fn a_shell_that_does_not_start_says_so(cx: &mut TestAppContext) {
     fixture.settle();
     assert!(fixture.shows("terminal.message"));
     assert!(fixture.shows("terminal.restart"));
+    let settings = fixture.cx.debug_bounds("terminal.settings");
+    let settings = settings.expect("a button for Settings").center();
+    fixture.cx.simulate_click(settings, Modifiers::default());
+    fixture.settle();
+    assert_eq!(fixture.count(), 3, "Settings is a tab");
+    fixture.press("ctrl-w");
+    fixture.press("ctrl-1");
     // No keys go anywhere, and Enter closes the tab.
     fixture.press("a");
     assert_eq!(fixture.count(), 2);
@@ -650,7 +657,7 @@ fn enter_in_the_search_box_stays_there(cx: &mut TestAppContext) {
     fixture.settle();
     fixture.wait(Duration::from_millis(500));
     fixture.until_note("3 of 3");
-    for (key, status) in [
+    for (key, note) in [
         ("enter", "2 of 3"),
         ("f3", "1 of 3"),
         ("shift-enter", "2 of 3"),
@@ -659,7 +666,7 @@ fn enter_in_the_search_box_stays_there(cx: &mut TestAppContext) {
         ("down", "3 of 3"),
     ] {
         fixture.press(key);
-        fixture.until_note(status);
+        fixture.until_note(note);
     }
     assert_eq!(fixture.typed(), "");
 
