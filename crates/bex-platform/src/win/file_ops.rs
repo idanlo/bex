@@ -124,18 +124,24 @@ impl FastOps for WindowsFileOps {
             DELETE.0 | FILE_READ_ATTRIBUTES.0,
             FILE_FLAG_OPEN_REPARSE_POINT,
         )?;
-        // Not `NotFound`, which would read as if the file itself had gone.
-        let copied = open(copy, FILE_READ_ATTRIBUTES.0, FILE_FLAG_OPEN_REPARSE_POINT).map_err(
-            |e| match e.kind() {
+        // With the right to date it: a second handle would cost each file that goes to a server more round trips.
+        let look = |access| open(copy, access, FILE_FLAG_OPEN_REPARSE_POINT);
+        let copied = look(FILE_READ_ATTRIBUTES.0 | FILE_WRITE_ATTRIBUTES.0)
+            // There are folders where people may add files and not change them.
+            .or_else(|e| match e.kind() {
+                ErrorKind::AccessDenied => look(FILE_READ_ATTRIBUTES.0),
+                _ => Err(e),
+            })
+            // Not `NotFound`, which would read as if the file itself had gone.
+            .map_err(|e| match e.kind() {
                 ErrorKind::NotFound => ErrorKind::Changed.into(),
                 _ => e,
-            },
-        )?;
+            })?;
         if same_file(&file, &copied)? {
             return Err(ErrorKind::AlreadyExists.into());
         }
-        let now = about(&file)?;
-        let is_copy = match is_copy_of(&about(&copied)?, &now, known) {
+        let (now, there) = (about(&file)?, about(&copied)?);
+        let is_copy = match is_copy_of(&there, &now, known) {
             Some(answer) => answer,
             // Reading takes a while, in which somebody can save the file.
             None => {
@@ -145,6 +151,16 @@ impl FastOps for WindowsFileOps {
         };
         if !is_copy {
             return Err(ErrorKind::Changed.into());
+        }
+        if now.created.is_known() && now.created != there.created {
+            // 0 leaves the other values as they are.
+            let created = FILE_BASIC_INFO {
+                CreationTime: now.created.filetime().max(0),
+                ..Default::default()
+            };
+            if let Err(e) = set(&copied, FileBasicInfo, &created) {
+                log::debug!("a moved file is new from today: {e}"); // no reason to keep both
+            }
         }
         // By the same handle, so there is no moment in between.
         delete_open(&file, path, true)
@@ -1305,6 +1321,12 @@ mod tests {
     fn an_original_goes_only_if_the_copy_is_complete() {
         let t = Temp::new();
         let (from, to) = (t.file("a.txt", "one"), t.at("b.txt"));
+        let created = Time::from_unix(1_000_000_000, 0);
+        let meta = Meta {
+            created: Some(created),
+            ..Meta::default()
+        };
+        change(&from, &meta).unwrap();
         let known = entry(&from);
         let delete = || original(&from, &known, &to);
         assert_eq!(delete().unwrap_err().kind(), ErrorKind::Changed, "no copy");
@@ -1316,8 +1338,13 @@ mod tests {
         assert_eq!(text(&from).as_deref(), Some("two"));
         // The date of a copy of what is there now is that of the original, whatever the listing said.
         copy_of(&from, &to, true).unwrap();
+        let (moving, copy) = (entry(&from), entry(&to));
+        assert_eq!(moving.created, created);
+        assert_ne!(copy.created, created, "a copy is new");
         delete().unwrap();
         assert_eq!((text(&from), text(&to)), (None, Some("two".into())));
+        // It has moved, so it is as old as it was. Nothing else about it has changed.
+        assert_eq!(entry(&to), Entry { created, ..copy });
         // One file with two paths.
         let itself = original(&to, &entry(&to), &to);
         assert_eq!(itself.unwrap_err().kind(), ErrorKind::AlreadyExists);

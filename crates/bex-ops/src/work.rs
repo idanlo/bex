@@ -404,11 +404,15 @@ fn make_writable(backend: &dyn Backend, at: &Location) -> Result<(), Error> {
     backend.set_meta(at, &meta)
 }
 
-/// What a new folder takes over from its original. It was created today all the same, as in Explorer.
-fn look_of_folder(entry: &Entry) -> Meta {
-    Meta {
-        created: None,
-        ..Meta::of(entry)
+/// What a new folder takes over from its original. A copy was created today all the same, as in Explorer.
+fn look_of_folder(item: &Item) -> Meta {
+    let look = Meta::of(&item.entry);
+    match item.how {
+        How::MoveByCopy => look,
+        _ => Meta {
+            created: None,
+            ..look
+        },
     }
 }
 
@@ -1141,7 +1145,7 @@ impl Inner {
                 }
             }
             _ => {
-                if let Err(e) = backend.set_meta(&item.from, &look_of_folder(&item.entry)) {
+                if let Err(e) = backend.set_meta(&item.from, &Meta::of(&item.entry)) {
                     log::debug!("a folder keeps today's date: {e}");
                 }
             }
@@ -1365,9 +1369,7 @@ impl Inner {
             };
         }
         match &sides.to {
-            Some(to) if sides.to_caps.set_times => {
-                to.set_meta(target, &look_of_folder(&item.entry))
-            }
+            Some(to) if sides.to_caps.set_times => to.set_meta(target, &look_of_folder(item)),
             _ => Ok(()),
         }
     }

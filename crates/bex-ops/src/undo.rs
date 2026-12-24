@@ -387,9 +387,10 @@ fn plan(steps: Vec<Step>, in_order: bool) -> Vec<Stage> {
             Step::Emptied {
                 at,
                 modified,
+                created,
                 attrs,
             } => {
-                let entry = emptied_entry(modified, attrs);
+                let entry = emptied_entry(modified, created, attrs);
                 dates.push(folder(Act::DateFolder, at.clone(), entry.clone()));
                 make.push(folder(Act::MakeFolder, at, entry));
             }

@@ -126,7 +126,8 @@ pub trait FastOps: Send + Sync {
         Err(Error::unsupported())
     }
 
-    /// Deletes a file of which `copy` was just made: the last step of a move to another volume.
+    /// Deletes a file of which `copy` was just made: the last step of a move to another volume. The copy gets the date
+    /// on which the original was created, because after a move it is still the same file.
     ///
     /// The date of the copy says that it was made of this file. On a disk or server that doesn't keep dates the content
     /// of both is compared, which `job` can pause and cancel.

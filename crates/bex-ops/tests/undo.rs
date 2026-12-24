@@ -93,6 +93,30 @@ fn move_to_another_volume() {
 }
 
 #[test]
+fn what_moves_back_is_as_old_as_before() {
+    let folder = tempfile::tempdir().unwrap();
+    for journal in [None, Some(folder.path().join("journal"))] {
+        for to in [r"C:\out", r"D:\out"] {
+            let lab = Lab::with(true, |setup| setup.journal = journal.clone());
+            lab.tree();
+            // `in` and `in\sub` are there already, so the ones that moved are emptied and go. The way back makes them
+            // again.
+            lab.file(&format!(r"{to}\in\sub\own.txt"), "own");
+            lab.created_long_ago();
+            let before = lab.created();
+            lab.run(Request::move_to([at(r"C:\in")], at(to)));
+            let after = lab.created();
+            for _ in 0..2 {
+                lab.undo();
+                assert_eq!(lab.created(), before, "undone, {to}");
+                lab.redo();
+                assert_eq!(lab.created(), after, "redone, {to}");
+            }
+        }
+    }
+}
+
+#[test]
 fn rename_recycle_and_new() {
     for real in BOTH {
         let rename = |from: &str, to: &str| (Source::from(at(from)), to.into());
