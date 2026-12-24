@@ -25,7 +25,7 @@ pub enum Direction {
 pub struct Found {
     /// How many matches there are.
     pub total: usize,
-    /// Which of them is selected, counted from 1 at the oldest. 0 if there are none.
+    /// Which of them is selected, counted from 1 at the oldest. 0 if none is.
     pub current: usize,
 }
 
@@ -125,6 +125,22 @@ impl Query {
             Some((current, place)) => (Found { total, current }, Some(place)),
             None => (Found::default(), None),
         }
+    }
+
+    /// How many matches there are, and which of them starts at `current`. Reads the whole history.
+    pub fn count<T>(&self, term: &Term<T>, current: Option<Point>) -> Found {
+        let (mut found, mut text) = (Found::default(), Text::default());
+        let mut line = term.topmost_line();
+        while line <= term.bottommost_line() {
+            line = self.read(&mut text, term, line, term.bottommost_line());
+            for range in self.matches(&text.chars) {
+                found.total += 1;
+                if current == Some(text.point(range.start)) {
+                    found.current = found.total;
+                }
+            }
+        }
+        found
     }
 
     fn matches<'a>(&'a self, text: &'a [char]) -> impl Iterator<Item = Range<usize>> + 'a {

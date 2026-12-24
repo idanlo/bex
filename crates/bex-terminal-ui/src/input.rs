@@ -51,10 +51,10 @@ impl TerminalTab {
             }
             // While something is searched for, and only then: programs have their own use for it.
             "f3" if self.query.is_some() && !mods.ctrl && !mods.alt => {
-                session.find_next(if mods.shift {
-                    Direction::Up
-                } else {
+                self.go_to_match(if mods.shift {
                     Direction::Down
+                } else {
+                    Direction::Up
                 });
                 return cx.stop_propagation();
             }
@@ -85,8 +85,12 @@ impl TerminalTab {
         #[cfg(test)]
         self.typed.extend_from_slice(&bytes);
         if let Some(session) = self.session.as_ref().filter(|_| !self.has_ended()) {
+            let is_command = bytes.contains(&b'\r');
             session.input(bytes);
             self.show_cursor(cx);
+            if is_command {
+                self.enter_was_typed(cx);
+            }
         }
     }
 
@@ -189,6 +193,7 @@ impl TerminalTab {
     pub(crate) fn clear(&mut self, cx: &mut Context<Self>) {
         if let Some(session) = &self.session {
             session.clear();
+            self.count_matches(cx);
             cx.notify();
         }
     }

@@ -23,11 +23,11 @@ use gpui::{
 use crate::{
     Address, Crumb, Destination, DropPart, MenuEntry, MenuItem, MenuItemKind, MenuOptions,
     NavigateTo, Navigation, OpenIn, OverlayId, OverlayMotion, OverlayOptions, OverlayStack, Pane,
-    Placement, SearchScope, ShellLayout, Suggestion, TabEvent, TabHandle, TabRequest,
+    Placement, SearchScope, SearchStep, ShellLayout, Suggestion, TabEvent, TabHandle, TabRequest,
     actions::{
         ClearSearch, CompleteAddress, EditAddress, EnterResults, GoBack, GoForward, GoToAddress,
         GoToAddressInNewTab, GoUp, LeaveAddress, MoveDown, MoveFirst, MoveLast, MoveLeft,
-        MoveRight, MoveUp, Refresh, ShowContextMenu, ShowRecentLocations,
+        MoveRight, MoveUp, NextMatch, PreviousMatch, Refresh, ShowContextMenu, ShowRecentLocations,
     },
     address::{AddressList, ListContent, SuggestionChosen, not_found},
     caption, context, keymap,
@@ -275,6 +275,12 @@ impl NavigationRow {
         );
         self.menu.set(SCOPE, menu);
         cx.notify();
+    }
+
+    /// Whether the tab went to another match, so that the keyboard stays here.
+    fn search_step(&self, step: SearchStep, window: &mut Window, cx: &mut App) -> bool {
+        self.tab(cx)
+            .is_some_and(|tab| tab.search_step(step, window, cx))
     }
 
     /// Esc in the box: the folder again, or back to it when nothing is searched for.
@@ -1301,7 +1307,25 @@ impl NavigationRow {
         div()
             .key_context(context::SEARCH_BOX)
             .on_action(cx.listener(|row, _: &EnterResults, window, cx| {
-                row.focus_content(window, cx);
+                if !row.search_step(SearchStep::Next, window, cx) {
+                    row.focus_content(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|row, _: &MoveDown, window, cx| {
+                if !row.search_step(SearchStep::Down, window, cx) {
+                    row.focus_content(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|row, _: &MoveUp, window, cx| {
+                row.search_step(SearchStep::Up, window, cx);
+            }))
+            .on_action(cx.listener(|row, _: &NextMatch, window, cx| {
+                if !row.search_step(SearchStep::Next, window, cx) {
+                    row.focus_search(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|row, _: &PreviousMatch, window, cx| {
+                row.search_step(SearchStep::Previous, window, cx);
             }))
             .on_action(cx.listener(|row, _: &ClearSearch, window, cx| {
                 row.clear_search(window, cx);

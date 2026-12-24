@@ -1,14 +1,21 @@
 //! The tab in a window: keys, the mouse, the clipboard, and that it comes to rest.
 
+use std::sync::{
+    Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
+
 use bex_term::{Options, Session, Shell, Size, Status};
 use bex_ui::{Theme, ThemeChoice};
 use bex_workbench::{AppSettings, CloseDecision, TabItem as _, WindowRequest, open_window};
+use futures::channel::oneshot;
 use gpui::{
     AnyWindowHandle, ClipboardItem, ClipboardKind, Entity, Modifiers, MouseButton, Pixels, Point,
     TestAppContext, VisualTestContext, point, px, size,
 };
 
 use super::*;
+use crate::tab::{COUNT_AGAIN, LONG_COMMAND};
 
 /// A window with terminals that show what they are fed. The first is in front.
 struct Fixture {
@@ -145,6 +152,42 @@ impl Fixture {
 
     fn shows(&mut self, id: &'static str) -> bool {
         self.cx.debug_bounds(id).is_some()
+    }
+
+    /// Lets time pass and draws what comes of it.
+    fn wait(&mut self, time: Duration) {
+        self.cx.scheduler().advance_clock(time);
+        self.settle();
+    }
+
+    /// Takes what the engine's own thread has to say, until the status bar says this.
+    fn until_status(&mut self, wanted: &str) {
+        let tab = self.tab(0);
+        let started = std::time::Instant::now();
+        loop {
+            tab.update(&mut self.cx, |tab, cx| tab.take_news(cx));
+            let texts = tab.read_with(&self.cx, |tab, cx| tab.status(cx));
+            if texts.iter().any(|text| text.text == wanted) {
+                return self.settle();
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "not {wanted:?} but {:?}",
+                texts.iter().map(|text| &text.text).collect::<Vec<_>>()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn asks_before_closing(&mut self) -> Option<String> {
+        let tab = self.tab(0);
+        let decision = self
+            .cx
+            .update(|window, cx| tab.update(cx, |tab, cx| tab.before_close(window, cx)));
+        match decision {
+            CloseDecision::Close => None,
+            CloseDecision::Ask { message, .. } => Some(message.to_string()),
+        }
     }
 }
 
@@ -491,18 +534,59 @@ fn a_shell_that_ends_says_so_and_enter_closes_the_tab(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_running_command_is_asked_about(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(1, cx);
-    let tab = fixture.tab(0);
-    let ask = |fixture: &mut Fixture| {
-        fixture
-            .cx
-            .update(|window, cx| tab.update(cx, |tab, cx| tab.before_close(window, cx)))
-    };
-    assert_eq!(ask(&mut fixture), CloseDecision::Close);
+    assert_eq!(fixture.asks_before_closing(), None);
     // The marks that shells print around prompts and commands.
     fixture.feed("\x1b]133;A\x07$ \x1b]133;B\x07");
-    assert_eq!(ask(&mut fixture), CloseDecision::Close);
+    assert_eq!(fixture.asks_before_closing(), None);
     fixture.feed("\x1b]133;C\x07");
-    assert!(matches!(ask(&mut fixture), CloseDecision::Ask { .. }));
+    assert!(fixture.asks_before_closing().is_some());
+    fixture.feed("\x1b]133;D;0\x07\x1b]133;A\x07$ ");
+    assert_eq!(fixture.asks_before_closing(), None);
+}
+
+/// PowerShell without PSReadLine says when it is done but not when it starts, and other shells say nothing.
+#[gpui::test]
+fn a_program_of_a_shell_that_tells_nothing_is_asked_about(cx: &mut TestAppContext) {
+    static PROGRAMS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static LOOKS: AtomicUsize = AtomicUsize::new(0);
+    let runs = |names: &[&str]| {
+        *PROGRAMS.lock().unwrap() = names.iter().map(|name| (*name).to_owned()).collect();
+    };
+    let mut fixture = Fixture::new(1, cx);
+    fixture.tab(0).update(&mut fixture.cx, |tab, _| {
+        tab.running_programs = |_| {
+            LOOKS.fetch_add(1, Ordering::SeqCst);
+            let (answer, answered) = oneshot::channel();
+            answer.send(PROGRAMS.lock().unwrap().clone()).ok();
+            answered
+        };
+    });
+    fixture.feed("\x1b]133;A\x07PS> ");
+    fixture.wait(LONG_COMMAND);
+    assert_eq!(fixture.asks_before_closing(), None);
+
+    fixture.press("enter");
+    runs(&["ping"]);
+    fixture.wait(LONG_COMMAND);
+    let message = fixture.asks_before_closing().expect("a question");
+    assert!(message.contains("ping"), "{message}");
+
+    // Nothing happens, and nothing is done.
+    let before = LOOKS.load(Ordering::SeqCst);
+    fixture.wait(Duration::from_secs(60));
+    assert_eq!(LOOKS.load(Ordering::SeqCst), before);
+
+    // Its prompt says that it has ended.
+    runs(&[]);
+    fixture.feed("\r\n\x1b]133;D;0\x07\x1b]133;A\x07PS> ");
+    fixture.wait(LONG_COMMAND);
+    assert_eq!(fixture.asks_before_closing(), None);
+
+    // An editor in Linux: Windows doesn't know its name.
+    fixture.feed("\x1b[?1049h");
+    assert!(fixture.asks_before_closing().is_some());
+    fixture.feed("\x1b[?1049l");
+    assert_eq!(fixture.asks_before_closing(), None);
 }
 
 #[gpui::test]
@@ -513,20 +597,68 @@ fn a_search_marks_and_counts(cx: &mut TestAppContext) {
     fixture.cx.update(|window, cx| {
         tab.update(cx, |tab, cx| tab.search(Some("apple"), window, cx));
     });
-    let started = std::time::Instant::now();
-    loop {
-        assert!(started.elapsed() < Duration::from_secs(10));
-        tab.update(&mut fixture.cx, |tab, cx| tab.take_news(cx));
-        let texts = tab.read_with(&fixture.cx, |tab, cx| tab.status(cx));
-        if texts.iter().any(|text| text.text == "2 of 2 matches") {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    fixture.settle();
+    fixture.until_status("2 of 2 matches");
     tab.read_with(&fixture.cx, |tab, _| {
         assert_eq!(tab.screen.matches(0).next(), Some(0..5));
     });
+
+    // The number follows the output, and the current match stays.
+    fixture.feed("apple apple\r\n");
+    fixture.wait(COUNT_AGAIN);
+    fixture.until_status("2 of 4 matches");
+    fixture.wait(Duration::from_secs(60));
+    assert!(
+        tab.read_with(&fixture.cx, |tab, _| tab.counting.is_none()),
+        "it counts although nothing happens"
+    );
+
+    // Also from none.
+    fixture.cx.update(|window, cx| {
+        tab.update(cx, |tab, cx| tab.search(Some("cherry"), window, cx));
+    });
+    fixture.until_status("No matches");
+    fixture.feed("cherry\r\n");
+    fixture.wait(COUNT_AGAIN);
+    fixture.until_status("1 match");
+}
+
+/// What is typed at the prompt must not run because somebody goes from match to match.
+#[gpui::test]
+fn enter_in_the_search_box_stays_there(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(1, cx);
+    fixture.feed("apple\r\napple\r\napple\r\n$ del important");
+    fixture.press("ctrl-shift-f");
+    // Without a word too.
+    fixture.press("enter");
+    fixture.cx.simulate_input("apple");
+    fixture.settle();
+    fixture.wait(Duration::from_millis(500));
+    fixture.until_status("3 of 3 matches");
+    for (key, status) in [
+        ("enter", "2 of 3 matches"),
+        ("f3", "1 of 3 matches"),
+        ("shift-enter", "2 of 3 matches"),
+        ("shift-f3", "3 of 3 matches"),
+        ("up", "2 of 3 matches"),
+        ("down", "3 of 3 matches"),
+    ] {
+        fixture.press(key);
+        fixture.until_status(status);
+    }
+    assert_eq!(fixture.typed(), "");
+
+    // The same keys in the terminal, but not Enter.
+    let tab = fixture.tab(0);
+    fixture
+        .cx
+        .update(|window, cx| window.focus(&tab.read(cx).focus.clone(), cx));
+    fixture.press("f3");
+    fixture.until_status("2 of 3 matches");
+    fixture.press("shift-f3");
+    fixture.until_status("3 of 3 matches");
+    assert_eq!(fixture.typed(), "");
+    fixture.press("enter");
+    assert_eq!(fixture.typed(), "\r");
 }
 
 #[gpui::test]

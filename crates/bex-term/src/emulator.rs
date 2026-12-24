@@ -695,6 +695,15 @@ impl Emulator {
         found
     }
 
+    /// Counts the matches. Selects nothing and stays where it is.
+    pub fn count_matches(&self) -> Found {
+        let Some(query) = &self.query else {
+            return Found::default();
+        };
+        let selected = self.selected_cells().map(|range| range.start);
+        query.count(&self.term, selected)
+    }
+
     // --- links -----------------------------------------------------------------------------------------------------
 
     pub fn link(&self, row: usize, column: usize) -> Option<Link> {

@@ -349,9 +349,55 @@ fn finds() {
         .collect();
     assert_eq!(marked.len(), 1);
     assert!(screen.rows()[marked[0].0].text().starts_with("number 7"));
+    // New output: they can be counted again, and nothing moves.
+    session.find("needle", false);
+    assert_eq!(wait(&session).1, 50);
+    session.find_next(Direction::Up);
+    let before = wait(&session);
+    session.feed(b"needle needle\r\n");
+    session.update(&mut screen);
+    let (selected, above) = (session.selected_text(), screen.scroll().above);
+    session.count_matches();
+    assert_eq!(wait(&session), (before.0, 52));
+    session.update(&mut screen);
+    assert_eq!(
+        (session.selected_text(), screen.scroll().above),
+        (selected, above)
+    );
+    session.clear_selection();
+    session.count_matches();
+    assert_eq!(wait(&session), (0, 52));
+
     session.find("", false);
     session.update(&mut screen);
     assert!((0..4).all(|row| screen.matches(row).next().is_none()) && !screen.has_selection());
+}
+
+/// `cargo test --release -p bex-term how_long -- --ignored --nocapture`
+#[test]
+#[ignore = "a measurement"]
+fn how_long_counting_takes() {
+    for columns in [120, 240] {
+        let session = detached(columns, 50);
+        let line = "the quick brown fox jumps over the lazy dog ".repeat(6);
+        for number in 0..10_100 {
+            let text = format!("{number} {}\r\n", &line[..usize::from(columns) - 20]);
+            session.feed(text.as_bytes());
+        }
+        for text in ["fox", "needle", "zzz"] {
+            session
+                .shared
+                .emulator
+                .lock()
+                .highlight(Query::new(text, false));
+            let start = Instant::now();
+            let found = session.shared.emulator.lock().count_matches();
+            println!(
+                "{columns} columns, {text}: {found:?} in {:?}",
+                start.elapsed()
+            );
+        }
+    }
 }
 
 #[test]
