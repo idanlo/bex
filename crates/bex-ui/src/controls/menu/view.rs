@@ -94,6 +94,8 @@ pub struct Menu {
     submenu: Option<Submenu>,
     opened: usize,
     focus_handle: FocusHandle,
+    /// As of this frame.
+    has_keyboard: bool,
     scroll: ScrollHandle,
     /// The line to scroll to in the next frame.
     reveal: Option<usize>,
@@ -136,6 +138,7 @@ impl Menu {
             submenu: None,
             opened: 0,
             focus_handle: cx.focus_handle(),
+            has_keyboard: false,
             scroll: ScrollHandle::new(),
             reveal: None,
             inside: BoundsProbe::new(),
@@ -702,7 +705,8 @@ impl Menu {
             .flex()
             .flex_none()
             .py(metrics::MENU_ITEM_MARGIN_Y)
-            .when(self.highlighted == Some(spot), |row| {
+            // One for each window: the item in the menu that has the keyboard, not the ones that lead to it.
+            .when(self.has_keyboard && self.highlighted == Some(spot), |row| {
                 row.aria_active_descendant()
             })
             .when(item.disabled, |row| row.aria_disabled(true))
@@ -1029,6 +1033,7 @@ impl Render for Menu {
             self.pointer = Some(window.mouse_position());
         }
 
+        self.has_keyboard = self.focus_handle.is_focused(window);
         let columns = self.columns(window, cx);
         let drawn: Range<usize> = lines.visible(scrolled, view);
         let above = lines.extent(drawn.start).start - metrics::MENU_ITEM_MARGIN_Y;

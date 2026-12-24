@@ -3,12 +3,12 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 use gpui::{
     AnyElement, App, AppContext as _, Context, DismissEvent, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, KeyBinding, Modifiers, MouseButton, ParentElement as _,
-    Pixels, Point, Render, Styled as _, Subscription, Task, TestAppContext, VisualTestContext,
-    Window, anchored, div, point, px, size,
+    Pixels, Point, Render, Role, Styled as _, Subscription, Task, TestAppContext,
+    VisualTestContext, Window, anchored, div, point, px, size,
 };
 
 use super::*;
-use crate::{Theme, ThemeChoice};
+use crate::{ControlExt as _, Theme, ThemeChoice};
 
 type Draw = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
@@ -368,6 +368,48 @@ fn the_keyboard_goes_into_submenus_and_back(cx: &mut TestAppContext) {
     f.keys("right escape escape");
     assert!(!f.is_open());
     assert!(f.list_has_keyboard());
+}
+
+#[gpui::test]
+fn only_the_menu_with_the_keyboard_has_an_active_item(cx: &mut TestAppContext) {
+    let mut f = fixture(cx);
+    f.cx.simulate_accessibility_activation();
+    // As in the gallery: menus that are only looked at, in something that has the keyboard. GPUI stops a debug build in
+    // which two of its elements claim to be the active one.
+    let still: [Entity<Menu>; 2] = std::array::from_fn(|_| {
+        let entries = vec![f.item("One").into(), f.item("Two").into()];
+        f.cx.update(|_, cx| cx.new(|cx| Menu::new("Test", entries, cx).by_keyboard(true)))
+    });
+    let page = f.cx.update(|_, cx| cx.focus_handle());
+    let focus = page.clone();
+    f.draw(move |_, _| {
+        div()
+            .control("page", Role::Group, "Page")
+            .track_focus(&focus)
+            .children(still.iter().enumerate().map(|(ix, menu)| {
+                // Their items have the same ids.
+                div().id(("menu", ix)).child(menu.clone())
+            }))
+    });
+    f.cx.update(|window, cx| window.focus(&page, cx));
+    f.settle();
+    assert!(f.shown("menu.one"));
+
+    let inner = vec![f.item("Three").into(), f.item("Four").into()];
+    f.open(
+        vec![MenuItem::new("more", "More").submenu(inner).into()],
+        true,
+    );
+    f.keys("right down");
+    let tree =
+        f.cx.update(|window, _| window.debug_a11y_tree_json())
+            .expect("accessibility is on");
+    for id in ["menu", "menu.more", "menu.sub", "menu.four"] {
+        assert!(
+            tree.contains(&format!("Name(\\\"{id}\\\")")),
+            "{id}: {tree}"
+        );
+    }
 }
 
 #[gpui::test]
