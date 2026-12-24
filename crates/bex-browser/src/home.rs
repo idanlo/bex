@@ -19,7 +19,7 @@ use gpui::{
 
 use crate::{
     icons::IconHandle,
-    places::{DRIVE_ICON, DriveInfo, NEARLY_FULL, PINNED_ICON, Pinned},
+    places::{DRIVE_ICON, DriveInfo, NEARLY_FULL, NOT_CONNECTED, PINNED_ICON, Pinned},
     shared::Shared,
     tab::FilesTab,
 };
@@ -398,11 +398,11 @@ fn pressable(
         colors.subtle_fill_color_secondary
     };
     let description = match thing {
-        Thing::Drive(drive) => drive
-            .space
-            .as_ref()
-            .map(|space| space.description.clone())
-            .unwrap_or_default(),
+        Thing::Drive(drive) => match &drive.space {
+            Some(space) => space.description.clone(),
+            None if !drive.drive.connected => NOT_CONNECTED.into(),
+            None => SharedString::default(),
+        },
         Thing::Pinned(pinned) => pinned.inside.clone(),
         Thing::Recent(file, _) => file.to_string().into(),
     };
@@ -478,7 +478,8 @@ fn tile(
                         .space
                         .as_ref()
                         .map(|space| secondary(space.free_of.clone())),
-                );
+                )
+                .children((!drive.drive.connected).then(|| secondary(NOT_CONNECTED.into())));
             (drive.icon_large.source(), DRIVE_ICON, texts)
         }
         Thing::Pinned(pinned) => {

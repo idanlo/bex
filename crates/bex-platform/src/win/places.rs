@@ -5,14 +5,13 @@ use windows::{
     Win32::{
         Foundation::MAX_PATH,
         NetworkManagement::WNet::WNetGetConnectionW,
-        Storage::FileSystem::{
-            GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
-        },
+        Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationW},
         System::{
             Com::CoTaskMemFree,
             SystemServices::FILE_READ_ONLY_VOLUME,
             WindowsProgramming::{
-                DRIVE_CDROM, DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOTE, DRIVE_REMOVABLE,
+                DRIVE_CDROM, DRIVE_FIXED, DRIVE_NO_ROOT_DIR, DRIVE_RAMDISK, DRIVE_REMOTE,
+                DRIVE_REMOVABLE,
             },
         },
         UI::Shell::*,
@@ -23,7 +22,7 @@ use windows::{
 use super::{
     error,
     events::{self, Topic},
-    pcwstr, text,
+    network, pcwstr, text,
 };
 use crate::{Changed, Drive, DriveKind, KnownFolder, Places, Registration, VolumeInfo};
 
@@ -55,15 +54,21 @@ impl Places for WindowsPlaces {
     }
 
     fn drives(&self) -> Vec<Drive> {
-        // SAFETY: only returns a number.
-        let letters = unsafe { GetLogicalDrives() };
-        let root = |i: u8| LocalPath::parse(&format!(r"{}:\", (b'A' + i) as char));
-        let present = (0..26u8).filter(|i| letters >> i & 1 == 1).filter_map(root);
-        present
-            .map(|root| Drive {
-                kind: drive_kind(&root),
-                remote: remote_of(&root),
-                root,
+        ('A'..='Z')
+            .filter_map(|letter| {
+                let connected = network::is_there(letter);
+                if !connected {
+                    network::remembered(letter)?;
+                }
+                let root = LocalPath::parse(&format!(r"{letter}:\"))?;
+                let remote = remote_of(&root);
+                Some(Drive {
+                    kind: drive_kind(&root),
+                    label: remote.as_ref().and_then(network::label_of),
+                    remote,
+                    root,
+                    connected,
+                })
             })
             .collect()
     }
@@ -129,13 +134,18 @@ pub fn drive_kind(root: &LocalPath) -> DriveKind {
         DRIVE_REMOTE => DriveKind::Network,
         DRIVE_CDROM => DriveKind::Optical,
         DRIVE_RAMDISK => DriveKind::Ram,
+        DRIVE_NO_ROOT_DIR if remote_of(root).is_some() => DriveKind::Network,
         _ => DriveKind::Unknown,
     }
 }
 
-/// The share behind a letter. Quick: Windows remembers it. `None` for other drives.
+/// The share behind a letter, or the folder in it, also if the drive isn't connected. Quick: Windows remembers it. `None`
+/// for other drives.
 pub fn remote_of(root: &LocalPath) -> Option<LocalPath> {
     let letter = root.drive_letter()?;
+    if !network::is_there(letter) {
+        return network::remembered(letter);
+    }
     let name = [letter as u16, b':' as u16, 0];
     let mut buffer = [0u16; 1024];
     let mut length = buffer.len() as u32;

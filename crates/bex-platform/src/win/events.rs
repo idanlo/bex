@@ -127,6 +127,13 @@ pub fn subscribe(topic: Topic, changed: Changed) -> Result<Registration> {
     }))
 }
 
+/// For what has just connected a drive: looks at the drives again. Windows tells programs about it, but not always.
+pub fn drives_changed() {
+    if let Some(window) = HUB.lock().window {
+        post(window, WM_CHANGED, Topic::Drives as usize);
+    }
+}
+
 /// Tells when the drive of an open folder is about to be ejected. Without it, Windows would say that the drive is in
 /// use. Blocks until the thread is there, and for some milliseconds more.
 pub fn on_ejection(folder: HANDLE, call: OnEjection) -> Result<Registration> {
@@ -439,6 +446,11 @@ unsafe extern "system" fn procedure(
         WM_SYNC => sync(window),
         WM_CLIPBOARDUPDATE => tell(Topic::Clipboard),
         WM_CHANGED if is(Topic::Network) => later(window, Topic::Network, NETWORK_SETTLES),
+        WM_CHANGED if is(Topic::Drives) => {
+            if watched(Topic::Drives) {
+                later(window, Topic::Drives, DRIVES_SETTLE);
+            }
+        }
         WM_CHANGED | WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED | WM_POWERBROADCAST => {
             if watched(Topic::Look) {
                 check_look();

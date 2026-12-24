@@ -13,6 +13,7 @@ pub mod format;
 pub mod instance;
 mod item_list;
 pub mod legacy;
+mod network;
 mod ole;
 pub mod places;
 pub mod process;

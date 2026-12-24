@@ -43,7 +43,7 @@ use windows::{
     core::PWSTR,
 };
 
-use super::{error, file_ops, pcwstr, places};
+use super::{error, file_ops, network, pcwstr, places};
 use crate::{
     DriveKind,
     listing::{self, Class, Facts},
@@ -171,6 +171,7 @@ impl LocalBackend {
     ) -> Result<()> {
         let folder = path(at)?;
         cancel.check()?;
+        network::connect_drive_of(folder).map_err(|e| e.at(at))?;
         // Follows a junction or link, since that is what the person opened.
         let handle = open(
             folder,
@@ -593,6 +594,7 @@ impl Backend for LocalBackend {
                 ..Entry::new(path.name_or_root(), Kind::Folder)
             });
         }
+        network::connect_drive_of(path).map_err(|e| e.at(at))?;
         // The folder knows the item's name in its true spelling, and answers for files that are locked. The file itself
         // knows its size better: while it is written to, the folder's number is old.
         let found = path.file_name().map(|name| find(path, name));
