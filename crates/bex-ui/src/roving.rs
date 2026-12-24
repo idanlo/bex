@@ -99,6 +99,11 @@ impl Roving {
         }
     }
 
+    /// The item that the Tab key goes to. When the keyboard is in the bar, it is on this one.
+    pub fn current(&self) -> Option<&SharedString> {
+        self.items.get(self.current).map(|(id, _)| id)
+    }
+
     /// Makes `id` the current item without moving the focus.
     pub fn set_current(&mut self, id: &str) {
         if let Some(index) = self.items.iter().position(|(other, _)| other == id) {

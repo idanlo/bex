@@ -79,6 +79,9 @@ pub enum TextFieldEvent {
     /// The person changed the text. [`TextField::set_text`] does not send this.
     Changed,
     /// The keyboard went to something else in the window. Going to another window and back does not count.
+    ///
+    /// The field's own context menu takes the keyboard too, and gives it back. An owner that goes away with the focus
+    /// has to wait for that: see `OverlayStack::has_keyboard` in `bex-workbench`.
     Blurred,
 }
 
@@ -325,10 +328,25 @@ impl TextField {
         self.role == Role::PasswordInput
     }
 
+    /// What an accessibility tool calls it.
+    pub fn name(&self) -> &SharedString {
+        &self.name
+    }
+
     /// Shows a sentence below the field that says what is wrong, or takes it away.
     pub fn set_error(&mut self, error: Option<SharedString>, cx: &mut Context<Self>) {
         if self.error != error {
             self.error = error;
+            cx.notify();
+        }
+    }
+
+    /// Changes what an accessibility tool calls the field, for one that stays while its purpose changes: "Search
+    /// Downloads".
+    pub fn set_name(&mut self, name: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let name = name.into();
+        if self.name != name {
+            self.name = name;
             cx.notify();
         }
     }
