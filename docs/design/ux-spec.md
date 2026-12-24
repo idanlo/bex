@@ -854,6 +854,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `menu.loading`, `menu.empty` | "Loading…", "Nothing here", in a submenu that looks its items up | `MenuItem`, disabled | MenuItem |
 | `menu.history:0` and on | A place Back or Forward leads to, counted from the oldest | `MenuItem` | MenuItem |
 | Checkable items | The item's text | `MenuItemCheckBox`, `MenuItemRadio` | CheckBox, RadioButton |
+| `menu`, `menu.choice:0` and on, in the list of a dropdown | The dropdown's name, the choice | `ListBox`, `ListBoxOption` | List, ListItem |
 | `tooltip` | The text | `Tooltip` | ToolTip |
 | **Dialogs** | | | |
 | `dialog.conflict`, `dialog.delete`, `dialog.s3`, … | The title | `Dialog` | Window |

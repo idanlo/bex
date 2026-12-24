@@ -576,3 +576,26 @@ fn a_press_with_the_pointer_chooses_once(cx: &mut TestAppContext) {
     f.settle();
     assert_eq!(f.chosen(), ["one"]);
 }
+
+#[gpui::test]
+fn a_greyed_out_item_says_why(cx: &mut TestAppContext) {
+    let mut f = fixture(cx);
+    let entries = vec![
+        f.item("One").into(),
+        f.item("Two")
+            .disabled_because("Windows uses this file.")
+            .into(),
+    ];
+    f.open(entries, false);
+    f.hover("menu.two");
+    f.wait(510);
+    let visible = |f: &mut Fixture| {
+        f.cx.update(|window, cx| {
+            let layer = crate::TooltipLayer::of(window, cx);
+            layer.read(cx).is_visible()
+        })
+    };
+    assert!(visible(&mut f));
+    f.hover("menu.one");
+    assert!(!visible(&mut f));
+}
