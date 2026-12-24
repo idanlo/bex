@@ -9,10 +9,16 @@
 
 use std::sync::Arc;
 
+use base64::{Engine as _, prelude::BASE64_STANDARD};
 use bex_core::entry::Time;
-use bex_settings::AcceptedCertificate;
+use bex_settings::{AcceptedCertificate, ByItself};
 
-use crate::{evidence::Evidence, problem::Problem, sign};
+use crate::{
+    evidence::Evidence,
+    issuer::{self, Missing},
+    problem::Problem,
+    sign,
+};
 
 /// A certificate that a server showed and that was refused. Accepting it makes an [`AcceptedCertificate`] of this very
 /// one.
@@ -129,6 +135,16 @@ impl ServerCertificate {
         faults
     }
 
+    /// Whether the certificate that is missing above this one can be fetched, and whom that would ask. `None` if none is
+    /// missing. Asks nobody.
+    pub fn missing(&self) -> Option<Missing> {
+        if self.problem != Problem::CertificateIssuerMissing {
+            return None;
+        }
+        let below = self.evidence.top()?;
+        Some(Missing::of(&self.address, &self.sha256, below))
+    }
+
     /// Whether one of its names is this one. Only to say more: whether that is so is for Windows to judge.
     fn is_for(&self, host: &str) -> bool {
         self.names.iter().any(|name| {
@@ -142,14 +158,45 @@ impl ServerCertificate {
         })
     }
 
+    /// The certificate itself, as the server sent it.
+    pub(crate) fn der(&self) -> Option<&[u8]> {
+        let der = self.evidence.sent.first()?;
+        (sign::sha256_hex(der) == self.sha256).then_some(der)
+    }
+
+    /// The SHA-256 of the key that signed it, if the server sent its issuer's certificate along. Not for one that vouches
+    /// for itself: the next one of that server has another key, or could be anybody's.
+    pub(crate) fn issuer_key(&self) -> Option<String> {
+        let own = self.der().filter(|_| !self.self_signed)?;
+        let above = self.evidence.sent.iter().skip(1);
+        let issuer = above
+            .filter(|one| *one != own)
+            .find(|one| issuer::has_issued(one, own))?;
+        Some(sign::sha256_hex(public_key(issuer)?))
+    }
+
     /// The same certificate, accepted by a person now. The log says so: it counts at once in a connection that is being
     /// tested, also when nobody saves the location afterwards.
     pub fn accept(&self) -> AcceptedCertificate {
+        self.accepted(None)
+    }
+
+    /// The same, accepted by Bex without asking.
+    pub(crate) fn remember(&self, how: ByItself) -> AcceptedCertificate {
+        self.accepted(Some(how))
+    }
+
+    fn accepted(&self, by_itself: Option<ByItself>) -> AcceptedCertificate {
         let code = self
             .code
             .map_or_else(String::new, |code| format!(" (0x{code:08X})"));
+        let who = match by_itself {
+            None => "trusted by the person at this PC",
+            Some(ByItself::First) => "remembered by Bex, as the first one there",
+            Some(ByItself::Renewed) => "remembered by Bex, as the next one from the same authority",
+        };
         log::warn!(
-            "the certificate {} at {} was trusted by the person at this PC. It was refused: {:?}{code}",
+            "the certificate {} at {} was {who}. It was refused: {:?}{code}",
             self.sha256,
             self.address,
             self.problem
@@ -162,7 +209,39 @@ impl ServerCertificate {
             valid_until: self.valid.and_then(|(_, until)| until.unix_seconds()),
             reason: format!("{:?}{code}", self.problem),
             accepted_on: Time::now().unix_seconds(),
+            by_itself,
+            certificate: self
+                .der()
+                .map_or_else(String::new, |der| BASE64_STANDARD.encode(der)),
+            issuer_key: self.issuer_key().unwrap_or_default(),
         }
+    }
+
+    /// One that was accepted before, as far as that was saved. `None` if the certificate itself wasn't, or isn't the one with
+    /// that fingerprint.
+    pub fn of(accepted: &AcceptedCertificate) -> Option<Self> {
+        let der = BASE64_STANDARD.decode(&accepted.certificate).ok()?;
+        if der.is_empty() || sign::sha256_hex(&der) != accepted.sha256 {
+            return None;
+        }
+        let (problem, code) = accepted.reason.split_once(" (0x").map_or(
+            (&*accepted.reason, None),
+            |(problem, code)| {
+                (
+                    problem,
+                    u32::from_str_radix(code.trim_end_matches(')'), 16).ok(),
+                )
+            },
+        );
+        let problem = [
+            Problem::CertificateName,
+            Problem::CertificateExpired,
+            Problem::CertificateIssuerMissing,
+        ]
+        .into_iter()
+        .find(|one| format!("{one:?}") == problem)
+        .unwrap_or(Problem::CertificateUntrusted);
+        Some(Self::new(&accepted.address, &der, problem, code))
     }
 }
 
@@ -244,6 +323,74 @@ pub(crate) fn read(der: &[u8]) -> Option<Read> {
     })
 }
 
+/// The issuer's name and the certificate's own, as they are written.
+pub(crate) fn raw_names(der: &[u8]) -> Option<(&[u8], &[u8])> {
+    let mut fields = Der(der).inside(SEQUENCE)?.inside(SEQUENCE)?;
+    if fields.0.first() == Some(&0xA0) {
+        fields.next()?; // the version
+    }
+    fields.next()?; // the serial number
+    fields.next()?; // the algorithm
+    let (_, issuer) = fields.next()?;
+    fields.next()?; // the dates
+    let (_, subject) = fields.next()?;
+    Some((issuer, subject))
+}
+
+/// The public key of a certificate, with the kind of key it is, as it is written there.
+fn public_key(der: &[u8]) -> Option<&[u8]> {
+    let mut fields = Der(der).inside(SEQUENCE)?.inside(SEQUENCE)?;
+    if fields.0.first() == Some(&0xA0) {
+        fields.next()?; // the version
+    }
+    // The serial number, the algorithm, the issuer, the dates and the subject.
+    for _ in 0..5 {
+        fields.next()?;
+    }
+    let (key, tag) = fields.whole()?;
+    (tag == SEQUENCE).then_some(key)
+}
+
+/// Where a certificate says that the one of its issuer can be fetched, as it is written there: whoever made it may have
+/// put anything there. Out of the "authority information access" extension.
+pub(crate) fn issuer_addresses(der: &[u8]) -> Vec<&[u8]> {
+    const ACCESS: &[u8] = &[0x2B, 6, 1, 5, 5, 7, 1, 1];
+    const ISSUER: &[u8] = &[0x2B, 6, 1, 5, 5, 7, 0x30, 2];
+    let find = || {
+        let mut fields = Der(der).inside(SEQUENCE)?.inside(SEQUENCE)?;
+        let mut list = loop {
+            let (tag, content) = fields.next()?;
+            if tag == 0xA3 {
+                break Der(content).inside(SEQUENCE)?;
+            }
+        };
+        while let Some(mut extension) = list.inside(SEQUENCE) {
+            if extension.next()? != (0x06, ACCESS) {
+                continue;
+            }
+            let (mut tag, mut value) = extension.next()?;
+            if tag == 0x01 {
+                (tag, value) = extension.next()?; // it was the flag that says whether the extension is critical
+            }
+            if tag != 0x04 {
+                return None;
+            }
+            let mut found = Vec::new();
+            let mut ways = Der(value).inside(SEQUENCE)?;
+            while let Some(mut way) = ways.inside(SEQUENCE) {
+                if way.next()? == (0x06, ISSUER)
+                    && let Some((0x86, address)) = way.next()
+                {
+                    found.push(address);
+                }
+            }
+            return Some(found);
+        }
+        None
+    };
+    find().unwrap_or_default()
+}
+
 pub(crate) const SEQUENCE: u8 = 0x30;
 
 /// Instead of a name that no server can have.
@@ -321,6 +468,13 @@ impl<'a> Der<'a> {
         let (content, rest) = rest.split_at(length);
         self.0 = rest;
         Some((tag, content))
+    }
+
+    /// The next value with its tag and length in front, and its tag.
+    pub fn whole(&mut self) -> Option<(&'a [u8], u8)> {
+        let before = self.0;
+        let (tag, _) = self.next()?;
+        Some((&before[..before.len() - self.0.len()], tag))
     }
 
     /// The content of the next value, if it has this tag.

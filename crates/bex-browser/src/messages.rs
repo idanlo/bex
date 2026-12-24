@@ -24,7 +24,7 @@ use crate::{
 };
 
 /// What a button below a message does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Answer {
     TryAgain,
     Stop,
@@ -36,12 +36,12 @@ pub(crate) enum Answer {
     SignIn,
     EnterPassword,
     /// A button of [`crate::elsewhere::Trouble`], with its number.
-    Elsewhere(&'static str, usize),
+    Elsewhere(SharedString, usize),
 }
 
 impl Answer {
-    fn text(self) -> &'static str {
-        match self {
+    fn text(&self) -> SharedString {
+        let text = match self {
             Self::TryAgain => "Try again",
             Self::Stop => "Stop",
             Self::ShowHidden => "Show hidden items",
@@ -51,8 +51,9 @@ impl Answer {
             Self::SearchSubfolders => "Search subfolders",
             Self::SignIn => "Sign in",
             Self::EnterPassword => "Enter password\u{2026}",
-            Self::Elsewhere(name, _) => name,
-        }
+            Self::Elsewhere(name, _) => return name.clone(),
+        };
+        text.into()
     }
 }
 
@@ -321,6 +322,9 @@ impl FilesTab {
                 div()
                     .mt(metrics::SPACE_M)
                     .flex()
+                    // A button of another crate can have the name of a server on it.
+                    .flex_wrap()
+                    .justify_center()
                     .gap(metrics::SPACE_S)
                     .children(
                         message
@@ -328,11 +332,12 @@ impl FilesTab {
                             .into_iter()
                             .enumerate()
                             .map(|(index, answer)| {
+                                let text = answer.text();
                                 let press =
                                     cx.listener(move |tab, _: &bex_ui::Press, window, cx| {
-                                        tab.answer_message(answer, window, cx);
+                                        tab.answer_message(answer.clone(), window, cx);
                                     });
-                                Button::new(format!("files.message.action:{index}"), answer.text())
+                                Button::new(format!("files.message.action:{index}"), text)
                                     .on_press(press)
                             }),
                     )
@@ -347,7 +352,7 @@ impl FilesTab {
         cx: &mut Context<Self>,
     ) {
         match answer {
-            Answer::Elsewhere(_, button) => {
+            Answer::Elsewhere(name, button) => {
                 let at = self.place().clone();
                 let (Some(elsewhere), Some(error)) = (elsewhere::of(&at, cx), self.failure())
                 else {
@@ -356,9 +361,16 @@ impl FilesTab {
                 let tab = cx.weak_entity();
                 // A dialog looks at the current tab, which is being changed right now.
                 window.defer(cx, move |window, cx| {
-                    if !elsewhere.answer(button, &error, &at, window, cx) {
-                        tab.update(cx, |tab, cx| tab.try_again(cx)).ok();
-                    }
+                    let answered = elsewhere.answer(button, &name, &error, &at, window, cx);
+                    tab.update(cx, |tab, cx| {
+                        if answered {
+                            // It can have something else to say now.
+                            cx.notify();
+                        } else {
+                            tab.try_again(cx);
+                        }
+                    })
+                    .ok();
                 });
             }
             Answer::TryAgain => self.try_again(cx),

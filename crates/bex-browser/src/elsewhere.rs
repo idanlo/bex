@@ -8,8 +8,12 @@ use std::rc::Rc;
 use bex_core::{Location, dir::LoadState, error::Error};
 use bex_ops::{OnConflict, Request};
 use bex_platform::{KnownFolder, OpenAs};
+use bex_ui::{Button, InfoBar, Severity, metrics};
 use bex_workbench::{Address, CommandScope, MenuEntry, TabEvent, TabItem as _};
-use gpui::{App, AppContext as _, Context, Entity, PathPromptOptions, SharedString, Window};
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement as _, ParentElement as _,
+    PathPromptOptions, SharedString, Styled as _, Window, div,
+};
 
 use crate::{
     listing::Listing,
@@ -30,15 +34,34 @@ pub trait Elsewhere {
     /// Why the place can't be listed.
     fn trouble(&self, error: &Error, at: &Location, cx: &App) -> Option<Trouble>;
 
-    /// A button of [`Trouble::buttons`] was pressed. False when all that helps is to try again.
+    /// The button of [`Trouble::buttons`] with this number and this name was pressed. False when all that helps is to try
+    /// again. If the button has another name by now, nobody pressed that one.
     fn answer(
         &self,
         button: usize,
+        name: &str,
         error: &Error,
         at: &Location,
         window: &mut Window,
         cx: &mut App,
     ) -> bool;
+
+    /// Something to know about the place while its list is there or on its way: a line above the list. `None` if there is
+    /// nothing, or nothing any more.
+    fn notice(&self, _at: &Location, _cx: &App) -> Option<Notice> {
+        None
+    }
+
+    /// A button of [`Notice::buttons`] was pressed, or the line was closed: `None`. `notice` is the one that the person saw.
+    fn answer_notice(
+        &self,
+        _notice: &Notice,
+        _button: Option<usize>,
+        _at: &Location,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) {
+    }
 
     /// What the menu of a list there has besides the entries for files.
     fn menu_entries(&self, scope: &CommandScope, cx: &App) -> Vec<MenuEntry>;
@@ -48,7 +71,18 @@ pub trait Elsewhere {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Trouble {
     pub text: String,
-    pub buttons: Vec<&'static str>,
+    pub buttons: Vec<SharedString>,
+}
+
+/// A line above the list, with the names of its buttons.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Notice {
+    /// What it is about. The same one again has the same.
+    pub about: SharedString,
+    pub text: SharedString,
+    pub buttons: Vec<SharedString>,
+    /// Whether it stays until it is closed.
+    pub closes: bool,
 }
 
 /// Puts in what the lists ask about places that are neither on a disk nor in an archive.
@@ -75,6 +109,41 @@ pub(crate) fn takes_files(at: &Location) -> bool {
 }
 
 impl FilesTab {
+    /// The line above the list, if another crate has one for this place.
+    pub(crate) fn render_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let at = self.place().clone();
+        let elsewhere = of(&at, cx)?;
+        let notice = Rc::new(elsewhere.notice(&at, cx)?);
+        let press = |button: Option<usize>| {
+            let (elsewhere, notice, at) = (elsewhere.clone(), notice.clone(), at.clone());
+            move |_: &bex_ui::Press, window: &mut Window, cx: &mut App| {
+                let (elsewhere, notice, at) = (elsewhere.clone(), notice.clone(), at.clone());
+                // A dialog looks at the current tab, which is being drawn right now.
+                window.defer(cx, move |window, cx| {
+                    elsewhere.answer_notice(&notice, button, &at, window, cx);
+                });
+            }
+        };
+        let buttons = notice.buttons.iter().enumerate().map(|(index, name)| {
+            Button::new(format!("files.notice.action:{index}"), name.clone())
+                .on_press(press(Some(index)))
+        });
+        let mut bar = InfoBar::new("files.notice", Severity::Info, notice.text.clone());
+        if !notice.buttons.is_empty() {
+            bar = bar.action(div().flex().gap(metrics::SPACE_S).children(buttons));
+        }
+        if notice.closes {
+            bar = bar.on_close("Close", press(None));
+        }
+        let line = div()
+            .flex_none()
+            .w_full()
+            .px(metrics::SPACE_M)
+            .py(metrics::SPACE_S)
+            .child(bar);
+        Some(line.into_any_element())
+    }
+
     /// Every Files tab of every window, for a crate whose places changed. Go on with [`FilesTab::place`],
     /// [`FilesTab::failure`], [`FilesTab::refresh`] and [`FilesTab::belongs_at`].
     pub fn all(cx: &App) -> Vec<Entity<Self>> {

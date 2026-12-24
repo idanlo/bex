@@ -1,19 +1,23 @@
 //! The saved S3 locations as the UI sees them: one entity for the whole program.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use bex_core::{
     backend::Backends,
     error::Error,
+    job::Cancel,
     location::{ConnId, Location},
 };
 use bex_platform::{Format, Secret};
-use bex_s3::S3;
+use bex_s3::{Fetched, Offer, S3, ServerCertificate, Unfetched};
 use bex_settings::{Connection, Connections, Store};
 use futures::{FutureExt as _, StreamExt as _, channel::oneshot};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 
-use crate::watched::{self, Reach, Reports};
+use crate::{
+    explain,
+    watched::{self, Reach, Reports},
+};
 
 /// A server that has asked to come back later for this long is called busy (ux-spec.md, section 15). Until then it is
 /// only slow.
@@ -43,9 +47,29 @@ pub enum PlacesEvent {
     Saved(Saved),
     /// One is gone, and so is what its tabs show.
     Removed(ConnId),
-    /// A location was reached, or something went wrong with it, or its server is busy: see [`S3Places::reach`] and
-    /// [`S3Places::is_busy`].
+    /// A location was reached, or something went wrong with it, or its server is busy, or Bex has decided something about
+    /// its certificate: see [`S3Places::reach`], [`S3Places::is_busy`] and [`crate::notice`].
     Reach,
+    /// Bex began or ended to fetch a certificate for this location. What [`crate::trouble`] says about it is another
+    /// sentence now.
+    Fetching(ConnId),
+}
+
+/// How it stands with the certificate that somebody wanted fetched for a location.
+#[derive(Debug)]
+pub(crate) enum Fetching {
+    /// It is under way.
+    Running {
+        /// Who is asked.
+        from: String,
+        cancel: Cancel,
+    },
+    /// It didn't work.
+    Failed {
+        /// Which certificate of the server it was for.
+        shown: String,
+        text: String,
+    },
 }
 
 /// A location that was just saved.
@@ -112,6 +136,7 @@ pub struct S3Places {
     pub(crate) backends: Backends,
     pub(crate) format: Arc<dyn Format>,
     reports: Arc<Reports>,
+    fetching: HashMap<ConnId, Fetching>,
     _listening: Task<()>,
 }
 
@@ -139,6 +164,8 @@ impl S3Places {
         setup
             .s3
             .when_busy(BUSY_AFTER, move |conn, busy| told.set_busy(conn, busy));
+        let told = reports.clone();
+        setup.s3.when_decided(move |_| told.tell());
         let listening = cx.spawn(async move |this, cx| {
             while changed.next().await.is_some() {
                 // One listing can report many times before this gets its turn.
@@ -154,6 +181,7 @@ impl S3Places {
             backends: setup.backends,
             format: setup.format,
             reports,
+            fetching: HashMap::new(),
             _listening: listening,
         }
     }
@@ -211,7 +239,83 @@ impl S3Places {
         secret: Option<Secret>,
         cx: &mut Context<Self>,
     ) -> Task<Result<Connection, Error>> {
+        self.fetching.remove(&connection.conn_id());
         self.change(move |s3| s3.save(connection, secret.as_ref()), cx)
+    }
+
+    /// Whether a certificate is being fetched for a location, or how that ended.
+    pub(crate) fn fetching(&self, conn: &ConnId) -> Option<&Fetching> {
+        self.fetching.get(conn)
+    }
+
+    /// Fetches what `offer` names for a saved location, because somebody has pressed the button with its name on. `None`
+    /// if it was stopped, if one is under way already, or if the location is gone. Saves nothing.
+    pub(crate) fn fetch(
+        &mut self,
+        conn: &ConnId,
+        offer: Offer,
+        shown: &ServerCertificate,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<Fetched>> {
+        let connection = self.connections().get(conn).cloned();
+        let is_running = matches!(self.fetching.get(conn), Some(Fetching::Running { .. }));
+        let Some(connection) = connection.filter(|_| !is_running) else {
+            return Task::ready(None);
+        };
+        let (from, cancel) = (offer.host(), Cancel::new());
+        let (s3, stop) = (self.s3.clone(), cancel.clone());
+        let asking = on_thread(move || Ok(s3.fetch(&connection, &offer, &stop)));
+        self.fetching.insert(
+            conn.clone(),
+            Fetching::Running {
+                from: from.clone(),
+                cancel: cancel.clone(),
+            },
+        );
+        self.fetching_changed(conn, cx);
+        let (conn, host, shown) = (conn.clone(), shown.host().to_owned(), shown.sha256.clone());
+        cx.spawn(async move |this, cx| {
+            let fetched = asking.await;
+            this.update(cx, |places, cx| {
+                // Somebody stopped it, and may have begun again.
+                if cancel.is_cancelled() {
+                    return None;
+                }
+                places.fetching.remove(&conn);
+                let fetched = fetched
+                    .inspect_err(|error| log::error!("can't fetch a certificate: {error}"))
+                    .ok();
+                let why = fetched
+                    .as_ref()
+                    .map_or(Some(Unfetched::Stopped), |f| f.failed);
+                if let Some(why) = why {
+                    log::info!("no certificate from {from}: {why}");
+                    let text = explain::unfetched(&from, why, &host);
+                    let failed = Fetching::Failed { shown, text };
+                    places.fetching.insert(conn.clone(), failed);
+                }
+                places.fetching_changed(&conn, cx);
+                fetched
+            })
+            .ok()
+            .flatten()
+        })
+    }
+
+    /// Whether there was something to stop.
+    pub(crate) fn stop_fetching(&mut self, conn: &ConnId, cx: &mut Context<Self>) -> bool {
+        let Some(Fetching::Running { cancel, .. }) = self.fetching.get(conn) else {
+            return false;
+        };
+        cancel.cancel();
+        self.fetching.remove(conn);
+        self.fetching_changed(conn, cx);
+        true
+    }
+
+    fn fetching_changed(&self, conn: &ConnId, cx: &mut Context<Self>) {
+        cx.emit(PlacesEvent::Fetching(conn.clone()));
+        cx.notify();
     }
 
     /// Runs something that saves one location, and tells everybody.
@@ -247,6 +351,8 @@ impl S3Places {
 
     /// Forgets a location and its secret. The bucket stays as it is.
     pub(crate) fn remove(&mut self, id: ConnId, cx: &mut Context<Self>) {
+        self.stop_fetching(&id, cx);
+        self.fetching.remove(&id);
         let (s3, store) = (self.s3.clone(), self.store.clone());
         let conn = id.clone();
         let removing = on_thread(move || {

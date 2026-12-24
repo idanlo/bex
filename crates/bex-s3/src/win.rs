@@ -11,6 +11,12 @@ use windows::{
             WINHTTP_CURRENT_USER_IE_PROXY_CONFIG, WINHTTP_PROXY_INFO, WinHttpCloseHandle,
             WinHttpGetIEProxyConfigForCurrentUser, WinHttpGetProxyForUrl, WinHttpOpen,
         },
+        Security::Cryptography::{
+            CERT_CONTEXT, CRYPT_VERIFY_CERT_SIGN_DISABLE_MD2_MD4_FLAG,
+            CRYPT_VERIFY_CERT_SIGN_ISSUER_CERT, CRYPT_VERIFY_CERT_SIGN_SUBJECT_CERT,
+            CertCreateCertificateContext, CertFreeCertificateContext,
+            CryptVerifyCertificateSignatureEx, X509_ASN_ENCODING,
+        },
         System::{
             Registry::{
                 HKEY_LOCAL_MACHINE, REG_VALUE_TYPE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
@@ -161,4 +167,37 @@ fn registered(
         )
     };
     result.is_ok().then_some(size as usize)
+}
+
+/// Whether the key in the certificate `issuer` made the signature of the certificate `below`. Computes, and asks nobody.
+pub(crate) fn has_signed(issuer: &[u8], below: &[u8]) -> bool {
+    struct Context(*mut CERT_CONTEXT);
+    impl Drop for Context {
+        fn drop(&mut self) {
+            // SAFETY: made below, and freed once.
+            _ = unsafe { CertFreeCertificateContext(Some(self.0)) };
+        }
+    }
+    let read = |der: &[u8]| {
+        // SAFETY: Windows copies the bytes, and gives null for what is no certificate.
+        let context = unsafe { CertCreateCertificateContext(X509_ASN_ENCODING, der) };
+        (!context.is_null()).then_some(Context(context))
+    };
+    let Some((issuer, below)) = read(issuer).zip(read(below)) else {
+        return false;
+    };
+    // SAFETY: both are certificates, as the two kinds say, and live until the end. The provider isn't used any more.
+    let result = unsafe {
+        CryptVerifyCertificateSignatureEx(
+            None,
+            X509_ASN_ENCODING,
+            CRYPT_VERIFY_CERT_SIGN_SUBJECT_CERT,
+            below.0.cast(),
+            CRYPT_VERIFY_CERT_SIGN_ISSUER_CERT,
+            Some(issuer.0.cast()),
+            CRYPT_VERIFY_CERT_SIGN_DISABLE_MD2_MD4_FLAG,
+            None,
+        )
+    };
+    result.is_ok()
 }
