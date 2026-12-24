@@ -6,7 +6,7 @@ use bex_archive::Archives;
 use bex_core::{Location, backend::Backends, dir::DirEngine};
 use bex_platform::{NewItem, Services};
 use bex_settings::{FolderViews, Settings, State, Store};
-use bex_workbench::{AppSettings, Workbench};
+use bex_workbench::{AppSettings, MenuEntry, Workbench};
 use gpui::{App, AppContext as _, Entity, Global, WeakEntity, Window};
 
 use crate::{clipboard::OnClipboard, icons::Icons, places::Places, tab::FilesTab, work::Work};
@@ -36,6 +36,9 @@ pub struct BrowserServices {
 /// Opens or closes Quick Look for the selection of a window's current tab. See [`set_quick_look`].
 pub type QuickLook = Rc<dyn Fn(&Entity<Workbench>, &mut Window, &mut App)>;
 
+/// More entries for a place. See [`set_place_menu`].
+pub type PlaceMenu = Rc<dyn Fn(&Location) -> Vec<MenuEntry>>;
+
 pub(crate) struct Shared {
     pub services: BrowserServices,
     pub icons: Entity<Icons>,
@@ -43,6 +46,8 @@ pub(crate) struct Shared {
     pub work: Entity<Work>,
     pub clipboard: Entity<OnClipboard>,
     pub quick_look: Option<QuickLook>,
+    pub elsewhere: Option<Rc<dyn crate::elsewhere::Elsewhere>>,
+    pub place_menu: Option<PlaceMenu>,
     /// What the "New" menu offers besides a folder. Empty until Windows has said it.
     pub new_items: Rc<[NewItem]>,
     tabs: Vec<WeakEntity<FilesTab>>,
@@ -81,6 +86,8 @@ pub(crate) fn install(services: BrowserServices, cx: &mut App) {
         work,
         clipboard,
         quick_look: None,
+        elsewhere: None,
+        place_menu: None,
         new_items: Rc::default(),
         tabs: Vec::new(),
     });
@@ -132,7 +139,6 @@ pub(crate) fn is_listable(location: &Location) -> bool {
         Location::Home | Location::ThisPc | Location::Archive { .. } => true,
         // A server is a list of shares. Everything else on a disk is a folder until its listing says otherwise.
         Location::Local(_) => true,
-        // Until the S3 tab registers itself for these.
         Location::S3 { .. } => true,
     }
 }
@@ -143,6 +149,12 @@ pub fn set_quick_look(
     cx: &mut App,
 ) {
     cx.global_mut::<Shared>().quick_look = Some(Rc::new(show));
+}
+
+/// Sets what the menu of a folder or a drive in the navigation pane offers besides opening and pinning it, such as "Open
+/// in terminal". The commands of those crates are about the current tab, and this is about another place.
+pub fn set_place_menu(entries: impl Fn(&Location) -> Vec<MenuEntry> + 'static, cx: &mut App) {
+    cx.global_mut::<Shared>().place_menu = Some(Rc::new(entries));
 }
 
 /// Tells every open folder to look at the settings again: hidden items, file name extensions, row height. It happens by

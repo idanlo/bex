@@ -20,7 +20,7 @@ use gpui::{
     Styled as _, Task, WeakEntity, Window, point, px,
 };
 
-use crate::{commands::owner_of, shared::Shared, tab::FilesTab, work::Then};
+use crate::{commands::owner_of, elsewhere, shared::Shared, tab::FilesTab, work::Then};
 
 /// Resting on a tab for so long brings it to the front.
 const REST_ON_TAB: Duration = Duration::from_millis(500);
@@ -154,11 +154,18 @@ fn look(
     state: DragState,
     window: &mut Window,
     cx: &mut App,
-) -> (DropAnswer, Option<LocalPath>) {
+) -> (DropAnswer, Option<Location>) {
     cx.global_mut::<Dragging>().over = None;
     window.dispatch_event(PlatformInput::FileDrop(event), cx);
     let dragging = cx.global_mut::<Dragging>();
     let into = match &dragging.over {
+        Some(Over { into, .. }) if elsewhere::takes_files(into) => {
+            if !dragging.allowed.contains(DropEffects::COPY) || dragging.paths.is_empty() {
+                return (DropAnswer::NO, None);
+            }
+            let answer = DropAnswer::new(DropEffects::COPY, "Upload to %1", into.title());
+            return (answer, Some(into.clone()));
+        }
         Some(Over {
             into: Location::Local(into),
             ..
@@ -192,7 +199,7 @@ fn look(
     } else {
         DropAnswer::NO
     };
-    (answer, Some(into))
+    (answer, Some(Location::Local(into)))
 }
 
 /// The drag has gone. Returns what was dragged.
@@ -205,14 +212,13 @@ fn over(window: &mut Window, cx: &mut App) -> Rc<[LocalPath]> {
 /// Starts copying or moving what was dropped.
 fn put(
     paths: &[LocalPath],
-    into: LocalPath,
+    into: Location,
     effect: DropEffects,
     tab: Option<Entity<FilesTab>>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let from: Vec<Location> = paths.iter().cloned().map(Location::Local).collect();
-    let into = Location::Local(into);
     let request = if effect == DropEffects::MOVE {
         Request::move_to(from, into)
     } else {
@@ -238,7 +244,7 @@ fn accept(
     workbench: &WeakEntity<Workbench>,
 ) -> Stateful<Div> {
     let DropTarget { location, part } = target;
-    let takes = matches!(location, Location::Local(_));
+    let takes = matches!(location, Location::Local(_)) || elsewhere::takes_files(&location);
     if !takes && !matches!(part, DropPart::Tab(_)) {
         return element;
     }
@@ -312,8 +318,8 @@ impl FilesTab {
             let item = snapshot.row(row)?;
             let into = snapshot.location_of(item.slot)?;
             // Dropping on one of the dragged folders does nothing, but it is what the pointer is on.
-            (item.kind.is_container() && matches!(into, Location::Local(_)))
-                .then_some((into, item.slot))
+            let takes = matches!(into, Location::Local(_)) || elsewhere::takes_files(&into);
+            (item.kind.is_container() && takes).then_some((into, item.slot))
         });
         let this = cx.weak_entity();
         let (into, slot) = match folder {

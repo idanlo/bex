@@ -337,7 +337,10 @@ impl Places {
                         self.icon_pair(path, PINNED_ICON, cx)
                     }
                     _ => {
-                        let glyph = IconHandle::new(IconName::Folder);
+                        let glyph = IconHandle::new(match location {
+                            Location::S3 { .. } => IconName::Cloud,
+                            _ => IconName::Folder,
+                        });
                         (glyph.clone(), glyph)
                     }
                 };

@@ -6,11 +6,17 @@
 
 use std::path::Path;
 
-use bex_core::Location;
+use bex_browser::{Elsewhere, FilesTab, Trouble, set_elsewhere, set_place_menu};
+use bex_core::{Location, error::Error};
+use bex_ops::Engine;
+use bex_s3_ui::{Action, PlacesEvent, Remedy};
 use bex_ui::IconName;
 use bex_workbench::{
-    Destination, MenuEntry, MenuItem, OpenIn, TabRequest, not_found, register_address_words,
+    Address, CommandScope, Destination, MenuEntry, MenuItem, OpenIn, SettingRow, SettingsSection,
+    Shell, TabRequest, not_found, register_address_words, register_settings_rows, set_shells,
+    settings_rows_changed,
 };
+use futures::{StreamExt as _, channel::mpsc};
 use gpui::{App, SharedString, Task, Window};
 
 use crate::{place, services::Services};
@@ -28,12 +34,168 @@ pub fn init(services: &Services, cache: &Path, cx: &mut App) {
         backends: services.backends.clone(),
     };
     bex_s3_ui::init(s3, cx);
-    // Lists `s3://` places. The Files tab does it better, and comes first as soon as it serves them.
-    bex_s3_ui::demo::register(services.platform.sort_keyer.clone(), cx);
+    // The Files tab lists `s3://` places like any folder. These are the words for them.
+    set_elsewhere(S3Words, cx);
+    follow_s3(cx);
+    set_place_menu(menu_entries, cx);
+    tell_storage(&services.operations, cx);
+    fill_settings(cx);
 
     register_address_words(tab_in_words, cx);
     register_address_words(saved_location, cx);
     place::init(services, cx);
+}
+
+/// What `bex-s3-ui` knows about S3 places, for the lists.
+struct S3Words;
+
+impl Elsewhere for S3Words {
+    fn title(&self, at: &Location, cx: &App) -> Option<SharedString> {
+        bex_s3_ui::title(at, cx)
+    }
+
+    fn address(&self, at: &Location, cx: &App) -> Option<Address> {
+        bex_s3_ui::address(at, cx)
+    }
+
+    fn trouble(&self, error: &Error, at: &Location, cx: &App) -> Option<Trouble> {
+        let trouble = bex_s3_ui::trouble(error, at, Action::List, cx)?;
+        Some(Trouble {
+            text: trouble.text.to_string(),
+            buttons: trouble.remedies.iter().map(|r| r.label()).collect(),
+        })
+    }
+
+    fn answer(
+        &self,
+        button: usize,
+        error: &Error,
+        at: &Location,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let trouble = bex_s3_ui::trouble(error, at, Action::List, cx);
+        match trouble.and_then(|trouble| trouble.remedies.get(button).copied()) {
+            Some(Remedy::OpenTerminal) => {
+                bex_terminal_ui::open(None, None, OpenIn::NewTab, window, cx);
+                true
+            }
+            Some(remedy) => bex_s3_ui::follow(remedy, at, window, cx),
+            None => false,
+        }
+    }
+
+    fn menu_entries(&self, scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
+        bex_s3_ui::menu_entries(scope, cx)
+    }
+}
+
+/// Tabs read their S3 place again when it has other settings or its server is back, and leave one that was removed.
+fn follow_s3(cx: &mut App) {
+    let places = bex_s3_ui::places(cx);
+    cx.subscribe(&places, |_, event: &PlacesEvent, cx| {
+        for tab in FilesTab::all(cx) {
+            let (at, failure) = {
+                let tab = tab.read(cx);
+                (tab.place().clone(), tab.failure())
+            };
+            let Location::S3 { conn, .. } = &at else {
+                continue;
+            };
+            match event {
+                PlacesEvent::Saved(saved) => {
+                    if let Some(place) = saved.place_for(&at) {
+                        tab.update(cx, |tab, cx| tab.belongs_at(place, cx));
+                    }
+                }
+                PlacesEvent::Removed(removed) if removed == conn => {
+                    tab.update(cx, |tab, cx| tab.belongs_at(Location::Home, cx));
+                }
+                PlacesEvent::Reach => {
+                    if failure.is_some_and(|error| bex_s3_ui::is_back(&error, &at, cx)) {
+                        tab.update(cx, |tab, cx| tab.refresh(cx));
+                    }
+                }
+                PlacesEvent::Removed(_) => {}
+            }
+        }
+    })
+    .detach();
+}
+
+/// The parts of the settings page that only the terminal and S3 can fill.
+fn fill_settings(cx: &mut App) {
+    bex_terminal_ui::on_shells(
+        |shells, cx| {
+            let shells = shells.iter().map(|shell| Shell {
+                id: shell.id.clone().into(),
+                name: shell.name.clone().into(),
+            });
+            set_shells(shells.collect(), cx);
+        },
+        cx,
+    );
+    register_settings_rows(SettingsSection::S3, s3_rows, cx);
+    let places = bex_s3_ui::places(cx);
+    cx.observe(&places, |_, cx| settings_rows_changed(cx))
+        .detach();
+}
+
+/// The saved S3 locations, each with "Edit" and "Remove", and "Add S3 location" below them.
+fn s3_rows(cx: &App) -> Vec<SettingRow> {
+    let saved = bex_s3_ui::places(cx).read(cx).connections();
+    let mut rows: Vec<_> = saved
+        .connections
+        .iter()
+        .map(|connection| {
+            let id = connection.id.clone();
+            let (edited, removed) = (connection.conn_id(), connection.conn_id());
+            SettingRow::new(format!("s3:{id}"), connection.name.clone())
+                .explanation(match &connection.endpoint {
+                    Some(server) => format!("{} on {server}", connection.location()),
+                    None => connection.location().to_string(),
+                })
+                .button(
+                    format!("s3.edit:{id}"),
+                    "Edit\u{2026}",
+                    move |window, cx| {
+                        bex_s3_ui::edit_location(&edited, window, cx);
+                    },
+                )
+                .button(
+                    format!("s3.remove:{id}"),
+                    "Remove\u{2026}",
+                    move |window, cx| {
+                        bex_s3_ui::remove_location(&removed, window, cx);
+                    },
+                )
+        })
+        .collect();
+    rows.push(
+        SettingRow::new("s3.new", "Folders on S3 servers, beside the drives").button(
+            "s3.add",
+            "Add S3 location\u{2026}",
+            bex_s3_ui::add_location,
+        ),
+    );
+    rows
+}
+
+/// Storage tabs look again at the folders in which an operation has changed something.
+fn tell_storage(operations: &Engine, cx: &mut App) {
+    let (changed, mut changes) = mpsc::unbounded();
+    operations.on_change(move |job| {
+        if let Some(outcome) = job.outcome() {
+            // Nobody listens any more when Bex is closing.
+            changed.unbounded_send(outcome.folders.clone()).ok();
+        }
+    });
+    cx.spawn(async move |cx| {
+        while let Some(folders) = changes.next().await {
+            cx.update(|cx| bex_storage_ui::folders_changed(&folders, cx));
+        }
+    })
+    .detach();
 }
 
 type Answer = Task<Result<Destination, SharedString>>;
@@ -108,7 +270,7 @@ fn open(request: TabRequest, window: &mut Window, cx: &mut App) {
 #[cfg(test)]
 pub mod tests {
     use bex_core::location::ConnId;
-    use bex_settings::{Connection, Connections, SignIn, Store};
+    use bex_settings::{Connection, Connections, FolderViews, SignIn, Store};
     use bex_ui::{Theme, ThemeChoice};
     use bex_workbench::{Command, WindowRequest, open_window};
     use gpui::{TestAppContext, TestBackgroundExecutorExt as _};
@@ -145,7 +307,8 @@ pub mod tests {
         cx.update(|cx| {
             Theme::init(ThemeChoice::Dark, cx);
             bex_workbench::init(cx);
-            init(&services, folder.path(), cx);
+            let views = Store::in_memory(FolderViews::default());
+            crate::init_features(&services, views, folder.path(), cx);
         });
         (folder, services)
     }
@@ -178,7 +341,7 @@ pub mod tests {
             assert_eq!(opens("storage.txt"), None);
             let logs = Location::parse(LOGS).unwrap().with_conn(&ConnId::new("1"));
             let request = TabRequest::for_location(&logs, cx).expect("somebody lists S3");
-            assert_ne!(request.kind, bex_storage_ui::KIND);
+            assert_eq!(request.kind, bex_browser::KIND);
 
             let ids = |place: &str| -> Vec<_> {
                 let entries = menu_entries(&Location::parse(place).unwrap());
@@ -191,6 +354,57 @@ pub mod tests {
             assert_eq!(ids(r"C:\"), ["openinterminal", "showinstorage"]);
             assert_eq!(ids(r"\\server\share"), ["openinterminal", "showinstorage"]);
             assert_eq!(ids("Home"), [""; 0]);
+        });
+    }
+
+    /// A saved location is a folder with the name that the person gave it, and what is wrong with it is said in words.
+    #[gpui::test]
+    async fn the_files_tab_shows_s3(cx: &mut TestAppContext) {
+        let _folder = start(cx);
+        let logs = Location::parse("s3://logs/")
+            .unwrap()
+            .with_conn(&ConnId::new("1"));
+        let request = WindowRequest {
+            tabs: vec![TabRequest::new(bex_browser::KIND).location(logs.clone())],
+            ..WindowRequest::default()
+        };
+        let opening = cx.update(|cx| open_window(request, cx));
+        let window = opening.await.expect("the window opens");
+        cx.update(|cx| {
+            let workbench = window.read(cx).expect("it is there");
+            let tab = workbench.active_tab().expect("a tab");
+            assert_eq!(tab.title(cx).as_ref(), "Logs");
+            let crumbs = tab.address(cx).expect("an address").crumbs;
+            let names: Vec<_> = crumbs.iter().map(|crumb| crumb.name.as_ref()).collect();
+            assert_eq!(names, ["S3", "Logs"]);
+            assert!(tab.navigation(cx).up, "to Home");
+            let refused = Error::new(bex_core::ErrorKind::Offline);
+            assert_eq!(S3Words.trouble(&refused, &logs, cx), None, "not S3's");
+        });
+        let places = cx.update(|cx| bex_s3_ui::places(cx));
+        cx.update(|cx| {
+            places.update(cx, |_, cx| {
+                cx.emit(PlacesEvent::Removed(ConnId::new("1")));
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let tab = FilesTab::all(cx).pop().expect("the tab");
+            assert_eq!(tab.read(cx).place(), &Location::Home);
+        });
+    }
+
+    /// The list and the operations both have `files.delete`. The list's own is registered last, and still Storage can
+    /// delete what is selected in its map.
+    #[gpui::test]
+    fn commands_for_files_work_in_every_tab(cx: &mut TestAppContext) {
+        let _folder = start(cx);
+        cx.update(|cx| {
+            for id in ["files.delete", "files.copy", "files.paste", "files.rename"] {
+                let command = Command::find(id, cx).expect(id);
+                let own = command.action().name();
+                assert!(own.starts_with("files::"), "{id} is {own}");
+            }
         });
     }
 

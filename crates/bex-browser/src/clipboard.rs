@@ -18,6 +18,9 @@ use crate::{commands::owner_of, shared::Shared, tab::FilesTab, work::Then};
 pub(crate) struct OnClipboard {
     clipboard: Arc<dyn Clipboard>,
     has_files: bool,
+    /// What was copied in S3. Windows' clipboard only takes files with a path, so this is for Bex alone, until anything
+    /// else is copied anywhere.
+    ours: Vec<Location>,
     /// Folders with the names of files in them that were cut, here or anywhere.
     cut: Vec<(LocalPath, HashSet<Vec<u8>>)>,
     _changes: Option<Registration>,
@@ -37,6 +40,7 @@ impl OnClipboard {
                 while changes.try_recv().is_ok() {}
                 let Ok(files) = this.update(cx, |this, cx| {
                     this.has_files = this.clipboard.has_files();
+                    this.ours.clear();
                     cx.notify();
                     ask(&*this.clipboard)
                 }) else {
@@ -56,13 +60,14 @@ impl OnClipboard {
         Self {
             clipboard,
             has_files: false,
+            ours: Vec::new(),
             cut: Vec::new(),
             _changes: registration,
         }
     }
 
     pub fn has_files(&self) -> bool {
-        self.has_files
+        self.has_files || !self.ours.is_empty()
     }
 
     pub fn has_cut(&self) -> bool {
@@ -120,6 +125,18 @@ impl FilesTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let ours = self.chosen_elsewhere(cx);
+        if !ours.is_empty() {
+            if intent == FileIntent::Copy {
+                let clipboard = Shared::of(cx).clipboard.clone();
+                clipboard.update(cx, |clipboard, cx| {
+                    clipboard.ours = ours;
+                    cx.notify();
+                });
+                cx.emit(bex_workbench::TabEvent::Commands);
+            }
+            return;
+        }
         let paths = self.chosen_paths(cx);
         if paths.is_empty() {
             return;
@@ -144,7 +161,12 @@ impl FilesTab {
     }
 
     /// Puts the files on the clipboard into a folder.
-    pub(crate) fn paste(&mut self, into: Location, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn paste(&mut self, into: Location, window: &mut Window, cx: &mut Context<Self>) {
+        let ours = Shared::of(cx).clipboard.read(cx).ours.clone();
+        if !ours.is_empty() {
+            let request = Request::copy(ours, into).on_conflict(OnConflict::Ask);
+            return self.start(request, Then::Select, window, cx);
+        }
         let files = ask(&*Shared::of(cx).services.platform.clipboard);
         cx.spawn(async move |this, cx| {
             let Ok(Some(files)) = files.await else {

@@ -108,7 +108,7 @@ fn main() {
                     if gallery {
                         open_gallery(cx);
                     } else {
-                        open_workbench(services, files.views, &cache, launch, cx);
+                        open_workbench(&services, files.views, &cache, launch, cx);
                         if let Some(listener) = listener {
                             open_for_others(listener, cx);
                         }
@@ -210,13 +210,8 @@ fn open_for_others(listener: Listener, cx: &mut App) {
     .detach();
 }
 
-fn open_workbench(
-    services: Services,
-    views: Store<FolderViews>,
-    cache: &Path,
-    launch: LaunchRequest,
-    cx: &mut App,
-) {
+/// Starts every part of the window and connects them. The order matters: see each line.
+fn init_features(services: &Services, views: Store<FolderViews>, cache: &Path, cx: &mut App) {
     init_addresses(
         services.backends.clone(),
         services.platform.places.clone(),
@@ -224,14 +219,24 @@ fn open_workbench(
     );
     // Before the Files tab: where both have a command, that tab's own is the better one, and the last one counts.
     bex_ops_ui::init(&services.platform, &services.operations, cx);
-    init_previews(&services, cx);
+    init_previews(services, cx);
     bex_browser::init(services.browser(views, cx), cx);
     bex_browser::set_operations_ui(|job, window, cx| bex_ops_ui::follow(job, window, cx), cx);
     bex_browser::set_quick_look(
         |_, window, cx| bex_preview_ui::toggle_quick_look(window, cx),
         cx,
     );
-    tabs::init(&services, cache, cx);
+    tabs::init(services, cache, cx);
+}
+
+fn open_workbench(
+    services: &Services,
+    views: Store<FolderViews>,
+    cache: &Path,
+    launch: LaunchRequest,
+    cx: &mut App,
+) {
+    init_features(services, views, cache, cx);
     let opening = open_session(launch, cx);
     cx.spawn(async move |cx| {
         let window = match opening.await {

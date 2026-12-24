@@ -15,7 +15,7 @@ use bex_core::{
     dir::{Change, Notice, Slot, Snapshot},
 };
 use bex_ops::{Direction, Job, JobKind, OnConflict, Outcome, Phase, ProblemKind, Request, Source};
-use bex_platform::FilesOnClipboard;
+use bex_platform::{FilesOnClipboard, OpenAs};
 use bex_ui::{ActiveTheme as _, ControlExt as _, Meter, TypeExt as _, metrics};
 use bex_workbench::{
     Dialog, StatusItem, StatusSide, TabItem as _, register_action, register_status_item,
@@ -30,6 +30,7 @@ use gpui::{
 
 use crate::{
     commands::{Redo, Undo},
+    elsewhere,
     shared::Shared,
     tab::FilesTab,
     words,
@@ -60,6 +61,8 @@ pub(crate) enum Then {
     Renamed(Vec<(Name, Name)>),
     /// Files that were cut are where they were pasted.
     Pasted(FilesOnClipboard),
+    /// Opens the file that was made.
+    Open(OpenAs),
 }
 
 struct Followed {
@@ -388,6 +391,14 @@ impl FilesTab {
                 }
                 self.items_left(cx);
             }
+            Then::Open(how) => {
+                if let [file] = &outcome.results[..] {
+                    let file = file.clone();
+                    self.in_window(cx, move |tab, window, cx| {
+                        tab.open_file(file, how, window, cx);
+                    });
+                }
+            }
             Then::Renamed(names) => self.rename_over(names, outcome, window, cx),
         }
         cx.emit(bex_workbench::TabEvent::Commands); // what can be undone is something else now
@@ -503,7 +514,8 @@ impl FilesTab {
     /// The folder on the screen, if things can be put in it.
     pub(crate) fn writable(&self) -> Option<&Location> {
         let listing = self.ready()?;
-        matches!(listing.location(), Location::Local(_)).then(|| listing.location())
+        let at = listing.location();
+        (matches!(at, Location::Local(_)) || elsewhere::takes_files(at)).then_some(at)
     }
 
     pub(crate) fn new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -522,9 +534,11 @@ impl FilesTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.writable().is_none() {
+        let Some(folder) = self.writable() else {
             return;
-        }
+        };
+        let has_no_bin = folder.local().is_none();
+        let permanently = permanently || has_no_bin;
         let items = self.sources(cx);
         let Some(first) = items.first().and_then(|item| item.entry.clone()) else {
             return;
@@ -552,7 +566,12 @@ impl FilesTab {
                 }
             });
         if permanently {
-            dialog = dialog.message("You can't undo this.").start_on_cancel();
+            let message = if has_no_bin {
+                "S3 has no Recycle Bin. You can't undo this."
+            } else {
+                "You can't undo this."
+            };
+            dialog = dialog.message(message).start_on_cancel();
         }
         show_dialog(dialog, window, cx);
     }

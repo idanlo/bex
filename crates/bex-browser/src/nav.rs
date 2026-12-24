@@ -272,6 +272,13 @@ impl NavSection for Section {
                 })
                 .into(),
         );
+        if let Some(more) = &Shared::of(cx).place_menu {
+            let more = more(&location);
+            if !more.is_empty() {
+                entries.push(MenuEntry::Separator);
+                entries.extend(more);
+            }
+        }
         entries
     }
 }

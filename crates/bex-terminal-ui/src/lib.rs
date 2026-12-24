@@ -241,6 +241,11 @@ pub fn shells(cx: &App) -> &[Shell] {
     shells::known(cx).unwrap_or_default()
 }
 
+/// Calls `then` with the shells of this computer once they are known, and again if they change.
+pub fn on_shells(then: impl Fn(&[Shell], &mut App) + 'static, cx: &mut App) {
+    shells::on_change(then, cx);
+}
+
 /// The folder a terminal opens in for a place: the place itself, or the folder of an archive. Others, such as S3, have
 /// none.
 fn folder_of(location: &Location) -> Option<LocalPath> {

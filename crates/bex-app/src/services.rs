@@ -16,13 +16,6 @@ use gpui::App;
 
 /// What the features get. Cheap to clone: the clones are the same engines.
 #[derive(Clone)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the features that take the other engines are merged after them"
-    )
-)]
 pub struct Services {
     /// Windows.
     pub platform: bex_platform::Services,

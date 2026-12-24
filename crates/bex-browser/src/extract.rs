@@ -309,10 +309,7 @@ impl FilesTab {
         let services = Shared::of(cx).services.clone();
         let (archives, backends) = (services.archives, services.backends);
         let extracted = cx.background_spawn(async move {
-            let folder = opened_folder().join(unique());
-            let place = LocalPath::from_path(&folder)
-                .ok_or_else(|| Error::other("There is no folder for temporary files"))?;
-            std::fs::create_dir_all(&folder).map_err(Error::from)?;
+            let place = make_folder_to_open()?;
             let options = ExtractOptions {
                 layout: Layout::Here,
                 only: vec![inner],
@@ -349,6 +346,15 @@ impl FilesTab {
         })
         .detach();
     }
+}
+
+/// Makes an empty folder for a file that is only there to be opened. Blocks.
+pub(crate) fn make_folder_to_open() -> Result<LocalPath, Error> {
+    let folder = opened_folder().join(unique());
+    let place = LocalPath::from_path(&folder)
+        .ok_or_else(|| Error::other("There is no folder for temporary files"))?;
+    std::fs::create_dir_all(&folder).map_err(Error::from)?;
+    Ok(place)
 }
 
 /// Where files from archives go to be opened.

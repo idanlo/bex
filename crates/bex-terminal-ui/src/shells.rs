@@ -54,6 +54,16 @@ pub fn known(cx: &App) -> Option<&[Shell]> {
     cx.global::<Shells>().found.as_deref()
 }
 
+/// Calls `then` whenever it is found out which shells there are.
+pub fn on_change(then: impl Fn(&[Shell], &mut App) + 'static, cx: &mut App) {
+    cx.observe_global::<Shells>(move |cx| {
+        if let Some(found) = cx.global::<Shells>().found.clone() {
+            then(&found, cx);
+        }
+    })
+    .detach();
+}
+
 /// Calls `then` once the shells are known.
 pub fn when_known<T: 'static>(
     window: &gpui::Window,

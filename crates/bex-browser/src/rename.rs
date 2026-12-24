@@ -73,12 +73,12 @@ impl Renaming {
 }
 
 pub(crate) fn register(cx: &mut App) {
-    register_command(
-        Command::new("files.rename", "Rename", Rename)
-            .icon(bex_ui::IconName::Rename)
-            .enabled(crate::commands::can_change),
-        cx,
-    );
+    crate::commands::hand_on::<Rename>("files.rename", cx);
+    let rename = Command::new("files.rename", "Rename", Rename)
+        .icon(bex_ui::IconName::Rename)
+        .enabled(crate::commands::can_change);
+    let rename = crate::commands::or_the_one_before(rename, cx);
+    register_command(rename, cx);
     let keys = [
         Command::new("rename.save", "Save the name", SaveName).key("enter", IN_NAME),
         Command::new(
@@ -134,6 +134,10 @@ impl FilesTab {
         let (Some(item), Some(at)) = (snapshot.item(slot), snapshot.location_of(slot)) else {
             return;
         };
+        // That is a copy of everything in it, and nobody has said how much it is.
+        if item.kind.is_container() && matches!(at, Location::S3 { .. }) {
+            return;
+        }
         let (old, kind) = (item.name.to_name(), item.kind);
         let item = Source::new(at.clone(), item.to_entry());
         let others = if listing.selection.len() > 1 {
