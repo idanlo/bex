@@ -1,11 +1,12 @@
 //! Shares and network drives: signing in, mapping and disconnecting them, and places that can't be reached at the moment.
 
-use std::{sync::Arc, time::Duration};
+use std::{ops::ControlFlow, sync::Arc, time::Duration};
 
 use bex_core::{
     Location,
     dir::LoadState,
     error::{Error, ErrorKind, Result},
+    job::Cancel,
 };
 use bex_platform::{DriveKind, Registration, Reply};
 use bex_ui::IconName;
@@ -73,26 +74,17 @@ fn is_remote(place: &Location, cx: &App) -> bool {
     }
 }
 
-/// Why the Recycle Bin can't take what is in a folder, as far as that is known without asking the disk: Windows has one on
-/// fixed disks only. The engine finds out about the rest, such as a file that is larger than the bin.
-pub(crate) fn no_bin(folder: &Location, cx: &App) -> Option<NoBin> {
-    let Some(path) = folder.local() else {
+/// Why the Recycle Bin can't take what is in a folder: Windows has one on fixed disks only. The engine finds out about
+/// the rest, such as a file that is larger than the bin.
+pub(crate) fn no_bin(folder: &Listing) -> Option<NoBin> {
+    let Some(path) = folder.location().local() else {
         return Some(NoBin::S3);
     };
-    if path.is_unc() {
+    let caps = folder.snapshot.caps()?;
+    if path.is_unc() || (caps.remote && !caps.recycle_bin) {
         return Some(NoBin::Network);
     }
-    let root = Location::Local(path.root());
-    let places = Shared::of(cx).places.read(cx);
-    let drive = places
-        .drives()
-        .iter()
-        .find(|drive| drive.location.is_same(&root))?;
-    match drive.drive.kind {
-        DriveKind::Network => Some(NoBin::Network),
-        DriveKind::Removable | DriveKind::Optical | DriveKind::Ram => Some(NoBin::Drive),
-        DriveKind::Fixed | DriveKind::Unknown => None,
-    }
+    (!caps.recycle_bin).then_some(NoBin::Drive)
 }
 
 /// What to say when another user name may open a share.
@@ -188,10 +180,16 @@ impl FilesTab {
                 }
                 let (backends, place) = (backends.clone(), at.clone());
                 let looking = cx.background_spawn(async move {
-                    let found = backends.for_location(&place)?.stat(&place);
-                    found.map(drop)
+                    // Not `stat`, which has nothing to say about a server.
+                    let mut found = false;
+                    let backend = backends.for_location(&place)?;
+                    let listed = backend.list(&place, &Cancel::new(), &mut |_| {
+                        found = true;
+                        ControlFlow::Break(())
+                    });
+                    Ok::<_, Error>(found || listed.is_ok())
                 });
-                if looking.await.is_ok() {
+                if looking.await.unwrap_or(false) {
                     waits = [].iter();
                     this.update(cx, |tab, cx| tab.is_back(&at, cx)).ok();
                 }

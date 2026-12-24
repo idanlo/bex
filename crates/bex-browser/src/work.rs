@@ -554,10 +554,10 @@ impl FilesTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(folder) = self.changeable() else {
+        let Some(folder) = self.ready().filter(|_| self.changeable().is_some()) else {
             return;
         };
-        let no_bin = crate::network::no_bin(folder, cx);
+        let no_bin = crate::network::no_bin(folder);
         // Shift+Delete has said it already.
         let why = no_bin.filter(|why| !permanently || *why == NoBin::S3);
         let permanently = permanently || no_bin.is_some();
