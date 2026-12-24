@@ -394,6 +394,69 @@ A menu is a list of `MenuEntry` for `show_menu`. Take the lines from the command
 `window.defer`**, because asking a command reads your view, which is borrowed inside its own handlers. `open_menu` in
 `crates/bex-app/src/placeholder.rs` does it.
 
+## Settings, search and address words of your own
+
+A row on the settings page. It is a function, because a row is made again whenever a setting changes. The page shows only
+what something obeys, so rows for settings that exist already appear by themselves once their crate is there:
+Terminal with a tab kind `terminal`, Preview with a registered preview.
+
+```rust
+use bex_workbench::{SettingRow, SettingsSection, register_settings_rows, settings_rows_changed};
+use gpui::App;
+
+fn init(cx: &mut App) {
+    register_settings_rows(
+        SettingsSection::S3,
+        |_cx| {
+            vec![
+                SettingRow::new("s3.connections", "Connections")
+                    .explanation("2 connections")
+                    .button("s3.add", "Add connection\u{2026}", |_window, _cx| {}),
+            ]
+        },
+        cx,
+    );
+    // When what the rows show changed and it is no setting:
+    settings_rows_changed(cx);
+}
+```
+
+The search box belongs to the window, the search to the tab. The box calls `TabItem::search` after every letter and asks
+for `search_state` again after `TabEvent::Search`.
+
+```rust
+use bex_workbench::{SearchScope, SearchState, StatusText, TabEvent};
+use gpui::{Context, EventEmitter};
+
+struct Files {
+    search: SearchState,
+}
+
+impl EventEmitter<TabEvent> for Files {}
+
+impl Files {
+    /// `TabItem::search`: with `None` the search is over.
+    fn search(&mut self, query: Option<&str>, cx: &mut Context<Self>) {
+        self.search.scopes = vec![SearchScope::Subfolders, SearchScope::ThisFolder];
+        self.search.found = query.map(|_| 0);
+        self.search.running = query.is_some();
+        // Start a job here. Raise `found` as its results arrive, and say so the same way.
+        cx.emit(TabEvent::Search);
+        cx.emit(TabEvent::Status);
+        cx.notify();
+    }
+
+    /// For `TabItem::status`: "1,214 results, searching\u{2026}" in place of the number of items.
+    fn count(&self) -> Option<StatusText> {
+        self.search.status()
+    }
+}
+```
+
+Places come to the address bar by themselves when a `Backend` is registered for them: it completes and checks paths by
+asking the backend on a thread. `register_address_words` is for words that are no place, as `cmd` and `powershell` open a
+terminal, and `Workbench::open_location` opens any place in the tab kind that serves it.
+
 ## A control
 
 Controls live in `bex-ui`, keep no state, and report what the person did. The first page of `bex-ui` has a complete one
