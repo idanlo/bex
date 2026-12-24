@@ -11,8 +11,8 @@ use bex_ui::Checkbox;
 use bex_workbench::{AppSettings, Dialog, DialogAnswer, TabEvent, Workbench, actions, show_dialog};
 use gpui::{
     AppContext as _, Bounds, ClipboardEntry, ClipboardItem, ClipboardKind, Context,
-    EntityInputHandler, ExternalPaths, IntoElement, KeyDownEvent, Modifiers, Pixels, Point, Render,
-    UTF16Selection, Window,
+    EntityInputHandler, ExternalPaths, FocusHandle, IntoElement, KeyDownEvent, Modifiers, Pixels,
+    Point, Render, UTF16Selection, Window,
 };
 
 use crate::tab::TerminalTab;
@@ -144,7 +144,11 @@ impl TerminalTab {
         if harmless || !AppSettings::get(cx).confirm_paste_lines {
             return self.send_pasted(&text, cx);
         }
-        let choice = cx.new(|_| DontAskAgain(false));
+        let choice = cx.new(|cx| DontAskAgain {
+            checked: false,
+            // After the buttons, so that the question still begins on Paste. From there Shift+Tab comes here.
+            focus: cx.focus_handle().tab_index(1).tab_stop(true),
+        });
         let this = cx.weak_entity();
         let dialog = Dialog::new("paste", format!("Paste {lines} lines?"), "Paste")
             .message("They may run as soon as they are pasted.")
@@ -154,7 +158,7 @@ impl TerminalTab {
                 if answer != DialogAnswer::Primary {
                     return;
                 }
-                if choice.read(cx).0 {
+                if choice.read(cx).checked {
                     AppSettings::update(cx, |settings| settings.confirm_paste_lines = false);
                 }
                 this.update(cx, |this, cx| this.send_pasted(&text, cx)).ok();
@@ -215,20 +219,23 @@ impl TerminalTab {
 }
 
 /// The box in the question before pasting.
-struct DontAskAgain(bool);
+struct DontAskAgain {
+    checked: bool,
+    focus: FocusHandle,
+}
 
 impl Render for DontAskAgain {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
-        Checkbox::new("dialog.paste.never", "Don't ask again", self.0).on_change(
-            move |checked, _, cx| {
+        Checkbox::new("dialog.paste.never", "Don't ask again", self.checked)
+            .track_focus(&self.focus)
+            .on_change(move |checked, _, cx| {
                 this.update(cx, |this, cx| {
-                    this.0 = checked;
+                    this.checked = checked;
                     cx.notify();
                 })
                 .ok();
-            },
-        )
+            })
     }
 }
 

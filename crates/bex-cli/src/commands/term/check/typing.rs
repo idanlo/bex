@@ -272,3 +272,76 @@ pub fn paste(report: &mut Report<'_>, launch: &Launch, _: &Path) -> Result<(), F
     );
     Ok(())
 }
+
+/// Thousands of lines pasted into Command Prompt, each time the first thing in a new one, and all of them arrive.
+///
+/// A tester once lost lines 2 to 649 of 4000. That was `copy con` into a file that was already there: Command Prompt reads
+/// the first line, asks whether to overwrite the file, and throws away what was typed until then.
+pub fn long_paste(report: &mut Report<'_>, launch: &Launch, folder: &Path) -> Result<(), Failure> {
+    const LINES: usize = 4000;
+    const TIMES: usize = 50;
+    if launch.shell.kind != ShellKind::Cmd {
+        return Ok(());
+    }
+    let text: Vec<String> = (1..=LINES)
+        .map(|line| format!("line {line} חשבוניות {}", "abcdefghij".repeat(3)))
+        .collect();
+    let text = text.join("\r\n");
+    let file = folder.join("long.txt");
+    // Returns the first numbers that are not where they belong, and the terminal.
+    let paste = |pause: u64| -> Result<(Vec<String>, usize, Terminal), Failure> {
+        let mut terminal = Terminal::start(launch.clone(), SIZE);
+        terminal.until_prompt();
+        terminal.session.input("copy con long.txt\r");
+        std::thread::sleep(Duration::from_millis(pause));
+        let bytes = keys::paste(&text, terminal.session.modes());
+        terminal.session.input(bytes);
+        terminal.session.input("\r\x1a\r");
+        terminal.until_prompt();
+        let written = std::fs::read(&file).unwrap_or_default();
+        let written = String::from_utf8_lossy(&written);
+        let lines: Vec<&str> = written.lines().collect();
+        let is_line = |line: &str, number: usize| {
+            line.starts_with(&format!("line {number} "))
+                && line.ends_with(" abcdefghijabcdefghijabcdefghij")
+        };
+        let mut wrong: Vec<String> = (1..=LINES.max(lines.len()))
+            .filter(|number| {
+                !lines
+                    .get(number - 1)
+                    .is_some_and(|line| is_line(line, *number))
+            })
+            .map(|number| match lines.get(number - 1) {
+                Some(line) => format!("{number}: {line}"),
+                None => format!("{number}: nothing"),
+            })
+            .collect();
+        wrong.truncate(2);
+        Ok((wrong, lines.len(), terminal))
+    };
+    let start = Instant::now();
+    let mut lost = Vec::new();
+    for time in 0..TIMES {
+        std::fs::remove_file(&file).ok();
+        // Also before Command Prompt has got as far as reading.
+        let (wrong, count, _) = paste([0, 20, 300][time % 3])?;
+        if !wrong.is_empty() {
+            lost.push(format!("{count} lines, {wrong:?}"));
+        }
+    }
+    report.check(
+        &format!("{TIMES} pastes of {LINES} lines, nothing lost"),
+        lost.is_empty(),
+        format!("{lost:?}, {:.0} ms", ms(start.elapsed())),
+    );
+    std::fs::write(&file, "older")?;
+    let (wrong, count, terminal) = paste(300)?;
+    let screen = terminal.everything();
+    let question = screen.lines().find(|line| line.contains("(Yes/No/All)"));
+    report.check(
+        "Command Prompt itself drops lines when it asks whether to overwrite",
+        question.is_some() && count < LINES,
+        format!("{count} lines, {wrong:?}, asked {question:?}"),
+    );
+    Ok(())
+}
