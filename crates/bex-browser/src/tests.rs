@@ -1016,7 +1016,10 @@ mod searching {
             });
         });
         f.search(Some("My"));
-        f.settle();
+        f.until("the folder is filtered", |tab| {
+            let listing = tab.listing.as_ref();
+            tab.results.is_none() && listing.is_some_and(|folder| folder.snapshot.is_empty())
+        });
         let message = f.message().expect("a message");
         assert_eq!(
             message.more.as_deref(),
@@ -1085,6 +1088,26 @@ mod missing {
                 .is_some_and(|listing| listing.snapshot.len() == 1)
         });
         assert!(f.tab.read_with(&f.cx, |tab, _| tab.sought.is_none()));
+    }
+
+    #[test]
+    fn the_folder_above_says_when_it_is_back() {
+        use bex_core::dir::Notice;
+        use bex_platform::WatchEvent;
+
+        let disk = MemBackend::new();
+        disk.add_dir(&at(r"C:\work"));
+        let above = crate::network::nearest_above(&disk, &at(r"C:\work\new\sub"));
+        let (folder, name) = above.expect("a folder that is there");
+        assert_eq!(at(r"C:\work"), folder.into());
+        assert_eq!(name, Name::from("new"));
+        assert!(crate::network::nearest_above(&disk, &at(r"E:\new")).is_none());
+
+        let says = |notice| crate::network::may_have(&WatchEvent::Changed(vec![notice]), &name);
+        assert!(says(Notice::Added(Name::from("NEW"))));
+        assert!(says(Notice::Rescan));
+        assert!(!says(Notice::Added(Name::from("other"))));
+        assert!(!says(Notice::Removed(Name::from("new"))));
     }
 
     #[gpui::test]

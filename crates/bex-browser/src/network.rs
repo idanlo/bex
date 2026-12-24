@@ -3,12 +3,14 @@
 use std::{ops::ControlFlow, sync::Arc, time::Duration};
 
 use bex_core::{
-    Location,
-    dir::LoadState,
+    Location, Name,
+    backend::Backend,
+    dir::{LoadState, Notice},
     error::{Error, ErrorKind, Result},
     job::Cancel,
+    path::LocalPath,
 };
-use bex_platform::{DriveKind, Registration, Reply};
+use bex_platform::{DriveKind, Registration, Reply, WatchEvent};
 use bex_ui::IconName;
 use bex_workbench::{
     Command, Dialog, DialogAnswer, MenuEntry, MenuItem, register_action, register_command,
@@ -114,6 +116,47 @@ pub(crate) fn needs_sign_in(listing: &Listing, cx: &App) -> Option<Message> {
     })
 }
 
+/// Whether a folder can be opened. Not `stat`, which has nothing to say about a server.
+fn is_there(backend: &dyn Backend, folder: &Location) -> bool {
+    let mut found = false;
+    let listed = backend.list(folder, &Cancel::new(), &mut |_| {
+        found = true;
+        ControlFlow::Break(())
+    });
+    found || listed.is_ok()
+}
+
+/// The nearest folder above a missing one that is there, and what is missing in it.
+pub(crate) fn nearest_above(
+    backend: &dyn Backend,
+    missing: &Location,
+) -> Option<(LocalPath, Name)> {
+    let mut missing = missing.clone();
+    loop {
+        let above = missing.parent()?;
+        let path = above.local()?.clone();
+        if is_there(backend, &above) {
+            return Some((path, missing.file_name()?));
+        }
+        missing = above;
+    }
+}
+
+/// Whether a watched folder may have something of this name now.
+pub(crate) fn may_have(event: &WatchEvent, name: &Name) -> bool {
+    match event {
+        WatchEvent::Changed(notices) => notices.iter().any(|notice| match notice {
+            Notice::Added(new) | Notice::Modified(new) | Notice::Renamed { to: new, .. } => {
+                new.as_ref().eq_ignore_case(name.as_ref())
+            }
+            Notice::Removed(_) => false,
+            Notice::Rescan => true,
+        }),
+        // One further up has to be watched.
+        WatchEvent::Gone => true,
+    }
+}
+
 /// A place that is looked for until it is there.
 pub(crate) struct Sought {
     place: Location,
@@ -146,7 +189,8 @@ impl FilesTab {
         }
         let place = place.clone();
         let (look, mut looks) = mpsc::unbounded();
-        let network = is_remote(&place, cx).then(|| {
+        let remote = is_remote(&place, cx);
+        let network = remote.then(|| {
             let look = look.clone();
             let changed = Arc::new(move || _ = look.unbounded_send(()));
             let places = &Shared::of(cx).services.platform.places;
@@ -156,9 +200,13 @@ impl FilesTab {
                 .ok()
         });
         let backends = Shared::of(cx).services.backends.clone();
-        let at = place.clone();
+        let watcher = Shared::of(cx).services.platform.watcher.clone();
+        let (at, asks) = (place.clone(), look.clone());
         let task = cx.spawn(async move |this, cx| {
-            let mut waits = [].iter();
+            // Whoever makes a folder on this PC again is seen in the folder above it. On a network, a folder that is
+            // watched is an open file, and the drive can't be disconnected.
+            let mut above: Option<(LocalPath, Option<Registration>)> = None;
+            let mut waits = LOOKS[..usize::from(!remote)].iter();
             loop {
                 let again = match waits.next() {
                     Some(&wait) => {
@@ -180,18 +228,34 @@ impl FilesTab {
                 }
                 let (backends, place) = (backends.clone(), at.clone());
                 let looking = cx.background_spawn(async move {
-                    // Not `stat`, which has nothing to say about a server.
-                    let mut found = false;
                     let backend = backends.for_location(&place)?;
-                    let listed = backend.list(&place, &Cancel::new(), &mut |_| {
-                        found = true;
-                        ControlFlow::Break(())
-                    });
-                    Ok::<_, Error>(found || listed.is_ok())
+                    let there = is_there(&*backend, &place);
+                    let above = (!there && !remote).then(|| nearest_above(&*backend, &place));
+                    Ok::<_, Error>((there, above.flatten()))
                 });
-                if looking.await.unwrap_or(false) {
-                    waits = [].iter();
-                    this.update(cx, |tab, cx| tab.is_back(&at, cx)).ok();
+                match looking.await {
+                    Ok((true, _)) => {
+                        waits = [].iter();
+                        this.update(cx, |tab, cx| tab.is_back(&at, cx)).ok();
+                    }
+                    Ok((false, Some((folder, missing))))
+                        if !matches!(&above, Some((known, _)) if known.is_same(&folder)) =>
+                    {
+                        let asks = asks.clone();
+                        let on_event = move |event| {
+                            if may_have(&event, &missing) {
+                                asks.unbounded_send(()).ok();
+                            }
+                        };
+                        let watch = watcher
+                            .watch(&folder, Box::new(on_event))
+                            .inspect_err(|error| log::debug!("nobody watches for it: {error}"))
+                            .ok();
+                        above = Some((folder, watch));
+                        // It may have come between the look and the watch.
+                        waits = LOOKS[..1].iter();
+                    }
+                    _ => {}
                 }
             }
         });
