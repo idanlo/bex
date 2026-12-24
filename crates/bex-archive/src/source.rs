@@ -9,7 +9,7 @@ use std::{
 
 use bex_core::{
     backend::Backend,
-    error::{Error, Result},
+    error::{Error, ErrorKind, Result},
     job::Cancel,
     location::Location,
     path::LocalPath,
@@ -178,10 +178,12 @@ impl Source for Ranged {
 /// Opens an archive file through the backend that holds it.
 ///
 /// A file on a disk is read where it is, and one in S3 in pieces. A file inside another archive is taken out first:
-/// jumping around in packed data means unpacking it from the start each time.
+/// jumping around in packed data means unpacking it from the start each time. That is `NoSpace` if it is larger than
+/// `most`, which is only asked for then.
 pub(crate) fn open(
     backend: &Arc<dyn Backend>,
     at: &Location,
+    most: impl FnOnce() -> u64,
     cancel: &Cancel,
 ) -> Result<Arc<dyn Source>> {
     match at {
@@ -189,9 +191,12 @@ pub(crate) fn open(
             .map(|file| Arc::new(file) as Arc<dyn Source>)
             .map_err(|e| e.at(at)),
         Location::Archive { .. } => {
+            let most = most();
             let mut spool = Spool::default();
-            copy(&mut *backend.open_read(at, None)?, &mut spool, cancel)
-                .map_err(|e| e.or_at(at))?;
+            let mut file = backend.open_read(at, None)?.take(most.saturating_add(1));
+            if copy(&mut file, &mut spool, cancel).map_err(|e| e.or_at(at))? > most {
+                return Err(Error::from(ErrorKind::NoSpace).at(at));
+            }
             Ok(spool.finish()?)
         }
         _ => Ok(Arc::new(Ranged {
@@ -517,7 +522,7 @@ mod tests {
             .collect();
         far.add_file(&at, data.clone());
         let backend: Arc<dyn Backend> = far;
-        let source = open(&backend, &at, &Cancel::new()).unwrap();
+        let source = open(&backend, &at, || 0, &Cancel::new()).unwrap();
         assert_eq!(source.len(), data.len() as u64);
         let mut across = vec![0; 100];
         read_exact_at(&*source, PIECE - 50, &mut across).unwrap();

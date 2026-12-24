@@ -136,12 +136,31 @@ pub(crate) enum Separators {
     Both,
 }
 
-/// Splits a path from an archive into names that are safe to use below a folder. `None` if it wants to go up.
+/// Why a path from an archive can't be used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BadPath {
+    /// It wants to go up.
+    Outside,
+    /// It has too many folders or characters.
+    TooLong,
+}
+
+/// More folders inside each other than this are refused. Honest archives have a few dozen. A path in a hostile one can
+/// have a million: each has to be created and deleted one by one, and other programs can't delete the result.
+pub(crate) const DEEPEST: usize = 256;
+/// The most characters a path on Windows can have, in UTF-16 units.
+const LONGEST_PATH: usize = 32_767;
+
+/// Splits a path from an archive into names that are safe to use below a folder.
 ///
 /// - The root, a drive and `.` are dropped, so `/etc/x` and `C:\x` land inside like everything else.
 /// - Anything with `..` in it is refused, also when it would come back: no honest program writes that.
 /// - Each name goes through [`safe_name`].
-pub(crate) fn split(path: &str, separators: Separators) -> Option<Vec<Cow<'_, str>>> {
+pub(crate) fn split(path: &str, separators: Separators) -> Result<Vec<Cow<'_, str>>, BadPath> {
+    // Every unit takes at least a byte.
+    if path.len() > LONGEST_PATH && path.encode_utf16().nth(LONGEST_PATH).is_some() {
+        return Err(BadPath::TooLong);
+    }
     let mut path = path;
     if separators == Separators::Both
         && let [letter, b':', ..] = path.as_bytes()
@@ -155,12 +174,13 @@ pub(crate) fn split(path: &str, separators: Separators) -> Option<Vec<Cow<'_, st
             "" | "." => {}
             // Win32 drops dots and spaces at the end, so these mean the same to a careless program.
             _ if part.trim_end_matches([' ', '.']).is_empty() && part.starts_with("..") => {
-                return None;
+                return Err(BadPath::Outside);
             }
+            _ if names.len() > DEEPEST => return Err(BadPath::TooLong),
             _ => names.push(safe_name(part)),
         }
     }
-    Some(names)
+    Ok(names)
 }
 
 /// The most a name may have, in UTF-16 units.
@@ -300,7 +320,10 @@ mod tests {
 
     #[test]
     fn paths_stay_below() {
-        let both = |path| split(path, Separators::Both).map(|names| names.join("|"));
+        let both = |path| {
+            let names = split(path, Separators::Both).ok()?;
+            Some(names.join("|"))
+        };
         for (path, names) in [
             ("readme.txt", "readme.txt"),
             ("a/b/c.txt", "a|b|c.txt"),
@@ -327,13 +350,35 @@ mod tests {
             "a/.. ./b",
             "C:../x",
         ] {
-            assert_eq!(both(path), None, "{path}");
+            assert_eq!(
+                split(path, Separators::Both),
+                Err(BadPath::Outside),
+                "{path}"
+            );
         }
-        let unix = |path| split(path, Separators::Slash).map(|names| names.join("|"));
+        let unix = |path| {
+            let names = split(path, Separators::Slash).ok()?;
+            Some(names.join("|"))
+        };
         assert_eq!(unix(r"dev\x2ddisk").as_deref(), Some("dev_x2ddisk"));
         assert_eq!(unix("C:/x").as_deref(), Some("C_|x"));
         assert_eq!(unix(r"..\x").as_deref(), Some(".._x"));
         assert_eq!(unix("../x"), None);
+    }
+
+    #[test]
+    fn paths_have_an_end() {
+        let parts = |path: &str| split(path, Separators::Both).map(|names| names.len());
+        let deep = |folders| "a/".repeat(folders) + "f";
+        assert_eq!(parts(&deep(DEEPEST)), Ok(DEEPEST + 1));
+        assert_eq!(parts(&deep(DEEPEST + 1)), Err(BadPath::TooLong));
+        assert_eq!(parts(&deep(5_000_000)), Err(BadPath::TooLong));
+        let long = |names, letter: &str| (letter.repeat(200) + "/").repeat(names);
+        assert_eq!(parts(&long(162, "x")), Ok(162));
+        assert_eq!(parts(&long(164, "x")), Err(BadPath::TooLong));
+        // Two bytes each, but only one unit.
+        assert_eq!(parts(&long(162, "ש")), Ok(162));
+        assert_eq!(parts(&long(164, "ש")), Err(BadPath::TooLong));
     }
 
     #[test]

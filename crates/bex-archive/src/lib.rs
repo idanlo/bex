@@ -35,8 +35,8 @@
 //!
 //! `format` tells what a file is, by its content. `zip`, `sevenz` and `tar` read the list of files into a `tree`, which
 //! `opened` keeps with the file. `browse` shows that tree as a backend. `extract` runs the pipeline of
-//! docs/research/engines.md section 4: threads that unpack, more of them than processors because Defender makes every
-//! new file wait, write through `out` into a hidden folder of `place`, which gets its real name at the end.
+//! docs/research/engines.md section 4: threads that unpack write through `out` into a hidden folder of `place`, which
+//! gets its real name at the end. `known` keeps what was learned about the archives that somebody looks at.
 //! `names` decides what a file may be called, and what letters its bytes are.
 //!
 //! An archive is a file from a stranger. No name, size, offset or link in it is believed: sizes are checked while
@@ -51,10 +51,12 @@ mod create;
 mod error;
 mod extract;
 mod format;
+mod known;
 mod names;
 mod opened;
 mod options;
 mod out;
+mod pipe;
 mod place;
 mod problem;
 mod sevenz;
@@ -63,6 +65,7 @@ mod tar;
 #[cfg(test)]
 mod tests;
 mod tree;
+mod xz;
 mod zip;
 mod zone;
 
