@@ -79,12 +79,20 @@ pub const SEARCH_WIDTH: Pixels = px(240.);
 pub const MENU_ITEM_MARGIN_X: Pixels = px(4.);
 /// Space above and below the shape of a menu item, and at the top and the bottom of a menu.
 pub const MENU_ITEM_MARGIN_Y: Pixels = px(2.);
+/// Space above and below a line between groups of a menu.
+pub const MENU_SEPARATOR_MARGIN: Pixels = px(4.);
+/// How far a submenu reaches over the edge of its menu.
+pub const MENU_SUBMENU_OVERLAP: Pixels = px(5.);
+/// Width of the bar that marks the current choice of a dropdown.
+pub const MENU_CHOICE_BAR_WIDTH: Pixels = px(3.);
 /// Space inside the shape of a menu item, at both sides.
 pub const MENU_ITEM_PADDING: Pixels = px(10.);
 /// Smallest space between a menu item's label and its shortcut.
 pub const MENU_SHORTCUT_GAP: Pixels = px(24.);
 /// Height of a button in the row of verbs at the top of the file menu.
 pub const MENU_VERB_HEIGHT: Pixels = px(48.);
+/// From one button in the row of verbs to the next. Its shape is 4 px narrower.
+pub const MENU_VERB_WIDTH: Pixels = px(60.);
 /// Rows of a suggestion list before it scrolls.
 pub const SUGGESTION_ROWS: usize = 8;
 /// Smallest and largest width of a menu.

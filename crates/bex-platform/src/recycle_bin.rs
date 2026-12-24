@@ -31,9 +31,11 @@ pub trait RecycleBin: Send + Sync {
     fn can_recycle(&self, path: &LocalPath) -> Result<Recyclable>;
 
     /// Moves items to the bin. Never deletes for good: an item for which there is no bin fails with
-    /// `Unsupported`, and one that is too large with `Reason::TooLarge`.
+    /// `Unsupported`, and one that is too large with `Reason::TooLarge`. Together they have to fit as well, because a
+    /// full bin makes room by dropping its oldest items.
     ///
     /// `Err` means nothing was done. Cancelling keeps what was recycled so far, and the rest is missing in the answer.
+    /// Counts each item in `job.stats` when it is in the bin, because one call can take a minute.
     fn recycle(&self, items: &[LocalPath], job: &JobCtl) -> Result<Vec<Recycled>>;
 
     /// Puts recycled items back. Returns why, for each that could not be.

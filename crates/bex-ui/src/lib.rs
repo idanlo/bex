@@ -17,6 +17,8 @@
 //! | One line of text that shortens | [`Label`] |
 //! | One line of text to edit, a name to change, a search | [`TextField`], an entity, with a [`FieldLook`] |
 //! | On and off, one of a few | [`Checkbox`] in a dialog, [`Switch`] on a settings page, [`RadioGroup`] |
+//! | One of several choices | [`Dropdown`] |
+//! | What is in a menu | [`MenuItem`]s in [`MenuEntry`]s; `bex_workbench::show_menu` opens it |
 //! | The columns of a list, and the boxes of its rows | [`ColumnHeader`], an entity |
 //! | The way to a folder | [`BreadcrumbBar`], an entity |
 //! | A scroll bar, a list with one along two edges | [`Scrollbar`], [`ScrollPane`] |
@@ -184,8 +186,9 @@ pub use colors::{AccentRamp, Colors};
 pub use control::{BoundsProbe, BoundsProbeExt, ControlExt, FocusExt, focus_ring_shadows};
 pub use controls::{
     Badge, BadgeTone, Breadcrumb, BreadcrumbBar, BreadcrumbEvent, BreadcrumbMenu, Button,
-    CaretStep, Checkbox, Column, ColumnHeader, ColumnHeaderEvent, ColumnWidth, DialogFrame,
-    Divider, EditText, FieldLook, IconButton, InfoBar, Label, Meter, Press, ProgressBar,
+    CaretStep, Checkbox, Choice, Column, ColumnHeader, ColumnHeaderEvent, ColumnWidth, DialogFrame,
+    Divider, Dropdown, EditText, FieldLook, IconButton, InfoBar, Label, LazyEntries, Menu,
+    MenuCommands, MenuEntry, MenuItem, MenuItemKind, MenuKey, MenuPlace, Meter, Press, ProgressBar,
     ProgressRing, RadioGroup, ScrollPane, Scrollbar, Severity, Shorten, ShowAs, Splitter, Switch,
     TextField, TextFieldEvent, TextMenuPlace, TooltipExt, TooltipLayer, TooltipPlacement,
     name_without_extension,

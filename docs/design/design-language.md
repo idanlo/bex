@@ -605,13 +605,14 @@ Facts never repeat what the list already shows. No toolbar: zoom is Ctrl+wheel, 
 ### Menus
 
 - 2 px padding above and below, `solid-background-fill-color-quarternary`, 1 px `surface-stroke-color-flyout`, radius 8, `bex-elevation-flyout`. Width follows the content, 180 to 456.
-- Item: 28 px shape, radius 4, margin 2 above and below and 4 at the sides, 10 px side padding, 16 px icon slot, gap 12, label 14 / 20. The slot is always reserved, so labels align.
-- Shortcut: right-aligned, 12 px, `text-fill-color-secondary`, at least 24 px from the label. Submenu chevron: 12 px.
-- Highlighted (pointer or keyboard): `subtle-fill-color-secondary`. Pressed `subtle-fill-color-tertiary`. Checked: `E73E` in the icon slot. One of a set: `E915` in the slot.
-- Separator: 1 px, full width, 3 px above and below.
-- The file menu starts with a row of verbs: Cut, Copy, Rename, Share, Delete. Each is 48 high with a 16 px icon, 5 px, and a 12 px label. Left and Right move in it.
+- Item: 28 px shape, radius 4, margin 2 above and below and 4 at the sides, 10 px side padding, 16 px icon slot, gap 12, label 14 / 20. The slot is reserved in every item once one item of the menu has an icon or a mark, so labels align; a menu without any has no slot **[measured]**. A menu with marks and icons has a slot for each **[measured]**.
+- Shortcut: in a column of its own whose left edges align, as in File Explorer **[measured]**, 12 px, `text-fill-color-secondary`, at least 24 px from the label. Submenu chevron: 12 px.
+- Highlighted with the pointer: `subtle-fill-color-secondary`. Highlighted with a key: the focus ring and no fill, around the whole 32 px line from edge to edge, and around the shape of a verb, as in File Explorer **[measured]**. An item whose submenu has the keyboard keeps the fill. Keys pass greyed out items by, unless the menu has no others **[measured]**. Pressed `subtle-fill-color-tertiary`. Checked: `E73E` in the icon slot. One of a set: `E915` in the slot.
+- Separator: 1 px, full width, 4 px above and below, so that the next item is 41 px down, as in the menus of File Explorer **[measured]**.
+- The file menu starts with a row of verbs: Cut, Copy, Rename, Share, Delete. Each is a 56 x 48 shape with a 16 px icon, 5 px, and a 12 px label. They stand 60 apart from the left, whatever the width of the menu, so that Cut and Copy are always at the same place **[measured]**. A name that needs more room moves all of them further apart. Left and Right move in it.
 - A submenu whose items are looked up when it opens says "Loading…" until they are there, and "Nothing here" when there are none.
-- Menus open at the pointer, or 2 px below their button, left edges aligned. They stay inside the window, 8 px from its edge, because GPUI can't draw outside it. A menu taller than the window scrolls.
+- Menus open at the pointer, or 2 px below their button, left edges aligned. They stay inside the window, 8 px from its edge, because GPUI can't draw outside it. Where there is no room they open to the other side of the pointer or the button, as in Windows. A menu taller than the window scrolls.
+- A submenu overlaps its parent by 5 px, and its top edge is level with its item **[measured]**.
 
 ### Tooltip
 
@@ -630,7 +631,7 @@ Facts never repeat what the list already shows. No toolbar: zoom is Ctrl+wheel, 
 | Button | 32 high, 11 px side padding, radius 4, 14 / 20. Fill `control-fill-color-default`, `-secondary`, `-tertiary`, `-disabled`. Border `control-stroke-color-default` with a bottom edge of `control-stroke-color-secondary` in light, a top edge in dark |
 | Accent button | Fill `accent-fill-color-default`, `-secondary`, `-tertiary`, `-disabled`. Text `text-on-accent-fill-color-primary`. Border `control-stroke-color-on-accent-default`, bottom edge `control-stroke-color-on-accent-secondary` |
 | Text box | 32 high, 10 px side padding. Border as a button, bottom edge `control-strong-stroke-color-default`. Focus: `control-fill-color-input-active` and a 2 px accent bottom edge |
-| Combo box | A button with 12 px left padding and a 12 px chevron 10 px from the right. Its list is a menu whose current item covers the box |
+| Combo box | A button with 12 px left padding and a 12 px chevron 14 px from the right **[measured]**. Its list is a menu whose current item covers the box: items 36 high, the current one with a fill and a 3 x 16 accent bar at its left |
 | Toggle | 40 x 20, knob 12. Off: `control-alt-fill-color-secondary`, border `control-strong-stroke-color-default`, knob `text-fill-color-secondary`. On: `accent-fill-color-default`, knob `text-on-accent-fill-color-primary` |
 | Check box | 20 x 20, radius 4, glyph 12. Off as the toggle. On: accent fill |
 | Info bar | Radius 4, 12 px padding, icon 16, gap 10. Success, caution and critical backgrounds with the matching icon color |
@@ -688,7 +689,7 @@ The question for each row is "how often, and what would be lost without it?" Any
 | Trigger | What changes | Duration | Easing | Why |
 | --- | --- | --- | --- | --- |
 | Menu or flyout opened with the mouse | Opacity 0 to 1, 4 px from the side of its button or the pointer | `bex-duration-menu-in` 140 ms | `bex-ease-out` | Ties the menu to what was clicked |
-| The same, dismissed by clicking elsewhere or Esc | Opacity to 0 | `bex-duration-menu-out` 80 ms | `bex-ease-out` | Leaves without a blink. Input is never blocked while it fades |
+| The same, dismissed by clicking elsewhere | Opacity to 0 | `bex-duration-menu-out` 80 ms | `bex-ease-out` | Leaves without a blink. Input is never blocked while it fades |
 | Tooltip, first one | Opacity 0 to 1, 2 px from the target, after 500 ms of rest | `bex-duration-tooltip-in` 120 ms | `bex-ease-out` | Avoids flicker while the pointer crosses the toolbar |
 | Dialog opened with the mouse | Opacity 0 to 1, dialog and smoke together | `bex-duration-dialog-in` 160 ms | `bex-ease-out` | The window changes mode. This is rare |
 | Dialog closes with the mouse | Opacity to 0 | `bex-duration-dialog-out` 100 ms | `bex-ease-out` | Faster out than in |
@@ -723,7 +724,7 @@ The question for each row is "how often, and what would be lost without it?" Any
 - `bex-ease-out` is close enough to GPUI's `ease_out_quint()`: the largest difference is 1.7% of the travel. `bex-ease-in-out` needs a cubic-bezier function; the GPUI guide has one.
 - GPUI has no exit animation. Keep the closing menu for 80 ms, but give up its focus and pointer area on the first frame.
 - Each animated frame renders the view that contains it. Put each menu, tooltip and meter in its own entity.
-- An interrupted animation continues from where it is. Reopening a fading menu doesn't start at zero.
+- An interrupted animation continues from where it is. A menu or dialog dismissed while it opens fades from the opacity and the place it has reached: `bex_ui::motion::Entrance` remembers them.
 - **Animation effects off** in Windows: read `SPI_GETCLIENTAREAANIMATION` at startup and on `WM_SETTINGCHANGE`, and call `cx.set_reduce_motion(true)`. Every row in the first table then happens at once. The waiting bar becomes a still, full-width bar at 50% opacity.
 - The text caret blinks at `GetCaretBlinkTime` and stops after 5 seconds without input, so an idle window draws nothing.
 

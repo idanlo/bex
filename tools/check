@@ -4,9 +4,10 @@
 #   tools/check                    the whole workspace
 #   tools/check -p bex-workbench   one crate (repeatable), while you work on it
 #
-# Formatting, clippy with warnings as errors on the Mac and for Windows, and the tests on the Mac. All steps run, also
-# after one has failed, and the end says which did. The Windows step type-checks everything that only exists there; it
-# builds no .exe and cannot run the Windows tests. For that there is tools/build-win and a VM.
+# Formatting, the manifests (one list of Windows features, one GPUI, no GPL), clippy with warnings as errors on the Mac
+# and for Windows, and the tests on the Mac. All steps run, also after one has failed, and the end says which did. The
+# Windows step type-checks everything that only exists there; it builds no .exe and cannot run the Windows tests. For
+# that there is tools/build-win and a VM.
 set -uo pipefail
 
 cd "$(git rev-parse --show-toplevel)" || exit 1
@@ -40,7 +41,56 @@ step() {
   fi
 }
 
+# What Cargo doesn't complain about and we do, for the whole workspace.
+manifests() {
+  cargo metadata --format-version 1 --locked | python3 -I -c '
+import glob, json, re, sys, tomllib
+
+problems = []
+def read(path):
+    with open(path, "rb") as file:
+        return tomllib.load(file)
+
+# A crate that asks for a feature which the root list lacks builds on its own. In the workspace it makes a second set of
+# features, and everybody compiles the windows crate again whenever they switch between the two.
+listed = set(read("Cargo.toml")["workspace"]["dependencies"]["windows"]["features"])
+for path in sorted(glob.glob("crates/*/Cargo.toml")):
+    manifest = read(path)
+    for section in [manifest, *manifest.get("target", {}).values()]:
+        for kind in ("dependencies", "dev-dependencies"):
+            windows = section.get(kind, {}).get("windows")
+            if windows is None:
+                continue
+            if not (isinstance(windows, dict) and windows.get("workspace")):
+                problems.append(f"{path}: take windows from the workspace")
+                continue
+            missing = [f for f in windows.get("features", []) if f not in listed]
+            if missing:
+                problems.append(f"{path}: not in the list of windows in the root Cargo.toml: {missing}")
+
+packages = json.load(sys.stdin)["packages"]
+versions = [p["id"] for p in packages if p["name"] == "gpui"]
+if len(versions) != 1:
+    problems.append(f"there must be one gpui, not {len(versions)}: {versions}")
+for package in packages:
+    # With "A OR B" we may choose, so one free choice is enough.
+    choices = re.split(r"\bOR\b|/", package.get("license") or "")
+    if all("GPL" in choice for choice in choices):
+        name, version, licence = package["name"], package["version"], package["license"]
+        problems.append(f"{name} {version} has the licence {licence}")
+
+# A merge that keeps the other side of Cargo.lock silently goes back to the crates our copies replace.
+for patch in read("Cargo.lock").get("patch", {}).get("unused", []):
+    name = patch["name"]
+    problems.append(f"the copy of {name} in third_party is not used: cargo update --offline -p {name}")
+
+print("\n".join(problems), file=sys.stderr)
+sys.exit(bool(problems))
+'
+}
+
 step "format" cargo fmt "${FORMAT[@]}" -- --check
+step "manifests" manifests
 step "clippy" tools/clippy "${PACKAGES[@]}"
 step "windows" tools/clippy "${PACKAGES[@]}" --target aarch64-pc-windows-msvc
 step "tests" cargo test "${PACKAGES[@]}"

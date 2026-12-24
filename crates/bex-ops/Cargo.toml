@@ -10,3 +10,13 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+bex-core = { workspace = true }
+bex-platform = { workspace = true }
+log = { workspace = true }
+parking_lot = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+tempfile = { workspace = true }

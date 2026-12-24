@@ -6,9 +6,11 @@ mod button;
 mod column_header;
 mod dialog_frame;
 mod divider;
+mod dropdown;
 mod icon_button;
 mod info_bar;
 mod label;
+mod menu;
 mod meter;
 mod progress_bar;
 mod progress_ring;
@@ -27,9 +29,13 @@ pub use button::Button;
 pub use column_header::{Column, ColumnHeader, ColumnHeaderEvent, ColumnWidth};
 pub use dialog_frame::DialogFrame;
 pub use divider::Divider;
+pub use dropdown::{Choice, Dropdown};
 pub use icon_button::IconButton;
 pub use info_bar::{InfoBar, Severity};
 pub use label::{Label, Shorten};
+pub use menu::{
+    LazyEntries, Menu, MenuCommands, MenuEntry, MenuItem, MenuItemKind, MenuKey, MenuPlace,
+};
 pub use meter::Meter;
 pub use progress_bar::ProgressBar;
 pub use progress_ring::ProgressRing;

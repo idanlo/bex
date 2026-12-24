@@ -1,0 +1,221 @@
+//! Settings that apply, and windows that come back.
+
+use std::time::Duration;
+
+use bex_settings::{NewTab, Settings, State};
+
+use super::*;
+
+/// A window with these tabs in a Bex that remembers, and that knew this before.
+fn remembering(
+    tabs: &[&str],
+    settings: Settings,
+    state: State,
+    cx: &mut TestAppContext,
+) -> Fixture {
+    Fixture::with(tabs, cx, |cx| {
+        init_saved(SavedFiles::in_memory(settings, state), cx);
+    })
+}
+
+/// The tabs of each window as they were written down.
+fn written(fixture: &mut Fixture) -> Vec<Vec<String>> {
+    fixture.wait(Duration::from_millis(400));
+    let state = fixture.cx.update(|_, cx| AppState::get(cx));
+    let tabs = |window: &bex_settings::WindowState| {
+        let places = window.tabs.iter().filter_map(|tab| tab.location.as_ref());
+        places.map(|place| path_of(&place.0)).collect()
+    };
+    state.windows.iter().map(tabs).collect()
+}
+
+fn all_titles(fixture: &mut Fixture) -> Vec<Vec<String>> {
+    fixture.cx.update(|_, cx| {
+        let windows = Workbench::all(cx);
+        let titles = windows.iter().map(|window| window.read(cx).tab_titles(cx));
+        titles
+            .map(|titles| titles.iter().map(ToString::to_string).collect())
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn tabs_come_back(cx: &mut TestAppContext) {
+    let mut fixture = remembering(&["a", "b"], Settings::default(), State::default(), cx);
+    assert_eq!(written(&mut fixture), [["a", "b"]]);
+    fixture.keys("ctrl-2 ctrl-t");
+    fixture
+        .tab(2)
+        .update(&mut fixture.cx, |tab, cx| tab.go("users/sam", cx));
+    assert_eq!(written(&mut fixture), [["a", "b", "users/sam"]]);
+    let state = fixture.cx.update(|_, cx| AppState::get(cx));
+    assert_eq!(state.windows[0].active, 2);
+    let recent: Vec<_> = state
+        .recent_locations
+        .iter()
+        .map(|place| path_of(&place.0))
+        .collect();
+    assert_eq!(recent[..2], ["users/sam", "home"]);
+
+    // The next start.
+    let opening = fixture
+        .cx
+        .update(|_, cx| open_session(LaunchRequest::default(), cx));
+    opening.detach();
+    fixture.cx.run_until_parked();
+    assert_eq!(all_titles(&mut fixture)[1], ["a", "b", "sam"]);
+    fixture.cx.update(|_, cx| {
+        let restored = Workbench::all(cx)[1].read(cx);
+        assert_eq!(restored.active_index(), 2);
+        let loaded: Vec<_> = restored
+            .tabs()
+            .map(|tab| {
+                tab.view()
+                    .downcast::<TestTab>()
+                    .expect("a test tab")
+                    .read(cx)
+                    .loaded
+            })
+            .collect();
+        assert_eq!(
+            loaded,
+            [false, false, true],
+            "only the one in front is read"
+        );
+    });
+}
+
+#[gpui::test]
+fn the_tabs_of_a_window_that_was_closed_come_back(cx: &mut TestAppContext) {
+    let mut fixture = remembering(&["a", "b"], Settings::default(), State::default(), cx);
+    // Closed at once, before anything was written.
+    fixture.act(|workbench, window, cx| {
+        workbench.open_location(place("c"), None, OpenIn::NewTab, window, cx);
+        Workbench::close_window(window, cx);
+    });
+    assert!(!fixture.window_exists());
+    let state = cx.update(|cx| AppState::get(cx));
+    assert_eq!(state.windows.len(), 1);
+    assert_eq!(state.windows[0].tabs.len(), 3);
+}
+
+#[gpui::test]
+fn several_windows_come_back(cx: &mut TestAppContext) {
+    let mut fixture = remembering(&["a"], Settings::default(), State::default(), cx);
+    fixture.keys("ctrl-n");
+    let mut all = written(&mut fixture);
+    assert_eq!(all, [["a"], ["a"]]);
+    let opening = fixture
+        .cx
+        .update(|_, cx| open_session(LaunchRequest::default(), cx));
+    opening.detach();
+    fixture.cx.run_until_parked();
+    fixture.wait(Duration::from_secs(1));
+    all = all_titles(&mut fixture);
+    assert_eq!(all.len(), 4, "{all:?}");
+}
+
+#[gpui::test]
+fn the_window_that_was_in_front_is_in_front_again(cx: &mut TestAppContext) {
+    let mut fixture = remembering(&["a"], Settings::default(), State::default(), cx);
+    written(&mut fixture);
+    let opening = fixture.cx.update(|_, cx| {
+        AppState::update(cx, |state| {
+            let window = state.windows[0].clone();
+            state.windows.clear();
+            for name in ["back", "middle", "front"] {
+                let mut window = window.clone();
+                window.tabs[0].location = Some(place(name).into());
+                state.windows.push(window);
+            }
+        });
+        open_session(LaunchRequest::default(), cx)
+    });
+    opening.detach();
+    fixture.cx.run_until_parked();
+    fixture.wait(Duration::from_secs(1));
+    // "a" is the window of this test. The next start has to find the same order.
+    let all = written(&mut fixture);
+    assert_eq!(all, [["back"], ["middle"], ["a"], ["front"]]);
+}
+
+#[gpui::test]
+fn without_reopening_there_is_one_new_tab(cx: &mut TestAppContext) {
+    let settings = Settings {
+        reopen_tabs: false,
+        new_tab: NewTab::Folder(place("work").into()),
+        ..Settings::default()
+    };
+    let mut fixture = remembering(&["a", "b"], settings, State::default(), cx);
+    written(&mut fixture);
+    let opening = fixture
+        .cx
+        .update(|_, cx| open_session(LaunchRequest::default(), cx));
+    opening.detach();
+    fixture.cx.run_until_parked();
+    assert_eq!(all_titles(&mut fixture)[1], ["work"]);
+
+    fixture.keys("ctrl-t");
+    assert_eq!(fixture.titles(), ["a", "b", "work"]);
+    fixture.cx.update(|_, cx| {
+        AppSettings::update(cx, |settings| settings.new_tab = NewTab::SameAsCurrent);
+    });
+    fixture.keys("ctrl-1 ctrl-t");
+    assert_eq!(fixture.titles()[3], "a (C:)");
+}
+
+#[gpui::test]
+fn closed_tabs_can_be_opened_again_after_a_restart(cx: &mut TestAppContext) {
+    let mut fixture = remembering(&["a", "b", "c"], Settings::default(), State::default(), cx);
+    fixture.keys("ctrl-2 ctrl-w");
+    let state = fixture.cx.update(|_, cx| AppState::get(cx));
+    assert_eq!(state.closed_tabs.len(), 1);
+    fixture.keys("ctrl-n");
+    fixture.cx.update(|_, cx| {
+        let windows = Workbench::all(cx);
+        assert!(windows[1].read(cx).has_closed_tabs());
+    });
+    fixture.keys("ctrl-shift-t");
+    assert_eq!(fixture.titles(), ["a", "c", "b"]);
+    let state = fixture.cx.update(|_, cx| AppState::get(cx));
+    assert!(state.closed_tabs.is_empty());
+}
+
+#[gpui::test]
+fn the_arrangement_is_a_setting(cx: &mut TestAppContext) {
+    let settings = Settings {
+        tab_position: bex_settings::TabPosition::Side,
+        ..Settings::default()
+    };
+    let state = State {
+        navigation_width: Some(300.),
+        preview_width: Some(f32::NAN),
+        ..State::default()
+    };
+    let mut fixture = remembering(&["a"], settings, state, cx);
+    let layout = fixture.cx.update(|_, cx| ShellLayout::get(cx));
+    assert!(layout.side_tabs);
+    assert_eq!(layout.nav_width, px(300.));
+    assert_eq!(layout.preview_width, ShellLayout::default().preview_width);
+
+    // Changed with a key, it is saved. Changed in the settings, it shows.
+    fixture.keys("ctrl-shift-,");
+    let settings = fixture.cx.update(|_, cx| AppSettings::get(cx));
+    assert_eq!(settings.tab_position, bex_settings::TabPosition::Top);
+    fixture.cx.update(|_, cx| {
+        AppSettings::update(cx, |settings| {
+            settings.preview_pane = true;
+            settings.theme = bex_settings::Theme::Light;
+            settings.row_height = bex_settings::RowHeight::Compact;
+            settings.animation = bex_settings::Animation::Off;
+        });
+    });
+    fixture.settle();
+    fixture.cx.update(|_, cx| {
+        use bex_ui::ActiveTheme as _;
+        assert!(ShellLayout::get(cx).preview);
+        assert_eq!(cx.theme().choice, ThemeChoice::Light);
+        assert_eq!(cx.theme().sizes.row_height, px(24.));
+        assert!(cx.reduce_motion());
+    });
+}
