@@ -26,6 +26,7 @@ mod stat;
 mod sys;
 mod term;
 mod thumb;
+mod tidy;
 mod typename;
 mod watch;
 mod zip;
@@ -43,6 +44,7 @@ pub const COMMANDS: &[Command] = &[
     sortcheck::COMMAND,
     format::COMMAND,
     sys::COMMAND,
+    tidy::COMMAND,
     icon::COMMAND,
     thumb::COMMAND,
     typename::COMMAND,

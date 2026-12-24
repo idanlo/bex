@@ -60,6 +60,7 @@ mod refusal;
 mod secrets;
 mod shell;
 mod system;
+pub mod unfinished;
 mod unsupported;
 mod watcher;
 #[cfg(windows)]

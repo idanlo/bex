@@ -24,6 +24,7 @@ pub mod secrets;
 pub mod shell;
 pub mod sort;
 pub mod system;
+pub mod unfinished;
 pub mod watcher;
 
 use bex_core::error::Error;

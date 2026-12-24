@@ -5,10 +5,11 @@ use std::{
     ffi::c_void,
     fs::File,
     io::{self, Write},
+    mem::offset_of,
     ops::ControlFlow,
     os::windows::{
         fs::OpenOptionsExt,
-        io::{AsRawHandle, OwnedHandle},
+        io::{AsRawHandle, BorrowedHandle, OwnedHandle},
     },
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
 };
@@ -44,6 +45,7 @@ use super::{
 use crate::{
     AdminTask, DriveKind, FastOps, Owner,
     fast_ops::{have_same_content, is_copy_of, partial_of},
+    unfinished::Note,
 };
 
 /// Windows' own copy engine, `MoveFileEx`, and deleting by handle.
@@ -59,7 +61,8 @@ const UNBUFFERED: u64 = 256 << 20;
 ///
 /// It leaves a gap: Windows makes the file a moment before [`doom`] can mark it. Of 20 copies of small files killed on
 /// purpose, that left 91 empty files and 6 of the right size without their content. Another name for every file closes
-/// it, but 3,000 small files then took 957 ms instead of 655, and 7.2 s instead of 2.2 on a share (Windows 11 VM).
+/// it, but 3,000 small files then took 957 ms instead of 655, and 7.2 s instead of 2.2 on a share (Windows 11 VM). So
+/// they are written down, and the next start of Bex deletes them ([`crate::unfinished`]).
 const SMALL: u64 = 1 << 20;
 
 /// Compressing these again on the way to a server only costs time.
@@ -82,8 +85,8 @@ impl FastOps for WindowsFileOps {
         job: &JobCtl,
         progress: OnProgress<'_>,
     ) -> Result<()> {
-        let (size, attrs) = size_and_attributes(from)?;
-        self.copy_as(from, size, attrs, to, replace, job, progress)
+        let what = Source::ask(from)?;
+        self.copy_as(from, what, to, replace, job, progress)
     }
 
     fn copy_known(
@@ -95,7 +98,12 @@ impl FastOps for WindowsFileOps {
         job: &JobCtl,
         progress: OnProgress<'_>,
     ) -> Result<()> {
-        self.copy_as(from, known.size, known.attrs, to, replace, job, progress)
+        let what = Source {
+            size: known.size,
+            attrs: known.attrs,
+            modified: known.modified,
+        };
+        self.copy_as(from, what, to, replace, job, progress)
     }
 
     fn copy_link(&self, from: &LocalPath, to: &LocalPath) -> Result<()> {
@@ -220,8 +228,7 @@ impl WindowsFileOps {
     fn copy_as(
         &self,
         from: &LocalPath,
-        size: u64,
-        attrs: Attrs,
+        what: Source,
         to: &LocalPath,
         replace: bool,
         job: &JobCtl,
@@ -234,36 +241,52 @@ impl WindowsFileOps {
             }
             progress(bytes)
         };
-        copy(from, size, attrs, to, replace, &mut step)
+        copy(from, what, to, replace, &mut step)
     }
 }
 
-fn size_and_attributes(path: &LocalPath) -> Result<(u64, Attrs)> {
-    let path = path.to_win32();
-    let mut about = WIN32_FILE_ATTRIBUTE_DATA::default();
-    // SAFETY: `path` ends with a zero, and the structure is the one of this level.
-    unsafe {
-        GetFileAttributesExW(
-            pcwstr(&path),
-            GetFileExInfoStandard,
-            (&raw mut about).cast(),
-        )
+/// What matters about a file that is copied.
+#[derive(Clone, Copy)]
+struct Source {
+    size: u64,
+    attrs: Attrs,
+    modified: Time,
+}
+
+impl Source {
+    fn ask(path: &LocalPath) -> Result<Self> {
+        let path = path.to_win32();
+        let mut about = WIN32_FILE_ATTRIBUTE_DATA::default();
+        // SAFETY: `path` ends with a zero, and the structure is the one of this level.
+        unsafe {
+            GetFileAttributesExW(
+                pcwstr(&path),
+                GetFileExInfoStandard,
+                (&raw mut about).cast(),
+            )
+        }
+        .map_err(error)?;
+        let date = about.ftLastWriteTime;
+        let date = (date.dwHighDateTime as u64) << 32 | date.dwLowDateTime as u64;
+        Ok(Self {
+            size: (about.nFileSizeHigh as u64) << 32 | about.nFileSizeLow as u64,
+            attrs: Attrs::from_windows(about.dwFileAttributes, 0),
+            modified: Time::from_filetime(date as i64),
+        })
     }
-    .map_err(error)?;
-    let size = (about.nFileSizeHigh as u64) << 32 | about.nFileSizeLow as u64;
-    Ok((size, Attrs::from_windows(about.dwFileAttributes, 0)))
 }
 
 /// Partial files that could not be deleted because their disk or server was gone. They go as soon as something else has
 /// been copied to where they are.
-static LEFT_BEHIND: Mutex<Vec<LocalPath>> = Mutex::new(Vec::new());
+static LEFT_BEHIND: Mutex<Vec<(LocalPath, Note)>> = Mutex::new(Vec::new());
 
-fn drop_partial(partial: &LocalPath) {
+fn drop_partial(partial: &LocalPath, note: Note) {
     if let Err(e) = delete(partial, true)
         && e.kind() != ErrorKind::NotFound
     {
         log::warn!("a partial file stays behind for now: {e}");
-        LEFT_BEHIND.lock().push(partial.clone());
+        // Still written down there, so the next start of Bex finds it if this one doesn't get to it.
+        LEFT_BEHIND.lock().push((partial.clone(), note));
     }
 }
 
@@ -274,20 +297,26 @@ fn drop_left_behind(beside: &LocalPath) {
             return;
         }
         let folder = beside.parent();
-        left.extract_if(.., |partial| partial.parent() == folder)
+        left.extract_if(.., |(partial, _)| partial.parent() == folder)
             .collect()
     };
-    ours.iter().for_each(drop_partial);
+    for (partial, note) in ours {
+        drop_partial(&partial, note);
+    }
 }
 
 fn copy(
     from: &LocalPath,
-    size: u64,
-    attrs: Attrs,
+    what: Source,
     to: &LocalPath,
     replace: bool,
     step: OnProgress<'_>,
 ) -> Result<()> {
+    let Source {
+        size,
+        attrs,
+        modified,
+    } = what;
     let mut flags = COPY_FILE_FAIL_IF_EXISTS;
     let kinds = [from, to].map(|p| places::drive_kind(&p.root()));
     let remote = kinds.contains(&DriveKind::Network);
@@ -301,10 +330,16 @@ fn copy(
         flags |= COPY_FILE_ENABLE_SPARSE_COPY;
     }
     if !replace && size < SMALL {
+        let note = Note::own_name(to, size, modified);
         match copy_file_2(from, to, flags, Under::OwnName, step) {
             Err(Failed::NotThisWay) => {} // then the longer one
-            Err(Failed::With(e)) => return Err(too_large(e, size, to)),
-            Ok(()) => return Ok(()),
+            Err(Failed::With(e)) => {
+                if e.kind() == ErrorKind::Offline {
+                    note.leave();
+                }
+                return Err(too_large(e, size, to));
+            }
+            Ok(_) => return Ok(()),
         }
     }
     // Find out now what would stop the last step, and not after 20 GB.
@@ -314,13 +349,19 @@ fn copy(
         return Err(Error::from_windows(ERROR_FILE_EXISTS.0));
     }
     let partial = partial_of(to)?;
-    match copy_file_2(from, &partial, flags, Under::Partial, step) {
-        Ok(()) => {}
+    let note = Note::partial(&partial, size, modified);
+    // A server gets the last of the content when the file is closed, and only then may it have its name.
+    let under = match kinds[1] {
+        DriveKind::Network => Under::Partial,
+        _ => Under::PartialHeld,
+    };
+    let held = match copy_file_2(from, &partial, flags, under, step) {
+        Ok(held) => held,
         // The person may add files to this folder and not touch them again, which some shares are for. There is nothing
         // to replace then, and renaming would fail.
         Err(Failed::NotThisWay) => {
             return match copy_file_2(from, to, flags, Under::OwnName, step) {
-                Ok(()) => Ok(()),
+                Ok(_) => Ok(()),
                 Err(Failed::With(e)) => Err(too_large(e, size, to)),
                 Err(Failed::NotThisWay) => Err(Error::from_windows(ERROR_ACCESS_DENIED.0)),
             };
@@ -328,14 +369,80 @@ fn copy(
         Err(Failed::With(e)) => {
             // Windows has deleted it already, unless it couldn't reach it any more. Trying now would only take time.
             if e.kind() == ErrorKind::Offline {
-                LEFT_BEHIND.lock().push(partial);
+                LEFT_BEHIND.lock().push((partial, note));
             }
             return Err(too_large(e, size, to));
         }
+    };
+    if let Err(e) = give_name(held, &partial, to, replace) {
+        drop_partial(&partial, note);
+        return Err(e);
     }
-    rename(&partial, to, replace).inspect_err(|_| drop_partial(&partial))?;
+    drop(note);
     drop_left_behind(to);
     Ok(())
+}
+
+/// The last step. While the file is `held` it is doomed, and it takes two calls right after each other to spare it and to
+/// give it its name. By path, Windows opens the file once more in between and asks what it is, which is long enough to
+/// be ended in the middle: that left four files for each time Bex was killed while it replaced small ones.
+fn give_name(
+    held: Option<OwnedHandle>,
+    partial: &LocalPath,
+    to: &LocalPath,
+    replace: bool,
+) -> Result<()> {
+    if let Some(file) = held {
+        spare(HANDLE(file.as_raw_handle()))?;
+        match rename_open(&file, to, replace) {
+            Ok(()) => return Ok(()),
+            // `rename` finds out why, and can replace a file that somebody reads.
+            Err(e) => log::debug!("not by its handle: {e}"),
+        }
+    }
+    rename(partial, to, replace)
+}
+
+/// Whether it is on a server, also when a link on this PC led there.
+fn is_remote(file: &OwnedHandle) -> bool {
+    // Larger than the structure, which has grown. Only servers have an answer.
+    let mut about = [0u64; 32];
+    // SAFETY: Windows is told the size of the buffer, and any byte is valid in it.
+    unsafe {
+        GetFileInformationByHandleEx(
+            HANDLE(file.as_raw_handle()),
+            FileRemoteProtocolInfo,
+            about.as_mut_ptr().cast(),
+            size_of_val(&about) as u32,
+        )
+    }
+    .is_ok()
+}
+
+/// Moves what is open, within its volume.
+fn rename_open(file: &OwnedHandle, to: &LocalPath, replace: bool) -> Result<()> {
+    let to = to.to_win32();
+    let name = &to[..to.len() - 1];
+    let start = offset_of!(FILE_RENAME_INFO, FileName);
+    let length = start + size_of_val(&to[..]);
+    // In eights, because the structure has a pointer in it.
+    let mut info = vec![0u64; length.div_ceil(8)];
+    let at: *mut FILE_RENAME_INFO = info.as_mut_ptr().cast();
+    // SAFETY: there is room for the structure and the whole name behind it, at the right alignment, and nothing else
+    // refers to it. Windows only reads.
+    unsafe {
+        (*at).Anonymous.ReplaceIfExists = replace;
+        (*at).FileNameLength = size_of_val(name) as u32;
+        let text = info.as_mut_ptr().cast::<u8>().add(start).cast::<u16>();
+        std::ptr::copy_nonoverlapping(name.as_ptr(), text, name.len());
+        SetFileInformationByHandle(
+            HANDLE(file.as_raw_handle()),
+            FileRenameInfo,
+            info.as_ptr().cast(),
+            length as u32,
+        )
+    }
+    .map_err(error)
 }
 
 struct Volume {
@@ -414,6 +521,9 @@ enum Under {
     OwnName,
     /// One that says that it isn't complete. So it has to be possible to rename it.
     Partial,
+    /// The same, and the file stays open and doomed when Windows has finished with it. Whoever gets the handle has to
+    /// [`spare`] it.
+    PartialHeld,
 }
 
 enum Failed {
@@ -426,7 +536,7 @@ enum Failed {
 ///
 /// Windows closes it when Bex is killed, and a server does when the connection is lost. So half a file never stays, and
 /// nobody can open it before it is complete. Fails on disks and servers that don't know it.
-fn doom(file: HANDLE) -> Result<()> {
+pub fn doom(file: HANDLE) -> Result<()> {
     let flags = FILE_DISPOSITION_FLAG_DELETE.0 | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE.0;
     let info = FILE_DISPOSITION_INFO_EX {
         Flags: FILE_DISPOSITION_INFO_EX_FLAGS(flags),
@@ -438,7 +548,7 @@ fn doom(file: HANDLE) -> Result<()> {
     })
 }
 
-fn spare(file: HANDLE) -> Result<()> {
+pub fn spare(file: HANDLE) -> Result<()> {
     let info = FILE_DISPOSITION_INFO { DeleteFile: false };
     set_raw(file, FileDispositionInfo, &info)
 }
@@ -451,14 +561,31 @@ struct Callback<'a> {
     under: Under,
     /// The new file while it is doomed. Its handle is open for as long as Windows copies.
     doomed: Option<HANDLE>,
+    /// A second handle to it, which outlives the copy.
+    held: Option<OwnedHandle>,
+    /// Whether the content is complete.
+    ended: bool,
     failed: Option<Failed>,
     stopped: bool,
 }
 
 impl Callback<'_> {
-    /// The new file is there, and empty.
-    fn begin(&mut self, file: HANDLE) -> Result<(), Failed> {
-        if self.under == Under::Partial
+    /// The new file is there, and empty. `more` than its content will be copied: other streams.
+    fn begin(&mut self, file: HANDLE, more: bool) -> Result<(), Failed> {
+        if self.under == Under::PartialHeld {
+            // Other streams can't be opened while it is doomed.
+            // SAFETY: Windows has this handle open during the call.
+            let own = unsafe { BorrowedHandle::borrow_raw(file.0) }.try_clone_to_owned();
+            if let Ok(own) = own
+                && !more
+                && !is_remote(&own)
+                && doom(file).is_ok()
+            {
+                self.held = Some(own);
+                return Ok(());
+            }
+        }
+        if self.under != Under::OwnName
             && open(self.to, DELETE.0, FILE_FLAG_OPEN_REPARSE_POINT)
                 .is_err_and(|e| e.kind() == ErrorKind::AccessDenied)
         {
@@ -477,6 +604,7 @@ impl Callback<'_> {
         if self.stopped {
             return Ok(());
         }
+        self.ended = true;
         self.doomed
             .take()
             .map_or(Ok(()), spare)
@@ -506,7 +634,7 @@ fn copy_file_2(
     flags: COPYFILE_FLAGS,
     under: Under,
     step: OnProgress<'_>,
-) -> Result<(), Failed> {
+) -> Result<Option<OwnedHandle>, Failed> {
     /// Windows calls this on the thread that copies, before the first chunk, after each, and between streams.
     unsafe extern "system" fn told(
         message: *const COPYFILE2_MESSAGE,
@@ -524,7 +652,8 @@ fn copy_file_2(
                 if started.dwStreamNumber != 1 {
                     return COPYFILE2_PROGRESS_CONTINUE;
                 }
-                return callback.go_on_if(|this| this.begin(started.hDestinationFile));
+                let (all, own) = (started.uliTotalFileSize, started.uliStreamSize);
+                return callback.go_on_if(|this| this.begin(started.hDestinationFile, all != own));
             }
             COPYFILE2_CALLBACK_STREAM_FINISHED => return callback.go_on_if(Callback::end),
             COPYFILE2_CALLBACK_ERROR => {
@@ -551,10 +680,12 @@ fn copy_file_2(
         to,
         under,
         doomed: None,
+        held: None,
+        ended: false,
         failed: None,
         stopped: false,
     };
-    let target = to;
+    let (source, target) = (from, to);
     let (from, to) = (from.to_win32(), to.to_win32());
     let context = &raw mut callback;
     let copy = |flags| {
@@ -583,6 +714,15 @@ fn copy_file_2(
     if let Some(failed) = callback.failed {
         return Err(failed);
     }
+    if let Err(e) = &result
+        && callback.ended
+        && WIN32_ERROR::from_error(e) == Some(ERROR_ACCESS_DENIED)
+        && callback.held.take().is_some()
+    {
+        // Another stream that is empty, so that the sizes didn't tell, and it can't be opened in a doomed file. That is
+        // gone by now, and the next one takes the longer way.
+        return copy_file_2(source, target, flags, Under::Partial, callback.step);
+    }
     let result = match result.map_err(error) {
         // It would be gone by now.
         Ok(()) if callback.doomed.is_some() => Err(Error::other("Windows didn't finish the copy")),
@@ -605,7 +745,7 @@ fn copy_file_2(
             return Err(Failed::With(Error::from_windows(ERROR_SHARING_VIOLATION.0)));
         }
     }
-    result.map_err(Failed::With)
+    result.map(|()| callback.held).map_err(Failed::With)
 }
 
 /// Moves within a volume. Tells "no permission" from "in use", for which Windows has one code here.
@@ -710,7 +850,7 @@ pub fn delete(path: &LocalPath, also_read_only: bool) -> Result<()> {
 }
 
 /// Deletes what is open. `path` is where it is.
-fn delete_open(file: &OwnedHandle, path: &LocalPath, also_read_only: bool) -> Result<()> {
+pub fn delete_open(file: &OwnedHandle, path: &LocalPath, also_read_only: bool) -> Result<()> {
     // POSIX: the name is gone at once, even if somebody still reads the file. Without it, the folder around it could
     // not be deleted until they stop.
     let mut flags = FILE_DISPOSITION_FLAG_DELETE.0 | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS.0;
@@ -1008,6 +1148,7 @@ pub struct FileSink {
     to: LocalPath,
     replace: bool,
     modified: Option<Time>,
+    note: Option<Note>,
 }
 
 impl FileSink {
@@ -1019,6 +1160,8 @@ impl FileSink {
             return Err(Error::from_windows(ERROR_FILE_EXISTS.0));
         }
         let partial = partial_of(to)?;
+        let modified = options.modified.unwrap_or(Time::UNKNOWN);
+        let note = Note::partial(&partial, options.size_hint.unwrap_or(0), modified);
         let file = File::options()
             .access_mode(GENERIC_WRITE.0 | DELETE.0)
             .create_new(true)
@@ -1031,6 +1174,7 @@ impl FileSink {
             to: to.clone(),
             replace: options.replace,
             modified: options.modified,
+            note: Some(note),
         };
         // Reserves the room, so that a full disk is noticed now. Not worth a call for small files.
         if let (Some(size), Some(file)) = (options.size_hint, &sink.file)
@@ -1070,12 +1214,25 @@ impl Sink for FileSink {
         if let Some(time) = self.modified.and_then(Time::to_system_time) {
             self.file()?.set_modified(time)?;
         }
-        if self.doomed {
-            spare(HANDLE(self.file()?.as_raw_handle()))?;
-            self.doomed = false;
+        let about = self.file()?.metadata()?;
+        if let Some(note) = &self.note {
+            note.complete(&self.partial, about.len(), Time::from(about.modified()?));
         }
-        self.file = None; // closes it: an open file can't be renamed
-        rename(&self.partial, &self.to, self.replace)?;
+        let file = self.file.take().map(OwnedHandle::from);
+        let is_here = file.as_ref().is_some_and(|file| !is_remote(file));
+        let held = if self.doomed && is_here {
+            file
+        } else {
+            if self.doomed
+                && let Some(file) = &file
+            {
+                spare(HANDLE(file.as_raw_handle()))?;
+            }
+            None // closes it, for a server has everything only then
+        };
+        self.doomed = false;
+        give_name(held, &self.partial, &self.to, self.replace)?;
+        self.note = None;
         drop_left_behind(&self.to);
         self.partial = self.to.clone(); // nothing left to clean up
         Ok(())
@@ -1085,8 +1242,11 @@ impl Sink for FileSink {
 impl Drop for FileSink {
     fn drop(&mut self) {
         self.file = None;
-        if self.partial != self.to && !self.doomed {
-            drop_partial(&self.partial);
+        if self.partial != self.to
+            && !self.doomed
+            && let Some(note) = self.note.take()
+        {
+            drop_partial(&self.partial, note);
         }
     }
 }
@@ -1249,6 +1409,57 @@ mod tests {
             }
             delete(&from, true).unwrap();
         }
+    }
+
+    /// The new file is held open to its last step, in which other streams can't be opened.
+    #[test]
+    fn replacing_keeps_streams_date_and_attributes() {
+        let t = Temp::new();
+        for (name, stream) in [("none", None), ("some", Some("x")), ("empty", Some(""))] {
+            let (from, to) = (
+                t.file(name, "new"),
+                t.file(&format!("{name} to"), "old one"),
+            );
+            if let Some(content) = stream {
+                fs::write(format!("{}:more", from.to_path_buf().display()), content).unwrap();
+            }
+            set_date(&from, 1_000_000_000);
+            set_read_only(&from, true).unwrap();
+            copy_of(&from, &to, true).unwrap();
+            assert_eq!(text(&to).as_deref(), Some("new"));
+            let (one, other) = (entry(&from), entry(&to));
+            assert_eq!(
+                (one.modified, one.attrs),
+                (other.modified, other.attrs),
+                "{name}"
+            );
+            if let Some(content) = stream {
+                let more = format!("{}:more", to.to_path_buf().display());
+                assert_eq!(fs::read_to_string(more).unwrap(), content);
+            }
+            // Now it is read-only, and stays.
+            assert!(copy_of(&from, &to, true).is_err());
+        }
+        assert_eq!(names(&t).len(), 6, "no partial file: {:?}", names(&t));
+        for name in names(&t) {
+            set_read_only(&t.at(&name), false).unwrap();
+        }
+    }
+
+    /// Somebody reads the old file and lets others delete it.
+    #[test]
+    fn a_file_that_is_read_can_be_replaced_as_before() {
+        let t = Temp::new();
+        let (from, to) = (t.file("a", "new"), t.file("b", "old"));
+        let reader = File::open(to.to_path_buf()).unwrap();
+        let replaced = copy_of(&from, &to, true);
+        drop(reader);
+        assert_eq!(names(&t), ["a", "b"]);
+        let now = text(&to);
+        assert_eq!(
+            now.as_deref(),
+            Some(if replaced.is_ok() { "new" } else { "old" })
+        );
     }
 
     /// While it is copied nobody can open it, and cancelling leaves nothing.
