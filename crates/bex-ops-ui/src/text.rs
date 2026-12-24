@@ -237,7 +237,9 @@ pub(crate) fn title(about: &About, what: &str, phase: &Phase, outcome: Option<&O
     } else {
         ""
     };
-    if failed {
+    // Of an archive that is damaged in one place everything else has come out.
+    let some = about.kind == JobKind::Extract && outcome.is_some_and(|outcome| outcome.items > 0);
+    if failed && !some {
         let what = match about.items {
             0 | 1 => what,
             _ => "everything",
@@ -321,6 +323,9 @@ pub(crate) fn notice(
             words,
         ));
     }
+    if let Some(text) = damaged(about, outcome, words) {
+        return Some(text);
+    }
     if outcome.problem_count > 0 {
         return Some(match outcome.problem_count {
             1 => outcome.problems.first().map_or_else(
@@ -365,6 +370,27 @@ pub(crate) fn notice(
     Some(match outcome.skipped {
         0 => format!("{done}{limits}"),
         skipped => format!("{done}, skipped {}{limits}", words.number(skipped)),
+    })
+}
+
+/// "“logs.zip” is damaged. 212 of 230 files could be extracted." `None` if anything else was wrong.
+fn damaged(about: &About, outcome: &Outcome, words: &Words) -> Option<String> {
+    /// What `bex-archive` says of an archive, or a file in one, that doesn't hold what it should: Windows' own number.
+    const FILE_CORRUPT: u32 = 1392;
+    let all = !outcome.problems.is_empty()
+        && (outcome.problems.iter()).all(|problem| problem.error.code() == Some(FILE_CORRUPT));
+    if (about.kind, about.direction) != (JobKind::Extract, Direction::Forward) || !all {
+        return None;
+    }
+    let archive = quoted(about.first.as_ref()?);
+    let files = outcome.items + outcome.problem_count as u64;
+    Some(match outcome.items {
+        0 => format!("{archive} is damaged. Nothing could be extracted."),
+        done => format!(
+            "{archive} is damaged. {} of {} could be extracted.",
+            words.number(done),
+            counted(files, "file", "files", words)
+        ),
     })
 }
 
@@ -1036,6 +1062,60 @@ mod tests {
             ..Outcome::default()
         };
         assert_eq!(notice(&moved, &skipped).as_deref(), Some("Skipped 3 items"));
+    }
+
+    #[test]
+    fn a_damaged_archive_says_how_much_came_out() {
+        let words = words();
+        let extract = About {
+            first: Some(at(r"C:\in\logs.zip")),
+            ..about(JobKind::Extract, 1, Some(r"C:\in"))
+        };
+        let damaged = |good: u64, bad: usize| {
+            let mut file = wrong(ProblemKind::Other);
+            file.error = Error::other("the checksum is wrong").with_code(1392);
+            Outcome {
+                problems: vec![file; bad],
+                problem_count: bad,
+                skipped: bad as u64,
+                ..done(good, 0)
+            }
+        };
+        let says = |outcome: &Outcome| {
+            (
+                super::title(&extract, "logs.zip", &Phase::Finished, Some(outcome)),
+                notice(&extract, "logs.zip", 0, outcome, &words).expect("something"),
+            )
+        };
+        let expected = |title: &str, notice: &str| (title.to_owned(), notice.to_owned());
+        assert_eq!(
+            says(&damaged(212, 18)),
+            expected(
+                "Extracted logs.zip",
+                "“logs.zip” is damaged. 212 of 230 files could be extracted."
+            )
+        );
+        assert_eq!(
+            says(&damaged(1, 1)).1,
+            "“logs.zip” is damaged. 1 of 2 files could be extracted."
+        );
+        assert_eq!(
+            says(&damaged(0, 26)),
+            expected(
+                "Couldn't extract logs.zip",
+                "“logs.zip” is damaged. Nothing could be extracted."
+            )
+        );
+        let progress = Progress {
+            items_done: 212,
+            items_total: 230,
+            ..Progress::default()
+        };
+        let outcome = damaged(212, 18);
+        assert_eq!(
+            finished(&extract, 0, progress, Some(&outcome), &words),
+            "212 of 230 items extracted"
+        );
     }
 
     #[test]

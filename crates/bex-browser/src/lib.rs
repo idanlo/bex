@@ -42,6 +42,7 @@ mod icons;
 mod keys;
 mod list;
 mod listing;
+mod locked;
 mod messages;
 mod mouse;
 mod nav;

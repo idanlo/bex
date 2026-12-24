@@ -1009,6 +1009,12 @@ impl External {
         self.job.ask_and_wait(questions)
     }
 
+    /// Notes items that the person chose to leave out. They must not be in the totals yet.
+    pub fn skipped(&self, items: u64) {
+        self.job.ctl.stats.add_total(items, 0);
+        self.job.state.lock().skipped += items;
+    }
+
     /// Notes an item that could not be done.
     pub fn problem(&self, at: &Location, error: Error) {
         let kind = crate::ProblemKind::of(&error);

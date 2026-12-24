@@ -167,8 +167,11 @@ impl<'a> NameRef<'a> {
     }
 
     /// Whether the name looks like an archive Bex can browse as a folder. Looks at the name only.
+    ///
+    /// `.rar`, `.cab` and `.iso` are not here until `bex-archive` reads them: Windows opens those, and does so only if
+    /// Bex leaves them to it.
     pub fn is_archive(self) -> bool {
-        const ARCHIVES: [&[u8]; 14] = [
+        const ARCHIVES: [&[u8]; 11] = [
             b".zip",
             b".7z",
             b".tar",
@@ -180,9 +183,6 @@ impl<'a> NameRef<'a> {
             b".txz",
             b".tar.zst",
             b".tzst",
-            b".rar",
-            b".cab",
-            b".iso",
         ];
         ARCHIVES.iter().any(|ext| {
             self.0.len() > ext.len() && self.0[self.0.len() - ext.len()..].eq_ignore_ascii_case(ext)
@@ -412,6 +412,10 @@ mod tests {
         assert!(!NameRef::new(".zip").is_archive());
         assert!(!NameRef::new("a.zip.crdownload").is_archive());
         assert!(!NameRef::new("notes.gz").is_archive());
+        // Bex can't read these, so Windows gets them.
+        for theirs in ["setup.iso", "backup.rar", "driver.CAB"] {
+            assert!(!NameRef::new(theirs).is_archive());
+        }
     }
 
     #[test]

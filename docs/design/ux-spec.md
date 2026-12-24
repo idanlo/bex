@@ -584,25 +584,29 @@ Undo and redo cover move, copy, rename, new folder or file, delete to the Recycl
 
 ## 14. Archives
 
-- Reads ZIP, 7z, TAR with gzip, bzip2, xz or zstd, RAR, CAB and ISO. Creates ZIP, 7z and TAR.
+- Reads ZIP, 7z, TAR with gzip, bzip2, xz or zstd. Creates ZIP, 7z and TAR.
+- Until Bex reads RAR, CAB and ISO, they are files like any other: Enter hands them to Windows, which opens or mounts them, and there is no Extract.
 - **Enter** opens an archive like a folder, read-only. Files can be previewed, copied and dragged out. Opening a file inside extracts a read-only copy to a temporary folder.
 - **Extract here** puts the contents next to the archive, exactly as they are inside.
 - **Extract to “name\”** makes a folder with the archive's name. If the archive holds a single folder with that same name, there is no second level.
-- **Extract to…** asks for a folder, starting with the last one used. It has "Show files when finished", on by default.
+- **Extract to…** asks for a folder, starting with the one the archive is in. It has "Show files when finished", on by default.
 - The command bar's Extract button does Extract to “name\”. Its chevron has all three.
 - Afterwards the new folder is selected. With "Extract here", the new top-level items are.
 - Several archives: one operation each, all in one row of the flyout, "Extracting 4 archives".
 - **Compress to** starts at once, next to the items, named after the single item or the folder, and opens the name for editing. No dialog.
-- Progress, conflicts, problems and undo are the same as for copying. Extraction goes to a hidden temporary name first, so a cancelled one leaves nothing half-written.
+- Files that are copied in an archive with Ctrl+C can be pasted in Bex, not in other programs. Pasting extracts them.
+- A protected archive asks for its password when it is opened like a folder, and again when a file in it is opened if that was cancelled. The answer holds for the list, the preview and everything opened from it. While the names are protected too, the list says "“payroll.7z” is protected." with the button "Enter password…".
+- Progress, conflicts, problems and undo are the same as for copying, but for one starting choice: a newer file from an archive starts with "Keep both", because what it would replace is gone for good. Extraction goes to a hidden temporary name first, so a cancelled one leaves nothing half-written.
 
 | Case | Text |
 | --- | --- |
-| Encrypted | "“payroll.7z” is protected." Field "Password", buttons "Extract", "Cancel" |
+| Encrypted | "“payroll.7z” is protected." Field "Password", buttons "Extract", or "Open" when it was opened, and "Cancel" |
 | Wrong password | "That password doesn't open this archive." |
-| Damaged | "“logs.zip” is damaged. 212 of 230 files could be extracted." Button "Show problems" |
+| Damaged | "“logs.zip” is damaged. 212 of 230 files could be extracted." or "Nothing could be extracted." Button "Show problems" |
+| Damaged, when it is opened | "“logs.zip” is damaged or is not an archive." Button "Try again" |
 | Unsafe names | "3 files in “x.zip” tried to extract outside this folder and were skipped." |
 | Missing part | "Part 3 of “backup.7z” is missing. Put backup.7z.003 in the same folder and try again." |
-| Unsupported | "Bex can't open .ace archives." |
+| Unsupported | "Bex can't open RAR archives.", for one that is called .zip |
 
 Files extracted from an archive that came from the internet keep that mark.
 

@@ -387,7 +387,10 @@ fn item_menu(
     let in_archive = matches!(tab.read(cx).place(), Location::Archive { .. });
     let in_s3 = crate::commands::in_s3(scope, cx);
     let mut entries = Vec::new();
-    if !in_archive {
+    if in_archive {
+        entries.push(MenuEntry::IconRow(verbs(&["files.copy"], scope, cx)));
+        separator(&mut entries);
+    } else {
         let mut row = verbs(
             &[
                 "files.cut",

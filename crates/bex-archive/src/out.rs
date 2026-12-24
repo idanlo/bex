@@ -101,15 +101,14 @@ impl<'a> Out<'a> {
         if hopeless {
             return Err(self.stop(error));
         }
+        // Not counted as done: "212 of 230 files" is about the ones that came out.
         self.problems.lock().add(path(), Why::Failed(error));
-        self.ctl.stats.add_items(1);
         Ok(())
     }
 
     /// Notes a link or a device, which Bex doesn't create.
     pub fn left_out(&self, path: String) {
         self.problems.lock().add(path, Why::Link);
-        self.ctl.stats.add_items(1);
     }
 
     /// Reports the bytes that were read from the archive as progress, and not the ones that are written.
