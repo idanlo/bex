@@ -3,6 +3,7 @@
 #![allow(dead_code)] // each test program uses a part
 
 use std::{
+    collections::BTreeMap,
     io::{Read, Write},
     ops::{ControlFlow, Range},
     sync::{
@@ -40,14 +41,41 @@ pub struct Crowd {
     pub prompts: AtomicUsize,
     /// Called with the original when a copy of it is about to be made.
     pub before_copy: Mutex<Option<Box<Meanwhile>>>,
+    /// Called with the target when a file is complete there. An error is what the engine gets to hear.
+    pub after_copy: Mutex<Option<Box<Afterwards>>>,
+    /// The connection breaks when the first copy to a target that ends like this has made its file and written nothing.
+    pub breaks_at: Mutex<Option<&'static str>>,
 }
 
 pub type Meanwhile = dyn FnMut(&Location) + Send;
+/// Paths, and the content of those that are files.
+pub type Everything = Vec<(String, Option<Vec<u8>>)>;
+pub type Afterwards = dyn FnMut(&Location) -> Result<()> + Send;
 
 /// Only administrators may delete what is in here.
 pub const LOCKED: &str = r"C:\locked";
 
 impl Crowd {
+    /// The connection is lost right after the first file with this name was complete.
+    pub fn loses_the_answer(&self, name: &'static str) {
+        let mut times = 0;
+        *self.after_copy.lock().unwrap() = Some(Box::new(move |to| {
+            let is_it = to.to_string().ends_with(name);
+            times += usize::from(is_it);
+            match is_it && times == 1 {
+                true => Err(ErrorKind::Offline.into()),
+                false => Ok(()),
+            }
+        }));
+    }
+
+    fn arrived(&self, to: &Location) -> Result<()> {
+        match &mut *self.after_copy.lock().unwrap() {
+            Some(after) => after(to),
+            None => Ok(()),
+        }
+    }
+
     /// Small files, those from 1 MiB, and both together.
     pub fn most(&self) -> (usize, usize, usize) {
         let most = |of: &[AtomicUsize; 2]| of[1].load(Relaxed);
@@ -106,7 +134,8 @@ impl MemFast {
                 return Err(Error::cancelled());
             }
         }
-        sink.commit()
+        sink.commit()?;
+        self.1.arrived(to)
     }
 }
 
@@ -129,7 +158,8 @@ impl FastOps for MemFast {
         std::thread::sleep(Duration::from_micros(100)); // or none would meet another
         let renamed = self.0.rename(&local(from), &local(to), replace);
         now.fetch_sub(1, Relaxed);
-        renamed
+        renamed?;
+        self.1.arrived(&local(to))
     }
 
     fn copy(
@@ -145,6 +175,11 @@ impl FastOps for MemFast {
             meanwhile(&from);
         }
         let entry = self.0.stat(&from)?;
+        let breaks = |name: &mut &str| to.to_string().ends_with(*name);
+        if self.1.breaks_at.lock().unwrap().take_if(breaks).is_some() {
+            self.0.add_file(&to, "");
+            return Err(ErrorKind::Offline.into());
+        }
         self.1.during(entry.size, || {
             self.write(&from, &to, &entry, replace, job, progress)
         })
@@ -198,13 +233,29 @@ impl FastOps for MemFast {
         self.0.delete(&local(path))
     }
 
-    fn delete_original(&self, path: &LocalPath, known: &Entry, copy: &LocalPath) -> Result<()> {
+    /// `E:` is a stick with FAT32.
+    fn keeps_streams(&self, folder: &LocalPath) -> Result<bool> {
+        Ok(folder.drive_letter() != Some('E'))
+    }
+
+    fn has_streams(&self, path: &LocalPath) -> Result<bool> {
+        Ok(path.display().contains("streams"))
+    }
+
+    fn delete_original(
+        &self,
+        path: &LocalPath,
+        known: &Entry,
+        copy: &LocalPath,
+        _: &JobCtl,
+    ) -> Result<()> {
         let now = self.0.stat(&local(path))?;
         let is = |entry: &Entry| (entry.size, entry.modified);
         let copied = self.0.stat(&local(copy)).ok();
         if copied.is_none_or(|copied| is(&copied) != is(&now)) || is(&now) != is(known) {
             return Err(ErrorKind::Changed.into());
         }
+        self.0.edit(&local(copy), |new| new.created = now.created);
         self.delete(path)
     }
 
@@ -256,7 +307,11 @@ impl Backend for Cloud {
         if let Some(meanwhile) = &mut *self.1.before_copy.lock().unwrap() {
             meanwhile(at);
         }
-        self.0.open_write(at, options)
+        Ok(Box::new(Upload {
+            sink: self.0.open_write(at, options)?,
+            at: at.clone(),
+            crowd: self.1.clone(),
+        }))
     }
     fn create_dir(&self, at: &Location) -> Result<()> {
         self.above(at);
@@ -282,7 +337,30 @@ impl Backend for Cloud {
         progress: &mut dyn FnMut(u64) -> ControlFlow<()>,
     ) -> Result<()> {
         self.above(to);
-        self.0.copy_native(from, to, replace, cancel, progress)
+        self.0.copy_native(from, to, replace, cancel, progress)?;
+        self.1.arrived(to)
+    }
+}
+
+struct Upload<'a> {
+    sink: Box<dyn Sink + 'a>,
+    at: Location,
+    crowd: Arc<Crowd>,
+}
+
+impl Write for Upload<'_> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.sink.write(data)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.sink.flush()
+    }
+}
+
+impl Sink for Upload<'_> {
+    fn commit(self: Box<Self>) -> Result<()> {
+        self.sink.commit()?;
+        self.crowd.arrived(&self.at)
     }
 }
 
@@ -374,6 +452,7 @@ impl Lab {
         disk.add_dir(&at(r"C:\$Recycle.Bin"));
         disk.add_dir(&at(r"C:\out"));
         disk.add_dir(&at(r"D:\out"));
+        disk.add_dir(&at(r"E:\out"));
         cloud.add_dir(&at("s3://bucket/"));
         let backends = Backends::new();
         let crowd = Arc::<Crowd>::default();
@@ -431,6 +510,22 @@ impl Lab {
             .edit(&at(path), |e| e.modified = Time::from_unix(day * 86_400, 0));
     }
 
+    /// Makes everything as old as that, with a day more for each item.
+    pub fn created_long_ago(&self) {
+        for (day, path) in self.disk.tree().iter().enumerate() {
+            let created = Time::from_unix((1_000 + day as i64) * 86_400, 0);
+            self.disk.edit(&at(path), |e| e.created = created);
+        }
+    }
+
+    /// When every item outside the bin was created, by its path.
+    pub fn created(&self) -> BTreeMap<String, Time> {
+        let paths = self.everything().into_iter().map(|(path, _)| path);
+        paths
+            .map(|path| (path.clone(), self.disk.stat(&at(&path)).unwrap().created))
+            .collect()
+    }
+
     pub fn text(&self, path: &str) -> Option<String> {
         self.disk
             .content(&at(path))
@@ -438,7 +533,7 @@ impl Lab {
     }
 
     /// Every file with its content and every folder, without the bin.
-    pub fn everything(&self) -> Vec<(String, Option<Vec<u8>>)> {
+    pub fn everything(&self) -> Everything {
         self.disk
             .tree()
             .into_iter()
@@ -503,14 +598,14 @@ impl Lab {
 pub fn problem(question: &Question) -> Problem {
     match &question.ask {
         Ask::Problem(problem) => problem.clone(),
-        Ask::Conflict(_) => panic!("a conflict: {question:?}"),
+        _ => panic!("no problem: {question:?}"),
     }
 }
 
 pub fn conflict(question: &Question) -> Conflict {
     match &question.ask {
         Ask::Conflict(conflict) => conflict.clone(),
-        Ask::Problem(_) => panic!("a problem: {question:?}"),
+        _ => panic!("no conflict: {question:?}"),
     }
 }
 

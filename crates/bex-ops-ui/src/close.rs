@@ -2,10 +2,14 @@
 
 use std::time::Duration;
 
-use bex_workbench::{CloseDecision, register_close_guard};
-use gpui::App;
+use bex_workbench::{CloseDecision, OnWait, Workbench, register_close_guard};
+use gpui::{AnyWindowHandle, App, Context, Window};
 
-use crate::{model, text};
+use crate::{
+    flyout::OpenedBy,
+    model::{self, Operations},
+    status, text,
+};
 
 /// How long the program stays after its last window for copies to stop and to remove their half files.
 const STOPPING: Duration = Duration::from_secs(5);
@@ -15,25 +19,29 @@ pub(crate) fn init(cx: &mut App) {
     register_close_guard(
         0,
         |_, _, cx| {
-            let running =
-                model::get(cx).map_or(0, |operations| operations.read(cx).all_unfinished());
+            let Some(operations) = model::get(cx) else {
+                return CloseDecision::Close;
+            };
+            let running = operations.update(cx, |operations, _| {
+                // It is asked again, so the answer of last time is over.
+                operations.closing = None;
+                operations.all_unfinished()
+            });
             if running == 0 || cx.windows().len() > 1 {
                 return CloseDecision::Close;
             }
-            CloseDecision::Ask {
-                title: format!(
-                    "{} {} still running.",
-                    text::operations(running),
-                    if running == 1 { "is" } else { "are" }
-                )
-                .into(),
-                message: "What is done so far stays as it is. The rest is not done.".into(),
-                confirm: if running == 1 {
-                    "Cancel it and close"
-                } else {
-                    "Cancel them and close"
-                }
-                .into(),
+            let (are, them) = match running {
+                1 => ("is", "it"),
+                _ => ("are", "them"),
+            };
+            CloseDecision::AskOrWait {
+                title: format!("{} {are} still running.", text::operations(running)).into(),
+                message: format!("If you cancel {them}, what is done so far stays as it is.")
+                    .into(),
+                wait: "Finish, then close".into(),
+                on_wait: OnWait(finish_then_close),
+                confirm: format!("Cancel {them} and close").into(),
+                stay: "Keep Bex open".into(),
             }
         },
         cx,
@@ -49,4 +57,44 @@ pub(crate) fn init(cx: &mut App) {
         }
     })
     .detach();
+}
+
+fn finish_then_close(window: &mut Window, cx: &mut App) {
+    let Some(operations) = model::get(cx) else {
+        return;
+    };
+    let id = window.window_handle().window_id();
+    operations.update(cx, |operations, cx| {
+        operations.closing = Some(id);
+        // The last one can have ended while the question was on the screen.
+        operations.close_when_done(false, cx);
+        cx.notify();
+    });
+    // One that waits for an answer would wait for ever unseen.
+    status::show_flyout(OpenedBy::Answer, window, cx);
+}
+
+impl Operations {
+    /// Closes the window that waits for it, once nothing runs any more. After a failure it stays open: nobody would ever
+    /// know.
+    pub(crate) fn close_when_done(&mut self, failed: bool, cx: &mut Context<Self>) {
+        if failed {
+            self.closing = None;
+        }
+        if self.all_unfinished() > 0 {
+            return;
+        }
+        let closing = self.closing.take();
+        let windows: Vec<AnyWindowHandle> = cx.windows();
+        let window = windows
+            .into_iter()
+            .find(|window| Some(window.window_id()) == closing);
+        if let Some(window) = window {
+            cx.defer(move |cx| {
+                window
+                    .update(cx, |_, window, cx| Workbench::close_window(window, cx))
+                    .ok();
+            });
+        }
+    }
 }

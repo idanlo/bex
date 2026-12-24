@@ -522,7 +522,9 @@ Titles: "Copying 214 items to P:\releases", "Moving…", "Deleting…", "Extract
 
 The taskbar button shows the combined progress, red when something failed, yellow when something waits.
 
-Closing the last window while something runs asks: "2 operations are still running." with "Finish, then close", "Cancel them and close" and "Keep Bex open".
+Closing the last window while something runs asks: "2 operations are still running. If you cancel them, what is done so far stays as it is." with "Finish, then close", "Cancel them and close" and "Keep Bex open". After the first one the status bar says "Bex closes when this is done." with "Keep Bex open", and the flyout opens. If one of them fails, Bex stays open.
+
+**When a question comes by itself.** Within 5 seconds of starting or answering the operation, its dialog opens. Later, and whenever the keyboard is in a text field or a terminal, only the flyout opens, without taking the keyboard. A dialog that came by itself ignores keys until none was pressed for half a second. After "Decide later" the operation asks nothing by itself any more until the person answers one of its questions.
 
 ### Conflicts
 
@@ -541,7 +543,7 @@ Files without a conflict are copied first. Then one dialog asks about the rest.
 
 - Delete moves to the Recycle Bin without asking, unless the setting says to: "Move 12 items to the Recycle Bin?" with "Move to Recycle Bin" and "Cancel".
 - Shift+Delete always asks. One item: "Delete “report.pdf” permanently? You can't undo this." Several: "Delete 12 items (148 MB) permanently? You can't undo this." Buttons "Delete permanently" and "Cancel". Focus starts on Cancel.
-- Where there is no Recycle Bin: "“old.bak” is on a network drive, which has no Recycle Bin. Delete it permanently?"
+- Where there is no Recycle Bin, one question for all of them: "Delete 12 items permanently? They're on a network drive, which has no Recycle Bin. You can't undo this." Other reasons: "It's on a drive that has no Recycle Bin." "It's too large for the Recycle Bin." "It's in S3, which has no Recycle Bin." and, for several reasons, "The Recycle Bin can't take them." Same buttons, and focus starts on Cancel. What the Recycle Bin does take goes there without waiting for the answer.
 
 ### Problems
 
@@ -557,12 +559,22 @@ The rest of the operation goes on. Problems are collected in one list with "Try 
 | Connection lost | "Lost the connection to \\files01. 812 of 1,914 items were copied." | Resume, Stop |
 | Name not allowed | "“aux.txt” isn't a name Windows allows." | Rename, Skip |
 | Read-only | "“plan.docx” is read-only." | Change it anyway, Skip |
+| Into itself | "“team” can't go into itself." If it is the same folder under another name: "“a.txt” is in that folder already." | Skip |
+| Moving would lose data (alternate streams, to FAT, exFAT or S3) | "“plan.docx” has additional data that USB (E:) can't hold. If you move it there, that data is lost." | Move it anyway, Skip |
 | Unknown | "Couldn't copy “x.bin”. Windows says: *system text* (0x80070570)." | Try again, Skip |
+
+What needs an administrator is asked once for all of it, with one prompt from Windows, and the text names the folder when that is what is protected: "You need administrator permission to change “tools”."
 
 ### Undo
 
 Undo and redo cover move, copy, rename, new folder or file, delete to the Recycle Bin, extract and compress. Fifty steps, shared by all windows, until Bex closes. Undoing a copy or an extract moves the new files to the Recycle Bin. If something changed since, Bex says so and does nothing:
 "Can't undo the move. “report.pdf” has changed since." Permanent deletes and everything in S3 can't be undone, and say so before they happen.
+
+- Pressing Undo several times undoes one after the other. If one of them doesn't work, those after it are not tried.
+- A copy that replaced another file stays, because the other one is gone. That is said at once: "Copied 5 items. Undo won't bring back the 3 files it replaced." and afterwards: "Undid copy of 5 items, except 3 that replaced other files". What was moved goes back in any case: "Undid move of 5 items. The 3 files it replaced can't be brought back." For a delete: "Deleted 5 items. Undo won't bring back the one that was deleted permanently."
+- When it doesn't work now but may later, it can be tried again: "Can't undo the move. Bex can't reach \\files01."
+- "Can't undo the delete. “report.pdf” isn't in the Recycle Bin any more."
+- Undoing a copy where there is no Recycle Bin asks first: "Delete 3 items permanently? Undoing the copy removes them. They're on a network drive, which has no Recycle Bin. You can't undo this."
 
 ## 14. Archives
 

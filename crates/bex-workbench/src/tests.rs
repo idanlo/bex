@@ -1944,6 +1944,33 @@ fn a_window_asks_its_tabs_and_then_the_other_crates(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_window_can_wait_for_what_runs_in_it(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::with(&["a"], cx, |cx| {
+        register_close_guard(
+            0,
+            |_, _, _| CloseDecision::AskOrWait {
+                title: "2 operations are still running.".into(),
+                message: "What is done stays.".into(),
+                wait: "Finish, then close".into(),
+                on_wait: OnWait(|window, _| window.set_window_title("waits")),
+                confirm: "Cancel them and close".into(),
+                stay: "Keep Bex open".into(),
+            },
+            cx,
+        );
+    });
+    let title = |fixture: &mut Fixture| fixture.cx.window_title();
+    fixture.keys("ctrl-w escape");
+    assert!(fixture.window_exists());
+    assert_ne!(title(&mut fixture).as_deref(), Some("waits"));
+    fixture.keys("ctrl-w enter");
+    assert!(fixture.window_exists(), "not yet");
+    assert_eq!(title(&mut fixture).as_deref(), Some("waits"));
+    fixture.keys("ctrl-w tab enter");
+    assert!(!fixture.window_exists());
+}
+
+#[gpui::test]
 fn a_program_that_ends_in_the_last_tab_closes_the_window(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["busy"], cx);
     fixture
