@@ -165,7 +165,7 @@ impl Namer {
 }
 
 /// What the shell would find on the disk.
-#[implement(IFileSystemBindData)]
+#[implement(IFileSystemBindData, Agile = false)]
 #[derive(Default)]
 struct Known(Cell<WIN32_FIND_DATAW>);
 
