@@ -939,15 +939,20 @@ fn leftovers_of_a_crash_are_removed() {
     assert_eq!(bench.files("out").len(), 5);
 }
 
+/// Only Windows keeps marks. Which archives have one and which files get it is tested in `zone.rs`, everywhere.
+#[cfg(windows)]
 #[test]
 fn the_mark_of_the_web() {
+    use bex_platform::ZoneMark;
+
     let bench = Bench::new();
     let file = bench.archive(
         "a.zip",
         &zip_of(&[("setup.exe", vec![1]), ("photo.jpg", vec![2])]),
     );
-    let mark = b"[ZoneTransfer]\r\nZoneId=3\r\n".to_vec();
-    fs::write(bench.temp.path().join("a.zip:Zone.Identifier"), &mark).unwrap();
+    let mark = ZoneMark::internet();
+    let path = |name: &str| LocalPath::from_path(&bench.temp.path().join(name)).unwrap();
+    mark.write(&path("a.zip")).unwrap();
     for (zone, marked) in [
         (ZonePolicy::None, &[][..]),
         (ZonePolicy::Risky, &["setup.exe"]),
@@ -958,24 +963,13 @@ fn the_mark_of_the_web() {
             ..ExtractOptions::default()
         };
         let summary = bench
-            .extract_with(
-                &file,
-                &options,
-                &Answers {
-                    conflicts: Some(Resolution::Replace),
-                    ..Default::default()
-                },
-                &JobCtl::new(),
-            )
+            .extract_with(&file, &options, &Answers::default(), &JobCtl::new())
             .unwrap();
         assert_eq!(summary.problems, []);
         for name in ["setup.exe", "photo.jpg"] {
-            let stream = bench
-                .temp
-                .path()
-                .join(format!("out/a/{name}:Zone.Identifier"));
             let expected = marked.contains(&name).then_some(&mark);
-            assert_eq!(fs::read(&stream).ok().as_ref(), expected, "{zone:?} {name}");
+            let found = ZoneMark::read(&path(&format!("out/a/{name}"))).unwrap();
+            assert_eq!(found.as_ref(), expected, "{zone:?} {name}");
         }
         fs::remove_dir_all(bench.temp.path().join("out/a")).unwrap();
     }
