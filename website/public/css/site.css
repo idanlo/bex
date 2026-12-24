@@ -1,5 +1,4 @@
-/* The colours are the icon's: plum, rose and coral are its three tabs, ink is its shadow made darker.
-   Coral means "in front": the open tab and the bars of Bex. */
+/* See website/DESIGN.md. Comments here are short: a phone loads them too. */
 @font-face {
   font-family: "Bex Page Sans";
   src: url("../fonts/bex-page-sans.woff2") format("woff2");
@@ -16,16 +15,17 @@
   --rose: #d03772;
   --coral: #ff7b63;
   --on-ink-soft: #dcbdd2;
-  --edge: #c79dba;        /* the outline of a key and of a picture */
-  /* The app's own grey while a picture loads. It stays clear of the round corners. */
+  --edge: #c79dba;
+  /* While a picture loads. Clear of the round corners. */
   --loading: linear-gradient(#f3f3f3, #f3f3f3) center / calc(100% - 8px) calc(100% - 8px) no-repeat;
 
-  /* The bars. File Explorer is the icon's plum, made light enough for the dark ground. */
   --orchid: #cf79b6;
   --orchid-faint: #a44588;
   --coral-faint: #b04a4c;
 
   --gutter: clamp(16px, 4vw, 56px);
+  /* Clear of the notch. */
+  --side: max(var(--gutter), env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
   --room: clamp(72px, 9vw, 124px);
   --ease: cubic-bezier(.16, 1, .3, 1);
   color-scheme: light;
@@ -52,10 +52,9 @@ h2 {
 }
 p { text-wrap: pretty; }
 a { color: inherit; text-underline-offset: .25em; text-decoration-thickness: 1px; }
-a:hover { text-decoration-thickness: 2px; }
 :focus-visible { outline: 3px solid var(--rose); outline-offset: 3px; border-radius: 4px; }
 
-.wrap { width: min(1300px, 100% - 2 * var(--gutter)); margin-inline: auto; }
+.wrap { width: min(1300px, 100% - 2 * var(--side)); margin-inline: auto; }
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 .button {
@@ -69,10 +68,8 @@ a:hover { text-decoration-thickness: 2px; }
   text-decoration: none;
   transition: background-color .15s;
 }
-.button:hover { background: var(--plum); }
 .button:active { background: var(--rose); }
 
-/* Name and download */
 .top {
   display: flex;
   justify-content: space-between;
@@ -101,21 +98,19 @@ h1 img { width: .92em; }
   letter-spacing: -.015em;
 }
 .get { width: max-content; max-width: 100%; padding-bottom: 4px; }
-/* As wide as the button and the link above it, so that both lines end at the edge of the window. */
+/* As wide as the button and the link above it. */
 .get p { width: 0; min-width: 100%; margin-top: 2px; color: var(--ink-soft); font-size: .9375rem; line-height: 1.5; }
 .get .fast { margin-top: 16px; color: var(--ink); font-size: 1.0625rem; font-weight: 600; }
 .whole { white-space: nowrap; }
 .links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 24px; }
 .links a:not(.button) { padding-block: 12px; }
 
-/* The folder that holds the window: the icon, at the size of the page.
-   Depth 0 is the open tab (coral), its neighbours are one step behind (rose), the rest two steps (plum).
-   Each depth has its tabs and a sheet as wide as the page, and each step back is a step up, as in the icon. */
+/* The folder. The open tab is coral, its neighbours are a step behind (rose), the rest two (plum). */
 .folder, .last {
   --step: 12px;
   --tab: 2.5rem;
   --corner: 18px;
-  /* The slope of the icon's tabs, with its own numbers. It grows with the tab when somebody enlarges the text. */
+  /* The slope of the icon's tabs. It grows with the text. */
   --slope: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' preserveAspectRatio='none' viewBox='0 0 41 41'%3E%3Cpath d='M0 0H1A18 18 0 0 1 17.7 11.3L24.7 28.7A18 18 0 0 0 41 40V41H0Z'/%3E%3C/svg%3E");
   --slope-width: calc(var(--tab) + 1px);
 }
@@ -154,11 +149,11 @@ h1 img { width: .92em; }
   font-weight: 600;
   line-height: calc(var(--tab) + 2px);
   cursor: pointer;
+  -webkit-user-select: none;
   user-select: none;
-  /* The icon's own shadow: it parts two tabs of one colour. */
   filter: drop-shadow(2px 0 2px rgb(74 10 56 / .3));
   transform: translateY(calc(var(--down) - var(--lift)));
-  /* The colour changes at once, together with the label: half-way between two of them the label cannot be read. */
+  /* Not the colour: half-way the label cannot be read. */
   transition: transform .22s var(--ease);
 }
 .tab::after {
@@ -177,8 +172,11 @@ h1 img { width: .92em; }
 .tab:has(:checked) { --down: calc(2 * var(--step)); z-index: 5; background: var(--coral); color: var(--ink); }
 .tab input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: inherit; }
 .tab:has(:focus-visible) span { outline: 3px solid currentColor; outline-offset: 4px; border-radius: 3px; }
+/* Touch screens would keep these after a tap. */
 @media (hover: hover) {
-  /* The tab rises and its slope grows by as much, so that its foot stays on the folder. */
+  a:hover { text-decoration-thickness: 2px; }
+  .button:not(:active):hover { background: var(--plum); }
+  .play:hover { background: var(--coral); color: var(--ink); }
   .tab:not(:has(:checked)):hover { --lift: 6px; }
 }
 
@@ -192,8 +190,7 @@ h1 img { width: .92em; }
 .folder:has(#tab-storage:checked) .sheet-storage,
 .folder:has(#tab-terminal:checked) .sheet-terminal { display: block; }
 
-/* The widths in this file are in em, so that somebody with larger text gets the narrower page.
-   On a wide screen the caption stands beside the tabs, where the first screen shows it. */
+/* Widths are in em, so that larger text gets the narrower page. */
 @media (min-width: 77.5em) {
   .sheet figcaption {
     position: absolute;
@@ -205,7 +202,16 @@ h1 img { width: .92em; }
   }
 }
 
-/* Speed */
+/* js/site.js shows these. */
+.send, .more { border: 0; padding: 0; background: none; color: inherit; font: inherit; text-align: left; text-decoration: underline 1px; text-underline-offset: .25em; cursor: pointer; }
+.send { min-height: 44px; align-content: center; font-weight: 600; }
+.get .send { margin-block: -3px -12px; }
+.send, .more { display: none; }
+@media (max-width: 63.9em) {
+  .send:not([hidden]) { display: block; }
+  .get:has(.send:not([hidden])) a.whole { display: none; }
+}
+
 .speed { --scale: 1082; --columns: clamp(40px, 7vw, 104px); margin-top: var(--room); padding-block: var(--room); background: var(--ink); color: #fff; }
 .speed :focus-visible { outline-color: var(--coral); }
 .speed-words { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: end; gap: 24px var(--columns); }
@@ -224,14 +230,13 @@ h1 img { width: .92em; }
   cursor: pointer;
   transition: background-color .15s, color .15s;
 }
-.play:hover { background: var(--coral); color: var(--ink); }
 
 .speed table, .speed tbody { display: block; }
 .speed table { margin-top: 56px; }
 .speed tr { display: grid; }
 .speed tr + tr { margin-top: 32px; }
 .speed th { padding: 0 0 12px; font-weight: 600; font-size: 1.125rem; line-height: 1.4; text-align: left; }
-/* The longest bar leaves room for its words. */
+/* Room for the words of the longest bar. */
 .speed td { --unit: calc((100% - 17rem) / var(--scale)); display: flex; align-items: center; gap: 14px; padding: 0; }
 .speed td i {
   --solid: calc(var(--from) / var(--to) * 100%);
@@ -240,11 +245,11 @@ h1 img { width: .92em; }
   height: 36px;
   --bright: var(--orchid);
   --faint: var(--orchid-faint);
-  /* A narrow gap parts the two. It is taken from the faint part, so that the bright one ends where it was measured. */
+  /* The gap is taken from the faint part: the bright one ends where it was measured. */
   background: linear-gradient(90deg, var(--bright) var(--solid), transparent var(--solid) calc(var(--solid) + 2px), var(--faint) calc(var(--solid) + 2px));
 }
 .speed .bex i { --bright: var(--coral); --faint: var(--coral-faint); }
-/* Where the words stand when a bar starts: at its left end. js/site.js lets them ride on its tip. */
+/* Where the words stand when a bar starts. */
 .speed td > span { --start: calc(-1 * var(--unit) * var(--to)); white-space: nowrap; }
 .speed b { margin-right: .3em; font-weight: 600; }
 
@@ -256,7 +261,6 @@ h1 img { width: .92em; }
 .speed dd { font-weight: 600; white-space: nowrap; }
 .condition { max-width: 68ch; padding-top: 12px; font-size: .9375rem; }
 
-/* Quick Look and the keys */
 .look {
   display: grid;
   grid-template-columns: minmax(350px, 1fr) minmax(0, 826px);
@@ -279,7 +283,7 @@ kbd {
   text-align: center;
 }
 
-/* One file. Three folders again, each with the tab of the icon: the further back, the higher and the shorter. */
+/* The end: three folders again. */
 .last { --step: 20px; position: relative; isolation: isolate; padding-top: calc(var(--tab) + 2 * var(--step)); }
 .last > div { --width: 250px; border-radius: 0 var(--corner) var(--corner) var(--corner); }
 .last > div::before, .last > div::after { content: ""; position: absolute; bottom: 100%; height: var(--tab); background: inherit; }
@@ -308,8 +312,13 @@ kbd {
 .last-words .button { margin-top: 28px; }
 .last-words .needs { margin-top: 14px; font-size: .9375rem; }
 
-footer { display: flex; flex-wrap: wrap; gap: 0 28px; padding-block: 24px 40px; }
+footer { display: flex; flex-wrap: wrap; gap: 0 28px; padding-block: 24px max(40px, 20px + env(safe-area-inset-bottom, 0px)); }
 footer a { display: inline-block; padding-block: 10px; }
+
+/* Between a phone and a tablet the four tabs would be longer than the folder. */
+@media (max-width: 45em) {
+  .tab { min-width: 7.25rem; }
+}
 
 @media (max-width: 56.25em) {
   .speed-words, .speed-rest, .last > .front { grid-template-columns: minmax(0, 1fr); }
@@ -320,49 +329,86 @@ footer a { display: inline-block; padding-block: 10px; }
   .look-words .keys { margin-top: 14px; }
 }
 
+/* A phone on its side: two columns, so that the window begins on the first screen. */
+@media (min-width: 40.01em) and (max-width: 63.9em) and (max-height: 31em) {
+  :root { --room: 56px; }
+  .top { flex-direction: row; align-items: flex-end; gap: 24px; padding-block: 20px 16px; }
+  .top .wide { display: none; }
+  h1 { font-size: 4.5rem; }
+  .subtitle { margin-top: 8px; font-size: 1.375rem; }
+}
+
 @media (max-width: 40em) {
+  :root { --room: 56px; }
   h1 { font-size: min(5rem, 21vw); }
-  .top { padding-block: 28px 28px; gap: 22px; }
+  .top { padding-block: 28px 24px; gap: 22px; }
   .wide { display: none; }
+  /* One line about Windows in every typeface, so that nothing jumps when ours arrives. */
+  .get { width: 100%; }
   .folder, .last {
     --step: 8px;
     --tab: 2.75rem;
     --corner: 14px;
     --slope: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' preserveAspectRatio='none' viewBox='0 0 25 45'%3E%3Cpath d='M0 0H1A12 12 0 0 1 11 8L15 35A12 12 0 0 0 25 44V45H0Z'/%3E%3C/svg%3E");
     --slope-width: calc((var(--tab) + 1px) * .5556);
+    margin-inline: calc(-1 * var(--side));
   }
-  .folder { --mat: 6px; }
-  .tab { min-width: 0; margin-right: 6px; padding: 0 10px 0 14px; font-size: .9375rem; }
-  .sheet figcaption { padding: 12px 10px 8px; }
+  .last { width: auto; margin-inline: 0; }
+  .folder { --mat: 5px; }
+  .tab { min-width: 3.5rem; margin-right: 6px; padding: 0 12px 0 var(--side); font-size: .9375rem; }
+  /* Room for two lines, so that the page does not move with the tab. */
+  .sheet figcaption { min-height: calc(2.8em + 22px); padding: 12px calc(var(--side) - var(--mat)) 10px; text-wrap: balance; }
+  .look { gap: 32px; }
   .look-words { display: block; }
   .look-words .keys { margin-top: 24px; }
+  .keys div { grid-template-columns: 88px 1fr; }
   .last { --step: 14px; }
   .last > div { --width: 150px; }
   .last > .back { --width: 78px; }
   .last > .middle { --width: 114px; }
+  .last > .front { gap: 20px; padding: 32px var(--side) 36px; }
+  .last-words > p + p { margin-top: 16px; padding-top: 16px; border-top: 1px solid rgb(53 8 42 / .28); }
+  .last-words > .needs { margin-top: 12px; padding-top: 0; border-top: 0; text-wrap: balance; }
+  #keep { scroll-margin-top: 16px; }
+  .more { display: block; min-height: 44px; font-weight: 600; }
+  [data-folded] #keep-how { display: none; }
 
-  /* The words stand over the bars, so that a bar can use the whole width. */
-  .speed table { margin-top: 40px; }
+  .speed-words p { text-wrap: balance; }
+  .speed table { margin-top: 32px; }
+  .speed tr + tr { margin-top: 28px; }
   .speed td { --unit: calc(100% / var(--scale)); flex-direction: column-reverse; align-items: stretch; gap: 5px; }
   .speed td + td { margin-top: 10px; }
   .speed td i { height: 26px; }
   .speed td > span { --start: 0px; display: flex; flex-wrap: wrap; justify-content: space-between; font-size: .9375rem; line-height: 1.4; }
-  .speed-rest { margin-top: 44px; }
+  .speed-rest { margin-top: 40px; }
 }
 
 @media (max-width: 21.9em) {
   .links { gap: 4px 10px; }
   .folder, .last { --tab: min(2.75rem, 46px); }
-  .links .button { padding-inline: 16px; }
+  .button { padding-inline: 16px; }
   .speed dl div { flex-wrap: wrap; gap: 0 24px; }
-  .tab { padding: 0 6px 0 10px; font-size: min(.875rem, 4.4vw); }
+  .tab { min-width: 2.75rem; padding: 0 6px 0 10px; font-size: min(.875rem, 4.4vw); }
+}
+
+@media (pointer: coarse) {
+  .button, .tab, button { -webkit-tap-highlight-color: transparent; touch-action: manipulation; -webkit-user-select: none; user-select: none; }
+  a { -webkit-tap-highlight-color: rgb(208 55 114 / .2); }
+  .button, .play { transition: transform .16s var(--ease), background-color .15s, color .15s; }
+  .button:active, .play:active { transform: scale(.97); transition-duration: .16s, 0s, 0s; }
+  .play:active { background: var(--coral); color: var(--ink); }
+  button.send:active, .more:active { opacity: .6; }
+  .tab:not(:has(:checked)):active { --lift: 3px; }
+  .get a.whole { display: inline-block; padding-block: 11px; margin-block: -11px; }
+  .last-words p a { white-space: nowrap; padding-block: 10px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; }
+  .button:active, .play:active { transform: none !important; }
 }
 
-/* Browsers leave grounds out on paper. The bars are the ones that say something, so they stay. */
+/* Browsers leave grounds out on paper. The bars stay. */
 @media print {
   .speed { color: var(--ink); }
   .speed-words p, .condition, .range { color: var(--ink-soft); }
@@ -370,12 +416,13 @@ footer a { display: inline-block; padding-block: 10px; }
   .button { border: 1.5px solid var(--ink); color: var(--ink); }
   .tab { filter: none; color: var(--ink); }
   .tab:has(:checked) { text-decoration: underline; text-underline-offset: .25em; }
-  .tab::after, .play { display: none; }
+  .tab::after, .play, .send, .more { display: none !important; }
+  [data-folded] #keep-how { display: inline !important; }
   .look img { border: 1px solid var(--edge); box-shadow: none; }
   .speed tr, .speed-rest, .look img, .last > .front { break-inside: avoid; }
 }
 
-/* Windows' contrast themes take the colours away. What a colour said is said with a border there. */
+/* Windows' contrast themes: borders for colours. */
 @media (forced-colors: active) {
   .button, .play, .tab, .sheets, .last > .front { border: 1px solid; }
   .folder::before, .folder::after, .tab::after, .last > .back, .last > .middle, .last > div::before, .last > div::after { display: none; }
