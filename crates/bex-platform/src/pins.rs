@@ -37,6 +37,9 @@ pub struct OutsidePins {
     pub pins: Vec<OutsidePin>,
     /// To ask later whether there is something new. `None` if that can't be told.
     pub version: Option<PinsVersion>,
+    /// What explains a list that is shorter than somebody expects, for the log and "Copy diagnostic info". It names no
+    /// folder of the person.
+    pub note: String,
 }
 
 /// The size and the date of the file with the pins.
@@ -65,14 +68,15 @@ const LONGEST_NAME: usize = 200;
 
 /// Reads the bookmarks of Clover, given `%LOCALAPPDATA%`. Blocks. `None`: nothing new since `known`.
 ///
-/// `NotFound` if this Windows user has no Clover. Every other error is about its file.
+/// `NotFound` if this Windows user has no Clover, with the place that was looked at as its text: nobody has seen yet where a
+/// real Clover keeps its bookmarks. Every other error is about its file.
 pub(crate) fn read_clover(
     app_data: &Path,
     known: Option<PinsVersion>,
 ) -> Result<Option<OutsidePins>> {
     let user_data = app_data.join("Clover").join("User Data");
     if !user_data.is_dir() {
-        return Err(ErrorKind::NotFound.into());
+        return Err(Error::new(ErrorKind::NotFound).with_text(missing_part(app_data)));
     }
     let mut file = match File::open(user_data.join("Default").join("Bookmarks")) {
         Ok(file) => file,
@@ -81,6 +85,7 @@ pub(crate) fn read_clover(
             return Ok(Some(OutsidePins {
                 pins: Vec::new(),
                 version: None,
+                note: missing_part(app_data),
             }));
         }
         Err(e) => return Err(e.into()),
@@ -101,7 +106,54 @@ pub(crate) fn read_clover(
     Ok(Some(OutsidePins {
         pins: bookmarks(&text)?,
         version: Some(version),
+        note: format!("from a file of {} bytes", version.0),
     }))
+}
+
+/// The first part of the way to Clover's bookmarks that isn't there. Written with `%LOCALAPPDATA%`, which has the person's
+/// name in it.
+fn missing_part(app_data: &Path) -> String {
+    let (mut path, mut text) = (app_data.to_path_buf(), "%LOCALAPPDATA%".to_owned());
+    for part in ["Clover", "User Data", "Default", "Bookmarks"] {
+        path.push(part);
+        text = format!(r"{text}\{part}");
+        if !path.exists() {
+            break;
+        }
+    }
+    format!("{text} isn't there")
+}
+
+/// What Explorer said about the items in Quick access.
+#[derive(Default)]
+pub(crate) struct Tally {
+    /// Pinned folders and frequent ones, and recent files.
+    pub items: usize,
+    /// The items that are pinned.
+    pub pinned: usize,
+    /// The items that don't say whether they are.
+    pub silent: usize,
+    /// The pinned ones that are folders with a path.
+    pub folders: usize,
+}
+
+impl Tally {
+    /// For [`OutsidePins::note`].
+    pub fn note(&self) -> String {
+        let Self {
+            items,
+            pinned,
+            silent,
+            folders,
+        } = self;
+        // Not seen so far. A Windows that keeps this in another way would look like one without pins.
+        if *items > 0 && silent == items {
+            return format!("none of the {items} items in Quick access says whether it is pinned");
+        }
+        format!(
+            "Quick access has {items} items: {pinned} pinned, {folders} of them folders; {silent} don't say"
+        )
+    }
 }
 
 /// The folders in a file of bookmarks as Chromium writes it, with those in the bar first.
@@ -156,6 +208,8 @@ fn name_of(entry: &Value) -> Option<String> {
     let name = entry.get("name")?.as_str()?;
     let name: String = name
         .chars()
+        // They would show "exe.jpg" for a name that ends in "gpj.exe". Hebrew does not need them.
+        .filter(|c| !matches!(c, '\u{202A}'..='\u{202E}'))
         .map(|c| if c.is_control() { ' ' } else { c })
         .take(LONGEST_NAME)
         .collect();
@@ -337,6 +391,31 @@ mod tests {
     }
 
     #[test]
+    fn a_name_reads_as_it_is_written() {
+        let name = |text: &str| name_of(&serde_json::json!({ "name": text }));
+        assert_eq!(name("a\u{202E}gpj.exe").as_deref(), Some("agpj.exe"));
+        assert_eq!(name("\u{202E}\u{202C}"), None);
+        let hebrew = "\u{2067}\u{5DE}\u{5E1}\u{5DE}\u{5DA}\u{2069} 2025";
+        assert_eq!(name(hebrew).as_deref(), Some(hebrew));
+    }
+
+    #[test]
+    fn quick_access_that_says_nothing_about_pins() {
+        let mut tally = Tally {
+            items: 7,
+            silent: 7,
+            ..Tally::default()
+        };
+        assert!(tally.note().starts_with("none of the 7 items"));
+        (tally.silent, tally.pinned, tally.folders) = (1, 4, 3);
+        assert_eq!(
+            tally.note(),
+            "Quick access has 7 items: 4 pinned, 3 of them folders; 1 don't say"
+        );
+        assert!(Tally::default().note().contains("0 items"));
+    }
+
+    #[test]
     fn a_long_list_ends_somewhere() {
         let entry = r#"{"name": "a", "url": "file:///C:/a"},"#.repeat(MOST_PINS + 5);
         let text = format!(r#"{{"roots": {{"bookmark_bar": {{"children": [{entry} 0]}}}}}}"#);
@@ -347,11 +426,23 @@ mod tests {
     fn the_file_is_read_again_when_it_is_another() {
         let app_data = tempfile::tempdir().unwrap();
         let read = |known| read_clover(app_data.path(), known);
-        assert_eq!(read(None).unwrap_err().kind(), ErrorKind::NotFound);
+        let not_found = |text: &str| {
+            let error = read(None).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::NotFound);
+            assert_eq!(error.text(), Some(text));
+        };
+        not_found(r"%LOCALAPPDATA%\Clover isn't there");
+        fs::create_dir(app_data.path().join("Clover")).unwrap();
+        not_found(r"%LOCALAPPDATA%\Clover\User Data isn't there");
 
         let folder = app_data.path().join("Clover").join("User Data");
         fs::create_dir_all(folder.join("Default")).unwrap();
-        assert_eq!(read(None).unwrap().unwrap().pins, [], "no bookmarks yet");
+        let empty = read(None).unwrap().unwrap();
+        assert_eq!(empty.pins, [], "no bookmarks yet");
+        assert_eq!(
+            empty.note,
+            r"%LOCALAPPDATA%\Clover\User Data\Default\Bookmarks isn't there"
+        );
 
         let file = folder.join("Default").join("Bookmarks");
         fs::write(&file, FILE).unwrap();

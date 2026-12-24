@@ -27,7 +27,7 @@ use gpui::{AppContext as _, Context, Entity, SharedString, Task};
 use crate::{
     ahead::{Found, find_places},
     icons::{IconHandle, Icons},
-    pins::{Outside, Pinned, kept_by, one_list},
+    pins::{self, Outside, Pinned, kept_by, one_list},
     shared::BrowserServices,
 };
 
@@ -438,6 +438,21 @@ impl Places {
         clover.is_some_and(|clover| clover.is_there)
     }
 
+    /// How many folders that somebody unpinned here are still kept by Explorer or Clover.
+    pub fn hidden(&self) -> usize {
+        let state = self.services.state.get();
+        let hidden = state.hidden_pins.iter();
+        hidden
+            .filter(|place| kept_by(&place.0, &self.outside).is_some())
+            .count()
+    }
+
+    /// For "Copy diagnostic info".
+    pub fn diagnostics(&self) -> String {
+        let own = self.pinned.iter().filter(|pin| pin.source.is_none());
+        pins::diagnostics(own.count(), &self.outside, self.hidden())
+    }
+
     /// A window shows its first frame. What Explorer and Clover have waits for it: asking loads parts of the shell, and
     /// the main thread has its own to load before.
     pub fn first_frame(&mut self, cx: &mut Context<Self>) {
@@ -482,31 +497,38 @@ impl Places {
         };
         outside.asking = false;
         let was_there = outside.is_there;
-        let (is_there, pins, version, trouble) = match found {
+        let (is_there, pins, version, trouble, note) = match found {
             Ok(None) => return false,
-            Ok(Some(found)) => (true, found.pins, found.version, None),
-            Err(error) if error.kind() == ErrorKind::NotFound => (false, Vec::new(), None, None),
+            Ok(Some(found)) => (true, found.pins, found.version, None, found.note),
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                let note = error.text().unwrap_or("not found").to_owned();
+                (false, Vec::new(), None, None, note)
+            }
             // It may be in use, or be written at the moment. What was known before stays until it can be read.
             Err(error) => {
                 let trouble = Some(error.to_string());
                 if trouble != outside.trouble {
                     log::warn!("the pins of {of:?} can't be read: {error}");
                 }
-                (true, std::mem::take(&mut outside.pins), None, trouble)
+                let note = std::mem::take(&mut outside.note);
+                (true, std::mem::take(&mut outside.pins), None, trouble, note)
             }
         };
         let changed = was_there != is_there || outside.pins != pins || trouble.is_some();
+        // Also that Clover isn't there: "my bookmarks are missing" can only be explained by where they were looked for.
+        if trouble.is_none() && (changed || note != outside.note) {
+            log::info!("{} pins of {of:?}: {note}", pins.len());
+        }
         if changed && trouble.is_none() {
-            log::info!("{} pins of {of:?}", pins.len());
             perf::mark(match of {
                 PinSource::Explorer => "pins of Explorer known",
                 PinSource::Clover => "pins of Clover known",
             });
         }
         (outside.is_there, outside.pins) = (is_there, pins);
-        (outside.version, outside.trouble) = (version, trouble);
-        if was_there != is_there {
-            cx.defer(settings_rows_changed);
+        (outside.version, outside.trouble, outside.note) = (version, trouble, note);
+        if changed {
+            cx.defer(settings_rows_changed); // the switch for Clover, and how many are hidden
         }
         changed
     }
@@ -565,6 +587,22 @@ impl Places {
             self.pins_changed(cx);
             cx.notify();
         }
+    }
+
+    /// Somebody opened a folder, and its server answered that it can't be listed. A bookmark can lead to a file there, which
+    /// is left out from then on as files on this PC are. The server is only asked now because it has just answered.
+    pub fn was_refused(&mut self, location: &Location, cx: &mut Context<Self>) {
+        let from_outside = |pin: &Pinned| pin.source.is_some() && pin.location.is_same(location);
+        if !self.pinned.iter().any(from_outside) {
+            return;
+        }
+        let (backends, answers) = (self.services.backends.clone(), self.answers.clone());
+        let at = location.clone();
+        cx.background_spawn(async move {
+            let looked = vec![(at.folder_key(), look_at(&at, &backends))];
+            answers.unbounded_send(Answer::Looked(looked)).ok();
+        })
+        .detach();
     }
 
     /// Settings were changed.

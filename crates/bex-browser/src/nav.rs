@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use bex_core::Location;
-use bex_platform::IconOf;
+use bex_platform::{IconOf, PinSource};
 use bex_ui::IconName;
 use bex_workbench::{
     AppState, MenuEntry, MenuItem, NavNode, NavSection, OpenIn, Workbench, nav_key,
@@ -16,7 +16,8 @@ use crate::{
     commands::{Subfolder, subfolders},
     context_menu::show_properties,
     icons::IconHandle,
-    network, pins,
+    network,
+    pins::{self, Pinned},
     places::Places,
     shared::{Shared, measure_drives},
 };
@@ -82,6 +83,13 @@ pub(crate) fn register(cx: &mut App) {
 /// How the automation id of a bookmark folder starts.
 const GROUP: &str = "nav.pinned.group:";
 
+/// With more bookmarks than this outside of all bookmark folders, they get a closed row of their own. Otherwise This PC and
+/// its network drives would only show after scrolling.
+const MOST_LOOSE: usize = 10;
+
+/// The name of that row.
+const LOOSE: SharedString = SharedString::new_static("Clover bookmarks");
+
 impl Kind {
     fn id(self) -> &'static str {
         match self {
@@ -116,6 +124,9 @@ impl Section {
     fn pinned_rows(&self, places: &Places) -> Vec<NavNode> {
         let mut rows: Vec<NavNode> = Vec::new();
         let mut groups: HashMap<&SharedString, usize> = HashMap::new();
+        let is_loose = |pin: &Pinned| pin.source == Some(PinSource::Clover) && pin.group.is_none();
+        let loose = places.pinned().iter().filter(|pin| is_loose(pin)).count();
+        let loose_group = (loose > MOST_LOOSE).then_some(LOOSE);
         for pinned in places.pinned() {
             let row = || {
                 let id = format!("nav.pinned:{}", pinned.id);
@@ -128,7 +139,11 @@ impl Section {
                 }
                 self.with_children(node, &pinned.location)
             };
-            let Some(group) = &pinned.group else {
+            let group = match is_loose(pinned) {
+                true => loose_group.as_ref(),
+                false => pinned.group.as_ref(),
+            };
+            let Some(group) = group else {
                 rows.push(row());
                 continue;
             };
@@ -136,7 +151,7 @@ impl Section {
             let at = *groups.entry(group).or_insert_with(|| {
                 let id = format!("{GROUP}{group}");
                 let mut node = NavNode::new(id, group.clone(), self.folder_icon.source());
-                node.source = Some("Bookmark folder in Clover".into());
+                node.source = (*group != LOOSE).then(|| "Bookmark folder in Clover".into());
                 node.expanded = Some(is_open);
                 rows.push(node);
                 rows.len() - 1

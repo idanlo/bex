@@ -9,7 +9,8 @@ use bex_platform::{OutsidePin, PinSource, PinsVersion};
 use bex_settings::Place;
 use bex_workbench::{
     AppSettings, Dialog, DialogAnswer, OpenIn, SettingRow, SettingsSection, Workbench,
-    register_pinned_places, register_settings_rows, settings_rows_changed, show_dialog,
+    register_diagnostics, register_pinned_places, register_settings_rows, settings_rows_changed,
+    show_dialog,
 };
 use gpui::{App, Entity, SharedString, Window};
 
@@ -53,6 +54,8 @@ pub(crate) struct Outside {
     pub asking: bool,
     /// Why it couldn't be read the last time. Said once in the log and not with every look.
     pub trouble: Option<String>,
+    /// What the last answer said about itself, or where that program was looked for. Empty until there was an answer.
+    pub note: String,
 }
 
 impl Outside {
@@ -64,7 +67,19 @@ impl Outside {
             version: None,
             asking: false,
             trouble: None,
+            note: String::new(),
         }
+    }
+
+    /// For "Copy diagnostic info": how many there are and why there may be fewer than somebody expects. No names and no
+    /// folders.
+    fn about(&self) -> String {
+        let why = match &self.trouble {
+            Some(trouble) => format!("can't be read, {trouble}"),
+            None if self.note.is_empty() => "not looked at".to_owned(),
+            None => self.note.clone(),
+        };
+        format!("Pins of {:?}: {}, {why}\n", self.of, self.pins.len())
     }
 
     fn has(&self, location: &Location) -> bool {
@@ -195,6 +210,7 @@ pub(crate) fn register(cx: &mut App) {
         },
         cx,
     );
+    register_diagnostics(|cx| Shared::of(cx).places.read(cx).diagnostics(), cx);
     cx.observe_new::<Workbench>(|_, window, cx| {
         let Some(window) = window else { return };
         window.on_next_frame(|_, cx| {
@@ -210,6 +226,13 @@ pub(crate) fn register(cx: &mut App) {
         .detach();
     })
     .detach();
+}
+
+/// What [`register_diagnostics`] adds about pins.
+pub(crate) fn diagnostics(own: usize, outside: &[Outside], hidden: usize) -> String {
+    let mut text = format!("Pins of Bex: {own}, and {hidden} hidden\n");
+    text.extend(outside.iter().map(Outside::about));
+    text
 }
 
 fn settings_rows(cx: &App) -> Vec<SettingRow> {
@@ -230,7 +253,7 @@ fn settings_rows(cx: &App) -> Vec<SettingRow> {
                 }),
         );
     }
-    let hidden = Shared::of(cx).services.state.get().hidden_pins.len();
+    let hidden = Shared::of(cx).places.read(cx).hidden();
     if hidden > 0 {
         let text = match hidden {
             1 => "1 folder that you unpinned in Bex is still kept by File Explorer or Clover."

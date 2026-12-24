@@ -1745,6 +1745,9 @@ whether the shell must be asked again. Code: `crates/bex-platform/src/win/shell/
 - The list comes in Explorer's order, and none of the folders is looked at: a deleted one still counts as a folder, and with
   a pin on a server that gave no answer at all the list took 0.3 s, where a look at that folder took 21 s. **[ran]**
 - 11 pins take 30 to 60 ms on a worker, up to 250 ms on a busy PC. **[ran]**
+- Windows 10: not seen. The file manager [Files](https://github.com/files-community/Files) 3.0 reads the same property of the
+  same folder and asks for Windows 10 2004 (`QuickAccessService.cs`, `TargetPlatformMinVersion` 10.0.19041), so it should be
+  there. **[inferred]** If it is not, the log says "none of the 12 items in Quick access says whether it is pinned".
 
 **Clover** ("Chrome tabs for Explorer", ejie.me). There is no description of its files, and it was not run for this: it
 hooks into explorer.exe. What was found, from its installer taken apart (`setup_clover@3.5.4.exe` from
@@ -1761,7 +1764,7 @@ hooks into explorer.exe. What was found, from its installer taken apart (`setup_
 
 So Bex reads `%LOCALAPPDATA%\Clover\User Data\Default\Bookmarks` as Chrome's JSON: `roots.bookmark_bar` and then
 `roots.other`, nodes of `type` `url` (with `name` and `url`) or `folder` (with `name` and `children`). **[inferred]** Nobody
-has tried it beside a real Clover. Version 3.5 can also sign in to an account of its own (it has a `user.db`); whether the
+has tried it beside a real Clover. The log and "Copy diagnostic info" name the first part of that path that isn't there. Version 3.5 can also sign in to an account of its own (it has a `user.db`); whether the
 bookmarks then lie elsewhere is not known. Code: `crates/bex-platform/src/pins.rs`, which takes any of the forms
 `file:///C:/a%20b`, `file://server/share`, `C:\a` and `\\server\share`, and leaves out everything that is no folder address.
 

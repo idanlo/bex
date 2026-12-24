@@ -1,6 +1,6 @@
 //! Folders that are pinned in File Explorer and bookmarked in Clover, among Bex's own.
 
-use bex_core::{Error, path::LocalPath, testing::Op};
+use bex_core::{Error, Location, path::LocalPath, testing::Op};
 use bex_platform::{OutsidePin, OutsidePins, PinSource};
 use bex_workbench::{OpenIn, OverlayStack};
 
@@ -23,6 +23,7 @@ fn say(drives: &Drives, of: PinSource, pins: Result<Vec<OutsidePin>, Error>) {
     let pins = pins.map(|pins| OutsidePins {
         pins,
         version: None,
+        note: "as a test says".into(),
     });
     drives.outside.lock().insert(of, pins);
 }
@@ -231,4 +232,114 @@ fn bookmark_folders_are_rows_that_open(cx: &mut TestAppContext) {
     assert!(f.shows("nav.pinned:Acme"));
     f.press("nav.pinned.group:Customers", MouseButton::Left);
     assert!(!f.shows("nav.pinned:Acme"));
+}
+
+/// "My bookmarks are missing" has to be explained by the log and by what "Copy diagnostic info" copies.
+#[gpui::test]
+fn diagnostics_say_why_there_are_no_pins(cx: &mut TestAppContext) {
+    let (mut f, drives) = some_pins(cx);
+    let text = |f: &mut Fixture| {
+        f.cx.update(|_, cx| Shared::of(cx).places.read(cx).diagnostics())
+    };
+    f.set_pinned(r"\\files02\acme", false);
+    assert_eq!(
+        text(&mut f),
+        "Pins of Bex: 1, and 1 hidden\n\
+         Pins of Explorer: 4, as a test says\n\
+         Pins of Clover: 4, as a test says\n"
+    );
+    let not_there = Error::new(ErrorKind::NotFound).with_text("it isn't there");
+    say(&drives, PinSource::Clover, Err(not_there));
+    say(&drives, PinSource::Explorer, Err(Error::other("in use")));
+    f.look();
+    assert_eq!(
+        text(&mut f),
+        "Pins of Bex: 1, and 0 hidden\n\
+         Pins of Explorer: 4, can't be read, Other: in use\n\
+         Pins of Clover: 0, it isn't there\n"
+    );
+}
+
+#[gpui::test]
+fn hidden_ones_count_while_somebody_keeps_them(cx: &mut TestAppContext) {
+    let (mut f, drives) = some_pins(cx);
+    let hidden = |f: &mut Fixture| f.cx.update(|_, cx| Shared::of(cx).places.read(cx).hidden());
+    f.set_pinned(r"\\files02\team", false);
+    f.set_pinned(r"C:\work\plans", false);
+    assert_eq!(hidden(&mut f), 2);
+    say(&drives, PinSource::Clover, Ok(vec![]));
+    f.look();
+    assert_eq!(hidden(&mut f), 1);
+    // It is still remembered.
+    say(
+        &drives,
+        PinSource::Clover,
+        Ok(vec![pin(r"\\files02\team", None, None)]),
+    );
+    f.look();
+    assert_eq!(hidden(&mut f), 2);
+    assert!(!f.pins().iter().any(|pin| pin.contains("Clover")));
+}
+
+#[gpui::test]
+fn f5_on_home_asks_for_the_pins(cx: &mut TestAppContext) {
+    let (mut f, drives) = some_pins(cx);
+    let tab = f.tab.clone();
+    f.cx.update(|_, cx| tab.update(cx, |tab, cx| tab.go(Location::Home, None, cx)));
+    f.settle();
+    say(&drives, PinSource::Clover, Ok(vec![]));
+    say(&drives, PinSource::Explorer, Ok(vec![]));
+    f.cx.update(|_, cx| tab.update(cx, |tab, cx| tab.refresh(cx)));
+    for _ in 0..20 {
+        f.settle();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(f.pins(), [r"work C:\work Bex"]);
+}
+
+#[gpui::test]
+fn a_file_on_a_server_is_left_out_once_that_is_known(cx: &mut TestAppContext) {
+    let (mut f, drives) = some_pins(cx);
+    f.disk.add_dir(&at(r"N:\team"));
+    f.disk.add_file(&at(r"N:\team\report.xlsx"), vec![]);
+    let bookmark = pin(r"N:\team\report.xlsx", None, None);
+    say(&drives, PinSource::Clover, Ok(vec![bookmark]));
+    f.look();
+    let is_listed = |f: &mut Fixture| f.pins().iter().any(|pin| pin.contains("report"));
+    assert!(is_listed(&mut f), "nobody has asked the server");
+    let tab = f.tab.clone();
+    f.cx.update(|_, cx| tab.update(cx, |tab, cx| tab.go(at(r"N:\team\report.xlsx"), None, cx)));
+    for _ in 0..20 {
+        f.settle();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!is_listed(&mut f));
+    f.look();
+    assert!(!is_listed(&mut f), "it stays out");
+}
+
+#[gpui::test]
+fn many_loose_bookmarks_get_a_row_of_their_own(cx: &mut TestAppContext) {
+    let (mut f, drives) = some_pins(cx);
+    let loose = |count: usize| {
+        let pin = |i| pin(&format!(r"\\files03\share{i}"), None, None);
+        say(
+            &drives,
+            PinSource::Clover,
+            Ok((0..count).map(pin).collect()),
+        );
+    };
+    loose(10);
+    f.look();
+    assert!(f.shows("nav.pinned:share9"));
+    assert!(!f.shows("nav.pinned.group:Clover bookmarks"));
+    loose(11);
+    f.look();
+    assert!(!f.shows("nav.pinned:share9"), "it is closed at first");
+    assert!(
+        f.shows("nav.pinned:plans"),
+        "Explorer's stay where they are"
+    );
+    f.press("nav.pinned.group:Clover bookmarks", MouseButton::Left);
+    assert!(f.shows("nav.pinned:share9"));
 }

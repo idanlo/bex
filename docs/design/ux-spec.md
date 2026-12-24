@@ -373,11 +373,13 @@ People who come to Bex have their folders pinned in File Explorer, or bookmarked
 - **One way, and read-only.** Bex never writes to Explorer's pins or to a file of Clover. Pinning back into Explorer is a later step.
 - **One list:** Bex's own pins, then Explorer's in Explorer's order, then Clover's in Clover's order. The same folder is shown once, where it comes first. Upper and lower case, `/` and `\`, and a separator at the end make no difference. A drive letter and the share behind it count as two places, as in Explorer.
 - **Only folders.** Explorer's "frequent" folders, libraries, the Recycle Bin, searches, files, archives, web pages, and `shell:` and `javascript:` addresses are left out without a word.
-- **Clover's bookmark folders** are rows in the section, closed at first. One within another is a row of its own with both names, "Customers › Acme", so nothing is more than one level down. A bookmark keeps the name it has in Clover. On Home and in the command palette there are no groups.
+- **Clover's bookmark folders** are rows in the section, closed at first. One within another is a row of its own with both names, "Customers › Acme", so nothing is more than one level down. More than 10 bookmarks that are in no bookmark folder are in a row "Clover bookmarks", closed at first too, so that This PC and its network drives stay in view. A bookmark keeps the name it has in Clover, without the characters that turn text around. On Home and in the command palette there are no groups.
 - **Where one comes from** is the second line of its tooltip: "Pinned in File Explorer" or "Bookmarked in Clover". The first is its path. A screen reader says it after the name.
-- **Unpin** hides one of these in Bex only, for good, and leaves it where it is. The status bar says so for 8 seconds: "“Team” is hidden in Bex only. It stays pinned in File Explorer." or "It stays in Clover's bookmarks." The same goes for a folder of Bex's own that Explorer or Clover has too. "Pin to navigation pane" brings it back as Bex's own, and Settings brings back all of them.
-- **Changes** outside show when Bex's window comes to the front. There is no timer, and nothing is read before the first frame.
+- **Unpin** hides one of these in Bex only, for good, and leaves it where it is. The status bar says so for 8 seconds: "“Team” is hidden in Bex only. It stays pinned in File Explorer." or "It stays in Clover's bookmarks." The same goes for a folder of Bex's own that Explorer or Clover has too. "Pin to navigation pane" brings it back as Bex's own, and Settings brings back all of them. Settings counts those that Explorer or Clover still has.
+- **A file on a server** can't be told from a folder without asking the server, so it is listed until somebody opens it. When the server says that it is no folder, it is left out until Bex starts again.
+- **Changes** outside show when Bex's window comes to the front, and with F5 on Home or This PC. There is no timer, and nothing is read before the first frame.
 - A list that can't be read, because the file is in use, damaged or larger than 4 MB, changes nothing: Bex goes on with what it knew, writes a line in its log and tries again the next time.
+- **When some are missing,** the log and "Copy diagnostic info" say why: how many items Quick access has and how many say that they are pinned, or which part of `%LOCALAPPDATA%\Clover\User Data\Default\Bookmarks` isn't there. They name no folder of the person.
 
 ## 9. Command bar
 
@@ -886,6 +888,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `nav.pinned:Downloads` | "Downloads". One from outside: "Team, pinned in File Explorer" or "Team, bookmarked in Clover". Description: its path | `TreeItem`, selected | TreeItem |
 | `nav.pinned:\\files02\team` | The second pin with a name that is there already has its path in the id | `TreeItem`, selected | TreeItem |
 | `nav.pinned.group:Customers` | "Customers, bookmark folder in Clover" | `TreeItem`, expanded | TreeItem |
+| `nav.pinned.group:Clover bookmarks` | "Clover bookmarks": those in no bookmark folder, if there are more than 10 | `TreeItem`, expanded | TreeItem |
 | `nav.drive:C` | "Local Disk (C:)". Description: "71 GB free of 476 GB, 85% used" | `TreeItem`, selected, expanded | TreeItem |
 | `nav.s3:backups-prod` | "backups-prod" | `TreeItem` | TreeItem |
 | `nav.s3.add` | "Add S3 location" | `TreeItem` | TreeItem |

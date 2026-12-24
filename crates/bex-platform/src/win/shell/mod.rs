@@ -142,7 +142,7 @@ fn explorer_pins(known: Option<PinsVersion>) -> Result<Option<OutsidePins>> {
         return Ok(None);
     }
     let start = Instant::now();
-    let folders = quick_access::pinned()?;
+    let (folders, tally) = quick_access::pinned()?;
     log::debug!("{} pins in Explorer, {:?}", folders.len(), start.elapsed());
     let pin = |folder| OutsidePin {
         folder,
@@ -152,6 +152,7 @@ fn explorer_pins(known: Option<PinsVersion>) -> Result<Option<OutsidePins>> {
     Ok(Some(OutsidePins {
         pins: folders.into_iter().map(pin).collect(),
         version,
+        note: tally.note(),
     }))
 }
 
