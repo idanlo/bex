@@ -15,7 +15,7 @@ use gpui::{
     Window, canvas, div, fill, point, px, size,
 };
 
-use super::{Stage, scroll::Rows};
+use super::{Stage, mark, scroll::Rows, word_around};
 use crate::{syntax, words};
 
 const PADDING_X: Pixels = px(12.);
@@ -46,6 +46,8 @@ struct Row {
     left: Pixels,
     /// The line is longer than what is drawn of it, and this says so.
     more: Option<ShapedLine>,
+    /// Its end is selected too, which shows as a little more.
+    through: bool,
     rtl: bool,
 }
 
@@ -347,6 +349,8 @@ pub(super) fn render(
     let lines = doc.lines(wanted);
     let view = &mut stage.text;
     view.drawn.clear();
+    let selection = view.range();
+    let highlight = theme.colors.system_accent_color.opacity(0.35);
     for (row, number, part) in parts {
         let Some(Some(line)) = lines.get((number - from) as usize) else {
             continue;
@@ -362,6 +366,16 @@ pub(super) fn render(
             runs = cut(&runs, &part);
             text = piece.to_string().into();
         }
+        // From where to where the selection goes in this row. Past its end is the end of the line, or the next row of it.
+        let selected = selection.map(|(from, to)| {
+            let place = |at: At, line_before: usize, line_after: usize| match at.0.cmp(&number) {
+                std::cmp::Ordering::Less => line_before,
+                std::cmp::Ordering::Equal => at.1.saturating_sub(part.start),
+                std::cmp::Ordering::Greater => line_after,
+            };
+            place(from, 0, usize::MAX)..place(to, 0, usize::MAX)
+        });
+        let selected = selected.filter(|part| part.start < part.end);
         let runs: Vec<TextRun> = runs
             .into_iter()
             .map(|(len, tone)| TextRun {
@@ -373,6 +387,14 @@ pub(super) fn render(
                 strikethrough: None,
             })
             .collect();
+        let through = selected
+            .as_ref()
+            .is_some_and(|part| part.start <= text.len() && part.end > text.len());
+        let selected = selected.map(|part| part.start.min(text.len())..part.end.min(text.len()));
+        let runs = match selected.filter(|part| text.get(part.clone()).is_some()) {
+            Some(part) => mark(runs, part, highlight),
+            None => runs,
+        };
         let shape = window
             .text_system()
             .shape_line(text, style.size, &runs, None);
@@ -397,6 +419,7 @@ pub(super) fn render(
             shape,
             left: PADDING_X,
             more,
+            through,
             rtl: line.rtl,
         };
         view.widest = view.widest.max(row.width());
@@ -407,10 +430,8 @@ pub(super) fn render(
     for row in view.drawn.iter_mut().filter(|row| row.rtl) {
         row.left += (edge - row.shape.width()).max(px(0.));
     }
-    let selection = view.range();
     let lines = view.drawn.clone();
     let offset = view.rows.handle.offset().x;
-    let highlight = theme.colors.system_accent_color.opacity(0.35);
     let line_height = style.line_height;
     let painted = canvas(
         |_, _, _| {},
@@ -422,31 +443,18 @@ pub(super) fn render(
                         bounds.left() + offset + row.left,
                         bounds.top() + PADDING_Y + px(y as f32),
                     ));
-                    let (start, end) = ((row.line, row.from), (row.line, row.end()));
-                    if let Some((from, to)) = selection
-                        && from <= end
-                        && to >= start
-                        && to != start
-                    {
-                        let left = match from > start {
-                            true => row.shape.x_for_index(from.1 - row.from),
-                            false => px(0.),
-                        };
-                        // The end of the line is selected too: that shows as a little more.
-                        let right = match to.0 == row.line && to.1 <= end.1 {
-                            true => row.shape.x_for_index(to.1 - row.from),
-                            false => row.shape.width() + px(5.),
-                        };
-                        let (left, right) = (left.min(right), left.max(right));
+                    if row.through {
+                        let wide = px(5.);
+                        let left = if row.rtl { -wide } else { row.shape.width() };
                         window.paint_quad(fill(
-                            Bounds::new(
-                                origin + point(left, px(0.)),
-                                size(right - left, line_height),
-                            ),
+                            Bounds::new(origin + point(left, px(0.)), size(wide, line_height)),
                             highlight,
                         ));
                     }
                     let shape = &row.shape;
+                    shape
+                        .paint_background(origin, line_height, TextAlign::Left, None, window, cx)
+                        .ok();
                     shape
                         .paint(origin, line_height, TextAlign::Left, None, window, cx)
                         .ok();
@@ -540,21 +548,8 @@ fn word_at(text: &TextView, at: At) -> Option<(At, At)> {
     let on = |row: &&Row| row.line == at.0 && (row.from..=row.end()).contains(&at.1);
     let row = text.drawn.iter().find(on)?;
     let line: &str = &row.shape.text;
-    let is_word = |c: &char| c.is_alphanumeric() || *c == '_';
-    let index = (at.1 - row.from).min(line.len());
-    let before: usize = line[..index]
-        .chars()
-        .rev()
-        .take_while(is_word)
-        .map(char::len_utf8)
-        .sum();
-    let after: usize = line[index..]
-        .chars()
-        .take_while(is_word)
-        .map(char::len_utf8)
-        .sum();
-    let index = row.from + index;
-    Some(((at.0, index - before), (at.0, index + after)))
+    let found = word_around(line, (at.1 - row.from).min(line.len()));
+    Some(((at.0, row.from + found.start), (at.0, row.from + found.end)))
 }
 
 fn drag(stage: &mut Stage, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Stage>) {

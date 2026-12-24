@@ -10,7 +10,7 @@ mod table;
 mod text;
 mod tree;
 
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 use bex_preview::{
     FileKind, PagedDoc,
@@ -23,9 +23,9 @@ use bex_ui::{
 };
 use bex_workbench::{Pane, Workbench};
 use gpui::{
-    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Render, Role, ScrollDelta, ScrollEvent, SharedString, Styled as _, Subscription,
-    Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Render, Role, ScrollDelta, ScrollEvent, SharedString, Styled as _,
+    Subscription, TextRun, Window, div, prelude::FluentBuilder as _, px,
 };
 
 pub(crate) use card::item_icon;
@@ -197,7 +197,7 @@ impl Stage {
     pub fn has_selection(&self) -> bool {
         match self.kind() {
             Kind::Text => self.text.has_selection(),
-            Kind::Blocks => self.blocks.all_selected,
+            Kind::Blocks => self.blocks.has_selection(),
             _ => false,
         }
     }
@@ -359,7 +359,7 @@ impl Stage {
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
         match self.kind() {
             Kind::Text => self.text.select_all(),
-            Kind::Blocks => self.blocks.all_selected = true,
+            Kind::Blocks => self.blocks.select_all(),
             _ => return,
         }
         cx.notify();
@@ -492,6 +492,47 @@ impl Render for Stage {
 /// The padding around a framed content.
 pub(crate) const PADDING: Pixels = metrics::SPACE_M;
 
+/// Gives a part of a text the ground that says it is selected. GPUI finds that part also where the text runs from right to
+/// left, or both ways.
+fn mark(runs: Vec<TextRun>, part: Range<usize>, color: Hsla) -> Vec<TextRun> {
+    let mut marked = Vec::with_capacity(runs.len() + 2);
+    let mut at = 0;
+    for run in runs {
+        let (start, end) = (at, at + run.len);
+        at = end;
+        let from = part.start.clamp(start, end);
+        let to = part.end.clamp(from, end);
+        for (len, selected) in [(from - start, false), (to - from, true), (end - to, false)] {
+            if len > 0 {
+                let ground = if selected {
+                    Some(color)
+                } else {
+                    run.background_color
+                };
+                marked.push(TextRun {
+                    len,
+                    background_color: ground,
+                    ..run.clone()
+                });
+            }
+        }
+    }
+    marked
+}
+
+/// The word that a double click at a byte of `text` selects.
+fn word_around(text: &str, index: usize) -> Range<usize> {
+    let is_word = |c: &char| c.is_alphanumeric() || *c == '_';
+    let Some((before, after)) = text.split_at_checked(index) else {
+        return 0..0;
+    };
+    let before = before.chars().rev().take_while(is_word);
+    let after = after.chars().take_while(is_word);
+    let before: usize = before.map(char::len_utf8).sum();
+    let after: usize = after.map(char::len_utf8).sum();
+    index - before..index + after
+}
+
 /// The kind of a file by its name, for what depends on it before there is any content.
 fn kind_of(entry: &bex_core::Entry) -> FileKind {
     FileKind::from_name(&entry.name.display())
@@ -502,4 +543,39 @@ fn device(length: Pixels, scale: f32) -> u16 {
     (length.as_f32() * scale)
         .round()
         .clamp(1., f32::from(u16::MAX)) as u16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_selection_splits_the_runs() {
+        let run = |len: usize| TextRun {
+            len,
+            font: gpui::font("Segoe UI"),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let marked = |part| -> Vec<(usize, bool)> {
+            let runs = mark(vec![run(4), run(6)], part, gpui::red());
+            let of = |run: &TextRun| (run.len, run.background_color.is_some());
+            runs.iter().map(of).collect()
+        };
+        assert_eq!(marked(2..5), [(2, false), (2, true), (1, true), (5, false)]);
+        assert_eq!(marked(0..10), [(4, true), (6, true)]);
+        assert_eq!(marked(0..0), [(4, false), (6, false)]);
+        assert_eq!(marked(8..90), [(4, false), (4, false), (2, true)]);
+    }
+
+    #[test]
+    fn a_word_is_found_around_a_letter() {
+        assert_eq!(word_around("one two_2, three", 5), 4..9);
+        assert_eq!(word_around("one two", 4), 4..7);
+        assert_eq!(word_around("a, b", 2), 2..2);
+        assert_eq!(word_around("\u{5e9}\u{5dc}", 1), 0..0);
+        assert_eq!(word_around("", 5), 0..0);
+    }
 }
