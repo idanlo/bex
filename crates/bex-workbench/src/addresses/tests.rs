@@ -215,6 +215,33 @@ async fn what_is_not_there_is_said(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn the_path_of_an_archive_opens_it(cx: &mut TestAppContext) {
+    let (disk, addresses) = setup(cx);
+    disk.add_file(&at(r"C:\work\Report.zip"), "PK");
+    disk.add_dir(&at(r"C:\work\old.zip").without_archives());
+    for (typed, leads_to) in [
+        (r"C:\work\report.ZIP", r"C:\work\Report.zip\"),
+        (r"C:\work\Report.zip\", r"C:\work\Report.zip\"),
+        ("Report.zip", r"C:\work\Report.zip\"),
+        // Only a folder with such a name, and no archive.
+        (r"C:\work\old.zip", r"C:\work\old.zip"),
+        (r"C:\work\report.pdf", r"C:\work > report.pdf"),
+    ] {
+        assert_eq!(
+            go(&addresses, typed, r"C:\work", cx).await,
+            leads_to,
+            "{typed}"
+        );
+    }
+    // Where a folder is asked for, such as "Extract to", it is still the folder with the archive.
+    let place = cx.update(|cx| addresses.resolve_place(r"C:\work\Report.zip", None, cx));
+    let Ok(Destination::Place { location, .. }) = place.await else {
+        panic!("it is there");
+    };
+    assert_eq!(location, at(r"C:\work"));
+}
+
+#[gpui::test]
 async fn an_archive_can_be_a_folder_after_all(cx: &mut TestAppContext) {
     let (disk, addresses) = setup(cx);
     disk.add_dir(&at(r"C:\work\old.zip").without_archives());

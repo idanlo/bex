@@ -41,7 +41,7 @@ use windows::{
 };
 
 use super::{error, ole, places, system::WindowsSystem};
-use crate::{Changed, Drive, Look, Places, Registration, System};
+use crate::{Changed, Drive, Look, Places, Registration, System, process};
 
 /// What somebody may want to know about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -279,6 +279,7 @@ fn sync(window: HWND) {
         if !drives {
             sources.drives = None;
         } else if sources.drives.is_none() {
+            process::wait_for_first_frame();
             sources.drives = Some(places::WindowsPlaces.drives());
         }
     });

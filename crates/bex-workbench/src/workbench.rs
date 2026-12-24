@@ -376,7 +376,7 @@ impl Workbench {
                 && let Some(this) = this.upgrade()
                 && (show || this.read(cx).tabs.len() == 1)
             {
-                Self::show_tab(&this, index, None, window, cx);
+                Self::show_tab(&this, index, None, false, window, cx);
             }
         });
     }
@@ -415,7 +415,7 @@ impl Workbench {
                 None => log::error!("there is no tab to open the window with"),
             }
         }
-        Self::show_tab(this, front, None, window, cx);
+        Self::show_tab(this, front, None, false, window, cx);
     }
 
     fn create_tab(
@@ -582,8 +582,29 @@ impl Workbench {
         .ok()
     }
 
-    /// Brings a tab to the front. Its keyboard focus comes back with it, unless the keyboard is in the tab strip.
+    /// Brings a tab to the front and puts the keyboard in it, where it was in it before. What is typed next goes to the
+    /// tab that the person sees, wherever the keyboard was.
     pub fn activate_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.bring_to_front(index, false, window, cx);
+    }
+
+    /// The same for Enter and Space on a tab that has the keyboard: it stays there, so that the arrows go on from it.
+    pub(crate) fn activate_focused_tab(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.bring_to_front(index, true, window, cx);
+    }
+
+    fn bring_to_front(
+        &mut self,
+        index: usize,
+        keyboard_stays: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let this = cx.entity();
         window.defer(cx, move |window, cx| {
             let previous = this.read(cx).active;
@@ -591,19 +612,28 @@ impl Workbench {
                 // It can have been scrolled out of the strip.
                 let strip = this.read(cx).tab_strip.clone();
                 strip.update(cx, |strip, cx| strip.reveal(index, cx));
+                this.update(cx, |workbench, cx| {
+                    let is_inside = workbench.content_focus.contains_focused(window, cx);
+                    // A name that is being edited in the tab stays as it is.
+                    if !keyboard_stays && !is_inside {
+                        workbench.focus_pane(Pane::Content, window, cx);
+                    }
+                });
             } else if index < this.read(cx).tabs.len() {
-                Self::show_tab(&this, index, Some(previous), window, cx);
+                Self::show_tab(&this, index, Some(previous), keyboard_stays, window, cx);
             }
         });
     }
 
-    /// Makes `index` the current tab. `previous` is the one that was in front and still exists.
+    /// Makes `index` the current tab. `previous` is the one that was in front and still exists. The keyboard goes into the
+    /// tab, unless `keyboard_stays`.
     ///
     /// No entity is borrowed while the tabs hear about it, so they can use the workbench freely.
     fn show_tab(
         this: &Entity<Self>,
         index: usize,
         previous: Option<usize>,
+        keyboard_stays: bool,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -639,8 +669,7 @@ impl Workbench {
         new.set_active(true, window, cx);
         this.update(cx, |workbench, cx| {
             workbench.update_title(window, cx);
-            let strip = workbench.tab_strip.read(cx).focus_handle.clone();
-            if !strip.contains_focused(window, cx) {
+            if !keyboard_stays {
                 workbench.focus_pane(Pane::Content, window, cx);
             }
         });
@@ -698,7 +727,7 @@ impl Workbench {
         });
         if was_active {
             this.update(cx, |workbench, _| workbench.active = next);
-            Self::show_tab(&this, next, None, window, cx);
+            Self::show_tab(&this, next, None, false, window, cx);
         } else {
             // Another tab with the same name may be gone, so this one's title may be shorter now.
             this.update(cx, |workbench, cx| workbench.update_title(window, cx));
@@ -866,7 +895,7 @@ impl Workbench {
                     if let Some(index) = tab.and_then(|id| workbench.read(cx).index_of(id)) {
                         let previous = workbench.read(cx).active;
                         if index != previous {
-                            Self::show_tab(&workbench, index, Some(previous), window, cx);
+                            Self::show_tab(&workbench, index, Some(previous), false, window, cx);
                         }
                     }
                     let this = this.clone();

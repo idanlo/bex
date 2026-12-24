@@ -68,6 +68,8 @@ impl Watching {
 #[derive(Clone, Default)]
 pub(super) struct Drives {
     letters: Arc<Mutex<Vec<char>>>,
+    /// Of 100 GB, on each of them. `None`: they don't answer.
+    free: Arc<Mutex<Option<u64>>>,
     changed: Arc<Mutex<Option<Changed>>>,
 }
 
@@ -102,7 +104,12 @@ impl Places for Drives {
     }
 
     fn volume_info(&self, _: &LocalPath) -> Result<VolumeInfo> {
-        Err(ErrorKind::Unsupported.into())
+        let free = (*self.free.lock()).ok_or(ErrorKind::Offline)?;
+        Ok(VolumeInfo {
+            total: 100 << 30,
+            free: free << 30,
+            ..VolumeInfo::default()
+        })
     }
 
     fn on_drives_changed(&self, changed: Changed) -> Result<Registration> {
@@ -240,6 +247,137 @@ fn a_stick_that_is_pulled_out(cx: &mut TestAppContext) {
     f.until_message("USB Drive (E:) was removed.");
     f.press("files.message.action:0", MouseButton::Left);
     assert_eq!(f.place(), "Home");
+}
+
+/// Nothing may find rows that are not on the screen any more, and all of it is back with the share.
+#[gpui::test]
+fn a_share_that_goes_away_takes_its_rows_along(cx: &mut TestAppContext) {
+    let team = r"N:\team";
+    let (mut f, watching, _) = world(cx, team, "CN", false, |disk| {
+        for name in ["plans", "photos"] {
+            disk.add_dir(&at(&format!(r"N:\team\{name}")));
+        }
+        disk.add_file(&at(r"N:\team\notes.txt"), vec![0; 10]);
+    });
+    f.click(1, Modifiers::none());
+    assert_eq!(f.selected(), ["plans"]);
+    let was_there = f.row(0);
+    f.keys("f2"); // a name that is being typed goes too
+    assert!(f.shows("files.rename"));
+
+    f.disk.refuse(&at(team), Some(ErrorKind::Offline));
+    watching.tell(team, WatchEvent::Gone);
+    f.until_message("Can't reach Network Drive (N:).");
+    f.settle();
+    let nothing = |f: &mut Fixture| {
+        let (tab, cx) = (f.tab.clone(), &f.cx);
+        let (selected, changeable, renames) = tab.read_with(cx, |tab, cx| {
+            let changeable = tab.changeable().is_some();
+            (tab.selection(cx).count, changeable, tab.renaming.is_some())
+        });
+        assert_eq!((selected, changeable, renames), (0, false, false));
+        assert_eq!(f.place(), r"N:\team");
+        assert!(f.status().is_empty());
+    };
+    nothing(&mut f);
+    f.keys("down enter p space ctrl-a shift-end enter");
+    nothing(&mut f);
+
+    // It is read again when the tab hears of the network, or now and then for a while.
+    f.disk.refuse(&at(team), None);
+    f.tab.read_with(&f.cx, |tab, _| tab.seek_again());
+    f.until_rows(&["photos", "plans", "notes.txt"]);
+    assert_eq!(f.selected(), ["plans"], "as it was left");
+
+    f.disk.refuse(&at(team), Some(ErrorKind::Offline));
+    watching.tell(team, WatchEvent::Gone);
+    f.until_message("Can't reach Network Drive (N:).");
+    for count in 1..=2 {
+        let down = MouseDownEvent {
+            position: was_there,
+            button: MouseButton::Left,
+            click_count: count,
+            ..Default::default()
+        };
+        f.cx.simulate_event(down);
+        let up = MouseUpEvent {
+            position: was_there,
+            button: MouseButton::Left,
+            click_count: count,
+            ..Default::default()
+        };
+        f.cx.simulate_event(up);
+        f.settle();
+    }
+    nothing(&mut f);
+}
+
+#[gpui::test]
+fn what_is_gone_is_named(cx: &mut TestAppContext) {
+    let (mut f, ..) = world(cx, r"C:\work", "CN", false, small);
+    f.until("the drives are known", |_| true);
+    let says = |f: &mut Fixture, place: &str, code: u32| {
+        f.cx.update(|_, cx| {
+            let places = crate::shared::Shared::of(cx).places.read(cx);
+            let error = bex_core::error::Error::from_windows(code);
+            crate::messages::failed(&at(place), &error, places).text
+        })
+    };
+    let drive = "Can't reach Network Drive (N:).";
+    for (place, code) in [
+        (r"N:\", 67),
+        (r"N:\team", 67),
+        (r"N:\", 3),
+        (r"N:\team", 64),
+    ] {
+        assert_eq!(says(&mut f, place, code), drive, "{place} {code}");
+    }
+    let folder = "\u{201C}team\u{201D} isn't here any more.";
+    for place in [r"N:\team", r"C:\team", r"\\files01\drops\team"] {
+        assert_eq!(says(&mut f, place, 3), folder, "{place}");
+    }
+    let server = r"Can't reach \\files01.";
+    assert_eq!(says(&mut f, r"\\files01\drops\team", 53), server);
+    let share = r"Can't reach \\files01\drops.";
+    assert_eq!(says(&mut f, r"\\files01\drops\team", 67), share);
+}
+
+#[gpui::test]
+fn free_space_is_asked_for_again(cx: &mut TestAppContext) {
+    let (mut f, _, drives) = world(cx, r"C:\work", "C", false, small);
+    let free = |f: &mut Fixture, wanted: Option<&str>| {
+        for _ in 0..2000 {
+            f.settle();
+            let free = f.cx.update(|_, cx| {
+                let places = crate::shared::Shared::of(cx).places.read(cx);
+                let space = places.drives().first()?.space.clone();
+                space.map(|space| space.free.to_string())
+            });
+            if free.as_deref() == wanted {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("it never says {wanted:?}");
+    };
+    free(&mut f, None);
+    // An operation has ended.
+    *drives.free.lock() = Some(44);
+    let tab = f.tab.clone();
+    f.cx.update(|window, cx| tab.update(cx, |tab, cx| tab.new_folder(window, cx)));
+    free(&mut f, Some("44.0 GB free"));
+    // The window comes to the front.
+    *drives.free.lock() = Some(45);
+    f.cx.deactivate_window();
+    f.settle();
+    free(&mut f, Some("44.0 GB free"));
+    f.cx.update(|window, _| window.activate_window());
+    free(&mut f, Some("45.0 GB free"));
+    // It doesn't answer any more, so nobody knows.
+    *drives.free.lock() = None;
+    f.cx.deactivate_window();
+    f.cx.update(|window, _| window.activate_window());
+    free(&mut f, None);
 }
 
 #[gpui::test]

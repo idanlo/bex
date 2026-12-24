@@ -71,6 +71,8 @@ pub(crate) enum Said {
     Picture(Vec<u8>),
     /// Ctrl and the wheel over the page.
     Zoomed(f32),
+    /// The page was clicked in the pane, and the keyboard is in it.
+    Entered,
     /// The person pressed Escape in the page.
     Left,
 }
@@ -297,7 +299,9 @@ impl WebHost {
                     spot.zoom = zoom;
                 }
             }
-            Said::Shown(_) | Said::Scrolls(..) | Said::Failed(_) | Said::Left => return false,
+            Said::Shown(_) | Said::Scrolls(..) | Said::Failed(_) | Said::Entered | Said::Left => {
+                return false;
+            }
         }
         true
     }
@@ -419,8 +423,7 @@ impl Stage {
     pub(crate) fn render_web(
         &mut self,
         doc: WebDoc,
-        source: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) -> AnyElement,
-        window: &mut Window,
+        source: impl FnOnce(&mut Context<Self>) -> AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let previews = self.previews().clone();
@@ -431,7 +434,7 @@ impl Stage {
         let with_source = leads && web.instead_of(&doc) == Instead::Source;
         let picture = web.picture.clone().filter(|_| leads);
         let zoom = previews.read(cx).zoom();
-        let source = with_source.then(|| source(self, window, cx));
+        let source = with_source.then(|| source(cx));
         let place = canvas(
             |_, _, _| {},
             move |bounds: Bounds<Pixels>, _, window, cx| {

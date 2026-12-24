@@ -85,7 +85,7 @@ impl MenuCommands for CommandScope {
             .to_owned();
         let availability = command.availability(self, cx);
         let mut item = MenuItem::new(last, command.name_now(self, cx))
-            .shortcut(command.shortcut())
+            .shortcut(command.shortcut_now(self, cx))
             .disabled(!availability.is_enabled());
         if let Some(icon) = command.icon {
             item = item.icon(icon);
