@@ -122,6 +122,10 @@ impl FastOps for WindowsFileOps {
         )
     }
 
+    fn may_delete(&self, path: &LocalPath) -> Result<()> {
+        open(path, DELETE.0, FILE_FLAG_OPEN_REPARSE_POINT).map(drop)
+    }
+
     fn delete(&self, path: &LocalPath) -> Result<()> {
         delete(path, true)
     }
@@ -315,6 +319,8 @@ struct Callback<'a> {
     panic: Option<Box<dyn Any + Send>>,
 }
 
+/// Also for the smallest files: reading and writing them ourselves took four times as long in the VM (5,000 files on
+/// eight threads, 5.0 s against 1.2 s), with streams, dates and attributes still to do.
 fn copy_file_2(
     from: &LocalPath,
     to: &LocalPath,
