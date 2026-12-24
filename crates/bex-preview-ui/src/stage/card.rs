@@ -1,0 +1,304 @@
+//! What is there instead of content: the item's icon, why there is no preview, and what can be done about it.
+
+use bex_core::Entry;
+use bex_preview::{
+    model::{CardAction, CardReason, InfoCard},
+    pipeline::{Picture, State},
+};
+use bex_ui::{ActiveTheme as _, Button, ControlExt as _, IconName, TextField, TypeExt as _};
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, Pixels, Role, SharedString, Styled as _, Window,
+    canvas, div, px,
+};
+
+use super::Stage;
+use crate::{
+    previews::{Pic, Place, Previews, Subject},
+    words,
+};
+
+#[derive(Default)]
+pub(super) struct CardView {
+    password: Option<Entity<TextField>>,
+}
+
+/// Nothing to show: nothing is selected, or it is not there yet. Then only the icon, and the rest a moment later.
+pub(super) fn waiting(
+    stage: &mut Stage,
+    _: State,
+    window: &mut Window,
+    cx: &mut Context<Stage>,
+) -> AnyElement {
+    enum Say {
+        Nothing,
+        One(Entry),
+        Several(usize),
+    }
+    let say = {
+        let previews = stage.previews.read(cx);
+        match (previews.item(), previews.subject()) {
+            (Some(item), _) => Say::One(item.entry.clone()),
+            (None, Subject::Several(several)) => Say::Several(several.count),
+            _ => Say::Nothing,
+        }
+    };
+    let theme = cx.theme();
+    match say {
+        Say::Nothing => message(None, "Select a file to preview it.".into(), &[], stage, cx),
+        Say::One(entry) => {
+            let icon = icon(stage, Some(&entry), large(stage.place), window, cx);
+            centred().child(icon).into_any_element()
+        }
+        Say::Several(count) => {
+            let glyph = glyph(
+                IconName::Copy.text(),
+                px(48.),
+                theme.colors.text_fill_color_tertiary,
+                cx,
+            );
+            message(Some(glyph), words::selected(count), &[], stage, cx)
+        }
+    }
+}
+
+fn large(place: Place) -> Pixels {
+    match place {
+        Place::Pane => px(64.),
+        Place::QuickLook => px(96.),
+    }
+}
+
+fn centred() -> gpui::Div {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(12.))
+        .p(px(24.))
+}
+
+fn message(
+    picture: Option<AnyElement>,
+    text: SharedString,
+    buttons: &[(SharedString, CardAction)],
+    stage: &Stage,
+    cx: &mut Context<Stage>,
+) -> AnyElement {
+    let theme = cx.theme();
+    let previews = stage.previews.clone();
+    centred()
+        .children(picture)
+        .child(
+            div()
+                .max_w(px(320.))
+                .type_body(&theme.fonts)
+                .text_center()
+                .text_color(theme.colors.text_fill_color_secondary)
+                .child(text.clone())
+                .control(stage.id("message"), Role::Label, text),
+        )
+        .children(buttons.iter().enumerate().map(|(at, (name, action))| {
+            let (previews, action) = (previews.clone(), *action);
+            Button::new(stage.id(&format!("message.action:{at}")), name.clone()).on_press(
+                move |_, _, cx| {
+                    previews.update(cx, |previews, cx| {
+                        if let Some(session) = previews.session() {
+                            session.act(action);
+                        }
+                        cx.notify();
+                    });
+                },
+            )
+        }))
+        .into_any_element()
+}
+
+pub(super) fn render(
+    stage: &mut Stage,
+    info: InfoCard,
+    picture: Option<Picture<Pic>>,
+    window: &mut Window,
+    cx: &mut Context<Stage>,
+) -> AnyElement {
+    let entry = stage
+        .previews
+        .read(cx)
+        .item()
+        .map(|item| item.entry.clone());
+    let services = &Previews::environment(cx).services;
+    let format = services.format.clone();
+    let reason = info.reason.as_ref();
+    let text = reason.map(|reason| words::reason(reason, entry.as_ref(), format.as_ref()));
+    let picture = match picture {
+        Some(picture) => poster(stage, picture, window, cx),
+        None => icon(stage, entry.as_ref(), large(stage.place), window, cx),
+    };
+    let mut buttons = Vec::new();
+    for action in &info.actions {
+        let name = match (action, reason) {
+            (CardAction::LoadAnyway, Some(CardReason::NotOnThisDevice(_))) => "Download",
+            (CardAction::LoadAnyway, _) => "Preview anyway",
+            (CardAction::ShowAsText, _) => "Show as text",
+            (CardAction::ShowAsHex, _) => "Show the bytes",
+            _ => continue,
+        };
+        buttons.push((name.into(), *action));
+    }
+    let asks = matches!(reason, Some(CardReason::NeedsPassword(_)))
+        && info.actions.contains(&CardAction::EnterPassword);
+    match text {
+        Some(text) if asks => {
+            let field = password_field(stage, window, cx);
+            let previews = stage.previews.clone();
+            let entered = field.clone();
+            let unlock = move |_: &mut Window, cx: &mut App| {
+                let password = entered.read(cx).text().clone();
+                previews.update(cx, |previews, cx| {
+                    if let Some(session) = previews.session() {
+                        session.unlock(&password);
+                    }
+                    cx.notify();
+                });
+            };
+            let by_key = unlock.clone();
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .h(px(150.))
+                        .child(message(Some(picture), text, &[], stage, cx)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                            if event.keystroke.key == "enter" {
+                                by_key(window, cx);
+                                cx.stop_propagation();
+                            }
+                        })
+                        .child(div().w(px(180.)).child(field))
+                        .child(
+                            Button::new(stage.id("unlock"), "Unlock")
+                                .on_press(move |_, window, cx| unlock(window, cx)),
+                        ),
+                )
+                .into_any_element()
+        }
+        Some(text) => message(Some(picture), text, &buttons, stage, cx),
+        None => centred().child(picture).into_any_element(),
+    }
+}
+
+fn password_field(
+    stage: &mut Stage,
+    window: &mut Window,
+    cx: &mut Context<Stage>,
+) -> Entity<TextField> {
+    let id = stage.id("password");
+    stage
+        .card
+        .password
+        .get_or_insert_with(|| {
+            cx.new(|cx| {
+                TextField::new(id, "Password", window, cx)
+                    .placeholder("Password")
+                    .password()
+            })
+        })
+        .clone()
+}
+
+/// A poster, a cover or a font sample, at most as large as the space.
+fn poster(stage: &Stage, picture: Picture<Pic>, window: &Window, cx: &App) -> AnyElement {
+    let scale = window.scale_factor();
+    let space = stage.previews.read(cx).box_of(stage.place);
+    let (w, h) = (picture.size.0 as f32, picture.size.1 as f32);
+    let fit = (f32::from(space.0) / w)
+        .min(f32::from(space.1) * 0.7 / h)
+        .min(1.);
+    let (w, h) = (px((w * fit).round() / scale), px((h * fit).round() / scale));
+    drawn(picture.image, w, h)
+}
+
+fn drawn(picture: Pic, w: Pixels, h: Pixels) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let at = window.pixel_snap_bounds(bounds);
+            window
+                .paint_image(at, at, Default::default(), picture.image.clone(), 0, false)
+                .ok();
+        },
+    )
+    .flex_none()
+    .w(w)
+    .h(h)
+    .into_any_element()
+}
+
+/// The icon Windows has for the item, or a sheet or a folder until that is there.
+pub(crate) fn icon(
+    stage: &Stage,
+    entry: Option<&Entry>,
+    side: Pixels,
+    window: &Window,
+    cx: &mut Context<Stage>,
+) -> AnyElement {
+    let previews = stage.previews.clone();
+    item_icon(&previews, entry, side, window, cx)
+}
+
+pub(crate) fn item_icon(
+    previews: &Entity<Previews>,
+    entry: Option<&Entry>,
+    side: Pixels,
+    window: &Window,
+    cx: &mut App,
+) -> AnyElement {
+    let device = (side.as_f32() * window.scale_factor()).round() as u32;
+    let found = entry
+        .and_then(|entry| previews.update(cx, |previews, cx| previews.icon(entry, device, cx)));
+    if let Some(image) = found {
+        return drawn(Pic { image, clear: true }, side, side);
+    }
+    let theme = cx.theme();
+    let folder = entry.is_some_and(|entry| entry.kind.is_container());
+    let text = if folder {
+        IconName::Folder.text()
+    } else {
+        "\u{E7C3}".into()
+    };
+    let color = if side > px(24.) {
+        theme.colors.text_fill_color_tertiary
+    } else {
+        theme.colors.text_fill_color_secondary
+    };
+    glyph(text, side, color, cx)
+}
+
+fn glyph(text: SharedString, side: Pixels, color: gpui::Hsla, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    div()
+        .flex_none()
+        .size(side)
+        .flex()
+        .items_center()
+        .justify_center()
+        .font(theme.fonts.icons.clone())
+        .font_weight(FontWeight::NORMAL)
+        .text_size(side)
+        .line_height(side)
+        .text_color(color)
+        .child(text)
+        .into_any_element()
+}

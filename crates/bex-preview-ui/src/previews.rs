@@ -1,0 +1,636 @@
+//! What is previewed in one window: the selection it follows, the session that loads it, and the icons it needs.
+
+use std::{
+    collections::HashMap,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use bex_core::{Backends, Entry, Location};
+use bex_platform::{IconOf, Services};
+use bex_preview::{
+    Bitmap,
+    pipeline::{Env, Item, Preview, Session, State, View},
+};
+use bex_ui::{ActiveTheme as _, ThemeMode};
+use bex_workbench::{
+    OverlayId, SelectedItem, TabEvent, TabHandle, TabSelection, Workbench, WorkbenchEvent,
+};
+use futures::{StreamExt as _, channel::mpsc};
+use gpui::{
+    App, AppContext as _, Context, Entity, EntityId, Global, ImageFrame, RenderImage, SharedString,
+    Subscription, Task, WeakEntity, Window,
+};
+
+use crate::{stage::Stage, web::WebHost, words};
+
+/// Everything is given back this long after nobody has looked at a preview.
+const RELEASE_AFTER: Duration = Duration::from_secs(60);
+/// More selected items than this are only counted: listing them takes time on every key press.
+const MOST_SUMMED: usize = 5_000;
+
+/// What the previews need from the rest of Bex.
+#[derive(Clone)]
+pub struct Environment {
+    /// Where files are read from.
+    pub backends: Backends,
+    /// Icons, thumbnails, dates and opening files.
+    pub services: Services,
+}
+
+type ItemAt = Rc<dyn Fn(&dyn TabHandle, isize, &App) -> Option<SelectedItem>>;
+
+struct Setup {
+    environment: Environment,
+    /// The same for every window: what is cached in it is shared.
+    pipeline: Env,
+    item_at: Option<ItemAt>,
+    by_workbench: HashMap<EntityId, Entity<Previews>>,
+}
+
+impl Global for Setup {}
+
+pub(crate) fn set_up(environment: Environment, cx: &mut App) {
+    let mut pipeline = Env::new(environment.backends.clone());
+    pipeline.thumbnails = Some(environment.services.thumbnails.clone());
+    cx.set_global(Setup {
+        environment,
+        pipeline,
+        item_at: None,
+        by_workbench: HashMap::new(),
+    });
+}
+
+pub(crate) fn set_neighbours(
+    item_at: impl Fn(&dyn TabHandle, isize, &App) -> Option<SelectedItem> + 'static,
+    cx: &mut App,
+) {
+    cx.global_mut::<Setup>().item_at = Some(Rc::new(item_at));
+}
+
+/// The UI's form of a picture.
+#[derive(Clone)]
+pub(crate) struct Pic {
+    pub image: Arc<RenderImage>,
+    /// Some of it is transparent, so there has to be something behind it.
+    pub clear: bool,
+}
+
+impl Pic {
+    pub fn new(bitmap: Bitmap) -> Self {
+        let clear = bitmap
+            .bytes()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|p| p[3] != 255);
+        let (width, height) = (bitmap.width(), bitmap.height());
+        let frame = ImageFrame::from_bgra(width, height, bitmap.into_bytes(), Duration::ZERO);
+        // `Bitmap` has checked the length already.
+        let image = RenderImage::from_frames(frame.ok());
+        Self {
+            image: Arc::new(image),
+            clear,
+        }
+    }
+}
+
+/// Where a preview is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Place {
+    Pane,
+    QuickLook,
+}
+
+/// What is selected, as far as a preview cares.
+#[derive(Default)]
+pub(crate) enum Subject {
+    #[default]
+    Nothing,
+    One(SelectedItem),
+    Several(Several),
+}
+
+/// Several selected items. The pane sums them up, and Quick Look goes through them.
+pub(crate) struct Several {
+    pub count: usize,
+    /// All of them, or none if there are too many.
+    pub items: Vec<SelectedItem>,
+    /// Which of them Quick Look shows.
+    pub at: usize,
+    /// The size of the files, and the number of items of each type.
+    pub size: u64,
+    pub types: Vec<(SharedString, usize)>,
+}
+
+impl Several {
+    fn new(selection: &TabSelection) -> Self {
+        let items = if selection.count <= MOST_SUMMED {
+            selection.items()
+        } else {
+            Vec::new()
+        };
+        let focused = selection.focused.as_ref().map(|item| &item.location);
+        let at = items
+            .iter()
+            .position(|item| Some(&item.location) == focused);
+        let mut types: Vec<(SharedString, usize)> = Vec::new();
+        for item in &items {
+            let name = words::type_of(&item.entry);
+            match types.iter_mut().find(|(known, _)| *known == name) {
+                Some((_, count)) => *count += 1,
+                None => types.push((name, 1)),
+            }
+        }
+        types.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        Self {
+            count: selection.count,
+            at: at.unwrap_or(0),
+            size: items.iter().map(|item| item.entry.size).sum(),
+            types,
+            items,
+        }
+    }
+}
+
+/// How long the last selection took, for the log.
+struct Clock {
+    since: Instant,
+    first: bool,
+    full: bool,
+    /// Something of this has not been painted yet.
+    owed: bool,
+}
+
+/// The previews of one window. The pane and Quick Look draw what is in here.
+pub struct Previews {
+    workbench: WeakEntity<Workbench>,
+    session: Option<Session<Pic>>,
+    subject: Subject,
+    /// Counts the items shown, so that a view knows when to start from the top again.
+    generation: u64,
+    before: Option<Location>,
+    pane: bool,
+    stages: HashMap<Place, WeakEntity<Stage>>,
+    quick_look: bool,
+    /// Quick Look, while it is open.
+    pub(crate) panel: Option<OverlayId>,
+    /// The boxes that pictures are decoded for.
+    boxes: HashMap<Place, (u16, u16)>,
+    zoom: f32,
+    icons: HashMap<(SharedString, u32), Option<Arc<RenderImage>>>,
+    icon_answers: mpsc::UnboundedSender<Icon>,
+    pub(crate) web: WebHost,
+    clock: Clock,
+    release: Option<Task<()>>,
+    _icons: Task<()>,
+    _wake: Option<Task<()>>,
+    _follow: Subscription,
+}
+
+struct Icon {
+    key: (SharedString, u32),
+    image: Arc<bex_platform::Image>,
+}
+
+impl Previews {
+    /// The previews of the window that `window` is, if it has a workbench.
+    pub fn of_window(window: &Window, cx: &mut App) -> Option<Entity<Self>> {
+        let workbench = crate::workbench(window, cx)?;
+        Some(Self::of(&workbench, window, cx))
+    }
+
+    pub(crate) fn of(workbench: &Entity<Workbench>, window: &Window, cx: &mut App) -> Entity<Self> {
+        let id = workbench.entity_id();
+        if let Some(previews) = cx.global::<Setup>().by_workbench.get(&id) {
+            return previews.clone();
+        }
+        let owner = crate::web::owner(window);
+        let previews = cx.new(|cx| Self::new(workbench, owner, cx));
+        let setup = cx.global_mut::<Setup>();
+        setup.by_workbench.insert(id, previews.clone());
+        cx.observe_release(workbench, move |_, cx| {
+            cx.global_mut::<Setup>().by_workbench.remove(&id);
+        })
+        .detach();
+        previews
+    }
+
+    fn new(workbench: &Entity<Workbench>, owner: isize, cx: &mut Context<Self>) -> Self {
+        let (icon_answers, mut icons) = mpsc::unbounded::<Icon>();
+        let take_icons = cx.spawn(async move |this, cx| {
+            while let Some(icon) = icons.next().await {
+                let taken = this.update(cx, |this, cx| {
+                    let image = icon_picture(&icon.image);
+                    this.icons.insert(icon.key, image);
+                    cx.notify();
+                });
+                if taken.is_err() {
+                    break;
+                }
+            }
+        });
+        let follow = cx.subscribe(workbench, |this, _, event, cx| {
+            if matches!(
+                event,
+                WorkbenchEvent::ActiveTabChanged
+                    | WorkbenchEvent::ActiveTabUpdated(TabEvent::Selection | TabEvent::Location)
+            ) {
+                this.follow(cx);
+            }
+        });
+        Self {
+            workbench: workbench.downgrade(),
+            session: None,
+            subject: Subject::Nothing,
+            generation: 0,
+            before: None,
+            pane: false,
+            stages: HashMap::new(),
+            quick_look: false,
+            panel: None,
+            boxes: HashMap::new(),
+            zoom: 1.,
+            icons: HashMap::new(),
+            icon_answers,
+            web: WebHost::new(owner),
+            clock: Clock {
+                since: Instant::now(),
+                first: true,
+                full: true,
+                owed: false,
+            },
+            release: None,
+            _icons: take_icons,
+            _wake: None,
+            _follow: follow,
+        }
+    }
+
+    pub(crate) fn environment(cx: &App) -> &Environment {
+        &cx.global::<Setup>().environment
+    }
+
+    // --- Who looks ---
+
+    /// Tells whether the pane or Quick Look is on the screen. Nothing is loaded while neither is.
+    pub(crate) fn set_visible(&mut self, place: Place, visible: bool, cx: &mut Context<Self>) {
+        let shown = match place {
+            Place::Pane => &mut self.pane,
+            Place::QuickLook => &mut self.quick_look,
+        };
+        if *shown == visible {
+            return;
+        }
+        *shown = visible;
+        self.zoom = 1.;
+        self.web.hide(cx);
+        if self.pane || self.quick_look {
+            self.release = None;
+            // Quick Look opens in another size, and whatever is there is stretched until it is sharp.
+            self.resize(true);
+            self.follow(cx);
+        } else {
+            self.close_files(cx);
+            self.release = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(RELEASE_AFTER).await;
+                this.update(cx, |this, cx| this.give_back(cx)).ok();
+            }));
+        }
+        cx.notify();
+    }
+
+    fn give_back(&mut self, cx: &mut Context<Self>) {
+        self.free_pictures(cx);
+        self._wake = None;
+        self.session = None;
+        self.web.close();
+        for icon in std::mem::take(&mut self.icons).into_values().flatten() {
+            cx.drop_image(icon, None);
+        }
+        self.release = None;
+        log::debug!("previews: everything given back");
+    }
+
+    pub(crate) fn add_stage(&mut self, place: Place, stage: &Entity<Stage>) {
+        self.stages.insert(place, stage.downgrade());
+    }
+
+    /// Quick Look is in front of the pane, which then shows what is there without asking for anything.
+    pub(crate) fn leader(&self) -> Place {
+        if self.quick_look {
+            Place::QuickLook
+        } else {
+            Place::Pane
+        }
+    }
+
+    pub(crate) fn leading_stage(&self) -> Option<Entity<Stage>> {
+        self.stages.get(&self.leader())?.upgrade()
+    }
+
+    /// The box that a picture has in one place, in device pixels.
+    pub(crate) fn set_box(&mut self, place: Place, px: (u16, u16)) {
+        let before = self.boxes.insert(place, px);
+        if before != Some(px) && self.leader() == place {
+            // Until now it was a guess. After that the size changes while an edge is dragged.
+            self.resize(before.is_none());
+        }
+    }
+
+    pub(crate) fn box_of(&self, place: Place) -> (u16, u16) {
+        self.boxes.get(&place).copied().unwrap_or((800, 800))
+    }
+
+    pub(crate) fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    pub(crate) fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        if self.zoom != zoom {
+            self.zoom = zoom;
+            self.resize(false);
+            cx.notify();
+        }
+    }
+
+    fn resize(&mut self, now: bool) {
+        let (w, h) = self.box_of(self.leader());
+        // Only a picture is decoded larger for a zoom. Pages say their own size when they are asked for.
+        let zoom = match self.view().preview {
+            Some(Preview::Picture(_)) => self.zoom,
+            _ => 1.,
+        };
+        let side = |side: u16| {
+            (f32::from(side) * zoom.max(1.))
+                .min(8_000.)
+                .max(f32::from(side)) as u16
+        };
+        if let Some(session) = &mut self.session {
+            session.set_size((side(w), side(h)), now);
+        }
+    }
+
+    // --- What is selected ---
+
+    /// Asks the current tab what is selected, and shows that.
+    pub(crate) fn follow(&mut self, cx: &mut Context<Self>) {
+        if !self.pane && !self.quick_look {
+            return;
+        }
+        let Some(workbench) = self.workbench.upgrade() else {
+            return;
+        };
+        let workbench = workbench.read(cx);
+        let tab = workbench.active_tab();
+        let selection = tab.map(|tab| tab.selection(cx)).unwrap_or_default();
+        let subject = match selection.count {
+            0 => Subject::Nothing,
+            1 => selection.single().map_or(Subject::Nothing, Subject::One),
+            _ => Subject::Several(Several::new(&selection)),
+        };
+        // Which way the person is going: the item they came from is next to this one.
+        let item_at = cx.global::<Setup>().item_at.clone();
+        let near = match (&subject, item_at, tab) {
+            (Subject::One(_), Some(item_at), Some(tab)) => {
+                let at = |offset| item_at(tab, offset, cx);
+                let up = at(1).is_some_and(|next| Some(&next.location) == self.before.as_ref());
+                let step = if up { -1 } else { 1 };
+                [step, 2 * step, -step].into_iter().filter_map(at).collect()
+            }
+            _ => Vec::new(),
+        };
+        self.subject = subject;
+        self.show(near, cx);
+    }
+
+    /// Goes to another of several selected items. Returns whether there are several.
+    pub(crate) fn step_item(&mut self, by: isize, cx: &mut Context<Self>) -> bool {
+        let Subject::Several(several) = &mut self.subject else {
+            return false;
+        };
+        let last = several.items.len().saturating_sub(1);
+        let to = several.at.saturating_add_signed(by).min(last);
+        if to != several.at {
+            several.at = to;
+            self.show(Vec::new(), cx);
+        }
+        true
+    }
+
+    /// The one item whose content is shown now.
+    pub(crate) fn item(&self) -> Option<&SelectedItem> {
+        match &self.subject {
+            Subject::Nothing => None,
+            Subject::One(item) => Some(item),
+            // The pane sums up. Quick Look shows one of them.
+            Subject::Several(several) if self.quick_look => several.items.get(several.at),
+            Subject::Several(_) => None,
+        }
+    }
+
+    pub(crate) fn subject(&self) -> &Subject {
+        &self.subject
+    }
+
+    fn show(&mut self, near: Vec<SelectedItem>, cx: &mut Context<Self>) {
+        let item = self.item().cloned();
+        let location = item.as_ref().map(|item| item.location.clone());
+        if location != self.before {
+            self.generation += 1;
+            self.clock = Clock {
+                since: Instant::now(),
+                first: location.is_none(),
+                full: location.is_none(),
+                owed: false,
+            };
+            if self.zoom != 1. {
+                self.zoom = 1.;
+                self.resize(false);
+            }
+            self.before = location;
+        }
+        match item {
+            Some(item) => {
+                let near = near.into_iter().map(to_item).collect();
+                self.start_session(cx);
+                if let Some(session) = &mut self.session {
+                    session.show(to_item(item), near);
+                }
+                self.take_in(cx);
+            }
+            None => {
+                if let Some(session) = &mut self.session {
+                    session.clear();
+                }
+                self.web.hide(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn start_session(&mut self, cx: &mut Context<Self>) {
+        if self.session.is_none() {
+            let (sender, mut wakes) = mpsc::unbounded::<()>();
+            let notify = move || _ = sender.unbounded_send(());
+            let pipeline = cx.global::<Setup>().pipeline.clone();
+            let mut session = Session::new(pipeline, notify, Pic::new);
+            session.set_dark(cx.theme().mode == ThemeMode::Dark);
+            session.set_size(self.box_of(self.leader()), true);
+            self.session = Some(session);
+            self._wake = Some(cx.spawn(async move |this, cx| {
+                while wakes.next().await.is_some() {
+                    while wakes.try_recv().is_ok() {}
+                    if this.update(cx, |this, cx| this.poll(cx)).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+    }
+
+    /// Takes in what the workers have done.
+    fn poll(&mut self, cx: &mut Context<Self>) {
+        let changed = self.session.as_mut().is_some_and(Session::poll);
+        self.free_pictures(cx);
+        if changed {
+            self.take_in(cx);
+            cx.notify();
+        }
+    }
+
+    /// Looks at what there is to show now, before it is drawn.
+    fn take_in(&mut self, cx: &mut Context<Self>) {
+        let (state, is_web) = {
+            let view = self.view();
+            (view.state, matches!(view.preview, Some(Preview::Web(_))))
+        };
+        if !is_web {
+            self.web.hide(cx);
+        }
+        if !self.clock.first && matches!(state, State::Loading | State::Ready) {
+            let has_any = self.view().preview.is_some();
+            self.clock.first = has_any;
+            self.clock.owed = has_any;
+        }
+        if !self.clock.full && state == State::Ready {
+            self.clock.full = true;
+            self.clock.owed = true;
+        }
+    }
+
+    /// For the log: something was painted. Said once per step, so that it costs nothing while scrolling.
+    pub(crate) fn painted(&mut self) {
+        if !std::mem::take(&mut self.clock.owed) || !log::log_enabled!(log::Level::Debug) {
+            return;
+        }
+        let Some(item) = self.item() else { return };
+        log::debug!(
+            "preview of {}: {} after {:.1} ms",
+            item.entry.name.display(),
+            if self.clock.full {
+                "complete"
+            } else {
+                "something"
+            },
+            self.clock.since.elapsed().as_secs_f64() * 1000.
+        );
+    }
+
+    fn free_pictures(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = &mut self.session {
+            for picture in session.take_dropped() {
+                cx.drop_image(picture.image, None);
+            }
+        }
+    }
+
+    pub(crate) fn close_files(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = &mut self.session {
+            session.clear();
+        }
+        self.before = None;
+        self.web.hide(cx);
+        self.free_pictures(cx);
+        cx.notify();
+    }
+
+    /// Every window is drawn again when the theme changes, so whoever draws says what it is.
+    pub(crate) fn set_dark(&mut self, dark: bool) {
+        if let Some(session) = &mut self.session {
+            session.set_dark(dark);
+        }
+    }
+
+    // --- For drawing ---
+
+    pub(crate) fn view(&self) -> View<'_, Pic> {
+        match &self.session {
+            Some(session) => session.view(),
+            None => View {
+                item: None,
+                preview: None,
+                facts: &[],
+                state: State::Nothing,
+            },
+        }
+    }
+
+    pub(crate) fn session(&mut self) -> Option<&mut Session<Pic>> {
+        self.session.as_mut()
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The icon of an item at a size in device pixels, or nothing until it has been looked up.
+    pub(crate) fn icon(
+        &mut self,
+        entry: &Entry,
+        size: u32,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<RenderImage>> {
+        let folder = entry.kind.is_container();
+        let extension: SharedString = if folder {
+            "/".into()
+        } else {
+            words::extension(entry).unwrap_or_default().into()
+        };
+        let key = (extension.clone(), size);
+        if let Some(icon) = self.icons.get(&key) {
+            return icon.clone();
+        }
+        self.icons.insert(key.clone(), None);
+        let of = if folder {
+            IconOf::Folder
+        } else {
+            IconOf::Extension(extension.as_ref().into())
+        };
+        // The answer can come before this returns, on this thread. The channel keeps it apart.
+        let answers = self.icon_answers.clone();
+        Self::environment(cx).services.icons.icon(
+            of,
+            size,
+            Box::new(move |answer| {
+                if let Ok(image) = answer {
+                    _ = answers.unbounded_send(Icon { key, image });
+                }
+            }),
+        );
+        None
+    }
+}
+
+fn to_item(item: SelectedItem) -> Item {
+    Item {
+        location: item.location,
+        entry: item.entry,
+    }
+}
+
+fn icon_picture(image: &bex_platform::Image) -> Option<Arc<RenderImage>> {
+    let bitmap = Bitmap::from_premultiplied_bgra(image.width, image.height, image.pixels.clone())?;
+    Some(Pic::new(bitmap).image)
+}

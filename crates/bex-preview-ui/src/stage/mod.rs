@@ -1,0 +1,433 @@
+//! The content itself, in the pane and in Quick Look: one module for each kind.
+
+mod blocks;
+mod card;
+mod pages;
+mod picture;
+mod scroll;
+mod table;
+mod text;
+mod tree;
+
+use std::sync::Arc;
+
+use bex_preview::{
+    FileKind, PagedDoc,
+    model::{Block, InfoCard, TableDoc, TextDoc, TreeDoc, WebDoc},
+    pipeline::{Picture, Preview, State},
+};
+use bex_ui::{
+    ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, ControlExt as _, ProgressBar, ThemeMode,
+    metrics,
+};
+use gpui::{
+    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, Render, Role, ScrollDelta, ScrollEvent, SharedString, Styled as _, Subscription,
+    Window, div, prelude::FluentBuilder as _, px,
+};
+
+pub(crate) use card::item_icon;
+
+use crate::previews::{Pic, Place, Previews, Subject};
+
+/// The largest zoom, and what one step of the wheel or of Ctrl+plus does.
+const MOST_ZOOM: f32 = 8.;
+const ZOOM_STEP: f32 = 1.25;
+
+/// The content of one file, by itself so that it can be drawn while the session is asked for more.
+enum Shown {
+    Nothing,
+    Picture(Picture<Pic>),
+    Pages(Arc<dyn PagedDoc>),
+    Text(Arc<dyn TextDoc>),
+    Blocks(Arc<[Block]>),
+    Table(Arc<dyn TableDoc>),
+    Tree(Arc<dyn TreeDoc>),
+    Web(WebDoc),
+    Card(Box<InfoCard>, Option<Picture<Pic>>),
+}
+
+impl Shown {
+    fn of(preview: Option<&Preview<Pic>>) -> Self {
+        match preview {
+            None => Self::Nothing,
+            Some(Preview::Picture(picture)) => Self::Picture(picture.clone()),
+            Some(Preview::Pages(pages)) => Self::Pages(pages.doc.clone()),
+            Some(Preview::Text(doc)) => Self::Text(doc.clone()),
+            Some(Preview::Blocks(blocks)) => Self::Blocks(blocks.clone()),
+            Some(Preview::Table(doc)) => Self::Table(doc.clone()),
+            Some(Preview::Tree(doc)) => Self::Tree(doc.clone()),
+            Some(Preview::Web(doc)) => Self::Web(doc.clone()),
+            Some(Preview::Card(card)) => {
+                Self::Card(Box::new(card.info.clone()), card.picture.clone())
+            }
+        }
+    }
+
+    fn kind(&self) -> Kind {
+        match self {
+            Self::Nothing => Kind::Nothing,
+            Self::Picture(_) => Kind::Picture,
+            Self::Pages(_) => Kind::Pages,
+            Self::Text(_) => Kind::Text,
+            Self::Blocks(_) => Kind::Blocks,
+            Self::Table(_) => Kind::Table,
+            Self::Tree(_) => Kind::Tree,
+            Self::Web(_) => Kind::Web,
+            Self::Card(..) => Kind::Card,
+        }
+    }
+}
+
+/// What kind of content there is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Kind {
+    #[default]
+    Nothing,
+    Picture,
+    Pages,
+    Text,
+    Blocks,
+    Table,
+    Tree,
+    Web,
+    Card,
+}
+
+impl Kind {
+    /// Something with an edge of its own, which stands on a tinted ground. The rest fills the space.
+    pub fn is_framed(self) -> bool {
+        matches!(self, Self::Picture | Self::Pages)
+    }
+}
+
+/// Draws what the session of a window has, and knows how far it is scrolled.
+pub(crate) struct Stage {
+    pub place: Place,
+    previews: Entity<Previews>,
+    /// What the positions below belong to: the item, and the kind of its content.
+    seen: (u64, Kind),
+    area: BoundsProbe,
+    picture: picture::PictureView,
+    pages: pages::PagesView,
+    text: text::TextView,
+    blocks: blocks::BlocksView,
+    table: table::TableView,
+    tree: tree::TreeView,
+    card: card::CardView,
+    _follow: Subscription,
+}
+
+impl Stage {
+    pub fn new(place: Place, previews: Entity<Previews>, cx: &mut Context<Self>) -> Self {
+        let follow = cx.observe(&previews, |_, _, cx| cx.notify());
+        let this = cx.entity();
+        previews.update(cx, |previews, _| previews.add_stage(place, &this));
+        Self {
+            place,
+            previews,
+            seen: Default::default(),
+            area: BoundsProbe::new(),
+            picture: Default::default(),
+            pages: Default::default(),
+            text: Default::default(),
+            blocks: Default::default(),
+            table: Default::default(),
+            tree: Default::default(),
+            card: Default::default(),
+            _follow: follow,
+        }
+    }
+
+    pub fn previews(&self) -> &Entity<Previews> {
+        &self.previews
+    }
+
+    /// The prefix of the automation ids.
+    pub fn prefix(&self) -> &'static str {
+        match self.place {
+            Place::Pane => "preview",
+            Place::QuickLook => "quicklook",
+        }
+    }
+
+    fn id(&self, part: &str) -> SharedString {
+        format!("{}.{part}", self.prefix()).into()
+    }
+
+    pub fn kind(&self) -> Kind {
+        self.seen.1
+    }
+
+    /// The page that is mostly on the screen and how many there are.
+    pub fn page(&self) -> Option<(usize, usize)> {
+        (self.kind() == Kind::Pages && self.pages.count > 1)
+            .then_some((self.pages.current, self.pages.count))
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.kind() == Kind::Text && self.text.has_selection()
+    }
+
+    /// Whether the pages are slides, as far as the words go.
+    pub fn shows_slides(&self) -> bool {
+        self.pages.slides
+    }
+
+    /// Only the view in front asks for more; the other shows what is there.
+    fn leads(&self, cx: &App) -> bool {
+        self.previews.read(cx).leader() == self.place
+    }
+
+    fn zoom_now(&self, cx: &App) -> f32 {
+        match self.leads(cx) {
+            true => self.previews.read(cx).zoom(),
+            false => 1.,
+        }
+    }
+
+    // --- Moving through the content ---
+
+    pub fn turn_page(&mut self, by: isize, cx: &mut Context<Self>) {
+        match self.kind() {
+            Kind::Pages => self.pages.turn(by),
+            _ => self.scroll_by(by as f32 * 0.9 * self.area.bounds().size.height),
+        }
+        cx.notify();
+    }
+
+    /// Whether there is more than fits, so that PageDown is for the content and not for the list.
+    pub fn can_scroll(&self) -> bool {
+        match self.kind() {
+            Kind::Pages => self.pages.count > 1 || self.pages.scroll.max_offset().y > px(1.),
+            Kind::Picture => self.picture.scroll.max_offset().y > px(1.),
+            Kind::Text => self.text.rows.handle.max_offset().y > px(1.),
+            Kind::Table => self.table.rows.handle.max_offset().y > px(1.),
+            Kind::Blocks => self.blocks.list.max_offset_for_scrollbar().y > px(1.),
+            Kind::Tree => self.tree.scroll.is_scrollable(),
+            Kind::Nothing | Kind::Card | Kind::Web => false,
+        }
+    }
+
+    pub fn lines(&mut self, by: f32, cx: &mut Context<Self>) {
+        self.scroll_by(by * cx.theme().sizes.row_height);
+        cx.notify();
+    }
+
+    fn scroll_by(&mut self, distance: Pixels) {
+        let along = |handle: &gpui::ScrollHandle| {
+            let mut offset = handle.offset();
+            offset.y = (offset.y - distance).clamp(-handle.max_offset().y, px(0.));
+            handle.set_offset(offset);
+        };
+        match self.kind() {
+            Kind::Pages => along(&self.pages.scroll),
+            Kind::Picture => along(&self.picture.scroll),
+            Kind::Text => {
+                let rows = distance / self.text.rows.height.max(px(1.));
+                self.text.rows.scroll_by(f64::from(rows));
+            }
+            Kind::Table => {
+                let rows = distance / self.table.rows.height.max(px(1.));
+                self.table.rows.scroll_by(f64::from(rows));
+            }
+            Kind::Blocks => self.blocks.list.scroll_by(distance),
+            Kind::Tree => along(&self.tree.scroll.0.borrow().base_handle),
+            Kind::Nothing | Kind::Card | Kind::Web => {}
+        }
+    }
+
+    /// Home and End.
+    pub fn to_end(&mut self, end: bool, cx: &mut Context<Self>) {
+        match self.kind() {
+            Kind::Text => self.text.rows.scroll_to(if end { f64::MAX } else { 0. }),
+            Kind::Table => self.table.rows.scroll_to(if end { f64::MAX } else { 0. }),
+            Kind::Blocks if end => self.blocks.list.scroll_to_end(),
+            Kind::Blocks => self.blocks.list.scroll_to(Default::default()),
+            _ => self.scroll_by(px(if end { 1e7 } else { -1e7 })),
+        }
+        cx.notify();
+    }
+
+    // --- Size ---
+
+    /// Makes it larger with a positive number of steps. Pictures, pages, and text.
+    pub fn zoom(&mut self, steps: f32, cx: &mut Context<Self>) {
+        let least = match self.kind() {
+            Kind::Text | Kind::Blocks | Kind::Table => 0.5,
+            Kind::Picture | Kind::Pages => 1.,
+            _ => return,
+        };
+        let now = self.zoom_now(cx);
+        let zoom = (now * ZOOM_STEP.powf(steps)).clamp(least, MOST_ZOOM);
+        // Not 0.9999 after three steps up and three down.
+        let zoom = if (zoom - 1.).abs() < 0.01 { 1. } else { zoom };
+        self.keep_middle(zoom / now);
+        self.previews.update(cx, |p, cx| p.set_zoom(zoom, cx));
+        cx.notify();
+    }
+
+    pub fn zoom_to_fit(&mut self, cx: &mut Context<Self>) {
+        self.previews.update(cx, |p, cx| p.set_zoom(1., cx));
+        cx.notify();
+    }
+
+    /// What is in the middle stays there while the size changes.
+    fn keep_middle(&self, factor: f32) {
+        let handle = match self.kind() {
+            Kind::Picture => &self.picture.scroll,
+            Kind::Pages => &self.pages.scroll,
+            _ => return,
+        };
+        let (offset, half) = (handle.offset(), handle.bounds().size / 2.);
+        let along = |offset: Pixels, half: Pixels| (offset - half) * factor + half;
+        handle.set_offset(gpui::point(
+            along(offset.x, half.width).min(px(0.)),
+            along(offset.y, half.height).min(px(0.)),
+        ));
+    }
+
+    fn wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.modifiers.control || event.modifiers.platform {
+            let steps = match event.delta {
+                ScrollDelta::Lines(lines) => lines.y / 3.,
+                ScrollDelta::Pages(pages) => pages.y,
+                ScrollDelta::Pixels(pixels) => pixels.y / px(60.),
+            };
+            self.zoom(steps.clamp(-2., 2.), cx);
+            cx.stop_propagation();
+        }
+    }
+
+    // --- Text ---
+
+    pub fn copy(&mut self, cx: &mut Context<Self>) {
+        if self.kind() == Kind::Text {
+            text::copy(self, cx);
+        }
+    }
+
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        if self.kind() == Kind::Text {
+            self.text.select_all();
+            cx.notify();
+        }
+    }
+
+    // --- Drawing ---
+
+    /// What a screen reader says for the whole content.
+    fn describe(&self, shown: &Shown, cx: &App) -> SharedString {
+        match shown {
+            Shown::Nothing | Shown::Card(..) => SharedString::default(),
+            Shown::Picture(picture) => {
+                let facts = self.previews.read(cx).view().facts;
+                let size = facts.iter().find(|(name, _)| name.as_ref() == "Dimensions");
+                match size {
+                    Some((_, size)) => format!(
+                        "Picture, {}",
+                        size.replace(" x ", " by ").replace(" × ", " by ")
+                    )
+                    .into(),
+                    None => format!("Picture, {} by {}", picture.size.0, picture.size.1).into(),
+                }
+            }
+            Shown::Pages(doc) => pages::text_of(self, doc.as_ref()),
+            Shown::Text(doc) => {
+                let lines = doc.lines(0..40);
+                let lines = lines.iter().flatten().map(|line| line.text.as_ref());
+                lines.collect::<Vec<_>>().join("\n").into()
+            }
+            Shown::Blocks(blocks) => blocks::text_of(blocks).into(),
+            Shown::Table(_) => "Table".into(),
+            Shown::Tree(_) => "Contents".into(),
+            Shown::Web(_) => "Web page".into(),
+        }
+    }
+}
+
+impl Render for Stage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let dark = theme.mode == ThemeMode::Dark;
+        let leads = self.leads(cx);
+        let (shown, state, generation, subject) = self.previews.update(cx, |previews, _| {
+            if leads {
+                previews.set_dark(dark);
+            }
+            let generation = previews.generation();
+            let view = previews.view();
+            let shown = Shown::of(view.preview);
+            let subject =
+                matches!(previews.subject(), Subject::One(_)) || self.place == Place::QuickLook;
+            (shown, view.state, generation, subject)
+        });
+        let shown = if subject { shown } else { Shown::Nothing };
+        // The content of the item before stays where it was scrolled to until the new one is there.
+        let is_page = self.seen == (generation, Kind::Text) && shown.kind() == Kind::Web;
+        if is_page {
+            self.seen.1 = Kind::Web;
+        } else if state != State::Previous && self.seen != (generation, shown.kind()) {
+            self.seen = (generation, shown.kind());
+            self.picture = Default::default();
+            self.pages.reset();
+            self.text = Default::default();
+            self.blocks.reset(cx);
+            self.table = Default::default();
+            self.tree = Default::default();
+            self.card = Default::default();
+        }
+        let described = self.describe(&shown, cx);
+        let content: AnyElement = match shown {
+            Shown::Nothing => card::waiting(self, state, window, cx),
+            Shown::Picture(picture) => picture::render(self, picture, state, window, cx),
+            Shown::Pages(doc) => pages::render(self, doc, window, cx),
+            Shown::Text(doc) => text::render(self, doc, window, cx),
+            Shown::Blocks(blocks) => blocks::render(self, blocks, window, cx),
+            Shown::Table(doc) => table::render(self, doc, window, cx),
+            Shown::Tree(doc) => tree::render(self, doc, window, cx),
+            Shown::Web(doc) => {
+                // What was there until now: the source, which the quick look at the file gave.
+                let source = match self.text.doc() {
+                    Some(source) => text::render(self, source, window, cx),
+                    None => card::waiting(self, state, window, cx),
+                };
+                self.render_web(doc, source, window, cx)
+            }
+            Shown::Card(info, picture) => card::render(self, *info, picture, window, cx),
+        };
+        let previews = self.previews.clone();
+        div()
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .probe_bounds(&self.area)
+            .control(self.id("content"), Role::Document, described)
+            .on_scroll(cx.listener(Self::wheel))
+            .child(content)
+            .when(state == State::Slow, |stage| {
+                stage.child(div().absolute().top_0().left_0().right_0().child(
+                    ProgressBar::waiting(self.id("loading"), "Loading the preview"),
+                ))
+            })
+            .child(gpui::canvas(
+                |_, _, _| {},
+                move |_, _, _, cx| previews.update(cx, |previews, _| previews.painted()),
+            ))
+    }
+}
+
+/// The padding around a framed content.
+pub(crate) const PADDING: Pixels = metrics::SPACE_M;
+
+/// The kind of a file by its name, for what depends on it before there is any content.
+fn kind_of(entry: &bex_core::Entry) -> FileKind {
+    FileKind::from_name(&entry.name.display().to_string())
+}
+
+/// Device pixels of a length on the screen.
+fn device(length: Pixels, scale: f32) -> u16 {
+    (length.as_f32() * scale)
+        .round()
+        .clamp(1., f32::from(u16::MAX)) as u16
+}

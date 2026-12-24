@@ -5,6 +5,7 @@
 //! | Argument | |
 //! | --- | --- |
 //! | `--gallery` | Opens the control gallery of `bex-ui` instead of a window |
+//! | `--preview <folder>` | A plain list of a folder's files with the preview pane and Quick Look, to try the previews |
 //!
 //! | Variable | |
 //! | --- | --- |
@@ -35,6 +36,9 @@ fn main() {
     let gallery = std::env::args()
         .skip(1)
         .any(|argument| argument == "--gallery");
+    let previews = std::env::args_os()
+        .skip_while(|argument| argument != "--preview")
+        .nth(1);
     let application = match application() {
         Ok(application) => application,
         Err(error) => {
@@ -52,6 +56,10 @@ fn main() {
             system_look::follow(cx);
             if gallery {
                 open_gallery(cx);
+            } else if let Some(folder) = previews {
+                bex_workbench::init(cx);
+                init_previews(cx);
+                bex_preview_ui::demo::open(folder.into(), cx);
             } else {
                 open_workbench(started, cx);
             }
@@ -63,6 +71,14 @@ fn theme_choice() -> ThemeChoice {
     std::env::var("BEX_THEME")
         .map(|choice| ThemeChoice::parse(&choice))
         .unwrap_or_default()
+}
+
+/// The preview pane and Quick Look.
+fn init_previews(cx: &mut App) {
+    let backends = bex_core::Backends::new();
+    bex_platform::register_disks(&backends);
+    let services = bex_platform::Services::new();
+    bex_preview_ui::init(bex_preview_ui::Environment { backends, services }, cx);
 }
 
 fn open_workbench(started: Instant, cx: &mut App) {

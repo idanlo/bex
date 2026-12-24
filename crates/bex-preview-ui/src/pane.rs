@@ -1,0 +1,415 @@
+//! The preview pane: name, content, and what the list does not say about the file.
+
+use bex_core::Entry;
+use bex_ui::{
+    ActiveTheme as _, Button, ControlExt as _, Label, Shorten, Theme, TypeExt as _, metrics,
+};
+use bex_workbench::{OverlayStack, Pane, PreviewView, ShellLayout, Workbench};
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, canvas, div,
+    prelude::FluentBuilder as _, px,
+};
+
+use crate::{
+    actions,
+    previews::{Place, Previews, Subject},
+    stage::{Kind, PADDING, Stage, item_icon},
+    words,
+};
+
+const HEADER: Pixels = px(44.);
+const FACT_HEIGHT: Pixels = px(22.);
+/// A picture gets the same space however many facts there are: they arrive after it, and another size means that it is
+/// decoded once more.
+const FACTS: usize = 4;
+
+pub(crate) struct PreviewPane {
+    workbench: WeakEntity<Workbench>,
+    previews: Entity<Previews>,
+    stage: Entity<Stage>,
+    focus: FocusHandle,
+    _follow: [Subscription; 5],
+}
+
+impl PreviewPane {
+    pub fn new(workbench: &Entity<Workbench>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let previews = Previews::of(workbench, window, cx);
+        let stage = cx.new(|cx| Stage::new(Place::Pane, previews.clone(), cx));
+        let overlays = OverlayStack::of(window, cx);
+        let follow = [
+            cx.observe(&previews, |_, _, cx| cx.notify()),
+            cx.observe(&stage, |_, _, cx| cx.notify()),
+            // Switched off, or no room: the workbench says it by not drawing the pane any more.
+            cx.observe_global_in::<ShellLayout>(window, Self::look),
+            cx.observe_window_bounds(window, Self::look),
+            // The browser control would cover an open menu.
+            cx.observe_in(&overlays, window, |this, _, window, cx| {
+                let covered = OverlayStack::has_keyboard(window, cx);
+                this.previews.update(cx, |previews, cx| {
+                    previews.web.set_covered(covered);
+                    cx.notify();
+                });
+            }),
+        ];
+        let focus = cx.focus_handle().tab_index(0).tab_stop(true);
+        let mut this = Self {
+            workbench: workbench.downgrade(),
+            previews,
+            stage,
+            focus,
+            _follow: follow,
+        };
+        this.look(window, cx);
+        this
+    }
+
+    fn look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workbench) = self.workbench.upgrade() else {
+            return;
+        };
+        let shown = workbench.read(cx).command_scope(window, cx).preview_shown;
+        self.previews.update(cx, |previews, cx| {
+            previews.set_visible(Place::Pane, shown, cx)
+        });
+    }
+
+    fn on_stage<A>(
+        change: impl Fn(&mut Stage, &mut Context<Stage>) + 'static,
+        cx: &Context<Self>,
+    ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+        cx.listener(move |this: &mut Self, _: &A, _, cx| {
+            this.stage.update(cx, |stage, cx| change(stage, cx));
+        })
+    }
+
+    fn header(
+        &self,
+        name: SharedString,
+        entry: Option<&Entry>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let icon = item_icon(&self.previews, entry, metrics::ICON_SIZE, window, cx);
+        let can_open = entry.is_some();
+        div()
+            .flex_none()
+            .h(HEADER)
+            .pl(px(12.))
+            .pr(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(icon)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .type_body_strong(&theme.fonts)
+                    .text_color(theme.colors.text_fill_color_primary)
+                    .child(Label::new(name.clone()).shorten(Shorten::Middle))
+                    .control("preview.name", Role::Label, name),
+            )
+            .when(can_open, |header| {
+                let previews = self.previews.clone();
+                header.child(
+                    Button::new("preview.open", "Open")
+                        .on_press(move |_, window, cx| open(&previews, window, cx)),
+                )
+            })
+    }
+}
+
+/// Opens the shown file in its program, or the shown folder in the tab.
+pub(crate) fn open(previews: &Entity<Previews>, window: &mut Window, cx: &mut App) {
+    let Some(item) = previews.read(cx).item().cloned() else {
+        return;
+    };
+    if item.entry.kind.is_container() {
+        if let Some(workbench) = crate::workbench(window, cx) {
+            workbench.update(cx, |workbench, cx| {
+                let here = bex_workbench::OpenIn::Here;
+                workbench.open_location(item.location, None, here, window, cx);
+            });
+        }
+        return;
+    }
+    let Some(path) = item.location.local().cloned() else {
+        log::warn!(
+            "{} is not on a disk, and opening it has to be done by its tab",
+            item.entry.name.display()
+        );
+        return;
+    };
+    let owner = bex_platform::Owner(previews.read(cx).web.owner());
+    let shell = Previews::environment(cx).services.shell.clone();
+    let how = bex_platform::OpenAs::Default;
+    shell.open(
+        owner,
+        path,
+        how,
+        Box::new(|answer| {
+            if let Err(error) = answer {
+                log::warn!("could not open a file from the preview: {error}");
+            }
+        }),
+    );
+}
+
+/// The facts below the content.
+fn facts(rows: &[(SharedString, SharedString)], theme: &Theme) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .children(rows.iter().map(|(name, value)| {
+            let whole = format!("{name}: {value}");
+            div()
+                .flex_none()
+                .h(FACT_HEIGHT * theme.fonts.scale)
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .type_list(&theme.fonts)
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(88.) * theme.fonts.scale)
+                        .text_color(theme.colors.text_fill_color_secondary)
+                        .child(Label::new(name.clone())),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .tabular_digits()
+                        .text_color(theme.colors.text_fill_color_primary)
+                        .child(Label::new(value.clone())),
+                )
+                .control(
+                    format!("preview.fact:{}", words::id_part(name)),
+                    Role::Label,
+                    whole,
+                )
+        }))
+}
+
+impl Focusable for PreviewPane {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl PreviewView for PreviewPane {
+    fn name(&self, cx: &App) -> SharedString {
+        match self.previews.read(cx).item() {
+            Some(item) => format!("Preview of {}", item.entry.name.display()).into(),
+            None => "Preview".into(),
+        }
+    }
+}
+
+impl Render for PreviewPane {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let format = Previews::environment(cx).services.format.clone();
+        let previews = self.previews.read(cx);
+        let entry = previews.item().map(|item| item.entry.clone());
+        let mut rows: Vec<(SharedString, SharedString)> = Vec::new();
+        let name: SharedString = match previews.subject() {
+            // Quick Look is open and shows one of them.
+            Subject::Several(several) => {
+                rows.push(("Total size".into(), format.size(several.size).into()));
+                rows.extend(
+                    several
+                        .types
+                        .iter()
+                        .take(6)
+                        .map(|(name, count)| (name.clone(), format.number(*count as u64).into())),
+                );
+                words::selected(several.count)
+            }
+            Subject::One(item) => {
+                let facts = previews.view().facts.iter();
+                rows.extend(
+                    facts.map(|(name, value)| (name.to_string().into(), value.to_string().into())),
+                );
+                item.entry.name.display().to_string().into()
+            }
+            Subject::Nothing => SharedString::default(),
+        };
+        let nothing = matches!(previews.subject(), Subject::Nothing);
+        let several = matches!(previews.subject(), Subject::Several(_));
+        let kind = self.stage.read(cx).kind();
+        let framed = kind.is_framed();
+        let page = self.stage.read(cx).page();
+
+        let fact_height = FACT_HEIGHT * theme.fonts.scale;
+        let reserved = fact_height * FACTS as f32 + PADDING * 2.;
+        let shown_rows = rows.len().min(8);
+        let previews = self.previews.clone();
+        // Measures the pane and says how large a picture may be in it, whatever is in it now.
+        let measure = canvas(
+            move |bounds, window, cx| {
+                let scale = window.scale_factor();
+                let wide = (bounds.size.width - PADDING * 2.).max(px(16.));
+                let high = (bounds.size.height - HEADER - reserved - PADDING * 2.).max(px(16.));
+                let px = |side: Pixels| (side.as_f32() * scale).floor().min(16_000.) as u16;
+                previews.update(cx, |previews, _| {
+                    previews.set_box(Place::Pane, (px(wide), px(high)));
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        let below = (!rows.is_empty() || framed).then(|| -> AnyElement {
+            let height = if framed {
+                reserved
+            } else {
+                fact_height * shown_rows as f32 + PADDING * 2.
+            };
+            div()
+                .id("preview.facts")
+                .flex_none()
+                .h(height)
+                .p(PADDING)
+                .overflow_y_scroll()
+                .child(facts(&rows, &theme))
+                .into_any_element()
+        });
+        let header = (!nothing && !several).then(|| {
+            self.header(name, entry.as_ref(), window, cx)
+                .into_any_element()
+        });
+        div()
+            .key_context(actions::PANE)
+            .track_focus(&self.focus)
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .on_action(Self::on_stage::<actions::PageUp>(
+                |stage, cx| stage.turn_page(-1, cx),
+                cx,
+            ))
+            .on_action(Self::on_stage::<actions::PageDown>(
+                |stage, cx| stage.turn_page(1, cx),
+                cx,
+            ))
+            .on_action(Self::on_stage::<actions::Previous>(
+                |stage, cx| stage.turn_page(-1, cx),
+                cx,
+            ))
+            .on_action(Self::on_stage::<actions::Next>(
+                |stage, cx| stage.turn_page(1, cx),
+                cx,
+            ))
+            .on_action(Self::on_stage::<actions::First>(
+                |stage, cx| stage.to_end(false, cx),
+                cx,
+            ))
+            .on_action(Self::on_stage::<actions::Last>(
+                |stage, cx| stage.to_end(true, cx),
+                cx,
+            ))
+            .on_action(Self::on_stage::<actions::LineUp>(
+                |stage, cx| stage.lines(-2., cx),
+                cx,
+            ))
+            .on_action(Self::on_stage::<actions::LineDown>(
+                |stage, cx| stage.lines(2., cx),
+                cx,
+            ))
+            .on_action(Self::on_stage::<actions::ZoomIn>(
+                |stage, cx| stage.zoom(1., cx),
+                cx,
+            ))
+            .on_action(Self::on_stage::<actions::ZoomOut>(
+                |stage, cx| stage.zoom(-1., cx),
+                cx,
+            ))
+            .on_action(Self::on_stage::<actions::ZoomToFit>(
+                |stage, cx| stage.zoom_to_fit(cx),
+                cx,
+            ))
+            .on_action(Self::on_stage::<actions::CopyText>(
+                |stage, cx| stage.copy(cx),
+                cx,
+            ))
+            .on_action(Self::on_stage::<actions::SelectAllText>(
+                |stage, cx| stage.select_all(cx),
+                cx,
+            ))
+            .on_action(cx.listener(|this, _: &actions::LeavePane, window, cx| {
+                if let Some(workbench) = this.workbench.upgrade() {
+                    workbench.update(cx, |workbench, cx| {
+                        workbench.focus_pane(Pane::Content, window, cx);
+                    });
+                }
+            }))
+            .child(measure)
+            .children(header)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .when(framed, |stage| {
+                        stage.bg(theme.colors.layer_on_mica_base_alt_fill_color_secondary)
+                    })
+                    // Pages bring their own space at the edges, so that they can scroll through it.
+                    .when(kind == Kind::Picture, |stage| stage.p(PADDING))
+                    .when(kind != Kind::Nothing && !framed, |stage| {
+                        stage
+                            .border_t_1()
+                            .border_b_1()
+                            .border_color(theme.colors.divider_stroke_color_default)
+                    })
+                    .child(self.stage.clone())
+                    .children(page.map(|(page, count)| page_number(page, count, &theme))),
+            )
+            .children(below)
+            .child(focus_edge(&self.focus, &theme, window))
+    }
+}
+
+/// "3 / 12" in the corner of a document.
+fn page_number(page: usize, count: usize, theme: &Theme) -> impl IntoElement {
+    div()
+        .absolute()
+        .bottom(px(8.))
+        .left_0()
+        .right_0()
+        .flex()
+        .justify_center()
+        .child(
+            div()
+                .px(px(8.))
+                .h(px(22.) * theme.fonts.scale)
+                .flex()
+                .items_center()
+                .rounded(metrics::CONTROL_CORNER_RADIUS)
+                .bg(theme.colors.solid_background_fill_color_quarternary)
+                .border_1()
+                .border_color(theme.colors.surface_stroke_color_default)
+                .type_list(&theme.fonts)
+                .tabular_digits()
+                .text_color(theme.colors.text_fill_color_primary)
+                .child(format!("{} / {count}", page + 1))
+                .control(
+                    "preview.page",
+                    Role::Label,
+                    format!("Page {} of {count}", page + 1),
+                ),
+        )
+}
+
+/// Where the keyboard is, after F6. Over the content, which would hide a ring behind it.
+fn focus_edge(focus: &FocusHandle, theme: &Theme, window: &Window) -> impl IntoElement {
+    div().absolute().inset_0().when(
+        focus.is_focused(window) && window.last_input_was_keyboard(),
+        |edge| edge.shadow(bex_ui::focus_ring_shadows(theme)),
+    )
+}
