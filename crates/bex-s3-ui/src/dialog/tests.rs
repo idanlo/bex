@@ -11,21 +11,23 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bex_core::{backend::Backends, error::ErrorKind, job::Cancel};
+use bex_core::{Location, backend::Backends, error::ErrorKind, job::Cancel};
 use bex_platform::{Secret, Secrets, Services};
 use bex_settings::{Connection, Connections, DataFolder, SignIn, Store};
 use bex_ui::{TextField, Theme, ThemeChoice};
+use bex_workbench::{NavNode, NavSection as _};
 use gpui::{
-    DismissEvent, Entity, Focusable as _, TestAppContext, TestBackgroundExecutorExt as _,
-    VisualTestContext,
+    AppContext as _, ClipboardItem, ClipboardKind, DismissEvent, Entity, Focusable as _,
+    TestAppContext, TestBackgroundExecutorExt as _, VisualTestContext,
 };
 use parking_lot::Mutex;
 
 use super::{LocationDialog, Outcome};
 use crate::{
-    Reach, Setup,
+    PlacesEvent, Reach, Setup,
     form::{Form, SignInKind},
     is_back, places,
+    section::S3Section,
 };
 
 /// What a test can type and find again: nobody's key.
@@ -160,7 +162,7 @@ impl Fixture {
             window.focus(&field.read(cx).focus_handle(cx), cx);
         });
         self.cx.run_until_parked();
-        self.cx.simulate_keystrokes("cmd-a ctrl-a");
+        self.cx.simulate_keystrokes("cmd-a ctrl-a backspace");
         self.cx.simulate_input(text);
     }
 
@@ -302,6 +304,213 @@ fn who_comes_with_tab_writes_over(cx: &mut TestAppContext) {
     });
     assert_eq!(region, "eu-west-3");
     assert_eq!(endpoint, "https://nas");
+}
+
+#[gpui::test]
+fn the_name_can_be_replaced_and_comes_back(cx: &mut TestAppContext) {
+    let mut f = fixture(Form::default(), cx);
+    let name = |f: &mut Fixture| f.dialog.read_with(&f.cx, |dialog, cx| dialog.form(cx).name);
+    f.write(|d| &d.fields.bucket, "logs");
+    assert_eq!(name(&mut f), "logs");
+    // Emptied to type another one. If it filled itself in again, the new one would end up behind the old.
+    let field = f
+        .dialog
+        .read_with(&f.cx, |dialog, _| dialog.fields.name.clone());
+    f.cx.update(|window, cx| window.focus(&field.read(cx).focus_handle(cx), cx));
+    f.cx.run_until_parked();
+    f.cx.simulate_keystrokes("cmd-a ctrl-a backspace");
+    assert_eq!(name(&mut f), "");
+    f.cx.simulate_input("Mine");
+    assert_eq!(name(&mut f), "Mine");
+    // A name that somebody typed stays.
+    f.write(|d| &d.fields.bucket, "media");
+    assert_eq!(name(&mut f), "Mine");
+    // Left empty, it is Bex's to choose again.
+    f.cx.update(|window, cx| window.focus(&field.read(cx).focus_handle(cx), cx));
+    f.cx.run_until_parked();
+    f.cx.simulate_keystrokes("cmd-a ctrl-a backspace");
+    f.write(|d| &d.fields.prefix, "2026/");
+    assert_eq!(name(&mut f), "media");
+}
+
+#[gpui::test]
+fn addresses_are_taken_apart_wherever_they_are_pasted(cx: &mut TestAppContext) {
+    let mut f = fixture(Form::default(), cx);
+    let parts = |f: &mut Fixture| {
+        f.dialog.read_with(&f.cx, |dialog, cx| {
+            let form = dialog.form(cx);
+            [form.endpoint, form.bucket, form.prefix]
+        })
+    };
+    // The keyboard starts in Endpoint.
+    let address = ClipboardItem::new_string("https://nas:9000/logs/2026/".into());
+    f.cx.update(|_, cx| cx.write_clipboard(ClipboardKind::Standard, address));
+    f.cx.simulate_keystrokes("cmd-v ctrl-v");
+    assert_eq!(parts(&mut f), ["https://nas:9000", "logs", "2026/"]);
+
+    // Typed, it can be a gateway that has S3 below a path, and stays.
+    f.write(|d| &d.fields.bucket, "");
+    f.write(|d| &d.fields.prefix, "");
+    f.write(|d| &d.fields.endpoint, "https://gateway/s3");
+    f.write(|d| &d.fields.key_id, "test");
+    assert_eq!(parts(&mut f), ["https://gateway/s3", "", ""]);
+
+    // Enter doesn't leave the field, and what is in it counts all the same.
+    f.write(|d| &d.fields.bucket, "s3://media/raw/");
+    f.dialog.clone().update_in(&mut f.cx, |dialog, window, cx| {
+        dialog.press_test(window, cx)
+    });
+    assert_eq!(parts(&mut f), ["https://gateway/s3", "media", "raw/"]);
+}
+
+/// A bucket `logs` and nothing else.
+fn logs_only(request: &str) -> (&'static str, String) {
+    if request.contains("/logs?") {
+        let page = "<ListBucketResult><Contents><Key>a.txt</Key><Size>1</Size></Contents></ListBucketResult>";
+        ("200 OK", page.into())
+    } else {
+        let missing = "<Error><Code>NoSuchBucket</Code><Message>no</Message></Error>";
+        ("404 Not Found", missing.into())
+    }
+}
+
+#[gpui::test]
+fn a_misspelt_bucket_can_be_corrected_from_its_tab(cx: &mut TestAppContext) {
+    let misspelt = Form {
+        id: "1".into(),
+        name: "Logs".into(),
+        endpoint: serve(logs_only),
+        bucket: "logz".into(),
+        sign_in: SignInKind::None,
+        ..Form::default()
+    };
+    let old = misspelt.connection();
+    let mut f = fixture(misspelt, cx);
+    f.store.update(|saved| saved.connections.push(old.clone()));
+    let list = |f: &Fixture, at: &Location| {
+        let backend = f.backends.for_location(at).expect("a backend");
+        let mut names = Vec::new();
+        backend
+            .list(at, &Cancel::new(), &mut |entries| {
+                names.extend(entries.iter().map(|e| e.name.display().into_owned()));
+                ControlFlow::Continue(())
+            })
+            .map(|()| names)
+    };
+    // What the tab shows that has "Edit location" on it.
+    let tab = old.location();
+    let error = list(&f, &tab).expect_err("no such bucket");
+    f.cx.update(|_, cx| {
+        let trouble = crate::trouble(&error, &tab, crate::Action::List, cx).expect("trouble");
+        assert!(trouble.text.contains("logz"), "{}", trouble.text);
+        assert_eq!(trouble.remedies, [crate::Remedy::EditLocation]);
+        let address = crate::address(&tab, cx).expect("an address");
+        assert_eq!(address.crumbs.len(), 2);
+    });
+
+    let goes_to = Rc::<RefCell<Option<Location>>>::default();
+    let (note, shown) = (goes_to.clone(), tab.clone());
+    f.cx.update(|_, cx| {
+        let places = places(cx);
+        cx.subscribe(&places, move |_, event: &PlacesEvent, _| {
+            if let PlacesEvent::Saved(saved) = event {
+                *note.borrow_mut() = saved.place_for(&shown);
+            }
+        })
+        .detach();
+    });
+    f.write(|d| &d.fields.bucket, "logs");
+    f.confirm();
+    f.wait("the dialog to close", |f| *f.closed.borrow());
+    f.cx.run_until_parked();
+    let now = goes_to.borrow().clone().expect("the tab goes elsewhere");
+    assert_eq!(now.to_string(), "s3://logs/");
+    assert_eq!(list(&f, &now).expect("a listing"), ["a.txt"]);
+}
+
+/// One folder that opens and one that doesn't.
+fn half_closed(request: &str) -> (&'static str, String) {
+    if request.contains("prefix=closed") {
+        let refused = "<Error><Code>AccessDenied</Code><Message>no</Message></Error>";
+        return ("403 Forbidden", refused.into());
+    }
+    let inside = if request.contains("prefix=open") {
+        "open/below/"
+    } else {
+        "open/</Prefix></CommonPrefixes><CommonPrefixes><Prefix>closed/"
+    };
+    let page = format!(
+        "<ListBucketResult><CommonPrefixes><Prefix>{inside}</Prefix></CommonPrefixes></ListBucketResult>"
+    );
+    ("200 OK", page)
+}
+
+#[gpui::test]
+fn a_folder_that_does_not_open_says_why(cx: &mut TestAppContext) {
+    let mut f = fixture(Form::default(), cx);
+    let connection = Connection {
+        id: "half".into(),
+        ..Form {
+            name: "half".into(),
+            endpoint: serve(half_closed),
+            bucket: "b".into(),
+            sign_in: SignInKind::None,
+            ..Form::default()
+        }
+        .connection()
+    };
+    f.store.update(|saved| saved.connections.push(connection));
+    let section = f.cx.update(|_, cx| {
+        let places = places(cx);
+        cx.new(|cx| S3Section::new(places, cx))
+    });
+    // The rows by id, with what is at their end.
+    let rows = |f: &mut Fixture| -> Vec<(String, Option<bool>, Option<String>)> {
+        fn all(nodes: &[NavNode], into: &mut Vec<(String, Option<bool>, Option<String>)>) {
+            for node in nodes {
+                let detail = node.detail.as_ref().map(ToString::to_string);
+                into.push((node.id.to_string(), node.expanded, detail));
+                all(&node.children, into);
+            }
+        }
+        f.cx.update(|_, cx| {
+            let mut found = Vec::new();
+            all(&section.read(cx).nodes(cx), &mut found);
+            found
+        })
+    };
+    let open = |f: &mut Fixture, id: &'static str, open: bool| {
+        section.clone().update_in(&mut f.cx, |section, window, cx| {
+            section.set_expanded(&id.into(), open, window, cx);
+        });
+    };
+    let find = |f: &mut Fixture, id: &str| rows(f).into_iter().find(|(row, ..)| row == id);
+
+    open(&mut f, "nav.s3:half", true);
+    f.wait("the folders", |f| find(f, "nav.s3:half/closed").is_some());
+    open(&mut f, "nav.s3:half/open", true);
+    f.wait("the folder", |f| {
+        find(f, "nav.s3:half/open/below").is_some()
+    });
+    open(&mut f, "nav.s3:half/closed", true);
+    f.wait("the refusal", |f| {
+        find(f, "nav.s3:half/closed").is_some_and(|(_, _, detail)| detail.is_some())
+    });
+    let closed = find(&mut f, "nav.s3:half/closed").expect("a row");
+    assert_eq!(closed.1, Some(false));
+    assert_eq!(closed.2.as_deref(), Some("No access"));
+    // It is about this folder only.
+    assert_eq!(find(&mut f, "nav.s3:half").expect("a row").2, None);
+
+    // The section itself stays as it was left, also in the next window.
+    open(&mut f, "nav.s3", false);
+    assert_eq!(find(&mut f, "nav.s3").expect("a row").1, Some(false));
+    let other = f.cx.update(|_, cx| {
+        let places = places(cx);
+        cx.new(|cx| S3Section::new(places, cx))
+    });
+    let expanded = f.cx.update(|_, cx| other.read(cx).nodes(cx)[0].expanded);
+    assert_eq!(expanded, Some(false));
 }
 
 #[gpui::test]

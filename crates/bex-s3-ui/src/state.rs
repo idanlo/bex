@@ -15,6 +15,10 @@ use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 
 use crate::watched::{self, Reach, Reports};
 
+/// A server that has asked to come back later for this long is called busy (ux-spec.md, section 15). Until then it is
+/// only slow.
+const BUSY_AFTER: Duration = Duration::from_secs(30);
+
 /// Before this, a place that is being connected to doesn't say so: in an office network it never gets this far, and a
 /// word that comes and goes in a blink is only a flicker.
 pub(crate) const PATIENCE: Duration = Duration::from_millis(350);
@@ -34,12 +38,71 @@ pub struct Setup {
 /// What happened to the saved locations. Subscribe to [`crate::places`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlacesEvent {
-    /// One was added, or saved with other settings. A tab that shows it should read it again.
-    Saved(ConnId),
+    /// One was added, or saved with other settings. What was read from it doesn't count any more: a tab that shows it
+    /// goes to [`Saved::place_for`] and reads that.
+    Saved(Saved),
     /// One is gone, and so is what its tabs show.
     Removed(ConnId),
-    /// A location was reached, or something went wrong with it: see [`S3Places::reach`].
+    /// A location was reached, or something went wrong with it, or its server is busy: see [`S3Places::reach`] and
+    /// [`S3Places::is_busy`].
     Reach,
+}
+
+/// A location that was just saved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Saved {
+    /// Which one.
+    pub conn: ConnId,
+    /// Where it started before. `None` if it is new.
+    before: Option<Location>,
+    start: Location,
+}
+
+impl Saved {
+    /// Where a tab belongs now that shows `at`. `None` if that is in another location, and nothing has changed for it.
+    ///
+    /// With another bucket or prefix the old place may not exist, or not be a part of the location any more. Then it is
+    /// the start of the location: that is what the person has just corrected.
+    pub fn place_for(&self, at: &Location) -> Option<Location> {
+        let Location::S3 { conn, .. } = at else {
+            return None;
+        };
+        if *conn != self.conn {
+            return None;
+        }
+        let moved = self
+            .before
+            .as_ref()
+            .is_some_and(|before| !before.is_same(&self.start));
+        let was_at_the_start = self
+            .before
+            .as_ref()
+            .is_some_and(|before| at.is_same(before));
+        if moved && was_at_the_start || !is_inside(at, &self.start) {
+            Some(self.start.clone())
+        } else {
+            Some(at.clone())
+        }
+    }
+}
+
+/// Whether a place is at or below the start of its location.
+pub(crate) fn is_inside(at: &Location, start: &Location) -> bool {
+    match (at, start) {
+        (
+            Location::S3 { conn, bucket, key },
+            Location::S3 {
+                conn: own,
+                bucket: within,
+                key: prefix,
+            },
+        ) => {
+            conn == own
+                && (within.is_empty() || bucket == within)
+                && (key.starts_with(&**prefix) || at.is_same(start))
+        }
+        _ => false,
+    }
 }
 
 /// The saved S3 locations.
@@ -72,6 +135,10 @@ impl S3Places {
     fn new(setup: Setup, cx: &mut Context<Self>) -> Self {
         let (reports, mut changed) = Reports::new();
         watched::register(&setup.s3, &reports, &setup.backends);
+        let told = reports.clone();
+        setup
+            .s3
+            .when_busy(BUSY_AFTER, move |conn, busy| told.set_busy(conn, busy));
         let listening = cx.spawn(async move |this, cx| {
             while changed.next().await.is_some() {
                 // One listing can report many times before this gets its turn.
@@ -131,6 +198,12 @@ impl S3Places {
         self.reports.get(conn)
     }
 
+    /// Whether the server of a location has been asking to come back later for more than 30 seconds, and somebody still
+    /// waits for it. The requests go on by themselves for some minutes: see [`crate::waiting`].
+    pub fn is_busy(&self, conn: &ConnId) -> bool {
+        self.reports.is_busy(conn)
+    }
+
     /// Saves a location, and writes it to the disk before it says that it did.
     pub(crate) fn save(
         &mut self,
@@ -139,6 +212,10 @@ impl S3Places {
         cx: &mut Context<Self>,
     ) -> Task<Result<Connection, Error>> {
         let (s3, store) = (self.s3.clone(), self.store.clone());
+        let before = self
+            .connections()
+            .get(&connection.conn_id())
+            .map(Connection::location);
         let saving = on_thread(move || {
             let saved = s3.save(connection, secret.as_ref());
             store.flush();
@@ -147,9 +224,13 @@ impl S3Places {
         cx.spawn(async move |this, cx| {
             let saved = saving.await?;
             this.update(cx, |places, cx| {
-                let id = saved.conn_id();
-                places.reports.forget(&id);
-                cx.emit(PlacesEvent::Saved(id));
+                let conn = saved.conn_id();
+                places.reports.forget(&conn);
+                cx.emit(PlacesEvent::Saved(Saved {
+                    conn,
+                    before,
+                    start: saved.location(),
+                }));
                 cx.notify();
             })
             .ok();
@@ -201,5 +282,43 @@ pub(crate) fn on_thread<T: Send + 'static>(
         receiver
             .await
             .unwrap_or_else(|_| Err(Error::other("the thread ended without an answer")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(text: &str, conn: &str) -> Location {
+        let at = Location::parse(text)
+            .expect("an address")
+            .without_archives();
+        at.with_conn(&ConnId::new(conn))
+    }
+
+    #[test]
+    fn a_tab_follows_a_location_that_moved() {
+        let goes = |before: &str, start: &str, tab: &str| {
+            let saved = Saved {
+                conn: ConnId::new("c"),
+                before: Some(at(before, "c")),
+                start: at(start, "c"),
+            };
+            assert_eq!(saved.place_for(&at(tab, "other")), None);
+            let place = saved.place_for(&at(tab, "c")).expect("a place");
+            place.to_string()
+        };
+        // Another server or other keys: the same place, read again.
+        assert_eq!(goes("s3://b/", "s3://b/", "s3://b/x/y/"), "s3://b/x/y/");
+        // A misspelt bucket: whatever the tab shows can't be there.
+        assert_eq!(goes("s3://logz/", "s3://logs/", "s3://logz/"), "s3://logs/");
+        assert_eq!(
+            goes("s3://logz/", "s3://logs/", "s3://logz/a/"),
+            "s3://logs/"
+        );
+        // The start moves with the location, and what is still in it stays.
+        assert_eq!(goes("s3://b/x/", "s3://b/", "s3://b/x/"), "s3://b/");
+        assert_eq!(goes("s3://b/x/", "s3://b/", "s3://b/x/y/"), "s3://b/x/y/");
+        assert_eq!(goes("s3://b/", "s3://b/x/", "s3://b/z/"), "s3://b/x/");
     }
 }

@@ -33,8 +33,8 @@ use gpui::{
 };
 
 use crate::{
-    Action, PlacesEvent, Remedy, add_location, follow, is_back, places, storage_class_name, title,
-    trouble,
+    Action, PlacesEvent, Remedy, Trouble, add_location, follow, is_back, places,
+    storage_class_name, title, trouble, waiting,
 };
 
 const KIND: &str = "s3-demo";
@@ -129,8 +129,16 @@ impl DemoTab {
             return;
         };
         match event {
-            // Another server or other keys: nothing that was read before counts.
-            PlacesEvent::Saved(saved) if saved == conn => self.open(cx),
+            // Another server, other keys or another bucket: nothing that was read before counts. The way back leads
+            // through places of this location too.
+            PlacesEvent::Saved(saved) if saved.conn == *conn => {
+                for place in self.history.iter_mut().flatten() {
+                    if let Some(now) = saved.place_for(place) {
+                        *place = now;
+                    }
+                }
+                self.open(cx);
+            }
             PlacesEvent::Removed(removed) if removed == conn => {
                 self.history = vec![None];
                 self.current = 0;
@@ -146,8 +154,27 @@ impl DemoTab {
                 if back && let Some(dir) = &self.dir {
                     dir.refresh();
                 }
+                // Or the server is busy, which the page and the status bar say.
+                cx.emit(TabEvent::Status);
+                cx.notify();
             }
             _ => {}
+        }
+    }
+
+    /// What there is to say while the listing still runs.
+    fn waiting(&self, cx: &App) -> Option<Trouble> {
+        let state = self.snapshot.as_ref()?.state();
+        if !matches!(state, LoadState::Loading | LoadState::Refreshing) {
+            return None;
+        }
+        waiting(self.at()?, cx)
+    }
+
+    /// Ends the listing. What has arrived stays.
+    fn stop(&mut self) {
+        if let Some(dir) = &self.dir {
+            dir.stop();
         }
     }
 
@@ -388,28 +415,40 @@ impl DemoTab {
         if !snapshot.is_empty() {
             return None;
         }
-        match snapshot.state() {
+        let trouble = match snapshot.state() {
             LoadState::Failed(error) => {
-                let trouble = trouble(error, &at, Action::List, cx);
-                let (text, remedies) = match trouble {
-                    Some(trouble) => (trouble.text, trouble.remedies),
-                    None => (error.to_string().into(), vec![Remedy::TryAgain]),
-                };
-                let buttons = remedies.into_iter().enumerate().map(|(index, remedy)| {
-                    let at = at.clone();
-                    Button::new(format!("files.message.action:{index}"), remedy.label()).on_press(
-                        cx.listener(move |tab, _, window, cx| {
-                            if !follow(remedy, &at, window, cx) && remedy == Remedy::TryAgain {
-                                tab.open(cx);
-                            }
-                        }),
-                    )
-                });
-                Some(page(text).child(div().flex().gap(metrics::SPACE_S).children(buttons)))
+                trouble(error, &at, Action::List, cx).unwrap_or_else(|| Trouble {
+                    text: error.to_string().into(),
+                    remedies: vec![Remedy::TryAgain],
+                })
             }
-            LoadState::Done => Some(page("This folder is empty.".into())),
-            _ => None,
-        }
+            LoadState::Done => return Some(page("This folder is empty.".into())),
+            LoadState::Stopped => Trouble {
+                text: "Stopped.".into(),
+                remedies: vec![Remedy::TryAgain],
+            },
+            _ => self.waiting(cx)?,
+        };
+        let buttons = trouble
+            .remedies
+            .into_iter()
+            .enumerate()
+            .map(|(index, remedy)| {
+                let at = at.clone();
+                Button::new(format!("files.message.action:{index}"), remedy.label()).on_press(
+                    cx.listener(move |tab, _, window, cx| {
+                        if follow(remedy, &at, window, cx) {
+                            return;
+                        }
+                        match remedy {
+                            Remedy::TryAgain => tab.open(cx),
+                            Remedy::Stop => tab.stop(),
+                            _ => {}
+                        }
+                    }),
+                )
+            });
+        Some(page(trouble.text).child(div().flex().gap(metrics::SPACE_S).children(buttons)))
     }
 }
 
@@ -523,7 +562,9 @@ impl TabItem for DemoTab {
             return Vec::new();
         };
         let count = self.format.number(snapshot.total() as u64);
+        let waiting = self.waiting(cx).map(|waiting| waiting.text.to_string());
         let text = match snapshot.state() {
+            _ if let Some(waiting) = waiting => waiting,
             LoadState::Loading if snapshot.total() == 0 => "Loading\u{2026}".into(),
             LoadState::Loading => format!("{count} objects, loading more\u{2026}"),
             LoadState::Partial => format!("{count} objects, more when you scroll"),
@@ -578,8 +619,13 @@ impl Render for DemoTab {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::move_to))
             .on_key_down(cx.listener(|tab, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
-                    tab.open_selected(cx);
+                if event.keystroke.modifiers.modified() {
+                    return;
+                }
+                match event.keystroke.key.as_str() {
+                    "enter" => tab.open_selected(cx),
+                    "escape" => tab.stop(),
+                    _ => {}
                 }
             }))
             .size_full()
