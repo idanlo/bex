@@ -13,9 +13,9 @@ ones can't start Bex: `CreatePseudoConsole` came with 1809.
 For somebody with a Windows 10 PC and the package. Go from the top, and stop where you like: the most important comes
 first. Write down the number of each step that goes wrong, with a photo or a screenshot (Windows+Shift+S).
 
-With the package of 24 December 2026 (its `bex.exe` is from 14:36) steps 2, 4, 6 and 12 are known to go wrong, and step 8
-where the server has a certificate of a public authority. Those were changed after it, so they are worth a look in the
-next package. All the others count in both.
+This list is for version 0.1.1 or newer: Settings, About says which one you have. In the packages before it, which all call
+themselves 0.1.0, steps 2, 4, 6 and 12 are known to go wrong, step 8 does where the server has a certificate of a public
+authority, and steps 23 to 32 are about things that they don't have.
 
 First press Windows+R, type `winver`, press Enter, and note the version and the build, such as "22H2, 19045.6456".
 
@@ -54,7 +54,8 @@ that is the reason, and IT can add it.
 | 21 | Drag Bex to a second screen with another scale while an `.html` file is shown | The page stays inside its pane | It is shifted, or blank |
 | 22 | Command Prompt and PowerShell: go to another folder with `cd` | The name of the tab follows | It stays |
 
-**When the packages have them** (not in the package of 24 December 14:36):
+**New in 0.1.1.** If you came for one of the four things you asked for, do its steps first: the bar at the top is 2 and 23,
+the pins are 24 and 25, Windows+E is 26, and the certificate is 27.
 
 | | Do this | Right | Wrong |
 | --- | --- | --- | --- |
@@ -74,7 +75,7 @@ pressed. The kit's branch cured both on 24 December at 16:00.
 | Bex uses | On Windows 10 | What Bex does | Known from |
 | --- | --- | --- | --- |
 | 558 functions of 39 DLLs | All there, on 1809 too. One missing function, and Bex would not start | `tools/check-imports` compares every build with what the DLLs of 1809 and 22H2 export, and `tools/build-win` fails if one is missing | The DLLs of both, from Microsoft's symbol server |
-| Mica behind the tabs and the address | Not there before Windows 11 22H2 (22621). What isn't painted is see-through | A solid colour wherever Mica can't be. **Not in dev at 48ad915**, only on the branch of the window background. Until then: turn "Transparency effects" off | A person saw it. GPUI's `window.rs`, Microsoft's page on `DWM_SYSTEMBACKDROP_TYPE` |
+| Mica behind the tabs and the address | Not there before Windows 11 22H2 (22621). What isn't painted is see-through | A solid colour wherever Mica can't be, chosen by the build of Windows, and also where something takes the Mica away. Since 0.1.1. In an older package: turn "Transparency effects" off | A person saw it. GPUI's `window.rs`, Microsoft's page on `DWM_SYSTEMBACKDROP_TYPE` |
 | Segoe Fluent Icons | Not installed | Segoe MDL2 Assets, chosen by asking for the font. It lacks two of 83: `Extract` and `Hide` have a substitute there, and a test holds every glyph against Microsoft's list | Microsoft's list; the fonts' own tables up to 1.78. Nobody has read the font of 22H2 (1.82) |
 | Segoe UI Variable, Cascadia Mono | Not installed | Segoe UI and Consolas, chosen the same way. 12 px text is 3 to 4 percent narrower | Microsoft's font lists; the fonts' tables |
 | WebView2, for web pages | Comes with Edge, Office or an update. A PC without internet may have none or an old one. Bex needs about version 114 (June 2023) | Shows the source of the page and says why below it. The version is in `bex.log` | Microsoft's pages on distribution and versioning; `win/webview.rs` |
@@ -85,7 +86,7 @@ pressed. The kit's branch cured both on 24 December at 16:00.
 | `CopyFile2` with sparse copy and compressed traffic | The first is refused, on 1809 both | Copies again without them. A sparse file arrives at its full size | `kernelbase.dll` of both |
 | Deleting with `FileDispositionInfoEx` | There | Older way where a server refuses it | Documentation, source |
 | Dark native menus | There. Not on 1809: light menus | Asks for the build number, because the function has only a number | Source |
-| Live changes of accent colour and text size | There. On 1809 one event is missing (`AnimationsEnabledChanged`), and the rest is lost with it | Optional on the branch of the window background, not in dev | Microsoft's page; `windows.ui.dll` of both |
+| Live changes of accent colour and text size | There. On 1809 one event is missing (`AnimationsEnabledChanged`), and the rest is lost with it | The event is optional, so the rest works without it | Microsoft's page; `windows.ui.dll` of both |
 | Snap layouts at the maximize button, round corners, the thin line at the top edge | Not there | Nothing. That is how windows look on Windows 10 | GPUI's `events.rs`, `window.rs` |
 | HEIF, AVIF, camera RAW | Extensions from the Store, often missing | "Windows needs the … to show this file." | Source |
 
