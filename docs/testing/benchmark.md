@@ -95,9 +95,12 @@ uses another engine, which is not measured.
 
 Explorer's windows live in the process `explorer.exe` that is also the desktop and the taskbar. The results therefore have the
 whole process and, beside it, how much larger it became since just before the window was opened. Neither is the "true" memory of
-one window. For the processor time there is a row with the same process while no Explorer window is open. If a person
-has set "Launch folder windows in a separate process", the process is the one that the window lives in. Bex is one
-program with one window, and everything it starts itself is counted.
+one window. The whole process also keeps what was done since the person signed in, earlier runs of this kit too: in a test VM
+it went from 209 MB to 412 MB between two runs. So the README asks for a restart before a run that is to be published.
+
+For the processor time there is a row with the same process while no Explorer window is open. If a person has set "Launch
+folder windows in a separate process", the process is the one that the window lives in. Bex is one program with one window,
+and everything it starts itself is counted.
 
 ## The test data
 

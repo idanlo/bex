@@ -9,8 +9,9 @@ WHAT YOU DO
 
 1. Copy this whole folder to the PC's own drive, for instance to C:\BexBench.
 2. Put bex.exe into it, beside BexBench.exe. (One folder up is found as well.)
-3. Plug in the charger. Close other programs, above all every window of File
-   Explorer.
+3. Plug in the charger. Restart the PC, sign in and wait two minutes, so that
+   File Explorer is as fresh as Bex. Close other programs, above all every
+   window of File Explorer.
 4. Sit at the PC itself if you can. In a Remote Desktop window the results are
    marked, because Windows draws differently there. If you must use Remote
    Desktop, keep its window open and visible the whole time: minimized or
