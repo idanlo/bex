@@ -1,4 +1,5 @@
-//! What only the shell can do: the recycle bin, and asking for an administrator (windows-shell.md, section 8).
+//! The recycle bin, and asking for an administrator (windows-shell.md, section 8). What only the shell can do is here;
+//! most items go to the bin without it, see [`bin_folder`](super::bin_folder).
 //!
 //! `IFileOperation` needs a thread with COM as a single-threaded apartment. Each operation gets its own, which ends
 //! with it. The caller waits.
@@ -7,17 +8,18 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     fs,
-    ops::{ControlFlow, Range},
+    ops::ControlFlow,
     rc::Rc,
     thread,
 };
 
 use bex_core::{
     backend::Backend,
+    entry::Attrs,
     error::{Error, ErrorKind, Reason, Result},
     job::{Cancel, JobCtl},
     location::Location,
-    name::Name,
+    name::{Name, NameRef},
     path::LocalPath,
 };
 use windows::{
@@ -38,7 +40,7 @@ use windows::{
     core::{HRESULT, Interface, PCWSTR, Ref, implement, w},
 };
 
-use super::{error, file_ops, pcwstr, places, text};
+use super::{bin_folder::BinFolder, error, file_ops, pcwstr, places, text};
 use crate::{AdminTask, DriveKind, Owner, Recyclable, RecycleBin, Recycled, fast_ops::FastOps};
 
 /// The recycle bins of the drives of this computer.
@@ -46,84 +48,81 @@ pub struct WindowsRecycleBin;
 
 impl RecycleBin for WindowsRecycleBin {
     fn can_recycle(&self, path: &LocalPath) -> Result<Recyclable> {
-        let place = Place::of(path)?;
-        Ok(match place.bin {
-            Some(bin) if bin.takes(measure(path, bin.capacity)?) => Recyclable::Yes,
+        Ok(match Bin::of(path)? {
+            Some(bin) if measure(path, bin.capacity)?.bytes <= bin.capacity => Recyclable::Yes,
             Some(_) => Recyclable::TooLarge,
             None => Recyclable::NoBin,
         })
     }
 
     fn recycle(&self, items: &[LocalPath], job: &JobCtl) -> Result<Vec<Recycled>> {
-        in_apartment(|| {
-            let mut answers: Vec<Option<Result<LocalPath>>> = items.iter().map(|_| None).collect();
-            // Windows must not even see what doesn't fit (see `Sink::PreDeleteItem`).
-            let mut places = Places::default();
-            for (answer, item) in answers.iter_mut().zip(items) {
-                if job.checkpoint().is_err() {
-                    break;
-                }
-                *answer = places.refuses(item).err().map(Err);
+        let mut bins = Bins::default();
+        let mut done = Vec::with_capacity(items.len());
+        for item in items {
+            if job.checkpoint().is_err() {
+                break;
             }
-            recycle_in_halves(items, job, &mut answers)?;
-            let answer = |(from, result): (&LocalPath, Option<_>)| {
-                Some(Recycled {
-                    from: from.clone(),
-                    result: result?,
-                })
-            };
-            Ok(items.iter().zip(answers).filter_map(answer).collect())
-        })
+            let result = bins.take(item, job);
+            if job.is_cancelled() && result.is_err() {
+                break;
+            }
+            if result.is_ok() {
+                job.stats.add_items(1);
+            }
+            done.push(Recycled {
+                from: item.clone(),
+                result,
+            });
+        }
+        look_at_the_bin_again();
+        Ok(done)
     }
 
     fn restore(&self, items: &[Recycled]) -> Result<Vec<Result<()>>> {
         let results = items.iter().map(restore).collect();
-        // SAFETY: takes nothing. Tells the desktop to look whether the bin is empty.
-        let _ = unsafe { SHUpdateRecycleBinIcon() };
+        look_at_the_bin_again();
         Ok(results)
     }
+}
+
+/// Its icon on the desktop says whether it is empty.
+fn look_at_the_bin_again() {
+    // SAFETY: takes nothing.
+    let _ = unsafe { SHUpdateRecycleBinIcon() };
 }
 
 // Documented, but missing in the metadata the `windows` crate is made from.
 windows_core::link!("shell32.dll" "system" fn SHUpdateRecycleBinIcon() -> HRESULT);
 
-/// What Windows does with items that are deleted from a certain folder.
-struct Place {
-    /// `None` if they would be deleted for good.
-    bin: Option<Bin>,
-}
-
-/// The bin of one volume, for this person.
+/// The bin that the items of a folder go to.
 #[derive(Clone)]
 struct Bin {
-    /// `{guid}`
+    /// `{guid}` of the volume.
     volume: Rc<str>,
+    /// Where the volume is mounted, with a slash and a zero at the end.
+    mount: Rc<[u16]>,
     /// The most it holds, in bytes.
     capacity: u64,
 }
 
 impl Bin {
-    fn takes(&self, size: u64) -> bool {
-        size <= self.capacity
-    }
-}
-
-impl Place {
-    fn of(path: &LocalPath) -> Result<Self> {
-        let none = Ok(Self { bin: None });
-        // The shell can't open names that need the prefix.
+    /// `None` if Windows would delete the item for good.
+    fn of(path: &LocalPath) -> Result<Option<Self>> {
+        // Explorer can't open names that need the prefix, also not in the bin.
         if path.is_root()
             || places::drive_kind(&path.root()) != DriveKind::Fixed
             || !path.works_without_prefix()
         {
-            return none;
+            return Ok(None);
         }
         const POLICY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer");
-        let forbidden = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
-            .into_iter()
-            .any(|key| dword(key, POLICY, w!("NoRecycleFiles")).is_some_and(|v| v != 0));
-        if forbidden {
-            return none;
+        let policy = |name| {
+            [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
+                .into_iter()
+                .find_map(|key| dword(key, POLICY, name))
+        };
+        if policy(w!("NoRecycleFiles")).is_some_and(|v| v != 0) {
+            return Ok(None);
         }
 
         // A volume can be mounted in a folder, and then has a bin of its own there. The folder it is mounted in belongs
@@ -131,10 +130,16 @@ impl Place {
         let folder = path.parent().unwrap_or_else(|| path.clone()).to_shell();
         let (mut mount, mut volume) = ([0u16; 512], [0u16; 64]);
         // SAFETY: the texts end with a zero, and Windows is told the size of the buffers.
-        unsafe {
+        let named = unsafe {
             GetVolumePathNameW(pcwstr(&folder), &mut mount).map_err(error)?;
             GetVolumeNameForVolumeMountPointW(PCWSTR(mount.as_ptr()), &mut volume)
-                .map_err(error)?;
+        };
+        if named.is_err() {
+            return Ok(None); // a letter that stands for a folder (`subst`)
+        }
+        let bins = LocalPath::parse(&text(&mount)).and_then(|at| at.join(&name("$Recycle.Bin")));
+        if bins.is_none_or(|bins| path.is_inside(&bins)) {
+            return Ok(None);
         }
         // `\\?\Volume{guid}\`
         let volume = text(&volume);
@@ -145,28 +150,31 @@ impl Place {
         let key =
             format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{id}");
         let key: Vec<u16> = key.encode_utf16().chain([0]).collect();
-        let read = |name| dword(HKEY_CURRENT_USER, pcwstr(&key), name);
-        if read(w!("NukeOnDelete")).is_some_and(|v| v != 0) {
-            return none;
+        let setting = |name| dword(HKEY_CURRENT_USER, pcwstr(&key), name);
+        if setting(w!("NukeOnDelete")).is_some_and(|v| v != 0) {
+            return Ok(None);
         }
-        let capacity = match read(w!("MaxCapacity")) {
-            Some(mb) => u64::from(mb) << 20,
-            // Not there before the bin of this volume was used for the first time.
-            None => {
-                let mut size = 0;
-                // SAFETY: the text ends with a zero, and `size` is a number of ours.
-                unsafe { GetDiskFreeSpaceExW(PCWSTR(mount.as_ptr()), None, Some(&mut size), None) }
-                    .map_err(error)?;
-                default_capacity(size)
-            }
-        };
-        Ok(Self {
-            bin: Some(Bin {
-                volume: id.into(),
-                capacity,
-            }),
-        })
+        let mut size = 0;
+        // SAFETY: the text ends with a zero, and `size` is a number of ours.
+        unsafe { GetDiskFreeSpaceExW(PCWSTR(mount.as_ptr()), None, Some(&mut size), None) }
+            .map_err(error)?;
+        // The setting isn't there before the bin of this volume was used for the first time.
+        let set = setting(w!("MaxCapacity"));
+        let mut capacity = set.map_or_else(|| default_capacity(size), |mb| u64::from(mb) << 20);
+        if let Some(percent) = policy(w!("RecycleBinSize")) {
+            capacity = capacity.min(size / 100 * u64::from(percent));
+        }
+        let end = mount.iter().position(|&unit| unit == 0).unwrap_or_default();
+        Ok(Some(Self {
+            volume: id.into(),
+            mount: mount[..=end].into(),
+            capacity,
+        }))
     }
+}
+
+fn name(text: &str) -> Name {
+    NameRef::new(text).to_name()
 }
 
 /// What Windows gives the bin of a disk of this size: a tenth of the first 40 GB, a twentieth of the rest.
@@ -175,61 +183,99 @@ fn default_capacity(disk: u64) -> u64 {
     disk.min(FIRST) / 10 + disk.saturating_sub(FIRST) / 20
 }
 
-/// Bytes in an item with everything in it. Stops counting above `enough`. Links count as nothing.
-fn measure(path: &LocalPath, enough: u64) -> Result<u64> {
-    let about = fs::symlink_metadata(path.to_path_buf())?;
-    if about.is_symlink() {
-        return Ok(0);
-    }
-    if !about.is_dir() {
-        return Ok(about.len());
-    }
-    let mut total = 0;
+/// What an item is, with everything in it.
+#[derive(Default)]
+struct Measured {
+    bytes: u64,
+    /// The shell knows what to do with it, and we don't: a file that is only in the cloud, or a folder with a meaning.
+    special: bool,
+}
+
+/// Stops counting above `enough`. Links count as nothing.
+fn measure(path: &LocalPath, enough: u64) -> Result<Measured> {
     let disk = super::disk::LocalBackend::new(path.root());
-    disk.walk(
-        &Location::Local(path.clone()),
-        &Cancel::new(),
-        &mut |_, entries| {
-            // What can't be read can't be measured. Windows will say what it thinks of it.
-            let entries = entries.unwrap_or_default();
-            total += entries.iter().map(|entry| entry.size).sum::<u64>();
-            match total > enough {
-                true => ControlFlow::Break(()),
-                false => ControlFlow::Continue(()),
-            }
-        },
-    )?;
-    Ok(total)
+    let at = Location::Local(path.clone());
+    let entry = disk.stat(&at)?;
+    let mut all = Measured::default();
+    if entry.attrs.is_link() {
+        return Ok(all);
+    }
+    all.special = entry.attrs.is_dehydrated();
+    if !entry.kind.is_container() {
+        all.bytes = entry.size;
+        return Ok(all);
+    }
+    // Windows marks its own folders with these, such as Documents.
+    all.special |= entry.attrs.intersects(Attrs::READ_ONLY | Attrs::SYSTEM);
+    disk.walk(&at, &Cancel::new(), &mut |_, entries| {
+        // What can't be read can't be measured. It goes along with its folder.
+        for entry in entries.unwrap_or_default() {
+            all.bytes += entry.size;
+            all.special |= entry.attrs.is_dehydrated();
+        }
+        match all.bytes > enough {
+            true => ControlFlow::Break(()),
+            false => ControlFlow::Continue(()),
+        }
+    })?;
+    Ok(all)
 }
 
 /// The bins that the items of one call go to.
 #[derive(Default)]
-struct Places {
+struct Bins {
+    /// Items mostly come from one folder.
     last: Option<(LocalPath, Option<Bin>)>,
-    /// What this call has put into each so far. A full bin drops the oldest, and that would be our own first items.
-    sizes: HashMap<Rc<str>, u64>,
+    volumes: HashMap<Rc<str>, Volume>,
 }
 
-impl Places {
-    /// Fails if an item can't be recycled.
-    fn refuses(&mut self, item: &LocalPath) -> Result<()> {
+#[derive(Default)]
+struct Volume {
+    folder: Option<BinFolder>,
+    /// Bytes in the bin, once it is known.
+    holds: Option<u64>,
+    /// Bytes this call has put in. A full bin drops the oldest, and that would be our own first items.
+    ours: u64,
+}
+
+impl Bins {
+    /// Puts one item into its bin. Fails if it can't be recycled.
+    fn take(&mut self, item: &LocalPath, job: &JobCtl) -> Result<LocalPath> {
         let folder = item.parent().unwrap_or_else(|| item.clone());
         let bin = match &self.last {
-            Some((last, bin)) if *last == folder && item.works_without_prefix() => bin.clone(),
+            Some((last, Some(bin))) if *last == folder && item.works_without_prefix() => {
+                bin.clone()
+            }
             _ => {
-                let bin = Place::of(item)?.bin;
+                let bin = Bin::of(item)?;
                 self.last = Some((folder, bin.clone()));
-                bin
+                bin.ok_or_else(Error::unsupported)?
             }
         };
-        let bin = bin.ok_or_else(Error::unsupported)?;
         let size = measure(item, bin.capacity)?;
-        let used = self.sizes.entry(bin.volume.clone()).or_default();
-        if !bin.takes(used.saturating_add(size)) {
+        let volume = self.volumes.entry(bin.volume).or_default();
+        if volume.ours.saturating_add(size.bytes) > bin.capacity {
             return Err(Error::because(Reason::TooLarge));
         }
-        *used += size;
-        Ok(())
+        if volume.folder.is_none() {
+            volume.folder = BinFolder::on(&bin.mount);
+        }
+        let own = volume.folder.as_ref().filter(|_| !size.special);
+        let holds = volume.holds.or_else(|| own?.holds().ok());
+        let place = match own.zip(holds) {
+            Some((folder, holds)) if holds.saturating_add(size.bytes) <= bin.capacity => {
+                let place = folder.put(item, size.bytes)?;
+                volume.holds = Some(holds + size.bytes);
+                place
+            }
+            // Making the folder and dropping the oldest items is for Windows to do.
+            _ => {
+                volume.holds = None;
+                in_apartment(|| recycle_by_shell(item, job))?
+            }
+        };
+        volume.ours += size.bytes;
+        Ok(place)
     }
 }
 
@@ -288,60 +334,11 @@ fn path_of(item: &IShellItem) -> Option<LocalPath> {
     }
 }
 
-/// How one operation of the shell ended.
-enum End {
-    /// Something in it would have been deleted for good, so it was stopped.
-    Refused,
-    /// It came to its end. The error is for items that nobody said anything about.
-    Ran(Error),
-}
-
-/// Recycles the items without an answer. `Err` if nothing could be done.
+/// Recycles one item, for which there is room in the bin.
 ///
-/// Windows judges a whole operation at once: with one item in it that it wants to delete for good, it accuses another.
-/// So one that was refused is done again in halves, until each item stands for itself.
-fn recycle_in_halves(
-    items: &[LocalPath],
-    job: &JobCtl,
-    answers: &mut [Option<Result<LocalPath>>],
-) -> Result<()> {
-    let left = |range: &Range<usize>, answers: &[Option<_>]| -> Vec<usize> {
-        range.clone().filter(|&at| answers[at].is_none()).collect()
-    };
-    let all = 0..items.len();
-    let mut waiting = vec![all];
-    while let Some(range) = waiting.pop() {
-        let these = left(&range, answers);
-        if these.is_empty() || job.is_cancelled() {
-            continue;
-        }
-        let end = recycle(items, &these, job, answers)?;
-        if job.is_cancelled() {
-            break;
-        }
-        let e = match end {
-            End::Refused if these.len() > 1 => {
-                let middle = these[these.len() / 2];
-                waiting.extend([middle..range.end, range.start..middle]);
-                continue;
-            }
-            End::Refused => Error::unsupported().with_text("the bin can't take it"),
-            End::Ran(e) => e,
-        };
-        for at in left(&range, answers) {
-            answers[at] = Some(Err(e.clone()));
-        }
-    }
-    Ok(())
-}
-
-/// Recycles `these` of the items in one operation, and puts down what became of them.
-fn recycle(
-    items: &[LocalPath],
-    these: &[usize],
-    job: &JobCtl,
-    answers: &mut [Option<Result<LocalPath>>],
-) -> Result<End> {
+/// One in each operation. If Windows finds that one of several can't be recycled, it accuses another one of them, and
+/// deletes the first for good.
+fn recycle_by_shell(item: &LocalPath, job: &JobCtl) -> Result<LocalPath> {
     // SAFETY: COM is ready on this thread, and all objects stay on it.
     let operation: IFileOperation =
         unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_ALL) }.map_err(error)?;
@@ -349,52 +346,36 @@ fn recycle(
     // no bin opens a modal box, SILENT or not. What prevents deleting for good is `PreDeleteItem` below.
     let flags =
         FOF_NOERRORUI | FOF_SILENT | FOF_NOCONFIRMATION | FOFX_RECYCLEONDELETE | FOFX_ADDUNDORECORD;
-    // SAFETY: only sets numbers.
-    unsafe { operation.SetOperationFlags(flags) }.map_err(error)?;
-
-    let mut names = HashMap::new();
-    for &at in these {
-        let queued = shell_item(&items[at]).and_then(|shell_item| {
-            // The sink gets paths as the shell writes them.
-            let name = path_of(&shell_item).unwrap_or_else(|| items[at].clone());
-            // SAFETY: both objects belong to this thread.
-            unsafe { operation.DeleteItem(&shell_item, None) }.map_err(shell_error)?;
-            names.insert(folded(&name), at);
-            Ok(())
-        });
-        if let Err(e) = queued {
-            answers[at] = Some(Err(e));
-        }
-    }
-    if names.is_empty() {
-        return Ok(End::Ran(Error::unsupported()));
-    }
+    let shell_item = shell_item(item)?;
     let sink = Sink(Shared {
         job: std::ptr::from_ref(job),
-        names,
-        answers: RefCell::default(),
+        // The sink gets paths as the shell writes them.
+        item: folded(&path_of(&shell_item).unwrap_or_else(|| item.clone())),
+        answer: RefCell::default(),
         refused: Cell::new(false),
     });
     let sink: IFileOperationProgressSink = sink.into();
-    // SAFETY: the sink holds a pointer to `job`, which outlives `PerformOperations`. After `Unadvise` and at the end of
-    // this function nobody calls it any more.
+    // SAFETY: all objects belong to this thread. The sink holds a pointer to `job`, which outlives `PerformOperations`.
+    // After `Unadvise` and at the end of this function nobody calls it any more.
     let performed = unsafe {
+        operation.SetOperationFlags(flags).map_err(error)?;
+        operation
+            .DeleteItem(&shell_item, None)
+            .map_err(shell_error)?;
         let cookie = operation.Advise(&sink).map_err(error)?;
         let performed = operation.PerformOperations();
         let _ = operation.Unadvise(cookie);
         performed
     };
     let shared = &sink.cast_object_ref::<Sink>().map_err(error)?.0;
-    for (at, answer) in shared.answers.take() {
-        answers[at] = Some(answer);
-    }
     if shared.refused.get() {
-        return Ok(End::Refused);
+        return Err(Error::unsupported().with_text("the bin can't take it"));
     }
-    Ok(End::Ran(match performed {
-        Err(e) => shell_error(e),
-        Ok(()) => Error::other("Windows didn't say what became of it"),
-    }))
+    match (shared.answer.take(), performed) {
+        (Some(answer), _) => answer,
+        (None, Err(e)) => Err(shell_error(e)),
+        (None, Ok(())) => Err(Error::other("Windows didn't say what became of it")),
+    }
 }
 
 fn folded(path: &LocalPath) -> String {
@@ -428,10 +409,10 @@ fn restore(item: &Recycled) -> Result<()> {
 
 struct Shared {
     job: *const JobCtl,
-    /// Which item a path of the shell is.
-    names: HashMap<String, usize>,
-    answers: RefCell<HashMap<usize, Result<LocalPath>>>,
-    /// Something would have been deleted for good.
+    /// Its path as the shell writes it, [`folded`].
+    item: String,
+    answer: RefCell<Option<Result<LocalPath>>>,
+    /// It would have been deleted for good.
     refused: Cell<bool>,
 }
 
@@ -444,11 +425,10 @@ impl Sink {
         unsafe { &*self.0.job }
     }
 
-    fn index(&self, item: Ref<IShellItem>) -> Option<usize> {
-        self.0
-            .names
-            .get(&folded(&path_of(item.ok().ok()?)?))
-            .copied()
+    /// Whether this is what was to be recycled, and not something in it.
+    fn is_it(&self, item: Ref<IShellItem>) -> bool {
+        let path = item.as_ref().and_then(path_of);
+        path.is_some_and(|path| folded(&path) == self.0.item)
     }
 }
 
@@ -504,11 +484,11 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         Ok(())
     }
 
-    /// The guard. Without the flag, the shell is about to delete for good: there is no bin on this volume, it is
-    /// switched off, or something in the operation doesn't fit.
+    /// The guard. Without the flag, the shell is about to delete for good: there is no bin on this volume, or it is
+    /// switched off.
     ///
-    /// **The first refusal is final.** After one, the shell tries the same item again, now with the flag, and deletes a
-    /// file that is too large for the bin for good all the same. Others have measured that, and lost files to it.
+    /// The flag alone proves nothing: files that are too large have it as well. So they never get here (see [`Bins`]).
+    /// And the first refusal is final, because the shell tries again, then with the flag, and deletes for good.
     fn PreDeleteItem(&self, flags: u32, _: Ref<IShellItem>) -> Answer {
         if self.0.refused.get() || flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 {
             self.0.refused.set(true);
@@ -527,22 +507,19 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         result: HRESULT,
         new: Ref<IShellItem>,
     ) -> Answer {
-        let Some(at) = self.index(item) else {
-            return Ok(()); // something inside a folder
-        };
-        if self.0.refused.get() && result.is_err() {
-            return Ok(()); // because of us. It gets another try, with fewer others.
+        if !self.is_it(item) || self.0.refused.get() && result.is_err() {
+            return Ok(());
         }
         // On success, `new` is the item in the bin.
         let answer = match (result.ok(), new.as_ref().and_then(path_of)) {
             (Err(e), _) => Err(shell_error(e)),
             (Ok(()), Some(new)) => Ok(new),
-            (Ok(()), None) => Err(Error::other("Windows didn't say where it went")),
+            (Ok(()), None) => {
+                log::error!("Windows has deleted something for good instead of recycling it");
+                Err(Error::other("Windows didn't say where it went"))
+            }
         };
-        if answer.is_ok() {
-            self.job().stats.add_items(1);
-        }
-        self.0.answers.borrow_mut().insert(at, answer);
+        self.0.answer.replace(Some(answer));
         Ok(())
     }
     fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Answer {
@@ -778,32 +755,108 @@ mod tests {
         assert!(bin.restore(&back).unwrap()[0].is_err());
     }
 
-    /// The same without looking at sizes first: what if Windows sees it after all.
+    /// Why Windows never sees what is too large: it says that it will recycle that, and deletes it for good.
     #[test]
-    fn the_first_refusal_is_final() {
+    fn the_shell_would_delete_it() {
         let folder = tempfile::tempdir().unwrap();
         let (paths, left) = files(&folder);
-        let mut answers: Vec<_> = paths.iter().map(|_| None).collect();
-        in_apartment(|| recycle_in_halves(&paths, &JobCtl::new(), &mut answers)).unwrap();
-        assert_eq!(left(), ["3"], "{answers:?}");
-        let went: Vec<_> = answers
+        let shell = |item| in_apartment(|| recycle_by_shell(item, &JobCtl::new()));
+        let answer = shell(&paths[2]);
+        assert!(answer.is_err());
+        assert_eq!(left(), ["1", "2", "4"], "it works now: {answer:?}");
+
+        let bin = shell(&paths[0]).unwrap();
+        assert_eq!(left(), ["2", "4"]);
+        restore(&Recycled {
+            from: paths[0].clone(),
+            result: Ok(bin),
+        })
+        .unwrap();
+        assert_eq!(fs::read_to_string(folder.path().join("1")).unwrap(), "1");
+    }
+
+    /// Both ways into the bin leave the same behind there.
+    #[test]
+    fn our_records_are_like_those_of_the_shell() {
+        let folder = tempfile::tempdir().unwrap();
+        let items = ["ours.tar.gz", "theirs.tar.gz"].map(|name| {
+            let path = folder.path().join(name);
+            fs::write(&path, "12345").unwrap();
+            LocalPath::from_path(&path).unwrap()
+        });
+        let job = JobCtl::new();
+        let ours = Bins::default().take(&items[0], &job).unwrap();
+        let theirs = in_apartment(|| recycle_by_shell(&items[1], &job)).unwrap();
+        assert_eq!(ours.parent(), theirs.parent());
+        let look = |bin: &LocalPath| {
+            let name = bin.file_name().unwrap().display().into_owned();
+            let record = bin
+                .parent()
+                .unwrap()
+                .join(&super::name(&name.replacen("$R", "$I", 1)));
+            let bytes = fs::read(record.unwrap().to_path_buf()).unwrap();
+            let number = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+            let units: Vec<_> = bytes[28..]
+                .chunks(2)
+                .map(|two| u16::from_le_bytes([two[0], two[1]]))
+                .collect();
+            let shape = (name.len(), name[8..].to_owned());
+            let length = u32::from_le_bytes(bytes[24..28].try_into().unwrap()) as usize;
+            assert_eq!((units.len(), units.last()), (length, Some(&0)));
+            let path = String::from_utf16(&units[..length - 1]).unwrap();
+            (shape, number(0), number(8), number(16), path)
+        };
+        let (ours_is, theirs_is) = (look(&ours), look(&theirs));
+        assert_eq!(
+            (&ours_is.0, ours_is.1, ours_is.2),
+            (&theirs_is.0, theirs_is.1, theirs_is.2)
+        );
+        assert!(
+            theirs_is.3.abs_diff(ours_is.3) < 60 * 10_000_000,
+            "a minute"
+        );
+        assert_eq!(ours_is.4, items[0].display());
+        assert_eq!(theirs_is.4, items[1].display());
+        let back: Vec<_> = items
             .iter()
-            .map(|a| a.as_ref().is_some_and(|a| a.is_ok()))
-            .collect();
-        assert_eq!(went, [true, true, false, true], "{answers:?}");
-        let back: Vec<_> = paths
-            .iter()
-            .zip(answers)
-            .filter_map(|(from, bin)| {
-                Some(Recycled {
-                    from: from.clone(),
-                    result: Ok(bin?.ok()?),
-                })
+            .zip([ours, theirs])
+            .map(|(from, bin)| Recycled {
+                from: from.clone(),
+                result: Ok(bin),
             })
             .collect();
         let restored = WindowsRecycleBin.restore(&back).unwrap();
         assert!(restored.iter().all(|r| r.is_ok()), "{restored:?}");
-        assert_eq!(left(), ["1", "2", "3", "4"]);
+    }
+
+    #[test]
+    fn a_folder_goes_in_one_step() {
+        let folder = tempfile::tempdir().unwrap();
+        let tree = folder.path().join("tree");
+        fs::create_dir_all(tree.join("deep")).unwrap();
+        fs::write(tree.join(r"deep\a.txt"), "a").unwrap();
+        let from = LocalPath::from_path(&tree).unwrap();
+        let bin = WindowsRecycleBin;
+        // Nobody can move a folder while something in it is open.
+        let open = File::open(tree.join(r"deep\a.txt")).unwrap();
+        let refused = bin
+            .recycle(std::slice::from_ref(&from), &JobCtl::new())
+            .unwrap();
+        assert_eq!(
+            refused[0].result.as_ref().unwrap_err().kind(),
+            ErrorKind::InUse
+        );
+        assert!(tree.join(r"deep\a.txt").exists());
+        drop(open);
+        let done = bin
+            .recycle(std::slice::from_ref(&from), &JobCtl::new())
+            .unwrap();
+        assert!(!tree.exists());
+        // What is in the bin already is not recycled again.
+        let there = done[0].result.clone().unwrap();
+        assert_eq!(bin.can_recycle(&there).unwrap(), Recyclable::NoBin);
+        assert!(bin.restore(&done).unwrap()[0].is_ok());
+        assert_eq!(fs::read_to_string(tree.join(r"deep\a.txt")).unwrap(), "a");
     }
 
     #[test]
