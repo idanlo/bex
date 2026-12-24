@@ -37,6 +37,7 @@ gpui_platform.workspace = true
 bex-preview.workspace = true
 bex-scan.workspace = true
 bex-term.workspace = true
+gpui = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 
 [[bin]]

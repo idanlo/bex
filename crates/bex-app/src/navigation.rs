@@ -8,12 +8,16 @@ use bex_core::{Location, path::LocalPath, worker::Worker};
 use bex_platform::{Drive, Format, KnownFolder, Registration, VolumeInfo, VolumeProbe};
 use bex_settings::perf;
 use bex_ui::IconName;
-use bex_workbench::{AppState, NavNode, NavSection, OpenIn, Workbench, register_nav_section};
+use bex_workbench::{
+    AppState, MenuEntry, MenuItem, NavNode, NavSection, OpenIn, Workbench, register_nav_section,
+};
 use futures::{
     StreamExt as _,
     channel::mpsc::{self, UnboundedSender},
 };
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Window};
+
+use crate::tabs;
 
 /// What is pinned until the person pins something.
 const PINNED: [KnownFolder; 4] = [
@@ -267,6 +271,42 @@ impl NavSection for Section {
                 workbench.open_location(location, None, open_in, window, cx);
             });
         }
+    }
+
+    fn menu(
+        &mut self,
+        id: &SharedString,
+        workbench: &Entity<Workbench>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<MenuEntry> {
+        let row = self.rows(cx).into_iter().find(|row| row.id == *id);
+        let Some(location) = row.and_then(|row| row.location) else {
+            return Vec::new();
+        };
+        let open = |id: &'static str, name: &'static str, open_in: OpenIn| {
+            let (workbench, location) = (workbench.downgrade(), location.clone());
+            MenuItem::new(id, name)
+                .on_choose(move |window, cx| {
+                    let location = location.clone();
+                    workbench
+                        .update(cx, |workbench, cx| {
+                            workbench.open_location(location, None, open_in, window, cx);
+                        })
+                        .ok();
+                })
+                .into()
+        };
+        let mut entries = vec![
+            open("openinnewtab", "Open in new tab", OpenIn::NewTab),
+            open("openinnewwindow", "Open in new window", OpenIn::NewWindow),
+        ];
+        let more = tabs::menu_entries(&location);
+        if !more.is_empty() {
+            entries.push(MenuEntry::Separator);
+            entries.extend(more);
+        }
+        entries
     }
 
     fn reveal(&mut self, keys: &[SharedString], window: &mut Window, cx: &mut Context<Self>) {

@@ -5,7 +5,7 @@
 //! | Argument | |
 //! | --- | --- |
 //! | `--gallery` | Opens the control gallery of `bex-ui` instead of a window |
-//! | `--s3-demo` | Opens a window that has nothing but S3 in it: the saved locations, and a plain list of what is in them |
+//! | `--s3-demo` | Begins with a page for S3, to try a server: a plain list of what is in a saved location |
 //!
 //! | Variable | |
 //! | --- | --- |
@@ -23,8 +23,10 @@
 mod guide;
 mod look;
 mod navigation;
+mod place;
 mod placeholder;
 mod services;
+mod tabs;
 
 use std::{
     path::Path,
@@ -165,22 +167,11 @@ fn apply_variables(cx: &mut App) {
 
 fn open_workbench(services: Services, cache: &Path, s3_demo: bool, cx: &mut App) {
     let places = navigation::init(&services.platform, cx);
-    let s3 = bex_s3_ui::Setup {
-        store: services.connections.clone(),
-        secrets: services.platform.secrets.clone(),
-        format: services.platform.format.clone(),
-        backends: services.backends.clone(),
-    };
-    bex_s3_ui::init(s3, cx);
+    placeholder::init(services.clone(), places, cx);
+    tabs::init(&services, cache, cx);
     if s3_demo {
-        bex_s3_ui::demo::init(services.platform.sort_keyer.clone(), cx);
-    } else {
-        placeholder::init(services.clone(), places, cx);
+        bex_s3_ui::demo::start_with(cx);
     }
-    bex_terminal_ui::init(cx);
-    // After what registers `files.*`: its commands share their keys, and the last one comes first.
-    bex_storage_ui::init(&services.backends, &services.platform, cx);
-    bex_storage_ui::set_cache_folder(cache.join("storage"), cx);
     let mut request = WindowRequest::default();
     let storage = std::env::var("BEX_STORAGE").unwrap_or_default();
     if let Ok(place) = Location::parse(&storage) {

@@ -10,7 +10,7 @@ use bex_archive::ExtractOptions;
 use bex_core::{
     Entry, LocalPath, Location,
     dir::{Dir, LoadState, ViewOptions},
-    error::Result,
+    error::{Error, Result},
     job::Cancel,
 };
 use bex_ops::{Ask, Engine, Job, JobKind, Phase, Request};
@@ -24,9 +24,11 @@ use bex_scan::{
     map::{MapStyle, Rect, Tile},
 };
 use bex_settings::{Connections, Store};
+use bex_workbench::{OpenIn, SelectedItem, TabRequest, WindowRequest, Workbench, open_window};
 use futures::channel::oneshot;
+use gpui::{App, TestAppContext, Window};
 
-use crate::services::Services;
+use crate::{services::Services, tabs};
 
 fn icon(
     platform: &bex_platform::Services,
@@ -152,6 +154,39 @@ fn terminal() -> (bex_term::Session, bex_term::Screen) {
     (session, screen)
 }
 
+/// A terminal in this folder, with the shell from Settings, and what takes up space there. Each in a tab of its own.
+fn look_closer(folder: LocalPath, window: &mut Window, cx: &mut App) {
+    bex_terminal_ui::open(Some(folder.clone()), None, OpenIn::NewTab, window, cx);
+    bex_storage_ui::show(Location::Local(folder), OpenIn::NewTab, window, cx);
+}
+
+/// After an operation: Storage tabs that know these places take the tiles away at once, and read only these folders again.
+fn tell_storage(deleted: &[Location], changed_folders: &[Location], cx: &mut App) {
+    bex_storage_ui::items_deleted(deleted, cx);
+    bex_storage_ui::folders_changed(changed_folders, cx);
+}
+
+/// "Delete" in a Storage tab. It is greyed out until somebody says what it does.
+fn let_storage_delete(operations: Engine, cx: &mut App) {
+    let delete = move |items: Vec<SelectedItem>, permanently, _: &mut Window, _: &mut App| {
+        let items: Vec<_> = items.into_iter().map(|item| item.location).collect();
+        // The real one asks first, and calls `items_deleted` when the job is done.
+        operations.start(match permanently {
+            true => Request::delete(items),
+            false => Request::recycle(items),
+        });
+    };
+    bex_storage_ui::set_delete_handler(delete, cx);
+}
+
+/// What a tab shows when an S3 place can't be listed: a sentence, and the names of the buttons below it.
+fn why_not(error: &Error, place: &Location, cx: &App) -> Option<(String, Vec<&'static str>)> {
+    let trouble = bex_s3_ui::trouble(error, place, bex_s3_ui::Action::List, cx)?;
+    // A button calls `bex_s3_ui::follow(remedy, place, window, cx)`. False means: try again.
+    let buttons = trouble.remedies.iter().map(|remedy| remedy.label());
+    Some((trouble.text.to_string(), buttons.collect()))
+}
+
 fn services(folder: &std::path::Path) -> Services {
     Services::new(
         bex_platform::Services::fallback(),
@@ -241,6 +276,39 @@ fn the_examples_work() {
     assert!(screen.rows()[0].text().starts_with(r"C:\Users\me> dir"));
 
     assert!(share(&services, "s3://nobody-has-this/x", &Cancel::new()).is_err());
+}
+
+#[gpui::test]
+async fn the_examples_with_tabs_work(cx: &mut TestAppContext) {
+    let (_folder, services) = tabs::tests::start(cx);
+    let request = WindowRequest {
+        tabs: vec![TabRequest::new(bex_storage_ui::KIND)],
+        ..WindowRequest::default()
+    };
+    let opening = cx.update(|cx| open_window(request, cx));
+    let window = opening.await.expect("the window opens");
+    let folder = LocalPath::parse(r"C:\Users").expect("a path");
+    let act = |_: &mut Workbench, window: &mut Window, cx: &mut gpui::Context<Workbench>| {
+        window.defer(cx, |window, cx| look_closer(folder, window, cx));
+    };
+    window.update(cx, act).expect("the window is there");
+    cx.run_until_parked();
+    let kinds = window.read_with(cx, |workbench, cx| {
+        let kinds = workbench.tabs().map(|tab| tab.kind(cx));
+        kinds.collect::<Vec<_>>()
+    });
+    let (storage, terminal) = (bex_storage_ui::KIND, bex_terminal_ui::KIND);
+    let mut kinds = kinds.expect("the window is there");
+    kinds.sort_unstable();
+    assert_eq!(kinds, [storage, storage, terminal]);
+
+    cx.update(|cx| {
+        let_storage_delete(services.operations.clone(), cx);
+        tell_storage(&[], &[Location::parse(r"C:\Users").unwrap()], cx);
+        // Only S3's own errors are explained.
+        let logs = Location::parse("s3://logs/").unwrap();
+        assert_eq!(why_not(&Error::unsupported(), &logs, cx), None);
+    });
 }
 
 /// Every block of the guide that names this file is in it, word for word.
