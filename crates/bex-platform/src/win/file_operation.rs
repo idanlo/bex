@@ -49,7 +49,9 @@ pub struct WindowsRecycleBin;
 impl RecycleBin for WindowsRecycleBin {
     fn can_recycle(&self, path: &LocalPath) -> Result<Recyclable> {
         Ok(match Bin::of(path)? {
-            Some(bin) if measure(path, bin.capacity)?.bytes <= bin.capacity => Recyclable::Yes,
+            Some(bin) if measure(path, bin.capacity, &Cancel::new())?.bytes <= bin.capacity => {
+                Recyclable::Yes
+            }
             Some(_) => Recyclable::TooLarge,
             None => Recyclable::NoBin,
         })
@@ -192,7 +194,7 @@ struct Measured {
 }
 
 /// Stops counting above `enough`. Links count as nothing.
-fn measure(path: &LocalPath, enough: u64) -> Result<Measured> {
+fn measure(path: &LocalPath, enough: u64, cancel: &Cancel) -> Result<Measured> {
     let disk = super::disk::LocalBackend::new(path.root());
     let at = Location::Local(path.clone());
     let entry = disk.stat(&at)?;
@@ -207,7 +209,7 @@ fn measure(path: &LocalPath, enough: u64) -> Result<Measured> {
     }
     // Windows marks its own folders with these, such as Documents.
     all.special |= entry.attrs.intersects(Attrs::READ_ONLY | Attrs::SYSTEM);
-    disk.walk(&at, &Cancel::new(), &mut |_, entries| {
+    disk.walk(&at, cancel, &mut |_, entries| {
         // What can't be read can't be measured. It goes along with its folder.
         for entry in entries.unwrap_or_default() {
             all.bytes += entry.size;
@@ -218,6 +220,7 @@ fn measure(path: &LocalPath, enough: u64) -> Result<Measured> {
             false => ControlFlow::Continue(()),
         }
     })?;
+    cancel.check()?;
     Ok(all)
 }
 
@@ -252,7 +255,7 @@ impl Bins {
                 bin.ok_or_else(Error::unsupported)?
             }
         };
-        let size = measure(item, bin.capacity)?;
+        let size = measure(item, bin.capacity, job.cancel_flag())?;
         let volume = self.volumes.entry(bin.volume).or_default();
         if volume.ours.saturating_add(size.bytes) > bin.capacity {
             return Err(Error::because(Reason::TooLarge));
@@ -857,6 +860,47 @@ mod tests {
         assert_eq!(bin.can_recycle(&there).unwrap(), Recyclable::NoBin);
         assert!(bin.restore(&done).unwrap()[0].is_ok());
         assert_eq!(fs::read_to_string(tree.join(r"deep\a.txt")).unwrap(), "a");
+    }
+
+    /// Windows marks a folder like this when it has an icon or a name of its own, and wants to be asked about it.
+    #[test]
+    fn a_folder_with_a_meaning_goes_and_comes_back() {
+        let folder = tempfile::tempdir().unwrap();
+        for attributes in ["+R", "+S", "+H"] {
+            let tree = folder.path().join("special");
+            fs::create_dir_all(&tree).unwrap();
+            fs::write(tree.join("desktop.ini"), "[.ShellClassInfo]").unwrap();
+            let marked = std::process::Command::new("attrib")
+                .arg(attributes)
+                .arg(&tree)
+                .status();
+            assert!(marked.unwrap().success());
+            let from = LocalPath::from_path(&tree).unwrap();
+            let disk = crate::win::disk::LocalBackend::new(from.root());
+            let look = || disk.stat(&Location::Local(from.clone())).map(|e| e.attrs);
+            let before = look().unwrap();
+            let bin = WindowsRecycleBin;
+            let done = bin
+                .recycle(std::slice::from_ref(&from), &JobCtl::new())
+                .unwrap();
+            assert!(done[0].result.is_ok() && !tree.exists(), "{done:?}");
+            assert!(bin.restore(&done).unwrap()[0].is_ok());
+            assert_eq!(look().unwrap(), before);
+            assert!(tree.join("desktop.ini").exists());
+            fs::remove_file(tree.join("desktop.ini")).unwrap();
+            file_ops::delete(&from, true).unwrap();
+        }
+    }
+
+    #[test]
+    fn measuring_ends_with_the_job() {
+        let folder = tempfile::tempdir().unwrap();
+        fs::create_dir(folder.path().join("in")).unwrap();
+        let path = LocalPath::from_path(folder.path()).unwrap();
+        let cancel = Cancel::new();
+        cancel.cancel();
+        let measured = measure(&path, u64::MAX, &cancel);
+        assert!(measured.is_err_and(|e| e.is_cancelled()));
     }
 
     #[test]
