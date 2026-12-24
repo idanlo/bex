@@ -37,11 +37,19 @@ use crate::{secbuf, secbuf_desc, Inner, ACCEPT_REQUESTS, INIT_REQUESTS};
 
 // Bex: from wincrypt.h. `bindings.rs` is generated and is left as it was.
 const CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL: u32 = 0x4;
-const CERT_CHAIN_DISABLE_AUTH_ROOT_AUTO_UPDATE: u32 = 0x100;
 const CERT_CHAIN_DISABLE_AIA: u32 = 0x2000;
 const CERT_TRUST_IS_PARTIAL_CHAIN: u32 = 0x0001_0000;
 const CERT_E_UNTRUSTEDROOT: u32 = 0x800B_0109;
 const CERT_E_CHAINING: u32 = 0x800B_010A;
+
+/// Bex: how Windows is asked to build the chain of a server's certificate. See `VALIDATES_OFFLINE`, and README.md for
+/// what isn't in here: without CERT_CHAIN_DISABLE_AUTH_ROOT_AUTO_UPDATE Windows knows the public authorities it was
+/// shipped with, also the ones that nothing on this PC has used yet.
+pub const CHAIN_FLAGS: u32 = CERT_CHAIN_CACHE_END_CERT as u32
+    | CERT_CHAIN_REVOCATION_CHECK_CACHE_ONLY
+    | CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT as u32
+    | CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL
+    | CERT_CHAIN_DISABLE_AIA;
 
 /// A builder type for `TlsStream`s.
 pub struct Builder {
@@ -701,13 +709,7 @@ where
                 (None, &None) => ptr::null_mut(),
             };
 
-            let flags = CERT_CHAIN_CACHE_END_CERT as u32
-                | CERT_CHAIN_REVOCATION_CHECK_CACHE_ONLY
-                | CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT as u32
-                // Bex: see `VALIDATES_OFFLINE`.
-                | CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL
-                | CERT_CHAIN_DISABLE_AUTH_ROOT_AUTO_UPDATE
-                | CERT_CHAIN_DISABLE_AIA;
+            let flags = CHAIN_FLAGS;
 
             let mut para: CERT_CHAIN_PARA = mem::zeroed();
             para.cbSize = mem::size_of_val(&para) as u32;
