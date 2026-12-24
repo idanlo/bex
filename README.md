@@ -273,6 +273,7 @@ Found by testing on 24 December 2026, and still so in version 0.1.3. These can c
   and upload it.
 - **If the PC loses power, or Bex is ended by force,** while it copies many small files, some of the copies can be empty
   although their names look right. The originals are not touched. Copy them again.
+  On a network share a few files ending in `.bex-partial` can stay behind: delete them.
 - **After Ctrl+V, look before you click.** If files with the same names are there already, Bex asks what to do. Keys that
   you typed before you could see the question do not answer it, but a click that lands on it just as it appears does.
 - **On network drives there is no Recycle Bin.** Delete there is for good, after a question.
