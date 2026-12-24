@@ -15,8 +15,8 @@ use gpui::{App, SharedString, Task, Window};
 
 use crate::{place, services::Services};
 
-/// Starts all three. Call it after what registers `files.*`: the Storage tab has commands of its own on the same keys, and
-/// the last one that is registered gets a key first. `cache` is the folder for what can be made again.
+/// Starts all three. Call it after what registers `files.*`: the Storage tab has Ctrl+Enter for itself, and the command that
+/// is registered last gets a key first. `cache` is the folder for what can be made again.
 pub fn init(services: &Services, cache: &Path, cx: &mut App) {
     bex_terminal_ui::init(cx);
     bex_storage_ui::init(&services.backends, &services.platform, cx);

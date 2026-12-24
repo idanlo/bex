@@ -90,25 +90,6 @@ impl S3Section {
         }
     }
 
-    /// Whether the section itself is open. Bex remembers it for the next start.
-    fn is_open(cx: &App) -> bool {
-        !AppState::get(cx)
-            .closed_sections
-            .iter()
-            .any(|id| id == HEADER)
-    }
-
-    fn set_open(open: bool, cx: &mut App) {
-        if open != Self::is_open(cx) {
-            AppState::update(cx, |state| {
-                state.closed_sections.retain(|id| id != HEADER);
-                if !open {
-                    state.closed_sections.push(HEADER.into());
-                }
-            });
-        }
-    }
-
     /// What was read with other settings, or under another name.
     fn forget(&mut self, conn: &ConnId, places: &Entity<S3Places>, cx: &App) {
         let names: Vec<SharedString> = places
@@ -314,6 +295,16 @@ impl S3Section {
     }
 }
 
+/// Opens or closes the whole section, for the next start too.
+fn set_open(open: bool, cx: &mut App) {
+    AppState::update(cx, |state| {
+        state.closed_sections.retain(|id| id != HEADER);
+        if !open {
+            state.closed_sections.push(HEADER.into());
+        }
+    });
+}
+
 /// "releases/2026/ in the bucket build-artifacts at s3.company.local:9000", for the tooltip.
 fn describe(connection: &bex_settings::Connection) -> SharedString {
     let host = connection
@@ -364,7 +355,11 @@ impl NavSection for S3Section {
             .map(|folder| self.location_node(folder, cx))
             .collect();
         rows.push(NavNode::new(ADD, "Add S3 location\u{2026}", IconName::Add));
-        vec![NavNode::header(HEADER, "S3", Self::is_open(cx), rows)]
+        let closed = AppState::get(cx)
+            .closed_sections
+            .iter()
+            .any(|id| id == HEADER);
+        vec![NavNode::header(HEADER, "S3", !closed, rows)]
     }
 
     fn set_expanded(
@@ -375,7 +370,7 @@ impl NavSection for S3Section {
         cx: &mut Context<Self>,
     ) {
         if id == HEADER {
-            Self::set_open(expanded, cx);
+            set_open(expanded, cx);
         } else if expanded {
             if let Some(folder) = self.find(id, cx) {
                 self.open(&folder, cx);
@@ -415,7 +410,7 @@ impl NavSection for S3Section {
             .iter()
             .any(|folder| keys.contains(&nav_key(&folder.location)));
         if mine {
-            Self::set_open(true, cx);
+            set_open(true, cx);
             self.revealing = keys.to_vec();
             self.continue_reveal(cx);
             cx.notify();

@@ -1035,10 +1035,10 @@ the last one.
 
 ## The other kinds of tab
 
-`crates/bex-app/src/tabs.rs` starts Terminal, Storage and S3, after what registers `files.*`: Storage has commands of its
-own on the same keys, and the last one gets a key first. It also says which words of the address bar open them, and has
-the two lines that the menu of a folder or a drive gets from them (`tabs::menu_entries`). The view at the right end of the
-status bar, "71.4 GB free of 476 GB", is in `place.rs` beside it.
+`crates/bex-app/src/tabs.rs` starts Terminal, Storage and S3, after what registers `files.*`: Storage has Ctrl+Enter for
+itself, and the command that is registered last gets a key first. It also says which words of the address bar open them,
+and has the two lines that the menu of a folder or a drive gets from them (`tabs::menu_entries`). The view at the right end
+of the status bar, "71.4 GB free of 476 GB", is in `place.rs` beside it.
 
 Most of Bex needs nothing from the three crates: `TabRequest::new("terminal").location(..)`, the commands `terminal.new`,
 `terminal.open_here`, `storage.show` and `s3.add_location`, and `Workbench::open_location` for an S3 place do it by name.
@@ -1068,25 +1068,15 @@ copies says so:
 ```rust,ignore
 // crates/bex-app/src/guide.rs
 /// After an operation: Storage tabs that know these places take the tiles away at once, and read only these folders again.
-fn tell_storage(deleted: &[Location], changed_folders: &[Location], cx: &mut App) {
+fn tell_storage(deleted: Vec<Location>, changed_folders: &[Location], cx: &mut App) {
     bex_storage_ui::items_deleted(deleted, cx);
     bex_storage_ui::folders_changed(changed_folders, cx);
 }
-
-/// "Delete" in a Storage tab. It is greyed out until somebody says what it does.
-fn let_storage_delete(operations: Engine, cx: &mut App) {
-    let delete = move |items: Vec<SelectedItem>, permanently, _: &mut Window, _: &mut App| {
-        let items: Vec<_> = items.into_iter().map(|item| item.location).collect();
-        // The real one asks first, and calls `items_deleted` when the job is done.
-        operations.start(match permanently {
-            true => Request::delete(items),
-            false => Request::recycle(items),
-        });
-    };
-    bex_storage_ui::set_delete_handler(delete, cx);
-}
 ```
 
+- "Delete", "Copy as path", "Properties" and Quick Look in it are the commands `files.*`. Whoever registers them looks at
+  the selection of the current tab, whatever its kind. The tab itself says no to what Windows uses, such as the page file:
+  that is `TabItem::refusal`.
 - The last scan of a place is kept in `cache/storage` of the data folder, and a later visit begins with it.
 
 ### S3 in the window
@@ -1106,8 +1096,10 @@ fn why_not(error: &Error, place: &Location, cx: &App) -> Option<(String, Vec<&'s
 ```
 
 - `title(at, cx)` and `address(at, cx)` are what a tab and its address bar call a place: a saved location has a name.
-- Subscribe to `places(cx)`: after `PlacesEvent::Saved` a location has other settings, so read again. After
-  `PlacesEvent::Reach` ask `is_back(error, at, cx)`, and refresh a tab that shows an error.
+- Subscribe to `places(cx)`. After `PlacesEvent::Saved(saved)` a location has other settings: read again, at
+  `saved.place_for(at)`, which is another place when the person has corrected a wrong bucket. After `PlacesEvent::Reach`
+  ask `is_back(error, at, cx)`, and refresh a tab that shows an error; and while a listing runs, `waiting(at, cx)`, which
+  has the sentence and the "Stop" for a server that is busy for more than 30 seconds.
 - `menu_entries(scope, cx)` are its lines for a row's context menu, `storage_class_name` the text of that column.
 - `demo.rs` is a plain list of an S3 place, and shows all of this in use. It is the tab for `s3://` until the Files tab
   serves those places: its order is 150, because Storage (200) can show a bucket too and would get it otherwise.
