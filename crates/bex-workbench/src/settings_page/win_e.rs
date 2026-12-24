@@ -1,0 +1,111 @@
+//! "Open Bex with Win+E". Windows keeps this setting, not Bex, so it is asked whenever the page comes to the front.
+
+use bex_core::error::{Error, ErrorKind, Result};
+use bex_platform::win_e::{self, Opens};
+use gpui::{App, AppContext as _, Global, SharedString};
+
+use super::{SettingRow, settings_rows_changed};
+
+const ID: &str = "wine";
+const NAME: &str = "Open Bex with Win+E";
+
+/// What Windows answered last.
+#[derive(Default)]
+struct WinE {
+    opens: Option<Opens>,
+    /// Why the last change was not made.
+    problem: Option<SharedString>,
+}
+
+impl Global for WinE {}
+
+/// Asks Windows, away from the main thread, and draws the page again when the answer is another one than before.
+pub(super) fn look(cx: &mut App) {
+    ask(|| Ok(()), cx);
+}
+
+fn ask(change: impl FnOnce() -> Result<()> + Send + 'static, cx: &mut App) {
+    let asked = cx.background_spawn(async move {
+        let problem = change().err();
+        (win_e::opens(), problem)
+    });
+    cx.spawn(async move |cx| {
+        let (opens, problem) = asked.await;
+        let problem = problem.or_else(|| opens.as_ref().err().cloned());
+        if let Some(error) = &problem {
+            log::warn!("Win+E: {error}");
+        }
+        cx.update(|cx| {
+            cx.set_global(WinE {
+                opens: opens.ok(),
+                problem: problem.map(|error| explain(&error)),
+            });
+            settings_rows_changed(cx);
+        });
+    })
+    .detach();
+}
+
+pub(super) fn row(cx: &App) -> SettingRow {
+    let known = cx.try_global::<WinE>();
+    let opens = known.and_then(|known| known.opens.as_ref());
+    let problem = known.and_then(|known| known.problem.clone());
+    SettingRow::new(ID, NAME)
+        .explanation(problem.unwrap_or_else(|| explanation(opens)))
+        .switch(opens == Some(&Opens::ThisBex), |on, _, cx| {
+            ask(if on { win_e::turn_on } else { win_e::turn_off }, cx);
+        })
+}
+
+/// The sentence below the name: what the person has to know before they change it.
+fn explanation(opens: Option<&Opens>) -> SharedString {
+    match opens {
+        Some(Opens::OtherBex(exe)) => format!(
+            "Win+E opens another copy of Bex now: {}. Turn this on to open this one instead.",
+            exe.display()
+        )
+        .into(),
+        Some(Opens::Other(program)) => format!(
+            "Win+E opens {} now. Turning this on replaces that, and turning it off puts it back.",
+            if program.is_empty() {
+                "another program"
+            } else {
+                program
+            }
+        )
+        .into(),
+        None | Some(Opens::FileExplorer | Opens::ThisBex) => {
+            "Also the File Explorer button on the taskbar, not \
+            the one in Start. Turn this off before you delete bex.exe."
+                .into()
+        }
+    }
+}
+
+/// Why it did not work.
+fn explain(error: &Error) -> SharedString {
+    match (error.kind(), error.text()) {
+        (ErrorKind::AccessDenied, _) => "Windows doesn't let Bex change this. It may be locked by your company.".into(),
+        (ErrorKind::TooLong, _) => {
+            "Windows can't open bex.exe with Win+E from a path this long. Move it to a folder with a shorter one.".into()
+        }
+        (_, Some(text)) => format!("Windows couldn't change this. {}", text.trim()).into(),
+        (_, None) => "Windows couldn't change this.".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn who_has_the_key_is_said_first() {
+        let other = explanation(Some(&Opens::Other("Files.App.Launcher.exe".into())));
+        assert!(other.starts_with("Win+E opens Files.App.Launcher.exe now. "));
+        let other = explanation(Some(&Opens::Other(String::new())));
+        assert!(other.starts_with("Win+E opens another program now. "));
+        let copy = explanation(Some(&Opens::OtherBex(r"D:\Bex\bex.exe".into())));
+        assert!(copy.contains(r"another copy of Bex now: D:\Bex\bex.exe. "));
+        assert_eq!(explanation(None), explanation(Some(&Opens::ThisBex)));
+    }
+}

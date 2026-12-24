@@ -952,6 +952,7 @@ fn more_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
             "files.copy_path",
             "terminal.open_here",
             "storage.show",
+            "explorer.open",
             "-",
             "files.properties",
             "-",

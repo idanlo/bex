@@ -60,6 +60,7 @@ mod unsupported;
 mod watcher;
 #[cfg(windows)]
 mod win;
+pub mod win_e;
 mod window;
 mod zone;
 

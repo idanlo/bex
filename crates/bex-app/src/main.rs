@@ -44,14 +44,14 @@ use bex_settings::{Connections, DataFolder, FolderViews, Store, logger, perf};
 use bex_ui::{Theme, ThemeChoice, gallery::Gallery};
 use bex_workbench::{
     LaunchRequest, OpenIn, OverlayStack, SavedFiles, ShellLayout, for_this_run, init_addresses,
-    init_saved, open_launched, open_session,
+    init_saved, open_launched, open_session, show_last_window,
 };
 use futures::{
     StreamExt as _,
     channel::{mpsc, oneshot},
 };
 use gpui::{
-    App, AppContext as _, Application, Bounds, QuitMode, TitlebarOptions, WindowBounds,
+    App, AppContext as _, Application, Bounds, QuitMode, Task, TitlebarOptions, WindowBounds,
     WindowOptions, px, size,
 };
 
@@ -129,9 +129,11 @@ fn main() {
                         open_gallery(cx);
                     } else {
                         ahead.hand_over(cx);
-                        open_workbench(&services, files.views, &cache, launch, cx);
+                        let first = open_workbench(&services, files.views, &cache, launch, cx);
                         if let Some(listener) = listener {
-                            open_for_others(listener, cx);
+                            open_for_others(listener, first, cx);
+                        } else {
+                            first.detach();
                         }
                     }
                 });
@@ -218,6 +220,12 @@ fn read_files(
             bex_platform::process::wait_for_first_frame();
             find_places();
             perf::mark("drives known");
+            // The window is there, and nobody waits for this thread.
+            match bex_platform::win_e::follow_move() {
+                Ok(true) => log::info!("Win+E opens this bex.exe now: the one before is gone"),
+                Ok(false) => {}
+                Err(error) => log::warn!("Win+E: {error}"),
+            }
         });
     if let Err(error) = spawned {
         log::error!("cannot read the settings: {error}");
@@ -263,19 +271,53 @@ fn apply_variables(cx: &mut App) {
     });
 }
 
-/// Opens a window for every further start of `bex.exe`.
-fn open_for_others(listener: Listener, cx: &mut App) {
+/// Opens a window for every further start of `bex.exe`: Win+E starts it at each press, when the person has asked for that
+/// in the settings.
+fn open_for_others(listener: Listener, first: Task<()>, cx: &mut App) {
     let (sender, mut starts) = mpsc::unbounded::<(Vec<u8>, Done)>();
     listener.serve(move |message, done| {
         // The receiver is gone only when Bex is closing. The other one then opens its own window.
         sender.unbounded_send((message, done)).ok();
     });
-    cx.spawn(async move |cx| {
+    let (sender, mut launches) = mpsc::unbounded::<LaunchRequest>();
+    cx.spawn(async move |_| {
         while let Some((message, done)) = starts.next().await {
+            // From here on there will be a window. The other process has passed its right to the front on already, so it
+            // need not stay for it: twenty presses of Win+E would be twenty processes that wait for each other.
             done.accept();
-            let launch = LaunchRequest::from_bytes(&message).unwrap_or_default();
-            cx.update(|cx| open_launched(launch, cx)).await;
             done.done();
+            let launch = LaunchRequest::from_bytes(&message).unwrap_or_default();
+            sender.unbounded_send(launch).ok();
+        }
+    })
+    .detach();
+    cx.spawn(async move |cx| {
+        first.await;
+        loop {
+            // Whoever pressed again before there was anything to see wanted one window, and has it now.
+            let (mut next, mut again) = (None, false);
+            while let Ok(launch) = launches.try_recv() {
+                if !launch.open.is_empty() {
+                    next = Some(launch);
+                    break;
+                }
+                again = true;
+            }
+            let launch = match next {
+                Some(launch) => launch,
+                None => {
+                    if again {
+                        // The key press took the right to the front from the window that was just opened. The process
+                        // that it started has given it back.
+                        cx.update(show_last_window);
+                    }
+                    match launches.next().await {
+                        Some(launch) => launch,
+                        None => break,
+                    }
+                }
+            };
+            cx.update(|cx| open_launched(launch, cx)).await;
         }
     })
     .detach();
@@ -301,13 +343,14 @@ fn init_features(services: &Services, views: Store<FolderViews>, cache: &Path, c
     notices::init(services, cx);
 }
 
+/// Opens the windows of last time. The task ends when the first one is there.
 fn open_workbench(
     services: &Services,
     views: Store<FolderViews>,
     cache: &Path,
     launch: LaunchRequest,
     cx: &mut App,
-) {
+) -> Task<()> {
     init_features(services, views, cache, cx);
     let opening = open_session(launch, cx);
     cx.spawn(async move |cx| {
@@ -337,7 +380,6 @@ fn open_workbench(
             })
             .ok();
     })
-    .detach();
 }
 
 /// The preview pane and Quick Look, and what the Files tab has next to the selected file, to load that ahead.
