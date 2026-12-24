@@ -1538,6 +1538,12 @@ fn explain(fail: Fail, task: &Task) -> InfoCard {
         ),
         Fail::Blocked(TOO_LONG) => (CardReason::TookTooLong, &[]),
         Fail::Blocked(rule) => (CardReason::Blocked(rule.into()), &[ShowAsHex]),
+        Fail::Io(e) if is_locked(&e, task) => (
+            CardReason::ReadFailed(
+                "Its archive is protected. Open the file to enter the password.".into(),
+            ),
+            &[],
+        ),
         Fail::Io(e) => (CardReason::ReadFailed(e.to_string().into()), &[]),
     };
     InfoCard {
@@ -1545,6 +1551,15 @@ fn explain(fail: Fail, task: &Task) -> InfoCard {
         actions: actions.to_vec(),
         ..InfoCard::default()
     }
+}
+
+/// Whether it is the archive around the file that wants a password. The list asks for it, not the preview.
+fn is_locked(error: &std::io::Error, task: &Task) -> bool {
+    let ours = error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<bex_core::Error>());
+    matches!(task.item.location, Location::Archive { .. })
+        && ours.is_some_and(|e| e.kind() == bex_core::ErrorKind::Auth)
 }
 
 #[cfg(test)]

@@ -98,7 +98,7 @@ pub fn disconnect(drive: &LocalPath, anyway: bool) -> Result<()> {
 
 /// Windows' window belongs to another thread than ours, and when it closes the desktop gets the keyboard instead of Bex:
 /// what is typed next would open something there.
-fn back_to(owner: Owner) {
+pub fn back_to(owner: Owner) {
     if let Some(window) = window_or_none(owner) {
         // SAFETY: only names the window. If it is gone by now, nothing happens.
         let _ = unsafe { SetForegroundWindow(window) };

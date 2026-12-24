@@ -27,6 +27,7 @@ use gpui::{
 
 use crate::{Ahead, BrowserServices, FilesTab, listing::Listing};
 
+mod archives;
 mod places;
 
 struct Fixture {
@@ -61,6 +62,7 @@ impl Fixture {
         let shared: Arc<dyn bex_core::backend::Backend> = Arc::new(disk.clone());
         backends.register(Scheme::Local, move |_, _| Ok(shared.clone()));
         let archives = Archives::new(platform.places.clone());
+        archives.register(&backends);
         let ops = bex_ops::Engine::new(bex_ops::Setup::new(backends.clone(), &platform, None));
         cx.update(|cx| {
             Theme::init(ThemeChoice::Dark, cx);

@@ -110,6 +110,8 @@ pub struct FilesTab {
     pub(crate) results: Option<Search>,
     /// The current place, while it isn't there.
     pub(crate) sought: Option<Sought>,
+    /// The archive whose password was asked for when it was opened.
+    pub(crate) asked_password: Option<Location>,
     /// Of a row, when it was drawn last.
     pub(crate) row_height: Pixels,
     /// Physical pixels in one of ours, when it was drawn last.
@@ -197,6 +199,7 @@ impl FilesTab {
             scope: SearchScope::default(),
             results: None,
             sought: None,
+            asked_password: None,
             row_height: cx.theme().sizes.row_height,
             scale: window.scale_factor(),
             window: window.window_handle(),
@@ -558,6 +561,7 @@ impl FilesTab {
         self.items_arrived(cx);
         if finished {
             self.seek(cx);
+            self.ask_if_locked(cx);
         }
         cx.emit(TabEvent::Status);
         cx.notify();
