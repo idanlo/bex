@@ -1,0 +1,368 @@
+//! The list itself: Details.
+
+use std::{ops::Range, rc::Rc};
+
+use bex_core::dir::RowCache;
+use bex_ui::{
+    ActiveTheme as _, ControlExt as _, Icon, Label, ProgressBar, Scrollbar, Shorten, TypeExt as _,
+    metrics,
+};
+use bex_workbench::context;
+use gpui::{
+    AnyElement, Context, HighlightStyle, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledText, Window, anchored, deferred, div, prelude::FluentBuilder as _, px, uniform_list,
+};
+
+use crate::{
+    header::{self, ColumnLayout, ROW_MARGIN},
+    listing::Listing,
+    messages,
+    mouse::LIST_TOP,
+    rename::Renaming,
+    rows::{Preparing, Row},
+    shared::Shared,
+    tab::{FilesTab, Slow},
+};
+
+/// How a row looks besides its texts.
+struct Look {
+    columns: Rc<[ColumnLayout]>,
+    /// The list has the keyboard and the window is in front.
+    active: bool,
+    /// The focused item shows its ring.
+    ring: bool,
+    /// Somebody reads the elements: a screen reader or a test. The cells are only described then.
+    described: bool,
+    row_count: usize,
+}
+
+impl FilesTab {
+    pub(crate) fn render_folder(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let columns: Rc<[ColumnLayout]> = self.columns().into();
+        let path: SharedString = self.place().to_string().into();
+        let Some(listing) = self.old.as_ref().or(self.listing.as_ref()) else {
+            return div().into_any_element();
+        };
+        let (scroll, rows) = (listing.scroll.clone(), listing.snapshot.len());
+        let message = self
+            .ready()
+            .and_then(|listing| messages::message(listing, self.slow, self.search.as_deref()));
+        let waiting = self.slow > Slow::No;
+        let look = Rc::new(Look {
+            columns: columns.clone(),
+            active: self.focus_handle.contains_focused(window, cx) && window.is_window_active(),
+            ring: self.focus_handle.is_focused(window) && window.last_input_was_keyboard(),
+            described: window.is_a11y_active() || cfg!(test),
+            row_count: rows,
+        });
+        let list = message.is_none().then(|| {
+            uniform_list(
+                "files.rows",
+                rows,
+                cx.processor(move |tab: &mut Self, range: Range<usize>, _, cx| {
+                    tab.render_rows(range, &look, cx)
+                }),
+            )
+            .track_scroll(&scroll)
+            .size_full()
+            .pt(LIST_TOP)
+        });
+        self.actions(div(), cx)
+            .control("files", Role::List, "Files")
+            .aria_description(path)
+            .key_context(context::FILE_LIST)
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .size_full()
+            .flex()
+            .flex_col()
+            .type_list(&theme.fonts)
+            .child(header::header(self, &columns, cx))
+            .child(
+                div()
+                    .id("files.body")
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::left_down))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(Self::middle_down))
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::right_down))
+                    .on_mouse_up(MouseButton::Right, cx.listener(Self::right_up))
+                    .on_drag_move(cx.listener(Self::dragged_over))
+                    .children(list)
+                    .children(self.render_pointer(cx))
+                    .children(message.map(|message| self.render_message(message, cx)))
+                    .when(waiting, |body| {
+                        body.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .child(ProgressBar::waiting("files.loading", "Loading")),
+                        )
+                    })
+                    .child(Scrollbar::for_list("files.scroll", &scroll)),
+            )
+            .into_any_element()
+    }
+
+    /// Makes the texts of rows that have come into view, and asks for their icons.
+    fn prepare(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<Rc<Row>> {
+        let shared = Shared::of(cx);
+        let (services, icons) = (shared.services.clone(), shared.icons.clone());
+        let show_extensions = services.settings.get().show_extensions;
+        let icon_size = (metrics::ICON_SIZE * self.scale).round();
+        let Some(listing) = self.old.as_mut().or(self.listing.as_mut()) else {
+            return Vec::new();
+        };
+        let Listing { rows, snapshot, .. } = listing;
+        icons.update(cx, |icons, _| {
+            let mut preparing = Preparing {
+                platform: &services.platform,
+                icons,
+                icon_size: f32::from(icon_size) as u32,
+                show_extensions,
+            };
+            let row =
+                |item| RowCache::get(rows, snapshot, item, |item| preparing.row(item)).clone();
+            snapshot.rows(range).map(row).collect()
+        })
+    }
+
+    fn render_rows(
+        &mut self,
+        range: Range<usize>,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let prepared = self.prepare(range.clone(), cx);
+        let Some(listing) = self.old.as_ref().or(self.listing.as_ref()) else {
+            return Vec::new();
+        };
+        let slot = |row: usize| listing.snapshot.slot(row);
+        let selected = |row: usize| slot(row).is_some_and(|slot| listing.selection.contains(slot));
+        let focus = listing.selection.focus();
+        let renaming = self.renaming.as_ref();
+        let drop = self.drop_row(cx);
+        let on_clipboard = Shared::of(cx).clipboard.read(cx);
+        let cut = on_clipboard.cut_in(listing.location());
+        range
+            .zip(prepared)
+            .map(|(index, row)| {
+                let focused = focus.is_some() && slot(index) == focus;
+                let state = RowState {
+                    index,
+                    selected: selected(index),
+                    above: index > 0 && selected(index - 1),
+                    below: selected(index + 1),
+                    focused,
+                    drop: drop.is_some() && slot(index) == drop,
+                    matched: if focused { self.typed.matched } else { 0 },
+                    cut: cut.is_some_and(|names| {
+                        let item = listing.snapshot.row(index);
+                        item.is_some_and(|item| names.contains(item.name.as_bytes()))
+                    }),
+                };
+                let renaming = renaming.filter(|renaming| slot(index) == Some(renaming.slot));
+                render_row(&row, state, renaming, look, cx)
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RowState {
+    index: usize,
+    selected: bool,
+    /// Whether the rows beside it are selected as well: they join.
+    above: bool,
+    below: bool,
+    focused: bool,
+    /// Letters at the start of the name that were typed.
+    matched: usize,
+    /// It is on the clipboard to be moved.
+    cut: bool,
+    /// Files are dragged over it, and would go into it.
+    drop: bool,
+}
+
+fn render_row(
+    row: &Row,
+    state: RowState,
+    renaming: Option<&Renaming>,
+    look: &Look,
+    cx: &Context<FilesTab>,
+) -> AnyElement {
+    let theme = cx.theme();
+    let colors = theme.colors;
+    let RowState {
+        index, selected, ..
+    } = state;
+    let ids = row.ids(index);
+    let radius = metrics::CONTROL_CORNER_RADIUS;
+    let fill = if look.active {
+        colors.bex_selection_fill
+    } else {
+        colors.bex_selection_fill_inactive
+    };
+    let hover = match (selected, look.active) {
+        (false, _) => colors.subtle_fill_color_secondary,
+        (true, true) => colors.bex_selection_fill_hover,
+        (true, false) => colors.bex_selection_fill_inactive,
+    };
+    let cells = look.columns.iter().map(|column| {
+        let (text, id) = match column.id {
+            "name" => (&row.name, &ids.name),
+            "modified" => (&row.modified, &ids.modified),
+            "type" => (&row.type_name, &ids.type_name),
+            _ => (&row.size, &ids.size),
+        };
+        let cell = header::place(div(), column)
+            .flex()
+            .items_center()
+            .h_full()
+            .px(metrics::SPACE_S);
+        let cell = if column.id == "name" {
+            cell.gap(metrics::SPACE_S)
+                .child(
+                    div()
+                        .flex_none()
+                        .when(row.hidden || state.cut, |icon| icon.opacity(0.5))
+                        .child(Icon::new(row.icon.source()).size(metrics::ICON_SIZE)),
+                )
+                .map(|cell| match renaming {
+                    Some(renaming) => cell.child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            // A click in the field is not a click on the row.
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                            .child(renaming.field.clone())
+                            .children(
+                                renaming
+                                    .problem
+                                    .clone()
+                                    .map(|problem| name_tip(problem, cx)),
+                            ),
+                    ),
+                    None => cell.child(name_text(text, state.matched, cx)),
+                })
+        } else {
+            cell.when(column.right, |cell| cell.justify_end().tabular_digits())
+                .text_color(colors.text_fill_color_secondary)
+                .child(Label::new(text.clone()))
+        };
+        if look.described {
+            cell.control(id.clone(), Role::Label, text.clone())
+                .into_any_element()
+        } else {
+            cell.into_any_element()
+        }
+    });
+    let content = div()
+        .control(ids.row.clone(), Role::ListItem, row.name.clone())
+        .aria_selected(selected)
+        .aria_position_in_set(index + 1)
+        .aria_size_of_set(look.row_count)
+        .when(look.described, |content| {
+            content.aria_description(if state.cut {
+                format!("{}, cut", row.description()).into()
+            } else {
+                row.description()
+            })
+        })
+        .when(state.focused, |content| content.aria_active_descendant())
+        .relative()
+        .size_full()
+        .flex()
+        .items_center()
+        .rounded(radius)
+        .text_color(colors.text_fill_color_primary)
+        .when(selected, |content| {
+            content
+                .bg(fill)
+                .when(state.above, |content| content.rounded_t(px(0.)))
+                .when(state.below, |content| content.rounded_b(px(0.)))
+        })
+        .hover(|style| style.bg(hover))
+        .when(state.drop, |content| {
+            content.bg(colors.bex_selection_fill_hover)
+        })
+        .children(cells)
+        .when(state.focused && look.ring, |content| {
+            content.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(radius)
+                    .border_1()
+                    .border_color(colors.focus_stroke_color_outer),
+            )
+        });
+    div()
+        .w_full()
+        .h(theme.sizes.row_height)
+        .pl(ROW_MARGIN)
+        .pr(metrics::SCROLLBAR_LANE)
+        .child(content)
+        .into_any_element()
+}
+
+/// What is wrong with a name that is being typed, under its field.
+fn name_tip(problem: SharedString, cx: &Context<FilesTab>) -> impl IntoElement {
+    let theme = cx.theme();
+    let colors = theme.colors;
+    // Drawn last and where there is room: the list would clip it.
+    deferred(
+        anchored()
+            .snap_to_window_with_margin(metrics::SPACE_S)
+            .child(
+                div()
+                    .control("files.rename.error", Role::Tooltip, problem.clone())
+                    .mt(metrics::SPACE_XS)
+                    .max_w(metrics::TOOLTIP_MAX_WIDTH)
+                    .px(metrics::SPACE_S)
+                    .py(metrics::SPACE_XS)
+                    .rounded(metrics::CONTROL_CORNER_RADIUS)
+                    .bg(colors.solid_background_fill_color_quarternary)
+                    .border_1()
+                    .border_color(colors.surface_stroke_color_flyout)
+                    .type_list(&theme.fonts)
+                    .text_color(colors.text_fill_color_primary)
+                    .child(problem),
+            ),
+    )
+}
+
+/// The name, with the letters marked that were typed to find it.
+fn name_text(name: &SharedString, matched: usize, cx: &Context<FilesTab>) -> AnyElement {
+    if matched == 0 {
+        return Label::new(name.clone())
+            .shorten(Shorten::Middle)
+            .into_any_element();
+    }
+    let end = name
+        .char_indices()
+        .nth(matched)
+        .map_or(name.len(), |(index, _)| index);
+    let mark = HighlightStyle {
+        background_color: Some(cx.theme().colors.bex_find_match_fill),
+        ..HighlightStyle::default()
+    };
+    div()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .child(StyledText::new(name.clone()).with_highlights([(0..end, mark)]))
+        .into_any_element()
+}

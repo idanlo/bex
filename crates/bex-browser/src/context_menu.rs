@@ -1,0 +1,538 @@
+//! The context menus of the list (ux-spec.md, section 12), and Windows' own behind "Show more options".
+
+use bex_core::{Location, entry::Kind};
+use bex_platform::{MenuChoice, MenuTarget, NewContent, NewItem, OpenAs};
+use bex_ui::IconName;
+use bex_workbench::{
+    CommandScope, MenuEntry, MenuItem, MenuItemKind, MenuOptions, Placement, SelectedItem,
+    TabItem as _, actions::ShowContextMenu, show_menu,
+};
+use futures::channel::oneshot;
+use gpui::{App, Context, MouseDownEvent, MouseUpEvent, Pixels, Point, Window, point, px};
+
+use crate::{
+    commands::{command_entries, owner_of, sort_menu, view_menu},
+    shared::Shared,
+    tab::{FilesTab, is_archive_file},
+    work::Then,
+};
+
+/// Programs that can be started with other rights.
+const PROGRAMS: [&str; 5] = ["exe", "msi", "bat", "cmd", "ps1"];
+
+fn extension(item: &SelectedItem) -> String {
+    String::from_utf8_lossy(item.entry.name.as_ref().extension()).to_lowercase()
+}
+
+fn separator(entries: &mut Vec<MenuEntry>) {
+    if !matches!(entries.last(), None | Some(MenuEntry::Separator)) {
+        entries.push(MenuEntry::Separator);
+    }
+}
+
+impl FilesTab {
+    /// The right button selects when it goes down. The menu opens when it comes up.
+    pub(crate) fn right_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        self.typed.forget();
+        self.right_button = true;
+        if self.ready().is_none() {
+            return;
+        }
+        let row = self.row_at(event.position);
+        self.change_selection(cx, |selection, snapshot| match row {
+            Some(row) => {
+                let selected = snapshot
+                    .slot(row)
+                    .is_some_and(|slot| selection.contains(slot));
+                if selected {
+                    selection.focus_row(snapshot, row);
+                } else {
+                    selection.select(snapshot, row);
+                }
+            }
+            None => selection.clear(),
+        });
+    }
+
+    pub(crate) fn right_up(
+        &mut self,
+        event: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !std::mem::take(&mut self.right_button) || self.ready().is_none() {
+            return;
+        }
+        self.menu_at = event.position;
+        if event.modifiers.shift {
+            self.show_more_options(true, window, cx);
+        } else {
+            self.open_menu(false, window, cx);
+        }
+    }
+
+    /// Shift+F10 and the Menu key: at the focused item if it is on the screen, otherwise at the top of the list.
+    pub(crate) fn menu_key(
+        &mut self,
+        _: &ShowContextMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(listing) = self.ready() else {
+            return;
+        };
+        let bounds = listing.scroll.0.borrow().base_handle.bounds();
+        let row = listing.selection.focused_row(&listing.snapshot);
+        let row = row
+            .filter(|_| !listing.selection.is_empty())
+            .and_then(|row| self.row_bounds(row))
+            .filter(|row| row.bottom() > bounds.top() && row.top() < bounds.bottom());
+        self.menu_at = match row {
+            Some(row) => point(row.left() + px(36.), row.bottom()),
+            None => point(bounds.left() + px(12.), bounds.top() + px(12.)),
+        };
+        self.open_menu(true, window, cx);
+    }
+
+    fn open_menu(&mut self, by_keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = cx.weak_entity();
+        // The commands ask the tab whether they are possible, so this can't happen while it is being changed.
+        window.defer(cx, move |window, cx| {
+            let Some(tab) = tab.upgrade() else {
+                return;
+            };
+            let Some(workbench) = tab.read(cx).workbench.upgrade() else {
+                return;
+            };
+            let scope = workbench.read(cx).command_scope(window, cx);
+            let entries = tab.update(cx, |tab, cx| tab.menu_items(cx));
+            let entries = match entries {
+                Some(items) => item_menu(&tab, &items, &scope, cx),
+                None => empty_space_menu(&scope, cx),
+            };
+            let options = MenuOptions {
+                name: "Context menu".into(),
+                placement: Placement::At(tab.read(cx).menu_at),
+                by_keyboard,
+            };
+            show_menu(entries, options, window, cx);
+        });
+    }
+
+    /// What the menu is about. `None` for the empty space.
+    fn menu_items(&self, cx: &App) -> Option<Vec<SelectedItem>> {
+        let selection = self.selection(cx);
+        if selection.is_empty() {
+            return None;
+        }
+        // One is enough to know what the menu is about, unless they could all be archives.
+        Some(if selection.count > 200 {
+            selection.focused.into_iter().collect()
+        } else {
+            selection.items()
+        })
+    }
+
+    /// Windows' own menu, where the last one was.
+    pub(crate) fn show_more_options(
+        &mut self,
+        extended: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = self.chosen_paths(cx);
+        let target = if paths.is_empty() {
+            let Some(folder) = self.place().local().cloned() else {
+                return;
+            };
+            MenuTarget::Background(folder)
+        } else {
+            MenuTarget::Items(paths)
+        };
+        let scale = window.scale_factor();
+        let at: Point<Pixels> = window.bounds().origin + self.menu_at;
+        let on_screen = |pixels: Pixels| (f32::from(pixels) * scale).round() as i32;
+        let (reply, chosen) = oneshot::channel();
+        Shared::of(cx).services.platform.shell.show_menu(
+            target,
+            on_screen(at.x),
+            on_screen(at.y),
+            extended,
+            Box::new(move |choice| _ = reply.send(choice)),
+        );
+        cx.spawn(async move |this, cx| {
+            let Ok(chosen) = chosen.await else {
+                return;
+            };
+            this.update(cx, |tab, cx| match chosen {
+                Ok(MenuChoice::Ours(verb)) => {
+                    tab.in_window(cx, move |tab, window, cx| tab.do_verb(&verb, window, cx));
+                }
+                Ok(MenuChoice::Nothing | MenuChoice::Done) => {
+                    // Whatever it did shows by itself where the folder is watched.
+                    if let Some(listing) = tab.ready().filter(|listing| listing.unwatched) {
+                        listing.dir.refresh();
+                    }
+                }
+                Err(error) => log::warn!("no menu from Windows: {error}"),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Something was chosen in Windows' menu that Bex does itself.
+    fn do_verb(&mut self, verb: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use bex_platform::FileIntent;
+        match verb {
+            "cut" => self.copy_files(FileIntent::Cut, window, cx),
+            "copy" => self.copy_files(FileIntent::Copy, window, cx),
+            "paste" => {
+                if let Some(folder) = self.writable().cloned() {
+                    self.paste(folder, window, cx);
+                }
+            }
+            "delete" => self.delete(false, window, cx),
+            "rename" => self.start_rename(window, cx),
+            "properties" => self.properties(window, cx),
+            "open" | "explore" => self.open_selected(bex_workbench::OpenIn::Here, window, cx),
+            other => log::info!("Windows' command “{other}” is not one of Bex's yet"),
+        }
+    }
+
+    /// Alt+Enter: Windows' own Properties, of what is selected or of the folder.
+    pub(crate) fn properties(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut paths = self.chosen_paths(cx);
+        if paths.is_empty() {
+            paths.extend(self.place().local().cloned());
+        }
+        if paths.is_empty() {
+            return;
+        }
+        let shell = &Shared::of(cx).services.platform.shell;
+        shell.properties(
+            owner_of(window),
+            paths,
+            Box::new(|shown| {
+                if let Err(error) = shown {
+                    log::warn!("no properties: {error}");
+                }
+            }),
+        );
+    }
+
+    /// Makes a file of a type from the "New" menu, and starts editing its name.
+    pub(crate) fn new_file(&mut self, item: &NewItem, window: &mut Window, cx: &mut Context<Self>) {
+        use bex_ops::{JobKind, OnConflict, Request};
+        let Some(folder) = self.writable().cloned() else {
+            return;
+        };
+        let name = bex_core::Name::from(item.file_name.as_str());
+        let content = match &item.content {
+            NewContent::Empty => {
+                let request = Request::new_file(folder, name).on_conflict(OnConflict::KeepBoth);
+                return self.start(request, Then::Edit, window, cx);
+            }
+            content => content.clone(),
+        };
+        let services = &Shared::of(cx).services;
+        let backends = services.backends.clone();
+        let into = folder.clone();
+        let make = move |job: &bex_ops::External| {
+            let bytes = match content {
+                NewContent::Bytes(bytes) => bytes,
+                NewContent::CopyOf(file) => {
+                    std::fs::read(file.to_path_buf()).map_err(bex_core::Error::from)?
+                }
+                NewContent::Empty => Vec::new(),
+            };
+            let at = write_new(&into, &name, &bytes)?;
+            let entry = backends.for_location(&at)?.stat(&at)?;
+            job.made(&at, &entry);
+            Ok(())
+        };
+        let job = services
+            .ops
+            .run(JobKind::NewFile, vec![folder.clone()], Some(folder), make);
+        self.follow(job, Then::Edit, window, cx);
+    }
+}
+
+/// Writes a file under a name that is free. Blocks.
+fn write_new(
+    folder: &Location,
+    name: &bex_core::Name,
+    bytes: &[u8],
+) -> bex_core::error::Result<Location> {
+    use std::io::Write as _;
+    for attempt in 0..1000 {
+        let name = if attempt == 0 {
+            name.clone()
+        } else {
+            bex_ops::numbered(name, false, attempt)
+        };
+        let Some(Location::Local(path)) = folder.child(&name, Kind::File) else {
+            break;
+        };
+        match std::fs::File::create_new(path.to_path_buf()) {
+            Ok(mut file) => {
+                file.write_all(bytes).map_err(bex_core::Error::from)?;
+                return Ok(Location::Local(path));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(bex_core::Error::other("There is no free name for the file"))
+}
+
+/// The items at the top, with their icons above their names.
+fn verbs(ids: &[&str], scope: &CommandScope, cx: &App) -> Vec<MenuItem> {
+    ids.iter()
+        .filter_map(|id| MenuItem::command(id, scope, cx))
+        .collect()
+}
+
+fn item_menu(
+    tab: &gpui::Entity<FilesTab>,
+    items: &[SelectedItem],
+    scope: &CommandScope,
+    cx: &App,
+) -> Vec<MenuEntry> {
+    let several = tab.read(cx).selection(cx).count > 1;
+    let single = items.first().filter(|_| !several);
+    let in_archive = matches!(tab.read(cx).place(), Location::Archive { .. });
+    let mut entries = Vec::new();
+    if !in_archive {
+        let mut row = verbs(
+            &[
+                "files.cut",
+                "files.copy",
+                "files.rename",
+                "files.share",
+                "files.delete",
+            ],
+            scope,
+            cx,
+        );
+        let into = single.filter(|item| item.entry.kind.is_container());
+        if let Some(folder) = into
+            && Shared::of(cx).clipboard.read(cx).has_files()
+        {
+            let (tab, folder) = (tab.downgrade(), folder.location.clone());
+            let paste = MenuItem::new("paste", "Paste")
+                .icon(IconName::Paste)
+                .on_choose(move |window, cx| {
+                    let folder = folder.clone();
+                    tab.update(cx, |tab, cx| tab.paste(folder, window, cx)).ok();
+                });
+            row.insert(2.min(row.len()), paste);
+        }
+        entries.push(MenuEntry::IconRow(row));
+        separator(&mut entries);
+    }
+    entries.extend(command_entries(&["files.open"], scope, cx));
+    if let Some(item) = single {
+        if item.entry.kind.is_container() {
+            entries.extend(command_entries(
+                &["files.open_in_new_tab", "files.open_in_new_window"],
+                scope,
+                cx,
+            ));
+            separator(&mut entries);
+            entries.push(pin(item, cx));
+            entries.extend(command_entries(
+                &["terminal.open_here", "storage.show"],
+                scope,
+                cx,
+            ));
+        } else {
+            if PROGRAMS.contains(&extension(item).as_str()) {
+                let run = ["files.run_as_administrator"];
+                entries.extend(command_entries(&run, scope, cx));
+            }
+            if Shared::of(cx).quick_look.is_some() {
+                entries.extend(command_entries(&["files.quick_look"], scope, cx));
+            }
+            if !in_archive {
+                entries.push(open_with(tab, item));
+            }
+        }
+    }
+    let archives = !items.is_empty()
+        && items
+            .iter()
+            .all(|item| is_archive_file(&item.entry.name, item.entry.kind));
+    if in_archive || archives {
+        separator(&mut entries);
+        let ids: &[&str] = match (in_archive, several) {
+            (true, _) => &["files.extract_to"],
+            (false, true) => &["files.extract_here", "files.extract_all"],
+            (false, false) => &[
+                "files.extract_here",
+                "files.extract_all",
+                "files.extract_to",
+            ],
+        };
+        entries.extend(command_entries(ids, scope, cx));
+    }
+    if !in_archive {
+        separator(&mut entries);
+        entries.extend(command_entries(
+            &[
+                "files.compress",
+                "files.copy_path",
+                "files.properties",
+                "-",
+                "files.more_options",
+            ],
+            scope,
+            cx,
+        ));
+    }
+    entries
+}
+
+fn pin(item: &SelectedItem, cx: &App) -> MenuEntry {
+    let places = Shared::of(cx).places.clone();
+    let pinned = places.read(cx).is_pinned(&item.location);
+    let (id, name, icon) = if pinned {
+        ("unpin", "Unpin from navigation pane", IconName::Unpin)
+    } else {
+        ("pin", "Pin to navigation pane", IconName::Pin)
+    };
+    let at = item.location.clone();
+    MenuItem::new(id, name)
+        .icon(icon)
+        .on_choose(move |_, cx| {
+            places.update(cx, |places, cx| places.set_pinned(&at, !pinned, cx));
+        })
+        .into()
+}
+
+/// "Open with": the programs Windows suggests, asked for when the submenu opens.
+fn open_with(tab: &gpui::Entity<FilesTab>, item: &SelectedItem) -> MenuEntry {
+    let (tab, at) = (tab.downgrade(), item.location.clone());
+    let extension = extension(item);
+    let entries = move |_: &mut Window, cx: &mut App| {
+        let (reply, apps) = oneshot::channel();
+        let shell = Shared::of(cx).services.platform.shell.clone();
+        shell.apps_for(
+            extension.as_str().into(),
+            Box::new(move |apps| _ = reply.send(apps)),
+        );
+        let (tab, at) = (tab.clone(), at.clone());
+        cx.spawn(async move |_| {
+            let apps = apps.await.ok().and_then(Result::ok).unwrap_or_default();
+            let entry = |id: String, name: String, how: OpenAs| {
+                let (tab, at) = (tab.clone(), at.clone());
+                MenuItem::new(id, name)
+                    .on_choose(move |window, cx| {
+                        let (at, how) = (at.clone(), how.clone());
+                        tab.update(cx, |tab, cx| tab.open_file(at, how, window, cx))
+                            .ok();
+                    })
+                    .into()
+            };
+            let mut entries: Vec<MenuEntry> = apps
+                .into_iter()
+                .enumerate()
+                .map(|(index, app)| {
+                    entry(
+                        format!("openwith:{index}"),
+                        app.name.clone(),
+                        OpenAs::With(app),
+                    )
+                })
+                .collect();
+            separator(&mut entries);
+            entries.push(entry(
+                "openwith.choose".into(),
+                "Choose another app".into(),
+                OpenAs::Choose,
+            ));
+            entries
+        })
+    };
+    MenuItem::new("openwith", "Open with")
+        .icon(IconName::OpenWith)
+        .kind(MenuItemKind::LazySubmenu(std::rc::Rc::new(entries)))
+        .into()
+}
+
+fn empty_space_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
+    let submenu = |id: &'static str, name: &'static str, icon: IconName, entries| {
+        MenuItem::new(id, name)
+            .icon(icon)
+            .kind(MenuItemKind::Submenu(entries))
+            .into()
+    };
+    let mut entries: Vec<MenuEntry> = vec![
+        submenu("view", "View", IconName::View, view_menu(scope, cx)),
+        submenu("sort", "Sort by", IconName::Sort, sort_menu(scope, cx)),
+        MenuEntry::Separator,
+    ];
+    entries.extend(command_entries(&["files.paste", "files.undo"], scope, cx));
+    let new = new_menu(scope, cx);
+    if !new.is_empty() {
+        separator(&mut entries);
+        entries.push(submenu("new", "New", IconName::Add, new));
+    }
+    separator(&mut entries);
+    let in_archive = crate::commands::tab_of(scope)
+        .is_some_and(|tab| matches!(tab.read(cx).place(), Location::Archive { .. }));
+    if in_archive {
+        entries.extend(command_entries(&["files.extract_all"], scope, cx));
+    }
+    entries.extend(command_entries(
+        &[
+            "terminal.open_here",
+            "storage.show",
+            "files.copy_path",
+            "-",
+            "files.properties",
+            "-",
+            "files.more_options",
+        ],
+        scope,
+        cx,
+    ));
+    entries
+}
+
+/// "New": a folder, and every type of file that Windows offers.
+pub(crate) fn new_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
+    let mut entries = command_entries(&["files.new_folder"], scope, cx);
+    let Some(tab) = scope.tab_as::<FilesTab>() else {
+        return entries;
+    };
+    if tab.read(cx).writable().is_none() {
+        return entries;
+    }
+    separator(&mut entries);
+    for item in Shared::of(cx).new_items.iter() {
+        let (tab, made) = (tab.downgrade(), item.clone());
+        entries.push(
+            MenuItem::new(
+                format!("new:{}", item.extension),
+                item.type_name.to_string(),
+            )
+            .icon(IconName::Appearance)
+            .on_choose(move |window, cx| {
+                tab.update(cx, |tab, cx| tab.new_file(&made, window, cx))
+                    .ok();
+            })
+            .into(),
+        );
+    }
+    if matches!(entries.last(), Some(MenuEntry::Separator)) {
+        entries.pop();
+    }
+    entries
+}

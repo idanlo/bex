@@ -23,14 +23,12 @@
 #[cfg(test)]
 mod guide;
 mod look;
-mod navigation;
-mod placeholder;
 mod services;
 
 use std::sync::{Arc, OnceLock};
 
 use bex_platform::instance::{Done, Instance, Listener};
-use bex_settings::{Connections, DataFolder, Store, logger, perf};
+use bex_settings::{Connections, DataFolder, FolderViews, Store, logger, perf};
 use bex_ui::{Theme, ThemeChoice, gallery::Gallery};
 use bex_workbench::{
     LaunchRequest, OverlayStack, SavedFiles, ShellLayout, for_this_run, init_addresses, init_saved,
@@ -102,7 +100,7 @@ fn main() {
                     if gallery {
                         open_gallery(cx);
                     } else {
-                        open_workbench(services, launch, cx);
+                        open_workbench(services, files.views, launch, cx);
                         if let Some(listener) = listener {
                             open_for_others(listener, cx);
                         }
@@ -115,6 +113,7 @@ fn main() {
     if let Some(files) = kept.get() {
         files.saved.flush();
         files.connections.flush();
+        files.views.flush();
     }
     log::info!("Bex is done");
     logger::flush();
@@ -125,6 +124,8 @@ fn main() {
 struct Files {
     saved: SavedFiles,
     connections: Store<Connections>,
+    /// The view of each folder.
+    views: Store<FolderViews>,
 }
 
 impl Default for Files {
@@ -132,6 +133,7 @@ impl Default for Files {
         Self {
             saved: SavedFiles::default(),
             connections: Store::in_memory(Connections::default()),
+            views: Store::in_memory(FolderViews::default()),
         }
     }
 }
@@ -144,6 +146,7 @@ fn read_files(folder: DataFolder) -> (oneshot::Receiver<Files>, Arc<OnceLock<Fil
     let read = move || Files {
         saved: SavedFiles::read(&folder),
         connections: folder.store(),
+        views: folder.store(),
     };
     let spawned = std::thread::Builder::new()
         .name("bex-start".into())
@@ -198,14 +201,18 @@ fn open_for_others(listener: Listener, cx: &mut App) {
     .detach();
 }
 
-fn open_workbench(services: Services, launch: LaunchRequest, cx: &mut App) {
+fn open_workbench(
+    services: Services,
+    views: Store<FolderViews>,
+    launch: LaunchRequest,
+    cx: &mut App,
+) {
     init_addresses(
         services.backends.clone(),
         services.platform.places.clone(),
         cx,
     );
-    let places = navigation::init(&services.platform, cx);
-    placeholder::init(services, places, cx);
+    bex_browser::init(services.browser(views, cx), cx);
     let opening = open_session(launch, cx);
     cx.spawn(async move |cx| {
         let window = match opening.await {

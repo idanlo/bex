@@ -1,0 +1,248 @@
+//! What Bex says about operations (ux-spec.md, section 13).
+
+use bex_core::{Entry, Location, entry::Kind};
+use bex_ops::{About, Direction, JobKind, Outcome, Phase, Problem, ProblemKind, Status};
+use gpui::SharedString;
+
+/// "1 item", "12 items".
+pub(crate) fn items(count: u64) -> String {
+    match count {
+        1 => "1 item".into(),
+        count => format!("{} items", bex_core_grouped(count)),
+    }
+}
+
+/// 1914 as "1,914".
+fn bex_core_grouped(number: u64) -> String {
+    let digits = number.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// Of a file or folder, in the quotes that names have in sentences.
+fn quoted(at: &Location) -> String {
+    format!("“{}”", at.title())
+}
+
+/// What a job did, for the status bar. `None` for what shows by itself: a new name, a new folder.
+pub(crate) fn done(about: &About, outcome: &Outcome) -> Option<SharedString> {
+    let how_many = items(outcome.items.max(1));
+    if about.direction != Direction::Forward {
+        if outcome.items == 0 {
+            return None;
+        }
+        let what = verb(about.kind);
+        return Some(match about.direction {
+            Direction::Undo => format!("Undid the {what}").into(),
+            _ => format!("Redid the {what}").into(),
+        });
+    }
+    if outcome.cancelled {
+        return Some(match outcome.items {
+            0 => "Cancelled".into(),
+            done => format!("Stopped after {}", items(done)).into(),
+        });
+    }
+    if outcome.items == 0 {
+        return None;
+    }
+    let did = match about.kind {
+        JobKind::Copy => "Copied",
+        JobKind::Move => "Moved",
+        // One word for both: the question before the second kind has said the rest.
+        JobKind::Recycle | JobKind::Delete => "Deleted",
+        JobKind::Extract => "Extracted",
+        JobKind::Compress => "Compressed",
+        JobKind::Rename | JobKind::NewFolder | JobKind::NewFile => return None,
+    };
+    if outcome.problem_count > 0 {
+        let all = outcome.items + outcome.problem_count as u64;
+        let did = did.to_lowercase();
+        return Some(format!("{} of {} {did}", outcome.items, items(all)).into());
+    }
+    Some(format!("{did} {how_many}").into())
+}
+
+/// The word for what a job does: "Undo move".
+pub(crate) fn verb(kind: JobKind) -> &'static str {
+    match kind {
+        JobKind::Copy => "copy",
+        JobKind::Move => "move",
+        JobKind::Recycle | JobKind::Delete => "delete",
+        JobKind::Rename => "rename",
+        JobKind::NewFolder => "new folder",
+        JobKind::NewFile => "new file",
+        JobKind::Extract => "extract",
+        JobKind::Compress => "compress",
+    }
+}
+
+/// What a job is doing, for the status bar.
+pub(crate) fn running(about: &About, status: &Status) -> SharedString {
+    match &status.phase {
+        Phase::NeedsAnswer => return "Waiting for your choice".into(),
+        Phase::Waiting { at, .. } => {
+            return format!("Waiting for another operation on {}", at.title()).into();
+        }
+        Phase::Stopping => return "Stopping…".into(),
+        _ => {}
+    }
+    let doing = match about.kind {
+        JobKind::Copy => "Copying",
+        JobKind::Move => "Moving",
+        JobKind::Recycle | JobKind::Delete => "Deleting",
+        JobKind::Rename => "Renaming",
+        JobKind::NewFolder | JobKind::NewFile => "Creating",
+        JobKind::Extract => "Extracting",
+        JobKind::Compress => "Compressing",
+    };
+    let doing = match about.direction {
+        Direction::Forward => doing,
+        Direction::Undo => "Undoing",
+        Direction::Redo => "Redoing",
+    };
+    let what = match (&about.first, about.items) {
+        (Some(first), 1) => first.title(),
+        (_, 0) => items(status.progress.items_total),
+        (_, count) => items(count as u64),
+    };
+    let percent = status
+        .fraction
+        .map(|fraction| format!(", {}%", (fraction * 100.) as u32))
+        .unwrap_or_default();
+    format!("{doing} {what}{percent}").into()
+}
+
+/// The question before deleting, and its button.
+pub(crate) fn delete_question(
+    first: &Entry,
+    count: usize,
+    size: Option<String>,
+    permanently: bool,
+) -> (String, &'static str) {
+    let what = if count == 1 {
+        format!("“{}”", first.name.display())
+    } else {
+        let size = size.map(|size| format!(" ({size})")).unwrap_or_default();
+        format!("{}{size}", items(count as u64))
+    };
+    if permanently {
+        (format!("Delete {what} permanently?"), "Delete permanently")
+    } else {
+        let what = if count == 1 {
+            what
+        } else {
+            items(count as u64)
+        };
+        (
+            format!("Move {what} to the Recycle Bin?"),
+            "Move to Recycle Bin",
+        )
+    }
+}
+
+/// What went wrong with one item.
+pub(crate) fn problem(about: &About, problem: &Problem) -> String {
+    let name = quoted(&problem.at);
+    match problem.kind {
+        ProblemKind::InUse => match problem.used_by.first() {
+            Some(program) => format!("{name} is open in {program}. Close it and try again."),
+            None => format!("{name} is open in another program. Close it and try again."),
+        },
+        ProblemKind::NoPermission if problem.can_elevate => {
+            format!("You need administrator permission to change {name}.")
+        }
+        ProblemKind::NoPermission => format!("You don't have permission to change {name}."),
+        ProblemKind::ReadOnly => format!("{name} is read-only."),
+        ProblemKind::DiskFull => {
+            let place = about.to.as_ref().map(drive_of).unwrap_or_default();
+            format!("{place} is full. Free some space and try again.")
+        }
+        ProblemKind::ConnectionLost => {
+            let place = drive_of(&problem.at);
+            format!("Lost the connection to {place}.")
+        }
+        ProblemKind::SignIn => "The server doesn't accept the sign-in.".into(),
+        ProblemKind::TooLarge => {
+            let place = about.to.as_ref().map(drive_of).unwrap_or_default();
+            format!("{name} is too large for {place}. Files on FAT32 drives can be up to 4 GB.")
+        }
+        ProblemKind::SourceGone => format!("{name} was moved or deleted."),
+        ProblemKind::BadName => format!("{name} isn't a name Windows allows."),
+        ProblemKind::NameTaken => format!("There's already a file named {name} here."),
+        ProblemKind::FolderAndFile => {
+            format!(
+                "There's a file and a folder with the name {name}. Bex can't replace one with the other."
+            )
+        }
+        ProblemKind::IntoItself => format!("{name} can't be put inside itself."),
+        ProblemKind::NoRecycleBin => match problem.at.local() {
+            Some(path) if path.is_unc() => format!(
+                "{name} is on a network drive, which has no Recycle Bin. Delete it permanently?"
+            ),
+            _ => format!("{name} can't go to the Recycle Bin. Delete it permanently?"),
+        },
+        ProblemKind::Link => format!("{name} is a link, which can't be stored there."),
+        ProblemKind::Changed => format!("{name} has changed since."),
+        ProblemKind::Other => {
+            let failed = match about.kind {
+                JobKind::Copy => "copy",
+                JobKind::Move => "move",
+                JobKind::Recycle | JobKind::Delete => "delete",
+                JobKind::Rename => "rename",
+                JobKind::NewFolder | JobKind::NewFile => "create",
+                JobKind::Extract => "extract",
+                JobKind::Compress => "compress",
+            };
+            format!("Couldn't {failed} {name}. Windows says: {}", problem.error)
+        }
+    }
+}
+
+fn drive_of(at: &Location) -> String {
+    match at.local() {
+        Some(path) => path.root().display().trim_end_matches('\\').to_owned(),
+        None => at.title(),
+    }
+}
+
+/// What nobody could be asked about, after a job is over: a title and the details.
+pub(crate) fn problems(about: &About, outcome: &Outcome) -> (String, String) {
+    let first = outcome.problems.first();
+    let text = first.map(|p| problem(about, p)).unwrap_or_default();
+    let text = match outcome.problem_count {
+        0 | 1 => text,
+        count => format!("{text}\nThe same goes for {}.", items(count as u64 - 1)),
+    };
+    let title = match about.direction {
+        Direction::Undo => format!("Can't undo the {}", verb(about.kind)),
+        Direction::Redo => format!("Can't redo the {}", verb(about.kind)),
+        Direction::Forward => match first {
+            Some(first) if about.kind == JobKind::Extract && outcome.items > 0 => {
+                _ = first;
+                format!(
+                    "{} could not be extracted",
+                    items(outcome.problem_count as u64)
+                )
+            }
+            _ => format!("Couldn't {} everything", verb(about.kind)),
+        },
+    };
+    (title, text)
+}
+
+/// A file or folder that can't have the name that was typed.
+pub(crate) fn name_taken(name: &str, kind: Kind) -> SharedString {
+    let what = if kind.is_container() {
+        "folder"
+    } else {
+        "file"
+    };
+    format!("There's already a {what} named “{name}” here.").into()
+}

@@ -515,6 +515,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bex-archive",
+ "bex-browser",
  "bex-core",
  "bex-ops",
  "bex-platform",
@@ -559,6 +560,23 @@ dependencies = [
 [[package]]
 name = "bex-browser"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bex-archive",
+ "bex-core",
+ "bex-ops",
+ "bex-platform",
+ "bex-settings",
+ "bex-ui",
+ "bex-workbench",
+ "futures",
+ "gpui",
+ "log",
+ "parking_lot 0.12.5",
+ "raw-window-handle",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "bex-cli"

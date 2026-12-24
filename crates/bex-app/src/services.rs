@@ -6,10 +6,13 @@
 use std::path::PathBuf;
 
 use bex_archive::Archives;
+use bex_browser::BrowserServices;
 use bex_core::{backend::Backends, dir::DirEngine};
 use bex_ops::{Engine, Setup};
 use bex_s3::S3;
-use bex_settings::{Connections, Store};
+use bex_settings::{Connections, FolderViews, Store};
+use bex_workbench::{AppSettings, AppState};
+use gpui::App;
 
 /// What the features get. Cheap to clone: the clones are the same engines.
 #[derive(Clone)]
@@ -58,6 +61,20 @@ impl Services {
             archives,
             s3,
             connections,
+        }
+    }
+
+    /// What the Files tab takes. After [`bex_workbench::init_saved`], whose settings it shares.
+    pub fn browser(&self, views: Store<FolderViews>, cx: &App) -> BrowserServices {
+        BrowserServices {
+            platform: self.platform.clone(),
+            backends: self.backends.clone(),
+            dirs: self.folders.clone(),
+            ops: self.operations.clone(),
+            archives: self.archives.clone(),
+            settings: AppSettings::store(cx),
+            state: AppState::store(cx),
+            views,
         }
     }
 }

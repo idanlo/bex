@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 bex-archive.workspace = true
+bex-browser.workspace = true
 bex-core.workspace = true
 bex-ops.workspace = true
 bex-platform.workspace = true
