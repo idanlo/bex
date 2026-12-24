@@ -848,7 +848,7 @@ impl Workbench {
                     let mut dialog = dialog.on_answer(move |answer, window, cx| {
                         Self::close_answered(&this, tab, answer == closes, window, cx);
                         if let (DialogAnswer::Primary, Some(on_wait)) = (answer, on_wait) {
-                            on_wait(window, cx);
+                            (on_wait.0)(window, cx);
                         }
                     });
                     if let Some(tab) = tab {

@@ -215,7 +215,7 @@ fn nothing_happens_if_something_has_changed() {
 }
 
 /// A file with another name in another folder, by two jobs, and the first of the two ways back held up.
-fn two_ways_back() -> (Lab, Vec<(String, Option<Vec<u8>>)>, bex_core::testing::Gate) {
+fn two_ways_back() -> (Lab, Everything, bex_core::testing::Gate) {
     let lab = Lab::new(true);
     lab.file(r"C:\in\a.txt", "a");
     let before = lab.everything();

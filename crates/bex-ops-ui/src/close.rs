@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use bex_workbench::{CloseDecision, Workbench, register_close_guard};
+use bex_workbench::{CloseDecision, OnWait, Workbench, register_close_guard};
 use gpui::{AnyWindowHandle, App, Context, Window};
 
 use crate::{
@@ -39,7 +39,7 @@ pub(crate) fn init(cx: &mut App) {
                 message: format!("If you cancel {them}, what is done so far stays as it is.")
                     .into(),
                 wait: "Finish, then close".into(),
-                on_wait: finish_then_close,
+                on_wait: OnWait(finish_then_close),
                 confirm: format!("Cancel {them} and close").into(),
                 stay: "Keep Bex open".into(),
             }

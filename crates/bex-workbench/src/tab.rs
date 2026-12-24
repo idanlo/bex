@@ -560,13 +560,27 @@ pub enum CloseDecision {
         wait: SharedString,
         /// Called after that button. Whoever asks also closes it when the time has come, with
         /// [`Workbench::close_window`](crate::Workbench::close_window).
-        on_wait: fn(&mut Window, &mut App),
+        on_wait: OnWait,
         /// The button that closes it now: "Cancel them and close".
         confirm: SharedString,
         /// The button that changes nothing: "Keep Bex open".
         stay: SharedString,
     },
 }
+
+/// What [`CloseDecision::AskOrWait`] calls when the person would rather wait.
+#[derive(Clone, Copy, Debug)]
+pub struct OnWait(pub fn(&mut Window, &mut App));
+
+/// The compiler may give one function two addresses, so two that do the same can count as different. Nobody decides
+/// anything by it: answers are compared with [`CloseDecision::Close`].
+impl PartialEq for OnWait {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::fn_addr_eq(self.0, other.0)
+    }
+}
+
+impl Eq for OnWait {}
 
 /// A tab that should exist: a kind, a place, and what the kind's factory needs besides.
 ///

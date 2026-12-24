@@ -1793,7 +1793,7 @@ fn a_window_can_wait_for_what_runs_in_it(cx: &mut TestAppContext) {
                 title: "2 operations are still running.".into(),
                 message: "What is done stays.".into(),
                 wait: "Finish, then close".into(),
-                on_wait: |window, _| window.set_window_title("waits"),
+                on_wait: OnWait(|window, _| window.set_window_title("waits")),
                 confirm: "Cancel them and close".into(),
                 stay: "Keep Bex open".into(),
             },
