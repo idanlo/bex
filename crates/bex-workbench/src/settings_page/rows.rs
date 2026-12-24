@@ -2,11 +2,11 @@
 
 use std::rc::Rc;
 
-use bex_settings::{Animation, NewTab, PreviewLimit, RowHeight, Settings, Theme};
-use bex_ui::IconName;
+use bex_settings::{Animation, NewTab, PreviewLimit, RowHeight, Settings, Theme, WindowBackground};
+use bex_ui::{ActiveTheme as _, IconName};
 use gpui::{App, ClipboardItem, ClipboardKind, Global, SharedString, Window};
 
-use crate::{AppSettings, AppState, registry::Registry};
+use crate::{AppSettings, AppState, Workbench, registry::Registry};
 
 /// A part of the settings page, in the order of the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -310,6 +310,10 @@ const THEMES: [(Theme, &str); 3] = [
     (Theme::Light, "Light"),
     (Theme::Dark, "Dark"),
 ];
+const WINDOW_BACKGROUNDS: [(WindowBackground, &str); 2] = [
+    (WindowBackground::Automatic, "Automatic"),
+    (WindowBackground::Solid, "Solid"),
+];
 const ROW_HEIGHTS: [(RowHeight, &str); 3] = [
     (RowHeight::Default, "Default"),
     (RowHeight::Compact, "Compact"),
@@ -356,6 +360,14 @@ pub(super) fn rows_of(section: SettingsSection, cx: &App) -> Vec<SettingRow> {
                 |to, value| {
                     to.theme = value;
                 },
+            ),
+            choices(
+                row("background", "Window background").explanation(
+                    "Automatic tints it with your wallpaper. Choose Solid if you can see through it.",
+                ),
+                &WINDOW_BACKGROUNDS,
+                settings.window_background,
+                |to, value| to.window_background = value,
             ),
             choices(
                 row("rowheight", "Row height")
@@ -568,6 +580,14 @@ fn copy_diagnostics(window: &mut Window, cx: &mut App) {
         settings.theme,
         settings.tab_position,
     );
+    let on_mica = Workbench::of(window, cx).is_some_and(|this| this.read(cx).on_mica());
+    let theme = cx.theme();
+    text += &match theme.system.no_mica {
+        _ if on_mica => "Window background Mica\n".to_string(),
+        _ if theme.solid => "Window background solid, as set\n".to_string(),
+        Some(reason) => format!("Window background solid: {reason}\n"),
+        None => "Window background solid: another program took the Mica away\n".to_string(),
+    };
     if let Some(gpu) = window.gpu_specs() {
         text += &format!(
             "Graphics {} ({}, {}){}\n",

@@ -5,7 +5,9 @@
 
 use std::sync::Arc;
 
-use bex_settings::{Animation, DataFolder, RowHeight, Settings, State, Store, TabPosition};
+use bex_settings::{
+    Animation, DataFolder, RowHeight, Settings, State, Store, TabPosition, WindowBackground,
+};
 use bex_ui::{ActiveTheme as _, Density, Theme, ThemeChoice};
 use gpui::{App, Global, px};
 
@@ -219,6 +221,9 @@ fn apply(earlier: Option<&Settings>, cx: &mut App) {
         if cx.theme().choice != choice {
             Theme::set_choice(choice, cx);
         }
+    }
+    if changed(|a, b| a.window_background == b.window_background) {
+        Theme::set_solid(now.window_background == WindowBackground::Solid, cx);
     }
     if changed(|a, b| a.row_height == b.row_height) {
         let density = match now.row_height {

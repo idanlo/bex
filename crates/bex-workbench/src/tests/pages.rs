@@ -1,6 +1,7 @@
 //! The settings page and the command palette.
 
-use bex_settings::{NewTab, RowHeight, TabPosition};
+use bex_settings::{NewTab, RowHeight, TabPosition, WindowBackground};
+use bex_ui::{ActiveTheme as _, SystemLook, Theme};
 use gpui::ClipboardItem;
 
 use super::*;
@@ -98,6 +99,46 @@ fn a_setting_applies_at_once(cx: &mut TestAppContext) {
     assert_eq!(fixture.settings().row_height, RowHeight::Comfortable);
     fixture.keys("down up up");
     assert_eq!(fixture.settings().row_height, RowHeight::Default);
+}
+
+#[gpui::test]
+fn the_window_is_painted_where_windows_draws_nothing(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    let on_mica = |fixture: &mut Fixture| {
+        fixture.settle();
+        let on_mica = |window: &mut Window, cx: &mut App| {
+            Workbench::of(window, cx).is_some_and(|workbench| workbench.read(cx).on_mica())
+        };
+        fixture.cx.update(on_mica)
+    };
+    let windows_says = |fixture: &mut Fixture, no_mica| {
+        fixture.cx.update(|_, cx| {
+            let system = SystemLook {
+                no_mica,
+                ..cx.theme().system
+            };
+            Theme::set_system(system, cx);
+        });
+    };
+    assert!(!on_mica(&mut fixture), "Windows has not said anything yet");
+    windows_says(&mut fixture, None);
+    assert!(on_mica(&mut fixture));
+
+    // The person ends it, whatever Windows says, and lets it come back.
+    fixture.run("settings.open");
+    fixture.click("settings.background");
+    fixture.click("menu.choice:1");
+    assert_eq!(
+        fixture.settings().window_background,
+        WindowBackground::Solid
+    );
+    assert!(!on_mica(&mut fixture));
+    fixture.keys("up");
+    assert!(on_mica(&mut fixture));
+
+    // Somebody takes the session over with Remote Desktop.
+    windows_says(&mut fixture, Some("this is a remote session"));
+    assert!(!on_mica(&mut fixture));
 }
 
 #[gpui::test]

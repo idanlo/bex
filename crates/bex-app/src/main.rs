@@ -113,16 +113,17 @@ fn main() {
             cx.spawn(async move |cx| {
                 // It is only cancelled when the thread could not start. The defaults work too.
                 let ready = ready.await;
-                let (files, services, mut ahead) = ready.unwrap_or_else(|_| {
+                let (files, services, mut ahead, no_mica) = ready.unwrap_or_else(|_| {
                     let files = Files::default();
                     let services = Services::new(platform, files.connections.clone(), journal);
-                    (files, services, Ahead::default())
+                    (files, services, Ahead::default(), Some("nobody could ask"))
                 });
                 // Most folders have been read by now. The window then opens with its rows, and not empty.
                 let at_most = cx.background_executor().timer(FIRST_ROWS);
                 ahead.first_rows(at_most).await;
                 cx.update(|cx| {
                     used.set(services.s3.clone()).ok();
+                    look::before_known(no_mica, cx);
                     init_saved(files.saved, cx);
                     apply_variables(cx);
                     if gallery {
@@ -181,9 +182,9 @@ const FIRST_ROWS: Duration = Duration::from_millis(20);
 /// has to stay well below the five seconds that an icon may take.
 const HOLD_BACK: Duration = Duration::from_secs(2);
 
-/// What a thread of its own makes while GPUI starts: the files, the engines, and the folder of the first tab, which is
-/// being read already.
-type Ready = (Files, Services, Ahead);
+/// What a thread of its own makes while GPUI starts: the files, the engines, the folder of the first tab, which is being
+/// read already, and why Windows draws no Mica, if it doesn't.
+type Ready = (Files, Services, Ahead, Option<&'static str>);
 
 /// Starts that thread. The other handle is for the end of Bex.
 fn read_files(
@@ -214,7 +215,8 @@ fn read_files(
                 first_folder(&files.saved, &launch).as_ref(),
             );
             // Nobody waits any more when Bex could not start.
-            sender.send((files, services, ahead)).ok();
+            let no_mica = services.platform.system.no_mica();
+            sender.send((files, services, ahead, no_mica)).ok();
             bex_platform::process::wait_for_first_frame();
             find_places();
             perf::mark("drives known");

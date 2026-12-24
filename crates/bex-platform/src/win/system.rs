@@ -5,22 +5,33 @@ use std::time::Duration;
 use bex_core::error::Result;
 use windows::{
     UI::ViewManagement::{UIColorType, UISettings},
+    Wdk::System::SystemServices::RtlGetVersion,
     Win32::{
-        Graphics::Gdi::*,
-        System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
+        Foundation::ERROR_SUCCESS,
+        Graphics::{Dwm::DwmIsCompositionEnabled, Gdi::*},
+        System::{
+            Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
+            Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
+            RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveConsoleSessionId},
+            SystemInformation::OSVERSIONINFOEXW,
+            SystemServices::VER_NT_WORKSTATION,
+            Threading::GetCurrentProcessId,
+        },
         UI::{
             Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
             WindowsAndMessaging::{
-                GetCaretBlinkTime, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-                SystemParametersInfoW,
+                GetCaretBlinkTime, GetSystemMetrics, SM_REMOTESESSION, SPI_GETHIGHCONTRAST,
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
             },
         },
     },
+    core::w,
 };
 
 use super::events::{self, Topic};
 use crate::{
-    Accent, Changed, ContrastColors, Look, Registration, Rgb, System, fallback::GenericSystem,
+    Accent, BackdropFacts, Changed, ContrastColors, Look, Registration, Rgb, System,
+    fallback::GenericSystem,
 };
 
 /// The person's settings.
@@ -36,12 +47,23 @@ impl System for WindowsSystem {
     fn look(&self) -> Look {
         let look = settings().unwrap_or_else(|e| {
             log::warn!("can't read the look of Windows: {e}");
-            GenericSystem.look()
+            Look {
+                // Nobody knows, and solid is never wrong.
+                transparency: false,
+                ..GenericSystem.look()
+            }
         });
+        let contrast = contrast();
+        let facts = facts(look.transparency, contrast.is_some());
         Look {
-            contrast: contrast(),
+            contrast,
+            no_mica: facts.no_mica(),
             ..look
         }
+    }
+
+    fn no_mica(&self) -> Option<&'static str> {
+        facts(transparency_effects(), contrast().is_some()).no_mica()
     }
 
     fn battery_saver(&self) -> bool {
@@ -74,6 +96,7 @@ fn settings() -> windows::core::Result<Look> {
         contrast: None,
         animations: settings.AnimationsEnabled()?,
         transparency: settings.AdvancedEffectsEnabled()?,
+        no_mica: None,
         text_scale: settings.TextScaleFactor()? as f32,
         caret_blink: caret_blink(),
     })
@@ -85,6 +108,72 @@ fn caret_blink() -> Option<Duration> {
         0 | u32::MAX => None,
         milliseconds => Some(Duration::from_millis(milliseconds.into())),
     }
+}
+
+fn facts(transparency: bool, contrast: bool) -> BackdropFacts {
+    let (build, server) = version();
+    // SAFETY: only returns a truth value, or an error, which counts as no.
+    let composed = unsafe { DwmIsCompositionEnabled() }.is_ok_and(|on| on.as_bool());
+    let facts = BackdropFacts {
+        build,
+        server,
+        remote: remote(),
+        composed,
+        transparency,
+        contrast,
+        energy_saver: WindowsSystem.battery_saver(),
+    };
+    match std::env::var("BEX_PRETEND") {
+        Ok(words) => facts.pretend(&words),
+        Err(_) => facts,
+    }
+}
+
+/// The build number, and whether this is a server. The usual question gives an old number to programs that don't name
+/// Windows 10 in their manifest, so this asks as GPUI does, whose answer decides whether it asks for Mica.
+fn version() -> (u32, bool) {
+    let mut version = OSVERSIONINFOEXW {
+        dwOSVersionInfoSize: size_of::<OSVERSIONINFOEXW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: fills a structure of ours. Its first field says that it is the longer one of the two that are allowed.
+    let asked = unsafe { RtlGetVersion((&raw mut version).cast()) };
+    if asked.is_err() {
+        return (0, false);
+    }
+    let server = u32::from(version.wProductType) != VER_NT_WORKSTATION;
+    (version.dwBuildNumber, server)
+}
+
+/// The person sees this session on another computer.
+fn remote() -> bool {
+    let mut session = 0;
+    // SAFETY: these only return numbers, or write one of ours.
+    unsafe {
+        // Some remote sessions with a graphics card of their own answer no here. They are not the one at the console
+        // either.
+        GetSystemMetrics(SM_REMOTESESSION) != 0
+            || ProcessIdToSessionId(GetCurrentProcessId(), &mut session).is_err()
+            || session != WTSGetActiveConsoleSessionId()
+    }
+}
+
+/// The switch in Settings, Personalization, Colors, as it is saved. On when nobody has touched it.
+fn transparency_effects() -> bool {
+    let (mut on, mut size) = (0u32, size_of::<u32>() as u32);
+    // SAFETY: both names end with a zero, and Windows writes at most `size` bytes.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            w!("EnableTransparency"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut on).cast()),
+            Some(&mut size),
+        )
+    };
+    read != ERROR_SUCCESS || on != 0
 }
 
 fn contrast() -> Option<ContrastColors> {

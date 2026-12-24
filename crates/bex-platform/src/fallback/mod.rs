@@ -165,9 +165,14 @@ impl System for GenericSystem {
             contrast: None,
             animations: true,
             transparency: true,
+            no_mica: None,
             text_scale: 1.0,
             caret_blink: Some(Duration::from_millis(530)),
         }
+    }
+
+    fn no_mica(&self) -> Option<&'static str> {
+        None
     }
 
     fn battery_saver(&self) -> bool {
