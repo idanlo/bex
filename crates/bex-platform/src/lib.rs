@@ -38,8 +38,13 @@ mod hdrop;
 mod images;
 mod listing;
 #[cfg(any(windows, test))]
+mod manifest;
+#[cfg(any(windows, test))]
 mod notices;
+mod pixels;
 mod places;
+#[cfg(any(windows, test))]
+mod pool;
 pub mod process;
 mod recycle_bin;
 mod secrets;
@@ -63,7 +68,7 @@ pub use images::{IconOf, Icons, Image, ThumbnailRequest, Thumbnails};
 pub use places::{Drive, DriveKind, KnownFolder, Places, VolumeInfo, VolumeProbe};
 pub use recycle_bin::{Recyclable, RecycleBin, Recycled};
 pub use secrets::{Secret, Secrets};
-pub use shell::{App, MenuChoice, MenuTarget, OpenAs, Shell};
+pub use shell::{App, MenuChoice, MenuItem, MenuTarget, NewContent, NewItem, OpenAs, Shell};
 pub use system::{Accent, ContrastColors, Look, Rgb, System};
 pub use unsupported::Unsupported;
 pub use watcher::{WatchEvent, Watcher};
@@ -146,9 +151,9 @@ impl Services {
         Self {
             sort_keyer: Arc::new(win::sort::WindowsKeyer),
             places: Arc::new(win::places::WindowsPlaces),
-            icons: Arc::new(Unsupported),
-            thumbnails: Arc::new(Unsupported),
-            shell: Arc::new(Unsupported),
+            icons: Arc::new(win::shell::WindowsIcons),
+            thumbnails: Arc::new(win::shell::WindowsThumbnails::new()),
+            shell: Arc::new(win::shell::WindowsShell::new()),
             clipboard: Arc::new(win::clipboard::WindowsClipboard::default()),
             drag_drop: Arc::new(win::drag_drop::WindowsDragDrop),
             recycle_bin: Arc::new(Unsupported),
@@ -171,9 +176,9 @@ impl Services {
         Self {
             sort_keyer: Arc::new(bex_core::sort::NaturalKeyer),
             places: Arc::new(fallback::StdPlaces),
-            icons: Arc::new(Unsupported),
-            thumbnails: Arc::new(Unsupported),
-            shell: Arc::new(Unsupported),
+            icons: Arc::new(fallback::GenericIcons::default()),
+            thumbnails: Arc::new(fallback::NoThumbnails),
+            shell: Arc::new(fallback::GenericShell),
             clipboard: Arc::new(MemoryClipboard::default()),
             drag_drop: Arc::new(Unsupported),
             recycle_bin: Arc::new(Unsupported),

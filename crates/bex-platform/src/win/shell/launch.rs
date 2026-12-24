@@ -1,0 +1,267 @@
+//! Opening files, their properties, and what programs there are for them (windows-shell.md, sections 5 and 6).
+//!
+//! Everything that can show a window runs on a thread of its own: a question about an unknown publisher stays open
+//! until somebody answers it, and icons and other files must not wait for that.
+
+use std::sync::Arc;
+
+use bex_core::{
+    error::{Error, ErrorKind, Result},
+    location::Location,
+    path::LocalPath,
+};
+use windows::{
+    Win32::{
+        Foundation::{ERROR_NO_ASSOCIATION, HWND, S_FALSE},
+        Storage::FileSystem::{
+            FILE_ATTRIBUTE_DIRECTORY, GetFileAttributesW, INVALID_FILE_ATTRIBUTES, WIN32_FIND_DATAW,
+        },
+        System::{
+            Com::{
+                CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IDataObject, IPersistFile,
+                STGM_READ,
+            },
+            Environment::ExpandEnvironmentStringsW,
+        },
+        UI::{Shell::*, WindowsAndMessaging::SW_SHOWNORMAL},
+    },
+    core::{Interface, PCWSTR, PWSTR, w},
+};
+
+use super::{
+    super::{error, pcwstr, text},
+    apartment::lend,
+    items::{Group, ItemId, about, shell_name, window, window_or_none},
+};
+use crate::{App, OpenAs, Owner};
+
+/// Opens a file. Returns when the program has started, or when the person has answered whatever Windows asked.
+pub fn open(owner: Owner, path: &LocalPath, how: OpenAs) -> Result<()> {
+    let result = match how {
+        OpenAs::Default => match execute(owner, path, PCWSTR::null()) {
+            // Explorer asks for a program then, and so do we.
+            Err(e) if e.code() == ERROR_NO_ASSOCIATION.to_hresult() => choose(owner, path),
+            result => result,
+        },
+        OpenAs::Administrator => execute(owner, path, w!("runas")),
+        OpenAs::Choose => choose(owner, path),
+        OpenAs::With(app) => return open_with(path, &app),
+    };
+    result.map_err(about(path))
+}
+
+fn execute(owner: Owner, path: &LocalPath, verb: PCWSTR) -> windows::core::Result<()> {
+    let name = shell_name(path).unwrap_or_else(|_| path.to_shell()); // maybe the program can do it
+    // The folder of the file, as when it is opened from Explorer. Programs from the last century rely on it.
+    let folder = path.parent().and_then(|folder| shell_name(&folder).ok());
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        // NOASYNC: we want to know whether it worked. NO_UI: the message about it is ours.
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        hwnd: window(owner),
+        lpVerb: verb, // null: the default one, which isn't always "open"
+        lpFile: pcwstr(&name),
+        lpDirectory: folder.as_deref().map_or(PCWSTR::null(), pcwstr),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // SAFETY: all texts end with a zero and outlive the call.
+    unsafe { ShellExecuteExW(&mut info) }
+}
+
+/// Windows' own dialog to choose a program.
+fn choose(owner: Owner, path: &LocalPath) -> windows::core::Result<()> {
+    let name = shell_name(path).unwrap_or_else(|_| path.to_shell());
+    let about = OPENASINFO {
+        pcszFile: pcwstr(&name),
+        pcszClass: PCWSTR::null(),
+        oaifInFlags: OAIF_EXEC | OAIF_ALLOW_REGISTRATION,
+    };
+    // SAFETY: the name ends with a zero and outlives the call.
+    unsafe { SHOpenWithDialog(window_or_none(owner), &about) }
+}
+
+fn open_with(path: &LocalPath, app: &App) -> Result<()> {
+    let extension = path.file_name().map_or(String::new(), |n| {
+        String::from_utf8_lossy(n.extension()).into()
+    });
+    let handler = handlers(&extension)?
+        .into_iter()
+        .find(|(known, _)| known.id == app.id)
+        .ok_or_else(|| Error::other(format!("{} is not installed any more", app.name)))?;
+    let object: IDataObject = Group::of(std::slice::from_ref(path))?.object(HWND::default())?;
+    // SAFETY: both objects belong to this thread.
+    unsafe { handler.1.Invoke(&object) }.map_err(about(path))
+}
+
+/// The programs recommended for a type. The one that a double click starts comes first.
+pub fn apps_for(extension: &str) -> Result<Vec<App>> {
+    let mut apps: Vec<App> = handlers(extension)?
+        .into_iter()
+        .map(|(app, _)| app)
+        .collect();
+    let default = default_app(extension);
+    if let Some(at) = apps
+        .iter()
+        .position(|app| Some(&app.name) == default.as_ref())
+    {
+        apps[..=at].rotate_right(1);
+    }
+    Ok(apps)
+}
+
+fn handlers(extension: &str) -> Result<Vec<(App, IAssocHandler)>> {
+    let mut found = Vec::new();
+    // SAFETY: the texts Windows gives us are read once and then freed.
+    unsafe {
+        let take = |text: PWSTR| {
+            let own = String::from_utf16_lossy(text.as_wide());
+            CoTaskMemFree(Some(text.0.cast()));
+            own
+        };
+        let all = SHAssocEnumHandlers(pcwstr(&dotted(extension)), ASSOC_FILTER_RECOMMENDED);
+        let all = all.map_err(error)?;
+        loop {
+            let (mut next, mut count) = ([None], 0);
+            if all.Next(&mut next, Some(&mut count)).is_err() || count == 0 {
+                break;
+            }
+            let [Some(handler)] = next else { break };
+            // One whose program was removed has no name. The others are still good.
+            if let (Ok(name), Ok(id)) = (handler.GetUIName(), handler.GetName()) {
+                let (name, id) = (take(name), take(id));
+                found.push((App { name, id }, handler));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The name of the program that a double click starts, `None` if there is none.
+pub fn default_app(extension: &str) -> Option<String> {
+    let extension = dotted(extension);
+    // Without a program, Windows would answer with its own chooser: not a name for "Open with …".
+    let ask = |what| association(&extension, what);
+    let program = ask(ASSOCSTR_EXECUTABLE);
+    let chooser = program.is_some_and(|p| p.to_ascii_lowercase().ends_with(r"\openwith.exe"));
+    ask(ASSOCSTR_FRIENDLYAPPNAME).filter(|name| !name.is_empty() && !chooser)
+}
+
+/// What the registry says about an extension, given with its dot.
+pub fn association(extension: &[u16], what: ASSOCSTR) -> Option<String> {
+    let mut buffer = [0u16; 1024];
+    let mut length = buffer.len() as u32;
+    let result = {
+        // SAFETY: the extension ends with a zero, and Windows is told the size of the buffer.
+        unsafe {
+            AssocQueryStringW(
+                ASSOCF_NOTRUNCATE | ASSOCF_INIT_IGNOREUNKNOWN,
+                what,
+                pcwstr(extension),
+                PCWSTR::null(),
+                Some(PWSTR(buffer.as_mut_ptr())),
+                &mut length,
+            )
+        }
+    };
+    (result.is_ok() && result != S_FALSE).then(|| text(&buffer))
+}
+
+/// `pdf` as `.pdf`, with a zero at the end. A file without an extension has the type `.`.
+fn dotted(extension: &str) -> Vec<u16> {
+    ".".encode_utf16()
+        .chain(extension.encode_utf16())
+        .chain([0])
+        .collect()
+}
+
+/// Shows the Properties window. Returns when it is there. The thread has to go on until the window is closed.
+pub fn properties(owner: Owner, items: &[LocalPath]) -> Result<()> {
+    if let [one] = items {
+        let name = shell_name(one)?;
+        // SAFETY: the name ends with a zero.
+        let shown = unsafe {
+            SHObjectProperties(window_or_none(owner), SHOP_FILEPATH, pcwstr(&name), None)
+        };
+        return shown.ok().map_err(about(one));
+    }
+    let object: IDataObject = Group::of(items)?.object(window(owner))?;
+    // SAFETY: the object belongs to this thread.
+    unsafe { SHMultiFileProperties(&object, 0) }.map_err(error)?;
+    // The window comes up on a thread of the shell, which asks this one for the items.
+    lend(object.into());
+    Ok(())
+}
+
+/// Opens the folder of an item in Explorer, with the item selected. A drive opens itself.
+pub fn reveal(path: &LocalPath) -> Result<()> {
+    let id = ItemId::of(path)?;
+    if path.is_root() {
+        return execute(Owner::NONE, path, PCWSTR::null()).map_err(about(path));
+    }
+    // SAFETY: without a list of items, the id is that of the item to select.
+    unsafe { SHOpenFolderAndSelectItems(id.as_ptr(), None, 0) }.map_err(about(path))
+}
+
+/// Where a shortcut leads. Touches the target to see whether it is there, so it may take as long as a dead server does.
+pub fn shortcut_target(shortcut: &LocalPath) -> Result<LocalPath> {
+    let target = Shortcut::read(shortcut)?.target.ok_or_else(|| {
+        // A shortcut to something without a path, such as a control panel page.
+        Error::unsupported().at(&Location::Local(shortcut.clone()))
+    })?;
+    // SAFETY: the path ends with a zero.
+    if unsafe { GetFileAttributesW(pcwstr(&target.to_win32())) } == INVALID_FILE_ATTRIBUTES {
+        let e = error(windows::core::Error::from_thread());
+        let at = Location::Local(target);
+        return Err(match e.kind() {
+            ErrorKind::NotFound => Error::new(ErrorKind::NotFound).at(&at),
+            _ => e.at(&at),
+        });
+    }
+    Ok(target)
+}
+
+/// What is written in a shortcut.
+pub struct Shortcut {
+    /// `None` if it leads to something without a path.
+    pub target: Option<LocalPath>,
+    /// Whether the target was a folder when the shortcut was made.
+    pub to_folder: bool,
+}
+
+impl Shortcut {
+    /// Reads the shortcut and nothing else, so it doesn't matter where the target is.
+    pub fn read(path: &LocalPath) -> Result<Self> {
+        let about = about(path);
+        let mut buffer = [0u16; 1024];
+        let mut then = WIN32_FIND_DATAW::default();
+        // SAFETY: the name ends with a zero, the buffer goes with its size, and the structure is ours.
+        unsafe {
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(error)?;
+            let file: IPersistFile = link.cast().map_err(error)?;
+            file.Load(pcwstr(&shell_name(path)?), STGM_READ)
+                .map_err(&about)?;
+            // Not `Resolve`: it would search the disk for a target that has moved, with a window.
+            link.GetPath(&mut buffer, &mut then, SLGP_RAWPATH.0 as u32)
+                .map_err(&about)?;
+        }
+        Ok(Self {
+            target: LocalPath::from_utf16(&expand(&buffer)),
+            to_folder: then.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0,
+        })
+    }
+}
+
+/// `%windir%\x` as `C:\Windows\x`, without the zero at the end.
+fn expand(text: &[u16]) -> Vec<u16> {
+    let mut buffer = vec![0u16; 4096];
+    // SAFETY: the text ends with a zero, as shell buffers do, and Windows is told the size of the buffer.
+    let length =
+        unsafe { ExpandEnvironmentStringsW(PCWSTR(text.as_ptr()), Some(&mut buffer)) } as usize;
+    buffer.truncate(length.saturating_sub(1).min(4095));
+    buffer
+}
+
+/// The names of the types of files with these extensions.
+pub type TypeNames = Vec<(Arc<str>, Arc<str>)>;

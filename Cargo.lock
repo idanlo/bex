@@ -474,6 +474,7 @@ dependencies = [
  "bex-core",
  "bex-platform",
  "bex-settings",
+ "png",
 ]
 
 [[package]]

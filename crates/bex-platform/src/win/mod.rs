@@ -12,6 +12,7 @@ mod ole;
 pub mod places;
 pub mod process;
 pub mod secrets;
+pub mod shell;
 pub mod sort;
 pub mod system;
 pub mod watcher;

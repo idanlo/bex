@@ -1,6 +1,7 @@
 //! Services for every system but Windows, from the standard library alone.
 
 mod disk;
+mod shell;
 
 use std::{
     collections::HashMap,
@@ -16,6 +17,7 @@ use bex_core::{
 use parking_lot::Mutex;
 
 pub use disk::StdDisk;
+pub use shell::{GenericIcons, GenericShell, NoThumbnails};
 
 use crate::{
     Accent, Changed, Clipboard, Drive, DriveKind, FileIntent, FilesOnClipboard, Format,

@@ -46,11 +46,49 @@ pub enum MenuChoice {
     /// The chosen command was carried out by whoever added it.
     Done,
     /// A command that Bex does better itself. Windows' own name for it: `cut`, `copy`, `paste`, `delete`, `rename`,
-    /// `link`, `properties`.
+    /// `link`, `properties`, and for folders `open` and `explore`, which would start Explorer.
     Ours(String),
 }
 
-/// The Windows shell (windows-shell.md, sections 5 to 7), on a thread of its own, `bex-shell`, and `bex-menu` for menus.
+/// An entry of the native context menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuItem {
+    /// As it is in the menu: `&` before the letter that chooses it, and a tab before a key. Empty for a separator.
+    pub text: String,
+    /// Windows' own name for the command, the same in every language. Many have none.
+    pub verb: Option<String>,
+    /// Whether it can be chosen.
+    pub enabled: bool,
+    /// The submenu.
+    pub items: Vec<MenuItem>,
+}
+
+/// A type of file that can be made with the "New" menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewItem {
+    /// In lower case and without a dot.
+    pub extension: Arc<str>,
+    /// What the menu says: "Text Document".
+    pub type_name: Arc<str>,
+    /// How the new file is called, unless there is one already: "New Text Document.txt".
+    pub file_name: String,
+    /// What is in it.
+    pub content: NewContent,
+}
+
+/// What a new file starts with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NewContent {
+    /// Nothing.
+    Empty,
+    /// These bytes.
+    Bytes(Vec<u8>),
+    /// The same as this file, which came with the program for the type.
+    CopyOf(LocalPath),
+}
+
+/// The Windows shell (windows-shell.md, sections 5 to 7). Questions are answered on `bex-shell`. Whatever may show a
+/// window has a thread of its own, `bex-open` or `bex-menu`, so that nothing waits for a person or a program that hangs.
 ///
 /// All methods return at once. Errors to treat specially: `Cancelled` when the person said no to the administrator
 /// prompt, `NotFound` when the file is gone. Extensions are in lower case and without a dot.
@@ -59,18 +97,34 @@ pub trait Shell: Send + Sync {
     /// `bex_core::dir::Dir::set_type_names`.
     fn type_names(&self, extensions: Vec<Arc<str>>, reply: Reply<Vec<(Arc<str>, Arc<str>)>>);
 
-    /// Asks which programs are recommended for a type, for the "Open with" menu.
+    /// Asks which programs are recommended for a type, for the "Open with" menu. The one that a double click starts is
+    /// the first.
     fn apps_for(&self, extension: Arc<str>, reply: Reply<Vec<App>>);
+
+    /// Asks for the name of the program that a double click starts, for "Open with PowerPoint". `None` if there is none.
+    /// To start it, use [`OpenAs::Default`]. Much quicker than [`apps_for`](Self::apps_for).
+    fn default_app(&self, extension: Arc<str>, reply: Reply<Option<String>>) {
+        let _ = extension;
+        reply(Err(bex_core::Error::unsupported()));
+    }
+
+    /// Asks which types of files can be made, for the "New" menu, in the order of their names. Folders and shortcuts are
+    /// not among them, because Bex makes those itself.
+    fn new_items(&self, reply: Reply<Vec<NewItem>>) {
+        reply(Err(bex_core::Error::unsupported()));
+    }
 
     /// Opens a file. Not for folders and shortcuts to folders, which Bex shows itself.
     ///
-    /// Downloads the file first if it is only in the cloud: this is what the person asked for.
+    /// Downloads the file first if it is only in the cloud: this is what the person asked for. Without a program for the
+    /// type, the dialog of [`OpenAs::Choose`] opens. The answer can take as long as the person does.
     fn open(&self, owner: Owner, path: LocalPath, how: OpenAs, reply: Reply<()>);
 
-    /// Where a shortcut leads. `NotFound` if that is gone.
+    /// Where a shortcut leads. `NotFound` if that is gone, with the target as the location of the error. `Unsupported` if
+    /// it leads to something that is not a file or folder. As slow as the disk or server the target is on.
     fn shortcut_target(&self, shortcut: LocalPath, reply: Reply<LocalPath>);
 
-    /// Shows Windows' own Properties window for items of one folder.
+    /// Shows Windows' own Properties window for items of one folder. It closes with Bex.
     fn properties(&self, owner: Owner, items: Vec<LocalPath>, reply: Reply<()>);
 
     /// Shows an item in Explorer, for the few things Bex leaves to it.
@@ -88,7 +142,9 @@ pub trait Shell: Send + Sync {
     /// Shows the native menu, "Show more options", at a screen position in physical pixels.
     ///
     /// `extended` is for Shift + right click. Fails with `Other` when an extension of another program hangs for more
-    /// than 3 seconds.
+    /// than 3 seconds. The answer comes when the command is done, and some show a window first.
+    ///
+    /// The menu needs the keyboard, so Bex's window is not the active one while it is open. It is again afterwards.
     fn show_menu(
         &self,
         target: MenuTarget,
@@ -97,6 +153,12 @@ pub trait Shell: Send + Sync {
         extended: bool,
         reply: Reply<MenuChoice>,
     );
+
+    /// Asks what is in the native menu, without showing it.
+    fn menu_items(&self, target: MenuTarget, extended: bool, reply: Reply<Vec<MenuItem>>) {
+        let _ = (target, extended);
+        reply(Err(bex_core::Error::unsupported()));
+    }
 
     /// Calls back when programs were installed or types changed: names and icons have to be asked for again.
     fn on_types_changed(&self, changed: Changed) -> Result<Registration>;
