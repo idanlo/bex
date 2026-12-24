@@ -1,9 +1,11 @@
 //! What went wrong, exactly, and what to tell the person.
 
-use std::fmt::Write as _;
+use std::{fmt::Write as _, sync::Arc};
 
 use bex_core::error::{Error, ErrorKind, Reason};
 use bex_settings::{Connection, SignIn, Trust};
+
+use crate::certificate::ServerCertificate;
 
 /// What went wrong with a connection or a request, in more detail than [`ErrorKind`] has.
 ///
@@ -229,6 +231,17 @@ impl Problem {
         })
     }
 
+    /// Whether the server's certificate was refused. Then there is one to look at, and to accept.
+    pub fn is_about_certificate(self) -> bool {
+        matches!(
+            self,
+            Self::CertificateUntrusted
+                | Self::CertificateIssuerMissing
+                | Self::CertificateName
+                | Self::CertificateExpired
+        )
+    }
+
     /// Whether the person should edit the connection, rather than try again or fix something else.
     pub fn is_about_settings(self) -> bool {
         matches!(
@@ -338,14 +351,18 @@ impl Problem {
                 out,
                 "Can't reach {host} through the proxy. Check the proxy."
             ),
-            Self::CertificateUntrusted => match &connection.trust {
-                Trust::File(path) => write!(
+            Self::CertificateUntrusted | Self::CertificateIssuerMissing
+                if let Trust::File(path) = &connection.trust =>
+            {
+                write!(
                     out,
                     "The certificate for {host} isn't signed by the one in {}.",
                     path.display()
-                ),
-                _ => write!(out, "The certificate for {host} isn't trusted by Windows."),
-            },
+                )
+            }
+            Self::CertificateUntrusted => {
+                write!(out, "The certificate for {host} isn't trusted by Windows.")
+            }
             Self::CertificateIssuerMissing => write!(
                 out,
                 "The certificate for {host} can't be checked: neither the server nor Windows has the certificate of whoever issued it."
@@ -355,9 +372,19 @@ impl Problem {
             }
             Self::CertificateExpired => write!(out, "The certificate for {host} has expired."),
             Self::Tls => write!(out, "Can't make a secure connection to {host}."),
+            // Somebody in between can answer like that too, so a server that is known gets no advice to follow them.
+            Self::PlainHttp
+                if !connection.accepted.is_empty()
+                    || matches!(connection.trust, Trust::File(_)) =>
+            {
+                write!(
+                    out,
+                    "{host} answers without encryption now. Somebody may be between this PC and the server. Ask IT."
+                )
+            }
             Self::PlainHttp => write!(
                 out,
-                "{host} doesn't use encryption. Start the endpoint with http:// and try again."
+                "{host} doesn't use encryption. If IT says that this is right, start the endpoint with http://. Then everybody on the network in between can read and change what is transferred."
             ),
             Self::Busy => write!(out, "S3 is busy. Try again in a few minutes."),
             Self::ServerError => write!(out, "{host} had a problem of its own. Try again."),
@@ -443,6 +470,8 @@ pub(crate) struct Fault {
     /// An earlier try of the same request ended without an answer. The server may have done what it was asked for, and
     /// refuse now for that reason.
     pub unheard: bool,
+    /// The one that was refused, if that is the problem.
+    pub certificate: Option<Arc<ServerCertificate>>,
 }
 
 pub(crate) type Result<T, E = Fault> = std::result::Result<T, E>;
@@ -456,6 +485,7 @@ impl Fault {
             message: message.into(),
             region: None,
             unheard: false,
+            certificate: None,
         }
     }
 
@@ -519,6 +549,7 @@ impl Fault {
             message,
             region: None,
             unheard: false,
+            certificate: None,
         }
     }
 

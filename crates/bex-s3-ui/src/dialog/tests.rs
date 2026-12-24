@@ -7,7 +7,10 @@ use std::{
     net::TcpListener,
     ops::ControlFlow,
     rc::Rc,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
     time::{Duration, Instant},
 };
 
@@ -603,4 +606,80 @@ fn a_large_folder_stops_and_goes_on(cx: &mut TestAppContext) {
         .as_ref()
         .and_then(|extra| extra.storage_class.as_deref());
     assert_eq!(class, Some("GLACIER_IR"));
+}
+
+/// The same server over https, with a certificate that nobody has heard of. It counts the requests it gets.
+fn encrypted(asked: Arc<AtomicUsize>) -> String {
+    let certificate = include_bytes!("../../../bex-s3/tests/data/first.pem");
+    let key = include_bytes!("../../../bex-s3/tests/data/first.key");
+    let identity = native_tls::Identity::from_pkcs8(certificate, key).expect("an identity");
+    let acceptor = native_tls::TlsAcceptor::new(identity).expect("a server");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let address = listener.local_addr().expect("an address");
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            // Refused by the other side.
+            let Ok(mut stream) = acceptor.accept(stream) else {
+                continue;
+            };
+            let mut head = Vec::new();
+            let mut byte = [0];
+            while !head.ends_with(b"\r\n\r\n") && matches!(stream.read(&mut byte), Ok(1)) {
+                head.push(byte[0]);
+            }
+            if head.is_empty() {
+                continue;
+            }
+            asked.fetch_add(1, Relaxed);
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{BUCKETS}",
+                BUCKETS.len()
+            );
+            _ = stream.write_all(answer.as_bytes());
+        }
+    });
+    format!("https://{address}")
+}
+
+#[gpui::test]
+fn a_refused_certificate_is_trusted_for_the_location_and_saved_with_it(cx: &mut TestAppContext) {
+    let asked = Arc::<AtomicUsize>::default();
+    let mut f = fixture(Form::default(), cx);
+    f.write(|d| &d.fields.endpoint, &encrypted(asked.clone()));
+    f.write(|d| &d.fields.key_id, "test");
+    f.write(|d| &d.fields.secret, SECRET);
+    f.dialog.clone().update_in(&mut f.cx, |dialog, window, cx| {
+        dialog.press_test(window, cx)
+    });
+    let text = f.answer();
+    assert!(text.contains("it is self-signed"), "{text}");
+    assert_eq!(asked.load(Relaxed), 0, "nothing is sent before the answer");
+    let shown = f
+        .dialog
+        .read_with(&f.cx, |dialog, _| match &dialog.outcome {
+            Some(Outcome::Fails {
+                remedies,
+                certificate: Some(shown),
+                ..
+            }) => {
+                assert!(remedies.contains(&crate::Remedy::ShowCertificate));
+                shown.clone()
+            }
+            _ => panic!("no certificate to look at"),
+        });
+
+    // What the button in front of the certificate does.
+    f.dialog.clone().update_in(&mut f.cx, |dialog, window, cx| {
+        dialog.accepted.push(shown.accept());
+        dialog.changed(cx);
+        dialog.press_test(window, cx);
+    });
+    let text = f.answer();
+    assert!(text.starts_with("Connected."), "{text}");
+    f.confirm();
+    f.wait("the dialog to close", |f| *f.closed.borrow());
+    f.wait("the file", |f| f.saved_file().contains(&shown.sha256));
+    assert!(!f.saved_file().contains(SECRET));
+    assert_eq!(f.saved.borrow()[0].accepted[0].address, shown.address);
 }

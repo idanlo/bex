@@ -24,7 +24,7 @@ use bex_core::{
 };
 use bex_platform::{MemorySecrets, Secret};
 use bex_s3::{Action, Pasted, Place, Problem, S3, StorageClass};
-use bex_settings::{Addressing, Connection, DataFolder, Proxy, SignIn, Trust};
+use bex_settings::{AcceptedCertificate, Addressing, Connection, DataFolder, Proxy, SignIn, Trust};
 
 use super::{memory, ms};
 use crate::{Args, Command, Context, Failure};
@@ -46,7 +46,8 @@ pub const COMMAND: Command = Command {
             connections, profiles, remove <name>\n\
             add <name> [s3://bucket/folder/] and the options for a connection\n\
             Which connection: --connection NAME for a saved one, or [--endpoint URL] [--region NAME]\n\
-            [--profile NAME | --key ID | --anonymous] [--path-style | --virtual-host] [--ca FILE | --insecure]\n\
+            [--profile NAME | --key ID | --anonymous] [--path-style | --virtual-host] [--ca FILE]\n\
+            [--accept SHA256]: a certificate of the endpoint to accept although Windows refuses it.\n\
             [--proxy URL | --direct]. Keys come from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY if nothing else is\n\
             said. The secret for --key comes from BEX_S3_SECRET or the input, never from the command line.\n\
             For tests: --time, --cancel-after MS, --pretend-clock SECONDS (this PC's clock is off by so much).",
@@ -163,26 +164,33 @@ fn connection(args: &mut Args) -> Result<(Connection, Option<Secret>), Failure> 
         (_, true) => Addressing::VirtualHost,
         _ => Addressing::Automatic,
     };
-    let trust = match (args.option::<PathBuf>("--ca")?, args.flag("--insecure")) {
-        (Some(file), _) => Trust::File(file),
-        (None, true) => Trust::Anyone,
-        _ => Trust::System,
-    };
+    let trust = args
+        .option::<PathBuf>("--ca")?
+        .map_or(Trust::System, Trust::File);
+    let accepted = args.option::<String>("--accept")?;
     let proxy = match (args.option("--proxy")?, args.flag("--direct")) {
         (Some(url), _) => Proxy::Url(url),
         (None, true) => Proxy::None,
         _ => Proxy::Automatic,
     };
+    let endpoint: Option<String> = args.option("--endpoint")?;
+    let accepted = accepted.map(|sha256| AcceptedCertificate {
+        address: bex_s3::certificate_address(endpoint.as_deref().unwrap_or_default()),
+        sha256: sha256.replace(':', "").to_ascii_lowercase(),
+        reason: "--accept".into(),
+        ..AcceptedCertificate::default()
+    });
     let connection = Connection {
         id: String::new(),
         name: String::new(),
-        endpoint: args.option("--endpoint")?,
+        endpoint,
         region: args.option("--region")?.unwrap_or_default(),
         bucket: String::new(),
         prefix: String::new(),
         sign_in,
         addressing,
         trust,
+        accepted: accepted.into_iter().collect(),
         proxy,
     };
     Ok((connection, secret))
@@ -225,6 +233,7 @@ impl Session<'_> {
                 sign_in: SignIn::Environment,
                 addressing: Addressing::Automatic,
                 trust: Trust::System,
+                accepted: Vec::new(),
                 proxy: Proxy::Automatic,
                 ..connection.clone()
             };

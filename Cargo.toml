@@ -126,6 +126,8 @@ percent-encoding = "2.3"
 rustix = { version = "1.1", default-features = false, features = ["std", "event", "net"] }
 # What ureq uses for TLS on Windows. Named here for the check that it is the changed copy; see `[patch.crates-io]`.
 schannel = "0.1.31"
+# The same for the Mac, where native-tls uses it. Only for tests and development.
+security-framework = "3.7"
 
 # --- bex-scan ---------------------------------------------------------------
 hashbrown = { version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }

@@ -1,9 +1,9 @@
-# schannel 0.1.31, with one change
+# schannel 0.1.31, with three changes
 
 [schannel](https://github.com/steffengy/schannel-rs) (MIT, `LICENSE.md`) is what `ureq` and `native-tls` use for TLS on
 Windows. The workspace `Cargo.toml` replaces the published crate with this copy (`[patch.crates-io]`).
 
-**The change.** `TlsStream::validate` in `src/tls_stream.rs` asks Windows to judge the server's certificate with two
+**It stays offline.** `TlsStream::validate` in `src/tls_stream.rs` asks Windows to judge the server's certificate with two
 more flags, so that Windows opens no connection of its own inside `bex.exe` to do it (`CLAUDE.md`, rule 9):
 
 | Flag | Without it |
@@ -20,7 +20,16 @@ Where a company has set the policy "Turn off Automatic Root Certificates Update"
 A certificate is trusted when the server sent the certificates between it and a root, or Windows has them, and the root
 is installed in Windows or is the file the person chose. `bex-s3` and `bex-s3-ui` say in words what is missing.
 
-**Its version ends in `+bex.4`.** Raise that number with every change here. All checkouts share one target folder, and
+**It says when an issuer is missing.** For a chain that ends before a root, because neither the server nor Windows has
+the certificate of an issuer, `CertVerifyCertificateChainPolicy` gives `CERT_E_UNTRUSTEDROOT`. Without downloads that is
+an everyday case with a remedy of its own, so `validate` returns `CERT_E_CHAINING` for it, as Windows' basic policy does.
+
+**It shows the server's certificate to whoever judges it.** `CertValidationResult::server_certificate` is the certificate
+of the connection itself, as SChannel has it. The published crate only gives the chain that Windows built, which is empty
+or somebody else's certificate when that went wrong. `bex-s3` (`src/tls.rs`) needs it to compare the fingerprint with the
+ones a person has accepted, and to show a refused certificate.
+
+**Its version ends in `+bex.5`.** Raise that number with every change here. All checkouts share one target folder, and
 Cargo tells apart what they build from this crate by nothing but its name and version: with the same number, a build can
 silently link the copy of another checkout.
 

@@ -20,9 +20,9 @@ anyhow.workspace = true
 futures.workspace = true
 gpui.workspace = true
 log.workspace = true
-native-tls.workspace = true
 parking_lot.workspace = true
 
 [dev-dependencies]
+native-tls = { workspace = true }
 gpui = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

@@ -34,10 +34,12 @@ pub struct Dialog {
     title: SharedString,
     message: Option<SharedString>,
     content: Option<AnyView>,
+    pinned: Option<AnyView>,
     primary: SharedString,
     secondary: Option<SharedString>,
     cancel: Option<SharedString>,
     start_on_cancel: bool,
+    cancel_is_main: bool,
     start_on: Option<FocusHandle>,
     wide: bool,
     ready: Option<Ready>,
@@ -57,10 +59,12 @@ impl Dialog {
             title: title.into(),
             message: None,
             content: None,
+            pinned: None,
             primary: primary.into(),
             secondary: None,
             cancel: Some("Cancel".into()),
             start_on_cancel: false,
+            cancel_is_main: false,
             start_on: None,
             wide: false,
             ready: None,
@@ -88,6 +92,12 @@ impl Dialog {
         self
     }
 
+    /// A view between the content and the buttons that stays in sight while the content scrolls.
+    pub fn pinned(mut self, pinned: impl Into<AnyView>) -> Self {
+        self.pinned = Some(pinned.into());
+        self
+    }
+
     /// A second button between the main one and Cancel.
     pub fn secondary(mut self, name: impl Into<SharedString>) -> Self {
         self.secondary = Some(name.into());
@@ -109,6 +119,12 @@ impl Dialog {
     /// Starts the keyboard on Cancel. For everything that cannot be undone: Enter alone must not lose data.
     pub fn start_on_cancel(mut self) -> Self {
         self.start_on_cancel = true;
+        self
+    }
+
+    /// Makes Cancel the accent button, for something that is probably a mistake.
+    pub fn cancel_is_main(mut self, yes: bool) -> Self {
+        self.cancel_is_main = yes;
         self
     }
 
@@ -241,8 +257,13 @@ impl Render for DialogView {
         let dialog = &self.dialog;
         let button = |id: &'static str, name: &SharedString, stop: usize, answer: DialogAnswer| {
             let main = answer == DialogAnswer::Primary;
+            let accent = if dialog.cancel_is_main {
+                DialogAnswer::Cancel
+            } else {
+                DialogAnswer::Primary
+            };
             Button::new(id, name.clone())
-                .accent(main)
+                .accent(answer == accent)
                 .disabled(main && !ready)
                 .track_focus(&self.stops[stop])
                 .on_press(cx.listener(move |view, _, window, cx| view.answer(answer, window, cx)))
@@ -258,6 +279,7 @@ impl Render for DialogView {
                     .track_focus(&self.body)
                     .child(content)
             }))
+            .when_some(dialog.pinned.clone(), DialogFrame::pinned)
             .button(button(
                 "dialog.primary",
                 &dialog.primary,

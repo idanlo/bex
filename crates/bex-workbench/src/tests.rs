@@ -1746,6 +1746,33 @@ fn the_keyboard_never_falls_through_a_dialog(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_press_between_the_buttons_leaves_the_keyboard_in_the_dialog(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    fixture.cx.update(|window, cx| {
+        let dialog = Dialog::new("test", "Properties", "Close").without_cancel();
+        show_dialog(dialog, window, cx);
+    });
+    fixture.settle();
+    let focused = |fixture: &mut Fixture| fixture.cx.update(|window, cx| window.focused(cx));
+    let before = focused(&mut fixture);
+    let button = fixture.cx.debug_bounds("dialog.primary").expect("Close");
+    let below = gpui::point(button.center().x, button.bottom() + px(6.));
+    for pressed in [MouseButton::Left, MouseButton::Right] {
+        fixture
+            .cx
+            .simulate_mouse_down(below, pressed, Modifiers::none());
+        fixture
+            .cx
+            .simulate_mouse_up(below, pressed, Modifiers::none());
+        fixture.settle();
+        assert!(fixture.shown("dialog.test"), "that was beside the dialog");
+        assert_eq!(focused(&mut fixture), before, "{pressed:?}");
+    }
+    fixture.keys("escape");
+    assert!(!fixture.shown("dialog.test"));
+}
+
+#[gpui::test]
 fn a_dialog_waits_until_it_is_ready(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["a"], cx);
     let ready = Rc::new(Cell::new(false));

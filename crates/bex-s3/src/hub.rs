@@ -15,16 +15,18 @@ use bex_core::{
     location::{ConnId, Location, Scheme},
 };
 use bex_platform::{Secret, Secrets};
-use bex_settings::{Connection, Connections, Proxy, SignIn, Store};
+use bex_settings::{AcceptedCertificate, Connection, Connections, Proxy, SignIn, Store};
 use parking_lot::Mutex;
 
 use crate::{
     aws_files::Surroundings,
+    certificate::ServerCertificate,
     client::{Call, Client, Teller},
     parts::Pending,
     place::{Access, Place, Shared},
     problem::{Action, Fault, Problem},
     proxy, proxy_secret_name, secret_name,
+    tls::Vouched,
     wire::Stop,
 };
 
@@ -91,6 +93,8 @@ pub struct Refused {
     pub text: String,
     /// With the words of the server or the system, for the log and for people who want to know.
     pub error: Error,
+    /// The server's certificate, if that is what was refused. See [`ServerCertificate::accept`].
+    pub certificate: Option<Arc<ServerCertificate>>,
 }
 
 impl S3 {
@@ -218,7 +222,7 @@ impl S3 {
         let shared = match open.get(conn) {
             Some((with, shared)) if with == connection => shared.clone(),
             _ => {
-                let shared = self.shared(connection, None);
+                let shared = self.shared(connection, None, Some(self.vouched(connection)));
                 self.listen(conn, &shared);
                 open.insert(conn.clone(), (connection.clone(), shared.clone()));
                 shared
@@ -227,7 +231,25 @@ impl S3 {
         Ok(Place::new(shared, bucket.clone()))
     }
 
-    fn shared(&self, connection: &Connection, typed: Option<Secret>) -> Arc<Shared> {
+    /// Remembers what Windows accepts at a saved location. That trusts nothing: see [`Connections::vouched`].
+    fn vouched(&self, connection: &Connection) -> Vouched {
+        let store = self.0.store.clone();
+        // Amazon's certificates are nobody's to decide about, and each bucket there has an address of its own.
+        let is_ours = connection.endpoint.is_some();
+        Vouched(Arc::new(move |address, sha256| {
+            // Asked for every connection, so it must cost nothing when there is nothing new.
+            if is_ours && !store.get().vouched_at(address).any(|one| one == sha256) {
+                store.update(|all| all.vouch(address, sha256));
+            }
+        }))
+    }
+
+    fn shared(
+        &self,
+        connection: &Connection,
+        typed: Option<Secret>,
+        vouched: Option<Vouched>,
+    ) -> Arc<Shared> {
         let hub = &self.0;
         Arc::new(Shared::new(Client::new(
             connection.clone(),
@@ -235,6 +257,7 @@ impl S3 {
             hub.secrets.clone(),
             hub.around.clone(),
             hub.pending.clone(),
+            vouched,
             hub.clock_error,
         )))
     }
@@ -243,7 +266,7 @@ impl S3 {
     pub fn unsaved(&self, connection: &Connection, secret: Option<Secret>) -> Place {
         let connection = tidy(connection.clone());
         let bucket = connection.bucket.as_str().into();
-        Place::new(self.shared(&connection, secret), bucket)
+        Place::new(self.shared(&connection, secret, None), bucket)
     }
 
     /// Adds a connection, or changes the one with the same id. An empty id gets a new one. Returns it as it was saved:
@@ -302,6 +325,7 @@ impl S3 {
             // It was for another proxy or another person.
             None => self.forget(&name),
         }
+        log_accepted(old, &connection);
         self.0.store.update(|all| {
             let old = all.connections.iter_mut().find(|c| c.id == connection.id);
             match old {
@@ -314,6 +338,39 @@ impl S3 {
         Ok(connection)
     }
 
+    /// The last certificate that a location's server showed and that was refused: what to show the person, and to accept
+    /// with [`accept`](Self::accept). Quick.
+    pub fn refused_certificate(&self, id: &ConnId) -> Option<Arc<ServerCertificate>> {
+        let open = self.0.open.lock();
+        open.get(id)?.1.client.refused_certificate()
+    }
+
+    /// Accepts a certificate for a saved location, at the address that showed it and nowhere else. Only for one that a
+    /// person has seen and decided about. Blocks like [`save`](Self::save).
+    pub fn accept(&self, id: &ConnId, certificate: &ServerCertificate) -> Result<Connection> {
+        let mut connection = self.saved(id)?;
+        let accepted = certificate.accept();
+        connection.accepted.retain(|old| !is_same(old, &accepted));
+        connection.accepted.push(accepted);
+        self.save(connection, None)
+    }
+
+    /// Takes that back. From the next connection on, the certificate is refused again unless Windows trusts it by now.
+    pub fn forget_accepted(
+        &self,
+        id: &ConnId,
+        accepted: &AcceptedCertificate,
+    ) -> Result<Connection> {
+        let mut connection = self.saved(id)?;
+        connection.accepted.retain(|old| !is_same(old, accepted));
+        self.save(connection, None)
+    }
+
+    fn saved(&self, id: &ConnId) -> Result<Connection> {
+        let gone = || Error::from(Fault::new(Problem::Settings, "the location is gone"));
+        self.connections().get(id).cloned().ok_or_else(gone)
+    }
+
     /// Removes a secret that isn't needed any more. It's only untidy if it stays.
     fn forget(&self, name: &str) {
         if let Err(e) = self.0.secrets.delete(name) {
@@ -323,9 +380,7 @@ impl S3 {
 
     /// Forgets a connection and its secrets. The bucket stays as it is. Blocks like [`save`](Self::save).
     pub fn remove(&self, id: &ConnId) -> Result<()> {
-        self.0
-            .store
-            .update(|all| all.connections.retain(|c| c.conn_id() != *id));
+        self.0.store.update(|all| all.remove(id));
         self.0.open.lock().remove(id);
         self.forget(&proxy_secret_name(id.as_str()));
         self.0.secrets.delete(&secret_name(id.as_str()))
@@ -356,6 +411,7 @@ impl S3 {
             text: fault
                 .problem
                 .explain(&connection, &connection.bucket, action),
+            certificate: fault.certificate.clone(),
             error: fault.into(),
         })
     }
@@ -390,8 +446,8 @@ impl Place {
                 buckets: Some(buckets),
                 region: client.region("", stop).unwrap_or_default(),
                 text: match buckets {
-                    1 => "Connected. There is 1 bucket.".into(),
-                    _ => format!("Connected. There are {buckets} buckets."),
+                    1 => format!("{} There is 1 bucket.", connected(connection)),
+                    _ => format!("{} There are {buckets} buckets.", connected(connection)),
                 },
             });
         }
@@ -413,6 +469,16 @@ impl Place {
     }
 }
 
+/// Whoever reads "Connected" must not take it for "and nobody else can read it".
+fn connected(connection: &Connection) -> &'static str {
+    match &connection.endpoint {
+        Some(endpoint) if endpoint.to_ascii_lowercase().starts_with("http://") => {
+            "Connected, without encryption."
+        }
+        _ => "Connected.",
+    }
+}
+
 /// The sentence for a successful test.
 fn describe(access: Access, connection: &Connection) -> String {
     let who = match &connection.sign_in {
@@ -420,11 +486,15 @@ fn describe(access: Access, connection: &Connection) -> String {
         SignIn::None => "without signing in",
         _ => "for this access key",
     };
-    let mut text = String::from(if access.read == Some(false) {
-        "Connected. The bucket can be listed, but its objects can't be opened."
-    } else {
-        "Connected. The bucket is readable."
-    });
+    let mut text = format!(
+        "{} {}",
+        connected(connection),
+        if access.read == Some(false) {
+            "The bucket can be listed, but its objects can't be opened."
+        } else {
+            "The bucket is readable."
+        }
+    );
     // Writing to a `String` doesn't fail.
     let _ = match (access.write, access.delete) {
         (Some(true), Some(true)) => write!(text, " Uploading and deleting are allowed."),
@@ -444,6 +514,37 @@ fn describe(access: Access, connection: &Connection) -> String {
         (None, None) => Ok(()),
     };
     text
+}
+
+fn is_same(a: &AcceptedCertificate, b: &AcceptedCertificate) -> bool {
+    a.address == b.address && a.sha256 == b.sha256
+}
+
+/// Whoever looks into it later should find who was trusted, and since when.
+fn log_accepted(old: Option<&Connection>, new: &Connection) {
+    let before = old.map_or(&[][..], |old| &old.accepted);
+    let (name, now) = (&new.name, &new.accepted);
+    for one in now
+        .iter()
+        .filter(|one| !before.iter().any(|b| is_same(b, one)))
+    {
+        log::warn!(
+            "{name}: the certificate {} at {} is accepted from now on, although it was refused: {}",
+            one.sha256,
+            one.address,
+            one.reason
+        );
+    }
+    for one in before
+        .iter()
+        .filter(|one| !now.iter().any(|n| is_same(n, one)))
+    {
+        log::warn!(
+            "{name}: the certificate {} at {} isn't accepted any more",
+            one.sha256,
+            one.address
+        );
+    }
 }
 
 /// As people meant it.
@@ -474,4 +575,39 @@ fn tidy(mut connection: Connection) -> Connection {
     };
     connection.prefix = format!("{prefix}{slash}");
     connection
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_test_says_when_everybody_can_read_along() {
+        let access = Access {
+            read: Some(true),
+            ..Access::default()
+        };
+        for (endpoint, starts) in [
+            ("https://nas:9000", "Connected. The bucket is readable."),
+            (
+                "HTTP://nas:9000",
+                "Connected, without encryption. The bucket is readable.",
+            ),
+        ] {
+            let nas = Connection {
+                id: String::new(),
+                name: "NAS".into(),
+                endpoint: Some(endpoint.into()),
+                region: String::new(),
+                bucket: "b".into(),
+                prefix: String::new(),
+                sign_in: SignIn::Environment,
+                addressing: Default::default(),
+                trust: Default::default(),
+                accepted: Vec::new(),
+                proxy: Proxy::default(),
+            };
+            assert_eq!(describe(access, &nas), starts);
+        }
+    }
 }

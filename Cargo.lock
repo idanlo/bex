@@ -737,6 +737,7 @@ dependencies = [
  "quick-xml 0.43.0",
  "rustix",
  "schannel",
+ "security-framework",
  "serde_json",
  "sha2",
  "tempfile",
@@ -5463,7 +5464,7 @@ dependencies = [
 
 [[package]]
 name = "schannel"
-version = "0.1.31+bex.4"
+version = "0.1.31+bex.5"
 
 [[package]]
 name = "schemars"
