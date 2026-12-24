@@ -4,7 +4,8 @@
 #   tools/vm/lane acquire [--owner NAME] [--wait SECONDS] [--lane N]   prints: LANE=<n> VM=<id> NAME=<vm name>
 #   tools/vm/lane release <n> [--owner NAME]   refuses a lane that NAME does not hold, and without --owner a lane
 #                                              that was acquired from another checkout
-#   tools/vm/lane touch <n>        keep a lock alive past 15 minutes
+#   tools/vm/lane touch <n> [--owner NAME]     keep a lock alive past 15 minutes; refuses a lane that
+#                                              has meanwhile gone to somebody else
 #   tools/vm/lane status
 #
 # --lane N waits for that one VM: for work that needs something installed on only one of them.
@@ -113,9 +114,26 @@ case "$cmd" in
     echo "released $n (was held by $holder)"
     ;;
   touch)
-    [ $# -eq 1 ] || die "usage: lane touch <n>"
-    [ -d "$ROOT/$1.lock" ] || die "lane $1 is not held"
-    touch "$ROOT/$1.lock"
+    # A lock that ran out may already be somebody else's. Keeping theirs alive would leave the
+    # caller working in a VM it no longer holds, so the same checks as for a release apply.
+    n="${1:-}"; [ -n "$n" ] || die "usage: lane touch <n> [--owner NAME]"
+    shift; owner=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --owner) owner="${2:-}"; shift 2 ;;
+        *) die "usage: lane touch <n> [--owner NAME]" ;;
+      esac
+    done
+    lock="$ROOT/$n.lock"
+    [ -d "$lock" ] || die "lane $n is not held. You hold NO lane: stop using the VM and acquire again."
+    holder="$(cat "$lock/owner" 2>/dev/null || echo '?')"
+    if [ -n "$owner" ]; then
+      [ "$owner" = "$holder" ] || die "lane $n is held by $holder, not by $owner. Your lock ran out and was taken over: stop using the VM now and acquire again."
+    elif [ -f "$lock/where" ] && [ "$(cat "$lock/where")" != "$(whereami)" ]; then
+      die "lane $n is held by $holder, who took it from $(cat "$lock/where"). Your lock ran out and was taken over: stop using the VM now and acquire again."
+    fi
+    touch "$lock"
+    echo "lane $n kept for another $((STALE_SECONDS / 60)) minutes (held by $holder)"
     ;;
   status)
     while IFS=$'\t' read -r n id name; do
