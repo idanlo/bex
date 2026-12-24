@@ -4,8 +4,8 @@ use bex_core::{Location, entry::Entry, job::Cancel};
 use bex_platform::Format;
 use bex_s3::{Action, Details, Restore, Totals};
 use bex_ui::{
-    ActiveTheme as _, Button, ControlExt as _, Label, TooltipExt as _, TooltipPlacement,
-    TypeExt as _, metrics,
+    ActiveTheme as _, Button, ControlExt as _, FocusExt as _, Label, TooltipExt as _,
+    TooltipPlacement, TypeExt as _, metrics,
 };
 use bex_workbench::{Dialog, show_dialog};
 use futures::{StreamExt as _, channel::mpsc::unbounded};
@@ -300,7 +300,7 @@ impl Render for Properties {
         let kept = self.render_kept(cx);
         let theme = cx.theme();
         let colors = theme.colors;
-        let line = |index: usize, name: &'static str, value: SharedString| -> Div {
+        let line = |index: usize, name: &'static str, value: SharedString, stop| -> Div {
             div()
                 .flex()
                 .gap(metrics::SPACE_M)
@@ -315,21 +315,27 @@ impl Render for Properties {
                     div()
                         .control(format!("s3.property:{index}"), Role::Label, value.clone())
                         .aria_description(name)
+                        .when_some(stop, |value, stop: &FocusHandle| {
+                            value
+                                .track_focus(stop)
+                                .rounded(metrics::CONTROL_CORNER_RADIUS)
+                                .focus_ring(&theme)
+                        })
                         .flex_1()
                         .min_w_0()
                         .child(bex_ui::Sentence::new(value)),
                 )
         };
         let folder = is_folder(&self.location);
-        let mut rows = vec![line(0, "Address", self.location.to_string().into())];
+        let mut rows = vec![line(0, "Address", self.location.to_string().into(), None)];
         rows.extend(
             self.lines
                 .iter()
                 .enumerate()
-                .map(|(index, (name, value))| line(index + 1, name, value.clone())),
+                .map(|(index, (name, value))| line(index + 1, name, value.clone(), None)),
         );
         if !folder && self.lines.is_empty() && self.problem.is_none() {
-            rows.push(line(1, "Size", "\u{2026}".into()));
+            rows.push(line(1, "Size", "\u{2026}".into(), None));
         }
         if let Some(totals) = self.counted {
             let format = places(cx).read(cx).format.clone();
@@ -343,7 +349,9 @@ impl Render for Properties {
                 ""
             };
             let text = format!("{objects}, {}{more}", format.size(totals.bytes));
-            rows.push(line(1, "Contains", text.into()));
+            // The button is gone, and the keyboard that was on it must stay in the dialog: Esc and Tab wouldn't reach it.
+            let stop = Some(&self.count_button);
+            rows.push(line(1, "Contains", text.into(), stop));
         }
         div()
             .flex()
@@ -370,5 +378,72 @@ impl Render for Properties {
                         .child(problem),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use bex_core::backend::Backends;
+    use bex_platform::Services;
+    use bex_settings::{Connections, DataFolder};
+    use gpui::{Entity, TestAppContext};
+
+    use super::*;
+
+    /// Stands for the dialog, which hears Esc only from what is in it.
+    struct Around(Entity<Properties>, Rc<Cell<usize>>);
+
+    impl Render for Around {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let heard = self.1.clone();
+            div()
+                .on_key_down(move |_, _, _| heard.set(heard.get() + 1))
+                .child(self.0.clone())
+        }
+    }
+
+    /// The button goes when the count starts. The keyboard stays in the dialog, on what was counted.
+    #[gpui::test]
+    fn the_keyboard_stays_when_the_button_goes(cx: &mut TestAppContext) {
+        let files = tempfile::tempdir().expect("a folder");
+        let store = DataFolder::at(files.path()).store::<Connections>();
+        let services = Services::fallback();
+        let setup = crate::Setup {
+            s3: bex_s3::S3::new(store.clone(), services.secrets.clone()),
+            store,
+            format: services.format,
+            backends: Backends::new(),
+        };
+        cx.update(|cx| {
+            bex_ui::Theme::init(bex_ui::ThemeChoice::Dark, cx);
+            bex_workbench::init(cx);
+            crate::init(setup, cx);
+        });
+        let heard = Rc::<Cell<usize>>::default();
+        let hears = heard.clone();
+        let (around, mut cx) = cx.add_window_view(|_, cx| {
+            let at = Location::S3 {
+                conn: bex_core::ConnId::unresolved(),
+                bucket: "reports".into(),
+                key: "2026/".into(),
+            };
+            Around(cx.new(|cx| Properties::new(at, cx)), hears)
+        });
+        let view = around.read_with(&cx, |around, _| around.0.clone());
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.focus(&view.read(cx).count_button.clone(), cx);
+        });
+        cx.simulate_keystrokes("escape");
+        assert_eq!(heard.get(), 1, "from the button");
+        view.update(&mut cx, |view, cx| {
+            view.counted = Some(Totals::default());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        assert_eq!(heard.get(), 2, "from what was counted");
     }
 }

@@ -470,11 +470,20 @@ fn program() -> String {
     }
 }
 
-/// Windows 11 still calls itself 10.0. Its first build tells the two apart.
+/// They all call themselves 10.0. The build tells them apart, but a Windows Server has the number of a Windows 10 or 11 of
+/// its time. For one whose number isn't here "Server" has to do, and the edition is behind it.
 #[cfg(any(windows, test))]
-pub(crate) fn windows_name(build: u32) -> String {
-    let name = if build >= 22000 { 11 } else { 10 };
-    format!("Windows {name} build {build}")
+pub(crate) fn windows_name(build: u32, is_server: bool) -> String {
+    let name = match (is_server, build) {
+        (true, 14393) => "Windows Server 2016",
+        (true, 17763) => "Windows Server 2019",
+        (true, 20348) => "Windows Server 2022",
+        (true, 26100) => "Windows Server 2025",
+        (true, _) => "Windows Server",
+        (false, 22000..) => "Windows 11",
+        (false, _) => "Windows 10",
+    };
+    format!("{name} build {build}")
 }
 
 #[cfg(windows)]
@@ -778,10 +787,19 @@ mod tests {
 
     #[test]
     fn windows_is_called_what_people_call_it() {
-        assert_eq!(windows_name(19045), "Windows 10 build 19045");
-        assert_eq!(windows_name(21999), "Windows 10 build 21999");
-        assert_eq!(windows_name(22000), "Windows 11 build 22000");
-        assert_eq!(windows_name(26100), "Windows 11 build 26100");
+        for (build, client, server) in [
+            (14393, "Windows 10", "Windows Server 2016"),
+            (17763, "Windows 10", "Windows Server 2019"),
+            (19045, "Windows 10", "Windows Server"),
+            (20348, "Windows 10", "Windows Server 2022"),
+            (21999, "Windows 10", "Windows Server"),
+            (22000, "Windows 11", "Windows Server"),
+            (26100, "Windows 11", "Windows Server 2025"),
+        ] {
+            let name = |is_server| windows_name(build, is_server);
+            assert_eq!(name(false), format!("{client} build {build}"));
+            assert_eq!(name(true), format!("{server} build {build}"));
+        }
     }
 
     fn refused() -> Evidence {

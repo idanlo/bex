@@ -681,6 +681,32 @@ fn refuse_ends_what_is_open() {
     assert_eq!(server.requests(), asked);
 }
 
+/// At the switch, and not only when somebody uses it the next time. What Windows or a file trusts has nothing to do with it.
+#[test]
+fn who_refuses_can_end_it_at_once() {
+    let server = Server::new("self");
+    let bex = Bex::new(&server);
+    let id = bex.saved().conn_id();
+    assert_eq!(bex.s3.end_accepted(), [], "nothing is open yet");
+    bex.list("nas").unwrap();
+    bex.set(UnknownCertificate::Refuse);
+    assert_eq!(bex.s3.end_accepted(), [id]);
+    assert_eq!(bex.s3.end_accepted(), []);
+    let (asked, saved) = (server.requests(), bex.saved());
+    bex.list("nas").unwrap_err();
+    assert_eq!(server.requests(), asked);
+    assert_eq!(
+        bex.saved(),
+        saved,
+        "it counts again when that is changed back"
+    );
+    // Without a certificate that somebody trusted there is nothing to end.
+    let store = &bex.store;
+    store.update(|all| all.connections[0].accepted.clear());
+    bex.list("nas").unwrap_err();
+    assert_eq!(bex.s3.end_accepted(), []);
+}
+
 /// Many connections at once are one decision.
 #[test]
 fn all_at_once() {

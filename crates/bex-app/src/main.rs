@@ -270,6 +270,7 @@ fn apply_variables(cx: &mut App) {
                     "side" => (shell.side_tabs, shell.tabs_collapsed) = (true, false),
                     "collapsed" => (shell.side_tabs, shell.tabs_collapsed) = (true, true),
                     "preview" => shell.preview = true,
+                    "no-preview" => shell.preview = false,
                     other => log::warn!("BEX_LAYOUT: {other:?} is not known"),
                 }
             }
