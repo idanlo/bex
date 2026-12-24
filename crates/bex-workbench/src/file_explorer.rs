@@ -13,6 +13,7 @@ pub(crate) fn init(cx: &mut App) {
     register_command(
         Command::new("explorer.open", "Open in File Explorer", OpenInFileExplorer)
             .icon(IconName::Folder)
+            // Not `.open`: that is Settings in the same menu. Two items with one id share a press, and it is lost.
             .automation_id("commands.fileexplorer"),
         cx,
     );

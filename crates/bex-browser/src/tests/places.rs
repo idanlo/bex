@@ -604,7 +604,8 @@ fn every_item_of_see_more_can_be_clicked(cx: &mut TestAppContext) {
     assert_eq!(different.len(), ids.len(), "{ids:?}");
 
     f.press("commands.more", MouseButton::Left);
-    f.press("menu.settings", MouseButton::Left);
+    // Settings.
+    f.press("menu.open", MouseButton::Left);
     assert!(!f.shows("menu"));
     let title = window.read_with(&f.cx, |workbench, cx| {
         workbench.active_tab().map(|tab| tab.title(cx).to_string())

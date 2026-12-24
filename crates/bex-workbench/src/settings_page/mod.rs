@@ -61,10 +61,7 @@ pub(crate) fn init(cx: &mut App) {
         cx,
     );
     register_command(
-        Command::new("settings.open", "Settings", OpenSettings)
-            .icon(IconName::Settings)
-            // Not `.open`, which others in the same menu have. Two items with one id share a press, and it is lost.
-            .automation_id("commands.settings"),
+        Command::new("settings.open", "Settings", OpenSettings).icon(IconName::Settings),
         cx,
     );
     register_action(

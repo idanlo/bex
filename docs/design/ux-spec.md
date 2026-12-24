@@ -938,7 +938,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | **Menus** | | | |
 | `menu` | "Context menu", or the button's name | `Menu` | Menu |
 | `menu.open`, `menu.quicklook`, `menu.extracthere`, … | The item's text | `MenuItem` | MenuItem |
-| `menu.settings`, `menu.fileexplorer` | "Settings", "Open in File Explorer" | `MenuItem` | MenuItem |
+| `menu.fileexplorer` | "Open in File Explorer" | `MenuItem` | MenuItem |
 | `menu.sub` | The name of the item it belongs to | `Menu` | Menu |
 | `menu.loading`, `menu.empty` | "Loading…", "Nothing here", in a submenu that looks its items up | `MenuItem`, disabled | MenuItem |
 | `menu.history:0` and on | A place Back or Forward leads to, counted from the oldest | `MenuItem` | MenuItem |
