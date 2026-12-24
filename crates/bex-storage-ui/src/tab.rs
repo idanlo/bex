@@ -1358,7 +1358,8 @@ impl TabItem for StorageTab {
                 group(&["files.undo", "files.redo"]),
                 group(&["storage.open", "storage.rescan_folder"]),
                 group(&["files.copy_path", "terminal.new"]),
-                group(&["files.properties", "settings.open"]),
+                group(&["files.properties"]),
+                group(&["tabs.side", "settings.open"]),
             ])
         };
         CommandBarLayout {

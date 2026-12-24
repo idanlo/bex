@@ -395,7 +395,7 @@ Enabled when:
 - **Sort:** Name · Date modified · Type · Size — Ascending · Descending — Group by ▸
 - **View:** Extra large icons · Large icons · Medium icons · List · Details · Tiles — Row height ▸ (Compact, Default, Comfortable) · Group by ▸ — File name extensions · Hidden items · Folder sizes — Preview pane (Alt+P). The first group is one choice, the third is on or off for each.
 - **Group by:** None · Name · Date modified · Type · Size.
-- **See more:** Undo move (Ctrl+Z) · Redo — Select all · Select none · Invert selection — Copy as path · Open in terminal · Show in Storage — Properties · Settings.
+- **See more:** Undo move (Ctrl+Z) · Redo — Select all · Select none · Invert selection — Copy as path · Open in terminal · Show in Storage — Properties — Put tabs on the side · Settings. The last two belong to the window and end the menu of every kind of tab: in a terminal after Find… · Select all.
 
 "Undo" names what it undoes: "Undo move", "Undo rename", "Undo delete".
 

@@ -829,9 +829,14 @@ impl TabItem for TerminalTab {
                 BarItem::labelled("terminal.clear"),
             ],
             more: Some(std::rc::Rc::new(|scope, cx| {
-                ["terminal.find", "terminal.select_all"]
-                    .iter()
-                    .filter_map(|id| Some(MenuItem::command(id, scope, cx)?.into()))
+                let group = |ids: [&str; 2]| {
+                    let items = ids.map(|id| MenuItem::command(id, scope, cx));
+                    items.into_iter().flatten().map(MenuEntry::from)
+                };
+                group(["terminal.find", "terminal.select_all"])
+                    .chain([MenuEntry::Separator])
+                    // Of the window, as in the menu of every other tab.
+                    .chain(group(["tabs.side", "settings.open"]))
                     .collect()
             })),
             end: Vec::new(),

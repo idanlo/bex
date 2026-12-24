@@ -23,7 +23,7 @@ use gpui::{
     AnyWindowHandle, App, Context, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels,
     Point, Render, SharedString, Task, WeakEntity, Window, px,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{
     commands, elsewhere, header, home,
@@ -76,6 +76,36 @@ impl Step {
             thing: None,
         }
     }
+}
+
+/// The history as [`TabItem::save_state`] keeps it: the places, and which one the tab is at. A tab that has been nowhere
+/// else needs none.
+fn saved_history(history: &[Step], current: usize) -> Value {
+    if history.len() < 2 {
+        return Value::Null;
+    }
+    let places: Vec<String> = history.iter().map(|step| step.location.to_key()).collect();
+    json!({ "history": places, "current": current })
+}
+
+/// The history of a tab that comes back. `None` when it had none, or when it is damaged or not the one of `location`:
+/// the tab then starts there with nothing to go back to.
+fn history_from(state: Option<&Value>, location: &Location) -> Option<(Vec<Step>, usize)> {
+    let state = state?;
+    let current = usize::try_from(state.get("current")?.as_u64()?).ok()?;
+    let steps: Option<Vec<Step>> = state
+        .get("history")?
+        .as_array()?
+        .iter()
+        .map(|place| {
+            Some(Step::new(
+                Location::from_key(place.as_str()?)?,
+                Kept::default(),
+            ))
+        })
+        .collect();
+    let steps = steps.filter(|steps| steps.len() <= HISTORY)?;
+    (steps.get(current)?.location == *location).then_some((steps, current))
 }
 
 /// A tab with a folder, or with Home or This PC.
@@ -175,11 +205,14 @@ impl FilesTab {
         let tab = cx.weak_entity();
         cx.defer(move |cx| Shared::add_tab(tab, cx));
         let kept = request.select.clone().map(Kept::select).unwrap_or_default();
+        let (mut history, current) = history_from(request.state.as_ref(), &location)
+            .unwrap_or_else(|| (vec![Step::new(location, Kept::default())], 0));
+        history[current].kept = kept;
         let mut tab = Self {
             workbench,
             focus_handle: cx.focus_handle().tab_index(0).tab_stop(true),
-            history: vec![Step::new(location, kept)],
-            current: 0,
+            history,
+            current,
             listing: None,
             old: None,
             slow: Slow::No,
@@ -1010,7 +1043,7 @@ impl TabItem for FilesTab {
     }
 
     fn save_state(&self, _: &App) -> Option<Value> {
-        Some(Value::Null)
+        Some(saved_history(&self.history, self.current))
     }
 
     fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {

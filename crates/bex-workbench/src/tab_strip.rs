@@ -16,16 +16,17 @@ use gpui::{
 };
 
 use crate::{
-    DropPart, MenuEntry, MenuItem, MenuOptions, OpenIn, Placement, ShellLayout, TabPosition,
+    Command, CommandScope, DropPart, MenuEntry, MenuItem, MenuOptions, OpenIn, Placement,
+    ShellLayout, TabPosition,
     actions::{
         MoveFirst, MoveLast, MoveLeft, MoveRight, MoveTabBackward, MoveTabForward, NewTab,
         ReopenTab, ShowContextMenu, ToggleTabsCollapsed,
     },
-    caption, context, keymap,
+    caption, context,
     overlay::OpenMenu,
     registry::{Registry, accept_drops},
     show_menu,
-    workbench::{Workbench, WorkbenchEvent},
+    workbench::{Pane, Workbench, WorkbenchEvent},
 };
 
 /// `+` and the chevron beside it.
@@ -201,6 +202,21 @@ impl TabStrip {
         self.workbench.update(cx, update).ok();
     }
 
+    /// The key to show beside a command: the one that works in the tab in front.
+    fn keys(&self, command: &str, cx: &App) -> Option<SharedString> {
+        let scope = CommandScope {
+            tab: Some(
+                self.workbench
+                    .upgrade()?
+                    .read(cx)
+                    .active_tab()?
+                    .boxed_clone(),
+            ),
+            ..CommandScope::default()
+        };
+        Command::find(command, cx)?.shortcut_now(&scope, cx)
+    }
+
     /// The tab that has the keyboard.
     pub(crate) fn focused_tab(&self, window: &Window) -> Option<usize> {
         let id = self.roving.focused_id(window)?;
@@ -217,7 +233,14 @@ impl TabStrip {
                 .map_or(0, |workbench| workbench.read(cx).tabs().len());
             self.frozen_width = Some(self.top_fit(count, window).tab);
         }
-        self.update_workbench(cx, |workbench, cx| workbench.close_tab(index, window, cx));
+        let holds_keyboard = self.focus_handle.contains_focused(window, cx);
+        self.update_workbench(cx, |workbench, cx| {
+            workbench.close_tab(index, window, cx);
+            // The focus ring goes with the press, and then nobody can see that the keyboard is still here.
+            if by_mouse && holds_keyboard {
+                workbench.focus_pane(Pane::Content, window, cx);
+            }
+        });
     }
 
     /// Ctrl+Shift+Left and Right on a tab.
@@ -329,7 +352,7 @@ impl TabStrip {
         let side = ShellLayout::get(cx).side_tabs;
         let entries: Vec<MenuEntry> = vec![
             MenuItem::new("newtab", "New tab")
-                .shortcut(keymap::shortcut("tab.new", cx))
+                .shortcut(self.keys("tab.new", cx))
                 .icon(IconName::Add)
                 .on_choose(|window, cx| Workbench::run(&NewTab, window, cx))
                 .into(),
@@ -350,7 +373,7 @@ impl TabStrip {
                 .into(),
             MenuEntry::Separator,
             MenuItem::new("closetab", "Close tab")
-                .shortcut(keymap::shortcut("tab.close", cx))
+                .shortcut(self.keys("tab.close", cx))
                 .icon(IconName::Close)
                 .on_choose(act(Box::new(|workbench, index, window, cx| {
                     workbench.close_tab(index, window, cx);
@@ -377,7 +400,7 @@ impl TabStrip {
             .into(),
             MenuEntry::Separator,
             MenuItem::new("reopenclosedtab", "Reopen closed tab")
-                .shortcut(keymap::shortcut("tab.reopen", cx))
+                .shortcut(self.keys("tab.reopen", cx))
                 .icon(IconName::History)
                 .disabled(!workbench.has_closed_tabs(cx))
                 .on_choose(|window, cx| Workbench::run(&ReopenTab, window, cx))
@@ -521,8 +544,13 @@ impl TabStrip {
             .on_click(cx.listener(move |strip, event: &ClickEvent, window, cx| {
                 // The mouse was handled above. This is Enter, Space, or a screen reader.
                 if matches!(event, ClickEvent::Keyboard(_)) {
+                    let has_keyboard = strip.focused_tab(window) == Some(index);
                     strip.update_workbench(cx, |workbench, cx| {
-                        workbench.activate_tab(index, window, cx);
+                        if has_keyboard {
+                            workbench.activate_focused_tab(index, window, cx);
+                        } else {
+                            workbench.activate_tab(index, window, cx);
+                        }
                     });
                 }
             }))
@@ -581,7 +609,7 @@ impl TabStrip {
             .child(Icon::new(IconName::Close))
             .tooltip_text(
                 id,
-                match keymap::shortcut("tab.close", cx) {
+                match self.keys("tab.close", cx) {
                     Some(keys) => format!("Close tab ({keys})"),
                     None => "Close tab".to_owned(),
                 },
@@ -616,7 +644,7 @@ impl TabStrip {
         [
             button("tabs.new", IconName::Add, "New tab")
                 .icon_size(metrics::NEW_TAB_GLYPH_SIZE)
-                .shortcut(keymap::shortcut("tab.new", cx))
+                .shortcut(self.keys("tab.new", cx))
                 .on_press(|_, window, cx| Workbench::run(&NewTab, window, cx))
                 .into_any_element(),
             button("tabs.newmenu", IconName::ChevronDown, "New tab options")
