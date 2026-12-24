@@ -1743,6 +1743,33 @@ fn a_tab_is_dragged_to_another_place(cx: &mut TestAppContext) {
     release(&mut fixture, px(3.));
     assert_eq!(fixture.titles(), ["b", "a", "c"]);
     assert_eq!(fixture.active(), 0);
+
+    // The last tab of a strip that scrolls: the strip stays where it is.
+    for _ in 0..12 {
+        fixture.keys("ctrl-t");
+    }
+    let scrolled = |fixture: &mut Fixture| {
+        fixture.workbench.read_with(&fixture.cx, |workbench, cx| {
+            workbench.parts().0.read(cx).scroll_offset()
+        })
+    };
+    let (before, last) = (scrolled(&mut fixture), fixture.center("tabs.tab:15"));
+    fixture
+        .cx
+        .simulate_mouse_down(last, MouseButton::Left, Modifiers::none());
+    fixture.settle();
+    fixture.cx.simulate_mouse_move(
+        last - point(px(70.), px(0.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    fixture.settle();
+    assert_eq!(fixture.active(), 13);
+    assert_eq!(fixture.center("tabs.tab:14").x, last.x - px(70.));
+    assert_eq!(scrolled(&mut fixture), before);
+    fixture
+        .cx
+        .simulate_mouse_up(last, MouseButton::Left, Modifiers::none());
 }
 
 #[gpui::test]

@@ -8,8 +8,8 @@ use std::time::Instant;
 use bex_ui::{ActiveTheme as _, Elevation, ElevationExt as _, metrics, motion};
 use gpui::{
     Along as _, AnyElement, Axis, Context, DispatchPhase, Div, EntityId, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Stateful, Styled as _, Window,
-    canvas, deferred, px,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Stateful,
+    Styled as _, Window, canvas, deferred, div, px,
 };
 
 use super::{TabLook, TabStrip};
@@ -222,6 +222,8 @@ impl TabStrip {
             Axis::Horizontal => tab.left(by),
             Axis::Vertical => tab.top(by),
         };
+        // Its place in the strip stays where it is. Without it the strip would get shorter with the last tab, and scroll.
+        let slot = || div().flex_none();
         let drag = self.drag.as_ref().filter(|drag| drag.tab == entity);
         if let Some((drag, held)) = drag.and_then(|drag| Some((drag, drag.held?)))
             && is_near(drag.pointer, self.scroll.bounds(), axis)
@@ -237,14 +239,14 @@ impl TabStrip {
                 .rounded(metrics::CONTROL_CORNER_RADIUS)
                 .elevation(Elevation::Flyout, &theme);
             // Above its neighbours, also those after it.
-            return deferred(tab).into_any_element();
+            return slot().child(deferred(tab)).into_any_element();
         }
         let slide = self.slides.iter().find(|slide| slide.tab == entity);
         let now = cx.background_executor().now();
         match slide.and_then(|slide| slide.rest(now)) {
             Some(rest) => {
                 window.request_animation_frame();
-                shift(tab, rest).into_any_element()
+                slot().child(shift(tab, rest)).into_any_element()
             }
             None => tab.into_any_element(),
         }
