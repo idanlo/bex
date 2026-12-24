@@ -76,7 +76,8 @@ tools/vm/lane release <n> --owner <you>    give it back, always, also after a fa
 The VMPal tools are MCP tools (`mcp__vmpal__vmpal_exec`, `_screenshot`, `_tree`, `_act`, ...); load them with ToolSearch.
 
 1. `tools/vm/lane acquire --owner <task>`. Use only the VM it gives you, and release it within minutes. Do not hold a
-   lane while you think, write code or build.
+   lane while you think, write code or build. After 15 minutes the lane goes to whoever waits: if you need longer, run
+   `tools/vm/lane touch <n> --owner <task>` before then, and if it refuses, stop using the VM at once.
 2. Start the app: `vmpal_exec` with `powershell.exe -NoProfile -ExecutionPolicy Bypass -File Z:\bex\tools\vm\run.ps1
    -Stage <stage> [-Arguments "C:\BexTest\names"] [-Env "BEX_LOG=debug"]`. It copies the build to `C:\dev\run\<stage>`,
    gives it an empty data folder, and prints the process id. `bex-cli.exe` needs no launcher: copy and run it directly.

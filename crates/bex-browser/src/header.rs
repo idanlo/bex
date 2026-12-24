@@ -130,6 +130,8 @@ pub(crate) fn header(
     div()
         .flex_none()
         .flex()
+        // Beside the preview pane the columns can be wider than the list.
+        .overflow_hidden()
         .h(theme.sizes.columnheader_height + metrics::STROKE_WIDTH)
         .pl(ROW_MARGIN)
         .pr(metrics::SCROLLBAR_LANE)

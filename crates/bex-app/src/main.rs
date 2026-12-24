@@ -5,6 +5,9 @@
 //! | Argument | |
 //! | --- | --- |
 //! | `--gallery` | Opens the control gallery of `bex-ui` instead of a window |
+//! | a path | Opens that folder, or the folder of that file, in front of the tabs from last time |
+//!
+//! When Bex runs already, it opens the window and this process ends.
 //!
 //! | Variable | |
 //! | --- | --- |
@@ -13,26 +16,39 @@
 //! | `BEX_PERF` | `1` writes the times of the start and of opening folders to the log |
 //! | `BEX_THEME` | `light` or `dark` instead of what the settings say |
 //! | `BEX_LAYOUT` | Instead of the settings, with commas between: `top` or `side`, `collapsed` for side tabs without names, `preview` for the preview pane |
+//! | `BEX_STORAGE` | A place, for tests: a tab in front shows what takes up space there |
 //!
 //! What a variable asks for holds for this run and is not saved.
 #![windows_subsystem = "windows"]
 
+#[cfg(test)]
+mod guide;
 mod look;
+mod place;
 mod services;
+mod tabs;
 
 use std::{
+    cell::OnceCell,
+    path::{Path, PathBuf},
+    rc::Rc,
     sync::{Arc, OnceLock},
     time::Duration,
 };
 
 use bex_browser::Ahead;
 use bex_core::Location;
-use bex_settings::{DataFolder, FolderViews, Store, logger, perf};
+use bex_platform::instance::{Done, Instance, Listener};
+use bex_settings::{Connections, DataFolder, FolderViews, Store, logger, perf};
 use bex_ui::{Theme, ThemeChoice, gallery::Gallery};
 use bex_workbench::{
-    SavedFiles, ShellLayout, TabRequest, WindowRequest, for_this_run, init_saved, open_window,
+    LaunchRequest, OpenIn, OverlayStack, SavedFiles, ShellLayout, for_this_run, init_addresses,
+    init_saved, open_launched, open_session,
 };
-use futures::channel::oneshot;
+use futures::{
+    StreamExt as _,
+    channel::{mpsc, oneshot},
+};
 use gpui::{
     App, AppContext as _, Application, Bounds, QuitMode, TitlebarOptions, WindowBounds,
     WindowOptions, px, size,
@@ -43,16 +59,34 @@ use crate::services::Services;
 fn main() {
     bex_platform::process::init();
     let folder = DataFolder::open();
+    let gallery = std::env::args()
+        .skip(1)
+        .any(|argument| argument == "--gallery");
+    let launch = LaunchRequest::new(
+        std::env::args_os().skip(1),
+        std::env::current_dir().ok().as_deref(),
+    );
+    // Before the log: it belongs to the Bex that runs already.
+    let listener = if gallery {
+        None
+    } else {
+        match Instance::claim(&folder.path().to_string_lossy(), &launch.to_bytes()) {
+            Instance::First(listener) => Some(listener),
+            Instance::Forwarded => return,
+            Instance::Alone => None,
+        }
+    };
     logger::init(&folder);
     perf::init(bex_platform::process::age());
     log::info!("Bex {} starting", env!("CARGO_PKG_VERSION"));
     perf::mark("main");
-    let gallery = std::env::args()
-        .skip(1)
-        .any(|argument| argument == "--gallery");
-    let services = Services::new(folder.journal());
     // The disk is asked while GPUI starts, and the main thread does not wait for either.
-    let (saved, kept) = read_saved(folder, services.clone());
+    let (journal, cache) = (folder.journal(), folder.cache());
+    let platform = bex_platform::Services::new();
+    let (ready, kept) = read_files(folder, journal, platform.clone(), launch.clone());
+    // For the end: parts of cancelled uploads are still being removed from their servers then.
+    let s3 = Rc::<OnceCell<bex_s3::S3>>::default();
+    let used = s3.clone();
 
     let application = match application() {
         Ok(application) => application,
@@ -69,85 +103,131 @@ fn main() {
             perf::mark("GPUI ready");
             Theme::init(ThemeChoice::System, cx);
             bex_workbench::init(cx);
-            look::follow(services.platform.system.clone(), cx);
+            look::follow(platform.system.clone(), cx);
             cx.spawn(async move |cx| {
                 // It is only cancelled when the thread could not start. The defaults work too.
-                let (Saved { files, views }, mut ahead) = saved.await.unwrap_or_else(|_| {
-                    let nothing = Saved {
-                        files: SavedFiles::default(),
-                        views: Store::in_memory(FolderViews::default()),
-                    };
-                    (nothing, Ahead::default())
+                let ready = ready.await;
+                let (files, services, mut ahead) = ready.unwrap_or_else(|_| {
+                    let files = Files::default();
+                    let services = Services::new(platform, files.connections.clone(), journal);
+                    (files, services, Ahead::default())
                 });
                 // Most folders have been read by now. The window then opens with its rows, and not empty.
                 let at_most = cx.background_executor().timer(FIRST_ROWS);
                 ahead.first_rows(at_most).await;
                 cx.update(|cx| {
-                    init_saved(files, cx);
+                    used.set(services.s3.clone()).ok();
+                    init_saved(files.saved, cx);
                     apply_variables(cx);
                     if gallery {
                         open_gallery(cx);
                     } else {
-                        open_workbench(services, views, ahead, cx);
+                        ahead.hand_over(cx);
+                        open_workbench(&services, files.views, &cache, launch, cx);
+                        if let Some(listener) = listener {
+                            open_for_others(listener, cx);
+                        }
                     }
                 });
             })
             .detach();
         });
     // No window is left that could freeze.
-    if let Some(saved) = kept.get() {
-        saved.files.flush();
-        saved.views.flush();
+    if let Some(files) = kept.get() {
+        files.saved.flush();
+        files.connections.flush();
+        files.views.flush();
+    }
+    bex_terminal_ui::wait_for_shells(Duration::from_secs(2));
+    if s3
+        .get()
+        .is_some_and(|s3| !s3.settle(Duration::from_secs(2)))
+    {
+        log::warn!("parts of cancelled uploads stay on their S3 servers");
     }
     log::info!("Bex is done");
     logger::flush();
 }
 
-/// What is read from the data folder at the start.
+/// The files of the data folder that are read before the first window. The defaults are kept in memory only.
 #[derive(Clone)]
-struct Saved {
-    files: SavedFiles,
+struct Files {
+    saved: SavedFiles,
+    connections: Store<Connections>,
     /// The view of each folder.
     views: Store<FolderViews>,
+}
+
+impl Default for Files {
+    fn default() -> Self {
+        Self {
+            saved: SavedFiles::default(),
+            connections: Store::in_memory(Connections::default()),
+            views: Store::in_memory(FolderViews::default()),
+        }
+    }
 }
 
 /// The window waits so long for the first rows of its folder. A slow folder shows up in a window that is there.
 const FIRST_ROWS: Duration = Duration::from_millis(20);
 
-/// Reads the settings and the state on a thread of its own, and starts reading the first folder with them. They are for
-/// the window; the other handle is for the end.
-fn read_saved(
+/// What a thread of its own makes while GPUI starts: the files, the engines, and the folder of the first tab, which is
+/// being read already.
+type Ready = (Files, Services, Ahead);
+
+/// Starts that thread. The other handle is for the end of Bex.
+fn read_files(
     folder: DataFolder,
-    services: Services,
-) -> (oneshot::Receiver<(Saved, Ahead)>, Arc<OnceLock<Saved>>) {
-    let (sender, saved) = oneshot::channel();
+    journal: PathBuf,
+    platform: bex_platform::Services,
+    launch: LaunchRequest,
+) -> (oneshot::Receiver<Ready>, Arc<OnceLock<Files>>) {
+    let (sender, ready) = oneshot::channel();
     let kept = Arc::new(OnceLock::new());
     let keep = kept.clone();
+    let read = move || Files {
+        saved: SavedFiles::read(&folder),
+        connections: folder.store(),
+        views: folder.store(),
+    };
     let spawned = std::thread::Builder::new()
         .name("bex-start".into())
         .spawn(move || {
-            let read = || Saved {
-                files: SavedFiles::read(&folder),
-                views: folder.store(),
-            };
-            let saved = keep.get_or_init(read).clone();
+            let files = keep.get_or_init(read).clone();
             perf::mark("settings read");
+            let services = Services::new(platform, files.connections.clone(), journal);
             let (ahead, find_places) = Ahead::start(
                 &services.platform,
                 &services.folders,
-                &saved.files.settings(),
-                &saved.views.get(),
-                named_places().next().as_ref(),
+                &files.saved.settings(),
+                &files.views.get(),
+                first_folder(&files.saved, &launch).as_ref(),
             );
             // Nobody waits any more when Bex could not start.
-            sender.send((saved, ahead)).ok();
+            sender.send((files, services, ahead)).ok();
             find_places();
             perf::mark("drives known");
         });
     if let Err(error) = spawned {
         log::error!("cannot read the settings: {error}");
     }
-    (saved, kept)
+    (ready, kept)
+}
+
+/// What the tab in front will show: the folder Bex is started for, or the one from last time. A wrong guess costs one
+/// listing that nobody looks at.
+fn first_folder(saved: &SavedFiles, launch: &LaunchRequest) -> Option<Location> {
+    if let Some(place) = launch.open.last() {
+        return Location::parse(place).ok();
+    }
+    if !saved.settings().reopen_tabs {
+        return None;
+    }
+    let state = saved.state();
+    let window = state.windows.last()?;
+    let tab = window.tabs.get(window.active)?;
+    let place = tab.location.as_ref()?;
+    (tab.kind == bex_browser::KIND).then(|| place.0.clone())
 }
 
 /// `BEX_THEME` and `BEX_LAYOUT`.
@@ -172,13 +252,51 @@ fn apply_variables(cx: &mut App) {
     });
 }
 
-fn open_workbench(services: Services, views: Store<FolderViews>, ahead: Ahead, cx: &mut App) {
-    bex_browser::init(services.browser(views, cx), ahead, cx);
-    let request = WindowRequest {
-        tabs: folders_to_open(cx),
-        ..WindowRequest::default()
-    };
-    let opening = open_window(request, cx);
+/// Opens a window for every further start of `bex.exe`.
+fn open_for_others(listener: Listener, cx: &mut App) {
+    let (sender, mut starts) = mpsc::unbounded::<(Vec<u8>, Done)>();
+    listener.serve(move |message, done| {
+        // The receiver is gone only when Bex is closing. The other one then opens its own window.
+        sender.unbounded_send((message, done)).ok();
+    });
+    cx.spawn(async move |cx| {
+        while let Some((message, done)) = starts.next().await {
+            let launch = LaunchRequest::from_bytes(&message).unwrap_or_default();
+            cx.update(|cx| open_launched(launch, cx)).await;
+            done.done();
+        }
+    })
+    .detach();
+}
+
+/// Starts every part of the window and connects them. The order matters: see each line.
+fn init_features(services: &Services, views: Store<FolderViews>, cache: &Path, cx: &mut App) {
+    init_addresses(
+        services.backends.clone(),
+        services.platform.places.clone(),
+        cx,
+    );
+    // Before the Files tab: where both have a command, that tab's own is the better one, and the last one counts.
+    bex_ops_ui::init(&services.platform, &services.operations, cx);
+    init_previews(services, cx);
+    bex_browser::init(services.browser(views, cx), cx);
+    bex_browser::set_operations_ui(|job, window, cx| bex_ops_ui::follow(job, window, cx), cx);
+    bex_browser::set_quick_look(
+        |_, window, cx| bex_preview_ui::toggle_quick_look(window, cx),
+        cx,
+    );
+    tabs::init(services, cache, cx);
+}
+
+fn open_workbench(
+    services: &Services,
+    views: Store<FolderViews>,
+    cache: &Path,
+    launch: LaunchRequest,
+    cx: &mut App,
+) {
+    init_features(services, views, cache, cx);
+    let opening = open_session(launch, cx);
     cx.spawn(async move |cx| {
         let window = match opening.await {
             Ok(window) => window,
@@ -191,33 +309,32 @@ fn open_workbench(services: Services, views: Store<FolderViews>, ahead: Ahead, c
         perf::mark("window created");
         // GPUI shows a window only after its first frame, so this is when the person sees it.
         window
-            .update(cx, |_, window, _| {
+            .update(cx, |_, window, cx| {
                 window.on_next_frame(|_, _| perf::mark("first frame"));
+                let storage = std::env::var("BEX_STORAGE").unwrap_or_default();
+                if let Ok(place) = Location::parse(&storage) {
+                    bex_storage_ui::show(place, OpenIn::NewTab, window, cx);
+                }
             })
             .ok();
     })
     .detach();
 }
 
-/// The folders named on the command line.
-fn named_places() -> impl Iterator<Item = Location> {
-    std::env::args()
-        .skip(1)
-        .filter(|argument| !argument.starts_with("--"))
-        .filter_map(|argument| match Location::parse(&argument) {
-            Ok(location) => Some(location),
-            Err(error) => {
-                log::warn!("{argument:?} is not a place: {error:?}");
-                None
-            }
-        })
-}
-
-/// A tab for each folder named on the command line. None: the window opens with the default tab.
-fn folders_to_open(cx: &App) -> Vec<TabRequest> {
-    named_places()
-        .filter_map(|location| TabRequest::for_location(&location, cx))
-        .collect()
+/// The preview pane and Quick Look, and what the Files tab has next to the selected file, to load that ahead.
+fn init_previews(services: &Services, cx: &mut App) {
+    let environment = bex_preview_ui::Environment {
+        backends: services.backends.clone(),
+        services: services.platform.clone(),
+    };
+    bex_preview_ui::init(environment, cx);
+    bex_preview_ui::provide_neighbours(
+        |tab, offset, cx| {
+            let tab = tab.view().downcast::<bex_browser::FilesTab>().ok()?;
+            tab.read(cx).neighbour(offset)
+        },
+        cx,
+    );
 }
 
 fn open_gallery(cx: &mut App) {
@@ -230,8 +347,12 @@ fn open_gallery(cx: &mut App) {
         }),
         ..WindowOptions::default()
     };
-    cx.open_window(options, |window, cx| cx.new(|cx| Gallery::new(window, cx)))
-        .detach();
+    cx.open_window(options, |window, cx| {
+        // Its menus open in there, as in the real window.
+        let overlays = OverlayStack::of(window, cx);
+        cx.new(|cx| Gallery::new(window, cx).overlays(overlays))
+    })
+    .detach();
 }
 
 #[cfg(windows)]

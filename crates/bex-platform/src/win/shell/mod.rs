@@ -36,7 +36,6 @@ use crate::{
     pool::{Answer, Pool, Turn},
 };
 use apartment::on_own_thread;
-use events::Topic;
 use icons::IconCache;
 
 /// `bex-shell`. There is one, as there is one shell. An icon that takes longer than this comes from code that hangs.
@@ -89,13 +88,6 @@ fn ask<T: 'static>(
 fn act<T: 'static>(reply: Reply<T>, action: impl FnOnce() -> Result<T> + Send + 'static) {
     let answer = Answer::new(reply);
     on_own_thread("bex-open", move |_| answer.send(action()));
-}
-
-/// Calls back when drives come or go.
-pub fn on_drives_changed(changed: Changed) -> Registration {
-    let registration = events::listen(Topic::Drives, changed);
-    THREAD.post(Turn::Last, || {}); // starts the thread, which then listens
-    registration
 }
 
 /// Icons from the system image list.
@@ -188,9 +180,18 @@ impl Shell for WindowsShell {
         act(reply, move || launch::reveal(&path));
     }
 
-    /// `FastOps::who_uses` asks the Restart Manager.
-    fn who_uses(&self, _: Vec<LocalPath>, reply: Reply<Vec<String>>) {
-        reply(Err(bex_core::Error::unsupported()));
+    fn who_uses(&self, files: Vec<LocalPath>, reply: Reply<Vec<String>>) {
+        act(reply, move || {
+            let mut programs = Vec::new();
+            for file in &files {
+                for program in crate::FastOps::used_by(&super::file_ops::WindowsFileOps, file) {
+                    if !programs.contains(&program) {
+                        programs.push(program);
+                    }
+                }
+            }
+            Ok(programs)
+        });
     }
 
     fn prepare_menu(&self, target: MenuTarget) {
@@ -213,7 +214,7 @@ impl Shell for WindowsShell {
     }
 
     fn on_types_changed(&self, changed: Changed) -> Result<Registration> {
-        let registration = events::listen(Topic::Types, changed);
+        let registration = events::listen(changed);
         THREAD.post(Turn::Last, || {}); // starts the thread, which then listens
         Ok(registration)
     }

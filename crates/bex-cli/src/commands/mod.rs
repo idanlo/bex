@@ -5,6 +5,7 @@ mod drag;
 mod events;
 mod extract;
 mod files;
+mod find;
 mod format;
 mod icon;
 mod list;
@@ -12,11 +13,18 @@ mod ls;
 mod menu;
 mod open;
 mod places;
+mod preview;
+mod preview_doc;
+mod preview_hold;
+mod preview_pptx;
 mod read;
+mod s3;
+mod scan;
 mod secret;
 mod sortcheck;
 mod stat;
 mod sys;
+mod term;
 mod thumb;
 mod typename;
 mod watch;
@@ -29,6 +37,9 @@ pub const COMMANDS: &[Command] = &[
     list::COMMAND,
     stat::COMMAND,
     places::COMMAND,
+    scan::COMMAND,
+    scan::TREEMAP,
+    find::COMMAND,
     sortcheck::COMMAND,
     format::COMMAND,
     sys::COMMAND,
@@ -39,7 +50,6 @@ pub const COMMANDS: &[Command] = &[
     open::OPEN,
     open::PROPS,
     open::NEW_ITEMS,
-    open::EVENTS,
     watch::COMMAND,
     events::COMMAND,
     clip::COMMAND,
@@ -57,6 +67,12 @@ pub const COMMANDS: &[Command] = &[
     read::COMMAND,
     extract::COMMAND,
     zip::COMMAND,
+    s3::COMMAND,
+    preview::COMMAND,
+    preview_hold::COMMAND,
+    preview_doc::COMMAND,
+    preview_pptx::COMMAND,
+    term::COMMAND,
 ];
 
 /// Milliseconds with one decimal more than anyone needs.

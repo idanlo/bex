@@ -1,0 +1,271 @@
+//! What S3 knows about one object or folder.
+
+use bex_core::{Location, entry::Entry, job::Cancel};
+use bex_platform::Format;
+use bex_s3::{Action, Details, Restore, Totals};
+use bex_ui::{ActiveTheme as _, Button, ControlExt as _, TypeExt as _, metrics};
+use bex_workbench::{Dialog, show_dialog};
+use futures::{StreamExt as _, channel::mpsc::unbounded};
+use gpui::{
+    App, AppContext as _, Context, Div, FocusHandle, IntoElement, ParentElement as _, Pixels,
+    Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
+    prelude::FluentBuilder as _, px,
+};
+
+use crate::{
+    state::{on_thread, places},
+    trouble,
+};
+
+const WIDTH: Pixels = px(440.);
+const LABEL_WIDTH: Pixels = px(112.);
+/// More than these are for tools that are made for it.
+const MOST_METADATA: usize = 8;
+
+/// Opens the properties of an object, a folder or a bucket.
+pub fn show(location: &Location, window: &mut Window, cx: &mut App) {
+    let title = location
+        .file_name()
+        .map_or_else(|| location.title(), |name| name.display().into_owned());
+    let view = cx.new(|cx| Properties::new(location.clone(), cx));
+    let dialog = Dialog::new("s3properties", title, "Close")
+        .content(view)
+        .without_cancel();
+    show_dialog(dialog, window, cx);
+}
+
+/// A name and a value. The name is also the end of the value's automation id.
+type Line = (&'static str, SharedString);
+
+struct Properties {
+    location: Location,
+    lines: Vec<Line>,
+    problem: Option<SharedString>,
+    /// What a folder holds, as far as it was counted.
+    counted: Option<Totals>,
+    counting: Option<Task<()>>,
+    /// Ends what is going on when the dialog closes.
+    cancel: Cancel,
+    count_button: FocusHandle,
+    _asking: Task<()>,
+}
+
+impl Drop for Properties {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+impl Properties {
+    fn new(location: Location, cx: &mut Context<Self>) -> Self {
+        let cancel = Cancel::new();
+        let mut asking = Task::ready(());
+        if !is_folder(&location) {
+            let places = places(cx).read(cx);
+            let (s3, format) = (places.s3.clone(), places.format.clone());
+            let (at, stop) = (location.clone(), cancel.clone());
+            let details = on_thread(move || s3.place(&at)?.details(&at, &stop));
+            let at = location.clone();
+            asking = cx.spawn(async move |view, cx| {
+                let details = details.await;
+                view.update(cx, |view, cx| {
+                    match details {
+                        Ok(details) => view.lines = lines(&details, &*format),
+                        Err(error) => {
+                            let trouble = trouble(&error, &at, Action::Read, cx);
+                            view.problem =
+                                Some(trouble.map_or_else(
+                                    || error.to_string().into(),
+                                    |trouble| trouble.text,
+                                ));
+                        }
+                    }
+                    cx.notify();
+                })
+                .ok();
+            });
+        }
+        Self {
+            location,
+            lines: Vec::new(),
+            problem: None,
+            counted: None,
+            counting: None,
+            cancel,
+            count_button: cx.focus_handle().tab_index(0).tab_stop(true),
+            _asking: asking,
+        }
+    }
+
+    /// One request for each 1,000 objects, so only when somebody asks.
+    fn count(&mut self, cx: &mut Context<Self>) {
+        let s3 = places(cx).read(cx).s3.clone();
+        let (at, stop) = (self.location.clone(), self.cancel.clone());
+        let (progress, mut counted) = unbounded();
+        let counting = on_thread(move || {
+            s3.place(&at)?.totals(&at, &stop, &mut |totals| {
+                // Nobody listens any more when the dialog is closed.
+                _ = progress.unbounded_send(totals);
+            })
+        });
+        self.counted = Some(Totals::default());
+        let at = self.location.clone();
+        self.counting = Some(cx.spawn(async move |view, cx| {
+            while let Some(totals) = counted.next().await {
+                let shown = view.update(cx, |view, cx| {
+                    view.counted = Some(totals);
+                    cx.notify();
+                });
+                if shown.is_err() {
+                    return;
+                }
+            }
+            let result = counting.await;
+            view.update(cx, |view, cx| {
+                view.counting = None;
+                match result {
+                    Ok(totals) => view.counted = Some(totals),
+                    Err(error) => {
+                        let trouble = trouble(&error, &at, Action::List, cx);
+                        view.problem = trouble.map(|trouble| trouble.text);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+}
+
+fn is_folder(location: &Location) -> bool {
+    match location {
+        Location::S3 { key, .. } => key.is_empty() || key.ends_with('/'),
+        _ => false,
+    }
+}
+
+fn size(entry: &Entry, format: &dyn Format) -> String {
+    let short = format.size(entry.size);
+    let exact = format.number(entry.size);
+    if entry.size < 1024 {
+        short
+    } else {
+        format!("{short} ({exact} bytes)")
+    }
+}
+
+fn lines(details: &Details, format: &dyn Format) -> Vec<Line> {
+    let mut lines: Vec<Line> = vec![
+        ("Size", size(&details.entry, format).into()),
+        (
+            "Last modified",
+            format.date_time(details.entry.modified).into(),
+        ),
+        ("Storage class", details.storage_class.label().into()),
+    ];
+    match details.restore {
+        Restore::None if details.storage_class.is_archived() => {
+            lines.push(("Restored", "No. It can't be opened before that.".into()));
+        }
+        Restore::None => {}
+        Restore::Running => {
+            lines.push(("Restored", "It is being restored. That takes hours.".into()))
+        }
+        Restore::Until(end) => {
+            lines.push((
+                "Restored",
+                format!("Until {}", format.date_time(end)).into(),
+            ));
+        }
+    }
+    if !details.content_type.is_empty() {
+        lines.push(("Content type", details.content_type.clone().into()));
+    }
+    if !details.etag.is_empty() {
+        lines.push(("ETag", details.etag.clone().into()));
+    }
+    if details.tags > 0 {
+        lines.push(("Tags", details.tags.to_string().into()));
+    }
+    for (name, value) in details.metadata.iter().take(MOST_METADATA) {
+        lines.push(("Metadata", format!("{name}: {value}").into()));
+    }
+    lines
+}
+
+impl Render for Properties {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let colors = theme.colors;
+        let line = |index: usize, name: &'static str, value: SharedString| -> Div {
+            div()
+                .flex()
+                .gap(metrics::SPACE_M)
+                .child(
+                    div()
+                        .flex_none()
+                        .w(LABEL_WIDTH)
+                        .text_color(colors.text_fill_color_secondary)
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .control(format!("s3.property:{index}"), Role::Label, value.clone())
+                        .aria_description(name)
+                        .flex_1()
+                        .min_w_0()
+                        .child(value),
+                )
+        };
+        let folder = is_folder(&self.location);
+        let mut rows = vec![line(0, "Address", self.location.to_string().into())];
+        rows.extend(
+            self.lines
+                .iter()
+                .enumerate()
+                .map(|(index, (name, value))| line(index + 1, name, value.clone())),
+        );
+        if !folder && self.lines.is_empty() && self.problem.is_none() {
+            rows.push(line(1, "Size", "\u{2026}".into()));
+        }
+        if let Some(totals) = self.counted {
+            let format = places(cx).read(cx).format.clone();
+            let objects = match totals.objects {
+                1 => "1 object".into(),
+                count => format!("{} objects", format.number(count)),
+            };
+            let more = if self.counting.is_some() {
+                ", counting\u{2026}"
+            } else {
+                ""
+            };
+            let text = format!("{objects}, {}{more}", format.size(totals.bytes));
+            rows.push(line(1, "Contains", text.into()));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(metrics::SPACE_S)
+            .w(WIDTH)
+            .type_body(&theme.fonts)
+            .children(rows)
+            .when(folder && self.counted.is_none(), |view| {
+                view.child(
+                    div().flex().pl(LABEL_WIDTH + metrics::SPACE_M).child(
+                        Button::new("s3.count", "Calculate size")
+                            .track_focus(&self.count_button)
+                            .on_press(cx.listener(|view, _, _, cx| view.count(cx))),
+                    ),
+                )
+            })
+            .when_some(self.problem.clone(), |view, problem| {
+                view.child(
+                    div()
+                        .control("s3.problem", Role::Alert, problem.clone())
+                        .text_color(colors.system_fill_color_critical)
+                        .child(problem),
+                )
+            })
+    }
+}

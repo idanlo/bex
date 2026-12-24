@@ -39,7 +39,7 @@ fn wait<T: Send + 'static>(ask: impl FnOnce(Reply<T>)) -> Result<T> {
 
 fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
     let (out, clipboard) = (&mut context.out, &*context.services.clipboard);
-    let what = args.word()?;
+    let what = args.word("what to do")?;
     let start = Instant::now();
     match &*what {
         "get" => {
@@ -70,7 +70,7 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
             writeln!(out, "{} paths as text", paths.len())?;
         }
         "set-text" => {
-            let text = args.word()?;
+            let text = args.word("the text")?;
             args.done()?;
             clipboard.set_text(Owner::NONE, &text)?;
             writeln!(out, "text ({:.3} ms)", ms(start.elapsed()))?;

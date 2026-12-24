@@ -4,8 +4,9 @@
 //!
 //! # Using it
 //!
-//! `bex-app` builds one [`Services`] value and hands it to the UI as a global and to engines through their
-//! constructors. [`register_disks`] makes disks and shares available as a `Backend`. Call [`process::init`] first.
+//! `bex-app` builds one [`Services`] value and hands its parts to the engines through their constructors and to the UI
+//! through the `init` of each crate. [`register_disks`] makes disks and shares available as a `Backend`. Call
+//! [`process::init`] first.
 //!
 //! # Which calls may block
 //!
@@ -17,10 +18,10 @@
 //!   channel that a `cx.spawn` task waits on. A reply that is dropped without being called means the service went away.
 //! - **Blocks**: call it on a worker thread.
 //!
-//! # State of the Windows side
+//! # Not on Windows
 //!
-//! Services whose field in [`Services::new`] is [`Unsupported`] are interfaces waiting for their implementation: every
-//! call answers `ErrorKind::Unsupported`. `grep -n Unsupported src/lib.rs` lists them.
+//! [`Services::fallback`] works anywhere, for tests and for a look at the UI on a Mac. Dragging files, the recycle bin
+//! and the watcher have no plain version: there every call answers `ErrorKind::Unsupported`.
 
 #![warn(missing_docs)]
 
@@ -36,6 +37,7 @@ mod format;
 #[cfg(any(windows, test))]
 mod hdrop;
 mod images;
+pub mod instance;
 pub mod legacy;
 mod listing;
 #[cfg(any(windows, test))]
@@ -55,6 +57,7 @@ mod unsupported;
 mod watcher;
 #[cfg(windows)]
 mod win;
+mod window;
 mod zone;
 
 pub use clipboard::{Clipboard, FileIntent, FilesOnClipboard, paths_as_text};
@@ -73,6 +76,7 @@ pub use shell::{App, MenuChoice, MenuItem, MenuTarget, NewContent, NewItem, Open
 pub use system::{Accent, ContrastColors, Look, Rgb, System};
 pub use unsupported::Unsupported;
 pub use watcher::{WatchEvent, Watcher};
+pub use window::place_behind;
 pub use zone::ZoneMark;
 
 #[cfg(windows)]

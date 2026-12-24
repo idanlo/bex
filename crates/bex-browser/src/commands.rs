@@ -8,7 +8,7 @@ use bex_ui::IconName;
 use bex_workbench::{
     AppSettings, AppState, Availability, BarItem, BarMenu, Command, CommandBarLayout, CommandScope,
     Dialog, DialogAnswer, MenuEntry, MenuItem, MenuItemKind, OpenIn, SelectedItem, TabItem as _,
-    register_command, show_dialog,
+    Workbench, register_action, register_command, show_dialog,
 };
 use gpui::{
     App, AppContext as _, AsyncApp, Context, InteractiveElement, SharedString, Task, WeakEntity,
@@ -73,6 +73,14 @@ actions!(
         ExtractTo,
         /// Packs what is selected into a zip.
         Compress,
+        /// Copies what is selected in S3 into the folder Downloads.
+        Download,
+        /// Copies it where the person says.
+        DownloadTo,
+        /// Copies files into the S3 place on the screen, after asking which.
+        UploadFiles,
+        /// Copies a folder there.
+        UploadFolder,
         /// Windows' own context menu.
         MoreOptions,
         /// Shows or hides hidden items, everywhere.
@@ -113,6 +121,36 @@ fn in_folder(scope: &CommandScope, cx: &App) -> Availability {
 pub(crate) fn can_change(scope: &CommandScope, cx: &App) -> Availability {
     if can_add(scope, cx) == Availability::Enabled {
         has_selection(scope, cx)
+    } else {
+        Availability::Disabled
+    }
+}
+
+/// The same, where files have a path.
+fn can_change_on_disk(scope: &CommandScope, cx: &App) -> Availability {
+    if in_s3(scope, cx) {
+        Availability::Disabled
+    } else {
+        can_change(scope, cx)
+    }
+}
+
+/// The tab shows a place in S3.
+pub(crate) fn in_s3(scope: &CommandScope, cx: &App) -> bool {
+    tab_of(scope).is_some_and(|tab| matches!(tab.read(cx).place(), Location::S3 { .. }))
+}
+
+fn can_download(scope: &CommandScope, cx: &App) -> Availability {
+    if in_s3(scope, cx) {
+        has_selection(scope, cx)
+    } else {
+        Availability::Disabled
+    }
+}
+
+fn can_upload(scope: &CommandScope, cx: &App) -> Availability {
+    if in_s3(scope, cx) {
+        can_add(scope, cx)
     } else {
         Availability::Disabled
     }
@@ -193,11 +231,16 @@ fn file_commands() -> Vec<Command> {
     vec![
         Command::new("files.cut", "Cut", Cut)
             .icon(IconName::Cut)
-            .enabled(can_change),
+            .enabled(|scope: &CommandScope, cx: &App| {
+                if in_s3(scope, cx) {
+                    return Availability::DisabledBecause("S3 items can't be cut.".into());
+                }
+                can_change(scope, cx)
+            }),
         Command::new("files.copy", "Copy", Copy)
             .icon(IconName::Copy)
             .enabled(|scope: &CommandScope, cx: &App| {
-                if on_disk(scope, cx).is_enabled() {
+                if on_disk(scope, cx).is_enabled() || in_s3(scope, cx) {
                     has_selection(scope, cx)
                 } else {
                     Availability::Disabled
@@ -241,7 +284,7 @@ fn file_commands() -> Vec<Command> {
             RunAsAdministrator,
         )
         .icon(IconName::Shield)
-        .enabled(can_change),
+        .enabled(can_change_on_disk),
         Command::new("files.extract_here", "Extract here", ExtractHere)
             .icon(IconName::Extract)
             .enabled(can_extract),
@@ -256,7 +299,15 @@ fn file_commands() -> Vec<Command> {
         ),
         Command::new("files.compress", "Compress to ZIP file", Compress)
             .icon(IconName::Compress)
-            .enabled(can_change),
+            .enabled(can_change_on_disk),
+        Command::new("files.download", "Download", Download)
+            .icon(IconName::Download)
+            .enabled(can_download),
+        Command::new("files.download_to", "Download to…", DownloadTo).enabled(can_download),
+        Command::new("files.upload_files", "Upload files…", UploadFiles)
+            .icon(IconName::Upload)
+            .enabled(can_upload),
+        Command::new("files.upload_folder", "Upload folder…", UploadFolder).enabled(can_upload),
         Command::new("files.more_options", "Show more options", MoreOptions)
             .icon(IconName::OpenNew)
             .enabled(on_disk),
@@ -309,9 +360,49 @@ pub(crate) fn register(cx: &mut App) {
         Command::new("view.extensions", "File name extensions", ToggleExtensions)
             .toggled(|_, cx| Shared::of(cx).services.settings.get().show_extensions),
     ];
+    hand_on::<Cut>("files.cut", cx);
+    hand_on::<Copy>("files.copy", cx);
+    hand_on::<Paste>("files.paste", cx);
+    hand_on::<CopyPath>("files.copy_path", cx);
+    hand_on::<Delete>("files.delete", cx);
+    hand_on::<DeletePermanently>("files.delete_permanently", cx);
+    hand_on::<NewFolder>("files.new_folder", cx);
     for command in commands.into_iter().chain(file_commands()) {
+        let command = or_the_one_before(command, cx);
         register_command(command, cx);
     }
+}
+
+/// Another tab can have files too: Storage shows them. There the command counts that was registered before this crate's,
+/// because this one only knows its own lists.
+pub(crate) fn hand_on<A: gpui::Action>(id: &'static str, cx: &mut App) {
+    let Some(before) = Command::find(id, cx) else {
+        return;
+    };
+    let action = before.action().boxed_clone();
+    register_action::<A>(
+        move |_, workbench, window, cx| {
+            let tab = workbench.read(cx).active_tab().map(|tab| tab.view());
+            if tab.is_some_and(|tab| tab.downcast::<FilesTab>().is_err()) {
+                Workbench::run(&*action, window, cx);
+            }
+        },
+        cx,
+    );
+}
+
+pub(crate) fn or_the_one_before(command: Command, cx: &App) -> Command {
+    let Some(before) = Command::find(command.id, cx) else {
+        return command;
+    };
+    let own = command.clone();
+    command.enabled(move |scope: &CommandScope, cx: &App| {
+        if tab_of(scope).is_some() {
+            own.availability(scope, cx)
+        } else {
+            before.availability(scope, cx)
+        }
+    })
 }
 
 impl FilesTab {
@@ -385,6 +476,12 @@ impl FilesTab {
                 tab.extract(Into::Chosen, window, cx);
             }))
             .on_action(cx.listener(|tab, _: &Compress, window, cx| tab.compress(window, cx)))
+            .on_action(cx.listener(|tab, _: &Download, window, cx| tab.download(window, cx)))
+            .on_action(cx.listener(|tab, _: &DownloadTo, window, cx| tab.download_to(window, cx)))
+            .on_action(cx.listener(|tab, _: &UploadFiles, window, cx| tab.upload(true, window, cx)))
+            .on_action(cx.listener(|tab, _: &UploadFolder, window, cx| {
+                tab.upload(false, window, cx);
+            }))
             .on_action(cx.listener(|tab, _: &MoreOptions, window, cx| {
                 tab.show_more_options(false, window, cx);
             }))
@@ -483,7 +580,10 @@ impl FilesTab {
         cx: &mut Context<Self>,
     ) {
         let Some(path) = file.local().cloned() else {
-            return self.open_from_archive(file, how, window, cx);
+            return match file {
+                Location::S3 { .. } => self.open_from_elsewhere(file, how, window, cx),
+                _ => self.open_from_archive(file, how, window, cx),
+            };
         };
         let services = Shared::of(cx).services.clone();
         AppState::update(cx, |state| {
@@ -675,7 +775,7 @@ pub(crate) fn folders_menu(
 }
 
 /// The command bar of a folder. `extract`: there is an archive to extract.
-pub(crate) fn bar(extract: bool) -> CommandBarLayout {
+pub(crate) fn bar(extract: bool, in_s3: bool) -> CommandBarLayout {
     let menu = |id: &'static str, name: &'static str, icon: IconName, entries| {
         BarItem::Menu(BarMenu {
             automation_id: id.into(),
@@ -701,6 +801,13 @@ pub(crate) fn bar(extract: bool) -> CommandBarLayout {
         more: Some(Rc::new(more_menu)),
         end: vec![BarItem::labelled("preview.toggle")],
     };
+    if in_s3 {
+        layout.items.extend([
+            BarItem::Divider,
+            BarItem::labelled("files.upload_files"),
+            BarItem::labelled("files.download"),
+        ]);
+    }
     if extract {
         let entries = |scope: &CommandScope, cx: &App| {
             let ids = [
@@ -833,10 +940,13 @@ fn more_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
             "files.invert_selection",
             "-",
             "files.copy_path",
+            "terminal.open_here",
+            "storage.show",
             "-",
             "files.properties",
             "-",
             "tabs.side",
+            "settings.open",
         ],
         scope,
         cx,

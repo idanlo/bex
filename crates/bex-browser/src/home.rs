@@ -348,7 +348,9 @@ impl FilesTab {
         }
         let focus = self.page_focus(&all);
         let kinds: Vec<Kind> = all.iter().map(Thing::kind).collect();
-        let to = if self.page.selected.is_none() && matches!(action.to, ListStep::Down) {
+        // What is selected can be in a section that is closed now, or left out by the search.
+        let fresh = self.selected_thing(cx).is_none();
+        let to = if fresh && matches!(action.to, ListStep::Down) {
             focus
         } else {
             step(action.to, focus, &kinds, self.page.columns.max(1))
@@ -377,7 +379,7 @@ impl FilesTab {
         let all = self.things(cx);
         let names: Vec<String> = all.iter().map(|t| t.name().to_lowercase()).collect();
         let focus = (!all.is_empty()).then(|| self.page_focus(&all));
-        let fresh = self.page.selected.is_none();
+        let fresh = self.selected_thing(cx).is_none();
         let now = cx.background_executor().now();
         let found = self.typed.add(typed, now, focus, fresh, |text, start| {
             let count = names.len();

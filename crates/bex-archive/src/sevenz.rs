@@ -15,7 +15,7 @@ use sevenz_rust2::{Archive, BlockDecoder, Password};
 
 use crate::{
     contents::Contents,
-    error::{bad_password, damaged, from_decoder, into_io, unknown_method},
+    error::{damaged, from_decoder, into_io, unknown_method, wrong_password},
     format::DECODER_MEMORY,
     names::Separators,
     source::{Section, Source, Window},
@@ -51,13 +51,13 @@ pub(crate) fn read(
     let archive = match Archive::read_with_memory_limit(&mut reader, &Password::empty(), limit) {
         Err(sevenz_rust2::Error::PasswordRequired) => {
             if password.is_none() {
-                return Err(bad_password(false));
+                return Err(wrong_password());
             }
             Archive::read_with_memory_limit(&mut reader, &password_of(password), limit)
                 .map_err(convert)
                 .map_err(|e| {
-                    if crate::error::is_damaged(&e) {
-                        bad_password(true)
+                    if crate::is_damaged(&e) {
+                        wrong_password()
                     } else {
                         e
                     }
@@ -191,7 +191,7 @@ fn convert(e: sevenz_rust2::Error) -> Error {
     use sevenz_rust2::Error as E;
     match e {
         E::Io(e, _) | E::FileOpen(e, _) | E::MaybeBadPassword(e) => from_decoder(io_cause(e)),
-        E::PasswordRequired => bad_password(false),
+        E::PasswordRequired => wrong_password(),
         E::UnsupportedCompressionMethod(method) => unknown_method(method),
         E::Unsupported(what) => unknown_method(what),
         E::ExternalUnsupported => unknown_method("external headers"),

@@ -1,3 +1,43 @@
 //! S3: a small blocking client, the S3 backend, saved connections.
 //!
 //! Ownership and boundaries: see `docs/architecture.md`, section 3.
+
+mod address;
+mod aws_files;
+mod client;
+mod copy;
+mod delete;
+mod download;
+mod hub;
+mod keys;
+mod names;
+mod parts;
+mod place;
+mod problem;
+mod proxy;
+mod sign;
+#[cfg(test)]
+mod tests;
+mod time;
+mod upload;
+#[cfg(windows)]
+mod win;
+mod wire;
+mod xml;
+
+pub use address::Pasted;
+pub use hub::{Refused, S3, Tested};
+pub use place::{
+    Access, Details, Listed, OpenUpload, Place, Restore, ShareLink, StorageClass, Totals,
+};
+pub use problem::{Action, Problem};
+
+/// The name under which the secret of a connection is kept.
+fn secret_name(connection: &str) -> String {
+    format!("s3/{connection}")
+}
+
+/// The same for the password of its proxy.
+fn proxy_secret_name(connection: &str) -> String {
+    format!("s3/{connection}/proxy")
+}

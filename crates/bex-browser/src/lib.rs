@@ -3,8 +3,11 @@
 //! ```ignore
 //! bex_workbench::init(cx);
 //! let services = BrowserServices { platform, backends, dirs, ops, archives, settings, state, views };
-//! bex_browser::init(services, Ahead::default(), cx);
+//! bex_browser::init(services, cx);
 //! ```
+//!
+//! At the start of Bex, [`Ahead::start`] reads the first folder and the drives on another thread while GPUI starts, and
+//! [`Ahead::hand_over`] gives them to `init`: the first window then opens with its rows. It is optional.
 //!
 //! After that the workbench opens folders by itself: `Workbench::open_location(location, select, open_in, ..)` finds
 //! the `files` kind, and everything about the current tab is in [`bex_workbench::TabItem`].
@@ -15,6 +18,8 @@
 //! | --- | --- |
 //! | Quick Look (Space) | [`set_quick_look`] |
 //! | The operations flyout and its dialogs | [`set_operations_ui`]. Without it this crate asks and reports with plain dialogs |
+//! | More entries for the folders and drives of the navigation pane | [`set_place_menu`] |
+//! | What only the owner of S3 places knows | [`set_elsewhere`] |
 //! | The column header | `header::header` is the only place that draws it. A control reads [`FilesTab::columns`] and calls [`FilesTab::sort_by`] and [`FilesTab::set_column_width`] |
 //! | Settings and state | `AppSettings` and `AppState` of the workbench. Open folders follow them by themselves |
 //!
@@ -25,12 +30,12 @@
 //!
 //! Ownership and boundaries: see `docs/architecture.md`, section 3.
 
-mod addresses;
 mod ahead;
 mod clipboard;
 mod commands;
 mod context_menu;
 mod drops;
+mod elsewhere;
 mod extract;
 mod header;
 mod home;
@@ -54,22 +59,27 @@ mod words;
 mod work;
 
 pub use ahead::Ahead;
+pub use elsewhere::{Elsewhere, Trouble, set_elsewhere};
 pub use header::ColumnLayout;
-pub use shared::{BrowserServices, QuickLook, set_quick_look, settings_changed};
+pub use shared::{
+    BrowserServices, PlaceMenu, QuickLook, set_place_menu, set_quick_look, settings_changed,
+};
 pub use tab::{FilesTab, KIND};
 pub use work::set_operations_ui;
 
 use bex_ui::IconName;
-use bex_workbench::{NewTabEntry, TabKind, TabRequest, register_tab_kind, set_default_tab};
+use bex_workbench::{
+    NewTabEntry, TabKind, TabRequest, register_tab_kind, set_default_tab, setting_is_obeyed,
+};
 use gpui::{App, AppContext as _};
 
-/// Registers the `files` tab kind as the default tab, its commands, the sections Home, Pinned and This PC of the
-/// navigation pane, and what the address bar understands.
+/// Registers the `files` tab kind as the default tab, its commands, and the sections Home, Pinned and This PC of the
+/// navigation pane. What the address bar understands is `bex_workbench::init_addresses`.
 ///
 /// Call it once, after `bex_workbench::init`. Quick: the drives and known folders are asked for on a worker thread.
-/// `ahead` is what was read before there was an [`App`]: see [`Ahead::start`]. The default is nothing.
-pub fn init(services: BrowserServices, ahead: Ahead, cx: &mut App) {
-    shared::install(services, ahead, cx);
+/// What was read before there was an [`App`] is handed over before this: see [`Ahead`].
+pub fn init(services: BrowserServices, cx: &mut App) {
+    shared::install(services, cx);
     commands::register(cx);
     rename::register(cx);
     work::register(cx);
@@ -91,6 +101,6 @@ pub fn init(services: BrowserServices, ahead: Ahead, cx: &mut App) {
         cx,
     );
     set_default_tab(TabRequest::new(KIND), cx);
+    setting_is_obeyed("confirm_recycle", cx);
     nav::register(cx);
-    addresses::register(cx);
 }

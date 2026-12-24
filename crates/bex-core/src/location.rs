@@ -324,6 +324,9 @@ impl Location {
     /// The kind matters for S3, where a folder's key ends in `/` and an object and a folder can have the same name.
     /// `None` when there is no such place: on the pages, for names that would lead out of the folder, and for names
     /// that aren't text in S3 and archives.
+    ///
+    /// S3 allows folders without a name, as in `a//b`. In a listing they are called `/`, which no other item can be,
+    /// and that name leads to them.
     pub fn child<'a>(&self, name: impl Into<NameRef<'a>>, kind: Kind) -> Option<Location> {
         let name = name.into();
         match self {
@@ -344,7 +347,11 @@ impl Location {
                 } else {
                     "/"
                 };
-                let end = if kind.is_container() { "/" } else { "" };
+                let (name, end) = match (name, kind.is_container()) {
+                    ("/", true) => ("", "/"),
+                    (name, true) => (name, "/"),
+                    (name, false) => (name, ""),
+                };
                 Some(place(bucket.clone(), format!("{key}{below}{name}{end}")))
             }
             Self::Archive { file, inner } => {
@@ -419,14 +426,13 @@ impl Location {
                 .file_name()
                 .map(NameRef::to_name)
                 .or_else(|| path.share().map(NameRef::to_name)),
-            Self::S3 { bucket, key, .. } => {
+            Self::S3 { bucket, key, .. } if key.is_empty() => {
+                (!bucket.is_empty()).then(|| Name::from(&**bucket))
+            }
+            Self::S3 { key, .. } => {
                 let key = key.strip_suffix('/').unwrap_or(key);
-                let name = if key.is_empty() {
-                    bucket
-                } else {
-                    key.rsplit('/').next().unwrap_or(key)
-                };
-                (!name.is_empty()).then(|| Name::from(name))
+                let name = key.rsplit('/').next().filter(|name| !name.is_empty());
+                Some(Name::from(name.unwrap_or("/"))) // see `child`
             }
             Self::Archive { file, inner } => {
                 if inner.is_empty() {
@@ -813,6 +819,25 @@ mod tests {
         let odd = Name::from_utf16(&[0xD800]);
         assert_eq!(at("s3://b").child(&odd, Kind::File), None);
         assert!(at(r"C:\").child(&odd, Kind::File).is_some());
+    }
+
+    #[test]
+    fn s3_folders_without_a_name() {
+        for (above, nameless) in [("", "/"), ("docs/", "docs//"), ("docs//", "docs///")] {
+            let (above, nameless) = (s3("b", above), s3("b", nameless));
+            assert_eq!(above.child("/", Kind::Folder), Some(nameless.clone()));
+            assert_eq!(nameless.parent(), Some(above));
+            assert_eq!(nameless.file_name(), Some("/".into()));
+            assert_eq!(nameless.title(), "/");
+            assert_eq!(at(&nameless.to_string()), nameless);
+        }
+        let inside = s3("b", "docs//x.txt");
+        let folder = s3("b", "docs//");
+        assert_eq!(folder.child("x.txt", Kind::File), Some(inside.clone()));
+        assert_eq!(inside.parent(), Some(folder));
+        // No name at all is still a mistake, and on a disk there is no such folder.
+        assert_eq!(s3("b", "docs/").child("", Kind::Folder), None);
+        assert_eq!(at(r"C:\x").child("/", Kind::Folder), None);
     }
 
     #[test]

@@ -33,13 +33,6 @@ pub const NEW_ITEMS: Command = Command {
     run: new_items,
 };
 
-pub const EVENTS: Command = Command {
-    name: "events",
-    usage: "[--wait SECONDS]",
-    about: "Prints when file types or drives change, for 20 seconds or as long as --wait says.",
-    run: events,
-};
-
 fn open(context: &mut Context, mut args: Args) -> Result<(), Failure> {
     let wait = args.option::<u64>("--wait")?;
     let (admin, choose) = (args.flag("--admin"), args.flag("--choose"));
@@ -119,18 +112,5 @@ fn new_items(context: &mut Context, args: Args) -> Result<(), Failure> {
         ms(first),
         ms(again)
     )?;
-    Ok(())
-}
-
-fn events(context: &mut Context, mut args: Args) -> Result<(), Failure> {
-    let wait = args.option::<u64>("--wait")?.unwrap_or(20);
-    args.done()?;
-    let start = std::time::Instant::now();
-    let say = move |what: &'static str| -> bex_platform::Changed {
-        std::sync::Arc::new(move || println!("{:8.0} ms  {what}", ms(start.elapsed())))
-    };
-    let _types = context.services.shell.on_types_changed(say("types"))?;
-    let _drives = context.services.places.on_drives_changed(say("drives"))?;
-    std::thread::sleep(Duration::from_secs(wait));
     Ok(())
 }

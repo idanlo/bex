@@ -171,7 +171,7 @@ fn the_pointer_selects(cx: &mut TestAppContext) {
     let x = |f: &mut Fixture, index: usize| {
         f.field.read_with(&f.cx, |field, _| {
             let drawn = field.drawn.as_ref().expect("the text is drawn");
-            drawn.bounds.left() + drawn.line.x_for_index(index)
+            drawn.bounds.left() + drawn.letters.caret(index)
         })
     };
     let none = Modifiers::none();
@@ -207,7 +207,7 @@ fn long_text_scrolls_to_the_caret(cx: &mut TestAppContext) {
     let caret = |f: &mut Fixture| {
         f.field.read_with(&f.cx, |field, _| {
             let drawn = field.drawn.as_ref().expect("the text is drawn");
-            let x = drawn.line.x_for_index(field.buffer.caret()) - field.scroll;
+            let x = drawn.letters.caret(field.buffer.caret()) - field.scroll;
             (field.scroll, x, drawn.bounds.size.width)
         })
     };
@@ -302,4 +302,57 @@ fn the_menu_opens_at_the_caret_or_the_pointer(cx: &mut TestAppContext) {
         *places.borrow(),
         [(true, "alpha".to_owned()), (false, "alpha".to_owned())]
     );
+}
+
+#[gpui::test]
+fn a_new_name_starts_without_the_extension(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, |field| {
+        field.look(FieldLook::Rename).with_text("report.pdf")
+    });
+    f.field.update(&mut f.cx, |field, cx| field.select_name(cx));
+    assert_eq!(f.selected(), "report");
+    f.cx.simulate_input("invoice");
+    assert_eq!(f.text(), "invoice.pdf");
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        f.field
+            .update(&mut f.cx, |field, cx| field.select_next_part(cx));
+        seen.push(f.selected());
+    }
+    assert_eq!(seen, ["invoice", "pdf", "invoice.pdf", "invoice"]);
+}
+
+#[gpui::test]
+fn letters_a_name_cannot_have_are_refused(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, |field| {
+        field
+            .look(FieldLook::Rename)
+            .with_text("report.pdf")
+            .refusing(r#"\/:*?"<>|"#, "Not in a name")
+    });
+    f.field.update(&mut f.cx, |field, cx| field.select_name(cx));
+    f.cx.simulate_input("?");
+    assert_eq!(f.text(), "report.pdf");
+    assert_eq!(f.selected(), "report", "the key did nothing");
+    f.settle();
+    let field = f.cx.debug_bounds("field").expect("the field is drawn");
+    let note = f.cx.debug_bounds("field.error").expect("it says why");
+    assert!(note.top() >= field.bottom());
+    assert_eq!(*f.events.borrow(), []);
+
+    f.cx.simulate_input("a");
+    f.settle();
+    assert_eq!(f.text(), "a.pdf");
+    assert!(f.cx.debug_bounds("field.error").is_none());
+
+    // What is left of a paste goes in.
+    f.cx.update(|_, cx| {
+        let copied = ClipboardItem::new_string("b:c".into());
+        cx.write_clipboard(ClipboardKind::Standard, copied);
+    });
+    f.keys("ctrl-v");
+    assert_eq!(f.text(), "abc.pdf");
+    assert!(f.cx.debug_bounds("field.error").is_some());
+    f.keys("left");
+    assert!(f.cx.debug_bounds("field.error").is_none());
 }

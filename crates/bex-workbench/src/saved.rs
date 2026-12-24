@@ -9,7 +9,7 @@ use bex_settings::{Animation, DataFolder, RowHeight, Settings, State, Store, Tab
 use bex_ui::{ActiveTheme as _, Density, Theme, ThemeChoice};
 use gpui::{App, Global, px};
 
-use crate::ShellLayout;
+use crate::{ShellLayout, session};
 
 /// The person's settings (ux-spec.md, section 18).
 ///
@@ -105,6 +105,11 @@ impl SavedFiles {
         self.settings.get()
     }
 
+    /// What Bex remembered, for the same.
+    pub fn state(&self) -> Arc<State> {
+        self.state.get()
+    }
+
     /// Writes what is not on disk yet, and waits for it. For the end of Bex: a setting can be changed right before the
     /// last window closes, and then nobody waits half a second.
     pub fn flush(&self) {
@@ -134,7 +139,8 @@ pub(crate) fn init_defaults(cx: &mut App) {
     cx.observe_global::<ShellLayout>(remember_layout).detach();
 }
 
-/// Takes over the settings and the state and applies them. From now on, what a person changes is saved. Call it once,
+/// Takes over the settings and the state and applies them. From now on, what a person changes is saved, and so are the
+/// windows with their tabs, for [`crate::open_session`]. Call it once,
 /// after [`crate::init`] and before the first window, and [`SavedFiles::flush`] on a clone when Bex ends.
 pub fn init_saved(files: SavedFiles, cx: &mut App) {
     cx.set_global(AppSettings(files.settings));
@@ -152,6 +158,7 @@ pub fn init_saved(files: SavedFiles, cx: &mut App) {
             layout.tabs_width = width(state.side_tabs_width, layout.tabs_width);
         });
     });
+    session::init(cx);
 }
 
 /// Changes the theme or the [`ShellLayout`] without saving it: for the environment variables of a test, which must not

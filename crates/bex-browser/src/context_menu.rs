@@ -382,6 +382,7 @@ fn item_menu(
     let several = tab.read(cx).selection(cx).count > 1;
     let single = items.first().filter(|_| !several);
     let in_archive = matches!(tab.read(cx).place(), Location::Archive { .. });
+    let in_s3 = crate::commands::in_s3(scope, cx);
     let mut entries = Vec::new();
     if !in_archive {
         let mut row = verbs(
@@ -422,7 +423,11 @@ fn item_menu(
             separator(&mut entries);
             entries.push(pin(item, cx));
             entries.extend(command_entries(
-                &["terminal.open_here", "storage.show"],
+                if in_s3 {
+                    &["storage.show"]
+                } else {
+                    &["terminal.open_here", "storage.show"]
+                },
                 scope,
                 cx,
             ));
@@ -434,7 +439,7 @@ fn item_menu(
             if Shared::of(cx).quick_look.is_some() {
                 entries.extend(command_entries(&["files.quick_look"], scope, cx));
             }
-            if !in_archive {
+            if !in_archive && !in_s3 {
                 entries.push(open_with(tab, item));
             }
         }
@@ -456,7 +461,13 @@ fn item_menu(
         };
         entries.extend(command_entries(ids, scope, cx));
     }
-    if !in_archive {
+    if in_s3 {
+        separator(&mut entries);
+        let ids = ["files.download", "files.download_to"];
+        entries.extend(command_entries(&ids, scope, cx));
+        separator(&mut entries);
+        entries.extend(theirs(scope, cx));
+    } else if !in_archive {
         separator(&mut entries);
         entries.extend(command_entries(
             &[
@@ -471,6 +482,12 @@ fn item_menu(
         ));
     }
     entries
+}
+
+/// What the owner of S3 has for the menu of its places.
+fn theirs(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
+    let elsewhere = Shared::of(cx).elsewhere.as_ref();
+    elsewhere.map_or_else(Vec::new, |elsewhere| elsewhere.menu_entries(scope, cx))
 }
 
 fn pin(item: &SelectedItem, cx: &App) -> MenuEntry {
@@ -564,6 +581,18 @@ fn empty_space_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
     if in_archive {
         entries.extend(command_entries(&["files.extract_all"], scope, cx));
     }
+    if crate::commands::in_s3(scope, cx) {
+        let ids = [
+            "files.upload_files",
+            "files.upload_folder",
+            "-",
+            "storage.show",
+        ];
+        entries.extend(command_entries(&ids, scope, cx));
+        separator(&mut entries);
+        entries.extend(theirs(scope, cx));
+        return entries;
+    }
     entries.extend(command_entries(
         &[
             "terminal.open_here",
@@ -586,7 +615,8 @@ pub(crate) fn new_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
     let Some(tab) = scope.tab_as::<FilesTab>() else {
         return entries;
     };
-    if tab.read(cx).writable().is_none() {
+    // Windows' templates are files on this PC, for folders on it.
+    if tab.read(cx).writable().and_then(Location::local).is_none() {
         return entries;
     }
     separator(&mut entries);

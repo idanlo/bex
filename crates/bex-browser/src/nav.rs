@@ -274,7 +274,7 @@ impl NavSection for Section {
                 })
                 .into(),
         );
-        if let Location::Local(path) = location {
+        if let Location::Local(path) = &location {
             let copied = path.clone();
             entries.push(
                 MenuItem::new("copypath", "Copy as path")
@@ -284,6 +284,15 @@ impl NavSection for Section {
                     })
                     .into(),
             );
+        }
+        if let Some(more) = &Shared::of(cx).place_menu {
+            let more = more(&location);
+            if !more.is_empty() {
+                entries.push(MenuEntry::Separator);
+                entries.extend(more);
+            }
+        }
+        if let Location::Local(path) = location {
             entries.push(MenuEntry::Separator);
             entries.push(
                 MenuItem::new("properties", "Properties")

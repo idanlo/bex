@@ -17,6 +17,8 @@ use bex_core::{
     error::{Error, ErrorKind},
 };
 use bex_platform::{Services, register_disks};
+use bex_s3::S3;
+use bex_settings::{Connections, Store};
 use commands::COMMANDS;
 
 /// What a command gets to work with.
@@ -24,8 +26,18 @@ struct Context {
     services: Services,
     backends: Backends,
     archives: Archives,
+    /// The saved S3 connections.
+    s3: S3,
+    connections: Store<Connections>,
     /// Buffered. Flushed when the command ends.
     out: BufWriter<io::Stdout>,
+}
+
+impl Context {
+    /// Writes changed settings to the disk. Commands that change them call it.
+    fn settle(&self) {
+        self.connections.flush();
+    }
 }
 
 /// A subcommand.
@@ -61,6 +73,13 @@ impl From<io::Error> for Failure {
 }
 
 fn main() -> ExitCode {
+    let code = run();
+    bex_preview::pdf::end_process_after_use(code);
+    ExitCode::from(code)
+}
+
+/// Runs the command that the arguments name and returns the exit code. Everything is closed when it returns.
+fn run() -> u8 {
     bex_platform::process::init();
     let folder = bex_settings::DataFolder::open();
     bex_settings::logger::init(&folder);
@@ -76,14 +95,18 @@ fn main() -> ExitCode {
     };
     let backends = Backends::new();
     register_disks(&backends);
-    let services = Services::new();
+    let (services, connections) = (Services::new(), folder.store::<Connections>());
     let archives = Archives::new(services.places.clone());
     archives.register(&backends);
+    let s3 = S3::new(connections.clone(), services.secrets.clone());
+    s3.register(&backends);
     let out = BufWriter::with_capacity(64 * 1024, io::stdout());
     let mut context = Context {
         services,
         backends,
         archives,
+        s3,
+        connections,
         out,
     };
     let time = bex_settings::perf::span(command.name);
@@ -92,32 +115,32 @@ fn main() -> ExitCode {
     time.end();
     bex_settings::logger::flush();
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(Failure::Usage(problem)) => {
             eprintln!("{problem}\n\nbex-cli {} {}", command.name, command.usage);
-            ExitCode::from(2)
+            2
         }
         Err(Failure::Error(e)) => {
             let _ = context.out.flush();
             eprintln!("error: {e}");
             // Lets a script tell "not there" from everything else.
-            ExitCode::from(if e.kind() == ErrorKind::NotFound {
+            if e.kind() == ErrorKind::NotFound {
                 3
             } else {
                 1
-            })
+            }
         }
         Err(Failure::Output(e)) => {
             // Whoever reads had enough. That is no reason to complain.
             if e.kind() != io::ErrorKind::BrokenPipe {
                 eprintln!("error: can't write the output: {e}");
             }
-            ExitCode::from(1)
+            1
         }
     }
 }
 
-fn help(unknown: bool) -> ExitCode {
+fn help(unknown: bool) -> u8 {
     println!(
         "Runs Bex's engines from the command line. BEX_LOG=debug and BEX_PERF=1 write to the log.\n"
     );
@@ -128,5 +151,5 @@ fn help(unknown: bool) -> ExitCode {
             .lines()
             .for_each(|line| println!("    {line}"));
     }
-    ExitCode::from(if unknown { 2 } else { 0 })
+    if unknown { 2 } else { 0 }
 }

@@ -79,7 +79,6 @@ pub trait System: Send + Sync {
         Duration::from_millis(500) // Windows' own, unless somebody changed it
     }
 
-    /// Calls back when anything in [`Look`] or [`battery_saver`](Self::battery_saver) changes. Blocks: the first call
-    /// loads a part of Windows. Today the energy saver and contrast themes are not noticed on their own.
+    /// Calls back when anything in [`Look`] or [`battery_saver`](Self::battery_saver) changes. Returns at once.
     fn on_change(&self, changed: Changed) -> Result<Registration>;
 }

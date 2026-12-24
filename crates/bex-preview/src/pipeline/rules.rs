@@ -1,0 +1,153 @@
+//! When things happen, and how much is kept. Numbers to tune, all in one place.
+
+use std::time::Duration;
+
+use crate::api::{FileKind, Reach};
+
+/// The timing and the limits of a [`Session`](super::Session). [`Rules::default`] is what Bex uses.
+///
+/// Windows repeats a held key every 33 ms at most.
+#[derive(Clone, Debug)]
+pub struct Rules {
+    /// A selection this long after the one before is loaded in full at once: a single key press gets its preview
+    /// without waiting.
+    pub at_once_after: Duration,
+    /// Otherwise the full tier waits until the selection has rested for this long.
+    pub rest: Duration,
+    /// The same for loads that cost [`Heavy`](crate::Cost::Heavy).
+    pub heavy_rest: Duration,
+    /// Rest before neighbours are loaded ahead.
+    pub prefetch_rest: Duration,
+    /// Rest after the last change of the preview's size, before pictures are decoded again for it.
+    pub resize_rest: Duration,
+    /// A neighbour that is still loading when it is selected gets this long. Then a worker of the foreground begins too,
+    /// and the first one to finish wins: the other works behind everything else on the machine, or its decoder hangs.
+    pub ahead_patience: Duration,
+    /// Quiet after the last change of the shown file, before it is loaded again.
+    pub reload_rest: Duration,
+    /// A file that never comes to rest, such as a log that is being written, is loaded again this often. Less often if
+    /// loading takes long: never more than a fifth of the time is spent on it.
+    pub reload_most: Duration,
+    /// A load that has not ended after this long is given up for a newer version of the file.
+    pub reload_patience: Duration,
+    /// How long the previous preview stays while the next one loads, counted from when it may begin.
+    pub hold_previous: Duration,
+    /// When a preview that is still loading may say so. Counted like `hold_previous`.
+    pub spinner: Duration,
+    /// How long a decoder may take to react to being cancelled before its thread is given up.
+    pub stuck: Duration,
+    /// How many given-up threads there may be at once. When there are more, files are reported as taking too long.
+    pub most_stuck: usize,
+    /// Threads end, and the cache shrinks, this long after the last selection.
+    pub idle: Duration,
+    /// What colouring code needs is given back after this long without any: up to 100 MB, for TypeScript.
+    pub idle_grammars: Duration,
+    /// Bytes of finished previews that are kept for coming back to.
+    pub cache: usize,
+    /// The same after `idle`.
+    pub idle_cache: usize,
+    /// How many finished previews are kept, however small they are.
+    pub kept: usize,
+    /// Bytes of small pictures that are kept, besides.
+    pub thumbnails: usize,
+    /// Documents open at the same time, the one on screen included: PDFs, slides, spreadsheets.
+    pub documents: usize,
+    /// Bytes of drawn pages of one document.
+    pub pages: usize,
+    /// The largest file on a disk that is read whole without asking. A setting: "Largest file to preview".
+    pub largest_local: u64,
+    /// The same on a network share.
+    pub largest_share: u64,
+    /// The same on S3 and other servers.
+    pub largest_remote: u64,
+    /// Whether neighbours are loaded ahead at all. Off while Windows saves energy.
+    pub prefetch: bool,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        let ms = Duration::from_millis;
+        Self {
+            at_once_after: ms(200),
+            rest: ms(80),
+            heavy_rest: ms(250),
+            prefetch_rest: ms(120),
+            resize_rest: ms(120),
+            ahead_patience: ms(150),
+            reload_rest: ms(200),
+            reload_most: ms(1000),
+            reload_patience: ms(10_000),
+            hold_previous: ms(100),
+            spinner: ms(400),
+            stuck: ms(2000),
+            most_stuck: 2,
+            idle: ms(30_000),
+            idle_grammars: ms(10_000),
+            cache: 96 << 20,
+            idle_cache: 24 << 20,
+            kept: 500,
+            thumbnails: 16 << 20,
+            documents: 2,
+            pages: 48 << 20,
+            largest_local: 100 << 20,
+            largest_share: 64 << 20,
+            largest_remote: 8 << 20,
+            prefetch: true,
+        }
+    }
+}
+
+impl Rules {
+    /// The largest file of this kind that is loaded without asking.
+    pub fn largest(&self, kind: FileKind, reach: Reach) -> u64 {
+        use FileKind::*;
+        match kind {
+            // Of these only parts are read, however large they are.
+            Text | Code | Json | Xml | Log | Csv | Tsv | Unknown | AsText | AsHex | Zip
+            | SevenZ | Tar | CompressedTar | Rar | Iso | Cabinet | Folder | Program | Shortcut
+            | InternetShortcut | Video | Audio | LegacyOffice | Metafile => u64::MAX,
+            _ => match reach {
+                Reach::Local => self.largest_local,
+                Reach::Share => self.largest_share.min(self.largest_local),
+                Reach::Remote | Reach::CloudPlaceholder => {
+                    self.largest_remote.min(self.largest_local)
+                }
+            },
+        }
+    }
+}
+
+/// The items to load ahead when the selection is at `at` of `count`: the next two in the direction it came from, then
+/// one behind. Pass them to [`Session::show`](super::Session::show) in this order.
+pub fn nearby(at: usize, came_from: Option<usize>, count: usize) -> impl Iterator<Item = usize> {
+    let back = came_from.is_some_and(|from| from > at);
+    let step = move |n: isize| at.checked_add_signed(if back { -n } else { n });
+    [step(1), step(2), step(-1)]
+        .into_iter()
+        .flatten()
+        .filter(move |i| *i < count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ahead_and_behind() {
+        let list = |at, from, count| nearby(at, from, count).collect::<Vec<_>>();
+        assert_eq!(list(5, Some(4), 10), [6, 7, 4]);
+        assert_eq!(list(5, Some(6), 10), [4, 3, 6]);
+        assert_eq!(list(5, None, 10), [6, 7, 4]);
+        assert_eq!(list(0, Some(1), 10), [1]);
+        assert_eq!(list(9, Some(8), 10), [8]);
+        assert_eq!(list(0, None, 1), [0usize; 0]);
+    }
+
+    #[test]
+    fn limits() {
+        let rules = Rules::default();
+        assert_eq!(rules.largest(FileKind::Log, Reach::Remote), u64::MAX);
+        assert_eq!(rules.largest(FileKind::Jpeg, Reach::Remote), 8 << 20);
+        assert_eq!(rules.largest(FileKind::Pdf, Reach::Local), 100 << 20);
+    }
+}

@@ -58,6 +58,7 @@ fn run(context: &mut Context, args: Args) -> Result<(), Failure> {
     writeln!(out, "animations    {}", look.animations)?;
     writeln!(out, "transparency  {}", look.transparency)?;
     writeln!(out, "text scale    {}", look.text_scale)?;
+    writeln!(out, "caret blink   {:?}", look.caret_blink)?;
     writeln!(out, "energy saver  {}", system.battery_saver())?;
     writeln!(
         out,

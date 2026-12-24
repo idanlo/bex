@@ -325,15 +325,14 @@ impl Places {
     }
 
     /// Whether a drive is not there, as far as is known: before Windows has answered, no drive is missing.
-    pub fn is_removed(&self, root: &LocalPath) -> bool {
+    pub fn is_missing(&self, root: &LocalPath) -> bool {
         self.arrivals > 0 && !self.drives.iter().any(|d| d.drive.root.is_same(root))
     }
 
-    /// What a drive that is not there was called: "USB (E:)".
-    pub fn name_of_removed(&self, root: &LocalPath) -> SharedString {
+    /// What a drive was called that was here and is not any more: "USB (E:)".
+    pub fn name_of_removed(&self, root: &LocalPath) -> Option<SharedString> {
         let gone = self.gone.iter().find(|(gone, _)| gone.is_same(root));
         gone.map(|(_, name)| name.clone())
-            .unwrap_or_else(|| format!("Drive ({})", root.name_or_root().display()).into())
     }
 
     pub fn pinned(&self) -> &[Pinned] {
@@ -397,7 +396,10 @@ impl Places {
                         self.icon_pair(path, PINNED_ICON, cx)
                     }
                     _ => {
-                        let glyph = IconHandle::new(IconName::Folder);
+                        let glyph = IconHandle::new(match location {
+                            Location::S3 { .. } => IconName::Cloud,
+                            _ => IconName::Folder,
+                        });
                         (glyph.clone(), glyph)
                     }
                 };

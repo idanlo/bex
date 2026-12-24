@@ -16,7 +16,7 @@ use bex_settings::{FolderView, NewTab, Settings, perf};
 use bex_ui::{ActiveTheme as _, IconName, IconSource};
 use bex_workbench::{
     Address, AppState, CommandBarLayout, History, HistoryEntry, MenuEntry, NavigateTo, Navigation,
-    OpenIn, StatusText, TabEvent, TabItem, TabRequest, TabSelection, Workbench,
+    OpenIn, SelectedItem, StatusText, TabEvent, TabItem, TabRequest, TabSelection, Workbench,
 };
 use gpui::{
     AnyWindowHandle, App, Context, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels,
@@ -25,7 +25,7 @@ use gpui::{
 use serde_json::Value;
 
 use crate::{
-    commands, home,
+    commands, elsewhere, home,
     icons::IconHandle,
     keys::TypeAhead,
     listing::{Kept, Listing, Opened, Wake, next_wakes},
@@ -214,6 +214,19 @@ impl FilesTab {
         self.listing.as_mut().filter(|_| self.old.is_none())
     }
 
+    /// The item so many rows below the one with the focus, or above it when negative. From memory, for loading a
+    /// preview before it is asked for.
+    pub fn neighbour(&self, offset: isize) -> Option<SelectedItem> {
+        let listing = self.ready()?;
+        let snapshot = &listing.snapshot;
+        let row = listing.selection.focused_row(snapshot)?;
+        let item = snapshot.row(row.checked_add_signed(offset)?)?;
+        Some(SelectedItem {
+            location: snapshot.location_of(item.slot)?,
+            entry: item.to_entry(),
+        })
+    }
+
     /// Goes to a place, as a new step of the history. `select` is the item to select there once it is loaded.
     pub fn go(&mut self, location: Location, select: Option<Name>, cx: &mut Context<Self>) {
         let kept = select.map(Kept::select).unwrap_or_default();
@@ -247,7 +260,7 @@ impl FilesTab {
 
     /// Goes to what contains this place, with the folder one came out of selected.
     pub(crate) fn go_up(&mut self, cx: &mut Context<Self>) {
-        if let Some(parent) = self.place().parent() {
+        if let Some(parent) = self.above(cx) {
             let place = self.place();
             // A drive has no name of its own, only its letter: `C:`.
             let drive = || Some(place.local()?.name_or_root());
@@ -485,7 +498,7 @@ impl FilesTab {
         let again = matches!(error.kind(), ErrorKind::NotFound | ErrorKind::Offline);
         let places = Shared::of(cx).places.read(cx);
         match crate::places::drive_of(listing.location()) {
-            Some(root) if places.is_removed(&root) => listing.drive_gone = true,
+            Some(root) if places.is_missing(&root) => listing.drive_gone = true,
             // Whatever the error was: that was about the drive that wasn't there.
             Some(_) if std::mem::take(&mut listing.drive_gone) => listing.refresh(cx),
             // Another disc, or a card in a reader that is always there.
@@ -637,6 +650,13 @@ impl FilesTab {
         }
     }
 
+    /// The places of the crumbs in the address bar.
+    fn crumbs(&self, cx: &App) -> Vec<Option<Location>> {
+        let crumbs = self.address(cx).map(|address| address.crumbs);
+        let crumbs = crumbs.unwrap_or_default().into_iter();
+        crumbs.map(|crumb| crumb.location).collect()
+    }
+
     fn place_icon(&self, cx: &mut Context<Self>) -> IconHandle {
         let of = match self.place() {
             Location::Home => return IconHandle::new(IconName::Home),
@@ -714,12 +734,11 @@ impl TabItem for FilesTab {
     }
 
     fn title(&self, cx: &App) -> SharedString {
-        Shared::of(cx).places.read(cx).title(self.place())
+        elsewhere::title(self.place(), cx)
     }
 
     fn parent_title(&self, cx: &App) -> Option<SharedString> {
-        let parent = self.place().parent()?;
-        Some(Shared::of(cx).places.read(cx).title(&parent))
+        Some(elsewhere::title(&self.above(cx)?, cx))
     }
 
     fn icon(&self, _: &App) -> IconSource {
@@ -748,6 +767,11 @@ impl TabItem for FilesTab {
     }
 
     fn address(&self, cx: &App) -> Option<Address> {
+        if let Some(elsewhere) = elsewhere::of(self.place(), cx)
+            && let Some(address) = elsewhere.address(self.place(), cx)
+        {
+            return Some(address);
+        }
         let mut address = Address::from_location(self.place());
         let places = Shared::of(cx).places.read(cx);
         for crumb in &mut address.crumbs {
@@ -759,17 +783,16 @@ impl TabItem for FilesTab {
         Some(address)
     }
 
-    fn navigation(&self, _: &App) -> Navigation {
+    fn navigation(&self, cx: &App) -> Navigation {
         Navigation {
             back: self.current > 0,
             forward: self.current + 1 < self.history.len(),
-            up: self.place().parent().is_some(),
+            up: self.above(cx).is_some(),
             refresh: true,
         }
     }
 
     fn history(&self, cx: &App) -> History {
-        let places = Shared::of(cx).places.read(cx);
         let icon = |location: &Location| match location {
             Location::Home => IconName::Home,
             Location::ThisPc => IconName::Pc,
@@ -781,7 +804,7 @@ impl TabItem for FilesTab {
                 .history
                 .iter()
                 .map(|step| HistoryEntry {
-                    name: places.title(&step.location),
+                    name: elsewhere::title(&step.location, cx),
                     icon: icon(&step.location).into(),
                 })
                 .collect(),
@@ -798,13 +821,13 @@ impl TabItem for FilesTab {
             NavigateTo::Up => self.go_up(cx),
             NavigateTo::Refresh => self.refresh(cx),
             NavigateTo::Crumb(crumb) => {
-                let crumbs = self.place().breadcrumbs();
-                let Some(target) = crumbs.get(crumb) else {
+                let crumbs = self.crumbs(cx);
+                let Some(target) = crumbs.get(crumb).cloned().flatten() else {
                     return;
                 };
                 // The folder on the way down is selected, as when going up.
-                let below = crumbs.get(crumb + 1).and_then(|c| c.location.file_name());
-                self.go(target.location.clone(), below, cx);
+                let below = crumbs.get(crumb + 1).and_then(|c| c.as_ref()?.file_name());
+                self.go(target, below, cx);
             }
         }
     }
@@ -824,16 +847,17 @@ impl TabItem for FilesTab {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Vec<MenuEntry>> {
-        let crumbs = self.place().breadcrumbs();
-        let Some(folder) = crumbs.get(crumb).map(|crumb| crumb.location.clone()) else {
+        let crumbs = self.crumbs(cx);
+        let Some(folder) = crumbs.get(crumb).cloned().flatten() else {
             return Task::ready(Vec::new());
         };
-        let next = crumbs.get(crumb + 1).map(|crumb| crumb.location.clone());
+        let next = crumbs.get(crumb + 1).cloned().flatten();
         commands::folders_menu(folder, next, cx)
     }
 
     fn command_bar(&self, cx: &App) -> CommandBarLayout {
-        commands::bar(!self.archives(cx).is_empty())
+        let in_s3 = matches!(self.place(), Location::S3 { .. });
+        commands::bar(!self.archives(cx).is_empty(), in_s3)
     }
 
     fn status(&self, cx: &App) -> Vec<StatusText> {

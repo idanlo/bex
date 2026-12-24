@@ -2,7 +2,7 @@
 
 use std::{ops::Range, rc::Rc};
 
-use bex_core::dir::RowCache;
+use bex_core::dir::{LoadState, RowCache};
 use bex_ui::{
     ActiveTheme as _, ControlExt as _, Icon, LIST, Label, ProgressBar, Scrollbar, Shorten,
     TypeExt as _, metrics,
@@ -25,6 +25,9 @@ use crate::{
     shared::Shared,
     tab::{FilesTab, Slow},
 };
+
+/// Rows from the end at which the next part of a large S3 folder is asked for.
+const NEAR_END: usize = 200;
 
 /// How a row looks besides its texts.
 struct Look {
@@ -51,10 +54,9 @@ impl FilesTab {
             return div().into_any_element();
         };
         let (scroll, rows) = (listing.scroll.clone(), listing.snapshot.len());
-        let message = self.ready().and_then(|listing| {
-            let places = Shared::of(cx).places.read(cx);
-            messages::message(listing, self.slow, self.search.as_deref(), places)
-        });
+        let message = self
+            .ready()
+            .and_then(|listing| messages::message(listing, self.slow, self.search.as_deref(), cx));
         let waiting = self.slow > Slow::No;
         let look = Rc::new(Look {
             columns: columns.clone(),
@@ -171,6 +173,12 @@ impl FilesTab {
         if self.only_measures(&range) {
             let row = div().w_full().h(cx.theme().sizes.row_height);
             return vec![row.into_any_element()];
+        }
+        if let Some(listing) = self.ready()
+            && *listing.snapshot.state() == LoadState::Partial
+            && range.end + NEAR_END >= listing.snapshot.len()
+        {
+            listing.dir.load_more();
         }
         let prepared = self.prepare(range.clone(), cx);
         let Some(listing) = self.old.as_ref().or(self.listing.as_ref()) else {

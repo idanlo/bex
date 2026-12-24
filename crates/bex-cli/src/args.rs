@@ -36,6 +36,21 @@ impl Args {
             .ok_or_else(|| Failure::Usage(format!("{name} can't be {value:?}")))
     }
 
+    /// The next argument as it is. `what` says what is missing if there is none.
+    pub fn word(&mut self, what: &str) -> Result<String, Failure> {
+        if self.0.is_empty() {
+            return Err(Failure::Usage(format!("{what} is missing")));
+        }
+        let word = self.0.remove(0);
+        word.into_string()
+            .map_err(|word| Failure::Usage(format!("{word:?} isn't text")))
+    }
+
+    /// Whether nothing is left.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// The next place: an address as in the address bar, or a path relative to the current folder.
     pub fn place(&mut self) -> Result<Location, Failure> {
         self.next_place()?
@@ -63,15 +78,6 @@ impl Args {
         Self::to_place(self.0.remove(at)).map(Some)
     }
 
-    /// The next argument as it is.
-    pub fn text(&mut self, missing: &str) -> Result<String, Failure> {
-        if self.0.is_empty() {
-            return Err(Failure::Usage(missing.into()));
-        }
-        let text = self.0.remove(0).into_string();
-        text.map_err(|text| Failure::Usage(format!("{text:?} is not text")))
-    }
-
     fn to_place(text: OsString) -> Result<Location, Failure> {
         if text.to_str().is_some_and(|text| text.starts_with("--")) {
             return Err(Failure::Usage(format!("unknown option {text:?}")));
@@ -86,16 +92,6 @@ impl Args {
         let typed = text.to_str().and_then(|text| Location::parse(text).ok());
         let place = typed.or(place).or_else(relative);
         place.ok_or_else(|| Failure::Usage(format!("{text:?} is not a place")))
-    }
-
-    /// The next argument as it is, for a command of a command or a key.
-    pub fn word(&mut self) -> Result<String, Failure> {
-        if self.0.is_empty() {
-            return Err(Failure::Usage("something is missing".into()));
-        }
-        let word = self.0.remove(0);
-        word.into_string()
-            .map_err(|word| Failure::Usage(format!("{word:?} is not text")))
     }
 
     /// Fails if something is left over.
@@ -125,7 +121,9 @@ mod tests {
         assert_eq!(a.option::<u32>("--limit").ok(), Some(None));
         assert_eq!(a.place().ok(), Location::parse(r"C:\x").ok());
         assert!(a.place().is_err());
+        assert!(a.is_empty() && a.word("x").is_err());
         assert!(a.done().is_ok());
+        assert_eq!(args(&["x", "y"]).word("it").ok().as_deref(), Some("x"));
     }
 
     #[test]

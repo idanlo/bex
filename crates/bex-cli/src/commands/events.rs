@@ -14,7 +14,7 @@ use crate::{Args, Command, Context, Failure};
 pub const COMMAND: Command = Command {
     name: "events",
     usage: "[--seconds N]",
-    about: "Prints changes of the clipboard, drives, network, and look of Windows while they happen.",
+    about: "Prints changes of the clipboard, drives, network, file types and look of Windows while they happen.",
     run,
 };
 
@@ -33,6 +33,7 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
         services.places.on_drives_changed(tell("drives"))?,
         services.places.on_network_changed(tell("network"))?,
         services.system.on_change(tell("look"))?,
+        services.shell.on_types_changed(tell("types"))?,
     );
     let took = start.elapsed();
     writeln!(out, "listening ({:.3} ms to register)", super::ms(took))?;

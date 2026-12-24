@@ -10,10 +10,11 @@ use bex_ui::{ActiveTheme as _, Button, ControlExt as _, TypeExt as _, metrics};
 use bex_workbench::AppSettings;
 use gpui::{
     AnyElement, App, ClipboardItem, Context, IntoElement, ParentElement as _, Role, SharedString,
-    Styled as _, div,
+    Styled as _, Window, div,
 };
 
 use crate::{
+    elsewhere,
     listing::Listing,
     places::{Places, drive_of},
     shared::Shared,
@@ -30,6 +31,8 @@ pub(crate) enum Answer {
     GoToDownloads,
     GoHome,
     CopyDetails,
+    /// A button of [`crate::elsewhere::Trouble`], with its number.
+    Elsewhere(&'static str, usize),
 }
 
 impl Answer {
@@ -41,6 +44,7 @@ impl Answer {
             Self::GoToDownloads => "Go to Downloads",
             Self::GoHome => "Go home",
             Self::CopyDetails => "Copy details",
+            Self::Elsewhere(name, _) => name,
         }
     }
 }
@@ -67,11 +71,16 @@ pub(crate) fn message(
     listing: &Listing,
     slow: Slow,
     search: Option<&str>,
-    places: &Places,
+    cx: &App,
 ) -> Option<Message> {
     let snapshot = &listing.snapshot;
     match snapshot.state() {
-        LoadState::Failed(error) => return Some(failed(listing.location(), error, places)),
+        LoadState::Failed(error) => {
+            let at = listing.location();
+            let theirs = elsewhere::of(at, cx).and_then(|e| e.trouble(error, at, cx));
+            let places = Shared::of(cx).places.read(cx);
+            return Some(theirs.map_or_else(|| failed(at, error, places), their_words));
+        }
         LoadState::Loading if snapshot.is_empty() && slow == Slow::Text => {
             let what = waits_for(listing.location());
             return Some(Message::new(
@@ -104,6 +113,14 @@ pub(crate) fn message(
     })
 }
 
+fn their_words(trouble: elsewhere::Trouble) -> Message {
+    let buttons = trouble.buttons.into_iter().enumerate();
+    let answers: Vec<_> = buttons
+        .map(|(index, name)| Answer::Elsewhere(name, index))
+        .collect();
+    Message::new(trouble.text, &answers)
+}
+
 /// The server, the drive or the folder that takes so long.
 fn waits_for(location: &Location) -> String {
     match location.local() {
@@ -118,11 +135,8 @@ fn waits_for(location: &Location) -> String {
 fn failed(location: &Location, error: &Error, places: &Places) -> Message {
     // A drive that is not there explains it, whatever Windows says about the folder.
     let drive = drive_of(location);
-    if let Some(root) = drive.as_ref().filter(|root| places.is_removed(root)) {
-        return Message::new(
-            format!("{} was removed.", places.name_of_removed(root)),
-            &[Answer::GoHome],
-        );
+    if let Some(name) = drive.as_ref().and_then(|root| places.name_of_removed(root)) {
+        return Message::new(format!("{name} was removed."), &[Answer::GoHome]);
     }
     let name = places.title(location);
     let drive = drive.map_or(name.clone(), |root| places.title(&Location::Local(root)));
@@ -229,9 +243,10 @@ impl FilesTab {
                             .into_iter()
                             .enumerate()
                             .map(|(index, answer)| {
-                                let press = cx.listener(move |tab, _: &bex_ui::Press, _, cx| {
-                                    tab.answer_message(answer, cx);
-                                });
+                                let press =
+                                    cx.listener(move |tab, _: &bex_ui::Press, window, cx| {
+                                        tab.answer_message(answer, window, cx);
+                                    });
                                 Button::new(format!("files.message.action:{index}"), answer.text())
                                     .on_press(press)
                             }),
@@ -240,8 +255,27 @@ impl FilesTab {
             .into_any_element()
     }
 
-    pub(crate) fn answer_message(&mut self, answer: Answer, cx: &mut Context<Self>) {
+    pub(crate) fn answer_message(
+        &mut self,
+        answer: Answer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match answer {
+            Answer::Elsewhere(_, button) => {
+                let at = self.place().clone();
+                let (Some(elsewhere), Some(error)) = (elsewhere::of(&at, cx), self.failure())
+                else {
+                    return;
+                };
+                let tab = cx.weak_entity();
+                // A dialog looks at the current tab, which is being changed right now.
+                window.defer(cx, move |window, cx| {
+                    if !elsewhere.answer(button, &error, &at, window, cx) {
+                        tab.update(cx, |tab, cx| tab.try_again(cx)).ok();
+                    }
+                });
+            }
             Answer::TryAgain => self.try_again(cx),
             Answer::Stop => _ = self.stop_loading(cx),
             Answer::ShowHidden => {
@@ -288,6 +322,7 @@ pub(crate) fn status(listing: &Listing, searching: bool, cx: &App) -> Vec<Shared
         LoadState::Failed(_) => return Vec::new(),
         LoadState::Loading if snapshot.is_empty() => return Vec::new(),
         LoadState::Loading => count.push_str(", loading\u{2026}"),
+        LoadState::Partial => count = format!("First {count}, more when you scroll"),
         _ if snapshot.hidden() > 0 && !searching => {
             count = format!(
                 "{count}, {} hidden",

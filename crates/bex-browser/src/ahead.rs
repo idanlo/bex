@@ -20,11 +20,12 @@ use crate::{
 /// The known folders and the drives.
 pub(crate) type Found = (Vec<(KnownFolder, LocalPath)>, Vec<Drive>);
 
-/// A folder that is already being read, and the drives that are already asked for. Goes to [`init`](crate::init).
+/// A folder that is already being read, and the drives that are already asked for. [`Ahead::hand_over`] gives them to the
+/// Files tab, before [`init`](crate::init).
 #[derive(Default)]
 pub struct Ahead {
     folder: Option<Opened>,
-    pub(crate) places: Option<oneshot::Receiver<Found>>,
+    places: Option<oneshot::Receiver<Found>>,
 }
 
 /// Asks Windows for the drives and known folders. Blocks: the first question loads parts of the shell.
@@ -82,12 +83,13 @@ impl Ahead {
         select(pin!(rows), pin!(at_most)).await;
     }
 
-    pub(crate) fn put(self, cx: &mut App) {
-        cx.set_global(Waiting(self.folder));
+    /// Leaves it to [`init`](crate::init) and to the first tab. Without this, they ask for everything themselves.
+    pub fn hand_over(self, cx: &mut App) {
+        cx.set_global(Waiting(self));
     }
 }
 
-struct Waiting(Option<Opened>);
+struct Waiting(Ahead);
 
 impl Global for Waiting {}
 
@@ -97,6 +99,16 @@ pub(crate) fn take(location: &Location, cx: &mut App) -> Option<Opened> {
         return None;
     }
     // Whatever the first tab shows, nobody needs it after that.
-    let Waiting(opened) = cx.remove_global();
-    opened.filter(|opened| opened.dir.location().is_same(location))
+    let Waiting(ahead) = cx.remove_global();
+    ahead
+        .folder
+        .filter(|opened| opened.dir.location().is_same(location))
+}
+
+/// The drives and known folders that were asked for before the window.
+pub(crate) fn take_places(cx: &mut App) -> Option<oneshot::Receiver<Found>> {
+    if !cx.has_global::<Waiting>() {
+        return None;
+    }
+    cx.global_mut::<Waiting>().0.places.take()
 }

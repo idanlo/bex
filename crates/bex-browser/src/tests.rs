@@ -25,7 +25,7 @@ use gpui::{
     TestBackgroundExecutorExt as _, VisualTestContext, point, px, size,
 };
 
-use crate::{Ahead, BrowserServices, FilesTab, listing::Listing, shared::Shared};
+use crate::{Ahead, BrowserServices, FilesTab, listing::Listing};
 
 mod places;
 
@@ -88,7 +88,10 @@ impl Fixture {
         } else {
             Ahead::default()
         };
-        cx.update(|cx| crate::init(services, ahead, cx));
+        cx.update(|cx| {
+            ahead.hand_over(cx);
+            crate::init(services, cx);
+        });
         let request = WindowRequest {
             tabs: vec![TabRequest::new(crate::KIND).location(at(folder))],
             ..WindowRequest::default()
@@ -807,8 +810,7 @@ fn what_an_empty_list_says(cx: &mut TestAppContext) {
     let message = |f: &mut Fixture| {
         f.tab.read_with(&f.cx, |tab, cx| {
             let listing = tab.listing.as_ref().expect("a folder");
-            let places = Shared::of(cx).places.read(cx);
-            crate::messages::message(listing, tab.slow, None, places).map(|message| message.text)
+            crate::messages::message(listing, tab.slow, None, cx).map(|message| message.text)
         })
     };
     assert_eq!(message(&mut f).as_deref(), Some("This folder is empty."));
@@ -881,7 +883,8 @@ fn a_folder_that_never_answers_can_be_left(cx: &mut TestAppContext) {
 #[gpui::test]
 fn half_a_million_files(cx: &mut TestAppContext) {
     const FILES: usize = 500_000;
-    let mut f = Fixture::new(cx, r"C:\work", |disk| {
+    // A folder that is watched isn't read again when the window comes to the front, which would take the files away.
+    let (mut f, ..) = places::world(cx, r"C:\work", "C", false, |disk| {
         disk.add_dir(&at(r"C:\work"));
     });
     // Straight into the model: a disk in memory would take longer to fill than all the rest.
@@ -1037,11 +1040,11 @@ mod files {
         };
         f.click(3, Modifiers::none());
         f.keys("f2");
-        f.types("second");
+        f.types("beta");
         f.keys("shift-tab");
         f.until("the one above is edited", edits(2));
         assert_eq!(f.field(), Some(("a.txt".into(), "a".into())));
-        assert!(f.exists(r"C:\work\second.txt"));
+        assert!(f.exists(r"C:\work\beta.txt"));
         f.keys("escape");
         // At the ends there is nothing further: the name is saved, and that is all.
         f.click(0, Modifiers::none());

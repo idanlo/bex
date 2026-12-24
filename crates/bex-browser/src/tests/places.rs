@@ -13,7 +13,7 @@ type OnEvent = Arc<dyn Fn(WatchEvent) + Send + Sync>;
 
 /// Watches the disk in memory. The test says what has changed.
 #[derive(Clone)]
-struct Watching {
+pub(super) struct Watching {
     disk: MemBackend,
     folders: Arc<Mutex<Vec<(LocalPath, OnEvent)>>>,
 }
@@ -66,7 +66,7 @@ impl Watching {
 
 /// The drives that the test says there are.
 #[derive(Clone, Default)]
-struct Drives {
+pub(super) struct Drives {
     letters: Arc<Mutex<Vec<char>>>,
     changed: Arc<Mutex<Option<Changed>>>,
 }
@@ -110,7 +110,7 @@ impl Places for Drives {
 }
 
 /// A window with drives and a disk that is watched.
-fn world(
+pub(super) fn world(
     cx: &mut TestAppContext,
     folder: &str,
     letters: &str,
@@ -134,8 +134,7 @@ fn world(
 
 fn says(tab: &FilesTab, cx: &gpui::App) -> Option<String> {
     let listing = tab.listing.as_ref()?;
-    let places = Shared::of(cx).places.read(cx);
-    crate::messages::message(listing, tab.slow, None, places).map(|message| message.text.into())
+    crate::messages::message(listing, tab.slow, None, cx).map(|message| message.text.into())
 }
 
 impl Fixture {
@@ -146,7 +145,7 @@ impl Fixture {
     fn until_rows(&mut self, names: &[&str]) {
         for _ in 0..2000 {
             self.settle();
-            if self.names() == names {
+            if self.message().is_none() && self.names() == names {
                 return;
             }
             std::thread::sleep(Duration::from_millis(2));
@@ -310,8 +309,9 @@ fn home(cx: &mut TestAppContext) -> (Fixture, Drives) {
             state.file_opened(&at(r"C:\work\a.txt"), bex_core::entry::Time::now());
         });
     });
-    f.keys("alt-home");
-    f.until("the drives are there", |_| true);
+    let tab = f.tab.clone();
+    f.cx.update(|_, cx| tab.update(cx, |tab, cx| tab.go(Location::Home, None, cx)));
+    f.settle();
     (f, drives)
 }
 
@@ -348,12 +348,7 @@ fn home_has_menus_and_sections_that_close(cx: &mut TestAppContext) {
     let (mut f, _) = home(cx);
     f.press("home.drive:D", MouseButton::Right);
     assert_eq!(f.thing().as_deref(), Some(r"D:\"));
-    for id in [
-        "menu",
-        "menu.files.open",
-        "menu.files.properties",
-        "menu.pin",
-    ] {
+    for id in ["menu", "menu.open", "menu.properties", "menu.pin"] {
         assert!(f.shows(id), "{id}");
     }
     f.keys("escape");
