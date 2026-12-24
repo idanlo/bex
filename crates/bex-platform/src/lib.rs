@@ -50,6 +50,7 @@ mod unsupported;
 mod watcher;
 #[cfg(windows)]
 mod win;
+mod zone;
 
 pub use clipboard::{Clipboard, FileIntent, FilesOnClipboard};
 pub use drag_drop::{
@@ -60,12 +61,13 @@ pub use fast_ops::FastOps;
 pub use format::Format;
 pub use images::{IconOf, Icons, Image, ThumbnailRequest, Thumbnails};
 pub use places::{Drive, DriveKind, KnownFolder, Places, VolumeInfo, VolumeProbe};
-pub use recycle_bin::{RecycleBin, Recycled};
+pub use recycle_bin::{Recyclable, RecycleBin, Recycled};
 pub use secrets::{Secret, Secrets};
 pub use shell::{App, MenuChoice, MenuItem, MenuTarget, NewContent, NewItem, OpenAs, Shell};
 pub use system::{Accent, ContrastColors, Look, Rgb, System};
 pub use unsupported::Unsupported;
 pub use watcher::{WatchEvent, Watcher};
+pub use zone::ZoneMark;
 
 #[cfg(windows)]
 pub use crate::win::{disk::LocalBackend, sort::compare_like_explorer};

@@ -23,6 +23,7 @@ pub const NEXT: usize = 0;
 pub const CREATED: usize = 8;
 pub const MODIFIED: usize = 24;
 pub const SIZE: usize = 40;
+pub const ALLOCATED: usize = 48;
 pub const ATTRIBUTES: usize = 56;
 pub const NAME_LENGTH: usize = 60;
 /// Holds the reparse tag instead, for items that have one.
@@ -50,15 +51,16 @@ pub fn read(buffer: &[u8], class: Class) -> Vec<Entry> {
     entries
 }
 
+/// A number at an offset in what Windows filled. `None` if it isn't all in there.
 fn bytes<const N: usize>(record: &[u8], at: usize) -> Option<[u8; N]> {
     record.get(at..at + N)?.try_into().ok()
 }
 
-fn u32_at(record: &[u8], at: usize) -> Option<u32> {
+pub fn u32_at(record: &[u8], at: usize) -> Option<u32> {
     bytes(record, at).map(u32::from_le_bytes)
 }
 
-fn i64_at(record: &[u8], at: usize) -> Option<i64> {
+pub fn i64_at(record: &[u8], at: usize) -> Option<i64> {
     bytes(record, at).map(i64::from_le_bytes)
 }
 
@@ -87,37 +89,50 @@ fn read_one(record: &[u8], class: Class, units: &mut Vec<u16>) -> Option<(usize,
     }
     let entry = Entry {
         name: Name::from_utf16(units),
-        ..entry(
+        ..Facts {
             attributes,
             tag,
-            i64_at(record, SIZE)?,
-            i64_at(record, MODIFIED)?,
-            i64_at(record, CREATED)?,
+            size: i64_at(record, SIZE)?,
+            allocated: Some(i64_at(record, ALLOCATED)?),
+            modified: i64_at(record, MODIFIED)?,
+            created: i64_at(record, CREATED)?,
             id,
-        )
+        }
+        .entry()
     };
     Some((next, Some(entry)))
 }
 
-/// An entry without a name, from what Windows reports about a file.
-pub fn entry(
-    attributes: u32,
-    tag: u32,
-    size: i64,
-    modified: i64,
-    created: i64,
-    id: Option<FileId>,
-) -> Entry {
-    const DIRECTORY: u32 = 0x10;
-    let folder = attributes & DIRECTORY != 0;
-    Entry {
-        name: Name::default(),
-        kind: if folder { Kind::Folder } else { Kind::File },
-        size: if folder { 0 } else { size.max(0) as u64 },
-        modified: Time::from_filetime(modified),
-        created: Time::from_filetime(created),
-        attrs: Attrs::from_windows(attributes, tag),
-        id,
+/// What Windows reports about a file, in its own numbers.
+#[derive(Clone, Copy, Debug)]
+pub struct Facts {
+    pub attributes: u32,
+    pub tag: u32,
+    pub size: i64,
+    pub allocated: Option<i64>,
+    pub modified: i64,
+    pub created: i64,
+    pub id: Option<FileId>,
+}
+
+impl Facts {
+    /// The entry, without a name.
+    pub fn entry(self) -> Entry {
+        const DIRECTORY: u32 = 0x10;
+        let folder = self.attributes & DIRECTORY != 0;
+        let bytes = |n: i64| n.max(0) as u64;
+        Entry {
+            name: Name::default(),
+            kind: if folder { Kind::Folder } else { Kind::File },
+            size: if folder { 0 } else { bytes(self.size) },
+            // What NTFS says for folders depends on who asks, and is next to nothing.
+            allocated: self.allocated.filter(|_| !folder).map(bytes),
+            modified: Time::from_filetime(self.modified),
+            created: Time::from_filetime(self.created),
+            attrs: Attrs::from_windows(self.attributes, self.tag),
+            id: self.id,
+            extra: None,
+        }
     }
 }
 
@@ -144,6 +159,7 @@ mod tests {
             put(CREATED, &1000i64.to_le_bytes());
             put(MODIFIED, &2000i64.to_le_bytes());
             put(SIZE, &size.to_le_bytes());
+            put(ALLOCATED, &(size + 1).to_le_bytes());
             put(ATTRIBUTES, &attributes.to_le_bytes());
             put(NAME_LENGTH, &(name.len() as u32).to_le_bytes());
             put(EA_SIZE, &tag.to_le_bytes());
@@ -179,6 +195,10 @@ mod tests {
             assert_eq!(names, ["dir", "ü.txt", "link"], "{class:?}");
             assert_eq!((entries[0].kind, entries[0].size), (Kind::Folder, 0));
             assert_eq!((entries[1].kind, entries[1].size), (Kind::File, 77));
+            assert_eq!(
+                (entries[0].allocated, entries[1].allocated),
+                (None, Some(78))
+            );
             assert_eq!(entries[1].modified.filetime(), 2000);
             assert_eq!(entries[1].created.filetime(), 1000);
             assert!(entries[2].attrs.contains(Attrs::JUNCTION));
