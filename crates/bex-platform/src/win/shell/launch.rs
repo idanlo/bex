@@ -30,7 +30,6 @@ use windows::{
 
 use super::{
     super::{error, pcwstr, text},
-    apartment::lend,
     items::{Group, ItemId, about, shell_name, window, window_or_none},
 };
 use crate::{App, OpenAs, Owner};
@@ -186,11 +185,8 @@ pub fn properties(owner: Owner, items: &[LocalPath]) -> Result<()> {
         return shown.ok().map_err(about(one));
     }
     let object: IDataObject = Group::of(items)?.object(window(owner))?;
-    // SAFETY: the object belongs to this thread.
-    unsafe { SHMultiFileProperties(&object, 0) }.map_err(error)?;
-    // The window comes up on a thread of the shell, which asks this one for the items.
-    lend(object.into());
-    Ok(())
+    // SAFETY: the object belongs to this thread. The window comes up on one of the shell's, which holds on to this one.
+    unsafe { SHMultiFileProperties(&object, 0) }.map_err(error)
 }
 
 /// Opens the folder of an item in Explorer, with the item selected. A drive opens itself.
