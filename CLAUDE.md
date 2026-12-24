@@ -56,8 +56,6 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   `~/.cache/bex/reference/pdf-fuzz`. Never run such a test without a memory limit of your own.
 - **bex-preview: end the helper process hard after Windows' own PDF code ran.** On Intel graphics it otherwise never
   exits and keeps a core busy (`crates/rf-win/src/look/pdf.rs:67-86`). The person's PCs are Intel.
-- **bex-platform: a time limit on every shell call for icons and thumbnails**, so that one dead share cannot block
-  all icons (`crates/rf-win/src/thumb_limit.rs`).
 
 ## Commands
 

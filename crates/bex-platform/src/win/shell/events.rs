@@ -1,6 +1,10 @@
 //! What the shell tells everybody: file types changed. Drives and the rest are in `win::events`.
 
-use std::{any::Any, sync::Once};
+use std::{
+    any::Any,
+    cell::Cell,
+    sync::{LazyLock, Once},
+};
 
 use bex_core::error::Result;
 use parking_lot::Mutex;
@@ -57,11 +61,60 @@ const MESSAGE: u32 = WM_APP + 1;
 const TYPES: SHCNE_ID = SHCNE_ID(SHCNE_ASSOCCHANGED.0 | SHCNE_UPDATEIMAGE.0);
 const TIMER: usize = 1;
 
-/// A hidden window that the shell sends its messages to. It has to stay on the thread that makes it.
-pub struct Window {
-    window: HWND,
-    registration: u32,
+/// What Explorer tells all windows when it has a taskbar: at the start, and again after a crash.
+static TASKBAR_CREATED: LazyLock<u32> = LazyLock::new(|| {
+    // SAFETY: a constant text.
+    unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }
+});
+
+thread_local! {
+    /// What the window of this thread gets its messages for.
+    static REGISTRATION: Cell<Registered> = const { Cell::new(Registered { number: 0, explorer: 0 }) };
 }
+
+/// It is Explorer that keeps the list of who wants to hear about changes. So this is only worth something as long as
+/// that Explorer runs.
+#[derive(Clone, Copy, Default)]
+struct Registered {
+    /// Ends the messages again. 0 if there are none.
+    number: u32,
+    /// The process with the list.
+    explorer: u32,
+}
+
+/// The process that has the taskbar, 0 if there is none.
+fn explorer() -> u32 {
+    let mut process = 0;
+    // SAFETY: a question about a window by its class. If there is none, the number stays 0.
+    unsafe {
+        if let Ok(taskbar) = FindWindowW(w!("Shell_TrayWnd"), None) {
+            GetWindowThreadProcessId(taskbar, Some(&mut process));
+        }
+    }
+    process
+}
+
+/// Asks the shell for its messages.
+fn register(window: HWND) {
+    let entry = SHChangeNotifyEntry {
+        pidl: std::ptr::null_mut(),
+        fRecursive: true.into(),
+    };
+    let sources = SHCNRF_ShellLevel | SHCNRF_InterruptLevel | SHCNRF_NewDelivery;
+    let events = TYPES.0 as i32;
+    // SAFETY: the entry is only read during the call. A null id stands for everything.
+    let number = unsafe { SHChangeNotifyRegister(window, sources, events, MESSAGE, 1, &entry) };
+    if number == 0 {
+        log::warn!("the shell does not tell us about changes");
+    }
+    REGISTRATION.set(Registered {
+        number,
+        explorer: explorer(),
+    });
+}
+
+/// A hidden window that the shell sends its messages to. It has to stay on the thread that makes it.
+pub struct Window(HWND);
 
 impl Window {
     /// For [`Pool::with_idle_hook`](crate::pool::Pool::with_idle_hook).
@@ -78,9 +131,7 @@ impl Window {
     fn try_open() -> Result<Self> {
         static REGISTER: Once = Once::new();
         let class = w!("BexShellEvents");
-        let events = TYPES.0;
-        // SAFETY: the class name is constant, the procedure lives as long as the program, and the entry is only read
-        // during the call. A null id stands for everything.
+        // SAFETY: the class name is constant, and the procedure lives as long as the program.
         unsafe {
             let instance = GetModuleHandleW(None).map_err(super::super::error)?.into();
             REGISTER.call_once(|| {
@@ -107,17 +158,8 @@ impl Window {
                 None,
             )
             .map_err(super::super::error)?;
-            let entry = SHChangeNotifyEntry {
-                pidl: std::ptr::null_mut(),
-                fRecursive: true.into(),
-            };
-            let sources = SHCNRF_ShellLevel | SHCNRF_InterruptLevel | SHCNRF_NewDelivery;
-            let registration =
-                SHChangeNotifyRegister(window, sources, events as i32, MESSAGE, 1, &entry);
-            Ok(Self {
-                window,
-                registration,
-            })
+            register(window);
+            Ok(Self(window))
         }
     }
 }
@@ -126,8 +168,8 @@ impl Drop for Window {
     fn drop(&mut self) {
         // SAFETY: both were made by us on this thread.
         unsafe {
-            let _ = SHChangeNotifyDeregister(self.registration);
-            let _ = DestroyWindow(self.window);
+            let _ = SHChangeNotifyDeregister(REGISTRATION.take().number);
+            let _ = DestroyWindow(self.0);
         }
     }
 }
@@ -159,6 +201,15 @@ extern "system" fn window_procedure(window: HWND, message: u32, w: WPARAM, l: LP
             // SAFETY: a timer of our own window.
             let _ = unsafe { KillTimer(Some(window), w.0) };
             tell();
+            LRESULT(0)
+        }
+        // Also sent when the taskbar is only made again, for another scale of the display: then nothing is lost.
+        new if new == *TASKBAR_CREATED && explorer() != REGISTRATION.get().explorer => {
+            // Without ending the old one: its number may mean somebody else by now.
+            register(window);
+            // Something may have changed while nobody told us.
+            // SAFETY: as above.
+            unsafe { SetTimer(Some(window), TIMER, PAUSE, None) };
             LRESULT(0)
         }
         // SAFETY: what Windows sent, passed on.

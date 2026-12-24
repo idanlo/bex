@@ -3,6 +3,8 @@
 //! Windows keeps the icons of all file types in a list, the "system image list", in four sizes. Asking for a type gives
 //! a position in that list, and the position gives the pixels. Everything here runs on `bex-shell`, except for items on
 //! other computers, which may be switched off: they have a thread that others don't wait for.
+//!
+//! Before the shell may open an item, [`reach`](super::reach) looks at it and at whatever it takes its icon from.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -10,6 +12,7 @@ use std::{
 };
 
 use bex_core::{
+    entry::Attrs,
     error::{Error, Result},
     name::NameRef,
     path::LocalPath,
@@ -19,13 +22,9 @@ use windows::{
     Win32::{
         Storage::FileSystem::{
             FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES,
-            GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
         },
         System::{
-            Com::{
-                CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree,
-                Urlmon::{CoInternetCreateSecurityManager, URLZONE_TRUSTED},
-            },
+            Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree},
             Environment::ExpandEnvironmentStringsW,
             SystemServices::SFGAO_LINK,
         },
@@ -34,25 +33,31 @@ use windows::{
             Shell::*,
         },
     },
-    core::{PCWSTR, PWSTR},
+    core::PWSTR,
 };
 
 use super::{
-    super::{
-        error,
-        places::{WindowsPlaces, drive_kind},
-    },
+    super::{error, places::drive_kind},
     bitmap::Icon,
     launch::{Shortcut, association},
+    reach::{Look, is_shortcut, is_trusted, look, path_of, would_download},
 };
-use crate::{DriveKind, IconOf, Image, Places, win::pcwstr};
+use crate::{
+    DriveKind, IconOf, Image,
+    hangs::{StuckFiles, WaitsFor},
+    win::pcwstr,
+};
 
 /// The most bytes of pixels kept for icons nobody else holds on to. About 4,000 icons at 16 pixels, or 16 at 256.
 const MOST_BYTES: usize = 4 << 20;
 
 /// What is known already.
 #[derive(Default)]
-pub struct IconCache(Mutex<Known>);
+pub struct IconCache {
+    known: Mutex<Known>,
+    /// Items that get the icon of their type because looking at them never ends.
+    pub stuck: StuckFiles,
+}
 
 #[derive(Default)]
 struct Known {
@@ -67,8 +72,11 @@ struct Known {
 enum Class {
     Extension(Arc<str>),
     Folder,
-    LinkArrow,
+    /// A picture Windows has for a purpose of its own, by its number.
+    Stock(i32),
 }
+
+const LINK_ARROW: Class = Class::Stock(SIID_LINK.0);
 
 /// What Windows says about an item or a class.
 #[derive(Clone, Debug)]
@@ -131,7 +139,8 @@ impl Pictures {
 impl IconCache {
     /// Forgets everything.
     pub fn clear(&self) {
-        let mut known = self.0.lock();
+        self.stuck.clear();
+        let mut known = self.known.lock();
         let round = known.round + 1;
         *known = Known {
             round,
@@ -144,26 +153,43 @@ impl IconCache {
         self.class(Class::Extension(extension.clone())).type_name
     }
 
-    /// The icon, from memory or from Windows. `None` if another computer has to be asked for it and `may_wait` is not
-    /// set, as that can take 20 seconds.
-    pub fn icon(&self, of: &IconOf, size: u32, may_wait: bool) -> Option<Result<Arc<Image>>> {
+    /// The icon, from memory or from Windows. `None` if a computer has to be asked for it that may not answer for a
+    /// while and there is no time for that. `waits` is there if there is, and says who is being waited for.
+    pub fn icon(
+        &self,
+        of: &IconOf,
+        size: u32,
+        waits: Option<&WaitsFor>,
+    ) -> Option<Result<Arc<Image>>> {
         let size = size.clamp(8, 1024);
         let found = match of {
             IconOf::Extension(extension) => self.class(Class::Extension(extension.clone())),
             IconOf::Folder => self.class(Class::Folder),
-            IconOf::LinkArrow => self.class(Class::LinkArrow),
-            IconOf::Item(path) => self.item(path, may_wait)?,
+            IconOf::LinkArrow => self.class(LINK_ARROW),
+            IconOf::Item(path) => {
+                if !self.stuck.contains(path) {
+                    let found = self.item(path, waits)?;
+                    let icon = self.picture_or_any(of, &found, size);
+                    self.stuck.remove(path); // if it was put there meanwhile: it only took long
+                    return Some(icon);
+                }
+                self.type_of_item(path, waits)?
+            }
         };
-        Some(self.picture(&found, size).or_else(|e| {
+        Some(self.picture_or_any(of, &found, size))
+    }
+
+    fn picture_or_any(&self, of: &IconOf, found: &Found, size: u32) -> Result<Arc<Image>> {
+        self.picture(found, size).or_else(|e| {
             // An icon that can't be read must not leave a hole. Every type has at least this one.
             log::debug!("no icon for {of:?}: {e}");
             self.picture(&self.class(Class::Extension("".into())), size)
-        }))
+        })
     }
 
     fn class(&self, class: Class) -> Found {
         let round = {
-            let known = self.0.lock();
+            let known = self.known.lock();
             if let Some(found) = known.classes.get(&class) {
                 return found.clone();
             }
@@ -181,9 +207,9 @@ impl IconCache {
                 of_class(&name, false)
             }
             Class::Folder => of_class("x", true),
-            Class::LinkArrow => link_arrow(),
+            Class::Stock(number) => stock(SHSTOCKICONID(*number)),
         };
-        let mut known = self.0.lock();
+        let mut known = self.known.lock();
         if known.round == round {
             known.classes.insert(class, found.clone());
         }
@@ -197,57 +223,86 @@ impl IconCache {
         })
     }
 
+    /// The type of an item, whatever icon it may have itself. `None` as in [`Self::icon`].
+    fn type_of_item(&self, path: &LocalPath, waits: Option<&WaitsFor>) -> Option<Found> {
+        let folder =
+            matches!(look(path, waits)?, Look::Is(attrs) if attrs.contains(Attrs::DIRECTORY));
+        Some(self.class_of(path.file_name(), folder || path.is_root()))
+    }
+
     /// One item. Falls back to its class where looking at it is impossible or not wise. `None` as in [`Self::icon`].
-    fn item(&self, path: &LocalPath, may_wait: bool) -> Option<Found> {
-        if !may_wait && is_far(path) {
-            return None;
-        }
-        // SAFETY: the path ends with a zero.
-        let attributes = unsafe { GetFileAttributesW(pcwstr(&path.to_win32())) };
-        let gone = attributes == INVALID_FILE_ATTRIBUTES;
-        let folder = !gone && attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0 || path.is_root();
-        let extension = path.file_name().map_or(String::new(), extension);
+    fn item(&self, path: &LocalPath, waits: Option<&WaitsFor>) -> Option<Found> {
+        let looked = look(path, waits)?;
+        let is_folder = matches!(&looked, Look::Is(attrs) if attrs.contains(Attrs::DIRECTORY));
+        let folder = is_folder || path.is_root();
         let class = || Some(self.class_of(path.file_name(), folder));
-        let away = bex_core::entry::Attrs::from_windows(attributes, 0).is_dehydrated();
-        if gone && !path.is_root() || away || !path.works_without_prefix() {
-            return class();
+        match &looked {
+            Look::Is(attrs) if attrs.is_dehydrated() => return class(),
+            Look::Is(_) => {}
+            // The shell would wait for the server as well, only to show this icon in the end.
+            looked if path.drive_letter().is_some() && path.is_root() => {
+                match (drive_kind(path), looked) {
+                    (DriveKind::Network, _) => {
+                        return Some(self.class(Class::Stock(SIID_DRIVENETDISABLED.0)));
+                    }
+                    (_, Look::Silent) => return Some(self.class(Class::Stock(SIID_DRIVECD.0))),
+                    _ => {} // no disc in it, which doesn't change what the drive looks like
+                }
+            }
+            _ => return class(),
         }
-        if !folder && !IconOf::OWN_ICONS.contains(&extension.as_str()) {
+        let extension = path.file_name().map_or(String::new(), extension);
+        if !folder && !IconOf::OWN_ICONS.contains(&extension.as_str())
+            || !path.works_without_prefix()
+        {
             return class();
         }
         if folder && let Some(found) = known_folder(path) {
             return Some(found);
         }
+        if let Look::Is(attrs) = looked
+            && would_download(path, attrs)
+        {
+            return class();
+        }
         // Shortcuts and folders can say that their icon is on some server. Looking there tells the server who is
         // signed in here, and all it takes is a folder that has such a file in it. So ask where before looking.
+        // Where it is on this computer, it can still be a file whose content is somewhere else.
         if !folder
-            && extension == "lnk"
+            && is_shortcut(path)
             && let Ok(shortcut) = Shortcut::read(path)
             && let Some(target) = shortcut.target
         {
-            if !is_trusted(&target.to_shell(), path) {
-                log::debug!("{} leads to an unknown computer", path.display());
+            let trusted = !is_shortcut(&target) && is_trusted(&target.to_shell(), path);
+            let reachable = trusted
+                && match look(&target, waits)? {
+                    Look::Is(attrs) => !would_download(&target, attrs),
+                    gone => !gone.is_out_of_reach(),
+                };
+            if !reachable {
+                log::debug!("the target of {} is out of reach", path.display());
                 let found = self.class_of(target.file_name(), shortcut.to_folder);
                 return Some(Found {
                     link: true,
                     ..found
                 });
             }
-            if !may_wait && is_far(&target) {
-                return None;
-            }
         }
         let shell = path.to_shell();
         if (folder || matches!(extension.as_str(), "lnk" | "url"))
             && let Some((source, _)) = source_of(&shell, None)
         {
-            if !is_trusted(&source, path) {
-                log::debug!("the icon of {} is on an unknown computer", path.display());
+            let mut reachable = is_trusted(&source, path);
+            if reachable && let Some(source) = path_of(&source) {
+                reachable = match look(&source, waits)? {
+                    Look::Is(attrs) => !attrs.is_dehydrated(),
+                    gone => !gone.is_out_of_reach(),
+                };
+            }
+            if !reachable {
+                log::debug!("the icon of {} is out of reach", path.display());
                 let link = !folder;
                 return class().map(|found| Found { link, ..found });
-            }
-            if !may_wait && path_of(&source).is_some_and(|source| is_far(&source)) {
-                return None;
             }
         }
         let mut info = SHFILEINFOW::default();
@@ -270,7 +325,7 @@ impl IconCache {
             size,
         };
         let round = {
-            let known = self.0.lock();
+            let known = self.known.lock();
             if let Some(image) = known.pictures.get(&key) {
                 return Ok(image);
             }
@@ -278,7 +333,7 @@ impl IconCache {
         };
         let mut image = draw(found, size)?;
         if found.link {
-            let arrow = self.class(Class::LinkArrow);
+            let arrow = self.class(LINK_ARROW);
             // Of the same size as the icon, which can be smaller than what was asked for.
             match self.picture(&arrow, image.width) {
                 Ok(arrow) => image.draw_over(&arrow),
@@ -286,7 +341,7 @@ impl IconCache {
             }
         }
         let image = Arc::new(image);
-        let mut known = self.0.lock();
+        let mut known = self.known.lock();
         if known.round == round {
             known.pictures.put(key, image.clone());
         }
@@ -297,11 +352,6 @@ impl IconCache {
 /// In lower case, without a dot.
 fn extension(name: NameRef<'_>) -> String {
     String::from_utf8_lossy(name.extension()).to_ascii_lowercase()
-}
-
-/// Whether it is on another computer. Doesn't touch that.
-fn is_far(path: &LocalPath) -> bool {
-    drive_kind(&path.root()) == DriveKind::Network
 }
 
 /// `SHGetFileInfoW`. With `attributes` the item doesn't have to exist, and no disk is touched.
@@ -415,69 +465,17 @@ fn icon_in_file(text: &str) -> Option<(Arc<[u16]>, i32)> {
     is_file.then(|| (buffer[..=end].into(), number))
 }
 
-/// A text from Windows, with a zero at the end, as a path.
-fn path_of(text: &[u16]) -> Option<LocalPath> {
-    LocalPath::from_utf16(text.split(|&unit| unit == 0).next()?)
-}
-
-/// Whether looking at a file tells nobody outside who is signed in: it is on this computer, or on a server that Windows
-/// counts as part of the company's network, or on one that this item or a drive is on as well.
-fn is_trusted(file: &[u16], item: &LocalPath) -> bool {
-    let is = |unit: u16, c: char| unit == c as u16 || c == '\\' && unit == '/' as u16;
-    let server = file.len() > 2 && is(file[0], '\\') && is(file[1], '\\');
-    let address = file.windows(3).any(|w| {
-        is(w[0], ':') && w[1] == '/' as u16 && w[2] == '/' as u16 // http://, file://
-    });
-    if !server && !address {
-        return true; // a drive letter: whoever mapped it is signed in there already
-    }
-    let server = |path: &LocalPath| Some(path.server()?.display().to_lowercase());
-    if let Some(wanted) = path_of(file).as_ref().and_then(server) {
-        let drives = WindowsPlaces
-            .drives()
-            .into_iter()
-            .filter_map(|drive| drive.remote);
-        if drives
-            .chain([item.clone()])
-            .any(|known| server(&known).as_ref() == Some(&wanted))
-        {
-            return true;
-        }
-    }
-    let mut manager = None;
-    let mut zone = u32::MAX;
-    // SAFETY: the text ends with a zero, and the rest are variables of ours.
-    unsafe {
-        if CoInternetCreateSecurityManager(None, &mut manager, 0).is_err() {
-            return false;
-        }
-        let Some(manager) = manager else { return false };
-        if manager
-            .MapUrlToZone(PCWSTR(file.as_ptr()), &mut zone, 0)
-            .is_err()
-        {
-            return false;
-        }
-    }
-    zone <= URLZONE_TRUSTED.0 as u32
-}
-
-/// The arrow that marks shortcuts, which is an icon as well.
-fn link_arrow() -> Found {
+/// One of the icons Windows keeps for itself, such as the arrow that marks shortcuts.
+fn stock(which: SHSTOCKICONID) -> Found {
     let mut info = SHSTOCKICONINFO {
         cbSize: size_of::<SHSTOCKICONINFO>() as u32,
         ..Default::default()
     };
     // SAFETY: fills a structure of ours, which knows its size.
-    let result = unsafe {
-        SHGetStockIconInfo(
-            SIID_LINK,
-            SHGSI_SYSICONINDEX | SHGSI_ICONLOCATION,
-            &mut info,
-        )
-    };
+    let result =
+        unsafe { SHGetStockIconInfo(which, SHGSI_SYSICONINDEX | SHGSI_ICONLOCATION, &mut info) };
     if let Err(e) = result {
-        log::warn!("no icon for links: {e}");
+        log::warn!("no stock icon {}: {e}", which.0);
         info.iSysImageIndex = -1;
     }
     let path = { info.szPath };
@@ -560,23 +558,6 @@ fn extract(source: &Source, size: u32) -> Option<Image> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::win::shell::apartment::{Apartment, Waker};
-
-    fn wide(text: &str) -> Vec<u16> {
-        text.encode_utf16().chain([0]).collect()
-    }
-
-    #[test]
-    fn unknown_servers_are_left_alone() {
-        let _com = Apartment::enter(Waker::new());
-        let here = LocalPath::parse(r"C:\a\b.lnk").unwrap();
-        let there = LocalPath::parse(r"\\192.0.2.1\other\b.lnk").unwrap();
-        assert!(is_trusted(&wide(r"C:\a.ico"), &here));
-        assert!(!is_trusted(&wide(r"\\192.0.2.1\share\a.ico"), &here));
-        assert!(!is_trusted(&wide("//192.0.2.1/share/a.ico"), &here));
-        assert!(!is_trusted(&wide("http://192.0.2.1/a.ico"), &here));
-        assert!(is_trusted(&wide(r"\\192.0.2.1\share\a.ico"), &there));
-    }
 
     #[test]
     fn icon_locations() {

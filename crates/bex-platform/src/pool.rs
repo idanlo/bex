@@ -3,6 +3,9 @@
 //! `bex_core::worker::Worker` is the thread for everything else. The shell needs three things more. Its objects want a
 //! COM apartment that handles window messages while it waits. What a person looks at now is always the newest request,
 //! so older ones wait. And much of the work is done by code of other programs, which may never come back.
+//!
+//! Whoever posts never runs any of it, not even the answer to a request that is given up: they may hold a lock that the
+//! answer needs.
 
 use std::{
     collections::VecDeque,
@@ -16,7 +19,7 @@ use bex_core::{
     error::{Error, Result},
     worker::Worker,
 };
-use parking_lot::{Mutex, MutexGuard};
+use parking_lot::Mutex;
 
 #[cfg(not(windows))]
 use plain::{Apartment, Waker};
@@ -26,7 +29,35 @@ use crate::win::shell::apartment::{Apartment, Waker};
 
 use crate::Reply;
 
-type Job = Box<dyn FnOnce() + Send>;
+struct Job {
+    run: Box<dyn FnOnce() + Send>,
+    instead: Option<Instead>,
+}
+
+/// What to do when a job brings no answer. On a thread that may not be used for long, and may be no apartment.
+type Instead = Box<dyn FnOnce(Lost) + Send>;
+
+/// Why a job brings no answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lost {
+    /// It takes longer than the limit and isn't waited for any more. It may still come back.
+    Hangs,
+    /// It didn't start: all threads hang, and there are too many of those already for another one.
+    NoThread,
+    /// It panicked.
+    Panicked,
+}
+
+impl Lost {
+    /// The answer for whoever asked.
+    #[cfg_attr(not(windows), allow(dead_code))] // the tests on other systems only look at the reason
+    pub fn error(self) -> Error {
+        Error::other(match self {
+            Self::Hangs | Self::NoThread => "a program that Windows asked does not respond",
+            Self::Panicked => "the request failed inside Bex, see the log",
+        })
+    }
+}
 
 /// More requests than this can't all be for something visible. The oldest is then given up.
 const MOST_WAITING: usize = 1024;
@@ -65,6 +96,8 @@ struct Shared {
 #[derive(Default)]
 struct State {
     waiting: [VecDeque<Job>; 3],
+    /// Dropping these answers whoever asked, so one of our threads has to do it.
+    given_up: Vec<Job>,
     members: Vec<Member>,
     started: u64,
     abandoned: usize,
@@ -77,7 +110,16 @@ struct Member {
     waker: Waker,
     /// Set while it works.
     since: Option<Instant>,
+    /// For the job it works on.
+    instead: Option<Instead>,
     asleep: bool,
+}
+
+impl Member {
+    fn hangs(&self, now: Instant, limit: Duration) -> bool {
+        self.since
+            .is_some_and(|since| now.duration_since(since) >= limit)
+    }
 }
 
 impl Pool {
@@ -105,15 +147,44 @@ impl Pool {
 
     /// Runs a job as soon as it is its turn. Returns at once.
     pub fn post(&self, turn: Turn, job: impl FnOnce() + Send + 'static) {
+        self.put(
+            turn,
+            Job {
+                run: Box::new(job),
+                instead: None,
+            },
+        );
+    }
+
+    /// The same for a job that somebody waits for. `instead` runs if it hangs, can't start or panics.
+    ///
+    /// Neither runs when the job is given up because too many newer ones came. Both are dropped then, which answers an
+    /// [`Answer`] with `Cancelled`.
+    pub fn post_or(
+        &self,
+        turn: Turn,
+        job: impl FnOnce() + Send + 'static,
+        instead: impl FnOnce(Lost) + Send + 'static,
+    ) {
+        self.put(
+            turn,
+            Job {
+                run: Box::new(job),
+                instead: Some(Box::new(instead)),
+            },
+        );
+    }
+
+    fn put(&self, turn: Turn, job: Job) {
         let mut state = self.0.state.lock();
         let waiting = &mut state.waiting[turn as usize];
-        waiting.push_back(Box::new(job));
-        let given_up = (waiting.len() > MOST_WAITING)
-            .then(|| waiting.pop_front())
-            .flatten();
+        waiting.push_back(job);
+        if waiting.len() > MOST_WAITING
+            && let Some(oldest) = waiting.pop_front()
+        {
+            state.given_up.push(oldest);
+        }
         self.0.staff(&mut state);
-        drop(state);
-        drop(given_up); // answers its caller, who may post again: not under the lock
     }
 }
 
@@ -121,23 +192,38 @@ impl Drop for Pool {
     fn drop(&mut self) {
         let mut state = self.0.state.lock();
         state.closed = true;
-        let jobs = std::mem::take(&mut state.waiting);
+        let waiting = std::mem::take(&mut state.waiting);
+        let given_up = std::mem::take(&mut state.given_up);
         for member in &state.members {
             member.waker.wake();
         }
         drop(state);
-        drop(jobs);
+        if !given_up.is_empty() || waiting.iter().any(|jobs| !jobs.is_empty()) {
+            self.0.watchdog.post(move || drop((waiting, given_up)));
+        }
     }
 }
 
 impl Shared {
+    /// Runs code of others, which may panic.
+    fn guarded(&self, code: impl FnOnce()) -> bool {
+        let good = catch_unwind(AssertUnwindSafe(code)).is_ok();
+        if !good {
+            log::error!("a job on {} panicked", self.name); // the panic hook has logged the details
+        }
+        good
+    }
+
     /// Wakes or starts a thread for a job that was just added.
     fn staff(self: &Arc<Self>, state: &mut State) {
+        let now = Instant::now();
         if let Some(member) = state.members.iter_mut().find(|m| m.asleep) {
             member.asleep = false;
             member.waker.wake();
         } else if state.members.len() < self.threads {
             self.start(state);
+        } else if state.members.iter().all(|m| m.hangs(now, self.limit)) {
+            self.watch(state, Duration::ZERO); // which finds a thread for it, or says that there is none
         }
     }
 
@@ -159,10 +245,14 @@ impl Shared {
                 id,
                 waker,
                 since: None,
+                instead: None,
                 asleep: false,
             }),
-            // The next job tries again. This only happens when the system is out of memory or threads.
-            Err(e) => log::error!("can't start thread {}: {e}", self.name),
+            Err(e) => {
+                // This only happens when the system is out of memory or threads.
+                log::error!("can't start thread {}: {e}", self.name);
+                self.watch(state, self.limit); // tries again
+            }
         }
     }
 
@@ -171,18 +261,27 @@ impl Shared {
         let mut kept: Option<Kept> = None;
         loop {
             let mut state = self.state.lock();
-            let closed = state.closed;
             let Some(at) = state.members.iter().position(|m| m.id == id) else {
-                // It hung, came back after all, and has been replaced.
+                // It hung, came back after all, and has been replaced. That makes room to replace another one.
                 state.abandoned -= 1;
+                drop(state);
+                self.look_after();
                 break;
             };
-            if closed {
+            if state.closed {
                 state.members.swap_remove(at);
                 break;
             }
+            let given_up = std::mem::take(&mut state.given_up);
+            if !given_up.is_empty() {
+                drop(state);
+                for job in given_up {
+                    self.guarded(move || drop(job));
+                }
+                continue;
+            }
             let job = state.waiting.iter_mut().find_map(VecDeque::pop_back);
-            let Some(job) = job else {
+            let Some(Job { run, instead }) = job else {
                 state.members[at].asleep = true;
                 drop(state);
                 if let (None, Some(hook)) = (&kept, self.when_idle) {
@@ -191,35 +290,59 @@ impl Shared {
                 apartment.sleep(None);
                 continue;
             };
-            state.members[at].since = Some(Instant::now());
-            state.members[at].asleep = false;
+            let me = &mut state.members[at];
+            me.since = Some(Instant::now());
+            me.asleep = false;
+            me.instead = instead;
             self.watch(&mut state, self.limit);
             drop(state);
-            if catch_unwind(AssertUnwindSafe(job)).is_err() {
-                log::error!("a job on {} panicked", self.name); // the panic hook has logged the details
-            }
+            let good = self.guarded(run);
             apartment.handle_messages();
-            if let Some(me) = self.state.lock().members.iter_mut().find(|m| m.id == id) {
-                me.since = None;
-            }
+            let instead = {
+                let mut state = self.state.lock();
+                let me = state.members.iter_mut().find(|m| m.id == id);
+                me.and_then(|me| {
+                    me.since = None;
+                    me.instead.take()
+                })
+            };
+            // Not under the lock, as dropping it can answer, too.
+            self.guarded(move || {
+                if let Some(instead) = instead
+                    && !good
+                {
+                    instead(Lost::Panicked);
+                }
+            });
         }
         drop(kept);
     }
 
     /// Looks after the threads once, later. Nothing ticks while there is no work.
-    fn watch(self: &Arc<Self>, state: &mut MutexGuard<'_, State>, after: Duration) {
+    fn watch(self: &Arc<Self>, state: &mut State, after: Duration) {
         if !state.watched {
             state.watched = true;
             let shared = self.clone();
-            self.watchdog.post_after(after, move || shared.check());
+            self.watchdog.post_after(after, move || {
+                shared.state.lock().watched = false;
+                shared.look_after();
+            });
         }
     }
 
-    fn check(self: &Arc<Self>) {
+    /// Replaces threads that hang, and answers whoever would wait for nothing.
+    fn look_after(self: &Arc<Self>) {
+        let mut lost: Vec<(Instead, Lost)> = Vec::new();
+        let mut unused = Vec::new();
         let mut state = self.state.lock();
-        state.watched = false;
-        let limit = self.limit;
-        let hangs = |m: &Member| m.since.is_some_and(|since| since.elapsed() >= limit);
+        if state.closed {
+            return;
+        }
+        let now = Instant::now();
+        let hangs = |member: &Member| member.hangs(now, self.limit);
+        for member in state.members.iter_mut().filter(|m| hangs(m)) {
+            lost.extend(member.instead.take().map(|instead| (instead, Lost::Hangs)));
+        }
         while state.abandoned < MOST_ABANDONED
             && let Some(at) = state.members.iter().position(hangs)
         {
@@ -227,12 +350,26 @@ impl Shared {
             state.members.swap_remove(at);
             state.abandoned += 1;
         }
-        let waiting: usize = state.waiting.iter().map(VecDeque::len).sum();
-        for _ in state.members.len()..self.threads.min(state.members.len() + waiting) {
+        if state.members.len() >= self.threads && state.members.iter().all(hangs) {
+            for job in state.waiting.iter_mut().flat_map(std::mem::take) {
+                lost.extend(job.instead.map(|instead| (instead, Lost::NoThread)));
+                unused.push(job.run);
+            }
+            log::warn!("all threads of {} hang", self.name);
+        }
+        let jobs = state.waiting.iter().map(VecDeque::len).sum::<usize>() + state.given_up.len();
+        for _ in state.members.len()..self.threads.min(state.members.len() + jobs) {
             self.start(&mut state);
         }
-        if state.members.iter().any(|m| m.since.is_some() && !hangs(m)) {
-            self.watch(&mut state, limit / 2);
+        let left = |since: Instant| self.limit.saturating_sub(now.duration_since(since));
+        let working = state.members.iter().filter(|m| !hangs(m));
+        if let Some(next) = working.filter_map(|m| m.since).map(left).min() {
+            self.watch(&mut state, next);
+        }
+        drop(state);
+        self.guarded(move || drop(unused));
+        for (instead, why) in lost {
+            self.guarded(move || instead(why));
         }
     }
 }
@@ -378,16 +515,106 @@ mod tests {
             let answer = Answer::new(Box::new(move |result| tx.send((i, result)).unwrap()));
             pool.post(Turn::Next, move || answer.send(Ok(())));
         }
+        assert!(rx.try_recv().is_err(), "nothing is answered while asking");
+        go.send(()).unwrap();
         for i in 0..3 {
             let (which, result) = rx.recv_timeout(WAIT).unwrap();
             assert!(which == i && result.unwrap_err().is_cancelled());
         }
-        go.send(()).unwrap();
         assert!(
             all(&rx, MOST_WAITING)
                 .iter()
                 .all(|(_, result)| result.is_ok())
         );
+    }
+
+    /// Whoever asks may hold a lock that the answer needs.
+    #[test]
+    fn answers_never_come_on_the_thread_that_asks() {
+        let (tx, rx) = channel();
+        let ask = |pool: &Pool| {
+            let tx = tx.clone();
+            let answer = Answer::<()>::new(Box::new(move |result| {
+                tx.send((thread::current().id(), result)).unwrap();
+            }));
+            pool.post(Turn::Next, move || answer.send(Ok(())));
+        };
+        let me = thread::current().id();
+        let (pool, go) = busy(WAIT);
+        (0..MOST_WAITING + 100).for_each(|_| ask(&pool));
+        drop(go);
+        let answers = all(&rx, MOST_WAITING + 100);
+        assert!(answers.iter().all(|(thread, _)| *thread != me));
+        assert_eq!(answers.iter().filter(|(_, r)| r.is_err()).count(), 100);
+
+        let (pool, go) = busy(WAIT);
+        (0..3).for_each(|_| ask(&pool));
+        drop(pool); // which gives up what is still waiting
+        let answers = all(&rx, 3);
+        assert!(answers.iter().all(|(id, r)| *id != me && r.is_err()));
+        drop(go);
+    }
+
+    #[test]
+    fn whoever_waits_for_a_job_that_hangs_is_told() {
+        let pool = Pool::new("bex-test-pool", 1, Duration::from_millis(50));
+        let (tx, rx) = channel();
+        let (go, wait) = channel::<()>();
+        let told = tx.clone();
+        let hang = move || _ = wait.recv();
+        pool.post_or(Turn::First, hang, move |why| told.send(why).unwrap());
+        assert_eq!(rx.recv_timeout(WAIT).unwrap(), Lost::Hangs);
+        let told = tx.clone();
+        pool.post_or(
+            Turn::First,
+            || panic!("on purpose"),
+            move |why| told.send(why).unwrap(),
+        );
+        assert_eq!(rx.recv_timeout(WAIT).unwrap(), Lost::Panicked);
+        let told = tx.clone();
+        pool.post_or(Turn::First, || {}, move |why| told.send(why).unwrap());
+        drop((go, tx));
+        assert_eq!(rx.iter().count(), 0, "nobody is told about a good one");
+    }
+
+    /// When even the last thread hangs, nobody waits for nothing, and the first one that comes back is of use again.
+    #[test]
+    fn a_pool_recovers_from_too_many_that_hang() {
+        let pool = Pool::new("bex-test-pool", 2, Duration::from_millis(30));
+        let (tx, rx) = channel();
+        let post = |job: Box<dyn FnOnce() + Send>| {
+            let told = tx.clone();
+            pool.post_or(Turn::First, job, move |why| told.send(Err(why)).unwrap());
+        };
+        let good = || {
+            let sent = tx.clone();
+            post(Box::new(move || sent.send(Ok(())).unwrap()));
+            rx.recv_timeout(WAIT).unwrap()
+        };
+        let mut hung = Vec::new();
+        for _ in 0..MOST_ABANDONED + 2 {
+            assert_eq!(good(), Ok(()));
+            let (go, wait) = channel::<()>();
+            hung.push(go);
+            post(Box::new(move || _ = wait.recv()));
+            assert_eq!(rx.recv_timeout(WAIT).unwrap(), Err(Lost::Hangs));
+        }
+        for _ in 0..3 {
+            assert_eq!(good(), Err(Lost::NoThread));
+        }
+        hung.remove(0);
+        let start = Instant::now();
+        while good() != Ok(()) {
+            assert!(start.elapsed() < WAIT, "it never recovers");
+            thread::sleep(Duration::from_millis(5));
+        }
+        drop(hung);
+        while pool.0.state.lock().abandoned > 0 {
+            assert!(start.elapsed() < WAIT);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(good(), Ok(()));
+        assert!(pool.0.state.lock().members.len() <= 2);
     }
 
     #[test]

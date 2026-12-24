@@ -652,6 +652,7 @@ dependencies = [
  "bitflags",
  "log",
  "parking_lot 0.12.5",
+ "png",
  "proptest",
  "smallvec",
  "tempfile",
