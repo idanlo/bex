@@ -68,7 +68,7 @@ pub struct TerminalTab {
     pub(crate) workbench: WeakEntity<Workbench>,
     /// The id of the shell that was asked for. `None` is the one from Settings.
     wanted: Option<String>,
-    shell: Option<Shell>,
+    pub(crate) shell: Option<Shell>,
     start_in: Option<LocalPath>,
     /// Starts when the tab is first in view: only then its size is known, and most tabs of the last session are never
     /// looked at.
@@ -101,7 +101,7 @@ pub struct TerminalTab {
     /// all there is to know.
     tells: bool,
     /// Programs that run in the terminal besides the shell.
-    programs: Vec<String>,
+    pub(crate) programs: Vec<String>,
     looking: Option<Task<()>>,
     look_again: bool,
     wake: mpsc::UnboundedSender<()>,
@@ -267,8 +267,11 @@ impl TerminalTab {
         }
         if news.activity {
             let before = std::mem::replace(&mut self.activity, session.activity());
+            let is_cmd = matches!(&self.shell, Some(shell) if shell.kind == ShellKind::Cmd);
             self.tells |= match self.activity {
-                Activity::Running => true,
+                // Of Command Prompt it is a guess, made at Enter. If the person has changed its prompt, nothing says
+                // that the command is done.
+                Activity::Running => !is_cmd,
                 // From one prompt to the next: a quick command has run by now, and only the news is left of it.
                 Activity::Prompt => before != Activity::Unknown,
                 Activity::Unknown => false,

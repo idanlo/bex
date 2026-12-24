@@ -708,6 +708,43 @@ fn a_program_of_a_shell_that_tells_nothing_is_asked_about(cx: &mut TestAppContex
     assert_eq!(fixture.asks_before_closing(), None);
 }
 
+/// After `prompt $G` Command Prompt says nothing any more, and that a command runs is only guessed.
+#[gpui::test]
+fn a_program_of_a_silent_command_prompt_is_forgotten_when_it_ends(cx: &mut TestAppContext) {
+    static PROGRAMS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static LOOKS: AtomicUsize = AtomicUsize::new(0);
+    let mut fixture = Fixture::new(1, cx);
+    let tab = fixture.tab(0);
+    tab.update(&mut fixture.cx, |tab, _| {
+        tab.shell = Some(Shell::custom("Command Prompt", "cmd.exe"));
+        tab.running_programs = |_| {
+            LOOKS.fetch_add(1, Ordering::SeqCst);
+            let (answer, answered) = oneshot::channel();
+            answer.send(PROGRAMS.lock().unwrap().clone()).ok();
+            answered
+        };
+    });
+    let programs = |fixture: &mut Fixture| tab.read_with(&fixture.cx, |tab, _| tab.programs.len());
+    *PROGRAMS.lock().unwrap() = vec!["PING".into()];
+    fixture.press("enter");
+    fixture.feed("\x1b]133;C\x07"); // what the session guesses at Enter
+    fixture.wait(LONG_COMMAND);
+    assert_eq!(programs(&mut fixture), 1);
+    PROGRAMS.lock().unwrap().clear();
+    fixture.feed("\r\n>");
+    fixture.wait(LOOK_AGAIN);
+    assert_eq!(programs(&mut fixture), 0);
+
+    // With Bex's own prompt a quick command is still over before anybody looks.
+    fixture.feed("\x1b]133;A\x07C:\\>");
+    let before = LOOKS.load(Ordering::SeqCst);
+    fixture.press("enter");
+    fixture.feed("\x1b]133;C\x07done\r\n\x1b]133;A\x07C:\\>");
+    fixture.wait(Duration::from_secs(60));
+    assert_eq!(LOOKS.load(Ordering::SeqCst), before);
+    assert_eq!(fixture.asks_before_closing(), None);
+}
+
 #[gpui::test]
 fn a_search_marks_and_counts(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(1, cx);
