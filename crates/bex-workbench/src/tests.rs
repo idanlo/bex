@@ -44,6 +44,8 @@ struct TestTab {
     busy: bool,
     selected: Option<String>,
     searched: Option<String>,
+    /// It marks what it finds in place, and these are the steps from match to match.
+    steps: Option<Vec<SearchStep>>,
     renamed: usize,
     deleted: usize,
     looked: usize,
@@ -70,6 +72,7 @@ impl TestTab {
             busy: name.starts_with("busy"),
             selected: None,
             searched: None,
+            steps: None,
             renamed: 0,
             deleted: 0,
             looked: 0,
@@ -259,6 +262,10 @@ impl TabItem for TestTab {
     fn search(&mut self, query: Option<&str>, _: &mut Window, cx: &mut Context<Self>) {
         self.searched = query.map(ToOwned::to_owned);
         cx.emit(TabEvent::Location);
+    }
+    fn search_step(&mut self, step: SearchStep, _: &mut Window, _: &mut Context<Self>) -> bool {
+        let steps = self.steps.as_mut();
+        steps.map(|steps| steps.push(step)).is_some()
     }
     fn before_close(&mut self, _: &mut Window, _: &mut Context<Self>) -> CloseDecision {
         if self.busy {
@@ -2160,6 +2167,36 @@ fn the_search_box_belongs_to_the_tab(cx: &mut TestAppContext) {
     fixture.type_text("x");
     fixture.click("nav.home");
     assert_eq!(fixture.searched(), "");
+}
+
+/// In a terminal the next Enter would run what is typed there.
+#[gpui::test]
+fn the_keyboard_stays_in_the_box_while_the_tab_goes_from_match_to_match(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    let steps = |fixture: &mut Fixture, keys: &str| {
+        let tab = fixture.tab(0);
+        tab.update(&mut fixture.cx, |tab, _| tab.steps = Some(Vec::new()));
+        fixture.keys("ctrl-f");
+        fixture.keys(keys);
+        tab.update(&mut fixture.cx, |tab, _| tab.steps.take())
+    };
+    use SearchStep::*;
+    assert_eq!(
+        steps(&mut fixture, "enter enter shift-enter f3 shift-f3 down up"),
+        Some(vec![Next, Next, Previous, Next, Previous, Down, Up])
+    );
+    assert_ne!(fixture.pane(), Some(Pane::Content));
+    fixture.keys("escape");
+    assert_eq!(fixture.pane(), Some(Pane::Content));
+
+    // Other tabs show a list, and the keyboard goes there. F3 is the key of the box itself.
+    fixture.keys("ctrl-f f3 shift-enter up");
+    assert_ne!(fixture.pane(), Some(Pane::Content));
+    for key in ["enter", "down"] {
+        fixture.keys("ctrl-f");
+        fixture.keys(key);
+        assert_eq!(fixture.pane(), Some(Pane::Content), "{key}");
+    }
 }
 
 #[gpui::test]

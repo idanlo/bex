@@ -457,6 +457,19 @@ impl Session {
         self.search(None, direction, false);
     }
 
+    /// Counts the matches again, for when there is new output: only [`Screen::matches`] knows of that by itself. Neither
+    /// the view nor the selection changes. The result comes as [`News::found`].
+    pub fn count_matches(&self) {
+        let number = self.searches.load(Ordering::SeqCst);
+        let (shared, searches) = (self.shared.clone(), self.searches.clone());
+        self.finder.post(move || {
+            if searches.load(Ordering::SeqCst) == number {
+                let found = shared.emulator.lock().count_matches();
+                shared.tell(|state| state.news.found = Some(found));
+            }
+        });
+    }
+
     /// Marks no more matches. The current one stays selected.
     pub fn end_find(&self) {
         self.searches.fetch_add(1, Ordering::SeqCst);

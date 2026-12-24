@@ -8,15 +8,18 @@ use bex_core::{
     path::LocalPath,
     worker::Worker,
 };
-use bex_term::{Activity, Found, Launch, Options, Screen, Scroll, Session, Shell, Size, Status};
+use bex_term::{
+    Activity, Direction, Found, Launch, Modes, Options, Screen, Scroll, Session, Shell, ShellKind,
+    Size, Status,
+};
 use bex_ui::{
     ActiveTheme as _, Button, ControlExt as _, IconName, IconSource, Scrollbar, TERMINAL,
     ThemeMode, TypeExt as _, metrics,
 };
 use bex_workbench::{
     Address, AppSettings, BarItem, CloseDecision, Command, CommandBarLayout, CommandScope,
-    MenuEntry, MenuItem, MenuOptions, NavigateTo, OpenIn, Placement, StatusText, TabEvent, TabItem,
-    Workbench, actions, context, show_menu,
+    MenuEntry, MenuItem, MenuOptions, NavigateTo, OpenIn, Placement, SearchStep, StatusText,
+    TabEvent, TabItem, Workbench, actions, context, show_menu,
 };
 use futures::{
     StreamExt as _,
@@ -51,7 +54,11 @@ const BLINK_FOR: Duration = Duration::from_secs(5);
 /// Outside of these, nothing can be read or nothing fits. The settings are a file that a person can edit.
 const TEXT_SIZES: std::ops::RangeInclusive<u8> = 8..=36;
 /// A command that takes longer than this is asked about when the tab closes, so its name is looked up then.
-const LONG_COMMAND: Duration = Duration::from_millis(500);
+pub(crate) const LONG_COMMAND: Duration = Duration::from_millis(500);
+/// While there is output, a shell that doesn't tell what it does is looked at again this often.
+const LOOK_AGAIN: Duration = Duration::from_secs(2);
+/// While output arrives, matches are counted again this often. Counting reads the whole history.
+pub(crate) const COUNT_AGAIN: Duration = Duration::from_millis(250);
 
 /// A terminal with a shell.
 pub struct TerminalTab {
@@ -84,13 +91,21 @@ pub struct TerminalTab {
     /// What is searched for.
     pub(crate) query: Option<SharedString>,
     found: Option<Found>,
-    /// Programs of the command that runs now.
+    pub(crate) counting: Option<Task<()>>,
+    /// What the shell said last about what it does.
+    activity: Activity,
+    /// It says when a command starts and when it is done. Otherwise [`Self::programs`] is all there is to know.
+    tells: bool,
+    /// Programs that run in the terminal besides the shell.
     programs: Vec<String>,
-    looking_for_programs: Option<Task<()>>,
+    looking: Option<Task<()>>,
+    look_again: bool,
     wake: mpsc::UnboundedSender<()>,
     /// What was typed, for tests.
     #[cfg(test)]
     pub(crate) typed: Vec<u8>,
+    /// [`running_programs`], except in tests.
+    pub(crate) running_programs: fn(Arc<Session>) -> oneshot::Receiver<Vec<String>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -155,11 +170,20 @@ impl TerminalTab {
             blink: None,
             query: None,
             found: None,
+            counting: None,
+            activity: Activity::Unknown,
+            tells: false,
             programs: Vec::new(),
-            looking_for_programs: None,
+            looking: None,
+            look_again: false,
             wake,
             #[cfg(test)]
             typed: Vec::new(),
+            running_programs: if cfg!(test) {
+                |_| oneshot::channel().1
+            } else {
+                running_programs
+            },
             _subscriptions: subscriptions,
         };
         this.choose_shell(cx);
@@ -238,17 +262,59 @@ impl TerminalTab {
             cx.emit(TabEvent::Commands);
         }
         if news.activity {
+            let before = std::mem::replace(&mut self.activity, session.activity());
+            self.tells |= match self.activity {
+                Activity::Running => true,
+                // A quick command has run and ended by now. Of that only the news is left.
+                Activity::Prompt => before == Activity::Prompt,
+                Activity::Unknown => false,
+            };
+            if self.tells && self.activity == Activity::Prompt {
+                self.programs.clear();
+                self.looking = None;
+            }
+        }
+        let runs = news.activity && self.activity == Activity::Running;
+        if runs || news.screen && !self.tells {
             self.look_for_programs(cx);
         }
         if let Some(text) = news.copy {
             cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(text));
         }
-        if news.found.is_some() {
-            self.found = news.found.filter(|_| self.query.is_some());
+        if news.found.is_some() && self.query.is_some() && news.found != self.found {
+            self.found = news.found;
             cx.emit(TabEvent::Status);
         }
+        if news.screen {
+            self.count_matches(cx);
+        }
+        // A search moves the view and selects.
         if self.active && (news.screen || news.status || news.found.is_some()) {
             cx.notify();
+        }
+    }
+
+    /// The number of matches in the status bar follows the output, some time later.
+    pub(crate) fn count_matches(&mut self, cx: &mut Context<Self>) {
+        if self.query.is_none() || self.counting.is_some() {
+            return;
+        }
+        self.counting = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COUNT_AGAIN).await;
+            this.update(cx, |this, _| {
+                this.counting = None;
+                if let Some(session) = this.session.as_ref().filter(|_| this.query.is_some()) {
+                    session.count_matches();
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Goes to another match, up or down.
+    pub(crate) fn go_to_match(&self, direction: Direction) {
+        if let Some(session) = self.session.as_ref().filter(|_| self.query.is_some()) {
+            session.find_next(direction);
         }
     }
 
@@ -264,37 +330,73 @@ impl TerminalTab {
     }
 
     /// Finds out what runs, for the question before closing. It cannot be done then: it waits for Windows.
+    ///
+    /// A shell that tells is looked at when a command has run for a while, for the program's name. Another one after
+    /// Enter and after output, which also comes when a program has ended: the prompt. So nothing is done while nothing
+    /// happens.
     fn look_for_programs(&mut self, cx: &mut Context<Self>) {
-        self.programs.clear();
-        self.looking_for_programs = None;
-        let runs = |session: &Session| session.activity() == Activity::Running;
-        if !self.session.as_deref().is_some_and(runs) {
+        // Another program of that name is the shell itself: Git's `bash.exe` starts the real one.
+        let own = match &self.shell {
+            // The programs of Linux are none of Windows'.
+            Some(shell) if matches!(shell.kind, ShellKind::Wsl(_)) => return,
+            Some(shell) if shell.kind == ShellKind::Other => {
+                let name = shell.program_name().to_ascii_lowercase();
+                Some(name.trim_end_matches(".exe").to_owned())
+            }
+            _ => None,
+        };
+        if self.looking.is_some() {
+            self.look_again = true;
             return;
         }
-        self.looking_for_programs = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(LONG_COMMAND).await;
-            let session = this
-                .read_with(cx, |this, _| this.session.clone())
-                .ok()
-                .flatten()
-                .filter(|session| runs(session));
-            let Some(session) = session else {
-                return;
-            };
-            let (answer, answered) = oneshot::channel();
-            Worker::new("bex-programs").post(move || {
-                answer.send(session.running_programs()).ok();
-            });
-            let programs = answered.await.unwrap_or_default();
-            this.update(cx, |this, _| this.programs = programs).ok();
+        self.looking = Some(cx.spawn(async move |this, cx| {
+            let mut pause = LONG_COMMAND;
+            loop {
+                cx.background_executor().timer(pause).await;
+                pause = LOOK_AGAIN;
+                let wanted = this.update(cx, |this, _| {
+                    this.look_again = false;
+                    let session = this.session.clone()?;
+                    if !this.active {
+                        // Only then it tells of the next output, and with that of the program's end.
+                        session.update(&mut this.screen);
+                    }
+                    Some((session, this.running_programs))
+                });
+                let Ok(Some((session, running_programs))) = wanted else {
+                    return;
+                };
+                let mut programs = running_programs(session).await.unwrap_or_default();
+                programs.retain(|name| own.as_ref() != Some(&name.to_ascii_lowercase()));
+                let again = this.update(cx, |this, _| {
+                    this.programs = programs;
+                    if !this.look_again {
+                        this.looking = None;
+                    }
+                    this.look_again
+                });
+                if !again.unwrap_or(false) {
+                    return;
+                }
+            }
         }));
     }
 
     pub(crate) fn restart(&mut self, cx: &mut Context<Self>) {
         if let Some(session) = &self.session {
             session.restart();
+            (self.activity, self.tells) = (Activity::Unknown, false);
+            self.programs.clear();
+            self.looking = None;
             self.show_cursor(cx);
             cx.emit(TabEvent::Status);
+        }
+    }
+
+    /// Bytes are on their way to the shell that may start a program.
+    pub(crate) fn enter_was_typed(&mut self, cx: &mut Context<Self>) {
+        if !self.tells {
+            self.look_for_programs(cx);
         }
     }
 
@@ -629,6 +731,15 @@ impl TerminalTab {
     }
 }
 
+/// What runs in a terminal besides its shell. Asks on a thread of its own: Windows needs a moment for it.
+fn running_programs(session: Arc<Session>) -> oneshot::Receiver<Vec<String>> {
+    let (answer, answered) = oneshot::channel();
+    Worker::new("bex-programs").post(move || {
+        answer.send(session.running_programs()).ok();
+    });
+    answered
+}
+
 /// The person's home folder, where a shell starts without another one.
 fn home() -> Option<LocalPath> {
     LocalPath::from_path(&std::env::home_dir()?)
@@ -731,9 +842,11 @@ impl TabItem for TerminalTab {
         if let Some(found) = self.found {
             texts.push(StatusText {
                 id: "matches".into(),
-                text: match found.total {
-                    0 => "No matches".into(),
-                    total => format!("{} of {total} matches", found.current).into(),
+                text: match (found.current, found.total) {
+                    (_, 0) => "No matches".into(),
+                    (0, 1) => "1 match".into(),
+                    (0, total) => format!("{total} matches").into(),
+                    (current, total) => format!("{current} of {total} matches").into(),
                 },
             });
         }
@@ -763,9 +876,26 @@ impl TabItem for TerminalTab {
         cx.notify();
     }
 
+    /// The keyboard stays in the box: in the terminal, the next Enter would run what is typed there.
+    ///
+    /// The search starts at the newest line, so the next match is the one above, also for F3 in the terminal itself.
+    fn search_step(&mut self, step: SearchStep, _: &mut Window, _: &mut Context<Self>) -> bool {
+        self.go_to_match(match step {
+            SearchStep::Next | SearchStep::Up => Direction::Up,
+            SearchStep::Previous | SearchStep::Down => Direction::Down,
+        });
+        true
+    }
+
     fn before_close(&mut self, _: &mut Window, _: &mut Context<Self>) -> CloseDecision {
         let runs = self.session.as_ref().is_some_and(|session| {
-            session.status() == Status::Running && session.activity() == Activity::Running
+            session.status() == Status::Running
+                && match session.activity() {
+                    Activity::Running => true,
+                    Activity::Prompt if self.tells => false,
+                    // A program that fills the screen is seen even where its name can't be found out, as in Linux.
+                    _ => !self.programs.is_empty() || session.modes().contains(Modes::FULL_SCREEN),
+                }
         });
         if !runs {
             return CloseDecision::Close;
@@ -796,6 +926,8 @@ impl TabItem for TerminalTab {
         self.active = active;
         if active {
             shells::look_for(cx);
+            // In the background it isn't told of new output.
+            self.count_matches(cx);
             cx.notify();
         } else {
             self.blink = None;

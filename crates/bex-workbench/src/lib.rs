@@ -200,8 +200,8 @@ pub use registry::{
 pub use saved::{AppSettings, AppState, SavedFiles, for_this_run, init_saved};
 pub use tab::{
     Address, CloseDecision, Crumb, History, HistoryEntry, NavigateTo, Navigation, NewTabEntry,
-    SelectedItem, StatusText, TabEvent, TabHandle, TabItem, TabKind, TabRequest, TabSelection,
-    nav_key,
+    SearchStep, SelectedItem, StatusText, TabEvent, TabHandle, TabItem, TabKind, TabRequest,
+    TabSelection, nav_key,
 };
 pub use window::{WindowRequest, open_window};
 pub use workbench::{OpenIn, Pane, TabPosition, Workbench, WorkbenchEvent};
@@ -224,6 +224,7 @@ pub fn init(cx: &mut App) {
     register_shell_commands(cx);
     register_text_commands(cx);
     TextField::set_menu(cx, show_text_menu);
+    keymap::follow_keyboard(cx);
 
     // Any key puts the tooltip away. Esc does only that, if there is one.
     cx.intercept_keystrokes(|event, window, cx| {
@@ -279,6 +280,8 @@ fn register_shell_commands(cx: &mut App) {
                 tab.is_some_and(|tab| tab.search_hint(cx).is_some())
             }),
         Command::new("search.enter_results", "Go to results", EnterResults).internal(),
+        Command::new("search.next", "Next match", NextMatch).internal(),
+        Command::new("search.previous", "Previous match", PreviousMatch).internal(),
         Command::new("search.clear", "Clear search", ClearSearch).internal(),
         Command::new("window.new", "New window", NewWindow).icon(IconName::NewWindow),
         Command::new("window.full_screen", "Full screen", ToggleFullScreen)
