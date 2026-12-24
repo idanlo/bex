@@ -51,7 +51,8 @@ pub struct Conflict {
 /// What to do about a [`Conflict`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Resolution {
-    /// Put the new file in place of the old one. If one of the two is a folder, this keeps both.
+    /// Put the new file in place of the old one, also if that is read-only: [`Conflict::existing`] tells, for the
+    /// question. If one of the two is a folder, this keeps both.
     Replace,
     /// Leave the new one out.
     Skip,

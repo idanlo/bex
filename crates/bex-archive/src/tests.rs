@@ -25,6 +25,7 @@ use bex_platform::{Drive, KnownFolder, Places, Registration, Secret, VolumeInfo,
 use proptest::prelude::*;
 
 use crate::{
+    error::is_damaged,
     format::tests::{CODECS, pack},
     sevenz::tests::pack as pack_7z,
     zip::tests::{Raw, RawEntry},

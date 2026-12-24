@@ -313,7 +313,7 @@ fn move_one(
     match decisions.get(target).unwrap_or(Resolution::KeepBoth) {
         Resolution::Skip => Ok(()),
         Resolution::Replace => {
-            patiently(|| Ok(fs::rename(source.to_path_buf(), target.to_path_buf())?))?;
+            patiently(|| replace(&source.to_path_buf(), &target.to_path_buf()))?;
             placed.replaced.push(target.clone());
             Ok(())
         }
@@ -333,6 +333,25 @@ fn move_one(
             Err(ErrorKind::AlreadyExists.into())
         }
     }
+}
+
+/// Puts a file in the place of another one. The person said so, and saw what is there: a read-only file is no exception,
+/// but Windows makes one.
+fn replace(new: &Path, old: &Path) -> Result<()> {
+    let protected = fs::metadata(old).map(|m| m.permissions());
+    let protected = protected.ok().filter(|p| cfg!(windows) && p.readonly());
+    if let Some(permissions) = &protected {
+        let mut open = permissions.clone();
+        #[allow(clippy::permissions_set_readonly_false)]
+        // about Unix, where this would let everybody write
+        open.set_readonly(false);
+        fs::set_permissions(old, open)?;
+    }
+    let done = fs::rename(new, old);
+    if let (Err(_), Some(permissions)) = (&done, protected) {
+        let _ = fs::set_permissions(old, permissions);
+    }
+    Ok(done?)
 }
 
 fn is_folder(path: &Path) -> bool {
