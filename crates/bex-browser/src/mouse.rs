@@ -11,7 +11,7 @@ use gpui::{
     prelude::FluentBuilder as _, px, size,
 };
 
-use crate::{header::ROW_MARGIN, rename::DOUBLE_CLICK, tab::FilesTab};
+use crate::{header::ROW_MARGIN, tab::FilesTab, tips::Part};
 
 /// How far the pointer moves before a press becomes a drag: Windows' own distance.
 const DRAG_DISTANCE: Pixels = px(4.);
@@ -141,28 +141,66 @@ impl FilesTab {
         ))
     }
 
-    /// Whether a point is on the icon or the text of the name, and not in the empty part of the column.
-    fn on_name(&self, row: usize, at: Point<Pixels>, window: &Window, cx: &Context<Self>) -> bool {
-        let Some((listing, geometry)) = self.ready().zip(self.geometry()) else {
-            return false;
-        };
-        let Some(item) = listing.snapshot.row(row) else {
-            return false;
-        };
+    /// How wide the icon and the whole name of a row are.
+    pub(crate) fn name_width(
+        &self,
+        row: usize,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<Pixels> {
+        let item = self.ready()?.snapshot.row(row)?;
         let text = item.name.display().into_owned().into();
-        let start = ROW_MARGIN + metrics::SPACE_S;
-        let width = metrics::ICON_SIZE
-            + metrics::SPACE_S
-            + list_text_width(&text, &cx.theme().fonts, window);
+        let text = list_text_width(&text, &cx.theme().fonts, window);
+        Some(metrics::ICON_SIZE + metrics::SPACE_S + text)
+    }
+
+    /// The part of a row at a point of the window, and where it is: the icon and the text of the name without the empty
+    /// part of the column, or the size.
+    pub(crate) fn part_at(
+        &self,
+        at: Point<Pixels>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<(usize, Part, Bounds<Pixels>)> {
+        let geometry = self.geometry()?;
+        let row = geometry.row_at(at)?;
         let x = geometry.inside(at).x;
-        // The name's column ends where the others begin, and a long name is cut there.
-        let others: Pixels = self
-            .columns()
-            .iter()
-            .filter_map(|column| column.width)
-            .fold(px(0.), |sum, width| sum + width);
-        let end = geometry.bounds.size.width - metrics::SCROLLBAR_LANE - others;
-        x >= start && x < (start + width).min(end)
+        let top =
+            geometry.bounds.top() + LIST_TOP + geometry.offset + geometry.row_height * row as f32;
+        let part = |part, from: Pixels, to: Pixels| {
+            let origin = point(geometry.bounds.left() + from, top);
+            let bounds = Bounds::new(origin, size(to - from, geometry.row_height));
+            (x >= from && x < to).then_some((row, part, bounds))
+        };
+        // From the right: the name takes what the other columns leave, and a long one is cut there.
+        let mut end = geometry.bounds.size.width - metrics::SCROLLBAR_LANE;
+        for column in self.columns().iter().rev() {
+            let Some(width) = column.width else {
+                continue;
+            };
+            let start = end - width;
+            if x >= start {
+                return (column.id == "size")
+                    .then(|| part(Part::Size, start, end))
+                    .flatten();
+            }
+            end = start;
+        }
+        let start = ROW_MARGIN + metrics::SPACE_S;
+        let width = self.name_width(row, window, cx)?;
+        part(
+            Part::Name,
+            start,
+            (start + width).min(end - metrics::SPACE_S),
+        )
+    }
+
+    /// Whether a point is on the icon or the text of the name, and not in the empty part of the column.
+    fn on_name(&self, at: Point<Pixels>, window: &Window, cx: &Context<Self>) -> bool {
+        matches!(
+            self.part_at(at, window, cx),
+            Some((_, Part::Name, _))
+        )
     }
 
     pub(crate) fn left_down(
@@ -172,6 +210,7 @@ impl FilesTab {
         cx: &mut Context<Self>,
     ) {
         self.typed.forget();
+        self.hide_tip(cx);
         let Some(listing) = self.ready() else {
             return;
         };
@@ -199,21 +238,20 @@ impl FilesTab {
         let settled = window.is_window_active()
             && self
                 .activated
-                .is_none_or(|since| now - since >= DOUBLE_CLICK);
+                .is_none_or(|since| now - since >= self.double_click);
         let again = plain
             && settled
             && was_selected
             && !several
             && event.click_count == 1
             && self.focus_handle.is_focused(window)
-            && row.is_some_and(|row| self.on_name(row, event.position, window, cx));
+            && self.on_name(event.position, window, cx);
         self.second_click = None;
         self.pointer.press = Some(Press {
             at: event.position,
             modifiers,
             slot,
-            on_item: row
-                .is_some_and(|row| was_selected || self.on_name(row, event.position, window, cx)),
+            on_item: was_selected || self.on_name(event.position, window, cx),
             again,
             waits,
             before,
@@ -406,6 +444,7 @@ impl FilesTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.hide_tip(cx);
         let folder = self.row_at(event.position).and_then(|row| {
             let listing = self.ready()?;
             let item = listing.snapshot.row(row)?;

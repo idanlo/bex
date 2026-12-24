@@ -20,8 +20,12 @@
 mod look;
 mod services;
 
-use std::sync::{Arc, OnceLock};
+use std::{
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
+use bex_browser::Ahead;
 use bex_core::Location;
 use bex_settings::{DataFolder, FolderViews, Store, logger, perf};
 use bex_ui::{Theme, ThemeChoice, gallery::Gallery};
@@ -46,9 +50,9 @@ fn main() {
     let gallery = std::env::args()
         .skip(1)
         .any(|argument| argument == "--gallery");
-    let journal = folder.journal();
+    let services = Services::new(folder.journal());
     // The disk is asked while GPUI starts, and the main thread does not wait for either.
-    let (saved, kept) = read_saved(folder);
+    let (saved, kept) = read_saved(folder, services.clone());
 
     let application = match application() {
         Ok(application) => application,
@@ -65,24 +69,26 @@ fn main() {
             perf::mark("GPUI ready");
             Theme::init(ThemeChoice::System, cx);
             bex_workbench::init(cx);
-            let services = Services::new(journal);
             look::follow(services.platform.system.clone(), cx);
             cx.spawn(async move |cx| {
                 // It is only cancelled when the thread could not start. The defaults work too.
-                let (saved, views) = match saved.await {
-                    Ok(Saved { files, views }) => (files, views),
-                    Err(_) => (
-                        SavedFiles::default(),
-                        Store::in_memory(FolderViews::default()),
-                    ),
-                };
+                let (Saved { files, views }, mut ahead) = saved.await.unwrap_or_else(|_| {
+                    let nothing = Saved {
+                        files: SavedFiles::default(),
+                        views: Store::in_memory(FolderViews::default()),
+                    };
+                    (nothing, Ahead::default())
+                });
+                // Most folders have been read by now. The window then opens with its rows, and not empty.
+                let at_most = cx.background_executor().timer(FIRST_ROWS);
+                ahead.first_rows(at_most).await;
                 cx.update(|cx| {
-                    init_saved(saved, cx);
+                    init_saved(files, cx);
                     apply_variables(cx);
                     if gallery {
                         open_gallery(cx);
                     } else {
-                        open_workbench(services, views, cx);
+                        open_workbench(services, views, ahead, cx);
                     }
                 });
             })
@@ -105,8 +111,15 @@ struct Saved {
     views: Store<FolderViews>,
 }
 
-/// Reads the settings and the state on a thread of its own. They are for the window; the other handle is for the end.
-fn read_saved(folder: DataFolder) -> (oneshot::Receiver<Saved>, Arc<OnceLock<Saved>>) {
+/// The window waits so long for the first rows of its folder. A slow folder shows up in a window that is there.
+const FIRST_ROWS: Duration = Duration::from_millis(20);
+
+/// Reads the settings and the state on a thread of its own, and starts reading the first folder with them. They are for
+/// the window; the other handle is for the end.
+fn read_saved(
+    folder: DataFolder,
+    services: Services,
+) -> (oneshot::Receiver<(Saved, Ahead)>, Arc<OnceLock<Saved>>) {
     let (sender, saved) = oneshot::channel();
     let kept = Arc::new(OnceLock::new());
     let keep = kept.clone();
@@ -117,10 +130,19 @@ fn read_saved(folder: DataFolder) -> (oneshot::Receiver<Saved>, Arc<OnceLock<Sav
                 files: SavedFiles::read(&folder),
                 views: folder.store(),
             };
-            let files = keep.get_or_init(read).clone();
+            let saved = keep.get_or_init(read).clone();
             perf::mark("settings read");
+            let (ahead, find_places) = Ahead::start(
+                &services.platform,
+                &services.folders,
+                &saved.files.settings(),
+                &saved.views.get(),
+                named_places().next().as_ref(),
+            );
             // Nobody waits any more when Bex could not start.
-            sender.send(files).ok();
+            sender.send((saved, ahead)).ok();
+            find_places();
+            perf::mark("drives known");
         });
     if let Err(error) = spawned {
         log::error!("cannot read the settings: {error}");
@@ -150,8 +172,8 @@ fn apply_variables(cx: &mut App) {
     });
 }
 
-fn open_workbench(services: Services, views: Store<FolderViews>, cx: &mut App) {
-    bex_browser::init(services.browser(views, cx), cx);
+fn open_workbench(services: Services, views: Store<FolderViews>, ahead: Ahead, cx: &mut App) {
+    bex_browser::init(services.browser(views, cx), ahead, cx);
     let request = WindowRequest {
         tabs: folders_to_open(cx),
         ..WindowRequest::default()
@@ -177,18 +199,24 @@ fn open_workbench(services: Services, views: Store<FolderViews>, cx: &mut App) {
     .detach();
 }
 
-/// The folders named on the command line. None: the window opens with the default tab.
-fn folders_to_open(cx: &App) -> Vec<TabRequest> {
+/// The folders named on the command line.
+fn named_places() -> impl Iterator<Item = Location> {
     std::env::args()
         .skip(1)
         .filter(|argument| !argument.starts_with("--"))
         .filter_map(|argument| match Location::parse(&argument) {
-            Ok(location) => TabRequest::for_location(&location, cx),
+            Ok(location) => Some(location),
             Err(error) => {
                 log::warn!("{argument:?} is not a place: {error:?}");
                 None
             }
         })
+}
+
+/// A tab for each folder named on the command line. None: the window opens with the default tab.
+fn folders_to_open(cx: &App) -> Vec<TabRequest> {
+    named_places()
+        .filter_map(|location| TabRequest::for_location(&location, cx))
         .collect()
 }
 

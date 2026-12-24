@@ -10,8 +10,8 @@ use bex_ui::{
 use bex_workbench::context;
 use gpui::{
     AnyElement, Context, HighlightStyle, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledText, Window, anchored, deferred, div, prelude::FluentBuilder as _, px, uniform_list,
+    ParentElement as _, Role, ScrollEvent, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledText, Window, anchored, deferred, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 
 use crate::{
@@ -52,7 +52,10 @@ impl FilesTab {
         let (scroll, rows) = (listing.scroll.clone(), listing.snapshot.len());
         let message = self
             .ready()
-            .and_then(|listing| messages::message(listing, self.slow, self.search.as_deref()));
+            .and_then(|listing| {
+                let places = Shared::of(cx).places.read(cx);
+                messages::message(listing, self.slow, self.search.as_deref(), places)
+            });
         let waiting = self.slow > Slow::No;
         let look = Rc::new(Look {
             columns: columns.clone(),
@@ -99,6 +102,13 @@ impl FilesTab {
                     .on_mouse_down(MouseButton::Right, cx.listener(Self::right_down))
                     .on_mouse_up(MouseButton::Right, cx.listener(Self::right_up))
                     .on_drag_move(cx.listener(Self::dragged_over))
+                    .on_mouse_move(cx.listener(Self::pointer_over))
+                    .on_hover(cx.listener(|tab, over: &bool, _, cx| {
+                        if !over {
+                            tab.hide_tip(cx);
+                        }
+                    }))
+                    .on_scroll(cx.listener(|tab, _: &ScrollEvent, _, cx| tab.hide_tip(cx)))
                     .children(list)
                     .children(self.render_pointer(cx))
                     .children(message.map(|message| self.render_message(message, cx)))

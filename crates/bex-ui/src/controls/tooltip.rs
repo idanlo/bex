@@ -147,6 +147,25 @@ impl TooltipLayer {
         was_visible
     }
 
+    /// Shows a tooltip at once, for something that is no element of its own, such as a cell in a list of thousands. Who
+    /// calls this has waited for the pointer to rest, and calls [`dismiss`](Self::dismiss) when it moves on.
+    pub fn show_text(
+        &mut self,
+        id: impl Into<SharedString>,
+        text: impl Into<SharedString>,
+        bounds: Bounds<Pixels>,
+        placement: TooltipPlacement,
+        cx: &mut Context<Self>,
+    ) {
+        self.target = Some(Target {
+            id: id.into(),
+            text: text.into(),
+            bounds,
+            placement,
+        });
+        self.show(true, cx);
+    }
+
     fn enter(
         &mut self,
         id: SharedString,

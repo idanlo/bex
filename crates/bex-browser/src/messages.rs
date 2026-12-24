@@ -15,8 +15,10 @@ use gpui::{
 
 use crate::{
     listing::Listing,
+    places::{Places, drive_of},
     shared::Shared,
     tab::{FilesTab, Slow},
+    words,
 };
 
 /// What a button below a message does.
@@ -61,10 +63,15 @@ impl Message {
 }
 
 /// What to say instead of rows. `None` while there are rows, or while they may still come.
-pub(crate) fn message(listing: &Listing, slow: Slow, search: Option<&str>) -> Option<Message> {
+pub(crate) fn message(
+    listing: &Listing,
+    slow: Slow,
+    search: Option<&str>,
+    places: &Places,
+) -> Option<Message> {
     let snapshot = &listing.snapshot;
     match snapshot.state() {
-        LoadState::Failed(error) => return Some(failed(listing.location(), error)),
+        LoadState::Failed(error) => return Some(failed(listing.location(), error, places)),
         LoadState::Loading if snapshot.is_empty() && slow == Slow::Text => {
             let what = waits_for(listing.location());
             return Some(Message::new(
@@ -108,21 +115,25 @@ fn waits_for(location: &Location) -> String {
     }
 }
 
-fn failed(location: &Location, error: &Error) -> Message {
-    let name = location.title();
+fn failed(location: &Location, error: &Error, places: &Places) -> Message {
+    // A drive that is not there explains it, whatever Windows says about the folder.
+    let drive = drive_of(location);
+    if let Some(root) = drive.as_ref().filter(|root| places.is_removed(root)) {
+        return Message::new(
+            format!("{} was removed.", places.name_of_removed(root)),
+            &[Answer::GoHome],
+        );
+    }
+    let name = places.title(location);
+    let drive = drive.map_or(name.clone(), |root| places.title(&Location::Local(root)));
     let on_server = location.local().is_some_and(|path| path.is_unc());
     match (error.kind(), error.reason()) {
-        (_, Some(Reason::NoDisk)) => {
-            let drive = location.local().map_or(name, |path| {
-                path.root().display().trim_end_matches('\\').to_owned()
-            });
-            Message::new(
-                format!("There's no disk in drive ({drive})."),
-                &[Answer::TryAgain],
-            )
-        }
+        (_, Some(Reason::NoDisk)) => Message::new(
+            format!("There's no disk in {drive}."),
+            &[Answer::TryAgain],
+        ),
         (_, Some(Reason::Locked)) => {
-            Message::new(format!("{name} is locked."), &[Answer::TryAgain])
+            Message::new(format!("{drive} is locked."), &[Answer::TryAgain])
         }
         (_, Some(Reason::Damaged)) => Message::new(
             "Windows can't read this folder. The drive may be damaged.",
@@ -139,9 +150,10 @@ fn failed(location: &Location, error: &Error) -> Message {
                 &[Answer::GoToDownloads, Answer::TryAgain],
             )
         },
-        (ErrorKind::AccessDenied, _) => {
-            Message::new("You don't have permission to open this folder.", &[])
-        }
+        (ErrorKind::AccessDenied, _) => Message::new(
+            "You don't have permission to open this folder.",
+            &[Answer::TryAgain],
+        ),
         (ErrorKind::Offline, _) if on_server => Message {
             more: Some("Check the network or VPN.".into()),
             ..Message::new(
@@ -158,7 +170,7 @@ fn failed(location: &Location, error: &Error) -> Message {
             &[Answer::TryAgain],
         ),
         _ => Message {
-            more: Some(details(error)),
+            more: words::system(error),
             ..Message::new(
                 "Something went wrong opening this folder.",
                 &[Answer::TryAgain, Answer::CopyDetails],
@@ -167,7 +179,8 @@ fn failed(location: &Location, error: &Error) -> Message {
     }
 }
 
-/// The system's own words and the code, for somebody who can do something with them.
+/// Everything that is known, for somebody who can do something with it. Not for a message: it has our own word for the
+/// kind of error in it.
 pub(crate) fn details(error: &Error) -> String {
     error.to_string()
 }

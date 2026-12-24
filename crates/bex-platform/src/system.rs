@@ -74,6 +74,11 @@ pub trait System: Send + Sync {
     /// Energy saver is on: stop optional work such as thumbnails and indexing. Quick.
     fn battery_saver(&self) -> bool;
 
+    /// How far apart two clicks may be to make a double click: what the person has set for the mouse. Quick.
+    fn double_click_time(&self) -> Duration {
+        Duration::from_millis(500) // Windows' own, unless somebody changed it
+    }
+
     /// Calls back when anything in [`Look`] or [`battery_saver`](Self::battery_saver) changes. Blocks: the first call
     /// loads a part of Windows. Today the energy saver and contrast themes are not noticed on their own.
     fn on_change(&self, changed: Changed) -> Result<Registration>;

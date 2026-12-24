@@ -5,11 +5,15 @@ use bex_platform::{Drive, DriveKind, IconOf, KnownFolder, Registration, VolumeIn
 use bex_ui::{IconName, IconSource};
 use futures::{
     StreamExt as _,
-    channel::mpsc::{self, UnboundedSender},
+    channel::{
+        mpsc::{self, UnboundedSender},
+        oneshot,
+    },
 };
 use gpui::{AppContext as _, Context, Entity, SharedString, Task};
 
 use crate::{
+    ahead::{Found, find_places},
     icons::{IconHandle, Icons},
     shared::BrowserServices,
 };
@@ -21,6 +25,15 @@ pub(crate) const NEARLY_FULL: f32 = 0.9;
 pub(crate) const DRIVE_ICON: f32 = 40.;
 /// The icon of a pinned folder's tile.
 pub(crate) const PINNED_ICON: f32 = 32.;
+
+/// The drive that a place is on, or its archive. `None` for a share and everything that is not on a disk.
+pub(crate) fn drive_of(place: &Location) -> Option<LocalPath> {
+    match place {
+        Location::Local(path) if !path.is_unc() => Some(path.root()),
+        Location::Archive { file, .. } => drive_of(file),
+        _ => None,
+    }
+}
 
 /// A drive with everything that is said about it.
 #[derive(Clone)]
@@ -61,7 +74,7 @@ pub(crate) struct Pinned {
 }
 
 enum Answer {
-    Loaded(Vec<(KnownFolder, LocalPath)>, Vec<Drive>),
+    Loaded(Found),
     Volume(LocalPath, Result<VolumeInfo>),
     DrivesChanged,
 }
@@ -73,6 +86,10 @@ pub(crate) struct Places {
     icons: Entity<Icons>,
     known: Vec<(KnownFolder, LocalPath)>,
     drives: Vec<DriveInfo>,
+    /// How often Windows has said which drives there are.
+    arrivals: usize,
+    /// The names of drives that were here and are not any more.
+    gone: Vec<(LocalPath, SharedString)>,
     pinned: Vec<Pinned>,
     /// Physical pixels in one of ours, as far as is known here: these icons are shared by all windows.
     scale: f32,
@@ -84,7 +101,13 @@ pub(crate) struct Places {
 }
 
 impl Places {
-    pub fn new(services: &BrowserServices, icons: Entity<Icons>, cx: &mut Context<Self>) -> Self {
+    /// `asked`: what somebody else has asked Windows for already.
+    pub fn new(
+        services: &BrowserServices,
+        icons: Entity<Icons>,
+        asked: Option<oneshot::Receiver<Found>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (answers, mut arrived) = mpsc::unbounded();
         let receive = cx.spawn(async move |this, cx| {
             while let Some(answer) = arrived.next().await {
@@ -121,6 +144,8 @@ impl Places {
             icons,
             known: Vec::new(),
             drives: Vec::new(),
+            arrivals: 0,
+            gone: Vec::new(),
             pinned: Vec::new(),
             scale: 1.,
             shown: Vec::new(),
@@ -128,30 +153,48 @@ impl Places {
             _receive: receive,
             _changes: changes,
         };
-        places.load(cx);
+        match asked {
+            None => places.load(cx),
+            Some(mut asked) => match asked.try_recv() {
+                Ok(Some(found)) => places.arrived(Answer::Loaded(found), cx),
+                _ => cx
+                    .spawn(async move |this, cx| {
+                        let found = asked.await;
+                        this.update(cx, |places, cx| match found {
+                            Ok(found) => places.arrived(Answer::Loaded(found), cx),
+                            Err(_) => places.load(cx),
+                        })
+                        .ok();
+                    })
+                    .detach(),
+            },
+        }
         places
     }
 
     /// Asks Windows for the drives and known folders, on a worker: the first question loads parts of the shell.
     fn load(&mut self, cx: &mut Context<Self>) {
-        let (places, answers) = (self.services.platform.places.clone(), self.answers.clone());
+        let (platform, answers) = (self.services.platform.clone(), self.answers.clone());
         cx.background_spawn(async move {
-            let known = KnownFolder::ALL
-                .into_iter()
-                .filter_map(|which| Some((which, places.known_folder(which)?)))
-                .collect();
-            answers
-                .unbounded_send(Answer::Loaded(known, places.drives()))
-                .ok();
+            let found = find_places(&platform);
+            answers.unbounded_send(Answer::Loaded(found)).ok();
         })
         .detach();
     }
 
     fn arrived(&mut self, answer: Answer, cx: &mut Context<Self>) {
         match answer {
-            Answer::Loaded(known, drives) => {
+            Answer::Loaded((known, drives)) => {
                 self.known = known;
+                self.arrivals += 1;
                 let before = std::mem::take(&mut self.drives);
+                for old in &before {
+                    let root = &old.drive.root;
+                    self.gone.retain(|(gone, _)| gone != root);
+                    self.gone.push((root.clone(), old.name.clone()));
+                }
+                self.gone
+                    .retain(|(gone, _)| drives.iter().all(|drive| drive.root != *gone));
                 self.drives = drives
                     .into_iter()
                     .map(|drive| {
@@ -274,6 +317,23 @@ impl Places {
 
     pub fn drives(&self) -> &[DriveInfo] {
         &self.drives
+    }
+
+    /// Goes up whenever Windows has said which drives there are.
+    pub fn arrivals(&self) -> usize {
+        self.arrivals
+    }
+
+    /// Whether a drive is not there, as far as is known: before Windows has answered, no drive is missing.
+    pub fn is_removed(&self, root: &LocalPath) -> bool {
+        self.arrivals > 0 && !self.drives.iter().any(|d| d.drive.root.is_same(root))
+    }
+
+    /// What a drive that is not there was called: "USB (E:)".
+    pub fn name_of_removed(&self, root: &LocalPath) -> SharedString {
+        let gone = self.gone.iter().find(|(gone, _)| gone.is_same(root));
+        gone.map(|(_, name)| name.clone())
+            .unwrap_or_else(|| format!("Drive ({})", root.name_or_root().display()).into())
     }
 
     pub fn pinned(&self) -> &[Pinned] {

@@ -1,20 +1,22 @@
 //! Home and This PC: drives, pinned folders and what was opened last.
 
+use std::collections::HashMap;
+
 use bex_core::{Entry, Location, entry::Kind};
-use bex_platform::IconOf;
+use bex_platform::{DriveKind, IconOf};
 use bex_ui::{
-    ActiveTheme as _, ControlExt as _, Icon, Label, Meter, Scrollbar, Shorten, TypeExt as _,
-    metrics,
+    ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, ControlExt as _, FocusExt as _, Icon,
+    IconName, Label, Meter, Scrollbar, Shorten, TypeExt as _, metrics,
 };
 use bex_workbench::{
-    OpenIn, SelectedItem, TabEvent, TabSelection,
+    AppState, OpenIn, SelectedItem, StatusText, TabEvent, TabSelection,
     actions::{ListMove, ListStep, MoveInList},
     context,
 };
 use gpui::{
-    App, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
-    Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement as _, Pixels, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::{
@@ -22,6 +24,7 @@ use crate::{
     places::{DRIVE_ICON, DriveInfo, NEARLY_FULL, PINNED_ICON, Pinned},
     shared::Shared,
     tab::FilesTab,
+    words,
 };
 
 /// A tile is at least this wide.
@@ -30,15 +33,67 @@ const TILE_MIN: Pixels = px(240.);
 const SECTION_HEIGHT: Pixels = px(36.);
 /// Recent files that Home shows.
 const RECENT: usize = 20;
+/// The columns of the recent files besides the name.
+const MODIFIED_WIDTH: Pixels = px(156.);
+const LOCATION_WIDTH: Pixels = px(240.);
+const SIZE_WIDTH: Pixels = px(92.);
 
-/// What has the keyboard on the page, and what is selected.
+/// What has the keyboard on the page, and what is selected. Both by id: drives come and go in front of the rest.
 #[derive(Default)]
 pub(crate) struct Page {
-    focus: usize,
-    selected: Option<usize>,
+    focus: Option<SharedString>,
+    selected: Option<SharedString>,
     /// Columns of tiles in the last frame, for Up and Down.
     columns: usize,
     scroll: ScrollHandle,
+    /// The child of the page that each thing was in when it was drawn last, for scrolling to it.
+    lines: Vec<usize>,
+    /// Where the selected thing was drawn last.
+    probe: BoundsProbe,
+    /// The mouse button went down on a thing or a header, and not beside them.
+    hit: bool,
+    facts: HashMap<Location, Facts>,
+    reading: Option<Task<()>>,
+}
+
+/// What a recent file says besides its name.
+struct Facts {
+    modified: SharedString,
+    size: SharedString,
+}
+
+/// The parts of the page. A click on the name closes one, and it stays closed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Drives,
+    Pinned,
+    Recent,
+}
+
+impl Section {
+    const ALL: [Self; 3] = [Self::Drives, Self::Pinned, Self::Recent];
+
+    /// The automation id, which is also what the state remembers.
+    fn id(self) -> &'static str {
+        match self {
+            Self::Drives => "home.drives",
+            Self::Pinned => "home.pinned",
+            Self::Recent => "home.recent",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Drives => "Drives",
+            Self::Pinned => "Pinned",
+            Self::Recent => "Recent",
+        }
+    }
+
+    fn is_closed(self, cx: &App) -> bool {
+        let state = Shared::of(cx).services.state.get();
+        state.closed_sections.iter().any(|id| id == self.id())
+    }
 }
 
 /// Something on the page that can be opened.
@@ -58,7 +113,7 @@ impl Thing {
         }
     }
 
-    fn name(&self) -> SharedString {
+    pub fn name(&self) -> SharedString {
         match self {
             Self::Drive(drive) => drive.name.clone(),
             Self::Pinned(pinned) => pinned.name.clone(),
@@ -82,6 +137,14 @@ impl Thing {
         }
     }
 
+    fn section(&self) -> Section {
+        match self {
+            Self::Drive(_) => Section::Drives,
+            Self::Pinned(_) => Section::Pinned,
+            Self::Recent(..) => Section::Recent,
+        }
+    }
+
     pub fn item(&self) -> SelectedItem {
         SelectedItem {
             location: self.location().clone(),
@@ -90,87 +153,188 @@ impl Thing {
     }
 }
 
-/// Everything on the page of a place, in the order of the screen.
-pub(crate) fn things(place: &Location, cx: &App) -> Vec<Thing> {
-    let shared = Shared::of(cx);
-    let places = shared.places.read(cx);
-    let drives = places.drives().iter().cloned().map(Thing::Drive);
-    if *place != Location::Home {
-        return drives.collect();
-    }
-    let state = shared.services.state.get();
-    let recent = state.recent_files.iter().take(RECENT).map(|recent| {
-        let file = recent.file.0.clone();
-        let name = file.title().into();
-        Thing::Recent(file, name)
-    });
-    drives
-        .chain(places.pinned().iter().cloned().map(Thing::Pinned))
-        .chain(recent)
-        .collect()
+/// The files that were opened last, the last one first.
+fn recent(cx: &App) -> Vec<Location> {
+    let state = Shared::of(cx).services.state.get();
+    let files = state.recent_files.iter().take(RECENT);
+    files.map(|recent| recent.file.0.clone()).collect()
 }
 
 impl Page {
     pub fn focus_first(&mut self) {
-        (self.focus, self.selected) = (0, None);
+        (self.focus, self.selected) = (None, None);
     }
 
-    /// Selects the drive one came up from. `name` is its root: `C:`.
-    pub fn select_drive(&mut self, name: &str, cx: &App) {
-        let drives = Shared::of(cx).places.read(cx).drives();
-        let found = drives
-            .iter()
-            .position(|drive| drive.drive.root.display().starts_with(name));
-        if let Some(index) = found {
-            (self.focus, self.selected) = (index, Some(index));
-        }
+    /// Selects the drive one came up from. `root` is its name: `C:`.
+    pub fn select_drive(&mut self, root: &str) {
+        let letter = root.trim_end_matches(['\\', ':']);
+        self.select(Some(format!("home.drive:{letter}").into()));
     }
 
-    pub fn places_changed(&mut self, _: &App) {}
-
-    pub fn selection(&self, cx: &App) -> TabSelection {
-        // The page is the same for Home and This PC up to where This PC ends.
-        let all = things(&Location::Home, cx);
-        let focused = all.get(self.focus).map(Thing::item);
-        let selected = self
-            .selected
-            .and_then(|index| all.get(index))
-            .map(Thing::item);
-        let count = usize::from(selected.is_some());
-        TabSelection::new(
-            focused,
-            self.selected == Some(self.focus),
-            count,
-            move || selected.iter().cloned().collect(),
-        )
+    /// What is selected, for the history.
+    pub fn selected(&self) -> Option<SharedString> {
+        self.selected.clone()
     }
 
-    pub fn status(&self, cx: &App) -> Vec<SharedString> {
-        let drives = Shared::of(cx).places.read(cx).drives().len();
-        let mut texts: Vec<SharedString> = vec![match drives {
-            1 => "1 drive".into(),
-            drives => format!("{drives} drives").into(),
-        }];
-        if self.selected.is_some() {
-            texts.push("1 item selected".into());
-        }
-        texts
+    pub fn select(&mut self, id: Option<SharedString>) {
+        (self.focus, self.selected) = (id.clone(), id);
+    }
+
+    /// Where a menu for the selected thing opens: below its icon.
+    pub fn menu_at(&self) -> gpui::Point<Pixels> {
+        let bounds = self.probe.bounds();
+        gpui::point(bounds.left() + px(36.), bounds.bottom())
     }
 }
 
 impl FilesTab {
-    /// What is selected on Home or This PC.
-    pub(crate) fn selected_thing(&self, cx: &App) -> Option<Thing> {
-        things(self.place(), cx)
-            .into_iter()
-            .nth(self.page.selected?)
+    /// Everything on the page that can be selected, in the order of the screen: without the sections that are closed,
+    /// and without what the search box leaves out.
+    pub(crate) fn things(&self, cx: &App) -> Vec<Thing> {
+        let shared = Shared::of(cx);
+        let places = shared.places.read(cx);
+        let mut all: Vec<Thing> = places.drives().iter().cloned().map(Thing::Drive).collect();
+        if *self.place() == Location::Home {
+            all.extend(places.pinned().iter().cloned().map(Thing::Pinned));
+            all.extend(recent(cx).into_iter().map(|file| {
+                let name = file.title().into();
+                Thing::Recent(file, name)
+            }));
+            all.retain(|thing| !thing.section().is_closed(cx));
+        }
+        if let Some(search) = &self.search {
+            let words = search.to_lowercase();
+            all.retain(|thing| {
+                let name = thing.name().to_lowercase();
+                words.split_whitespace().all(|word| name.contains(word))
+            });
+        }
+        all
     }
 
-    fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
-        (self.page.focus, self.page.selected) = (index, Some(index));
+    /// What is selected on Home or This PC.
+    pub(crate) fn selected_thing(&self, cx: &App) -> Option<Thing> {
+        let id = self.page.selected.as_ref()?;
+        self.things(cx).into_iter().find(|thing| thing.id() == *id)
+    }
+
+    pub(crate) fn page_selection(&self, cx: &App) -> TabSelection {
+        let all = self.things(cx);
+        let find = |id: &Option<SharedString>| {
+            let id = id.as_ref()?;
+            all.iter().find(|thing| thing.id() == *id).map(Thing::item)
+        };
+        let selected = find(&self.page.selected);
+        let focused = find(&self.page.focus).or_else(|| all.first().map(Thing::item));
+        let same = selected.is_some() && self.page.selected == self.page.focus;
+        let count = usize::from(selected.is_some());
+        TabSelection::new(focused, same, count, move || {
+            selected.iter().cloned().collect()
+        })
+    }
+
+    pub(crate) fn page_status(&self, cx: &App) -> Vec<StatusText> {
+        let mut texts = Vec::new();
+        let mut say = |id: &'static str, text: String| {
+            texts.push(StatusText {
+                id: id.into(),
+                text: text.into(),
+            });
+        };
+        let count = |count: usize, one: &str, many: &str| match count {
+            1 => format!("1 {one}"),
+            count => format!("{count} {many}"),
+        };
+        if self.search.is_some() {
+            say(
+                "count",
+                count(self.things(cx).len(), "result", "results"),
+            );
+        } else {
+            let places = Shared::of(cx).places.read(cx);
+            say("count", count(places.drives().len(), "drive", "drives"));
+            if *self.place() == Location::Home {
+                say("pinned", format!("{} pinned", places.pinned().len()));
+                let recent = recent(cx).len();
+                say("recent", count(recent, "recent file", "recent files"));
+            }
+        }
+        if self.selected_thing(cx).is_some() {
+            say("selection", format!("{} selected", words::items(1)));
+        }
+        texts
+    }
+
+    /// Asks for the dates and sizes of the recent files. Only for drives in this PC: a server that is off would hold
+    /// the question up for a minute.
+    pub(crate) fn read_recent(&mut self, cx: &mut Context<Self>) {
+        if *self.place() != Location::Home {
+            return;
+        }
+        let shared = Shared::of(cx);
+        let places = shared.places.read(cx);
+        let here = |file: &Location| {
+            let on = crate::places::drive_of(file);
+            places.drives().iter().any(|drive| {
+                matches!(drive.drive.kind, DriveKind::Fixed | DriveKind::Removable)
+                    && on.as_ref() == Some(&drive.drive.root)
+            })
+        };
+        let files: Vec<Location> = recent(cx).into_iter().filter(here).collect();
+        if files.is_empty() {
+            return;
+        }
+        let backends = shared.services.backends.clone();
+        let format = shared.services.platform.format.clone();
+        let read = cx.background_spawn(async move {
+            let facts = files.into_iter().filter_map(|file| {
+                let entry = backends.for_location(&file).ok()?.stat(&file).ok()?;
+                let modified = entry.modified.is_known();
+                let facts = Facts {
+                    modified: modified
+                        .then(|| format.date_time(entry.modified))
+                        .unwrap_or_default()
+                        .into(),
+                    size: format.size(entry.size).into(),
+                };
+                Some((file, facts))
+            });
+            facts.collect::<HashMap<_, _>>()
+        });
+        self.page.reading = Some(cx.spawn(async move |this, cx| {
+            let facts = read.await;
+            this.update(cx, |tab, cx| {
+                tab.page.facts = facts;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn choose(&mut self, thing: &Thing, cx: &mut Context<Self>) {
+        self.page.select(Some(thing.id()));
+        self.page_changed(cx);
+    }
+
+    fn page_changed(&mut self, cx: &mut Context<Self>) {
         cx.emit(TabEvent::Selection);
         cx.emit(TabEvent::Status);
         cx.notify();
+    }
+
+    /// A button went down on the page. On a thing, that has already answered.
+    fn pressed_page(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.typed.forget();
+        self.right_button = event.button == MouseButton::Right;
+        if !std::mem::take(&mut self.page.hit) && self.page.selected.take().is_some() {
+            self.page_changed(cx);
+        }
+    }
+
+    fn page_focus(&self, all: &[Thing]) -> usize {
+        let focus = self.page.focus.as_ref();
+        let at = focus.and_then(|id| all.iter().position(|thing| thing.id() == *id));
+        at.unwrap_or(0)
     }
 
     pub(crate) fn page_move(
@@ -179,11 +343,12 @@ impl FilesTab {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let all = things(self.place(), cx);
-        let Some(last) = all.len().checked_sub(1) else {
+        self.typed.forget();
+        let all = self.things(cx);
+        if all.is_empty() {
             return;
-        };
-        let focus = self.page.focus.min(last);
+        }
+        let focus = self.page_focus(&all);
         let kinds: Vec<Kind> = all.iter().map(Thing::kind).collect();
         let to = if self.page.selected.is_none() && matches!(action.to, ListStep::Down) {
             focus
@@ -191,12 +356,51 @@ impl FilesTab {
             step(action.to, focus, &kinds, self.page.columns.max(1))
         };
         if action.how == ListMove::FocusOnly {
-            self.page.focus = to;
-            cx.emit(TabEvent::Selection);
-            cx.notify();
+            self.page.focus = Some(all[to].id());
+            self.page_changed(cx);
         } else {
-            self.choose(to, cx);
+            self.choose(&all[to], cx);
         }
+        self.show_thing(to);
+    }
+
+    /// Scrolls just as far as it takes to see a thing.
+    fn show_thing(&self, index: usize) {
+        if index == 0 {
+            // With the name of the first section above it.
+            self.page.scroll.set_offset(gpui::Point::default());
+        } else if let Some(line) = self.page.lines.get(index) {
+            self.page.scroll.scroll_to_item(*line);
+        }
+    }
+
+    /// Finds a thing by the start of its name.
+    pub(crate) fn type_on_page(&mut self, typed: &str, cx: &mut Context<Self>) {
+        let all = self.things(cx);
+        let names: Vec<String> = all.iter().map(|t| t.name().to_lowercase()).collect();
+        let focus = (!all.is_empty()).then(|| self.page_focus(&all));
+        let fresh = self.page.selected.is_none();
+        let now = cx.background_executor().now();
+        let found = self.typed.add(typed, now, focus, fresh, |text, start| {
+            let count = names.len();
+            let mut rows = (start..start + count).map(|row| row % count);
+            rows.find(|row| names[*row].starts_with(text))
+        });
+        if let Some(index) = found {
+            self.choose(&all[index], cx);
+            self.show_thing(index);
+        }
+    }
+
+    fn toggle_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        let close = !section.is_closed(cx);
+        AppState::update(cx, |state| {
+            state.closed_sections.retain(|id| id != section.id());
+            if close {
+                state.closed_sections.push(section.id().into());
+            }
+        });
+        self.page_changed(cx);
     }
 }
 
@@ -253,7 +457,7 @@ pub(crate) fn render(
         cx.defer(move |cx| places.update(cx, |places, cx| places.set_scale(scale, cx)));
     }
     let home = *tab.place() == Location::Home;
-    let all = things(tab.place(), cx);
+    let all = tab.things(cx);
     let columns = if tab.page.columns == 0 {
         // Not drawn yet. The guess is right unless the navigation pane was resized, and then it lasts one frame.
         columns_in(window.viewport_size().width - metrics::NAVPANE_WIDTH)
@@ -276,20 +480,13 @@ pub(crate) fn render(
         },
         |_, _, _, _| {},
     );
+    let focus = tab.page_focus(&all);
     let look = TileLook {
         active: tab.focus_handle.contains_focused(window, cx) && window.is_window_active(),
         ring: tab.focus_handle.is_focused(window) && window.last_input_was_keyboard(),
-        focus: tab.page.focus,
-        selected: tab.page.selected,
-    };
-    let section = |name: &'static str| {
-        div()
-            .h(SECTION_HEIGHT)
-            .flex()
-            .items_center()
-            .px(metrics::SPACE_S)
-            .type_body_strong(&theme.fonts)
-            .child(name)
+        focus,
+        selected: tab.page.selected.clone(),
+        probe: tab.page.probe.clone(),
     };
     // One icon per type, from memory after the first time.
     let recent_icons: Vec<IconHandle> = {
@@ -310,27 +507,29 @@ pub(crate) fn render(
         .track_scroll(&tab.page.scroll)
         .pl(metrics::SPACE_M)
         .pr(metrics::SCROLLBAR_LANE)
-        .py(metrics::SPACE_XS);
-    let kinds = [
-        (Kind::Drive, "Drives"),
-        (Kind::Folder, "Pinned"),
-        (Kind::File, "Recent"),
-    ];
-    for (kind, name) in kinds {
+        .py(metrics::SPACE_XS)
+        .on_mouse_down(MouseButton::Left, cx.listener(FilesTab::pressed_page))
+        .on_mouse_down(MouseButton::Right, cx.listener(FilesTab::pressed_page))
+        .on_mouse_up(MouseButton::Right, cx.listener(FilesTab::right_up));
+    // Children of the page so far, and in which one each thing is.
+    let mut count = 0;
+    let mut lines = vec![0; all.len()];
+    for section in Section::ALL {
         let items: Vec<(usize, &Thing)> = all
             .iter()
             .enumerate()
-            .filter(|(_, thing)| thing.kind() == kind)
+            .filter(|(_, thing)| thing.section() == section)
             .collect();
-        if kind != Kind::Drive && !home {
+        if (section != Section::Drives && !home) || (items.is_empty() && tab.search.is_some()) {
             continue;
         }
-        page = page.child(section(name));
-        if kind == Kind::File {
-            let rows = items.iter().zip(recent_icons.iter());
-            page = page.children(
-                rows.map(|((index, thing), icon)| recent_row(*index, thing, icon, &look, cx)),
-            );
+        let closed = home && section.is_closed(cx);
+        page = page.child(section_header(section, closed, home, cx));
+        count += 1;
+        if closed {
+            continue;
+        }
+        if section == Section::Recent {
             if items.is_empty() {
                 page = page.child(
                     div()
@@ -339,30 +538,55 @@ pub(crate) fn render(
                         .text_color(colors.text_fill_color_secondary)
                         .child("Files you open will show up here."),
                 );
+                continue;
+            }
+            page = page.child(recent_header(cx));
+            count += 1;
+            for ((index, thing), icon) in items.iter().zip(&recent_icons) {
+                let facts = tab.page.facts.get(thing.location());
+                page = page.child(recent_row(*index, thing, icon, facts, &look, cx));
+                lines[*index] = count;
+                count += 1;
             }
             continue;
         }
-        let rows = items.chunks(columns).map(|chunk| {
-            div()
-                .flex()
-                .gap(metrics::SPACE_XS)
-                .pb(metrics::SPACE_XS)
-                .children(
-                    chunk
-                        .iter()
-                        .map(|(index, thing)| tile(*index, thing, &look, cx)),
-                )
-                // Keeps the tiles of a short row as wide as the others.
-                .children((chunk.len()..columns).map(|_| div().flex_1().min_w_0()))
-        });
-        page = page.children(rows);
+        for chunk in items.chunks(columns) {
+            let tiles = chunk
+                .iter()
+                .map(|(index, thing)| tile(*index, thing, &look, cx));
+            page = page.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap(metrics::SPACE_XS)
+                    .pb(metrics::SPACE_XS)
+                    .children(tiles)
+                    // Keeps the tiles of a short row as wide as the others.
+                    .children((chunk.len()..columns).map(|_| div().flex_1().min_w_0())),
+            );
+            for (index, _) in chunk {
+                lines[*index] = count;
+            }
+            count += 1;
+        }
     }
+    if let Some(search) = tab.search.as_ref().filter(|_| all.is_empty()) {
+        page = page.child(
+            div()
+                .p(metrics::SPACE_S)
+                .type_body(&theme.fonts)
+                .text_color(colors.text_fill_color_secondary)
+                .child(format!("No items match \u{201C}{}\u{201D}.", search.trim())),
+        );
+    }
+    tab.page.lines = lines;
     let scroll = tab.page.scroll.clone();
     tab.actions(div(), cx)
         .control("files", Role::List, "Files")
         .aria_description(tab.place().to_string())
         .key_context(context::FILE_LIST)
         .track_focus(&tab.focus_handle)
+        .on_key_down(cx.listener(FilesTab::on_key_down))
         .relative()
         .size_full()
         .text_color(colors.text_fill_color_primary)
@@ -371,11 +595,58 @@ pub(crate) fn render(
         .child(Scrollbar::vertical("files.scroll", &scroll))
 }
 
+/// The name of a section with its chevron. On This PC there is only one, which doesn't close.
+fn section_header(
+    section: Section,
+    closed: bool,
+    can_close: bool,
+    cx: &Context<FilesTab>,
+) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let colors = theme.colors;
+    let line = div()
+        .flex_none()
+        .h(SECTION_HEIGHT)
+        .flex()
+        .items_center()
+        .gap(metrics::SPACE_S)
+        .px(metrics::SPACE_S)
+        .type_body_strong(&theme.fonts);
+    if !can_close {
+        return line.child(section.name()).into_any_element();
+    }
+    let chevron = if closed {
+        IconName::ChevronRight
+    } else {
+        IconName::ChevronDown
+    };
+    let button = div()
+        .control(section.id(), Role::Button, section.name())
+        .aria_expanded(!closed)
+        .keep_focus_on_click()
+        .flex()
+        .items_center()
+        .gap(metrics::SPACE_S)
+        .px(metrics::SPACE_XS)
+        .rounded(metrics::CONTROL_CORNER_RADIUS)
+        .hover(|style| style.bg(colors.subtle_fill_color_secondary))
+        .active(|style| style.bg(colors.subtle_fill_color_tertiary))
+        .child(Icon::new(chevron).size(metrics::CHEVRON_SIZE))
+        .child(section.name())
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|tab, _, _, _| tab.page.hit = true),
+        )
+        .on_click(cx.listener(move |tab, _, _, cx| tab.toggle_section(section, cx)));
+    line.px(metrics::SPACE_XS).child(button).into_any_element()
+}
+
 struct TileLook {
     active: bool,
     ring: bool,
     focus: usize,
-    selected: Option<usize>,
+    selected: Option<SharedString>,
+    probe: BoundsProbe,
 }
 
 /// What a tile and a recent file have in common: the fill, the ring and what the mouse does.
@@ -386,7 +657,7 @@ fn pressable(
     cx: &Context<FilesTab>,
 ) -> gpui::Stateful<gpui::Div> {
     let colors = cx.theme().colors;
-    let selected = look.selected == Some(index);
+    let selected = look.selected.as_ref() == Some(&thing.id());
     let fill = if look.active {
         colors.bex_selection_fill
     } else {
@@ -413,7 +684,7 @@ fn pressable(
         .when(look.focus == index, |tile| tile.aria_active_descendant())
         .relative()
         .rounded(metrics::CONTROL_CORNER_RADIUS)
-        .when(selected, |tile| tile.bg(fill))
+        .when(selected, |tile| tile.bg(fill).probe_bounds(&look.probe))
         .hover(|style| style.bg(hover))
         .when(look.ring && look.focus == index, |tile| {
             tile.child(
@@ -425,22 +696,31 @@ fn pressable(
                     .border_color(colors.focus_stroke_color_outer),
             )
         })
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |tab, event: &gpui::MouseDownEvent, window, cx| {
-                tab.choose(index, cx);
+        .on_mouse_down(MouseButton::Left, {
+            let thing = thing.clone();
+            cx.listener(move |tab, event: &MouseDownEvent, window, cx| {
+                tab.page.hit = true;
+                tab.choose(&thing, cx);
                 if event.click_count == 2 {
                     tab.open_selected(OpenIn::Here, window, cx);
                 }
-            }),
-        )
-        .on_mouse_down(
-            MouseButton::Middle,
+            })
+        })
+        // The menu opens when it comes up, wherever that is on the page.
+        .on_mouse_down(MouseButton::Right, {
+            let thing = thing.clone();
+            cx.listener(move |tab, _, _, cx| {
+                tab.page.hit = true;
+                tab.choose(&thing, cx);
+            })
+        })
+        .on_mouse_down(MouseButton::Middle, {
+            let thing = thing.clone();
             cx.listener(move |tab, _, window, cx| {
-                tab.choose(index, cx);
+                tab.choose(&thing, cx);
                 tab.open_selected(OpenIn::Background, window, cx);
-            }),
-        )
+            })
+        })
 }
 
 fn tile(
@@ -517,39 +797,83 @@ fn type_icon(file: &Location) -> IconOf {
     IconOf::Extension(extension.into())
 }
 
+/// The names of the columns, and the line below them. They don't sort: the last file is always first.
+fn recent_header(cx: &Context<FilesTab>) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let name = |name: &'static str| Label::new(name);
+    recent_cells(
+        div()
+            .flex_none()
+            .h(theme.sizes.columnheader_height + metrics::STROKE_WIDTH)
+            .border_b_1()
+            .border_color(theme.colors.divider_stroke_color_default)
+            .type_list(&theme.fonts)
+            .text_color(theme.colors.text_fill_color_secondary),
+        div().child(name("Name")),
+        [name("Date modified"), name("Location"), name("Size")],
+    )
+}
+
+/// Puts the four cells of a recent file into its row. The location gives way first in a narrow window.
+fn recent_cells<E: gpui::ParentElement + gpui::Styled>(
+    row: E,
+    name: gpui::Div,
+    [modified, location, size]: [Label; 3],
+) -> E {
+    let cell = |width: Pixels| div().w(width).px(metrics::SPACE_S);
+    row.flex()
+        .items_center()
+        .child(
+            name.flex_1()
+                .min_w(px(160.))
+                .px(metrics::SPACE_S)
+                .overflow_hidden(),
+        )
+        .child(cell(MODIFIED_WIDTH).flex_none().child(modified))
+        .child(cell(LOCATION_WIDTH).min_w_0().child(location))
+        .child(
+            cell(SIZE_WIDTH)
+                .flex_none()
+                .flex()
+                .justify_end()
+                .child(size),
+        )
+}
+
 fn recent_row(
     index: usize,
     thing: &Thing,
     icon: &IconHandle,
+    facts: Option<&Facts>,
     look: &TileLook,
     cx: &Context<FilesTab>,
 ) -> impl IntoElement + use<> {
     let theme = cx.theme();
-    let location = thing.location();
-    let inside: SharedString = location
-        .parent()
-        .map(|parent| parent.to_string())
-        .unwrap_or_default()
-        .into();
-    pressable(index, thing, look, cx)
-        .h(theme.sizes.row_height)
+    let secondary = theme.colors.text_fill_color_secondary;
+    let inside = thing.location().parent().map(|parent| parent.to_string());
+    let (modified, size) = facts
+        .map(|facts| (facts.modified.clone(), facts.size.clone()))
+        .unwrap_or_default();
+    let name = div()
         .flex()
         .items_center()
-        .px(metrics::SPACE_S)
         .gap(metrics::SPACE_S)
-        .type_list(&theme.fonts)
+        .text_color(theme.colors.text_fill_color_primary)
         .child(Icon::new(icon.source()).size(metrics::ICON_SIZE))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(Label::new(thing.name()).shorten(Shorten::Middle)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_color(theme.colors.text_fill_color_secondary)
-                .child(Label::new(inside)),
-        )
+        .child(Label::new(thing.name()).shorten(Shorten::Middle));
+    let row = pressable(index, thing, look, cx)
+        .flex_none()
+        .h(theme.sizes.row_height)
+        .type_list(&theme.fonts)
+        .tabular_digits()
+        .text_color(secondary);
+    recent_cells(
+        row,
+        name,
+        [
+            Label::new(modified),
+            Label::new(inside.unwrap_or_default()),
+            Label::new(size),
+        ],
+    )
 }

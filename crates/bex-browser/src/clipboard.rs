@@ -10,9 +10,17 @@ use futures::{
     StreamExt as _,
     channel::{mpsc, oneshot},
 };
-use gpui::{Context, Window};
+use gpui::{App, Context, Window};
 
 use crate::{commands::owner_of, shared::Shared, tab::FilesTab, work::Then};
+
+/// Puts paths on the clipboard the way Explorer does, in quotation marks.
+pub(crate) fn copy_as_path(paths: &[LocalPath], window: &Window, cx: &App) {
+    let clipboard = &Shared::of(cx).services.platform.clipboard;
+    if let Err(error) = clipboard.set_text(owner_of(window), &paths_as_text(paths)) {
+        log::warn!("cannot copy as path: {error}");
+    }
+}
 
 /// What is on the clipboard, as far as lists show it.
 pub(crate) struct OnClipboard {
@@ -137,10 +145,7 @@ impl FilesTab {
             // Nothing is selected: the folder itself, as its menu says.
             paths.extend(self.place().local().cloned());
         }
-        let clipboard = &Shared::of(cx).services.platform.clipboard;
-        if let Err(error) = clipboard.set_text(owner_of(window), &paths_as_text(&paths)) {
-            log::warn!("cannot copy as path: {error}");
-        }
+        copy_as_path(&paths, window, cx);
     }
 
     /// Puts the files on the clipboard into a folder.

@@ -9,7 +9,9 @@ use bex_settings::{FolderViews, Settings, State, Store};
 use bex_workbench::{AppSettings, Workbench};
 use gpui::{App, AppContext as _, Entity, Global, WeakEntity, Window};
 
-use crate::{clipboard::OnClipboard, icons::Icons, places::Places, tab::FilesTab, work::Work};
+use crate::{
+    ahead::Ahead, clipboard::OnClipboard, icons::Icons, places::Places, tab::FilesTab, work::Work,
+};
 
 /// What the Files tab needs from the rest of Bex. One set for the whole process.
 #[derive(Clone)]
@@ -69,9 +71,11 @@ impl Shared {
     }
 }
 
-pub(crate) fn install(services: BrowserServices, cx: &mut App) {
+pub(crate) fn install(services: BrowserServices, mut ahead: Ahead, cx: &mut App) {
     let icons = cx.new(|cx| Icons::new(&services.platform, cx));
-    let places = cx.new(|cx| Places::new(&services, icons.clone(), cx));
+    let asked = ahead.places.take();
+    ahead.put(cx);
+    let places = cx.new(|cx| Places::new(&services, icons.clone(), asked, cx));
     let work = cx.new(|cx| Work::new(&services.ops, cx));
     let clipboard = cx.new(|cx| OnClipboard::new(services.platform.clipboard.clone(), cx));
     cx.set_global(Shared {

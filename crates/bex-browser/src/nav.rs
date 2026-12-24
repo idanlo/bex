@@ -12,7 +12,9 @@ use bex_workbench::{
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Task, Window};
 
 use crate::{
+    clipboard::copy_as_path,
     commands::{Subfolder, subfolders},
+    context_menu::show_properties,
     icons::IconHandle,
     places::Places,
     shared::Shared,
@@ -272,6 +274,24 @@ impl NavSection for Section {
                 })
                 .into(),
         );
+        if let Location::Local(path) = location {
+            let copied = path.clone();
+            entries.push(
+                MenuItem::new("copypath", "Copy as path")
+                    .icon(IconName::CopyTo)
+                    .on_choose(move |window, cx| {
+                        copy_as_path(std::slice::from_ref(&copied), window, cx);
+                    })
+                    .into(),
+            );
+            entries.push(MenuEntry::Separator);
+            entries.push(
+                MenuItem::new("properties", "Properties")
+                    .icon(IconName::Info)
+                    .on_choose(move |window, cx| show_properties(vec![path.clone()], window, cx))
+                    .into(),
+            );
+        }
         entries
     }
 }

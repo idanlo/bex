@@ -34,13 +34,14 @@ impl TypeAhead {
 
     /// Takes one more letter and finds the row it leads to. `focus` is where the keyboard is; `fresh` when that item
     /// has not been chosen by anybody.
-    fn add(
+    /// `find` looks for the first name with a start, from a row on and then from the top.
+    pub fn add(
         &mut self,
         typed: &str,
         now: Instant,
         focus: Option<usize>,
         fresh: bool,
-        snapshot: &Snapshot,
+        find: impl FnOnce(&str, usize) -> Option<usize>,
     ) -> Option<usize> {
         if !self.is_live(now) {
             self.text.clear();
@@ -56,7 +57,7 @@ impl TypeAhead {
             _ => &self.text,
         };
         let start = focus.map_or(0, |focus| focus + usize::from(one_letter && !fresh));
-        let found = snapshot.find_prefix(wanted, start);
+        let found = find(wanted, start);
         if found.is_some() {
             self.matched = wanted.chars().count();
         }
@@ -190,7 +191,7 @@ impl FilesTab {
         let Some(typed) = keystroke.key_char.as_deref() else {
             return;
         };
-        if typed.is_empty() || typed.chars().any(char::is_control) || self.listing.is_none() {
+        if typed.is_empty() || typed.chars().any(char::is_control) {
             return;
         }
         cx.stop_propagation();
@@ -199,12 +200,16 @@ impl FilesTab {
 
     fn type_letter(&mut self, typed: &str, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
+        if self.listing.is_none() {
+            return self.type_on_page(typed, cx);
+        }
         let Some(listing) = self.listing.as_ref().filter(|_| self.old.is_none()) else {
             return;
         };
         let focus = listing.selection.focused_row(&listing.snapshot);
         let (snapshot, fresh) = (listing.snapshot.clone(), listing.fresh);
-        let found = self.typed.add(typed, now, focus, fresh, &snapshot);
+        let find = |text: &str, start| snapshot.find_prefix(text, start);
+        let found = self.typed.add(typed, now, focus, fresh, find);
         self.typed.ends = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(TYPING_ENDS).await;
             this.update(cx, |tab, cx| {

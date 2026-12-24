@@ -2,7 +2,8 @@
 //!
 //! ```ignore
 //! bex_workbench::init(cx);
-//! bex_browser::init(BrowserServices { platform, backends, dirs, ops, archives, settings, state, views }, cx);
+//! let services = BrowserServices { platform, backends, dirs, ops, archives, settings, state, views };
+//! bex_browser::init(services, Ahead::default(), cx);
 //! ```
 //!
 //! After that the workbench opens folders by itself: `Workbench::open_location(location, select, open_in, ..)` finds
@@ -25,6 +26,7 @@
 //! Ownership and boundaries: see `docs/architecture.md`, section 3.
 
 mod addresses;
+mod ahead;
 mod clipboard;
 mod commands;
 mod context_menu;
@@ -45,11 +47,13 @@ mod rename;
 mod rows;
 mod shared;
 mod tab;
+mod tips;
 #[cfg(test)]
 mod tests;
 mod words;
 mod work;
 
+pub use ahead::Ahead;
 pub use header::ColumnLayout;
 pub use shared::{BrowserServices, QuickLook, set_quick_look, settings_changed};
 pub use tab::{FilesTab, KIND};
@@ -63,8 +67,9 @@ use gpui::{App, AppContext as _};
 /// navigation pane, and what the address bar understands.
 ///
 /// Call it once, after `bex_workbench::init`. Quick: the drives and known folders are asked for on a worker thread.
-pub fn init(services: BrowserServices, cx: &mut App) {
-    shared::install(services, cx);
+/// `ahead` is what was read before there was an [`App`]: see [`Ahead::start`]. The default is nothing.
+pub fn init(services: BrowserServices, ahead: Ahead, cx: &mut App) {
+    shared::install(services, ahead, cx);
     commands::register(cx);
     rename::register(cx);
     work::register(cx);

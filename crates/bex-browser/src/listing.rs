@@ -10,9 +10,13 @@ use std::{
 
 use bex_core::{
     Location, Name,
-    dir::{Dir, LoadState, RowCache, ScrollAnchor, Selection, Snapshot, ViewOptions, WeakDir},
+    dir::{
+        Dir, DirEngine, LoadState, Notice, RowCache, ScrollAnchor, Selection, Snapshot,
+        ViewOptions, WeakDir,
+    },
+    path::LocalPath,
 };
-use bex_platform::{Registration, WatchEvent};
+use bex_platform::{Registration, WatchEvent, Watcher};
 use bex_settings::FolderView;
 use futures::{
     StreamExt as _,
@@ -38,6 +42,10 @@ pub(crate) enum Wake {
     Missed,
     /// The folder can't be watched any more.
     Unwatched,
+    /// Something with the name of a folder that is gone has appeared where it was.
+    Back,
+    /// The folder that this one was in is gone as well.
+    FurtherUp,
 }
 
 /// What of a folder is remembered in the history: enough to come back to the same view.
@@ -68,6 +76,65 @@ struct Watching {
     wake: UnboundedSender<Wake>,
 }
 
+/// A folder that is being read, with nothing of a window in it yet: it can be started on any thread.
+pub(crate) struct Opened {
+    pub dir: Dir,
+    pub options: ViewOptions,
+    /// As it was at the start: empty.
+    first: Arc<Snapshot>,
+    watching: Arc<Watching>,
+    watch: Option<Registration>,
+    pub wakes: UnboundedReceiver<Wake>,
+}
+
+impl Opened {
+    /// Starts reading a folder, and watches it if that is possible.
+    pub fn start(
+        location: &Location,
+        options: ViewOptions,
+        dirs: &DirEngine,
+        watcher: &dyn Watcher,
+    ) -> Self {
+        let (wake, wakes) = mpsc::unbounded();
+        let watching = Arc::new(Watching {
+            dir: OnceLock::new(),
+            active: AtomicBool::new(true),
+            wake: wake.clone(),
+        });
+        // Before the listing: what changes in between would be missed.
+        let watch = watch(location, &watching, watcher);
+        let dir = dirs.open(location.clone(), options.clone(), move || {
+            wake.unbounded_send(Wake::Snapshot).ok();
+        });
+        watching.dir.set(dir.downgrade()).ok();
+        Self {
+            first: dir.snapshot(),
+            dir,
+            options,
+            watching,
+            watch,
+            wakes,
+        }
+    }
+
+    /// Tells it to whoever listens next.
+    pub fn wake(&self, wake: Wake) {
+        self.watching.wake.unbounded_send(wake).ok();
+    }
+
+    /// Whether there is something to show: rows, or that there are none.
+    pub fn has_answer(&self) -> bool {
+        let now = self.dir.snapshot();
+        !now.is_empty() || !matches!(now.state(), LoadState::Loading)
+    }
+}
+
+/// Where a folder that is gone would come back: the nearest folder above it that is still there.
+struct Near {
+    folder: LocalPath,
+    _watch: Registration,
+}
+
 pub(crate) struct Listing {
     pub dir: Dir,
     pub snapshot: Arc<Snapshot>,
@@ -88,33 +155,31 @@ pub(crate) struct Listing {
     types_asked: usize,
     watching: Arc<Watching>,
     watch: Option<Registration>,
+    /// Watching was tried again, together with reading the folder.
+    tried_again: bool,
+    near: Option<Near>,
+    /// Its drive was not among the drives. It is read again when that one is back.
+    pub drive_gone: bool,
     pub task: Option<Task<()>>,
 }
 
 impl Listing {
-    /// Starts reading a folder. What it reports arrives at the receiver.
-    pub fn open(
-        location: &Location,
+    /// The list for a folder that is being read. What it reports arrives at the receiver.
+    pub fn new(
+        opened: Opened,
         view: FolderView,
-        options: ViewOptions,
         restore: Option<Kept>,
-        cx: &App,
     ) -> (Self, UnboundedReceiver<Wake>) {
-        let services = &Shared::of(cx).services;
-        let (wake, wakes) = mpsc::unbounded();
-        let watching = Arc::new(Watching {
-            dir: OnceLock::new(),
-            active: AtomicBool::new(true),
-            wake: wake.clone(),
-        });
-        // Before the listing: what changes in between would be missed.
-        let watch = watch(location, &watching, cx);
-        let dir = services.dirs.open(location.clone(), options, move || {
-            wake.unbounded_send(Wake::Snapshot).ok();
-        });
-        watching.dir.set(dir.downgrade()).ok();
+        let Opened {
+            dir,
+            first,
+            watching,
+            watch,
+            wakes,
+            ..
+        } = opened;
         let listing = Self {
-            snapshot: dir.snapshot(),
+            snapshot: first,
             dir,
             selection: Rc::default(),
             rows: RowCache::new(PREPARED),
@@ -127,6 +192,9 @@ impl Listing {
             types_asked: 0,
             watching,
             watch,
+            tried_again: false,
+            near: None,
+            drive_gone: false,
             task: None,
         };
         (listing, wakes)
@@ -145,10 +213,94 @@ impl Listing {
     pub fn set_active(&mut self, active: bool, cx: &App) {
         self.watching.active.store(active, Relaxed);
         if active && std::mem::take(&mut self.stale) {
-            self.watch = watch(self.location(), &self.watching, cx);
-            self.unwatched = self.watch.is_none();
+            self.watch_again(cx);
             self.dir.refresh();
         }
+    }
+
+    fn watch_again(&mut self, cx: &App) {
+        let watcher = Shared::of(cx).services.platform.watcher.clone();
+        self.watch = watch(self.location(), &self.watching, &*watcher);
+        self.unwatched = self.watch.is_none();
+    }
+
+    /// Reads it again. What could not be watched is tried once more: a drive or a share can be back.
+    pub fn refresh(&mut self, cx: &App) {
+        if self.watch.is_none() {
+            self.watch_again(cx);
+            self.tried_again = true;
+        }
+        self.dir.refresh();
+    }
+
+    /// It can't be watched any more, or still not. Unless it is being read already, that tells whether it is there.
+    pub fn is_unwatched(&mut self) {
+        self.watch = None;
+        self.unwatched = true;
+        if !std::mem::take(&mut self.tried_again) {
+            self.dir.refresh();
+        }
+    }
+
+    /// The folder is gone. Watches the one it was in, so that the list returns together with the folder.
+    pub fn wait_for_return(&mut self, cx: &App) {
+        if self.near.is_none()
+            && let Location::Local(path) = self.location()
+            && let Some(parent) = path.parent()
+            && !parent.is_server()
+        {
+            self.watch_near(parent, cx);
+        }
+    }
+
+    /// The folder that was watched for its return is gone too.
+    pub fn wait_further_up(&mut self, cx: &App) {
+        let parent = self.near.take().and_then(|near| near.folder.parent());
+        if let Some(parent) = parent.filter(|parent| !parent.is_server()) {
+            self.watch_near(parent, cx);
+        }
+    }
+
+    /// It is back, or it never was away.
+    pub fn is_here(&mut self) {
+        self.near = None;
+    }
+
+    fn watch_near(&mut self, folder: LocalPath, cx: &App) {
+        let Location::Local(path) = self.location() else {
+            return;
+        };
+        // The next step on the way down to the folder that is gone.
+        let below = folder.components().count();
+        let Some(name) = path.components().nth(below).map(|name| name.to_name()) else {
+            return;
+        };
+        let wake = self.watching.wake.clone();
+        let on_event = move |event| {
+            let is_it = |notice: &Notice| match notice {
+                Notice::Added(there) | Notice::Renamed { to: there, .. } => {
+                    there.as_ref().eq_ignore_case(name.as_ref())
+                }
+                Notice::Rescan => true,
+                Notice::Modified(_) | Notice::Removed(_) => false,
+            };
+            match event {
+                WatchEvent::Changed(notices) if notices.iter().any(is_it) => {
+                    wake.unbounded_send(Wake::Back).ok();
+                }
+                WatchEvent::Changed(_) => {}
+                WatchEvent::Gone => _ = wake.unbounded_send(Wake::FurtherUp),
+            }
+        };
+        let watcher = &Shared::of(cx).services.platform.watcher;
+        self.near = watcher
+            .watch(&folder, Box::new(on_event))
+            .inspect_err(|error| log::debug!("{} is not watched: {error}", folder.display()))
+            .ok()
+            .map(|watch| Near {
+                folder,
+                _watch: watch,
+            });
     }
 
     /// The folder changed while nobody looked, or can't be watched any more.
@@ -163,6 +315,12 @@ impl Listing {
             return false;
         }
         let before = std::mem::replace(&mut self.snapshot, now);
+        if !matches!(
+            self.snapshot.state(),
+            LoadState::Loading | LoadState::Refreshing
+        ) {
+            self.tried_again = false;
+        }
         let (selected, focus) = (self.selection.len(), self.selection.focus());
         if !self.selection.is_empty() || self.selection.focus().is_some() {
             Rc::make_mut(&mut self.selection).follow(&before, &self.snapshot);
@@ -339,7 +497,11 @@ impl Listing {
     }
 }
 
-fn watch(location: &Location, watching: &Arc<Watching>, cx: &App) -> Option<Registration> {
+fn watch(
+    location: &Location,
+    watching: &Arc<Watching>,
+    watcher: &dyn Watcher,
+) -> Option<Registration> {
     // Only what is on a disk. The files inside an archive don't change behind our back.
     let Location::Local(path) = location else {
         return None;
@@ -361,7 +523,6 @@ fn watch(location: &Location, watching: &Arc<Watching>, cx: &App) -> Option<Regi
         }
         WatchEvent::Gone => _ = watching.wake.unbounded_send(Wake::Unwatched),
     };
-    let watcher = &Shared::of(cx).services.platform.watcher;
     watcher
         .watch(path, Box::new(on_event))
         .inspect_err(|error| log::debug!("{} is not watched: {error}", path.display()))
