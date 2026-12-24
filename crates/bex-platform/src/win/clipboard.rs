@@ -1,10 +1,17 @@
 //! The clipboard (windows-shell.md, section 9).
 //!
-//! What we put there is plain data, not an object as Explorer does it: writing it touches no disk and no shell, it
-//! survives the end of the process, and every program can read it. Reading happens on a worker, `bex-clipboard`, because
-//! most programs, Explorer and Office among them, produce the data only when somebody asks.
+//! What we put there is plain data: writing it touches no disk and no shell, it survives the end of the process, and every
+//! program can read it. Only files that were cut are an object, as Explorer does it, because that hears when another
+//! program has pasted them. With plain data the cut would stay, and the next paste would move whatever has the same names
+//! by then.
+//!
+//! Reading happens on a worker, `bex-clipboard`, because most programs, Explorer and Office among them, produce the data
+//! only when somebody asks.
 
 use std::{
+    cell::RefCell,
+    ffi::c_void,
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
@@ -13,28 +20,43 @@ use bex_core::{
     error::{Error, Result},
     worker::Worker,
 };
-use windows::Win32::{
-    Foundation::{HANDLE, HGLOBAL, HWND},
-    System::{
-        DataExchange::{
-            CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardOwner,
-            IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
+use parking_lot::Mutex;
+use windows::{
+    Win32::{
+        Foundation::{HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, S_OK, WPARAM},
+        System::{
+            Com::IDataObject,
+            DataExchange::{
+                CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardOwner,
+                GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
+                SetClipboardData,
+            },
+            Ole::{
+                CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE,
+                OleFlushClipboard, OleSetClipboard,
+            },
+            Threading::GetCurrentProcessId,
         },
-        Ole::{CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE},
-        Threading::GetCurrentProcessId,
+        UI::{
+            Shell::CFSTR_PREFERREDDROPEFFECT,
+            WindowsAndMessaging::{
+                DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW,
+                GetWindowThreadProcessId, HWND_MESSAGE, SetWindowLongPtrW, WM_DESTROY,
+            },
+        },
     },
-    UI::{
-        Shell::CFSTR_PREFERREDDROPEFFECT,
-        WindowsAndMessaging::{DestroyWindow, GetWindowThreadProcessId, HWND_MESSAGE},
-    },
+    core::{HRESULT, Interface},
 };
 
 use super::{
-    error,
+    drag_data, error,
     events::{self, Topic},
     ole::{self, Global},
 };
-use crate::{Changed, Clipboard, FileIntent, FilesOnClipboard, Owner, Registration, Reply, hdrop};
+use crate::{
+    Changed, Clipboard, DropEffects, FileIntent, FilesOnClipboard, Owner, Registration, Reply,
+    hdrop,
+};
 
 const FILES: u32 = CF_HDROP.0 as u32;
 const TEXT: u32 = CF_UNICODETEXT.0 as u32;
@@ -44,11 +66,31 @@ const WAIT: Duration = Duration::from_millis(100);
 const WAIT_LONGER: Duration = Duration::from_millis(1000);
 
 /// The clipboard that all programs share.
-pub struct WindowsClipboard(Worker);
+pub struct WindowsClipboard {
+    worker: Worker,
+    /// What was cut here last, and the clipboard's number at that moment. While the number is the same, nobody has to
+    /// ask the main thread for what it has put there itself.
+    cut: Arc<Mutex<Option<(u32, FilesOnClipboard)>>>,
+}
 
 impl Default for WindowsClipboard {
     fn default() -> Self {
-        Self(Worker::new("bex-clipboard"))
+        Self {
+            worker: Worker::new("bex-clipboard"),
+            cut: Arc::default(),
+        }
+    }
+}
+
+/// Tries again while another program has the clipboard.
+fn insist<T>(wait: Duration, mut call: impl FnMut() -> windows::core::Result<T>) -> Result<T> {
+    let start = Instant::now();
+    loop {
+        match call() {
+            Ok(done) => return Ok(done),
+            Err(e) if start.elapsed() >= wait => return Err(error(e)),
+            Err(_) => thread::sleep(Duration::from_millis(2)),
+        }
     }
 }
 
@@ -57,15 +99,8 @@ struct Open;
 
 impl Open {
     fn new(owner: Option<HWND>, wait: Duration) -> Result<Self> {
-        let start = Instant::now();
-        loop {
-            // SAFETY: closed again when the guard is dropped.
-            match unsafe { OpenClipboard(owner) } {
-                Ok(()) => return Ok(Self),
-                Err(e) if start.elapsed() >= wait => return Err(error(e)),
-                Err(_) => thread::sleep(Duration::from_millis(2)),
-            }
-        }
+        // SAFETY: closed again when the guard is dropped.
+        insist(wait, || unsafe { OpenClipboard(owner) }).map(|()| Self)
     }
 
     /// A copy of the data in a format. Waits for the program it belongs to.
@@ -168,6 +203,12 @@ fn is_ours() -> bool {
     }
 }
 
+/// Changes with the content.
+fn sequence() -> u32 {
+    // SAFETY: only asks.
+    unsafe { GetClipboardSequenceNumber() }
+}
+
 fn has(format: u32) -> bool {
     // SAFETY: only asks, and doesn't open the clipboard.
     unsafe { IsClipboardFormatAvailable(format) }.is_ok()
@@ -190,6 +231,105 @@ fn were_moved(files: &FilesOnClipboard) -> Result<()> {
     Ok(())
 }
 
+// The `windows` crate has it too, but there `S_OK` for yes and `S_FALSE` for no are both `Ok`.
+windows::core::link!("ole32.dll" "system" fn OleIsCurrentClipboard(data: *mut c_void) -> HRESULT);
+
+/// What this thread has offered to others as an object.
+#[derive(Default)]
+struct Offers {
+    /// The last one, and the window it was cut in.
+    last: Option<(isize, IDataObject)>,
+    /// The windows that have a companion: see [`stay_after`].
+    accompanied: Vec<isize>,
+}
+
+thread_local! {
+    static OFFERS: RefCell<Offers> = RefCell::default();
+}
+
+/// Makes what was cut in a window stay on the clipboard when the window is closed, since that may be the end of the
+/// program. OLE takes care of it in `OleUninitialize`, but GPUI ends without that.
+///
+/// The window gets a hidden companion. Windows destroys it with the window, and tells it first.
+fn stay_after(window: HWND) -> windows::core::Result<()> {
+    let window_number = window.0 as isize;
+    if OFFERS.with_borrow(|offers| offers.accompanied.contains(&window_number)) {
+        return Ok(());
+    }
+    let class = windows::core::w!("BexClipboardCompanion");
+    let companion = ole::hidden_window(class, companion_procedure, Some(window))?;
+    // SAFETY: a window of ours, and just a number.
+    unsafe { SetWindowLongPtrW(companion, GWLP_USERDATA, window_number) };
+    OFFERS.with_borrow_mut(|offers| offers.accompanied.push(window_number));
+    Ok(())
+}
+
+unsafe extern "system" fn companion_procedure(
+    companion: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if message == WM_DESTROY {
+        // SAFETY: `stay_after` has put it there.
+        let window = unsafe { GetWindowLongPtrW(companion, GWLP_USERDATA) };
+        // Taken out first, because the object is asked for its data below.
+        let last = OFFERS.try_with(|offers| {
+            let mut offers = offers.borrow_mut();
+            offers.accompanied.retain(|other| *other != window);
+            offers.last.take_if(|(owner, _)| *owner == window)
+        });
+        if let Ok(Some((_, data))) = last {
+            // SAFETY: this thread has put the object there. OLE copies what it has if it is still there.
+            unsafe {
+                if OleIsCurrentClipboard(data.as_raw()) == S_OK
+                    && let Err(e) = insist(WAIT, || OleFlushClipboard())
+                {
+                    log::warn!("files that were cut don't stay on the clipboard: {e}");
+                }
+            }
+        }
+    }
+    // SAFETY: passes on what came.
+    unsafe { DefWindowProcW(companion, message, wparam, lparam) }
+}
+
+impl WindowsClipboard {
+    /// Puts files there as an object of this thread, and empties the clipboard when somebody has moved them.
+    fn offer(
+        &self,
+        owner: Owner,
+        files: &FilesOnClipboard,
+        formats: &[(u32, &[u8])],
+    ) -> Result<()> {
+        let (worker, theirs) = (self.worker.clone(), files.clone());
+        let heard = move |effect: DropEffects| {
+            if effect.contains(DropEffects::MOVE) {
+                let files = theirs.clone();
+                // Not here: we are in the middle of a call by the program that pastes.
+                worker.post(move || {
+                    if let Err(e) = were_moved(&files) {
+                        log::warn!("can't empty the clipboard after files were moved: {e}");
+                    }
+                });
+            }
+        };
+        let data = drag_data::new(formats, Some(Box::new(heard)))?;
+        // SAFETY: OLE is there on this thread, or the object could not have been made. It keeps the object.
+        insist(WAIT, || unsafe { OleSetClipboard(&data) })?;
+        *self.cut.lock() = Some((sequence(), files.clone()));
+        let before = OFFERS.with_borrow_mut(|offers| offers.last.replace((owner.0, data)));
+        drop(before); // outside of the borrow
+        if let Err(e) = stay_after(HWND(owner.0 as *mut _)) {
+            log::warn!(
+                "files that were cut won't stay on the clipboard: {}",
+                error(e)
+            );
+        }
+        Ok(())
+    }
+}
+
 impl Clipboard for WindowsClipboard {
     fn has_files(&self) -> bool {
         has(FILES)
@@ -203,30 +343,34 @@ impl Clipboard for WindowsClipboard {
             FileIntent::Copy => DROPEFFECT_COPY.0 | DROPEFFECT_LINK.0, // the link is for "Paste shortcut"
             FileIntent::Cut => DROPEFFECT_MOVE.0,
         };
-        put(
-            owner,
-            &[
-                (FILES, &hdrop::encode(&files.paths)),
-                (
-                    ole::format(CFSTR_PREFERREDDROPEFFECT),
-                    &effect.to_le_bytes(),
-                ),
-            ],
-        )
+        let (list, effect) = (hdrop::encode(&files.paths), effect.to_le_bytes());
+        let formats: [(u32, &[u8]); 2] = [
+            (FILES, &list),
+            (ole::format(CFSTR_PREFERREDDROPEFFECT), &effect),
+        ];
+        // A program without a window has nobody who would answer when the files are asked for.
+        if files.intent == FileIntent::Copy || owner == Owner::NONE {
+            return put(owner, &formats);
+        }
+        self.offer(owner, files, &formats)
     }
 
     fn files(&self, reply: Reply<Option<FilesOnClipboard>>) {
-        self.0.post(move || {
-            reply(if has(FILES) {
-                Open::new(None, WAIT_LONGER).map(|open| open.files())
-            } else {
+        let cut = self.cut.clone();
+        self.worker.post(move || {
+            let ours = cut.lock().clone();
+            reply(if !has(FILES) {
                 Ok(None)
+            } else if let Some((_, files)) = ours.filter(|(number, _)| *number == sequence()) {
+                Ok(Some(files))
+            } else {
+                Open::new(None, WAIT_LONGER).map(|open| open.files())
             });
         });
     }
 
     fn files_were_moved(&self, files: FilesOnClipboard, reply: Reply<()>) {
-        self.0.post(move || reply(were_moved(&files)));
+        self.worker.post(move || reply(were_moved(&files)));
     }
 
     fn take_back(&self, owner: Owner) -> Result<()> {
@@ -262,7 +406,7 @@ impl Clipboard for WindowsClipboard {
     }
 
     fn text(&self, reply: Reply<Option<String>>) {
-        self.0.post(move || {
+        self.worker.post(move || {
             if !has(TEXT) {
                 return reply(Ok(None));
             }
@@ -288,9 +432,44 @@ impl Clipboard for WindowsClipboard {
 mod tests {
     use super::*;
     use bex_core::path::LocalPath;
-    use std::sync::{Arc, mpsc::channel};
+    use std::sync::{
+        Arc,
+        mpsc::{Receiver, channel},
+    };
+    use windows::Win32::{
+        System::Ole::OleGetClipboard,
+        UI::{
+            Shell::CFSTR_LOGICALPERFORMEDDROPEFFECT,
+            WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW},
+        },
+    };
 
     const WAIT_FOR_ANSWER: Duration = Duration::from_secs(5);
+
+    /// What a message loop does all the time: lets other threads ask for what this one has put on the clipboard.
+    fn answer_others() {
+        let mut message = MSG::default();
+        // SAFETY: an ordinary look for messages.
+        unsafe {
+            while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&message);
+            }
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    /// Waits as a program with windows does. The owner of what is on the clipboard has to answer when others read it, and
+    /// before somebody empties it. Windows gives up on it only after five seconds.
+    fn wait<T>(answers: &Receiver<T>) -> T {
+        let start = Instant::now();
+        loop {
+            match answers.try_recv() {
+                Ok(answer) => return answer,
+                Err(e) => assert!(start.elapsed() < WAIT_FOR_ANSWER, "{e}"),
+            }
+            answer_others();
+        }
+    }
 
     /// All in one test, since there is one clipboard for everybody. It loses what was on it.
     #[test]
@@ -299,12 +478,12 @@ mod tests {
         let files = || {
             let (tx, rx) = channel();
             clipboard.files(Box::new(move |files| tx.send(files.unwrap()).unwrap()));
-            rx.recv_timeout(WAIT_FOR_ANSWER).unwrap()
+            wait(&rx)
         };
         let text = || {
             let (tx, rx) = channel();
             clipboard.text(Box::new(move |text| tx.send(text.unwrap()).unwrap()));
-            rx.recv_timeout(WAIT_FOR_ANSWER).unwrap()
+            wait(&rx)
         };
         let (tx, changes) = channel();
         let registration = clipboard
@@ -322,7 +501,7 @@ mod tests {
             clipboard.set_files(Owner::NONE, &all).unwrap();
             assert!(clipboard.has_files() && !clipboard.has_text());
             assert_eq!(files(), Some(all));
-            changes.recv_timeout(WAIT_FOR_ANSWER).unwrap();
+            wait(&changes);
         }
 
         clipboard.set_text(Owner::NONE, "one\ntwo\r\nü\0").unwrap();
@@ -340,13 +519,62 @@ mod tests {
             let (tx, rx) = channel();
             let done = Box::new(move |result| tx.send(result).unwrap());
             clipboard.files_were_moved(cut.clone(), done);
-            rx.recv_timeout(WAIT_FOR_ANSWER).unwrap().unwrap();
+            wait(&rx).unwrap();
         };
         moved();
         assert!(clipboard.has_text());
         clipboard.set_files(Owner::NONE, &cut).unwrap();
         moved();
         assert!(!clipboard.has_files());
+
+        // From a window, as an object. It hears when another program has moved the files.
+        let ole = ole::Ole::start().unwrap();
+        let window = ole::hidden_window(windows::core::w!("BexTest"), ole::ordinary, None).unwrap();
+        let owner = Owner(window.0 as isize);
+        clipboard.set_files(owner, &cut).unwrap();
+        assert_eq!(files(), Some(cut.clone()));
+        // Windows' own clipboard history looks at everything new, and nobody else can at that moment.
+        let start = Instant::now();
+        let theirs = loop {
+            // SAFETY: OLE is there.
+            match unsafe { OleGetClipboard() } {
+                Ok(data) => break data,
+                Err(e) => assert!(start.elapsed() < WAIT_FOR_ANSWER, "{e}"),
+            }
+            answer_others();
+        };
+        let effect = DROPEFFECT_MOVE.0.to_le_bytes();
+        ole::set(
+            &theirs,
+            ole::format(CFSTR_LOGICALPERFORMEDDROPEFFECT),
+            &effect,
+        )
+        .unwrap();
+        let start = Instant::now();
+        while clipboard.has_files() && start.elapsed() < WAIT_FOR_ANSWER {
+            answer_others();
+        }
+        assert!(!clipboard.has_files());
+
+        clipboard.set_files(owner, &cut).unwrap();
+        clipboard.take_back(owner).unwrap();
+        assert!(!clipboard.has_files());
+
+        // It stays when the window is closed, and isn't the object any more, which would be gone with the program.
+        clipboard.set_files(owner, &cut).unwrap();
+        let last = OFFERS.with_borrow(|offers| offers.last.clone()).unwrap().1;
+        // SAFETY: a question about an object of ours.
+        let is_object = || unsafe { OleIsCurrentClipboard(last.as_raw()) } == S_OK;
+        assert!(is_object());
+        // SAFETY: made above.
+        unsafe { DestroyWindow(window) }.unwrap();
+        assert!(!is_object());
+        let (tx, rx) = channel();
+        WindowsClipboard::default().files(Box::new(move |files| tx.send(files).unwrap()));
+        assert_eq!(wait(&rx).unwrap(), Some(cut.clone()));
+        moved();
+        assert!(!clipboard.has_files());
+        drop((theirs, ole));
         drop(registration);
     }
 }
