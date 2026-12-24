@@ -234,12 +234,17 @@ every other task of the window until the drag ends (measured: 0 timer ticks in 2
   which commands apply, status bar text, whether it may close, and state to save for the next start. Tab kinds
   register a factory with the workbench, so the "new tab" menu and session restore need no `match` in the workbench.
 - Tab kinds in v1: **Files** (local folders, S3, archives, Home, This PC, all through `Backend`), **Storage**,
-  **Terminal**, **Settings**. An S3 bucket is a Files tab with an S3 `Location`, not its own kind.
+  **Terminal**, **Settings**. An S3 bucket is a Files tab with an S3 `Location`, not its own kind. Which kind opens a
+  place is decided by the lowest `order` among those that serve it: until the Files tab serves `s3://`, a plain list
+  (`bex_s3_ui::demo`, order 900) does.
 - The tab strip is horizontal at the top or vertical at the side (collapsible to icons). It is one component with two
   layouts; the setting applies to every window at once.
 - Feature crates add themselves through extension points, not by editing the workbench: tab kinds, commands,
   navigation pane sections, status bar items, the preview, address resolving, drop targets, and overlays. `bex-app`
-  calls each crate's `init(.., cx)`.
+  calls each crate's `init(.., cx)`: `main.rs` the window and the Files tab, `tabs.rs` the other kinds of tab and what
+  the address bar, the menus and the status bar say about them.
+- An address resolver replaces the one before it. A crate that only knows a few words of its own ("Storage", `cmd`, a
+  saved S3 address) calls `register_address_words`; those are asked first, and every crate's stay.
 - What the person chose is `AppSettings`, what Bex remembers by itself `AppState`: globals of the workbench over the
   files of section 8. Changing them applies at once and saves later. `ShellLayout` is the arrangement all windows share.
 
@@ -297,6 +302,8 @@ every other task of the window until the drag ends (measured: 0 timer ticks in 2
 | `bex-scan`, `bex-find` | Storage scan and search below a folder, up to `min(cores, 8)`; 8 on a server, 1 on a hard disk | For the scan or the search |
 | `bex-s3-*` | Parts of an upload, reading ahead, copies, deletes, connecting, tidying up. Everything else runs on the caller's thread | For the request |
 | `bex-term`, `-read`, `-write`, `-find` | Terminal: start and wait for the shell, its output, what is typed, searching | For the session or the search |
+| `bex-shells`, `bex-programs`, `bex-term-end`, `bex-link` | Terminal tab: which shells there are, what runs in one before it is closed, ending it, opening a link | For the request |
+| `bex-s3-ui` | S3 locations: saved connections, trying one, counting, one thread per question to a server | For the question |
 
 Results reach the UI through a channel that a `cx.spawn` task drains completely before calling `notify` once.
 GPUI's background executor is for short CPU work only; nothing that can block on a disk, a share or the network
@@ -316,6 +323,7 @@ still waiting when the last window closes is written then.
 | `connections.json` | S3 connections without secrets. Secrets go to Credential Manager |
 | `journal/` | Undo journal for file operations |
 | `cache/` | Folder-size cache (off by default) |
+| `cache/storage/` | The last scan of up to eight large places, whose map the Storage tab shows at once while it reads the place again |
 | `logs/bex.log` | Log, rotated at 1 MB. `BEX_LOG=debug` raises the level. `BEX_PERF=1` adds start-up and navigation timings |
 
 A corrupt file is renamed aside and replaced by defaults; Bex still starts.
