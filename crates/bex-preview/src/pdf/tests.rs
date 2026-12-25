@@ -314,3 +314,71 @@ fn a_page_ends_when_nobody_waits() {
     let took = start.elapsed();
     assert!(took.as_millis() < 500, "the next page waited {took:?}");
 }
+
+/// A file on a share that ends early, and how much of it was read.
+struct Cut {
+    len: u64,
+    read: AtomicUsize,
+}
+
+impl ByteSource for Cut {
+    fn len(&self) -> u64 {
+        self.len
+    }
+
+    fn local_path(&self) -> Option<&std::path::Path> {
+        None
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8], _: &Cancel) -> std::io::Result<usize> {
+        let n = buf.len().min((self.len - offset) as usize);
+        self.read.fetch_add(n, Relaxed);
+        Ok(n)
+    }
+
+    fn reach(&self) -> Reach {
+        Reach::Share
+    }
+}
+
+/// A large file on a share that the system can't open is read whole only when somebody asks for it. Elsewhere than on
+/// Windows there is no system's renderer, which is a refusal like any other.
+#[test]
+fn a_large_file_that_the_system_refuses_is_not_read_whole_unasked() {
+    let open = |len| {
+        let source = Arc::new(Cut {
+            len,
+            read: AtomicUsize::new(0),
+        });
+        let result = PdfDoc::open(source.clone(), None, &Cancel::new());
+        (result.err(), source.read.load(Relaxed) as u64)
+    };
+    let (fail, read) = open(SECOND_LOOK_SHARE + 1);
+    assert!(matches!(fail, Some(Fail::TooLarge(len)) if len == SECOND_LOOK_SHARE + 1));
+    assert!(read < SECOND_LOOK_SHARE, "read {read} bytes");
+    let (fail, read) = open(IN_MEMORY_SHARE + 1);
+    assert!(matches!(fail, Some(Fail::Damaged)));
+    assert!(read > IN_MEMORY_SHARE, "read {read} bytes");
+}
+
+/// What Windows says about a protected file is enough to ask for its password, or to ask once more.
+#[test]
+fn a_protected_file_on_a_share_is_not_read_to_ask_for_its_password() {
+    let look = |fail, len| second_look(fail, len, || Ok(())).err();
+    for len in [IN_MEMORY_SHARE + 1, IN_MEMORY] {
+        assert!(matches!(look(Fail::Encrypted, len), Some(Fail::Encrypted)));
+        assert!(matches!(look(Fail::Cancelled, len), Some(Fail::Cancelled)));
+    }
+    assert!(look(Fail::Damaged, SECOND_LOOK_SHARE).is_none());
+    for fail in [Fail::Damaged, Fail::Unsupported, Fail::Blocked("limit")] {
+        assert!(matches!(
+            look(fail, IN_MEMORY),
+            Some(Fail::TooLarge(IN_MEMORY))
+        ));
+    }
+    // It is not too large but out of reach, and nobody would come further with "Preview anyway".
+    let gone = second_look(Fail::Damaged, IN_MEMORY, || {
+        Err(Fail::Io(std::io::ErrorKind::HostUnreachable.into()))
+    });
+    assert!(matches!(gone, Err(Fail::Io(_))));
+}

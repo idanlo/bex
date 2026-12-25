@@ -205,6 +205,7 @@ pub fn pdf_thread(bytes: Vec<u8>, windows_fonts: FontResolverFn, incomplete: Arc
 **Limits.**
 
 - hayro wants the whole file in memory. Above 128 MB, and for large S3 objects, use `Windows.Data.Pdf`, which reads through a random-access stream.
+- `Windows.Data.Pdf` and passwords **[measured]** (25 Dec 2026, Windows 11 24H2; 20 small files: RC4 of 40 and 128 bits, AES-128, AES-256 of revisions 5 and 6, each with no password to open it, a plain one, one with "ö" and one in Hebrew): where it says "wrong password", hayro says the same, with and without a password. AES-256 of revision 6 (PDF 2.0) it can't open at all, also when no password is needed, and answers 0x80048040; hayro opens those.
 - hayro can't be cancelled inside a page, and `RenderCache` can't be emptied. Drop the document thread when the selection changes, and see the watchdog in 8.4.
 
 ## 5. Office
