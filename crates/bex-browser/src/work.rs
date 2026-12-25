@@ -119,26 +119,52 @@ impl Work {
     fn follow(&mut self, followed: Followed, cx: &mut Context<Self>) {
         self.said = None;
         self.followed.push(followed);
-        if self.looking.is_none() {
-            self.looking = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(QUICK).await;
-                loop {
-                    let goes_on = this.update(cx, |work, cx| {
-                        cx.notify();
-                        let goes_on = !work.followed.is_empty();
-                        if !goes_on {
-                            work.looking = None;
-                        }
-                        goes_on
-                    });
-                    if !goes_on.unwrap_or(false) {
-                        break;
-                    }
-                    cx.background_executor().timer(LOOK).await;
-                }
-            }));
-        }
+        self.look(QUICK, cx);
         cx.notify();
+    }
+
+    /// Redraws the line about running jobs as long as it can say something new by itself.
+    fn look(&mut self, first: Duration, cx: &mut Context<Self>) {
+        if self.looking.is_some() || !self.moves() {
+            return;
+        }
+        self.looking = Some(cx.spawn(async move |this, cx| {
+            let mut wait = first;
+            loop {
+                cx.background_executor().timer(wait).await;
+                wait = LOOK;
+                let goes_on = this.update(cx, |work, cx| {
+                    cx.notify();
+                    let goes_on = work.moves();
+                    if !goes_on {
+                        work.looking = None;
+                    }
+                    goes_on
+                });
+                if !goes_on.unwrap_or(false) {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Whether the line changes without the engine saying anything. A job that is held, waits for another one or for an
+    /// answer stays as it is, perhaps overnight, and the engine tells when it goes on. With controls of their own the
+    /// jobs aren't in the line at all.
+    fn moves(&self) -> bool {
+        self.started.is_none()
+            && self.followed.iter().any(|followed| {
+                followed.since.elapsed() < QUICK
+                    || matches!(
+                        followed.job.status().phase,
+                        Phase::Running | Phase::Stopping
+                    )
+            })
+    }
+
+    #[cfg(test)]
+    pub fn is_looking(&self) -> bool {
+        self.looking.is_some()
     }
 
     fn changed(&mut self, job: Job, cx: &mut Context<Self>) {
@@ -155,7 +181,13 @@ impl Work {
                 self.over(followed, outcome, cx);
                 self.ask_next(cx);
             }
-            _ => self.ask_next(cx),
+            _ => {
+                self.look(LOOK, cx);
+                if self.started.is_none() {
+                    cx.notify(); // the last look may have been before this
+                }
+                self.ask_next(cx);
+            }
         }
     }
 

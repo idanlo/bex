@@ -22,8 +22,40 @@ an Intel PC.
 **The 0.0 ms were too short a look.** Windows counts processor time in steps of 15.6 ms, and GPUI's `VSyncProvider` thread
 uses about 0.07 ms twice a second, so 20 s of it stay below the first step. Counted per thread by cycles and context
 switches in the whole app (commit `a5f2068`, 125 s): 258 wakes and 17 ms, 0.014% of one core, and no other thread woke
-without a reason. This is the one allowed exception, see architecture.md, section 1. To measure idle, count switches per
-thread, or run for ten minutes: about 82 ms is GPUI's, and everything above that is ours.
+without a reason. This is the one allowed exception, see architecture.md, section 1. To measure idle, count thread by
+thread, as in the next section.
+
+## Idle, thread by thread
+
+`tools/vm/idle-threads.ps1 -Id <process id> [-Seconds 120]` lists every thread that woke: how often, for how long by its
+cycles, when, and its name. Three things made the counts of 25 December say 94 to 270 ms in a minute, and none was Bex's own:
+
+- **Windows' own number is no measure here.** It gives a whole step of 15.6 ms to whatever runs as the clock ticks, and a
+  thread that a timer wakes runs just then. GPUI's check takes 4 to 11 ms in a minute and shows as anything from 0 to 47.
+- **VMPal Tools (0.83) ask the window in front.** Through UI Automation, every five seconds, and every two and a half while
+  an agent works in the VM: 40 to 200 wakes and 4 to 12 ms each time. Count with another window in front (`run.ps1
+  -NoFocus`). The script tells the two apart, and names who asked.
+- Windows' timers on the thread pool: about ten wakes and 1 to 3 ms in a minute.
+
+Two things were Bex's, and both are gone ([`research/gpui.md`](../research/gpui.md), "Frames and idling"). ARM64 release,
+lane 1, 25 December, another window in front unless it says otherwise, 60 s each after at least 10 quiet seconds, **wakes / ms
+in a minute**, of all threads:
+
+| | 0.1.4 (`49367bf8`) | After | |
+| --- | --- | --- | --- |
+| Home | 132 / 13.7 | 130 / 6.9 (over 300 s) | nothing of ours |
+| A PDF in the pane | 130 / 10.8 | 131 / 7.3 (over 300 s) | nothing of ours |
+| The same in front, all threads | 2,064 / 108 | not repeated | VMPal Tools asked 22 times. Not asked: 152 / 17.1 |
+| Pane closed after a PDF | 149 / 14.2 | 148 / 16.9 | the previews tidy up once and end |
+| Minimised | 135 / 10.5 | 138 / 22.2 | nothing of ours |
+| After Quick Look, a terminal, Settings, a copy, the address bar | 164 / 26.2 | 158 / 17.6 | the previews tidy up once and end |
+| A Storage tab that has finished | **520 / 29.5** | **145 / 12.1** | `blocking-1` to `-3`, twice a second each, for ever |
+| A copy that waits for an answer | **9,990 / 3,964** | **163 / 24.5** | the window was drawn ten times a second |
+| The same, minimised | **2,684 / 115** | **126 / 7.6** | |
+
+Both builds side by side for 300 s, on Home and with a PDF: 129 to 131 wakes and 6.6 to 7.3 ms in a minute, of it 4.4 to 5.0
+ms `VSyncProvider`. `main` did not wake once in the five minutes. The first frame in `names` is as quick as before: median
+of 8 starts each, taking turns, 103 ms before and 105 ms after.
 
 ## Where the start goes
 

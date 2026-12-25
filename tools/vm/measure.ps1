@@ -11,7 +11,7 @@
 #
 # Every run is a new process with an empty data folder, started in the background and never read by an accessibility
 # tool: the first such read turns GPUI's caching off for good. The times are Bex's own (BEX_PERF=1) and count from the
-# creation of the process. The last process is then left alone and asked what it used.
+# creation of the process. The last process is then left alone, and idle-threads.ps1 counts what each of its threads used.
 param(
     [Parameter(Mandatory = $true)][string]$Stage,
     [int]$Runs = 5,
@@ -36,12 +36,8 @@ for ($run = 1; $run -le $Runs; $run++) {
 }
 
 $process = Get-Process bex
-Start-Sleep -Seconds 5
+& "$PSScriptRoot\idle-threads.ps1" -Id $process.Id -Seconds $IdleSeconds -After 5 -Label "idle"
 $process.Refresh()
-$before = $process.TotalProcessorTime.TotalMilliseconds
-Start-Sleep -Seconds $IdleSeconds
-$process.Refresh()
-"idle: {0:N1} ms of processor time in {1} s" -f ($process.TotalProcessorTime.TotalMilliseconds - $before), $IdleSeconds
 $private = (Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter "IDProcess=$($process.Id)").WorkingSetPrivate
 "memory: working set {0:N1} MB, of it private {1:N1} MB, committed {2:N1} MB; {3} threads, {4} handles" -f `
     ($process.WorkingSet64 / 1MB), ($private / 1MB), ($process.PrivateMemorySize64 / 1MB), $process.Threads.Count, $process.HandleCount

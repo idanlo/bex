@@ -48,6 +48,10 @@ Three rules follow from the table, and they apply to every crate:
   processor time in 125 s. That is about 82 ms in ten minutes, 0.014% of one core. It draws nothing.
 - Everything of Bex's own is still at zero, and has to stay there: in those 125 s no other thread woke, except for a
   file that really changed in the open folder.
+- What else shows in a count and is not Bex's: Windows' own timers on its thread pool, about ten wakes and 1 to 3 ms in a
+  minute (idle connections in `rpcrt4.dll`, `dcomp.dll`, the heap in `ntdll.dll`), and whoever reads the window through UI
+  Automation. In the test VMs that is VMPal Tools, every five seconds, when Bex is in front: see
+  [`testing/baseline.md`](testing/baseline.md#idle-thread-by-thread).
 - What would remove it: a change in GPUI, such as a much longer wait while no window wants a frame, or being told
   about a lost device instead of asking. GPUI is pinned and not patched here, so that is to be proposed upstream or
   taken with the next pin.
@@ -362,6 +366,7 @@ every other task of the window until the drag ends (measured: 0 timer ticks in 2
 | `bex-preview-time` | Preview pipeline: "after 80 ms of rest", spinners, tidying up | While a moment is waited for |
 | `bex-pdf` | One per open PDF: its fonts and glyphs can't change threads. At most two may be busy with a page nobody wants any more | Ends 5 s after its last page |
 | `bex.exe --pdf-helper`, a process | Windows' own PDF renderer, for pages that hayro can't draw and for large files on shares. Nothing else can stop it or limit its memory (1 GB). `main` begins with `bex_preview::pdf::serve_if_asked`, which turns the process into it | Ends 5 s after its last page, when nobody wants that page any more, after 30 s with one page, and with Bex |
+| `bex-drives`, `bex-storage-map` | Storage tab: which drives there are and hearing of new ones, and the last scan of a place on disk | For the request |
 | `bex-scan`, `bex-find` | Storage scan and search below a folder, up to `min(cores, 8)`; 8 on a server, 1 on a hard disk. Their priority is the lowest, so that the window stays quick | For the scan or the search |
 | `bex-s3-*` | Parts of an upload, reading ahead, copies, deletes, connecting, tidying up. Everything else runs on the caller's thread | For the request |
 | `bex-term`, `-read`, `-write`, `-find` | Terminal: start and wait for the shell, its output, what is typed, searching | For the session or the search |

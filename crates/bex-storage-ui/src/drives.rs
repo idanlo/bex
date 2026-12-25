@@ -7,6 +7,8 @@ use bex_platform::{Drive, Places, Registration, VolumeInfo, VolumeProbe};
 use futures::{StreamExt as _, channel::mpsc};
 use gpui::{Context, Task};
 
+use crate::on_thread;
+
 /// Everything that is known about the drives. One for all tabs.
 ///
 /// Nothing is asked before the first tab shows something. From then on Windows says when a drive comes or goes.
@@ -75,11 +77,11 @@ impl Drives {
             self.listen(cx);
         }
         let places = self.places.clone();
-        let list = cx
-            .background_executor()
-            .spawn_blocking(move || places.drives());
+        let list = on_thread("bex-drives", move || places.drives());
         self.listing = Some(cx.spawn(async move |this, cx| {
-            let list = list.await;
+            let Ok(list) = list.await else {
+                return;
+            };
             let (answers, mut answered) = mpsc::unbounded();
             let asked = this.update(cx, |this, cx| {
                 for drive in &list {
@@ -114,13 +116,14 @@ impl Drives {
         let (changed, mut changes) = mpsc::unbounded();
         let places = self.places.clone();
         // Making the registration may block, so another thread does it. It lives as long as this task.
-        let register = cx.background_executor().spawn_blocking(move || {
+        let register = on_thread("bex-drives", move || {
             places.on_drives_changed(Arc::new(move || _ = changed.unbounded_send(())))
         });
         let hold = cx.spawn(async move |_, _| {
             let registration: Option<Registration> = match register.await {
-                Ok(registration) => Some(registration),
-                Err(error) => {
+                Ok(Ok(registration)) => Some(registration),
+                Err(_) => None, // no thread, which is in the log
+                Ok(Err(error)) => {
                     log::info!("drives that come and go show up on the next visit: {error}");
                     None
                 }

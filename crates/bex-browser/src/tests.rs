@@ -1570,6 +1570,67 @@ mod files {
         assert!(f.has(&moved));
     }
 
+    /// Whether the line about running jobs is drawn again and again.
+    fn is_looking(f: &mut Fixture) -> bool {
+        f.cx.update(|_, cx| crate::shared::Shared::of(cx).work.read(cx).is_looking())
+    }
+
+    /// Copies a file to where there is one of its name.
+    fn ask(f: &mut Fixture) -> bex_ops::Job {
+        f.click(2, Modifiers::none());
+        f.keys("ctrl-c home enter");
+        f.loaded();
+        f.keys("ctrl-v");
+        let engine =
+            f.cx.update(|_, cx| crate::shared::Shared::of(cx).services.ops.clone());
+        let job = engine.jobs().pop().expect("a job");
+        assert_eq!(
+            job.wait_for(Duration::from_secs(20)),
+            bex_ops::Phase::NeedsAnswer
+        );
+        job
+    }
+
+    /// The question may be there overnight.
+    #[gpui::test]
+    fn nothing_ticks_while_a_copy_waits_for_an_answer(cx: &mut TestAppContext) {
+        let fill = |disk: &MemBackend| {
+            small(disk);
+            disk.add_file(&at(r"C:\work\sub\a.txt"), vec![1; 10]);
+        };
+        let mut f = Fixture::new(cx, r"C:\work", fill);
+        let job = ask(&mut f);
+        assert!(is_looking(&mut f), "for the first moment");
+        let mut rests = || {
+            for _ in 0..200 {
+                f.cx.executor().advance_clock(Duration::from_millis(100));
+                f.settle();
+                if !is_looking(&mut f) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("the line about the copy is drawn for ever");
+        };
+        rests();
+        // It goes on, and is over.
+        job.answer_conflicts(bex_ops::OnConflict::KeepBoth);
+        job.wait();
+        rests();
+    }
+
+    #[gpui::test]
+    fn jobs_with_controls_of_their_own_tick_there(cx: &mut TestAppContext) {
+        let mut f = Fixture::new(cx, r"C:\work", |disk| {
+            small(disk);
+            disk.add_file(&at(r"C:\work\sub\a.txt"), vec![1; 10]);
+        });
+        f.cx.update(|_, cx| crate::set_operations_ui(|_, _, _| {}, cx));
+        let job = ask(&mut f);
+        assert!(!is_looking(&mut f));
+        job.cancel();
+    }
+
     /// Says what Windows says while files are dragged, and gives the tag that Windows would show.
     fn drag(f: &mut Fixture, event: DropEvent) -> String {
         let answer =

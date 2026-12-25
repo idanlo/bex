@@ -92,7 +92,7 @@ This is the part that decides whether Bex ever freezes. The rule: **the UI threa
 | `bex-shell-far`, `bex-thumbs-far`, one and two | STA, ours | The same for items on other computers and on discs, so that a server that is gone holds up nothing on this one |
 | `bex-menu` | STA, ours | Third-party context menus. If one hangs, abandon the thread and start another |
 | `bex-fileop`, one per operation | STA, ours | `IFileOperation` |
-| `cx.background_executor().spawn_blocking(..)` | none | Listings, copies, volume info, shares |
+| `bex_core::worker::Worker` (not GPUI's `spawn_blocking`, whose threads never end) | none | Listings, copies, volume info, shares |
 | `bex-watch` | none | `ReadDirectoryChangesW` |
 
 - GPUI's pools never initialize COM. **[read]** `background_spawn` runs on the Win32 thread pool and `dedicated()` is a bare `std::thread`: neither pumps messages.

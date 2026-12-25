@@ -61,7 +61,7 @@ mod unreadable;
 
 use std::{path::PathBuf, sync::Arc};
 
-use bex_core::{Location, backend::Backends};
+use bex_core::{Location, backend::Backends, worker::Worker};
 use bex_platform::{Format, Places, Services};
 use bex_scan::SizeBy;
 use bex_ui::IconName;
@@ -69,6 +69,7 @@ use bex_workbench::{
     Command, CommandScope, NewTabEntry, OpenIn, TabKind, TabRequest, Workbench, keymap,
     register_action, register_command, register_tab_kind,
 };
+use futures::channel::oneshot;
 use gpui::{App, AppContext as _, Entity, Global, WeakEntity, Window, actions};
 use serde_json::Value;
 
@@ -227,6 +228,19 @@ fn open_tabs(cx: &App) -> Vec<Entity<StorageTab>> {
         .flatten()
         .filter_map(WeakEntity::upgrade)
         .collect()
+}
+
+/// Runs something that may block, on a thread of its own that ends with it.
+///
+/// Not GPUI's `spawn_blocking`: the threads of its pool never end and wake twice a second for as long as Bex runs, see
+/// docs/research/gpui.md, "Frames and idling".
+fn on_thread<T: Send + 'static>(
+    name: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> oneshot::Receiver<T> {
+    let (answer, answered) = oneshot::channel();
+    Worker::new(name).post(move || _ = answer.send(work()));
+    answered
 }
 
 /// Whether a scan can start there.
