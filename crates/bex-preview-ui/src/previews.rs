@@ -168,8 +168,9 @@ pub(crate) struct Several {
     pub items: Vec<SelectedItem>,
     /// Which of them Quick Look shows.
     pub at: usize,
-    /// The size of the files, and the number of items of each type.
-    pub size: u64,
+    /// The size of all of them. `None` if it isn't known: there are too many, or a folder that nobody has counted.
+    pub size: Option<u64>,
+    /// The number of items of each type.
     pub types: Vec<(SharedString, usize)>,
 }
 
@@ -192,11 +193,15 @@ impl Several {
                 None => types.push((name, 1)),
             }
         }
+        let is_known = !items.is_empty()
+            && items
+                .iter()
+                .all(|item| !item.entry.kind.is_container() || item.entry.size > 0);
         types.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         Self {
             count: selection.count,
             at: at.unwrap_or(0),
-            size: items.iter().map(|item| item.entry.size).sum(),
+            size: is_known.then(|| items.iter().map(|item| item.entry.size).sum()),
             types,
             items,
         }
@@ -844,4 +849,36 @@ fn to_item(item: SelectedItem) -> Item {
 fn icon_picture(image: &bex_platform::Image) -> Option<Arc<RenderImage>> {
     let bitmap = Bitmap::from_premultiplied_bgra(image.width, image.height, image.pixels.clone())?;
     Some(Pic::new(bitmap).image)
+}
+
+#[cfg(test)]
+mod tests {
+    use bex_core::entry::{Entry, Kind};
+
+    use super::*;
+
+    fn several(kinds: Vec<Kind>) -> Several {
+        let items = move || {
+            let item = |(at, kind): (usize, &Kind)| SelectedItem {
+                location: Location::parse(&format!(r"C:\files\{at}.txt")).unwrap(),
+                entry: Entry {
+                    kind: *kind,
+                    size: if *kind == Kind::File { 10 } else { 0 },
+                    ..Entry::default()
+                },
+            };
+            kinds.iter().enumerate().map(item).collect::<Vec<_>>()
+        };
+        Several::new(&TabSelection::new(None, false, items().len(), items))
+    }
+
+    #[test]
+    fn a_size_is_said_only_when_it_is_known() {
+        assert_eq!(several(vec![Kind::File; 3]).size, Some(30));
+        assert_eq!(several(vec![Kind::File; MOST_SUMMED]).size, Some(50_000));
+        let many = several(vec![Kind::File; MOST_SUMMED + 1]);
+        assert_eq!((many.count, many.size), (MOST_SUMMED + 1, None));
+        assert_eq!(several(vec![Kind::File, Kind::Folder]).size, None);
+        assert_eq!(several(vec![Kind::Folder; 2]).size, None);
+    }
 }

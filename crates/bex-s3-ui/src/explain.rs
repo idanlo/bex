@@ -193,7 +193,7 @@ pub(crate) fn unread(what: &Unread) -> String {
             path.display()
         ),
         Unread::StillAt(path) => format!(
-            "Bex can't read {}, and doesn't write over it: a location that you add now is gone when Bex ends. Start Bex again to try once more.",
+            "Bex can't read {}, and doesn't write over it. It tries again when you add a location: if it still can't, that location is gone when Bex ends.",
             path.display()
         ),
     }

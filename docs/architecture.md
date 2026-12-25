@@ -355,7 +355,10 @@ still waiting when the last window closes is written then.
 | `cache/storage/` | The last scan of up to eight large places, 200 MB at most, whose map the Storage tab shows at once while it reads the place again |
 | `logs/bex.log` | Log, rotated at 1 MB. `BEX_LOG=debug` raises the level. `BEX_PERF=1` adds start-up and navigation timings |
 
-A corrupt file is renamed aside and replaced by defaults; Bex still starts.
+A corrupt file is renamed aside and replaced by defaults; Bex still starts. A file that can be neither read nor renamed,
+because another program has it open, is never written over. It is tried again at each save. If it turns out to be fine,
+`settings.json` and `connections.json` take the changes of this run in; `state.json` and `folders.json` stay as they are,
+because their lists would be replaced, and the changes of this run are lost.
 
 ## 9. Build, run, check
 

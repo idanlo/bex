@@ -84,14 +84,21 @@ impl DataFolder {
             value: value.clone(),
             unsaved: false,
             planned: false,
+            unread: unread.clone(),
         });
+        let access = match unread {
+            Some(Unread::StillAt(_)) => Access::NotYet,
+            _ => Access::Free,
+        };
         Store(Arc::new(Shared {
             path,
-            // It is still there, and may be fine. Better to lose the changes of this run than what is in it.
-            writable: !matches!(unread, Some(Unread::StillAt(_))),
-            unread,
+            is_saved: true,
             state,
-            on_disk: Mutex::new(OnDisk { stamp, value }),
+            on_disk: Mutex::new(OnDisk {
+                stamp,
+                value,
+                access,
+            }),
             writer: self.writer.clone(),
         }))
     }
@@ -107,6 +114,17 @@ pub trait Document:
     /// Whether people may want to read the file.
     const READABLE: bool = true;
 
+    /// Whether changes can go into a file that could be read only after they were made, without losing anything that is in
+    /// it. Not so where a whole list would take the place of another one: then such a file stays as it is, and the changes
+    /// are gone when Bex ends.
+    const JOINS: bool = false;
+
+    /// Whether `value`, which was read from a file that is damaged in places, lacks what the file is there for. It then
+    /// counts as one of which nothing could be read.
+    fn lacks_all(_value: &Self, _written: &serde_json::Map<String, Value>) -> bool {
+        false
+    }
+
     /// `theirs`, which another process wrote, with everything that differs between `base` and `ours`. `None`: by the top
     /// level of the file.
     fn merge(_base: &Self, _ours: &Self, _theirs: &Self) -> Option<Self> {
@@ -118,6 +136,9 @@ pub trait Document:
 ///
 /// Reading and changing it never waits for the disk. If it can't be written, because the disk is full or the folder
 /// read-only, everything works until Bex ends, and the log says why.
+///
+/// A file that could not be read is never written over. Each time something is to be saved, it is read again, or moved
+/// aside if it is damaged, and only then written.
 ///
 /// Normally one Bex runs at a time, but a second one can, as administrator for example. When the other one has written
 /// the file, this one takes over what it changed the next time it saves, and keeps its own changes. That goes by the
@@ -136,14 +157,15 @@ impl<T> Clone for Store<T> {
 pub enum Unread {
     /// It is damaged, and was moved here. What is changed from now on goes into a new one.
     MovedTo(PathBuf),
-    /// It is where it was. Nothing is written over it, so changes are gone when Bex ends.
+    /// It is where it was. Nothing is written over it: if it still can't be read or moved whenever something is to be
+    /// saved, changes are gone when Bex ends.
     StillAt(PathBuf),
 }
 
 struct Shared<T> {
     path: PathBuf,
-    writable: bool,
-    unread: Option<Unread>,
+    /// Not so for values that are only in memory.
+    is_saved: bool,
     state: Mutex<Saved<T>>,
     /// Locked while writing, so that `flush` and the writer thread don't meet. Before `state`, if both are needed.
     on_disk: Mutex<OnDisk<T>>,
@@ -154,6 +176,17 @@ struct Shared<T> {
 struct OnDisk<T> {
     stamp: Option<Stamp>,
     value: Arc<T>,
+    access: Access,
+}
+
+/// Whether the file may be written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Free,
+    /// What is in it could neither be read nor moved aside so far.
+    NotYet,
+    /// It turned out to be fine, and what was changed without knowing it can't go into it.
+    Never,
 }
 
 /// Tells whether somebody else wrote the file.
@@ -163,6 +196,8 @@ struct Saved<T> {
     value: Arc<T>,
     unsaved: bool,
     planned: bool,
+    /// Here, and not beside `on_disk`, because the main thread asks for it.
+    unread: Option<Unread>,
 }
 
 impl<T: Document> Store<T> {
@@ -171,22 +206,26 @@ impl<T: Document> Store<T> {
         let value = Arc::new(value);
         Self(Arc::new(Shared {
             path: PathBuf::new(),
-            writable: false,
-            unread: None,
+            is_saved: false,
             state: Mutex::new(Saved {
                 value: value.clone(),
                 unsaved: false,
                 planned: false,
+                unread: None,
             }),
-            on_disk: Mutex::new(OnDisk { stamp: None, value }),
+            on_disk: Mutex::new(OnDisk {
+                stamp: None,
+                value,
+                access: Access::Free,
+            }),
             writer: Worker::new("bex-settings"),
         }))
     }
 
     /// Why this began with defaults although there is a file: nothing in it could be read. `None` also for one of which
-    /// only some values made no sense.
-    pub fn unread(&self) -> Option<&Unread> {
-        self.0.unread.as_ref()
+    /// only some values made no sense. The answer changes when it could be read, or moved, later. Cheap.
+    pub fn unread(&self) -> Option<Unread> {
+        self.0.state.lock().unread.clone()
     }
 
     /// The values now. Cheap.
@@ -205,7 +244,7 @@ impl<T: Document> Store<T> {
         }
         state.value = Arc::new(value);
         state.unsaved = true;
-        if self.0.writable && !std::mem::replace(&mut state.planned, true) {
+        if self.0.is_saved && !std::mem::replace(&mut state.planned, true) {
             self.0.clone().plan(SAVE_AFTER, TRIES);
         }
         true
@@ -214,14 +253,14 @@ impl<T: Document> Store<T> {
     /// Takes over what another process has written since, before something is decided by it. Blocks like reading one small
     /// file, and hardly at all if there is nothing new.
     pub fn read_again(&self) {
-        if self.0.writable {
+        if self.0.is_saved {
             self.0.read_again();
         }
     }
 
     /// Writes what isn't on disk yet, and waits for it. Call it when Bex ends.
     pub fn flush(&self) {
-        if self.0.writable
+        if self.0.is_saved
             && let Err(e) = self.0.save()
         {
             log::error!("can't save {}: {e}", self.0.path.display());
@@ -244,8 +283,46 @@ impl<T: Document> Shared<T> {
         });
     }
 
+    /// Reads a file again that could not be read when Bex started, or moves it aside. After an error it is still there and
+    /// unread, and must not be written over.
+    fn settle(&self, on_disk: &mut OnDisk<T>) -> io::Result<()> {
+        if on_disk.access != Access::NotYet {
+            return Ok(());
+        }
+        let stamp = stamp(&self.path); // before reading, as in `store`
+        let (theirs, unread) = load::<T>(&self.path);
+        if let Some(Unread::StillAt(_)) = unread {
+            return Err(io::Error::other(
+                "what is in it could not be read or moved aside",
+            ));
+        }
+        let is_there = unread.is_none() && fs::exists(&self.path).unwrap_or(true);
+        if is_there && !T::JOINS {
+            log::warn!(
+                "{} can be read now, and stays as it is: the changes since the start are not saved",
+                self.path.display()
+            );
+            on_disk.access = Access::Never;
+            return Ok(());
+        }
+        let mut state = self.state.lock();
+        state.value = Arc::new(merge(&on_disk.value, &state.value, &theirs));
+        state.unread = unread;
+        drop(state);
+        *on_disk = OnDisk {
+            stamp,
+            value: Arc::new(theirs),
+            access: Access::Free,
+        };
+        log::info!("{} can be saved after all", self.path.display());
+        Ok(())
+    }
+
     fn read_again(&self) {
         let mut on_disk = self.on_disk.lock();
+        if self.settle(&mut on_disk).is_err() || on_disk.access == Access::Never {
+            return;
+        }
         let stamp = stamp(&self.path); // before reading, as in `store`
         if stamp == on_disk.stamp {
             return;
@@ -259,16 +336,22 @@ impl<T: Document> Shared<T> {
         *on_disk = OnDisk {
             stamp,
             value: Arc::new(theirs),
+            access: Access::Free,
         };
     }
 
     fn save(&self) -> io::Result<()> {
         let mut on_disk = self.on_disk.lock();
+        if !self.state.lock().unsaved {
+            return Ok(());
+        }
+        self.settle(&mut on_disk)?;
+        if on_disk.access == Access::Never {
+            return Ok(());
+        }
         let ours = {
             let mut state = self.state.lock();
-            if !std::mem::take(&mut state.unsaved) {
-                return Ok(());
-            }
+            state.unsaved = false;
             state.value.clone()
         };
         let mut value = ours.clone();
@@ -291,6 +374,7 @@ impl<T: Document> Shared<T> {
         *on_disk = OnDisk {
             stamp: stamp(&self.path),
             value,
+            access: Access::Free,
         };
         Ok(())
     }
@@ -385,7 +469,7 @@ fn load<T: Document>(path: &Path) -> (T, Option<Unread>) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return (T::default(), None),
         Err(e) => {
             log::error!(
-                "can't read {}, so changes won't be saved: {e}",
+                "can't read {}, and don't write over it: {e}",
                 path.display()
             );
             return (T::default(), Some(Unread::StillAt(path.into())));
@@ -398,18 +482,26 @@ fn load<T: Document>(path: &Path) -> (T, Option<Unread>) {
     let is_object = bytes.trim_ascii_start().first() == Some(&b'{');
     if is_object && let Ok(value) = serde_json::from_slice::<T>(bytes) {
         if SKIPPED.get() {
+            let written = serde_json::from_slice(bytes).unwrap_or_default();
+            if T::lacks_all(&value, &written) {
+                log::error!("nothing in {} makes sense", path.display());
+                return move_aside(path, aside, value);
+            }
             keep_copy(path, &aside);
         }
         return (value, None);
     }
     match serde_json::from_slice::<Value>(bytes) {
         Ok(Value::Object(values)) => {
-            let (value, bad) = salvage(values);
+            let (value, bad) = salvage::<T>(values.clone());
             log::warn!(
                 "{} has values that make no sense, replaced by defaults: {}",
                 path.display(),
                 bad.join(", ")
             );
+            if T::lacks_all(&value, &values) {
+                return move_aside(path, aside, value);
+            }
             keep_copy(path, &aside);
             (value, None)
         }
@@ -421,13 +513,21 @@ fn load<T: Document>(path: &Path) -> (T, Option<Unread>) {
                 "{} is damaged, starting with defaults: {why}",
                 path.display()
             );
-            if let Err(e) = fs::rename(path, &aside) {
-                log::error!("can't move it aside either, so changes won't be saved: {e}");
-                return (T::default(), Some(Unread::StillAt(path.into())));
-            }
-            (T::default(), Some(Unread::MovedTo(aside)))
+            move_aside(path, aside, T::default())
         }
     }
+}
+
+/// Moves a damaged file out of the way. `value` is what is left of it.
+fn move_aside<T>(path: &Path, aside: PathBuf, value: T) -> (T, Option<Unread>) {
+    let unread = match fs::rename(path, &aside) {
+        Ok(()) => Unread::MovedTo(aside),
+        Err(e) => {
+            log::error!("can't move it aside either, and don't write over it: {e}");
+            Unread::StillAt(path.into())
+        }
+    };
+    (value, Some(unread))
 }
 
 fn keep_copy(path: &Path, aside: &Path) {
@@ -447,13 +547,17 @@ fn salvage<T: Document>(values: serde_json::Map<String, Value>) -> (T, Vec<Strin
     };
     let fits = |all: &Value| T::deserialize(all).is_ok();
     for (name, value) in values {
-        let Some(old) = all.get(&name).cloned() else {
-            continue;
-        }; // from a newer Bex
+        // Nothing there: it is from a newer Bex, or not written while it is empty.
+        let old = all.get(&name).cloned();
         all[&name] = value.clone();
         if fits(&all) {
             continue;
         }
+        let Some(old) = old else {
+            all.as_object_mut().and_then(|all| all.remove(&name));
+            bad.push(name);
+            continue;
+        };
         all[&name] = old;
         let (Value::Object(parts), Some(true)) = (value, all.get(&name).map(Value::is_object))
         else {
@@ -626,7 +730,7 @@ mod tests {
             assert_eq!(folder.read("test.corrupt.json").as_deref(), Some(text));
             assert_eq!(folder.read("test.json"), None);
             let aside = folder.data().path().join("test.corrupt.json");
-            assert_eq!(store.unread(), Some(&Unread::MovedTo(aside)));
+            assert_eq!(store.unread(), Some(Unread::MovedTo(aside)));
             store.update(|t| t.number = 1);
             store.flush();
             assert!(folder.read("test.json").is_some());
@@ -643,7 +747,7 @@ mod tests {
         fs::create_dir_all(folder.data().path().join("test.corrupt.json/x")).unwrap();
         let store = folder.data().store::<Test>();
         let path = folder.data().path().join("test.json");
-        assert_eq!(store.unread(), Some(&Unread::StillAt(path)));
+        assert_eq!(store.unread(), Some(Unread::StillAt(path)));
         store.update(|t| t.number = 1);
         store.flush();
         assert_eq!(store.get().number, 1);
@@ -651,6 +755,103 @@ mod tests {
             folder.read("test.json").as_deref(),
             Some("{ \"number\": 9, ")
         );
+        // Whoever held it lets go, and Bex ends.
+        fs::remove_dir_all(folder.data().path().join("test.corrupt.json")).unwrap();
+        store.flush();
+        assert_eq!(folder.data().store::<Test>().get().number, 1);
+        assert_eq!(
+            folder.read("test.corrupt.json").as_deref(),
+            Some("{ \"number\": 9, ")
+        );
+        let aside = folder.data().path().join("test.corrupt.json");
+        assert_eq!(store.unread(), Some(Unread::MovedTo(aside)));
+    }
+
+    #[test]
+    fn a_damaged_file_is_tried_again_without_another_change() {
+        let folder = Folder::new();
+        folder.write("[1]");
+        let aside = folder.data().path().join("test.corrupt.json");
+        fs::create_dir_all(aside.join("x")).unwrap();
+        let store = folder.data().store::<Test>();
+        store.update(|t| t.number = 1);
+        sleep(Duration::from_millis(800)); // the first try is over
+        assert_eq!(folder.read("test.json").as_deref(), Some("[1]"));
+        fs::remove_dir_all(&aside).unwrap();
+        let start = Instant::now();
+        while folder.read("test.json").as_deref() == Some("[1]")
+            || folder.read("test.json").is_none()
+        {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            sleep(Duration::from_millis(20));
+        }
+        assert_eq!(folder.data().store::<Test>().get().number, 1);
+        assert_eq!(folder.read("test.corrupt.json").as_deref(), Some("[1]"));
+    }
+
+    /// Like [`Test`], but what was changed goes into a file that is read late.
+    #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    #[serde(transparent)]
+    struct Joins(Test);
+
+    impl Document for Joins {
+        const FILE: &'static str = "test.json";
+        const JOINS: bool = true;
+    }
+
+    /// Starts while the file can't be read, changes a value, and saves once it can be.
+    fn read_late<T: Document>(
+        text: Option<&str>,
+        change: impl FnOnce(&mut T),
+    ) -> (Folder, Store<T>) {
+        let folder = Folder::new();
+        let path = folder.data().path().join("test.json");
+        fs::create_dir_all(&path).unwrap(); // reading a folder fails
+        let store = folder.data().store::<T>();
+        store.update(change);
+        store.flush();
+        assert!(path.is_dir() && store.unread().is_some());
+        fs::remove_dir(&path).unwrap();
+        if let Some(text) = text {
+            folder.write(text);
+        }
+        store.flush();
+        (folder, store)
+    }
+
+    #[test]
+    fn a_good_file_that_is_read_late_loses_nothing() {
+        let good = r#"{"number": 9, "list": [4]}"#;
+        let (folder, store) = read_late::<Joins>(Some(good), |t| t.0.on = false);
+        let both = Test {
+            number: 9,
+            on: false,
+            list: vec![4],
+            ..Default::default()
+        };
+        assert_eq!(folder.data().store::<Test>().get().as_ref(), &both);
+        assert_eq!((&store.get().0, store.unread()), (&both, None));
+
+        // Its lists would take the place of those in the file.
+        let (folder, store) = read_late::<Test>(Some(good), |t| t.list = vec![1]);
+        store.update(|t| t.number = 1);
+        store.flush();
+        store.read_again();
+        assert_eq!(folder.read("test.json").as_deref(), Some(good));
+        assert_eq!((store.get().number, &*store.get().list), (1, &[1][..]));
+        assert_eq!(folder.files(), ["test.json"]);
+    }
+
+    #[test]
+    fn a_file_that_is_damaged_or_gone_when_it_is_read_late() {
+        let (folder, store) = read_late::<Test>(Some("{ torn"), |t| t.number = 1);
+        assert_eq!(folder.data().store::<Test>().get().number, 1);
+        assert_eq!(folder.read("test.corrupt.json").as_deref(), Some("{ torn"));
+        assert!(matches!(store.unread(), Some(Unread::MovedTo(_))));
+
+        let (folder, store) = read_late::<Test>(None, |t| t.number = 1);
+        assert_eq!(folder.data().store::<Test>().get().number, 1);
+        assert_eq!(store.unread(), None);
     }
 
     #[test]
