@@ -77,7 +77,7 @@ fn ask_problem(
         ),
         ProblemKind::ReadOnly => ("Change it anyway", Answer::ChangeAnyway),
         ProblemKind::LosesData => ("Move it anyway", Answer::GoOn),
-        ProblemKind::FolderAndFile => ("Keep both", Answer::KeepBoth),
+        ProblemKind::FolderAndFile | ProblemKind::MayNotReplace => ("Keep both", Answer::KeepBoth),
         ProblemKind::ConnectionLost => ("Resume", Answer::TryAgain),
         // Trying again can't help with these.
         ProblemKind::SourceGone

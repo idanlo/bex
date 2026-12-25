@@ -1860,7 +1860,7 @@ impl Inner {
     fn problem(&self, item: &Item, fault: Fault) -> Problem {
         let Fault { kind, error, to } = fault;
         let to = to.or_else(|| item.to.clone());
-        let kind = kind.unwrap_or_else(|| self.classify(item, &error));
+        let mut kind = kind.unwrap_or_else(|| self.classify(item, &error));
         // An administrator can't write to a disc or to a drive that is locked either.
         let hopeless = matches!(
             error.reason(),
@@ -1877,8 +1877,21 @@ impl Inner {
             }
             _ => error,
         };
+        let on_server = kind == ProblemKind::NoPermission
+            && error
+                .location()
+                .and_then(Location::local)
+                .is_some_and(|place| self.fast().is_on_server(place));
+        let error = match &to {
+            Some(old) if on_server && self.may_not_replace(item, &error, old) => {
+                kind = ProblemKind::MayNotReplace;
+                error.at(old)
+            }
+            _ => error,
+        };
         let can_elevate = kind == ProblemKind::NoPermission
             && !hopeless
+            && !on_server
             && item.from.local().is_some()
             && item.to.as_ref().is_none_or(|to| to.local().is_some())
             && (matches!(item.act, Act::Recycle | Act::Restore) || self.admin_task(item).is_some());
@@ -1888,9 +1901,24 @@ impl Inner {
         };
         Problem {
             can_elevate,
+            on_server,
             to: to.clone(),
             ..Problem::new(kind, at.clone(), error)
         }
+    }
+
+    /// Whether it is the old file that can't be changed, and not the item: `error` names what is locked already.
+    fn may_not_replace(&self, item: &Item, error: &Error, old: &Location) -> bool {
+        let refused = |path| {
+            let answer = self.fast().may_delete(path);
+            answer.is_err_and(|e| e.kind() == ErrorKind::AccessDenied)
+        };
+        item.replace
+            && !item.copied
+            && error
+                .location()
+                .is_some_and(|place| !place.is_same(&item.from))
+            && old.local().is_some_and(refused)
     }
 
     /// What the permission is missing for: the folder an item goes into, unless it is the item itself that can't be read
