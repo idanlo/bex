@@ -179,6 +179,9 @@ png = "0.18" # for bex-cli, to look at icons and thumbnails. The version GPUI ha
 # TLS on Windows, changed so that judging a certificate opens no connections (CLAUDE.md, rule 9).
 # See third_party/schannel/README.md.
 schannel = { path = "third_party/schannel" }
+# An accessibility client that asked a window while it closed ended the whole process.
+# See third_party/accesskit_windows/README.md.
+accesskit_windows = { path = "third_party/accesskit_windows" }
 # hayro with limits on memory and time, and fonts by name: third_party/hayro.md says what is changed and how to update.
 hayro = { path = "third_party/hayro" }
 hayro-syntax = { path = "third_party/hayro-syntax" }
