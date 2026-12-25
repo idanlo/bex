@@ -98,7 +98,11 @@ pub fn decode(
         pixel.swap(0, 2);
     }
     let bitmap: Bitmap = super::upright(to, pixels, orientation.into()).ok_or(Fail::Damaged)?;
-    Ok(Decoded { bitmap })
+    Ok(Decoded {
+        bitmap,
+        // Where Windows has given up on the picture, it may still know the header better.
+        header: None,
+    })
 }
 
 #[cfg(test)]

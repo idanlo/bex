@@ -43,7 +43,7 @@ use std::{
     ops::ControlFlow,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Weak,
+        Arc, OnceLock, Weak,
         atomic::{AtomicU64, Ordering::Relaxed},
     },
     thread,
@@ -53,6 +53,7 @@ use std::{
 use parking_lot::Mutex;
 
 pub use entries::Slot;
+pub use model::TypeNames;
 pub use select::{Selection, SelectionSummary};
 pub use snapshot::{FileType, Item, LoadState, RowCache, ScrollAnchor, Snapshot, Timing};
 pub use view::{Fit, Matcher, Sort, SortBy, ViewOptions};
@@ -125,6 +126,7 @@ struct Engine {
     backends: Backends,
     keyer: Arc<dyn SortKeyer>,
     listings: AtomicU64,
+    type_names: Arc<TypeNames>,
 }
 
 impl DirEngine {
@@ -135,7 +137,13 @@ impl DirEngine {
             backends,
             keyer,
             listings: AtomicU64::new(0),
+            type_names: Arc::default(),
         }))
+    }
+
+    /// The names of file types that all folders of this engine start with.
+    pub fn type_names(&self) -> &TypeNames {
+        &self.0.type_names
     }
 
     /// Opens a folder and starts listing it on a thread of its own. Returns at once.
@@ -186,11 +194,13 @@ impl DirEngine {
 
     fn make(&self, location: Location, view: ViewOptions, notify: Notify, collected: bool) -> Dir {
         let mut model = Model::new(location.clone(), self.0.keyer.clone(), view, collected);
+        model.type_names = self.0.type_names.clone();
         let first = Arc::new(model.snapshot());
         model.last_publish = None; // nobody saw that one, so the first batch may go out at once
         Dir(Arc::new(Shared {
             engine: self.clone(),
             location,
+            spelled: OnceLock::new(),
             collected,
             notify,
             snapshot: Mutex::new(first),
@@ -219,6 +229,8 @@ pub struct WeakDir(Weak<Shared>);
 struct Shared {
     engine: DirEngine,
     location: Location,
+    /// The same place as the disk writes it, if that is known by now.
+    spelled: OnceLock<Location>,
     /// Filled with `push`, not listed.
     collected: bool,
     notify: Notify,
@@ -262,6 +274,8 @@ struct Listing {
     running: bool,
     /// A rescan is planned.
     planned: bool,
+    /// See [`Dir::leave`].
+    left: bool,
     /// Where the rows that are shown end, if there is more. Moves on with every batch.
     rest: Option<ListPlace>,
 }
@@ -282,7 +296,17 @@ impl WeakDir {
 impl Dir {
     /// The folder's location.
     pub fn location(&self) -> &Location {
-        &self.0.location
+        self.0.spelled.get().unwrap_or(&self.0.location)
+    }
+
+    /// Says how the disk writes the path of this folder, which was opened with other capitals: `C:\Users\sam` for
+    /// `c:\USERS\sam`. The next snapshot has it. Once per folder; for another place it does nothing. Returns whether
+    /// [`location`](Self::location) is written like that now.
+    pub fn respell(&self, location: &Location) -> bool {
+        if location.is_same(&self.0.location) && self.0.spelled.set(location.clone()).is_ok() {
+            self.0.post(Message::Respelled(location.clone()));
+        }
+        self.location() == location
     }
 
     /// The newest snapshot. Before anything has arrived it is empty and [`LoadState::Loading`].
@@ -312,6 +336,14 @@ impl Dir {
         }
     }
 
+    /// Whether a snapshot has the end of the newest listing in it. Its [`state`](Snapshot::state) alone doesn't say it:
+    /// right after [`refresh`](Self::refresh), and for a moment after the disk has answered, the newest snapshot is
+    /// still from before.
+    pub fn is_up_to_date(&self, snapshot: &Snapshot) -> bool {
+        let listing = self.0.listing.lock();
+        !listing.running && listing.number == snapshot.ended
+    }
+
     /// Loads the next part of a folder that is [`LoadState::Partial`]: call it when the person scrolls near the end.
     /// It shows as [`LoadState::Loading`] again until the part is there. Also goes on after [`stop`](Self::stop) and
     /// after a failure. Does nothing when there is no more, or when it is loading already, so it can be called as
@@ -337,6 +369,18 @@ impl Dir {
         // Said here and not by the listing thread, which may be stuck in a call to a dead server.
         self.0
             .post(Message::Finished(listing.number, Err(Error::cancelled())));
+    }
+
+    /// Ends everything that goes on in the folder or is planned, until [`refresh`](Self::refresh): for a folder that is
+    /// kept while nobody looks at it. Unlike after [`stop`](Self::stop), what a watcher has said is forgotten too, so
+    /// the rows are out of date from here on.
+    pub fn leave(&self) {
+        self.stop();
+        {
+            let mut listing = self.0.listing.lock();
+            (listing.left, listing.planned) = (true, false);
+        }
+        *self.0.noticed.lock() = Noticed::default();
     }
 
     /// Applies changes to items in this folder whose details are known: the results of our own operations. They show
@@ -524,6 +568,7 @@ impl Shared {
             ended: None,
             running: true,
             planned: false,
+            left: false,
             rest: rest.clone(),
         };
         self.post(Message::Started(number, start));
@@ -574,6 +619,9 @@ impl Shared {
     /// something changes would never get to the end of a slow folder.
     fn plan_rescan(self: &Arc<Self>) {
         let mut listing = self.listing.lock();
+        if listing.left {
+            return;
+        }
         if std::mem::replace(&mut listing.planned, true) || listing.running {
             return;
         }
@@ -606,8 +654,12 @@ impl Shared {
         let location = shared.location.clone();
         drop(shared);
         let found = waiting.look_up(ignore_case, |name| {
-            let reading_all = this.upgrade()?.listing.lock().planned;
-            (!reading_all).then(|| stat(&*backend, &location, name))
+            let for_nothing = {
+                let shared = this.upgrade()?;
+                let listing = shared.listing.lock();
+                listing.planned || listing.left
+            };
+            (!for_nothing).then(|| stat(&*backend, &location, name))
         });
         let (Some((changes, gone)), Some(shared)) = (found, this.upgrade()) else {
             return;
@@ -834,6 +886,60 @@ mod tests {
     }
 
     #[test]
+    fn names_of_types_are_kept_for_the_next_folder() {
+        let test = open(1, |disk| disk.add_file(&at(r"C:\f\a.TXT"), [0]));
+        let name = |snapshot: &Snapshot| {
+            let of = |t: &&FileType| &*t.extension == "txt";
+            snapshot.types().iter().find(of).map(|t| t.name.to_string())
+        };
+        assert_eq!(name(&test.done()).as_deref(), Some("TXT File"));
+        let answer = vec![("txt".into(), "Text Document".into())];
+        let types = test.engine.type_names();
+        assert!(types.learn(types.round(), &answer));
+        while test.woken.try_recv().is_ok() {}
+        let asked = Instant::now();
+        test.dir.set_type_names(answer.clone());
+        test.until("the name is there", |s| {
+            name(s).as_deref() == Some("Text Document")
+        });
+        assert!(
+            asked.elapsed() < PUBLISH_EVERY,
+            "a new type waits for nothing"
+        );
+
+        // The first rows of the next folder have it, and nothing more is published for it.
+        let next = || {
+            let (tx, woken) = channel();
+            let notify = move || _ = tx.send(Instant::now());
+            let options = ViewOptions::default();
+            let dir = test.engine.open(at(r"C:\f"), options, notify);
+            woken.recv_timeout(WAIT).expect("it has rows");
+            dir
+        };
+        assert_eq!(name(&next().snapshot()).as_deref(), Some("Text Document"));
+
+        // An answer to a question from before does not come in again.
+        let before = types.round();
+        types.forget();
+        assert!(!types.learn(before, &answer));
+        assert_eq!(name(&next().snapshot()).as_deref(), Some("TXT File"));
+    }
+
+    #[test]
+    fn a_folder_gets_the_spelling_of_the_disk() {
+        let test = open(3, |_| {});
+        test.done();
+        assert!(!test.dir.respell(&at(r"D:\F")), "that is another place");
+        assert_eq!(test.dir.location(), &at(r"C:\f"));
+        assert!(test.dir.respell(&at(r"C:\F")));
+        assert_eq!(test.dir.location(), &at(r"C:\F"));
+        assert!(!test.dir.respell(&at(r"C:\f")), "only once");
+        let now = test.until("it is spelled", |s| s.location() == &at(r"C:\F"));
+        let first = now.slot(0).and_then(|slot| now.location_of(slot));
+        assert_eq!(first, Some(at(r"C:\F\0")));
+    }
+
+    #[test]
     fn lists_in_order() {
         let test = open(95, |_| {});
         let snapshot = test.done();
@@ -913,6 +1019,54 @@ mod tests {
             all.item(slot).unwrap().name,
             stopped.item(slot).unwrap().name
         );
+    }
+
+    #[test]
+    fn a_snapshot_from_before_a_refresh_is_not_up_to_date() {
+        let test = open(20, |_| {});
+        let before = test.done();
+        assert!(test.dir.is_up_to_date(&before));
+        let gate = test.disk.stall(Op::List, 1);
+        test.dir.refresh();
+        assert!(!test.dir.is_up_to_date(&before));
+        let news = Entry::file("news", 1);
+        test.dir.apply(vec![Change::Added(news)]);
+        let meanwhile = test.until("news", |s| s.len() == 21);
+        assert!(!test.dir.is_up_to_date(&meanwhile));
+        drop(gate);
+        let after = test.until("read", |s| test.dir.is_up_to_date(s));
+        assert_eq!(after.state(), &LoadState::Done);
+        assert!(!test.dir.is_up_to_date(&before), "not the old ones");
+        assert!(!test.dir.is_up_to_date(&meanwhile));
+
+        let gate = test.disk.stall(Op::List, 1);
+        test.dir.refresh();
+        test.dir.stop();
+        let stopped = test.until("stopped", |s| test.dir.is_up_to_date(s));
+        assert_eq!(stopped.state(), &LoadState::Stopped);
+        drop(gate);
+    }
+
+    #[test]
+    fn a_folder_that_was_left_is_not_read_again() {
+        let test = open(20, |_| {});
+        test.done();
+        let asked = |test: &Test| (test.disk.calls(Op::List), test.disk.calls(Op::Stat));
+        let before = asked(&test);
+        test.disk.add_file(&at(r"C:\f\news"), [0]);
+        test.dir.notice(vec![Notice::Rescan]);
+        test.dir.leave();
+        // A watcher may still say something while it is being ended.
+        test.dir.notice(vec![Notice::Rescan]);
+        test.dir.notice(vec![Notice::Added("news".into())]);
+        thread::sleep(RESCAN_EVERY + Duration::from_millis(200));
+        assert_eq!(asked(&test), before);
+        test.dir.refresh();
+        test.until("read again", |s| s.len() == 21);
+        // From here on it hears again.
+        test.disk.add_file(&at(r"C:\f\more"), [0]);
+        test.dir.notice(vec![Notice::Added("more".into())]);
+        test.until("the notice", |s| s.len() == 22);
     }
 
     #[test]

@@ -38,6 +38,31 @@ pub trait TextDoc: Send + Sync {
     /// Lines found so far, and whether the whole file has been indexed. Quick. Grows while indexing goes on.
     fn line_count(&self) -> (u64, bool);
 
+    /// About how many lines there are in all, while [`line_count`](Self::line_count) only knows a part of them. `None`
+    /// where that is not known, or will be in a moment. Quick.
+    fn about_lines(&self) -> Option<u64> {
+        None
+    }
+
+    /// How many lines a view makes room for: those found so far, and more or less as many as are still to come. Showing
+    /// one that is not found yet is a matter of [`fetch`](Self::fetch). Always more than were found while the rest was not
+    /// looked at, so ask for those only when somebody has scrolled: finding one more line can take the whole file. Quick.
+    fn lines_to_scroll(&self) -> u64 {
+        self.line_count().0
+    }
+
+    /// Whether the last of [`lines_to_scroll`](Self::lines_to_scroll) stands for the end of the file, and not only for how
+    /// far one can go at a time. Quick.
+    fn scrolls_to_end(&self) -> bool {
+        true
+    }
+
+    /// Whether this line may be there but was not found yet, and finding it has not failed. Quick.
+    fn may_come(&self, line: u64) -> bool {
+        let _ = line;
+        false
+    }
+
     /// The lines of `range` that are in memory, `None` in the place of each that is not. Quick.
     fn lines(&self, range: Range<u64>) -> Vec<Option<TextLine>>;
 
@@ -343,6 +368,10 @@ pub struct Sheet {
     pub columns: u32,
     /// Whether `rows` is final. False while a large sheet is still being read.
     pub complete: bool,
+    /// The highest number that the column with the numbers of the rows needs room for: the last row's, as far as the file
+    /// can be believed about it, or as its size says. It never gets less, and more only when the sheet is `complete`; until
+    /// then a row on the screen can have a higher one.
+    pub highest: u64,
     /// Reading stopped at a limit, of rows or of memory: say "First 100,000 rows", with the number in `rows`.
     pub capped: bool,
     /// A width for each column, in characters: what the widest cell of the first rows needs. Rows further down can need

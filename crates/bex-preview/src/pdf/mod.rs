@@ -41,6 +41,9 @@ use crate::api::{
 const IN_MEMORY: u64 = 128 << 20;
 /// The same for files on a share, where reading 128 MB takes seconds before the first page shows.
 const IN_MEMORY_SHARE: u64 = 16 << 20;
+/// Up to here a file on a share that the system can't open is still read whole without asking. Of a larger one a person
+/// is asked first: it may well be damaged, and then seconds of reading end in a card.
+const SECOND_LOOK_SHARE: u64 = 64 << 20;
 /// The same for files that would have to be downloaded whole.
 const IN_MEMORY_REMOTE: u64 = 8 << 20;
 
@@ -165,14 +168,23 @@ impl PdfDoc {
     ) -> Result<Self, Fail> {
         let len = source.len();
         let whole = most_in_memory(source.reach());
-        if len > whole {
+        // The system reads such a file twice from end to end before it refuses it, so on a share it isn't asked.
+        let cut = len > whole && source.reach() == Reach::Share && !has_end(&*source, cancel)?;
+        if cut {
+            log::info!("pdf: the end of this file is missing");
+            if len > SECOND_LOOK_SHARE {
+                return Err(Fail::TooLarge(len));
+            }
+        } else if len > whole {
             match Self::open_with_system(source.clone(), password, cancel) {
-                // The system can't open every file, and what it says about those isn't always right. On a share it is
-                // still worth reading the file.
-                Err(fail) if source.reach() == Reach::Share && len <= IN_MEMORY => match fail {
-                    Fail::Cancelled => return Err(fail),
-                    fail => log::info!("pdf: the system can't open this file: {fail}"),
-                },
+                // The system can't open every file, and what it says about those isn't always right. On a share it may
+                // still be worth reading the file.
+                Err(fail) if source.reach() == Reach::Share && len <= IN_MEMORY => {
+                    log::info!("pdf: the system can't open this file: {fail}");
+                    second_look(fail, len, || {
+                        Ok(source.read_exact_at(0, &mut [0], cancel)?)
+                    })?;
+                }
                 Err(Fail::Unsupported) => return Err(Fail::TooLarge(len)),
                 other => return other,
             }
@@ -344,6 +356,33 @@ fn most_in_memory(reach: Reach) -> u64 {
         Reach::Remote => IN_MEMORY_REMOTE,
         Reach::Share => IN_MEMORY_SHARE,
         Reach::Local | Reach::CloudPlaceholder => IN_MEMORY,
+    }
+}
+
+/// Whether the file ends as a PDF does, with the place of its list of objects. One that was cut off while it was copied
+/// doesn't.
+fn has_end(source: &dyn ByteSource, cancel: &Cancel) -> Result<bool, Fail> {
+    /// Readers look for it in the last 1,024 bytes. Some programs leave more behind it.
+    const TAIL: u64 = 16 << 10;
+    const WORD: &[u8] = b"startxref";
+    let tail = source.read_up_to(source.len().saturating_sub(TAIL), TAIL as usize, cancel)?;
+    Ok(tail.windows(WORD.len()).any(|word| word == WORD))
+}
+
+/// Whether a file on a share is read whole for hayro after the system refused it, or what is said instead. `readable` fails
+/// if the server is gone, which the system tells no differently from a damaged file.
+fn second_look(
+    refused: Fail,
+    len: u64,
+    readable: impl FnOnce() -> Result<(), Fail>,
+) -> Result<(), Fail> {
+    match refused {
+        // About passwords the system is right, missing or wrong: hayro said the same of files with each kind of protection.
+        // The file would be read only to ask for the same password. Of protection by AES-256 with revision 6, which it
+        // doesn't know, the system says something else.
+        Fail::Cancelled | Fail::Encrypted => Err(refused),
+        _ if len > SECOND_LOOK_SHARE => readable().and(Err(Fail::TooLarge(len))),
+        _ => Ok(()),
     }
 }
 

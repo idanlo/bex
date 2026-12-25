@@ -163,6 +163,70 @@ fn the_clipboard_is_one_line(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_document_that_is_pasted_is_cut(cx: &mut TestAppContext) {
+    let put = |f: &mut Fixture, text: String| {
+        f.cx.update(|_, cx| {
+            cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(text));
+        });
+    };
+    let mut f = fixture(cx, |field| field.with_text("one two"));
+    put(
+        &mut f,
+        "\u{5e9}\u{5dc}\u{5d5}\u{5dd} plan\r\n".repeat(20_000),
+    );
+    f.keys("ctrl-a ctrl-v");
+    let text = f.text();
+    assert_eq!(utf16_len(&text), LONGEST);
+    assert!(text.starts_with("\u{5e9}\u{5dc}\u{5d5}\u{5dd} plan \u{5e9}"));
+
+    // It is full: another paste and a key do nothing, and nothing that is selected goes.
+    f.keys("ctrl-v");
+    f.cx.simulate_input("x");
+    assert_eq!(f.text(), text);
+    // Again over all of it is no longer either.
+    f.keys("ctrl-a ctrl-v");
+    assert_eq!(f.text(), text);
+    f.keys("ctrl-z ctrl-z");
+    assert_eq!(f.text(), "one two");
+
+    // The longest path goes in whole.
+    let path = format!("C:\\{}", "a".repeat(LONGEST - 3));
+    put(&mut f, path.clone());
+    f.keys("ctrl-a ctrl-v");
+    assert_eq!(f.text(), path);
+}
+
+#[gpui::test]
+fn a_document_that_is_pasted_into_a_name_is_cut_sooner(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, |field| {
+        field
+            .look(FieldLook::Rename)
+            .with_text("Pasted text.txt")
+            .refusing(r#"\/:*?"<>|"#, "Not in a name")
+    });
+    f.field.update(&mut f.cx, |field, cx| field.select_name(cx));
+    f.cx.update(|_, cx| {
+        let copied = "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{2713}\r\n".repeat(20_000);
+        cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(copied));
+    });
+    f.keys("ctrl-v");
+    let text = f.text();
+    assert_eq!(utf16_len(&text), LONGEST_NAME);
+    assert!(text.ends_with(".txt"), "what was not selected stays");
+}
+
+#[test]
+fn text_is_cut_between_letters() {
+    assert_eq!(beginning("report", 6), "report");
+    assert_eq!(beginning("report", 2), "re");
+    // Two units of UTF-16 each, and a letter with its accent.
+    assert_eq!(beginning("\u{1f600}\u{1f600}", 3), "\u{1f600}");
+    assert_eq!(beginning("ae\u{301}", 2), "a");
+    assert_eq!(beginning("\u{5d0}\u{5d1}", 2), "\u{5d0}\u{5d1}");
+    assert_eq!(beginning("a", 0), "");
+}
+
+#[gpui::test]
 fn the_pointer_selects(cx: &mut TestAppContext) {
     let mut f = fixture(cx, |field| field.with_text("alpha beta gamma"));
     let bounds = f.cx.debug_bounds("field").expect("the field is drawn");

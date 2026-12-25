@@ -14,7 +14,7 @@ pub fn follow(cx: &mut App) {
     .detach();
 }
 
-fn owner(window: &Window) -> Owner {
+pub fn owner(window: &Window) -> Owner {
     // Not for the whole file: `Window` has a method of its own with the same name.
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {

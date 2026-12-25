@@ -9,6 +9,8 @@
 //! | The file: zip parts, their XML, the links between them | `package`, `xml`, `deck` |
 //! | What a slide looks like, with everything inherited decided: a `Scene` | `slide`, `text`, `table`, `chart` |
 //! | The vocabulary they share: colours, fills, outlines, fonts, list numbers | `color`, `paint`, `geometry`, `theme`, `numbers`, `scene` |
+//! | Its pictures: which it needs, decoded at the same time, and kept | `gather`, `shelf` |
+//! | The first slide, drawn before the deck is shown | `first` |
 //! | Pixels, with Direct2D and DirectWrite in software | `win` |
 //!
 //! Everything but the last step runs and is tested on any system. Where Direct2D does not exist, slides are drawn as
@@ -31,11 +33,14 @@
 mod chart;
 mod color;
 mod deck;
+mod first;
+mod gather;
 mod geometry;
 mod numbers;
 mod package;
 mod paint;
 mod scene;
+mod shelf;
 mod slide;
 mod table;
 #[cfg(test)]
@@ -112,7 +117,9 @@ impl Provider for PptxProvider {
         }
         match SlideDeck::open(source.clone(), cancel) {
             Ok(deck) => {
-                emit(Content::Pages(Arc::new(deck)));
+                let deck = Arc::new(deck);
+                first::draw(&deck, req.key.px, cancel);
+                emit(Content::Pages(deck));
                 Ok(())
             }
             Err(Fail::Damaged) => {
@@ -145,6 +152,7 @@ impl Provider for PptxProvider {
 
 /// An open deck.
 pub struct SlideDeck {
+    first: first::First,
     deck: Deck,
     painter: Painter,
     /// What has been learned about each slide by reading it.
@@ -164,6 +172,7 @@ impl SlideDeck {
         let deck = Deck::open(source, cancel)?;
         let known = Mutex::new(vec![Known::default(); deck.slide_count()]);
         Ok(SlideDeck {
+            first: first::First::default(),
             deck,
             painter,
             known,
@@ -191,27 +200,23 @@ impl SlideDeck {
 
     fn draw(&self, page: usize, px: (u16, u16), cancel: &Cancel) -> Result<Bitmap, Fail> {
         let mut scene = slide::scene(&self.deck, page, &self.painter, cancel)?;
-        let bitmap = self.painter.paint(
-            &mut scene,
-            &self.deck.package,
-            fit(self.deck.size, px),
-            cancel,
-        )?;
+        let size = fit(self.deck.size, px);
+        if page == 0 && !gather::takes_long(&scene, &self.deck.package, size) {
+            self.first.is_quick();
+        }
+        let bitmap = self
+            .painter
+            .paint(&mut scene, &self.deck.package, size, cancel)?;
         self.learn(page, &scene);
         Ok(bitmap)
     }
-}
 
-impl PagedDoc for SlideDeck {
-    fn page_count(&self) -> usize {
-        self.deck.slide_count()
-    }
-
-    fn page_size(&self, _page: usize) -> (f32, f32) {
-        self.deck.size
-    }
-
-    fn render(&self, page: usize, px: (u16, u16), cancel: &Cancel) -> Result<Bitmap, Fail> {
+    fn draw_or_stand_in(
+        &self,
+        page: usize,
+        px: (u16, u16),
+        cancel: &Cancel,
+    ) -> Result<Bitmap, Fail> {
         match self.draw(page, px, cancel) {
             // The first slide has a stand-in: the picture PowerPoint saved with the deck.
             Err(Fail::Damaged) if page == 0 => match thumbnail(&self.deck.package, px, cancel)? {
@@ -231,6 +236,29 @@ impl PagedDoc for SlideDeck {
             result => result,
         }
     }
+}
+
+impl PagedDoc for SlideDeck {
+    fn page_count(&self) -> usize {
+        self.deck.slide_count()
+    }
+
+    fn page_size(&self, _page: usize) -> (f32, f32) {
+        self.deck.size
+    }
+
+    fn render(&self, page: usize, px: (u16, u16), cancel: &Cancel) -> Result<Bitmap, Fail> {
+        if page != 0 {
+            return self.draw_or_stand_in(page, px, cancel);
+        }
+        let size = fit(self.deck.size, px);
+        if let Some(slide) = self.first.take(px, size, cancel)? {
+            return Ok(slide);
+        }
+        let slide = self.draw_or_stand_in(0, px, cancel)?;
+        self.first.drawn_for(px, size);
+        Ok(slide)
+    }
 
     fn text(&self, page: usize, cancel: &Cancel) -> Result<String, Fail> {
         // Sizes do not matter here, so this needs no fonts.
@@ -248,7 +276,7 @@ impl PagedDoc for SlideDeck {
     }
 
     fn byte_len(&self) -> usize {
-        self.deck.byte_len() + self.painter.byte_len()
+        self.deck.byte_len() + self.painter.byte_len() + self.first.byte_len()
     }
 }
 

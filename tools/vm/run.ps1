@@ -1,7 +1,7 @@
 # Start a staged Bex build on this VM's desktop and print its process id.
 #
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -File Z:\bex\tools\vm\run.ps1 -Stage <stage>
-#       [-Exe bex.exe] [-Arguments "C:\BexTest\names"] [-Env "BEX_LOG=debug,X=Y"] [-KeepData] [-NoFocus] [-Offer] [-Box]
+#       [-Exe bex.exe] [-Arguments "C:\BexTest\names"] [-Env "BEX_LOG=debug,X=Y"] [-KeepData] [-NoFocus] [-Offer] [-Box] [-NoA11y]
 #
 # What it does:
 #   1. Stops any running copy of that exe.
@@ -19,6 +19,10 @@
 # Without -Box, Bex shows no message box when it can't open its window (BEX_NO_BOX=1), and ends: nobody may be there to
 # press its button, and it would be taken for the window of Bex.
 #
+# With -NoA11y Bex starts without accessibility (BEX_NO_A11Y=1): vmpal_tree finds nothing in its window, and VMPal's own
+# looks at the window in front don't slow it down. For measuring speed only, see "Two speeds" in docs/testing/vm.md. A build
+# older than 25 Dec 2026, 14:00, doesn't know the switch and starts as always.
+#
 # The log is C:\dev\run\<stage>\data\logs\bex.log.
 param(
     [Parameter(Mandatory = $true)][string]$Stage,
@@ -28,7 +32,8 @@ param(
     [switch]$KeepData,
     [switch]$NoFocus,
     [switch]$Offer,
-    [switch]$Box
+    [switch]$Box,
+    [switch]$NoA11y
 )
 $ErrorActionPreference = "Stop"
 
@@ -58,6 +63,7 @@ foreach ($part in ($Env -split ',' | Where-Object { $_ })) {
     if ($part.Contains('=')) { $allEnv += $part } else { $allEnv[-1] += ",$part" }
 }
 if (-not $Box) { $allEnv += 'BEX_NO_BOX=1' }
+if ($NoA11y) { $allEnv += 'BEX_NO_A11Y=1' }
 if (-not $Offer) {
     $layout = $allEnv | Where-Object { $_ -like 'BEX_LAYOUT=*' } | Select-Object -Last 1
     $allEnv = @($allEnv | Where-Object { $_ -notlike 'BEX_LAYOUT=*' })

@@ -193,6 +193,134 @@ fn a_file_that_never_rests_is_loaded_again_now_and_then() {
     end.send(()).unwrap();
 }
 
+/// Real files and the reader of texts: what the preview has after each way in which a file changes.
+#[test]
+fn a_text_that_changes_is_read_again() {
+    fn text(stage: &Stage) -> String {
+        let Some(Preview::Text(doc)) = stage.session.view_at(stage.now).preview else {
+            panic!("no text");
+        };
+        let lines = doc.lines(0..doc.line_count().0);
+        let lines = lines.iter().map(|line| line.as_ref().unwrap());
+        lines.map(|line| line.text.as_ref()).collect()
+    }
+    let mut stage = Stage::new();
+    let first = "one line of text ".repeat(20);
+    let mut item = stage.file_with("notes.txt", first.as_bytes());
+    stage.session.show_at(stage.now, item.clone(), Vec::new());
+    stage.settle();
+    assert_eq!(text(&stage), first);
+
+    let path = stage.folder.path().join("notes.txt");
+    let mut at = 0;
+    let mut changed = |stage: &mut Stage, len: usize| {
+        at += 1;
+        item.entry.size = len as u64;
+        item.entry.modified = Time::from_unix(1_700_000_000 + at, 0);
+        stage.session.show_at(stage.now, item.clone(), Vec::new());
+        // What was there stays until the file has rested.
+        stage.pass(ms(199));
+        stage.settle();
+        let before = stage.session.numbers;
+        stage.pass(ms(1));
+        assert_eq!(stage.session.numbers, before + 1, "loaded once more");
+        stage.settle();
+        assert_eq!(stage.state(), State::Ready);
+        stage.pass(ms(1000));
+    };
+    for now in [
+        format!("{first}and more"),
+        first.repeat(2),
+        "short".into(),
+        first.clone(),
+    ] {
+        fs::write(&path, &now).unwrap();
+        changed(&mut stage, now.len());
+        assert_eq!(text(&stage), now);
+    }
+    // Written beside it and renamed over it, as most editors save.
+    let beside = stage.folder.path().join("notes.tmp");
+    fs::write(&beside, "from an editor").unwrap();
+    fs::rename(&beside, &path).unwrap();
+    changed(&mut stage, 14);
+    assert_eq!(text(&stage), "from an editor");
+    // Deleted and made again.
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, "made again").unwrap();
+    changed(&mut stage, 10);
+    assert_eq!(text(&stage), "made again");
+    // Emptied, and filled again.
+    fs::write(&path, "").unwrap();
+    changed(&mut stage, 0);
+    assert_eq!(stage.reason(), Some(CardReason::Empty));
+    fs::write(&path, "filled").unwrap();
+    changed(&mut stage, 6);
+    assert_eq!(text(&stage), "filled");
+    // And then it is quiet: nothing is due any more.
+    stage.pass(ms(60_000));
+    stage.settle();
+    assert!(stage.session.is_settled() && stage.session.reload.is_none());
+}
+
+/// On a slow share, reading the lines on the screen takes longer than a log rests. If each change gave that up, they would
+/// never be shown.
+#[test]
+fn a_change_does_not_give_up_the_lines_on_the_screen() {
+    let mut stage = Stage::new();
+    let text = "a line of a log that is on a share\n".repeat(100);
+    let mut item = stage.file_with("app.log", text.as_bytes());
+    stage.session.show_at(stage.now, item.clone(), Vec::new());
+    stage.settle();
+    stage.pass(ms(1000));
+    let mut second = 0;
+    let mut changes = |stage: &mut Stage| {
+        second += 1;
+        item.entry.modified = Time::from_unix(1_700_000_000 + second, 0);
+        stage.session.show_at(stage.now, item.clone(), Vec::new());
+    };
+    // They have been read for this long, and the share doesn't answer.
+    let reads = |stage: &mut Stage, since: Instant| {
+        let cancel = Cancel::new();
+        stage.session.viewing = Some(Viewing {
+            ticket: u64::MAX,
+            want: Want::Lines(50..90),
+            cancel: cancel.clone(),
+            since,
+        });
+        cancel
+    };
+
+    let now = stage.now;
+    let (cancel, before) = (reads(&mut stage, now), stage.session.numbers);
+    for _ in 0..9 {
+        changes(&mut stage);
+        stage.pass(ms(1100));
+        assert!(!cancel.is_cancelled());
+    }
+    assert_eq!(stage.session.numbers, before);
+    // One that never ends is given up in the end.
+    stage.pass(ms(100));
+    assert!(cancel.is_cancelled());
+    assert_eq!(stage.session.numbers, before + 1);
+    stage.settle();
+    assert_eq!(stage.state(), State::Ready);
+
+    // They come after three seconds. What the file is now waits four times as long, as after a load that took so long.
+    stage.pass(ms(1000));
+    let cancel = reads(&mut stage, Instant::now() - ms(3000));
+    changes(&mut stage);
+    let (ticket, before) = (u64::MAX, stage.session.numbers);
+    let ends = Event::Viewed { ticket, ok: true };
+    assert!(stage.session.take_in(ends, stage.now));
+    assert!(!cancel.is_cancelled());
+    stage.pass(ms(11_900));
+    assert_eq!(stage.session.numbers, before);
+    stage.pass(ms(1000));
+    assert_eq!(stage.session.numbers, before + 1);
+    stage.settle();
+    assert!(stage.session.reload.is_none() && stage.session.is_settled());
+}
+
 #[test]
 fn an_old_preview_says_whose_it_is() {
     let mut stage = Stage::new();
@@ -480,6 +608,10 @@ impl Provider for Moody {
             n if n % 13 == 4 => return Err(Fail::Damaged),
             _ => {}
         }
+        if req.name.ends_with(".pdf") {
+            emit(Content::Pages(Arc::new(MoodyBook(n))));
+            return Ok(());
+        }
         let side = |px: u16| u32::from(px).min(120);
         emit(Content::Image(tagged(
             n,
@@ -492,6 +624,32 @@ impl Provider for Moody {
     fn facts(&self, req: &Request) -> Result<Vec<Fact>, Fail> {
         work(300);
         Ok(vec![("Name".into(), req.name.clone())])
+    }
+}
+
+/// Its pages say which file they are of, and some can't be drawn.
+struct MoodyBook(u32);
+
+impl PagedDoc for MoodyBook {
+    fn page_count(&self) -> usize {
+        3
+    }
+    fn page_size(&self, _: usize) -> (f32, f32) {
+        (100.0, 100.0)
+    }
+    fn render(&self, page: usize, px: (u16, u16), cancel: &Cancel) -> Result<Bitmap, Fail> {
+        work(u64::from(self.0 % 9) * 1000);
+        cancel.check()?;
+        if page == 2 {
+            return Err(Fail::Damaged);
+        }
+        Ok(tagged(self.0, px.0.into(), px.1.into()))
+    }
+    fn text(&self, _: usize, _: &Cancel) -> Result<String, Fail> {
+        Ok(String::new())
+    }
+    fn byte_len(&self) -> usize {
+        100
     }
 }
 
@@ -545,7 +703,12 @@ fn all_at_once() {
     let folder = tempfile::tempdir().unwrap();
     let files: Vec<Item> = (0..200u32)
         .map(|n| {
-            let name = format!("{n}.{}", if n % 4 == 0 { "jpg" } else { "bak" });
+            let kind = match n % 4 {
+                0 => "jpg",
+                1 if n % 3 == 0 => "pdf",
+                _ => "bak",
+            };
+            let name = format!("{n}.{kind}");
             let path = folder.path().join(&name);
             fs::write(&path, [1, 2, 3]).unwrap();
             Item {
@@ -607,6 +770,7 @@ fn all_at_once() {
         let picture = match view.preview {
             Some(Preview::Picture(picture)) => Some(&picture.image),
             Some(Preview::Card(card)) => card.picture.as_ref().map(|p| &p.image),
+            Some(Preview::Pages(pages)) => pages.page(0).map(|p| &p.image),
             _ => None,
         };
         let name = item.entry.name.display().to_string();
@@ -667,6 +831,7 @@ fn all_at_once() {
                 continue;
             }
             session.poll();
+            session.show_pages(0..1, (90, 90));
             for picture in session.take_dropped() {
                 *dropped.entry(picture.id).or_default() += 1;
             }
@@ -697,5 +862,5 @@ fn all_at_once() {
         }
     }
     assert!(dropped.values().all(|times| *times == 1));
-    assert!(session.late.is_empty());
+    assert!(session.late.is_empty() && session.passed.is_empty());
 }

@@ -24,7 +24,7 @@ pub use shell::{GenericIcons, GenericShell, NoThumbnails};
 
 use crate::{
     Accent, Changed, Clipboard, Drive, DriveKind, FileIntent, FilesOnClipboard, Format,
-    KnownFolder, Look, Owner, Places, Registration, Reply, Rgb, Secret, Secrets, System,
+    KnownFolder, Look, Owner, Pasted, Places, Registration, Reply, Rgb, Secret, Secrets, System,
     VolumeInfo,
 };
 
@@ -217,16 +217,21 @@ pub struct MemoryClipboard(Arc<Mutex<Clip>>);
 #[derive(Default)]
 struct Clip {
     files: Option<FilesOnClipboard>,
-    text: Option<String>,
+    content: Option<Pasted>,
     /// Who wants to know about changes, by number.
     listeners: Vec<(u64, Changed)>,
     registered: u64,
 }
 
 impl MemoryClipboard {
-    fn put(&self, files: Option<FilesOnClipboard>, text: Option<String>) {
+    /// Puts a picture there, as another program would.
+    pub fn set_picture(&self, png: Vec<u8>) {
+        self.put(None, Some(Pasted::Picture(png)));
+    }
+
+    fn put(&self, files: Option<FilesOnClipboard>, content: Option<Pasted>) {
         let mut clip = self.0.lock();
-        (clip.files, clip.text) = (files, text);
+        (clip.files, clip.content) = (files, content);
         let listeners: Vec<_> = clip.listeners.iter().map(|(_, c)| c.clone()).collect();
         drop(clip); // a listener may ask what is there now
         listeners.iter().for_each(|changed| changed());
@@ -266,18 +271,30 @@ impl Clipboard for MemoryClipboard {
         Ok(())
     }
 
+    fn has_picture(&self) -> bool {
+        matches!(self.0.lock().content, Some(Pasted::Picture(_)))
+    }
+
+    fn content(&self, reply: Reply<Option<Pasted>>) {
+        let content = self.0.lock().content.clone();
+        reply(Ok(content));
+    }
+
     fn has_text(&self) -> bool {
-        self.0.lock().text.is_some()
+        matches!(self.0.lock().content, Some(Pasted::Text(_)))
     }
 
     fn set_text(&self, _: Owner, text: &str) -> Result<()> {
-        self.put(None, Some(text.into()));
+        self.put(None, Some(Pasted::Text(text.into())));
         Ok(())
     }
 
     fn text(&self, reply: Reply<Option<String>>) {
-        let text = self.0.lock().text.clone();
-        reply(Ok(text));
+        let content = self.0.lock().content.clone();
+        reply(Ok(match content {
+            Some(Pasted::Text(text)) => Some(text),
+            _ => None,
+        }));
     }
 
     fn on_change(&self, changed: Changed) -> Result<Registration> {

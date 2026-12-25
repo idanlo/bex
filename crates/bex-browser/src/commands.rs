@@ -51,6 +51,8 @@ actions!(
         Paste,
         /// Ctrl+Shift+C.
         CopyPath,
+        /// The same, as other PCs find it.
+        CopyNetworkPath,
         /// Delete: to the Recycle Bin.
         Delete,
         /// Shift+Delete.
@@ -179,12 +181,10 @@ fn on_disk(scope: &CommandScope, cx: &App) -> Availability {
 }
 
 fn can_paste(scope: &CommandScope, cx: &App) -> Availability {
-    let has_files = Shared::of(cx).clipboard.read(cx).has_files();
-    if has_files {
-        can_add(scope, cx)
-    } else {
-        Availability::Disabled
-    }
+    let can_paste = |tab: &FilesTab| tab.writable().is_some_and(|into| tab.can_paste(into, cx));
+    tab_of(scope)
+        .is_some_and(|tab| can_paste(tab.read(cx)))
+        .into()
 }
 
 /// An archive is open, or only archives are selected, and there is a folder on a disk beside it.
@@ -257,6 +257,15 @@ fn file_commands() -> Vec<Command> {
         Command::new("files.copy_path", "Copy as path", CopyPath)
             .icon(IconName::CopyTo)
             .enabled(on_disk),
+        Command::new(
+            "files.copy_network_path",
+            "Copy network path",
+            CopyNetworkPath,
+        )
+        .icon(IconName::CopyTo)
+        .enabled(|scope: &CommandScope, cx: &App| {
+            tab_of(scope).is_some_and(|tab| tab.read(cx).on_network_drive(cx))
+        }),
         Command::new("files.delete", "Delete", Delete)
             .icon(IconName::Delete)
             .enabled(can_change),
@@ -457,6 +466,9 @@ impl FilesTab {
                 }
             }))
             .on_action(cx.listener(|tab, _: &CopyPath, window, cx| tab.copy_paths(window, cx)))
+            .on_action(cx.listener(|tab, _: &CopyNetworkPath, window, cx| {
+                tab.copy_network_paths(window, cx);
+            }))
             .on_action(cx.listener(|tab, _: &Delete, window, cx| tab.delete(false, window, cx)))
             .on_action(cx.listener(|tab, _: &DeletePermanently, window, cx| {
                 tab.delete(true, window, cx);
@@ -852,6 +864,19 @@ pub(crate) fn bar(extract: bool, in_s3: bool) -> CommandBarLayout {
     layout
 }
 
+/// "Copy network path", where it applies: most people have no network drive.
+fn network_path_entry(scope: &CommandScope, cx: &App) -> Option<MenuEntry> {
+    let tab = tab_of(scope).filter(|tab| tab.read(cx).on_network_drive(cx))?;
+    let tab = tab.downgrade();
+    // Not by the command, which does nothing once the drive has gone. The person is to hear why.
+    let item = MenuItem::command("files.copy_network_path", scope, cx)?;
+    let item = item.on_choose(move |window, cx| {
+        tab.update(cx, |tab, cx| tab.copy_network_paths(window, cx))
+            .ok();
+    });
+    Some(item.into())
+}
+
 /// Registered commands as entries, without those nobody has registered.
 pub(crate) fn command_entries(ids: &[&str], scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
     let mut entries = Vec::new();
@@ -859,6 +884,8 @@ pub(crate) fn command_entries(ids: &[&str], scope: &CommandScope, cx: &App) -> V
     for id in ids {
         if *id == "-" {
             separate = !entries.is_empty();
+        } else if *id == "files.copy_network_path" {
+            entries.extend(network_path_entry(scope, cx));
         } else if let Some(item) = MenuItem::command(id, scope, cx) {
             if std::mem::take(&mut separate) {
                 entries.push(MenuEntry::Separator);

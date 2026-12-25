@@ -1,17 +1,22 @@
 //! The small slides or pages at the side of Quick Look.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    num::NonZero,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
-use bex_preview::{Cancel, PagedDoc, api::fit};
+use bex_preview::{Cancel, PagedDoc, api::fit, pipeline::Preview};
 use bex_ui::{ActiveTheme as _, ControlExt as _, Scrollbar, TypeExt as _, metrics};
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Corners, IntoElement, ParentElement as _,
-    Pixels, RenderImage, Role, ScrollStrategy, StatefulInteractiveElement as _, Styled as _, Task,
-    UniformListScrollHandle, Window, canvas, div, prelude::FluentBuilder as _, px, size,
-    uniform_list, white,
+    Pixels, RenderImage, Role, ScrollStrategy, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, UniformListScrollHandle, Window, canvas, div, prelude::FluentBuilder as _,
+    px, size, uniform_list, white,
 };
 
-use super::Stage;
+use super::{Stage, pages::is_of};
 use crate::previews::Pic;
 
 /// The whole strip.
@@ -23,6 +28,11 @@ const PAGE: gpui::Size<Pixels> = size(px(120.), px(130.));
 const AROUND: Pixels = px(5.);
 /// More than fit on a screen, and little enough to forget: 100 of them are 6 MB at 150 %.
 const KEPT: usize = 100;
+/// Slides drawn at the same time, on a PC with enough processors. Nothing but one after the other for the pages of a PDF:
+/// its engine draws one at a time anyway, and the large page would have to queue for it.
+const AT_ONCE: usize = 3;
+/// The large slide comes first, but one that takes for ever does not hold up the rest.
+const PATIENCE: Duration = Duration::from_millis(700);
 
 #[derive(Default)]
 pub(super) struct Strip {
@@ -32,7 +42,65 @@ pub(super) struct Strip {
     current: Option<usize>,
     /// The rows on the screen, for the task that draws them.
     wanted: std::ops::Range<usize>,
-    drawing: Option<Drawing>,
+    drawing: HashMap<usize, Drawing>,
+    waiting: Waiting,
+    /// The document that the three above are for: the file that is shown may be saved again.
+    drawn_from: Option<Weak<dyn PagedDoc>>,
+}
+
+/// What to do about the slides that are missing.
+#[derive(Debug, PartialEq)]
+enum Next {
+    Draw,
+    /// Not yet: the large one comes first. Whoever hears this sees to it that it is told when that one is there.
+    Wait,
+    /// The same, and that has been seen to.
+    WaitOn,
+}
+
+/// For the large slide.
+#[derive(Default)]
+enum Waiting {
+    #[default]
+    No,
+    Until {
+        _late: Task<()>,
+        _told: Subscription,
+    },
+    /// It took too long.
+    Over,
+}
+
+impl Waiting {
+    fn next(&self, large_is_there: bool) -> Next {
+        match self {
+            _ if large_is_there => Next::Draw,
+            Waiting::Over => Next::Draw,
+            Waiting::Until { .. } => Next::WaitOn,
+            Waiting::No => Next::Wait,
+        }
+    }
+}
+
+/// The large slide, and what there is of it.
+struct Large {
+    /// It is a slide. The pages of other documents need not come as large as they are shown, so they are not waited for.
+    is_slide: bool,
+    broken: bool,
+    /// The size of its picture.
+    picture: Option<(u32, u32)>,
+    /// Its size in points.
+    page: (f32, f32),
+    /// The box it is shown in.
+    space: (u16, u16),
+}
+
+impl Large {
+    /// Whether it is there, or will never be.
+    fn is_there(&self) -> bool {
+        let is_large = |picture| is_large(picture, self.page, self.space);
+        !self.is_slide || self.broken || self.picture.is_some_and(is_large)
+    }
 }
 
 /// Dropping it stops the work.
@@ -55,17 +123,75 @@ fn space_for(doc: &dyn PagedDoc) -> gpui::Size<Pixels> {
 
 impl Strip {
     pub fn reset(&mut self, cx: &mut App) {
-        for picture in std::mem::take(&mut self.pictures).into_values().flatten() {
-            cx.drop_image(picture, None);
-        }
+        self.forget(cx);
         *self = Self::default();
     }
 
-    fn next(&self) -> Option<usize> {
+    /// Drops the pictures, and stops what is being drawn. It stays where it is scrolled to.
+    fn forget(&mut self, cx: &mut App) {
+        for picture in std::mem::take(&mut self.pictures).into_values().flatten() {
+            cx.drop_image(picture, None);
+        }
+        self.drawing.clear();
+        self.waiting = Waiting::No;
+        self.drawn_from = None;
+    }
+
+    /// Everything from here on is for this document. Slides of the one before must not stand beside its own.
+    fn draw_from(&mut self, doc: &Arc<dyn PagedDoc>, cx: &mut App) {
+        if !is_of(&self.drawn_from, doc) {
+            self.forget(cx);
+            self.drawn_from = Some(Arc::downgrade(doc));
+        }
+    }
+
+    /// The next one to draw: of those on the screen the first that is missing.
+    fn next(&self, most: usize) -> Option<usize> {
+        if self.drawing.len() >= most {
+            return None;
+        }
         self.wanted
             .clone()
-            .find(|page| !self.pictures.contains_key(page))
+            .find(|page| !self.pictures.contains_key(page) && !self.drawing.contains_key(page))
     }
+}
+
+/// How many are drawn at the same time. One processor is left for the window.
+fn at_once(slides: bool) -> usize {
+    let processors = std::thread::available_parallelism().map_or(1, NonZero::get);
+    match slides {
+        true => processors.saturating_sub(1).clamp(1, AT_ONCE),
+        false => 1,
+    }
+}
+
+/// Whether a picture of a page is as large as the page is shown. The one from the pane is not, and stands there until
+/// the page has been drawn for Quick Look.
+fn is_large(picture: (u32, u32), page: (f32, f32), space: (u16, u16)) -> bool {
+    let (width, _) = fit(page, space);
+    // Whoever draws may round in another way.
+    picture.0 + 2 >= u32::from(width)
+}
+
+fn large_is_there(stage: &Stage, doc: &dyn PagedDoc, scale: f32, cx: &App) -> bool {
+    let previews = stage.previews.read(cx);
+    let Some(Preview::Pages(pages)) = previews.view().preview else {
+        return true;
+    };
+    let current = stage.pages.current;
+    let mut space = previews.box_of(stage.place);
+    space.0 = space.0.saturating_sub(super::device(WIDTH, scale)).max(16);
+    // Zoomed out it is drawn smaller.
+    let zoom = stage.zoom_now(cx);
+    let zoomed = |side: u16| (f32::from(side) * zoom).min(8_000.) as u16;
+    let large = Large {
+        is_slide: stage.pages.slides,
+        broken: pages.is_broken(current),
+        picture: pages.page(current).map(|page| page.size),
+        page: doc.page_size(current),
+        space: (zoomed(space.0), zoomed(space.1)),
+    };
+    large.is_there()
 }
 
 pub(super) fn render(
@@ -112,27 +238,60 @@ pub(super) fn render(
         .into_any_element()
 }
 
-/// Draws the ones that are missing, one after the other and never on this thread.
+/// Draws the ones that are missing, a few at a time, after the large slide and never on this thread.
 fn draw(stage: &mut Stage, doc: Arc<dyn PagedDoc>, scale: f32, cx: &mut Context<Stage>) {
-    let strip = &mut stage.pages.strip;
-    if strip.drawing.is_some() || strip.next().is_none() {
+    // The document is not open again yet, and pages that can't be drawn now would stay empty.
+    let view = stage.previews.read(cx).view();
+    if matches!(view.preview, Some(Preview::Pages(pages)) if pages.is_remembered()) {
         return;
     }
-    let cancel = Cancel::new();
-    let stop = cancel.clone();
+    stage.pages.strip.draw_from(&doc, cx);
+    let most = at_once(stage.pages.slides);
+    if stage.pages.strip.next(most).is_none() {
+        return;
+    }
+    let there = large_is_there(stage, doc.as_ref(), scale, cx);
+    let previews = stage.previews.clone();
+    let strip = &mut stage.pages.strip;
+    match strip.waiting.next(there) {
+        Next::Draw if there => strip.waiting = Waiting::No,
+        Next::Draw => {}
+        Next::WaitOn => return,
+        Next::Wait => {
+            // As soon as the slide has come, and not only with the frame that shows it.
+            let told = cx.observe(&previews, move |stage, _, cx| {
+                draw(stage, doc.clone(), scale, cx);
+            });
+            let late = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(PATIENCE).await;
+                this.update(cx, |stage, cx| {
+                    stage.pages.strip.waiting = Waiting::Over;
+                    cx.notify();
+                })
+                .ok();
+            });
+            strip.waiting = Waiting::Until {
+                _late: late,
+                _told: told,
+            };
+            return;
+        }
+    }
     let space = space_for(doc.as_ref());
     let px_box = (
         super::device(space.width, scale),
         super::device(space.height, scale),
     );
-    let task = cx.spawn(async move |this, cx| {
-        loop {
-            let next = this.update(cx, |stage, _| stage.pages.strip.next());
-            let Ok(Some(page)) = next else { break };
-            let (doc, cancel) = (doc.clone(), cancel.clone());
-            let drawn = cx.background_spawn(async move { doc.render(page, px_box, &cancel).ok() });
+    while let Some(page) = strip.next(most) {
+        let cancel = Cancel::new();
+        let (doc, stop) = (doc.clone(), cancel.clone());
+        let task = cx.spawn(async move |this, cx| {
+            let drawn = {
+                let doc = doc.clone();
+                cx.background_spawn(async move { doc.render(page, px_box, &stop).ok() })
+            };
             let drawn = drawn.await;
-            let taken = this.update(cx, |stage, cx| {
+            this.update(cx, |stage, cx| {
                 let strip = &mut stage.pages.strip;
                 let picture = drawn.map(|bitmap| Pic::new(bitmap).image);
                 strip.pictures.insert(page, picture);
@@ -148,19 +307,20 @@ fn draw(stage: &mut Stage, doc: Arc<dyn PagedDoc>, scale: f32, cx: &mut Context<
                         cx.drop_image(picture, None);
                     }
                 }
+                // The work is done, and this task ends here: dropping it stops nothing.
+                strip.drawing.remove(&page);
+                // At once, and not with the next frame: that can be a while.
+                draw(stage, doc, scale, cx);
                 cx.notify();
-            });
-            if taken.is_err() {
-                return;
-            }
-        }
-        this.update(cx, |stage, _| stage.pages.strip.drawing = None)
+            })
             .ok();
-    });
-    strip.drawing = Some(Drawing {
-        cancel: stop,
-        _task: task,
-    });
+        });
+        let drawing = Drawing {
+            cancel,
+            _task: task,
+        };
+        strip.drawing.insert(page, drawing);
+    }
 }
 
 fn slide(stage: &Stage, page: usize, doc: &dyn PagedDoc, cx: &mut Context<Stage>) -> AnyElement {
@@ -256,4 +416,165 @@ fn slide(stage: &Stage, page: usize, doc: &dyn PagedDoc, cx: &mut Context<Stage>
             }))
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use bex_preview::{Bitmap, Fail};
+
+    use super::*;
+
+    impl Strip {
+        fn begin(&mut self, page: usize) {
+            let drawing = Drawing {
+                cancel: Cancel::new(),
+                _task: Task::ready(()),
+            };
+            self.drawing.insert(page, drawing);
+        }
+    }
+
+    #[test]
+    fn those_on_the_screen_come_first_and_a_few_at_a_time() {
+        let mut strip = Strip {
+            wanted: 0..5,
+            ..Strip::default()
+        };
+        for page in 0..3 {
+            assert_eq!(strip.next(3), Some(page));
+            strip.begin(page);
+        }
+        assert_eq!(strip.next(3), None, "three are enough");
+        // Scrolled on: the ones that were passed are not drawn before those that can be seen now.
+        strip.wanted = 20..24;
+        strip.drawing.remove(&1);
+        strip.pictures.insert(1, None);
+        assert_eq!(strip.next(3), Some(20));
+        strip.begin(20);
+        strip.drawing.clear();
+        strip.pictures.insert(20, None);
+        // One that can't be drawn isn't tried again.
+        assert_eq!(strip.next(3), Some(21));
+        strip.wanted = 0..2;
+        assert_eq!(strip.next(3), Some(0));
+        strip.pictures.insert(0, None);
+        assert_eq!(strip.next(3), None);
+    }
+
+    struct Deck;
+
+    impl PagedDoc for Deck {
+        fn page_count(&self) -> usize {
+            3
+        }
+
+        fn page_size(&self, _: usize) -> (f32, f32) {
+            (960., 540.)
+        }
+
+        fn render(&self, _: usize, _: (u16, u16), _: &Cancel) -> Result<Bitmap, Fail> {
+            Err(Fail::Unsupported)
+        }
+
+        fn text(&self, _: usize, _: &Cancel) -> Result<String, Fail> {
+            Err(Fail::Unsupported)
+        }
+
+        fn byte_len(&self) -> usize {
+            0
+        }
+    }
+
+    #[gpui::test]
+    fn no_small_slide_of_a_deck_that_was_replaced_stays(cx: &mut gpui::TestAppContext) {
+        let (old, new): (Arc<dyn PagedDoc>, Arc<dyn PagedDoc>) = (Arc::new(Deck), Arc::new(Deck));
+        let mut strip = Strip {
+            wanted: 0..3,
+            current: Some(1),
+            ..Strip::default()
+        };
+        cx.update(|cx| {
+            strip.draw_from(&old, cx);
+            strip.pictures.insert(0, None);
+            strip.begin(1);
+            strip.waiting = Waiting::Over;
+            let under_way = strip.drawing[&1].cancel.clone();
+            // The same one, with every frame.
+            strip.draw_from(&old, cx);
+            assert_eq!(strip.next(3), Some(2));
+            assert!(!under_way.is_cancelled());
+            // Saved again: all of them are missing, and one of the old deck that is still being drawn never arrives.
+            strip.draw_from(&new, cx);
+            assert_eq!(strip.next(3), Some(0));
+            assert!(under_way.is_cancelled() && strip.drawing.is_empty());
+            // Its large slide comes first again, and the strip stays where it was.
+            assert_eq!(strip.waiting.next(false), Next::Wait);
+            assert_eq!(strip.current, Some(1));
+        });
+    }
+
+    #[test]
+    fn the_large_slide_comes_before_the_small_ones() {
+        let missing = Large {
+            is_slide: true,
+            broken: false,
+            picture: None,
+            page: (960., 540.),
+            space: (800, 500),
+        };
+        let until = || Waiting::Until {
+            _late: Task::ready(()),
+            _told: Subscription::new(|| {}),
+        };
+        let next = |waiting: Waiting, large: &Large| waiting.next(large.is_there());
+        assert_eq!(next(Waiting::No, &missing), Next::Wait);
+        assert_eq!(next(until(), &missing), Next::WaitOn);
+        // Too late: the rest goes on without it.
+        assert_eq!(next(Waiting::Over, &missing), Next::Draw);
+        // The one from the pane stands there, stretched.
+        let small = Large {
+            picture: Some((420, 236)),
+            ..missing
+        };
+        assert_eq!(next(Waiting::No, &small), Next::Wait);
+        let there = Large {
+            picture: Some((800, 450)),
+            ..missing
+        };
+        assert_eq!(next(until(), &there), Next::Draw);
+        assert_eq!(next(Waiting::No, &there), Next::Draw);
+        // Zoomed out to a half.
+        let zoomed = Large {
+            picture: Some((400, 225)),
+            space: (400, 250),
+            ..missing
+        };
+        assert_eq!(next(Waiting::No, &zoomed), Next::Draw);
+        let broken = Large {
+            broken: true,
+            ..missing
+        };
+        assert_eq!(next(Waiting::No, &broken), Next::Draw);
+        let page = Large {
+            is_slide: false,
+            ..missing
+        };
+        assert_eq!(next(Waiting::No, &page), Next::Draw);
+    }
+
+    #[test]
+    fn the_large_slide_is_told_from_the_one_of_the_pane() {
+        let (page, space) = ((960., 540.), (800, 500));
+        assert!(is_large((800, 450), page, space));
+        assert!(is_large((799, 450), page, space));
+        assert!(!is_large((420, 236), page, space));
+        // Zoomed in, or a page that is wider than the space for it.
+        assert!(is_large((1600, 900), page, space));
+    }
+
+    #[test]
+    fn pages_of_a_pdf_come_one_by_one() {
+        assert_eq!(at_once(false), 1);
+        assert!((1..=AT_ONCE).contains(&at_once(true)));
+    }
 }

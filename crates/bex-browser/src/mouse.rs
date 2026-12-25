@@ -314,6 +314,11 @@ impl FilesTab {
             return;
         }
         if press.on_item {
+            // A list from memory. The drag starts with the next move after the list is right: what is dropped on the
+            // Recycle Bin must be what the person sees.
+            if !self.is_compared(cx) {
+                return;
+            }
             return self.drag_files(window, cx);
         }
         let (start, modifiers) = (press.at, press.modifiers);

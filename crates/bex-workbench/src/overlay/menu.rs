@@ -19,7 +19,7 @@ pub struct MenuOptions {
     pub name: SharedString,
     /// Under a button or at the pointer.
     pub placement: Placement,
-    /// It was opened with a key: no animation, and the first item is highlighted.
+    /// It was opened with a key: the first item is highlighted.
     pub by_keyboard: bool,
 }
 
@@ -38,12 +38,9 @@ pub fn show_menu(
 }
 
 fn open(menu: Entity<Menu>, placement: Placement, window: &mut Window, cx: &mut App) -> OverlayId {
-    let motion = if menu.read(cx).is_by_keyboard() {
-        OverlayMotion::None
-    } else {
-        OverlayMotion::Menu
-    };
-    show_overlay(menu, OverlayOptions::flyout(placement, motion), window, cx)
+    // Menus are opened all day, so they are complete in their first frame, with the mouse too.
+    let options = OverlayOptions::flyout(placement, OverlayMotion::None);
+    show_overlay(menu, options, window, cx)
 }
 
 /// Shows the menus that `bex-ui` opens by itself: the choices of a dropdown.

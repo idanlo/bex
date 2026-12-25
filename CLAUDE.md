@@ -66,6 +66,20 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   `place.rs` rename and delete by path, for which nobody has the right there once the handle that made the file is
   closed. `take_name` in `bex-platform`'s `win/file_ops.rs` is how copying does it. Measured, with a proposal, in
   `~/.cache/bex/qa/reports/v015-add-only.json` ("cases").
+- **`bex-platform` doesn't notice that Windows' animations are switched while Bex runs** (0.1.5 too). Seen in lane 5 with
+  `SystemParametersInfo(SPI_SETCLIENTAREAANIMATION, ..., SPIF_SENDCHANGE)`: Bex keeps what it read when it started, in
+  both directions, also seconds later. `watch_look` in `win/events.rs` relies on `AnimationsEnabledChanged` alone; not
+  tried with the switch in Windows' own Settings.
+- **`bex-platform`, a connection that breaks while small files are copied to a share**: when the server comes back only
+  after Bex has given up, now and then one file stays under its real name, empty or with the wrong content, and the next
+  start does not remove it (seen in 1 of 6 cuts with 0.1.5, and in 2 of 8 with 16 threads). One of the file's notes had
+  been struck out, so perhaps `note.end` in `win/file_ops.rs` hears an error there that it doesn't take for a lost
+  connection. The operation does say that items had a problem. To see it: `cut.ps1` in
+  `~/.cache/bex/out/fast-repair-net-ops-kit`.
+- **`bex-preview-ui`: a Word or Markdown file that is saved again while it is shown** jumps to its top if it has more or
+  fewer paragraphs than before. `stage/blocks.rs` resets its list whenever the number of blocks is another one, and the
+  place goes with it. Seen in a VM on 25 Dec 2026 (scroll down in a `.md`, append a paragraph with another program), in
+  0.1.5 too. Text and PDF files keep their place.
 
 - **A text file that grows while it is selected is shown cut off** (`bex-preview`, `bex-preview-ui`; in 0.1.5 too): written
   again and longer, the preview shows only as many characters as the file had before, still so after 12 seconds. Selecting

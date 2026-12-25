@@ -20,14 +20,45 @@ checksums, and there is a short [website](https://idanlo.github.io/bex/).
 
 1. Download `bex.exe` and copy it to any folder on the PC. If Edge holds the download back, see
    [Getting it](#getting-it).
-2. Double-click it. It opens on Home, with your drives and pinned folders.
-3. A card at the bottom of the window offers to open Bex with Win+E. Nothing changes unless you say yes.
-4. Use it like File Explorer. Then try **Space** on a file for a quick look, and **Ctrl+\`** for a terminal in the
+2. Right-click it, **Properties**, tick **Unblock** if it is there, OK. That saves a question from Windows and, on a PC
+   without internet, most of the waiting.
+3. Double-click it. It opens on Home, with your drives and pinned folders. The very first time, Windows can hold it back
+   with nothing on the screen, on a PC without internet for up to half a minute, and longer if it was not unblocked.
+   Wait, and do not click again: [Getting it](#getting-it) says why, and what shortens it.
+4. A card at the bottom of the window offers to open Bex with Win+E. Nothing changes unless you say yes.
+5. Use it like File Explorer. Then try **Space** on a file for a quick look, and **Ctrl+\`** for a terminal in the
    folder you are in.
 
 ## How fast it is
 
-The same folder of 100,000 files, on the same Windows 11 virtual machine, measured on 24 December 2026:
+Version 0.1.6 is about speed. In seconds, the middle of several tries, measured on 25 December 2026. For each line both
+versions took turns on the same Windows 11 virtual machine:
+
+| | 0.1.5 | 0.1.6 |
+| --- | --- | --- |
+| Start: the window is there, still empty | 0.25 | 0.09 |
+| Start: Home is complete | 0.47 | 0.22 |
+| Back to a folder of 100,000 files | 0.12 | 0.04 |
+| Search drive C: for "report": the first result | 0.36 | 0.08 |
+| Right-click menu | 0.18 | 0.05 |
+| Word report of 37 MB with photos: its text in the preview pane | 0.29 | 0.09 |
+| Excel sheet of 200,000 rows: the table stands still | 0.68 | 0.09 |
+| PDF of a large plan on this PC, when you come back to it | 0.21 | 0.05 |
+| PNG picture of 47 MB on a network drive | 5.2 | 1.1 |
+| 500 small files in 25 folders, copied to a network drive | 8.2 | 1.9 |
+
+The network drives were on test machines too, with a delay of a thousandth of a second added to each answer. With
+Windows' file memory emptied, as after a restart, the empty window came after 0.6 to 0.8 instead of 1.1 to 1.5 seconds,
+but Home was not reliably complete any sooner: after 1.7 to 2.0 seconds, against 1.4 to 2.0 with 0.1.5. Small folders,
+the first look at a PDF or a photo, copying on the PC's own drive, and copying many files into one single folder of a
+network drive are as fast as in 0.1.5. All lines were measured with builds from shortly before the finished one, and
+none of them on Windows 10, on a spinning disk or with a real file server. The two start times are from films of the
+screen; counted again on the finished build, by Bex's own marks, something of Bex was on the screen about 0.07 seconds
+sooner in 20 of 20 starts, and the moment the full window opens was the same in both versions, about 0.11 seconds. What the speed costs is under [Known
+problems](#known-problems).
+
+**Beside File Explorer,** with an older version of Bex: the same folder of 100,000 files, on the same Windows 11 virtual
+machine, measured on 24 December 2026:
 
 | | Bex | File Explorer |
 | --- | --- | --- |
@@ -35,7 +66,7 @@ The same folder of 100,000 files, on the same Windows 11 virtual machine, measur
 | From Enter to the whole list, sorted | 80 to 134 ms | 617 to 720 ms |
 | Sort it by size | 74 to 116 ms | 704 to 1,082 ms |
 
-The rest was measured for Bex alone, on the same day:
+This was measured for Bex alone, on the same day and with the same older version:
 
 | | Measured |
 | --- | --- |
@@ -43,17 +74,16 @@ The rest was measured for Bex alone, on the same day:
 | A file that was not loaded ahead | 17 ms for a PDF of 300 pages, 36 ms for a deck of 30 slides, 156 ms for a photo of 48 megapixels. Web pages take 0.3 to 0.7 seconds, the first one sometimes more than a second |
 | Copy 20,000 small files (66 MB) to another folder on the same drive | 4.8, 4.9 and 11 seconds in three runs |
 | Map a whole drive in a Storage tab | 3.1 seconds for 477,850 files |
-| Start with a folder of 4,483 files | Half of 31 starts within 158 ms, the slowest 421 ms. With nothing in Windows' memory yet, as after a restart, 0.7 to 0.8 seconds. While the Mac was busiest, up to 1.5 seconds. Counted until Bex began to draw, which can be a little before the window is on the screen |
 | Memory (working set) | 56 MB with Home open, 76 MB with ten tabs, 85 MB with the 100,000 files, up to 223 MB while previewing about 85 files |
 | Processor time with the window open and nobody touching it | 141 ms in 10 minutes |
 
-These come from ARM64 release builds of that day, made before version 0.1.2, in virtual machines (4 cores, 6 GB) on a
-Mac that was busy with other work. Where no preview is named, the preview pane was closed. **Bex
-has not been measured on an Intel PC yet.** Not everything is faster: archives with thousands of small files take as long
-to extract as in File Explorer.
+The last two tables come from ARM64 release builds of 24 December, made before version 0.1.2. All tables were measured with
+ARM64 builds in virtual machines (4 cores, 6 GB) on a Mac that was busy with other work. In the last two, the preview pane
+was closed where no preview is named. **Bex has not been measured on an Intel PC yet.** Not everything is faster: archives
+with thousands of small files take as long to extract as in File Explorer.
 
 Up to version 0.1.4 Bex was not at rest in two cases: while a copy waited for your answer it used about 7% of a processor
-core, and after a Storage tab had been opened it woke up a few times a second until you closed Bex. Version 0.1.5 does
+core, and after a Storage tab had been opened it woke up a few times a second until you closed Bex. Since 0.1.5 it does
 neither. How the measuring is done is in [docs/testing/baseline.md](docs/testing/baseline.md).
 
 ## What you can do with it
@@ -112,6 +142,10 @@ both. If a file is open in another program, Bex says so, with the program's name
 works once the file is closed there. The other files go on. Copy and paste, and drag
 and drop, work between Bex and File Explorer in both directions.
 
+**Paste a screenshot as a file.** With a picture or text on the clipboard instead of files, Ctrl+V in a folder makes a
+file of it: `Pasted picture.png` or `Pasted text.txt`, selected, with its name ready to type over. Ctrl+Z takes it away
+again (twice, if you typed a name). It works in folders on this PC and on network drives.
+
 Ctrl+Z takes back a copy, a move, a rename or a delete to the Recycle Bin, until you close Bex. It does not bring back a
 file that you chose to replace.
 
@@ -149,6 +183,10 @@ You can also type `cmd` or `powershell` in the address bar.
 Type `\\server` in the address bar to see its shares, or `\\server\share\folder` to go straight there. Connected
 network drives are listed with the others. When a server does not answer, Bex says so and offers to stop or to try
 again, and the rest of the window stays usable.
+
+For anything on a network drive with a letter, the right-click menu has **Copy network path** below "Copy as path". It
+copies `\\server\share\Projects\plan.docx` for `S:\Projects\plan.docx`, without quotes: the path a colleague can paste into
+File Explorer whatever letter their drive has.
 
 Not everything works on network drives and in S3 yet: see [Known problems](#known-problems).
 
@@ -199,9 +237,52 @@ Keep `bex.exe` in a folder with a short path, such as `C:\Tools`. From a path of
 open its window. It then says so in a message. There is a message with the reason, too, when something else is in the
 way, such as the graphics driver.
 
-**The very first start can take 5 to 12 seconds with nothing on the screen,** above all on a PC without internet. Windows
-holds up a program file that it has never seen, most likely to check it for viruses. Wait, and do not click again. Later
-starts are much quicker.
+**The very first start can show nothing for a long time.** Before Windows runs a program file that it has never seen, it
+asks Microsoft's servers about it. On a PC without internet it waits for an answer that never comes. Bex can't show
+anything in that time, because Windows has not started it yet. **Wait, and do not click again.** What we measured:
+
+| The PC, and the file | First start | The same file again |
+| --- | --- | --- |
+| With internet, file unblocked (see below) | 1.3 to 2.1 seconds | At once |
+| With internet, **not** unblocked | About 6 seconds, with Windows' question at once and our click right after it | 4 to 5 seconds, with the question again |
+| No internet, file unblocked | 24 seconds | At once |
+| No internet, **not** unblocked | About 80 seconds: 22 seconds of nothing, the blue window of Windows, and after **Run** almost another minute of nothing | 47 seconds, with the blue window again |
+
+*Measured on 25 December 2026 with version 0.1.5 (the ARM64 build) in Windows 11 test PCs, virtual machines on a busy Mac,
+with Smart App Control in its evaluation mode. "No internet" means a network that swallows everything sent to Microsoft
+without an answer. The rows "not unblocked" are starts as with a double-click, one or two of each, until Bex's window,
+where we pressed Run within a second or two. The rows "unblocked" are until Bex began to run, for files without a mark
+that a script started; the window comes a moment later. "At once" is under 0.1 seconds.*
+
+**What shortens it:**
+
+- **Unblock the file before the first start:** right-click it, **Properties**, tick **Unblock**, OK. A zip is unblocked
+  the same way before you unpack it. Then the blue window and its waits are gone, at every start and not only the first.
+- **On an internal web page,** the IT department can do the same for everybody: see "Giving Bex to colleagues" below.
+- **The IT department can make Windows get its answer at once,** by letting the company's name server refuse four
+  Microsoft names, or say that they don't exist. In our tests the start of 80 seconds then took 4 to 12, and the second
+  one 4 to 8 instead of 47. The name server was a small one of our own. The names, and why it has to be all four, are in
+  [the note on the first start](docs/research/first-start-warning.md#what-ends-the-waits).
+
+**How long to wait.** If nothing has come after about two minutes, look in the Task Manager for `bex.exe`. If it is not
+there, start it once more. If that ends the same way, ask your IT department: a company can block programs without a message.
+
+**Your PC may behave differently.** The 24 seconds come from Smart App Control, a part of Windows 11. Microsoft says it is
+off on PCs that a company manages, and Windows 10 does not have it. Where it is off, we expect no such wait for an
+unblocked file, and for a file that is not unblocked about 10 seconds plus the blue window with its waits. That is
+reasoned: we have seen neither a managed PC nor Windows 10. Each new version of Bex is a new file, so its first start
+waits again.
+
+**A quick test** shows whether a PC without internet has these waits. Open PowerShell and run
+`Test-NetConnection wdcp.microsoft.com -Port 443`. What it says, and what we conclude from our tests:
+
+- "Name resolution of wdcp.microsoft.com failed", at once: the waits should be small.
+- The same words, but only after several seconds: the name server does not answer. Expect waits that differ from start to
+  start; an unblocked file took 1, 13 and 20 seconds in three tries.
+- "TCP connect to … failed", after 20 to 30 seconds: expect the waits of the table.
+- "TCP connect to … failed", within a few seconds: the network refuses the connection. That shortens the waits around the
+  blue window, but not the others: 43 seconds instead of about 80 at the first start of a file that was not unblocked, and
+  11 instead of 47 at the second (one start each). An unblocked file still took 24.
 
 **If the browser holds it back.** Bex is not signed yet, so Edge says "bex.exe isn't commonly downloaded. Make sure you
 trust bex.exe before you open it." and shows no button. Move the mouse over that message and click the three dots, then
@@ -213,17 +294,20 @@ zip there either.
 
 **If Windows stops it.** If the file came by download, mail or chat, Windows may show "Windows
 protected your PC", with "Unknown publisher". Choose **More info**, then **Run anyway**. On a PC without internet it
-says "SmartScreen can't be reached right now" instead: choose **Run**. Without internet it asked at every start in our
-tests, until we unblocked the file: right-click it, choose **Properties**, tick **Unblock**, and press OK. Unblock a zip
-in the same way **before** you unpack it, or the unpacked `bex.exe` asks too. A company can block unsigned programs
-altogether. Then only the IT department can allow it.
+says "SmartScreen can't be reached right now" instead: choose **Run**, once, and wait. In our test that window took 22
+seconds to come, and after **Run** nothing showed for almost a minute at the first start. Windows may also show a small
+notice, "Security scan required". In our tests it asked at every start, and without internet it made us wait each time.
+Unblocking the file ends that: right-click it, choose **Properties**, tick **Unblock**, and press OK. Unblock a zip in the
+same way **before** you unpack it, or the unpacked `bex.exe` asks too. A company can block unsigned programs altogether.
+Then only the IT department can allow it.
 
 **Giving Bex to colleagues without that question.**
 
 - *From an internal web page:* offer the zip, because Edge has a message of its own about `bex.exe`. The IT department adds
-  the page's address to the group policy "Site to Zone Assignment List" with the value 1 (Local intranet). Then close Edge,
-  open it again and download Bex again. In our test nothing asked any more, neither Edge nor Windows. Without the IT
-  department, each person unblocks the zip before unpacking it.
+  the page's address to the group policy "Site to Zone Assignment List" with the value 1 (Local intranet). Take 1 and not
+  2 (Trusted sites): with 2 the file keeps a mark, and any mark cost about 10 seconds at the first start without internet.
+  Then close Edge, open it again and download Bex again. In our test nothing asked any more, neither Edge nor Windows.
+  Without the IT department, each person unblocks the zip before unpacking it.
 - *From a network share:* unblock `bex.exe`, put it on the share, and let people copy it to their own disk. A share whose
   name has dots, or is an IP address, counts as the internet, also behind a drive letter: Windows asks at every start from
   there, and File Explorer marks the copies, so unblock the copy. A short name such as `\\server\share` counts as local by
@@ -233,7 +317,8 @@ altogether. Then only the IT department can allow it.
   address: Microsoft says that an IP address has no effect for shares, although the policy worked with one on our Windows 11
   test PC.
 
-We tried this on Windows 11 only, outside a company domain. The details, and a mail for the IT department, are in
+We tried this on Windows 11 only, outside a company domain. The details, a mail for the IT department, and every
+measurement of the waits are in
 [`docs/research/first-start-warning.md`](docs/research/first-start-warning.md).
 
 **Where it keeps things.** Settings, open tabs, pinned folders and the log are in `%LOCALAPPDATA%\Bex`.
@@ -313,7 +398,7 @@ They are File Explorer's where File Explorer has one. The ones you need all day:
 | Space | Quick Look on the selected file |
 | Alt+P | Preview pane on or off |
 | F2 | Rename. With several files selected, all of them |
-| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste |
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste. A picture or text is pasted as a new file |
 | Delete, Shift+Delete | To the Recycle Bin, or delete for good after a question |
 | Ctrl+Z | Undo the last file operation |
 | Ctrl+Shift+N | New folder |
@@ -326,7 +411,7 @@ The full list is in [the UX spec, section 2](docs/design/ux-spec.md#2-keyboard).
 
 ## Known problems
 
-These are known in version 0.1.5, from our own testing in virtual machines with Windows 11. The `README.txt` in the
+These are known in version 0.1.6, from our own testing in virtual machines with Windows 11. The `README.txt` in the
 release's zip has them too. If you meet another one, [tell us](https://github.com/idanlo/bex/issues). That page is
 public: take server names and addresses out of what you paste there.
 
@@ -345,6 +430,14 @@ These can cost you a file or a change:
 - **If the PC loses power** while Bex copies many small files, some of the copies can be empty or unreadable although
   their names look right. The next start of Bex removes those it can be sure about; we did not try this with a real
   power cut. The originals are not touched. Copy them again.
+- **If the connection to a network drive breaks while Bex copies to it,** empty files can stay there under their real
+  names, or files of the right size with only zeros in them. Bex does not always say so, and the next start does not
+  remove them. Your originals are untouched. Copy the same files again and choose Replace, not Skip or "Keep both". To
+  find empty ones, compare the sizes; a file of zeros shows only when you open it. Version 0.1.5 has this fault too, but
+  0.1.6 writes more small files at once, so a break hits more of them: 26 files in 11 breaks in our test, against 3 files
+  in 9.
+- **If you change a setting or the sort order and sign out or shut the PC down in the same moment,** that change can be
+  lost. Bex writes it down a moment later.
 - **A file that you open from S3 is a read-only copy,** and Bex says so. What you change does not go back to S3.
   Download the file, change it, and upload it again.
 - **A network drive has no Recycle Bin,** and neither has a drive letter made with `subst`. Delete there is for good,
@@ -352,6 +445,44 @@ These can cost you a file or a change:
 
 These are only in the way:
 
+- **Paste as a file:** cells copied in Excel will probably become a picture, because Excel offers both and Bex takes the
+  picture. We did not try Excel, a browser or Paint. Old kinds of pictures with fewer than 24 bits a pixel are refused
+  ("The picture on the clipboard can't be read."), and so is more than 256 MB on the clipboard.
+- **If you press Ctrl+V with a picture or text while Quick Look is open,** the new file's name is open for typing behind
+  Quick Look, where you can't see it. What you type then becomes its name. Press Esc twice, or close Quick Look first.
+- **Right after Back to a folder on a very slow server,** dragging a file by its name can open the box for a new name
+  instead of dragging. Press Esc and drag again once the bar above the list has gone.
+- **"Copy network path"** names what the drive letter was mapped to, as Windows says it. With DFS that is the DFS name,
+  not the server behind it. The menus of the navigation pane do not have the entry.
+- **The speed of 0.1.6 costs memory:** about 100 MB instead of 77 after some use in our test, and 117 instead of 78
+  after a longer one. While a search is open it
+  is about 85 MB instead of 50 on drive C:, and 62 instead of 45 on a network drive. While you go quickly through many
+  documents with pictures it can be about 240 MB instead of 162 for a moment (measured once).
+- **If you hold Down over large Word files on a network drive,** Bex can read more from it than 0.1.5 did: 29 to 43 MB
+  instead of 23 for 15 files of 22 MB.
+- **A few things come a little later than in 0.1.5:** letters typed very fast into a search of drive C: (after about 0.06
+  instead of 0.02 seconds), the last photo of 24 megapixels after a held Down key (0.06 instead of 0.02), and the icons of
+  programs on a network drive.
+- **If you go Back and press Delete at once,** Bex can ask although nothing is wrong, for example when you have just deleted
+  something inside that folder yourself.
+- **The preview asks before it loads a large file:** above 128 MB on this PC and on network drives, and in S3 above 8
+  MB, or 64 MB for PowerPoint. "Preview anyway" shows it. PowerPoint files, texts and archives on this PC and on network
+  drives have no such limit. A PDF on a network drive that Windows can't open asks above 64 MB already. On this PC a
+  Word file counts without its pictures.
+- **When a Word or Markdown file is saved again while you look at it,** the preview can jump to its beginning. At the
+  end of a log that grows, the preview stays where you are and does not run along.
+- **In S3, and on a server that does not report changes,** the preview does not notice that a file has changed. Press F5 or
+  select it again. We read this in the code and did not try it.
+- **A PowerPoint file whose pictures state a wrong size** shows grey boxes in their place.
+- **Ctrl+Z does nothing while the preview pane has the keyboard.** Click into the list first.
+- **If you press Delete twice,** Bex can say that there was a problem, although the file is in the Recycle Bin as it should
+  be.
+- **While Bex asks what to do because a drive is full,** the status bar still shows the free space from before the copy.
+- **If you stop a copy or move right after it began,** the total in the message can be too small, for example "Stopped
+  after 3 of 406 items" when there were 526. The number of finished items is right.
+- **"This file is open in another program" stays in the preview** after that program has closed the file. Select another
+  file and come back.
+- **If the animations of Windows are switched on or off** while Bex is open, it notices only at its next start.
 - **Bex sometimes closes by itself while it shows PDF files** on our test PCs, which imitate an Intel processor. A small
   test program showed that the imitation makes the mistake, so a real Intel PC should not have it. If you see it, turn
   the preview pane off with Alt+P and tell us.
@@ -393,7 +524,8 @@ These are only in the way:
 - **If somebody replaces an archive while a tab is inside it,** the new content shows when you come back to the tab or
   press F5, not at once. A text or table that you are looking at just then can show old and new lines together without
   saying so. Nothing on the disk is wrong.
-- **Replacing thousands of small files on a network drive** is slow: 15,000 took more than a minute in our test.
+- **Replacing thousands of small files on a network drive** is slow: 15,000 took more than a minute in our test. That was
+  with an older version, and we have not measured it again.
 - **Files cut in another program** turn pale in Bex a third of a second later than before. If that program hangs, they
   do not turn pale at all. Pasting works.
 - **The open preview pane takes room and memory.** In a window of the first size, the list leaves out the "Type" column
@@ -447,10 +579,10 @@ Bex is young. These parts do not exist yet:
 - **Dragging files from S3 to other programs.** Use Download. An upload that loses the server for more than about a
   minute and a half starts again from the beginning.
 - **A signature** on `bex.exe`, so that Windows does not ask, and **an installer** for those who want one.
-- **Experience on real hardware.** Earlier versions run on a few PCs, some of them with Windows 10. Version 0.1.5 itself
-  was tried only in virtual machines with Windows 11 that imitate an Intel processor, with network drives only from
-  shares on the same machine, and with S3 only on small test servers. Try it on copies before you trust it with the only
-  version of something.
+- **Experience on real hardware.** Earlier versions run on a few PCs, some of them with Windows 10. Version 0.1.6 itself
+  was tried only in virtual machines with Windows 11, which have ARM processors and imitate an Intel one, with network
+  drives only from such machines, and with S3 only on small test servers. Try it on copies before you trust it with the
+  only version of something.
 
 ## For developers
 

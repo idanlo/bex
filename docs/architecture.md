@@ -22,6 +22,7 @@ These are release-build targets on the test VM (4 cores, 6 GB). A change that mi
 | Idle, window visible | 0% CPU: no timers, no polling, no frames. One exception, in GPUI: see below the rules |
 | Memory, one tab on a 1,000-item folder | 60 MB working set |
 | Memory, 100,000-item folder open | 120 MB |
+| Memory, folders kept for Back, Forward and Up | About 150 bytes an item: at most 30 MB for one tab (200,000 items in 8 folders) and 60 MB for all. No watcher, no handle, no thread. The selected folder that is read ahead: one, at most 200,000 items |
 | Memory, each terminal tab | 24 bytes for each cell of its history: 24 MB when the 10,000 lines are full at 100 columns, 58 MB in a maximized window with 240. Nothing for lines that haven't come yet, and all of it back when the tab closes |
 | Open a local folder of 1,000 items: first rows painted | 50 ms from the key press |
 | Open a local folder of 100,000 items | First rows 50 ms, complete and sorted 300 ms |
@@ -359,24 +360,29 @@ every other task of the window until the drag ends (measured: 0 timer ticks in 2
 | `bex-places`, `bex-look` | Known folders and drives; accent, text size and the other switches of Windows | Same |
 | `bex-volume` | Label and free space of a drive, one thread per drive that is being asked | Until the drive answers |
 | `bex-complete`, `bex-address` | What is typed into the address bar: folders to complete, and whether a place exists. One of each per drive or share that is asked | Until it answers, then as `bex-model` |
+| `bex-spelling` | How the disk writes the folders above a path that was typed, asked while the folder opens already. One per drive or share, and only the latest question counts | 5 s at most, then as `bex-model` |
 | `bex-run` | Finding and starting a program typed into the address bar, one per start | Until it has started, or the question of Windows is answered |
 | `bex-instance` | Waits for other starts of Bex on a named pipe | Always. No processor time while it waits |
 | `bex-settings`, `bex-log` | Writing the files of section 8 | Same as `bex-model` |
+| `bex-early` | The empty window that is on the screen before GPUI can draw (`crates/bex-app/src/early_window.rs`) | Until the first real window is shown, 10 s at most |
 | `bex-events` | Platform: drives, network, colours and file types that change | While somebody listens |
 | `bex-watch` | Platform: one per watched folder | Until its registration is dropped |
 | `bex-watch-stop` | Platform: gets a `bex-watch` out of a call to a server that doesn't answer | Until that call has ended |
 | `bex-clipboard` | Platform: reads the clipboard, because the program that owns it can be slow | For the read |
 | `bex-cut-files` | Platform: after another program has changed the clipboard, waits until it stands still and looks for files that were cut. Reading at once made that program's copy fail | 0.3 s after a change, 5 s at most |
 | `bex-shell`, `bex-shell-far`, two `bex-thumbs`, two `bex-thumbs-far` | Platform, COM single-threaded apartments: icons, type names, thumbnails | From first use, asleep between requests |
+| `bex-look-ahead` | Files tab: asks once whether the selected folder is on the disk that its letter stands for, before it is read ahead | For the question |
 | `bex-watchdog` | Platform: replaces a thread of the line above, or gives up a menu, that a call holds too long | While something is asked |
 | `bex-menu`, `bex-open` | Platform: one per native menu, and per file opened or shown in Properties | For the request |
-| `bex-fileop-*` | Copies, moves, deletes and archives: a few workers per operation, `-read` and `-write` beside a large file, `-shell` for the Recycle Bin | For the operation |
+| `bex-fileop-*` | Copies, moves, deletes and archives: a few workers per operation (up to 8 for small files and 2 for large ones on a disk of this PC, 16 and 1 on a network drive, where each gets files from another folder and at most 5 add files to the same one: `turns.rs`), `-read` and `-write` beside a large file, `-shell` for the Recycle Bin | For the operation |
 | Two `bex-preview`, `bex-prefetch` | Preview pipeline, one-job mailboxes: a new request replaces the waiting one | End 30 s after the last preview |
+| Up to four `bex-pictures`, two while a file is loaded ahead | Decode the pictures of a Word document. What they take together is limited to 256 MB, and what they keep to 64 MB | End with the load of that document |
 | `bex-preview-time` | Preview pipeline: "after 80 ms of rest", spinners, tidying up | While a moment is waited for |
 | `bex-pdf` | One per open PDF: its fonts and glyphs can't change threads. At most two may be busy with a page nobody wants any more | Ends 5 s after its last page |
 | `bex.exe --pdf-helper`, a process | Windows' own PDF renderer, for pages that hayro can't draw and for large files on shares. Nothing else can stop it or limit its memory (1 GB). `main` begins with `bex_preview::pdf::serve_if_asked`, which turns the process into it | Ends 5 s after its last page, when nobody wants that page any more, after 30 s with one page, and with Bex |
 | `bex-drives`, `bex-storage-map` | Storage tab: which drives there are and hearing of new ones, and the last scan of a place on disk | For the request |
-| `bex-scan`, `bex-find` | Storage scan and search below a folder, up to `min(cores, 8)`; 8 on a server, 1 on a hard disk. Their priority is the lowest, so that the window stays quick | For the scan or the search |
+| `bex-scan` | Storage scan, up to `min(cores, 8)`; 8 on a server, 1 on a hard disk. Their priority is the lowest, so that the window stays quick | For the scan |
+| `bex-search` | Search below a folder. One walk per search, half as many readers as cores but 2 to 4, on a server 6 once nobody has typed for 0.3 s and up to 12 if it is slow to answer, and one thread per word that looks through the names. The names stay in memory, at most 96 MB per search and twice that while old names are compared with the disk, until a minute after the last letter (`bex-browser`, `search/walk.rs`) | The readers until everything is read, the word until it is complete |
 | `bex-s3-*` | Parts of an upload, reading ahead, copies, deletes, connecting, tidying up. Everything else runs on the caller's thread | For the request |
 | `bex-term`, `-read`, `-write`, `-find` | Terminal: start and wait for the shell, its output, what is typed, searching | For the session or the search |
 | `bex-shells`, `bex-programs`, `bex-term-end`, `bex-link` | Terminal tab: which shells there are, what runs in one before it is closed, ending it, opening a link | For the request |

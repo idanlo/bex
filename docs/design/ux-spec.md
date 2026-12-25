@@ -24,6 +24,17 @@ From top to bottom: tab strip with caption buttons, navigation row (Back, Forwar
 - A window opens where the last one closed, with the same size and maximized state. If that screen is gone, it opens centered on the main one.
 - The window title, seen in the taskbar and Alt+Tab, is the tab title followed by " - Bex".
 
+### Until the window can be drawn
+
+Windows and the graphics driver need a moment before Bex can draw, and much longer after the PC was switched on. Until then the empty window is there: the frame, the strip for the tabs, and the plain surfaces of the panes, with nothing on them.
+
+- It stands where the real window will be: the same place, size, monitor and maximized state, light or dark, with the plain grey that Windows shows for the first moment of Mica, or the plain colour without it. The person sees one window that fills.
+- It has no button on the taskbar and is not in Alt+Tab, and nothing in it answers. A click anywhere in it brings Bex to the front: the real window then has the keyboard as soon as it is there.
+- Windows lets the real window come to the front unless the person has pressed a key or clicked elsewhere since the start. The program they are in then keeps the keyboard, and the real window opens exactly where the empty one stood: above the programs that this covered, below one that was brought forward since.
+- The window doesn't grow or fade in when Bex starts. It is there at once, and what is in it comes in one step.
+- It doesn't come when the start is handed to a Bex that runs already, for a window that opens minimized or maximized by its shortcut, with a contrast theme, or when the place of last time can't be read. The window then opens as Windows opens any other.
+- It goes when the real window is shown, before the message that [no window can be opened](#when-no-window-can-be-opened), and after 10 seconds. A start that takes longer shows a moment without a window.
+
 ### Response times
 
 | Action | Budget |
@@ -105,7 +116,7 @@ These are targets for the build, not measurements.
 | Tab, Shift+Tab while renaming | Saves and renames the next or previous item | Known |
 | Delete, Ctrl+D | Moves to the Recycle Bin | MS |
 | Shift+Delete | Deletes permanently, after asking | MS |
-| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste | MS |
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste. A picture or text is pasted as a new file (section 13) | MS |
 | Ctrl+Shift+C | Copies the full paths, quoted, one per line | Known |
 | Ctrl+Z, Ctrl+Y | Undo and redo the last file operation | MS |
 | Ctrl+Shift+N | New folder, ready to be named | MS |
@@ -143,7 +154,7 @@ Esc does the first of these that applies, and only that one:
 4. Closes the palette, Quick Look, or a dialog
 5. Leaves address editing, restoring the path
 6. Clears the search and goes back to the folder with the earlier selection
-7. Stops a folder that is still loading or a search that is still running
+7. Stops a folder that is still loading, a list from memory whose waiting bar shows ([section 5](#changing-folder)), or a search that is still running
 8. Cancels a cut, so the icons return to normal
 
 It never clears the selection, cancels a file operation or closes a tab. In the card of the first start it only goes back to the list.
@@ -188,7 +199,7 @@ Three separate things: the **selection** (any number of items), the **focus** (o
 - The anchor and the selection follow the items, not their positions. Sorting, grouping, a new file appearing or a refresh keep both. If the anchor disappears, the focused item takes over.
 - If a selected item is deleted by someone else, it leaves the selection quietly.
 - After a delete, the item that took the place of the first deleted one gets focus and selection. After deleting the last item, the one before it does.
-- A new folder starts with the first item focused but not selected, and no ring. The first Down selects it. Going back or up restores what was selected.
+- A new folder starts with the first item focused but not selected, and no ring. The first Down selects it. Going back or up restores what was selected, except what has another name by now.
 - The focus ring shows only after keyboard input, and disappears with the next mouse press.
 - When the list loses focus or the window is inactive, the selection turns neutral. It is never hidden.
 
@@ -252,8 +263,21 @@ A drag starts after 4 px (the system drag distance) from an icon, a name, or any
 1. The tab title, address and selection in the navigation pane change on the next frame.
 2. The old list stays for up to 100 ms, because most folders are ready by then. After that it is cleared.
 3. Rows appear in blocks as they are read. The first block fills the screen. Order is final once reading ends, and before that new rows go in where they belong without moving what is under the pointer more than once a second.
-4. Icons start as the generic one for the type and are replaced when the shell answers. Row height never changes.
-5. Pressing Back at any time cancels the load.
+4. Icons start as the generic one for the type and are replaced when the shell answers. A file never shows the icon of a folder. Row height never changes. On a network drive, the icons that programs, shortcuts and the like have of their own are fetched once their rows have stayed in view for 200 ms, from the top down, and drawn several at a time.
+5. The Type column has Windows' name for a type from the first moment. Only a type that nobody has seen since Bex started says "PDF File" until Windows has answered. When another program takes over a type, open folders follow.
+6. Pressing Back at any time cancels the load.
+
+**Folders the tab has been in** show at once, with what was selected and where the list was scrolled to, on Back, Forward, Up and any other way that leads there. That is the list as it was. The folder is read again behind it, and what has changed since then goes in, out or to its new place without moving the first visible row.
+
+- Up to 8 folders of one tab are kept, up to 200,000 items in one tab and 400,000 in all tabs. The one that was left first goes first, and all of them go with the tab. Folders in S3, folders that are empty or were not read to their end, and larger ones are read from the start, as when they are opened for the first time.
+- What was on a USB stick, a disc or a share with a letter is forgotten when Windows says that a drive has come, gone or changed.
+- Until the folder has been read, what is done works on the names in the list, and a file that is gone by then fails as any file that has just been deleted. An item that turns out to have another name leaves the selection. An edit of a name ends when its item is gone.
+- Delete and Shift+Delete wait until the folder has been read, because another file can have the name by now. On a disk nobody notices. If everything that was selected is as the person saw it, Delete goes on as always. If something is gone, has another name, or has another size or date, the question of section 13 comes for what is still selected, with what is there now, also where the setting says that the Recycle Bin needs none. The same for a Delete in the first second after such a change. If nothing is selected any more, nothing happens. Selecting something else, or leaving the folder, takes the Delete back. A drag starts only once the folder has been read, too. Cut works at once and on the names: whatever has the name when it is pasted is moved as a whole, and Undo brings it back.
+- Who scrolls the list before the folder has been read stays where they are.
+- When reading takes longer than 300 ms, as on a slow server, the waiting bar moves over the list. After 5 seconds the status bar says "26 items, still waiting for \\files01…". When it fails, the message of section 20 takes the place of the rows, as for a folder that disappears while it is open.
+- Once the waiting bar shows, Esc stops the reading. The rows stay as they were, the bar and the "still waiting" go, and a Delete that waited is taken back. Such a list is still an old one: Delete, or the start of a drag, reads the folder again first, and so does F5. Before the bar shows there is nothing to stop, and Esc does the next thing on its list.
+
+**The selected folder is read ahead.** When one folder has been selected with a key or a click for 100 ms, Bex starts to read it, so that Enter finds the list ready. One at a time, and only an ordinary folder on the fixed disk that the person's own folders are on: not a link, not a folder of a cloud drive, nothing on a server, a USB stick or a second disk, which may be asleep. The list goes when something else is selected or when it has more than 200,000 items. When it is opened, it is compared with the folder once more, as one that was kept.
 
 History holds 100 entries per tab. Each has its selection and scroll position. Press and hold Back or Forward for 400 ms, or right-click it, for the list.
 
@@ -272,6 +296,7 @@ Up goes to the parent folder, from a drive to This PC, from This PC to Home. Hom
 - Suggestions come from the folders below what has been typed, then from history. They never overwrite the text. Down goes into the list, Tab takes the first suggestion, and `\` continues inside it.
 - Enter goes there. Ctrl+Enter opens a new tab. Esc or clicking elsewhere restores the breadcrumb.
 - Enter closes the suggestions at once. If finding the place takes longer than 300 ms, a thin moving bar below the field says that it goes on. Esc gives up.
+- The folder opens with the path as it was typed. Capitals that the disk writes in another way are corrected in the address, the tab and the history when the disk has said so. A path with a short Windows name in it (`C:\LONGFO~1\sub`, and `%TEMP%` on some PCs) is the exception: its real names are looked up first, and the folder opens under them.
 - Spaces and quotes around the text are ignored, and `/` counts as `\` in Windows paths.
 
 | Typed | Result |
@@ -298,6 +323,10 @@ Up goes to the parent folder, from a drive to This PC, from This PC to Home. Hom
 Placeholder: "Search Downloads". In S3 it is "Filter by prefix", in a terminal "Find in terminal", in settings "Find a setting".
 
 - Results start with the first letter, without pressing Enter. Matches in this folder come first, in the same frame. Matches in subfolders follow as they are found.
+- On a disk the folders below are read at once. On a network location Bex waits 150 ms first, once per search and not again at every letter.
+- **While letters are typed the list isn't emptied.** Of the rows that were there, those with the new text stay until the first new result is there or the search is over; the others go at once. Only if none of them has the new text, what was there stays for a tenth of a second at most, so that nothing blinks, and after that "Searching “names”…" stands in the middle until something is found.
+- Rows that only stay are there to be read, because they may be out of date. A click, a double click, the menu, a drag, Enter and Delete do nothing with them, nothing is selected, and the status bar doesn't count them. Down or Enter from the box waits for the first real result.
+- The names that were read are kept while the search is open, so that the next letter needs no new reading: at most 96 MB of them, about a million items, and for a minute after the last letter. Beyond that size the rest is read again for every word, and nothing is missing. When the last reading ended more than a second ago, or has been going on for more than three, the next letter shows what is known at once and everything is read again (until then up to twice 96 MB): "searching…" stands in the status bar, and what was made, changed, renamed or deleted since by anybody is put right by the time that goes away. Only a list that ends at 100,000 results isn't compared to its end. Letters that follow quickly are answered from names that can be up to about four seconds old, so a file that another program has made or deleted in that time can be missing from the finished list, or still be in it, until the next letter. After a change by Bex itself, the next letter reads everything again, and a search that is still running looks once more at the folders that were changed: a renamed result is there once, under its new name, and what an undo brings back is there again.
 - Matching is on names: every word must be in the name, in any order. `*` and `?` work as usual. `.pdf` finds an extension.
 - Results replace the list, in Details, with Name, Folder, Date modified, Type and Size. Matches are highlighted. Sort is by relevance (starts with, then contains) until a header is clicked.
 - The status bar says "214 results", and while running "214 results, searching…".
@@ -404,7 +433,7 @@ Enabled when:
 | New | A folder you can write to |
 | Cut, Delete | A selection you can change |
 | Copy, Share | A selection. Share needs files, not only folders |
-| Paste | Files on the clipboard and a folder you can write to |
+| Paste | Files on the clipboard and a folder you can write to. A picture or text will do where it can be pasted as a new file (section 13) |
 | Rename | One or more items |
 | Download | A selection in S3 |
 | Stop | A scan is running |
@@ -417,7 +446,7 @@ Enabled when:
 
 "Undo" names what it undoes: "Undo move", "Undo rename", "Undo delete".
 
-Tooltips on icon-only buttons give name and shortcut: "Rename (F2)". Buttons with labels have a tooltip only when a shortcut exists.
+Tooltips on icon-only buttons give name and shortcut: "Rename (F2)". Buttons with labels have a tooltip only when a shortcut exists. The first tooltip comes after the pointer has been on a control for 400 ms. While one shows, and for a second after it, the next control's tooltip is there at once.
 
 ## 10. List and views
 
@@ -456,7 +485,11 @@ The pane is open until the person closes it (Alt+P, the Preview button, Settings
 | An archive | Its list of files |
 | A `.tar.gz` (or `.tar.xz`, `.tar.bz2`, `.tar.zst`) that is large | Such a file has no list, so all before an entry has to be unpacked to find it. After 256 MB unpacked or 5 seconds it stops, and says "More than 1,234 files, 5 folders". On a network drive it stops after 16 MB read or 1 second (5 seconds if the file itself is no larger than 16 MB), in S3 after 16 MB read or 5 seconds. If nothing was found until then: "This file is too large to preview (4.20 GB)." with "Preview anyway", which goes on with the limits of this PC. A plain `.tar` has its headers read and the files skipped; on a network drive it stops after 16 MB read, too, and in S3 after 16 MB read or 5 seconds |
 | A single compressed file (`.log.gz`) | Its text, of a long one the first 4 MB up to the last whole line. Then "First 37,558 lines" is below, and the fact says "Lines: First 37,558". Where the last line is a long one, its first part stays, "Only the first part is shown." is below, and the fact says "Lines: More than 37,558" (nothing if there is only that line). If reading fails on the way, all that came before is shown, with "This file can't be read to the end." below. Zeros after the end of a `.gz` are no error. One that is no text is a list with its name, without a size if that isn't known |
+| A text of more than 16 MB, or any text on a network drive that is longer than 64 KB | Its first lines at once. Its lines are counted as far as somebody scrolls. Before that, the first 16 MB of a file on this PC are, and elsewhere as much as fills the view, up to 1 MB. Meanwhile the scroll bar is as long as the size of the file says, and the fact says "Lines: About 26,000,000", in two digits. If fewer than ten lines were found by then (a file with one very long line), there is no such fact yet, and the bar has room for 500 lines, so that one can go on to what comes after them. Scrolling, dragging the bar and End go anywhere. What lies between has to be read first: after 300 ms the line of progress at the top says that it goes on ("Loading the preview"). Scrolling back ends it. The bar then goes to where these lines are, and whoever went to the end stays at the end. Once all is counted, the fact is exact, and prose that is short enough is broken at the edge; until then it scrolls sideways. In S3 and inside an archive the bar goes about 4 MB beyond what was read, and further each time somebody gets there: End goes that far, and the next End further. Ctrl+A and Ctrl+C copy the whole text, up to 64 MB, counted or not |
+| A PowerPoint deck | Its slides, one below the other. A deck whose first slide has pictures comes together with that slide; a white sheet stands for it only if it takes longer than 80 ms to draw, or in Quick Look the first time that it is opened in a size. In Quick Look the large slide is drawn first, then the small ones beside it, from the top of those that can be seen |
 | A sheet of more than 100,000 rows | The first of them, and "First 100,000 rows" below |
+| A long sheet, while only its first rows are read | The rows that are there, at once. The rest is read as soon as somebody scrolls, or when the selection has rested for a second. Until then the scroll bar is as long as if the sheet had only the rows that were read, and while the rest is read it gets shorter. The column with the row numbers has its final width from the start: the file says how many rows the sheet has. Where it doesn't, or can't be right, the size of the sheet and the length of its first rows say about how many there are. The column never gets narrower, so it can have room for a digit more than it needs. If there are more rows than that, it gets wider once, when the last one is known, or before that if a longer number is on the screen |
+| A Word document with pictures | Its text first, with a grey box as large as each picture. The first two pictures come as soon as they are ready, the others a few times a second, in the order of the text. Nothing moves when they come |
 | A Word document with a table of more than 400,000 cells | The first rows of it, and "First 6,349 rows" below them, in the text. A row that holds more than a few pages of text has its cells cut, with "…" at the end |
 | A table in a Word, Markdown or RTF file | It fills the width of the text. Numbers, dates, invoice numbers and short words are never broken: the columns with long text give way. A table that is still too wide scrolls sideways (Shift+wheel, or the bar below it or at the bottom of the view) and starts at the right if it runs from right to left. A number at the edge of the view is shown as "####", as in a sheet |
 | A sheet or CSV file | A column is as wide as the widest cell of the rows seen so far, and up to 320 px while others need the room. It gets wider when rows with wider cells come into view, and what is at the start of the view stays where it is. A number or date that does not fit is shown as "####", never without its first or last digits, also where the edge of the view goes through its column; text ends with "…". Drag the line between two columns in the top row to resize, double-click it to fit |
@@ -466,12 +499,17 @@ The pane is open until the person closes it (Alt+P, the Preview button, Settings
 | A file it can't show | Large icon, and "No preview for .bak files." |
 | A Word, Excel or PowerPoint file, with "Preview Office files" off | "Office previews are turned off in Settings." |
 | A file over the limit | "This file is too large to preview (4.20 GB)." with "Preview anyway" |
+| What the limit is about ("Largest file to preview" in Settings) | What has to be read before there is something to see, not always the size of the file. There is one limit for this PC and for network drives, 128 MB unless Settings says something else: a network drive never previews by itself what this PC would ask about. In S3 it is 64 MB for a PowerPoint file and 8 MB for every other one, and never more than the limit of this PC; choosing 1 GB or no limit in Settings doesn't raise it. A file that is only in the cloud (OneDrive) has 8 MB too, a PowerPoint file as well, because opening it fetches all of it. A text, a table in a CSV file, a program and a video are read in parts and have no limit anywhere, nor has an archive, apart from what is said about a large `.tar.gz` above. A PowerPoint file on this PC or on a network drive has none either: only the list of its parts and the slides that are looked at are read, however many photos and videos there are in it. A Word file on this PC counts with its text, as it is packed in the file, and not with its pictures; everywhere else it counts with its whole size, because all its pictures would be fetched. Every other file counts with its whole size. The size in the sentence is always that of the file |
+| A PDF on a network drive that Windows can't open | One that needs a password asks for it at once, whatever its size, and nothing more of it is read; so it does when the password is wrong. For anything else (a file that was cut off while it was copied, which its last bytes tell, or one protected with the newest kind of encryption, which Windows' own reader doesn't know) Bex reads the whole file to try it itself: by itself up to 64 MB, and above that only after "This file is too large to preview (120 MB)." with "Preview anyway" |
 | A damaged file | "This file is damaged or not what its name says." |
 | A file that can't be read | "“long.csv” was moved or deleted." "You don't have permission to open this file." "This file is open in another program." "Can't reach this file. Check the network or VPN." "This file is archived and has to be restored before it can be read." (S3) For anything else "This file can't be read." What the system says about it is in the log and never in the pane |
 | One that takes too much | "This file took too long to open." or "This file is too large or complex to preview." |
 
 - While Down is held, what is quick to show is shown, and the rest waits for 80 ms of rest: the list always goes first. The old preview stays until the new one is ready, for a tenth of a second at most. After that the icon stands there, so that no content is seen under another file's name ([preview.md](../research/preview.md), section 8.3).
-- Leaving a file stops its loading and releases the file, so it can always be renamed or deleted.
+- **A photo that was passed** is the one exception. One that a held key left while it was being decoded may finish, if it is on a disk of this PC, and is shown if there is nothing else to show: large photos go by instead of an empty pane. The name in the header is always that of the selected file. The picture may be of a file that was passed at most half a second ago; it stays for a tenth of a second at most, and goes when the selection has rested for a tenth of a second. Then only the selected file is shown, and it never waits for a passed one. The facts below are empty until they are those of the picture or of the selected file. Going back to such a photo shows it at once.
+- **A PDF or presentation that was seen a moment ago** shows its first page, its facts and its number of pages at once, while it is opened again. Only two documents stay open; of the others the picture of the first page is kept, in memory only, as long as there is room for it among the other finished previews. It is not used when the size or the date of the file is another one, goes when the page can't be drawn any more, and not kept for files on a network drive, in S3 or in an archive, nor for a file that needed a password.
+- Leaving a file stops its loading and releases the file, so it can always be renamed or deleted. A passed photo that may finish gives way at once to anything that Bex does with it.
+- **A file that changes while it is shown** is shown as it is now, 0.2 s after the last change that the folder hears of. A file that never comes to rest, such as a log, is read again once a second, less often if reading it takes long, and not any more once it is quiet. What was there stays until the lines on the screen are read again, but for no more than 10 s, and a text stays at the line that was at the top, also for whoever is at its end: it doesn't run along with a log. If that line is gone, the end of the text is shown. A folder on a network drive may hear of a change late or never, and S3 says nothing: F5 or selecting the file again shows it then.
 - Media doesn't start by itself. Pages scroll, Ctrl+wheel zooms, Ctrl+0 fits.
 - Text can be selected and copied. Nothing can be edited.
 - Files that came from the internet are shown without running macros, scripts or remote content.
@@ -495,23 +533,24 @@ Order matters more than length: people find items by position. An item that can'
 
 | Target | Menu |
 | --- | --- |
-| **File** | [Cut, Copy, Rename, Share, Delete] — Open (Enter) · Quick Look (Space) · Open with ▸ — Compress to ▸ · Copy as path (Ctrl+Shift+C) · Properties (Alt+Enter) — Show more options (Shift+right-click) |
-| **Folder** | [Cut, Copy, Rename, Share, Delete] — Open (Enter) · Open in new tab (Ctrl+Enter) · Open in new window (Shift+Enter) — Pin to navigation pane · Open in terminal · Show in Storage — Compress to ▸ · Copy as path · Properties — Show more options |
+| **File** | [Cut, Copy, Rename, Share, Delete] — Open (Enter) · Quick Look (Space) · Open with ▸ — Compress to ▸ · Copy as path (Ctrl+Shift+C) · Copy network path · Properties (Alt+Enter) — Show more options (Shift+right-click) |
+| **Folder** | [Cut, Copy, Rename, Share, Delete] — Open (Enter) · Open in new tab (Ctrl+Enter) · Open in new window (Shift+Enter) — Pin to navigation pane · Open in terminal · Show in Storage — Compress to ▸ · Copy as path · Copy network path · Properties — Show more options |
 | **Archive** | As a file, with a group after Open with: Extract here · Extract to “name\” · Extract to… |
 | **Program** | As a file, with "Run as administrator" (Ctrl+Shift+Enter) after Open |
 | **Picture** | As a file, with "Set as desktop background" and "Rotate right" after Open with |
-| **Several items** | [Cut, Copy, Rename, Share, Delete] — Open — Extract here · Extract each to its own folder (all archives) — Compress to ▸ · Copy as path · Properties — Show more options |
+| **Several items** | [Cut, Copy, Rename, Share, Delete] — Open — Extract here · Extract each to its own folder (all archives) — Compress to ▸ · Copy as path · Copy network path · Properties — Show more options |
 | **Search result** | As its type, with "Open file location" after Open |
 | **Item in an archive** | [Copy] — Open · Quick Look — Extract to… · Properties |
 
-- Paste is in the row when the target is a folder and the clipboard has files.
+- Paste is in the row when the target is a folder and the clipboard has files, or a picture or text that can be pasted there as a new file (section 13).
 - "Open with" lists the apps Windows suggests, then "Choose another app". "Compress to" has "ZIP file", "7z file" and "TAR file".
 - "Show more options" opens Windows' own menu, including everything other programs added to it. It is slower, so it is never loaded before it is asked for.
+- "Copy network path" is there only for what is on a network drive with a letter. It copies `\\server\share\Projects\plan.docx` for `S:\Projects\plan.docx`, one per line and without the quotes of "Copy as path": it is made to be sent to a colleague, and File Explorer's address bar opens no path in quotes. The start is what the letter was mapped to, as Windows says it: a DFS path is followed no further. If Windows can't say, as when the drive was disconnected while the menu was open, the clipboard stays as it is and the status bar says for 8 seconds: "Nothing was copied: Windows doesn't say which network folder S: stands for."
 - Menus open within one frame. Nothing in them waits for another program.
 
 ### Empty space
 
-View ▸ · Sort by ▸ · Group by ▸ — Paste (Ctrl+V) · Undo move (Ctrl+Z) — New ▸ — Open in terminal (Ctrl+`) · Show in Storage · Copy as path — Properties (Alt+Enter) — Show more options
+View ▸ · Sort by ▸ · Group by ▸ — Paste (Ctrl+V) · Undo move (Ctrl+Z) — New ▸ — Open in terminal (Ctrl+`) · Show in Storage · Copy as path · Copy network path — Properties (Alt+Enter) — Show more options
 
 ### Elsewhere
 
@@ -527,8 +566,8 @@ View ▸ · Sort by ▸ · Group by ▸ — Paste (Ctrl+V) · Undo move (Ctrl+Z)
 
 Tabs are in [section 7](#7-tabs), navigation pane items in [section 8](#8-navigation-pane).
 
-**Working a menu.** Up and Down move and wrap, and pass greyed-out items by. Right or Enter opens a submenu, Left or Esc closes it and leaves the menu open. The first letter of an item chooses it, or moves between items with the same letter. A submenu opens after the pointer rests for 200 ms, or at once with a click. It stays open while the
-pointer crosses toward it. Clicking outside closes the menu, and that click does nothing else. A right-click outside closes it and opens the menu of what is there. In the list of a dropdown, F4 and Alt+Up or Alt+Down close it without changing the choice, as they open it.
+**Working a menu.** Up and Down move and wrap, and pass greyed-out items by. Right or Enter opens a submenu, Left or Esc closes it and leaves the menu open. The first letter of an item chooses it, or moves between items with the same letter. A submenu opens after the pointer is still on its item for 120 ms, or at once with a click. Moving along the item counts as still, moving down over it doesn't. It stays open while the
+pointer crosses toward it. A menu and a submenu are complete in their first frame and gone in the next, see the [design language](design-language.md#10-motion). A submenu whose items are looked up, such as "Open with", shows once they are there. Only when that takes more than 150 ms does it show "Loading…" first. Until it shows, keys do nothing but Left and Esc, which call it off. Clicking outside closes the menu, and that click does nothing else. A right-click outside closes it and opens the menu of what is there. In the list of a dropdown, F4 and Alt+Up or Alt+Down close it without changing the choice, as they open it.
 
 ## 13. File operations
 
@@ -565,6 +604,13 @@ The taskbar button shows the combined progress, red when something failed, yello
 Closing the last window while something runs asks: "2 operations are still running. If you cancel them, what is done so far stays as it is." with "Finish, then close", "Cancel them and close" and "Keep Bex open". After the first one the status bar says "Bex closes when this is done." with "Keep Bex open", and the flyout opens. If one of them fails, Bex stays open.
 
 **When a question comes by itself.** Within 5 seconds of starting or answering the operation, its dialog opens. Later, and whenever the keyboard is in a text field or a terminal, only the flyout opens, without taking the keyboard. A key only answers a dialog that came by itself when the person can have seen it, because Enter and Space press "Continue", and what that replaces is gone. The dialog ignores keys in its first second, for half a second after every key that came too early, and for 3 seconds after a key it has no use for: a letter, an arrow, Ctrl+L. A Space after such a key is part of a text and starts those 3 seconds again. Esc, which decides nothing, only waits for the first two. The first key that counts, or a click in the dialog, ends all of this. The times are measured when a key arrives. After "Decide later" the operation asks nothing by itself any more until the person answers one of its questions.
+
+### Pasting a picture or text
+
+- With no files on the clipboard, Paste makes a file of the picture there, `Pasted picture.png`, or else of the text, `Pasted text.txt` (UTF-8, the text as it is). A picture keeps its transparency.
+- If the name is taken, the file gets a number, as with Keep both: `Pasted picture (2).png`. It is selected and its name is open for editing, like that of a new folder. Pasted into a folder in the list, it is only put there. Undo takes it away again, as "Undo new file".
+- Only in a folder on this PC or on a network drive. In S3, in an archive, on Home and in search results, Paste is for files alone.
+- What doesn't work is said like that of a new file, and nothing is left behind: "Couldn't create “Pasted picture.png”. There is more than 256 MB on the clipboard.", "The picture on the clipboard can't be read.", "It isn't on the clipboard any more." or "Another program is using the clipboard."
 
 ### Conflicts
 
@@ -876,7 +922,7 @@ A tab, opened with "Settings" in See more or the palette. Every change applies a
 | | Open folders from other apps in Bex | Off | "File Explorer stays available in Start." |
 | | Open Bex with Win+E | Off | Off: "Also the File Explorer button on the taskbar. On a company PC, ask IT first: security software may report it." On: "Also the File Explorer button on the taskbar, not the one in Start. Turn this off before you delete bex.exe, or Win+E stops working." Offered once by [the card at the first start](#the-card-at-the-first-start) |
 | Preview | Preview pane | On | |
-| | Largest file to preview | 100 MB · 20 MB · 1 GB · No limit | |
+| | Largest file to preview | 128 MB · 20 MB · 1 GB · No limit | |
 | | Preview Office files | On | |
 | S3 locations | A certificate Windows doesn't know | Remember it the first time, and stop if it changes · Ask me first · Refuse | For the one that is chosen: "Bex connects and tells you once. Nobody has checked that certificate, but a different one later is refused, unless the same authority renewed it." · "Bex connects to a new server after you have looked at its certificate and trusted it. What it remembered before still counts." · "Bex connects only if Windows accepts the certificate, or a file you chose for the location does. What was trusted before doesn't count." |
 | | Fetch a missing issuer certificate | On | On: "If a server leaves it out, Bex asks for it over http at the address in the server's own certificate, once for each certificate." Off: "Nothing is fetched until you press the button for it." |
@@ -888,6 +934,8 @@ A tab, opened with "Settings" in See more or the palette. Every change applies a
 | | Open-source software in Bex | "Open-source licences" opens the text in the program for text files | |
 
 A box with choices is as wide as its longest one, and at least 176. If that leaves less than 320 for the name and the sentence, the box goes below them. So no choice is ever cut off while there is room.
+
+"Copy diagnostic info" names the version of Bex and of Windows, the size of the window, the background, the graphics card, and what the pins and bookmarks need. It names no person, folder or file. One line says whether a screen reader or any other program has asked an open window of Bex for its elements, because drawing costs clearly more from then on: "Accessibility asked for by another program", "Accessibility not asked for", or "Accessibility off for this run" where a test switched it off.
 
 "File name extensions" is on, unlike in Windows, because hiding them helps malware look like documents.
 
@@ -1011,6 +1059,7 @@ Left: counts. Right: operations, place, view buttons.
 | Terminal | "Windows PowerShell" and "128 × 41" |
 | Storage | "403 GB in 1,284,906 files" |
 | Just finished | "Moved 12 items" and "Undo" for 8 seconds |
+| The network path can't be copied | "Nothing was copied: Windows doesn't say which network folder S: stands for." for 8 seconds |
 | "Not now" on the card of the first start | "You can open Bex with Win+E later: Settings, Startup." for 8 seconds |
 
 Right: "2 operations" with a meter, or "1 operation needs an answer" (opens the flyout), then "71.4 GB free of 476 GB" (opens Storage), or the endpoint for S3, then buttons for Details and Large icons. "1 item" is singular.
@@ -1021,10 +1070,11 @@ Messages sit in the middle of the list, 14 / 20: one sentence in primary text, a
 
 | Case | Text | Buttons |
 | --- | --- | --- |
-| Loading over 300 ms | The waiting bar under the header. No text and no placeholder rows | |
+| Loading over 300 ms | The waiting bar under the header. No text and no placeholder rows. A list from before stays below it (section 5) | |
 | Loading over 5 seconds | "Still waiting for \\files01…" | Stop |
 | Empty folder | "This folder is empty." | |
 | Only hidden items | "This folder has 3 hidden items." | Show hidden items |
+| Searching, and nothing found so far | "Searching “names”…", from the moment the earlier rows have gone. After 5 seconds "Still searching “names”…" | Stop, after 5 seconds |
 | No search results | "No items match “rackk”." | Search this PC |
 | Filter hides everything | "No files over 1 GB." | Show all files |
 | Folder is gone | "“invoices-2026” isn't here any more. It may have been moved, renamed or deleted." | Go to Downloads, Try again |
@@ -1160,9 +1210,10 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | **Menus** | | | |
 | `menu` | "Context menu", or the button's name | `Menu` | Menu |
 | `menu.open`, `menu.quicklook`, `menu.extracthere`, … | The item's text | `MenuItem` | MenuItem |
+| `menu.copynetworkpath` | "Copy network path" | `MenuItem` | MenuItem |
 | `menu.fileexplorer` | "Open in File Explorer" | `MenuItem` | MenuItem |
 | `menu.sub` | The name of the item it belongs to | `Menu` | Menu |
-| `menu.loading`, `menu.empty` | "Loading…", "Nothing here", in a submenu that looks its items up | `MenuItem`, disabled | MenuItem |
+| `menu.loading`, `menu.empty` | "Loading…" after 150 ms, "Nothing here", in a submenu that looks its items up | `MenuItem`, disabled | MenuItem |
 | `menu.history:0` and on | A place Back or Forward leads to, counted from the oldest | `MenuItem` | MenuItem |
 | Checkable items | The item's text | `MenuItemCheckBox`, `MenuItemRadio` | CheckBox, RadioButton |
 | `menu`, `menu.choice:0` and on, in the list of a dropdown | The dropdown's name, the choice | `ListBox`, `ListBoxOption` | List, ListItem |

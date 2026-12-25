@@ -405,6 +405,12 @@ mod tests {
             self.wait(0);
         }
 
+        /// Whether the one that shows came with an animation.
+        fn fades(&mut self) -> bool {
+            self.cx
+                .update(|window, cx| TooltipLayer::of(window, cx).read(cx).animated)
+        }
+
         fn shown(&mut self) -> Option<String> {
             self.cx.update(|window, cx| {
                 let layer = TooltipLayer::of(window, cx).read(cx);
@@ -418,12 +424,17 @@ mod tests {
     fn the_first_waits_and_the_next_does_not(cx: &mut TestAppContext) {
         let mut f = Fixture::new(cx);
         f.point_at(20.);
-        f.wait(490);
+        f.wait(390);
         assert_eq!(f.shown(), None);
         f.wait(20);
         assert_eq!(f.shown().as_deref(), Some("one"));
+        assert!(f.fades(), "nobody knew that it would come");
         f.point_at(60.);
         assert_eq!(f.shown().as_deref(), Some("two"));
+        assert!(!f.fades(), "it is there in the next frame");
+        f.point_at(20.);
+        assert_eq!(f.shown().as_deref(), Some("one"));
+        assert!(!f.fades());
         f.point_at(200.);
         assert_eq!(f.shown(), None);
         f.wait(900);

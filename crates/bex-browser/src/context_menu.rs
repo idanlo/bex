@@ -227,7 +227,7 @@ impl FilesTab {
 
     /// Makes a file of a type from the "New" menu, and starts editing its name.
     pub(crate) fn new_file(&mut self, item: &NewItem, window: &mut Window, cx: &mut Context<Self>) {
-        use bex_ops::{JobKind, OnConflict, Request};
+        use bex_ops::{OnConflict, Request};
         let Some(folder) = self.writable().cloned() else {
             return;
         };
@@ -239,10 +239,8 @@ impl FilesTab {
             }
             content => content.clone(),
         };
-        let services = &Shared::of(cx).services;
-        let backends = services.backends.clone();
-        let into = folder.clone();
-        let make = move |job: &bex_ops::External| {
+        let called = name.clone();
+        let read = move || {
             let bytes = match content {
                 NewContent::Bytes(bytes) => bytes,
                 NewContent::CopyOf(file) => {
@@ -250,14 +248,45 @@ impl FilesTab {
                 }
                 NewContent::Empty => Vec::new(),
             };
-            let at = write_new(&into, &name, &bytes)?;
+            Ok((name, bytes))
+        };
+        self.make_file(folder, &called, read, window, cx);
+    }
+
+    /// Makes a file with the name and the content that `read` gives, and starts editing its name. `read` may block, and
+    /// until it is done the file is spoken of as `called`.
+    pub(crate) fn make_file(
+        &mut self,
+        folder: Location,
+        called: &bex_core::Name,
+        read: impl FnOnce() -> bex_core::error::Result<(bex_core::Name, Vec<u8>)> + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use bex_ops::JobKind;
+        let services = &Shared::of(cx).services;
+        let backends = services.backends.clone();
+        let into = folder.clone();
+        let item = folder.child(called, Kind::File).unwrap_or(folder.clone());
+        let make = move |job: &bex_ops::External| {
+            let (name, bytes) = read()?;
+            job.ctl().checkpoint()?; // it may have been cancelled meanwhile
+            let at = match write_new(&into, &name, &bytes) {
+                Err(error) if error.kind() == bex_core::ErrorKind::AccessDenied => {
+                    job.problem(&into, error); // it is the folder that nobody may change
+                    return Ok(());
+                }
+                at => at?,
+            };
             let entry = backends.for_location(&at)?.stat(&at)?;
             job.made(&at, &entry);
+            job.ctl().stats.add_total(1, 0);
+            job.ctl().stats.add_items(1);
             Ok(())
         };
         let job = services
             .ops
-            .run(JobKind::NewFile, vec![folder.clone()], Some(folder), make);
+            .run(JobKind::NewFile, vec![item], Some(folder), make);
         self.follow(job, Then::Edit, window, cx);
     }
 }
@@ -297,7 +326,11 @@ fn write_new(
         };
         match std::fs::File::create_new(path.to_path_buf()) {
             Ok(mut file) => {
-                file.write_all(bytes).map_err(bex_core::Error::from)?;
+                if let Err(error) = file.write_all(bytes) {
+                    drop(file);
+                    std::fs::remove_file(path.to_path_buf()).ok(); // no half file, as when the disk is full
+                    return Err(error.into());
+                }
                 return Ok(Location::Local(path));
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -404,7 +437,7 @@ fn item_menu(
         );
         let into = single.filter(|item| item.entry.kind.is_container());
         if let Some(folder) = into
-            && Shared::of(cx).clipboard.read(cx).has_files()
+            && tab.read(cx).can_paste(&folder.location, cx)
         {
             let (tab, folder) = (tab.downgrade(), folder.location.clone());
             let paste = MenuItem::new("paste", "Paste")
@@ -482,6 +515,7 @@ fn item_menu(
             &[
                 "files.compress",
                 "files.copy_path",
+                "files.copy_network_path",
                 "files.properties",
                 "-",
                 "files.more_options",
@@ -606,6 +640,7 @@ fn empty_space_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
             "terminal.open_here",
             "storage.show",
             "files.copy_path",
+            "files.copy_network_path",
             "-",
             "files.properties",
             "-",

@@ -15,11 +15,13 @@ use bex_core::{
 use bex_platform::Thumbnails;
 use parking_lot::Mutex;
 
+mod passed;
 mod trouble;
 
 use super::*;
 use crate::{
     api::{Content, PagedDoc, Provider, Reach, Request},
+    docs::noise,
     model::{TableDoc, TextDoc},
     registry,
     source::SourceReader,
@@ -55,6 +57,18 @@ impl Actor {
         let (end, may_end) = channel();
         self.gates.lock().push((name.to_owned(), begun, may_end));
         (has_begun, end)
+    }
+
+    fn wait_at(&self, name: &str) {
+        let gate = {
+            let mut gates = self.gates.lock();
+            let at = gates.iter().position(|(gate, ..)| gate == name);
+            at.map(|at| gates.remove(at))
+        };
+        if let Some((_, begun, may_end)) = gate {
+            let _ = begun.send(());
+            let _ = may_end.recv();
+        }
     }
 }
 
@@ -93,15 +107,7 @@ impl Provider for Shared {
             emit(Content::Image(bitmap(10, 10)));
             return Ok(());
         }
-        let gate = {
-            let mut gates = self.0.gates.lock();
-            let at = gates.iter().position(|(name, ..)| *name == *req.name);
-            at.map(|at| gates.remove(at))
-        };
-        if let Some((_, begun, may_end)) = gate {
-            let _ = begun.send(());
-            let _ = may_end.recv();
-        }
+        self.0.wait_at(&req.name);
         let is = |start| req.name.starts_with(start);
         if is("panic") {
             panic!("on purpose");
@@ -145,6 +151,7 @@ impl PagedDoc for Book {
     }
     fn render(&self, page: usize, px: (u16, u16), _: &Cancel) -> Result<Bitmap, Fail> {
         self.0.log.lock().push(format!("page {page} {}", px.0));
+        self.0.wait_at(&format!("page {page}"));
         if page == 3 {
             return Err(Fail::Damaged);
         }
@@ -985,6 +992,27 @@ fn lines_come_when_they_are_needed() {
     assert_eq!(stage.session.counters().started, started + 1);
 }
 
+/// Whoever goes to the end of a huge file and back again doesn't have the rest of it read for nothing.
+#[test]
+fn scrolling_back_ends_the_search() {
+    let mut stage = Stage::new();
+    let text: String = (0..100_000).map(|i| format!("line {i}\n")).collect();
+    let item = stage.file_with("a.txt", text.as_bytes());
+    stage.session.show_at(stage.now, item, Vec::new());
+    stage.settle();
+    stage.session.show_lines(90_000..90_050);
+    let cancel = stage.session.viewing.as_ref().unwrap().cancel.clone();
+    stage.session.show_lines(0..40);
+    assert!(cancel.is_cancelled() && stage.session.viewing.is_none());
+    // And it can be asked for once more.
+    stage.session.show_lines(90_000..90_050);
+    stage.settle();
+    let Some(Preview::Text(doc)) = stage.session.view().preview else {
+        panic!("no text")
+    };
+    assert!(doc.lines(90_000..90_001)[0].is_some());
+}
+
 #[test]
 fn a_file_that_was_replaced_is_loaded_anew() {
     use bex_platform::give_way::give_way;
@@ -1096,6 +1124,163 @@ fn every_sheet_has_its_rows() {
     assert_eq!(stage.session.counters().started, started + 1);
     look_at(&mut stage, 1, 0..40);
     assert_eq!(stage.session.counters().started, started + 1);
+}
+
+#[test]
+fn a_long_sheet_that_is_only_looked_at_is_not_read_to_its_end() {
+    let row = |i| format!(r#"<row r="{i}"><c r="A{i}"><v>{i}</v></c></row>"#);
+    let rows: String = (1..=5000).map(row).collect();
+    let file = crate::docs::sheet::tests::xlsx(&[("Trips", "", &rows)]);
+    let mut stage = Stage::new();
+    let item = stage.file_with("trips.xlsx", &file);
+    stage.session.show_at(stage.now, item, Vec::new());
+    stage.settle();
+    assert_eq!(stage.state(), State::Ready);
+    let known = |stage: &Stage| table(stage).sheets()[0].rows;
+    assert_eq!(known(&stage), 256);
+    // The window draws them, and somebody leaves again.
+    table(&stage).rows(0, 0..40);
+    stage.session.show_rows(0, 0..40);
+    stage.until("it has begun", |s| s.session.counters().started == 2);
+    let trips = table(&stage);
+    stage.show("a.bak");
+    stage.settle();
+    assert_eq!(trips.sheets()[0].rows, 256);
+}
+
+#[test]
+fn a_word_file_counts_with_its_text() {
+    let photo = noise(17 << 20);
+    let text = b"<w:document><w:body><w:p><w:r><w:t>Report</w:t></w:r></w:p></w:body></w:document>";
+    let file = crate::docs::pack(&[
+        ("word/document.xml", text),
+        ("word/media/image1.jpg", &photo),
+    ]);
+    // Larger than what waits for a longer rest, and than what is loaded unasked.
+    let mut stage = Stage::with(|env| env.rules.largest_local = 2 << 20);
+    let report = stage.file_with("report.docx", &file);
+    stage.session.show_at(stage.now, report.clone(), Vec::new());
+    stage.settle();
+    assert_eq!(stage.state(), State::Ready);
+    let blocks = |stage: &Stage| match stage.session.view_at(stage.now).preview {
+        Some(Preview::Blocks(blocks)) => blocks.len(),
+        _ => 0,
+    };
+    assert_eq!(blocks(&stage), 1);
+    let size = file.len() as u64;
+    let opened = |stage: &Stage| {
+        let task = &stage.session.current.as_ref().unwrap().task;
+        let opened = task.opened.get().unwrap();
+        (opened.cost, opened.source.held_bytes())
+    };
+    assert!(size > 16 << 20);
+    assert_eq!(opened(&stage), (Cost::Slow, 0), "nothing of it is kept");
+
+    // It is loaded ahead, too.
+    let mut stage = Stage::new();
+    let (letter, report) = (stage.file("a.bak"), stage.file_with("report.docx", &file));
+    stage
+        .session
+        .show_at(stage.now, letter, vec![report.clone()]);
+    stage.settle();
+    stage.pass(ms(500));
+    stage.settle();
+    assert_eq!(stage.session.counters().ahead, 1);
+    let started = stage.session.counters().started;
+    stage.session.show_at(stage.now, report, Vec::new());
+    assert_eq!((blocks(&stage), stage.state()), (1, State::Ready));
+    assert_eq!(stage.session.counters().started, started);
+
+    // One whose text is what is large is still asked about, with the size of the file.
+    let mut stage = Stage::with(|env| env.rules.largest_local = 10);
+    let report = stage.file_with("report.docx", &file);
+    stage.session.show_at(stage.now, report, Vec::new());
+    stage.settle();
+    assert_eq!(stage.reason(), Some(CardReason::TooLarge(size)));
+}
+
+/// A session over files that are on a network drive.
+fn on_a_share() -> Stage {
+    Stage::with(|env| {
+        let share = MemBackend::new();
+        share.set_caps(Caps {
+            remote: true,
+            ..Caps::default()
+        });
+        let share: Arc<dyn Backend> = Arc::new(share);
+        env.backends
+            .register(Scheme::Local, move |_, _| Ok(share.clone()));
+    })
+}
+
+/// A Word file of 17 MB, nearly all of it a photo.
+fn report() -> Vec<u8> {
+    let text = b"<w:document><w:body><w:p><w:r><w:t>Report</w:t></w:r></w:p></w:body></w:document>";
+    crate::docs::pack(&[
+        ("word/document.xml", text),
+        ("word/media/image1.jpg", &noise(17 << 20)),
+    ])
+}
+
+/// What the current item costs, and how much of its file has been read and kept.
+fn opened_far(stage: &Stage) -> (Cost, usize) {
+    let task = &stage.session.current.as_ref().unwrap().task;
+    let opened = task.opened.get().unwrap();
+    assert_eq!(opened.source.reach(), Reach::Share);
+    (opened.cost, opened.source.held_bytes())
+}
+
+#[test]
+fn a_word_file_on_a_share_that_is_passed_is_not_read() {
+    let mut stage = on_a_share();
+    let report = stage.file_with("report.docx", &report());
+    stage.show("a.bak");
+    stage.settle();
+    stage.pass(ms(50));
+    stage.session.show_at(stage.now, report, Vec::new());
+    stage.settle();
+    assert_eq!(
+        opened_far(&stage),
+        (Cost::Slow, 4096),
+        "only its first bytes"
+    );
+    // The selection rests: now it is read, without the longer wait for heavy files.
+    stage.pass(ms(81));
+    stage.settle();
+    assert_eq!(stage.state(), State::Ready);
+    let view = stage.session.view_at(stage.now);
+    assert!(matches!(view.preview, Some(Preview::Blocks(blocks)) if blocks.len() == 1));
+}
+
+#[test]
+fn what_loading_ahead_left_alone_is_not_loaded_in_full_while_a_key_is_held() {
+    let mut stage = on_a_share();
+    let report = stage.file_with("report.docx", &report());
+    stage.show("a.bak");
+    stage.settle();
+    stage.pass(ms(33));
+    let (b, c) = (stage.file("b.bak"), stage.file("c.bak"));
+    // The one after the next is loaded ahead, which on a share comes to nothing.
+    stage.session.show_at(stage.now, b, vec![c, report.clone()]);
+    let start = Instant::now();
+    while !stage.session.ahead_worker.is_idle() {
+        assert!(start.elapsed() < WAIT);
+        thread::sleep(ms(1));
+    }
+    assert!(stage.session.ahead.is_some());
+    // It is selected before anybody has heard of that.
+    stage.now += ms(33);
+    stage.session.show_at(stage.now, report, Vec::new());
+    assert_eq!(stage.session.counters().from_ahead, 1);
+    stage.settle();
+    assert_eq!(
+        opened_far(&stage),
+        (Cost::Slow, 4096),
+        "only its first bytes"
+    );
+    stage.pass(ms(81));
+    stage.settle();
+    assert_eq!(stage.state(), State::Ready);
 }
 
 #[test]

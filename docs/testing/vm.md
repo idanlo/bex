@@ -16,7 +16,7 @@ Everything below was run on 2026-12-23 unless it says otherwise.
 | VM id | Whatever `tools/vm/lane acquire` printed (pass it as `vm` to every tool) |
 | Hardware | 4 vCPU, 6 GB, 1440x900 at 100% and 120 Hz, "VMPal VirtIO GPU 3D" (Direct3D feature level 12_1) |
 | `Z:\bex-out\<stage>\` | What `tools/build-win` staged on the Mac (`~/.cache/bex/out/<stage>/`), read-only |
-| `Z:\bex\tools\vm\run.ps1` | Starts a staged build: copies it to `C:\dev\run\<stage>`, empty data folder, launches it. Without the card of the first start, unless `-Offer` is given, and without the message box of a Bex that can't open its window, unless `-Box` is |
+| `Z:\bex\tools\vm\run.ps1` | Starts a staged build: copies it to `C:\dev\run\<stage>`, empty data folder, launches it. Without the card of the first start, unless `-Offer` is given, and without the message box of a Bex that can't open its window, unless `-Box` is. `-NoA11y` for measuring speed ([Two speeds](#two-speeds)) |
 | `C:\dev\launch.ps1` | What `run.ps1` uses to start a GUI app on the desktop (below) |
 | `Z:\bex`, `Z:\bex-seed` | The Mac repo and test data, read-only |
 | `Z:\Agent` | Read-write scratch shared with the Mac, 1 GB at most, one per VM |
@@ -138,13 +138,38 @@ only the rows it has rendered. `.accessibility_id("...")` sets the UIA Automatio
 
 - **Read a freshly started app twice.** The first read is what turns GPUI's accessibility on, and returns only the
   title bar; the elements are there from the next frame.
-- **Never read an app you are about to measure.** On Windows, GPUI keeps accessibility on until the process exits, and
-  then builds the tree on every frame: scrolling cost 63% of a core instead of 42% (debug build). `vmpal_act` reads
-  the tree by default too; pass `"observe": "none"`. To measure, start a fresh process.
+- **Never read an app you are about to measure**, see [Two speeds](#two-speeds) below. `vmpal_act` reads the tree by
+  default too; pass `"observe": "none"`. To measure, start a fresh process.
 - **Measure idle CPU with `run.ps1 -NoFocus`.** VMPal's own tools ask the focused window for its elements from time to
   time, also when nobody calls `vmpal_tree`. That turns accessibility on, and the CPU time it costs looks like Bex's:
   about 100 ms in a minute. `tools/vm/idle-threads.ps1 -Id <process id>` counts per thread and tells it apart.
 - `vmpal_tree` lists the focused window's elements. For another window, pass its `id` from the list as `window`.
+
+### Two speeds
+
+Bex has two speeds, and every number has to say which of them it is about.
+
+| State | How it comes about | What it costs |
+| --- | --- | --- |
+| **Not asked** | No program has asked the window for its elements. `run.ps1 -NoA11y` (`BEX_NO_A11Y=1`) makes sure of it: no program can | Views that didn't change are used again from the last picture |
+| **Asked** | Any program asked once: `vmpal_tree`, `vmpal_act` without `"observe": "none"`, VMPal's own look at the window in front every few seconds, Narrator. It holds until that window closes, also when the program is long gone | Everything is drawn anew for each picture, and the tree is built with it: the main thread works 1.9 to 3 times as long (wheel 5.3 against 12.9 ms, a held arrow 6.1 against 13.5, on 2026-12-25) |
+
+- **Measure speed with `-NoA11y`**, and say "accessibility off" with the number. Because VMPal looks by itself, a Bex that
+  is in front is in the slow state after about two seconds without the switch, whatever you did or didn't call.
+- Some parts of Windows ask as well: the on-screen keyboard, Magnifier, Voice Access, and the touch keyboard's process
+  (`TabTip.exe`), which asks every new window for as long as it runs, also without a keyboard on the screen. The emoji
+  panel, clipboard history, Snap layouts and the search of Start did not seem to (Windows 11 24H2, 2026-12-25). That is
+  judged by the rhythm of the requests, because a window can seldom learn who asked: in ten minutes of plain use 440 of
+  455 requests had no name, but all came in groups of five about every 5.6 seconds, which is VMPal Tools. `TabTip.exe` did
+  not run by itself in that VM.
+- To measure the slow state, start without the switch and call `vmpal_tree` once before the first key.
+- Compare two builds in the same state only. A build from before the switch (0.1.5 and older) ignores it. Then compare
+  both in the slow state, or say that the older one was probably asked.
+- Settings, About, "Copy diagnostic info" says which state it is: "Accessibility not asked for", "Accessibility asked for by
+  another program", or "Accessibility off for this run".
+- With the switch nothing in the window can be found by name, and no screen reader works. It is not for people. So Bex obeys
+  it only together with `BEX_DATA_DIR`, which `run.ps1` always sets: a `BEX_NO_A11Y` that was set for a whole PC by mistake
+  silences nobody. The log says when it was not obeyed.
 
 `vmpal_screenshot` with `"maxWidth": 1440` gives real pixels. The default of 1280 scales the picture **and the
 coordinates of every other tool** until the next screenshot. `region` zooms in; use `"format": "png"` to judge text.

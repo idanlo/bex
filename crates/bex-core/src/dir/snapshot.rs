@@ -35,6 +35,8 @@ pub struct Snapshot {
     pub(super) total: usize,
     pub(super) hidden: usize,
     pub(super) sequence: u64,
+    /// The last listing whose end is in here.
+    pub(super) ended: u64,
     pub(super) content: u64,
     pub(super) timing: Timing,
 }
@@ -159,6 +161,7 @@ impl Snapshot {
             total: 0,
             hidden: 0,
             sequence: self.sequence,
+            ended: self.ended,
             content: self.content,
             timing: self.timing,
         }

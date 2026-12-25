@@ -259,7 +259,14 @@ fn grid(
     let skipped = u64::from(!is_sheet);
     let digit = list_text_width(&"0".into(), &theme.fonts, window) * zoom;
     let numbers = if is_sheet {
-        let digits = sheet.rows.max(1).ilog10() as f32 + 1.;
+        // As wide as the last row needs it, also before that row has been read: otherwise the sheet would move aside two or
+        // three times meanwhile.
+        let on_screen = match sheet.complete {
+            true => 0,
+            false => (stage.table.rows.top() + stage.table.rows.rows_visible()).ceil() as u64 + 1,
+        };
+        let highest = sheet.highest.max(on_screen.min(sheet.rows));
+        let digits = highest.max(1).ilog10() as f32 + 1.;
         (px(digits.max(2.) * 7. * text_scale) + CELL_PADDING * 2.).round()
     } else {
         px(0.)

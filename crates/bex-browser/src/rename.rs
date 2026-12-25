@@ -83,7 +83,6 @@ pub(crate) struct Renaming {
 }
 
 impl Renaming {
-    #[cfg(test)]
     pub fn is_busy(&self) -> bool {
         self.busy
     }
@@ -579,7 +578,13 @@ impl FilesTab {
             return;
         };
         let items = renaming.all().cloned().collect();
-        let (request, _) = renaming.request(&name);
+        let (request, names) = renaming.request(&name);
+        if let Some(listing) = &mut self.listing
+            && listing.check.is_old()
+        {
+            let new = names.into_iter().map(|(_, new)| new);
+            listing.given_names.extend(new);
+        }
         self.start(request, Then::Renamed(items, name), window, cx);
     }
 

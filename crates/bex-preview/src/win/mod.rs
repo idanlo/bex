@@ -11,7 +11,8 @@ use std::sync::OnceLock;
 use windows::Win32::System::{
     Com::CoIncrementMTAUsage,
     Threading::{
-        GetCurrentThread, SetThreadPriority, SetThreadPriorityBoost, THREAD_PRIORITY_LOWEST,
+        GetCurrentThread, GetThreadPriority, SetThreadPriority, SetThreadPriorityBoost,
+        THREAD_PRIORITY_LOWEST,
     },
 };
 
@@ -49,4 +50,10 @@ pub fn lower_priority() {
     if let Err(e) = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) } {
         log::debug!("can't lower the priority: {e}");
     }
+}
+
+/// Whether the calling thread is behind the others. Those that it starts are not, unless they are told.
+pub fn has_low_priority() -> bool {
+    // SAFETY: a handle that always means this thread.
+    unsafe { GetThreadPriority(GetCurrentThread()) == THREAD_PRIORITY_LOWEST.0 }
 }

@@ -116,6 +116,8 @@ fn tell(reason: String) {
             begin.send(()).ok();
             log::error!("no window: {reason}");
             logger::flush();
+            // The box would open behind it.
+            crate::early_window::close();
             if !can_ask() {
                 return;
             }

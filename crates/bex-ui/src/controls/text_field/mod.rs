@@ -30,6 +30,17 @@ use letters::Letters;
 /// The caret stops blinking after this long without input, so that a window left alone draws nothing.
 const BLINK_FOR: Duration = Duration::from_secs(5);
 
+/// The longest text a field takes from the person, in the units Windows counts in. No path in Windows is longer.
+///
+/// The main thread lays the whole text out, and with Hebrew in it twice the text takes about four times as long: a
+/// document that is pasted by mistake must not stop the window.
+const LONGEST: usize = 32_767;
+
+/// The same for a name in a list, which is where a second Ctrl+V puts a document that the first one made a file of.
+/// Hebrew with a symbol at every other word takes a second at [`LONGEST`]. No file system has names of this length, so
+/// what is cut is still refused as too long and never becomes a name.
+const LONGEST_NAME: usize = 2_048;
+
 /// The key context of every text field. Bindings of lists and trees exclude it, so that letters, Delete, Space and
 /// Ctrl+A belong to the text while a name is being edited inside them.
 const KEY_CONTEXT: &str = "TextField";
@@ -442,9 +453,19 @@ impl TextField {
         if self.disabled {
             return;
         }
+        // What doesn't fit is left out without a word, as in the fields of Windows.
+        let replaced = self.text().get(range.clone()).map_or(0, utf16_len);
+        let others = utf16_len(self.text()).saturating_sub(replaced);
+        let had_text = !new.is_empty();
+        let longest = if self.look == FieldLook::Rename {
+            LONGEST_NAME
+        } else {
+            LONGEST
+        };
+        let new = beginning(new, longest.saturating_sub(others));
         let allowed = self.allowed(new);
-        // Only what is refused was typed: the selection stays, as if the key had not been pressed.
-        let nothing_left = allowed.is_empty() && !new.is_empty();
+        // Only what is refused was typed, or the field is full: the selection stays, as if the key had not been pressed.
+        let nothing_left = allowed.is_empty() && had_text;
         let refused = allowed.len() < new.len();
         if !nothing_left && self.buffer.replace(range, &allowed, edit) {
             cx.emit(TextFieldEvent::Changed);
@@ -778,11 +799,47 @@ impl TextField {
 
 /// Text from the clipboard as one line. A path copied together with the line break behind it is the usual case.
 fn one_line(text: &str) -> String {
-    text.trim_matches(['\r', '\n'])
+    let mut line = String::new();
+    for part in text
+        .trim_matches(['\r', '\n'])
         .split(['\r', '\n'])
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
+        .filter(|part| !part.is_empty())
+    {
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(part);
+        // A unit has three bytes at most, so a field has no room for what comes after this.
+        if line.len() > LONGEST * 3 {
+            break;
+        }
+    }
+    line
+}
+
+fn utf16_len(text: &str) -> usize {
+    text.chars().map(char::len_utf16).sum()
+}
+
+/// As much of `text` as has room in `units` of UTF-16, without cutting through what looks like one letter.
+fn beginning(text: &str, units: usize) -> &str {
+    use unicode_segmentation::UnicodeSegmentation as _;
+    // Every unit has at least one byte, so most text needs no counting.
+    if text.len() <= units {
+        return text;
+    }
+    let mut left = units;
+    let end = text
+        .grapheme_indices(true)
+        .find(|(_, letter)| match left.checked_sub(utf16_len(letter)) {
+            Some(rest) => {
+                left = rest;
+                false
+            }
+            None => true,
+        })
+        .map_or(text.len(), |(index, _)| index);
+    &text[..end]
 }
 
 impl Focusable for TextField {

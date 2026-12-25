@@ -3,7 +3,11 @@ use std::sync::Arc;
 use super::*;
 use crate::{
     api::{Cancel, Identity, Key},
-    docs::{package::tests::pack, picture::tests::png},
+    docs::{
+        file::tests::Counting,
+        package::tests::pack,
+        picture::tests::{jpeg, png},
+    },
     model::{Align, Marker, Rich},
     source::MemSource,
 };
@@ -49,7 +53,15 @@ fn docx(body: &str) -> Vec<u8> {
 
 /// Every list of blocks that is emitted.
 fn load(file: Vec<u8>, cancel: &Cancel) -> Result<Vec<Arc<[Block]>>, Fail> {
-    let source = Arc::new(MemSource::new(file));
+    load_from(Arc::new(MemSource::new(file)), cancel, |_| {})
+}
+
+/// The same from any source, with a look at each list as it comes.
+fn load_from(
+    source: Arc<dyn ByteSource>,
+    cancel: &Cancel,
+    mut look: impl FnMut(&[Block]),
+) -> Result<Vec<Arc<[Block]>>, Fail> {
     let id = Identity {
         location: bex_core::Location::parse(r"C:\a.docx").unwrap(),
         len: 0,
@@ -71,7 +83,10 @@ fn load(file: Vec<u8>, cancel: &Cancel) -> Result<Vec<Arc<[Block]>>, Fail> {
     };
     let mut all = Vec::new();
     DocxProvider.load(Tier::Full, &request, &mut |content| match content {
-        Content::Blocks(blocks) => all.push(blocks),
+        Content::Blocks(blocks) => {
+            look(&blocks);
+            all.push(blocks);
+        }
         other => panic!("{other:?}"),
     })?;
     Ok(all)
@@ -360,4 +375,216 @@ fn tables_and_texts_end_at_a_limit() {
     assert_eq!(size(&blocks(&late)), (100_000, 1));
     let held: usize = all.iter().map(Block::byte_len).sum();
     assert!(held < 64 << 20, "{held}");
+}
+
+/// A document with these pictures, one below the other, each 100 by 50 points.
+fn with_pictures(pictures: &[Vec<u8>]) -> Vec<u8> {
+    with_pictures_of(pictures, (1_270_000, 635_000))
+}
+
+fn with_pictures_of(pictures: &[Vec<u8>], (cx, cy): (u32, u32)) -> Vec<u8> {
+    let (mut body, mut relations) = (String::new(), String::from("<Relationships>"));
+    for at in 0..pictures.len() {
+        body += &format!(
+            r#"<w:p><w:r><w:t>{at}</w:t></w:r></w:p><w:p><w:r><w:drawing><wp:inline><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="1" name="x" descr="{at}"/>
+            <a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="i{at}"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+        );
+        relations +=
+            &format!(r#"<Relationship Id="i{at}" Type="t/image" Target="media/{at}.jpg"/>"#);
+    }
+    let document = format!(
+        r#"<w:document xmlns:w="w" xmlns:r="r"><w:body>{body}<w:sectPr/></w:body></w:document>"#
+    );
+    relations += "</Relationships>";
+    let names: Vec<String> = (0..pictures.len())
+        .map(|at| format!("word/media/{at}.jpg"))
+        .collect();
+    let mut parts: Vec<(&str, &[u8])> = vec![
+        ("word/document.xml", document.as_bytes()),
+        ("word/_rels/document.xml.rels", relations.as_bytes()),
+    ];
+    parts.extend(
+        names
+            .iter()
+            .zip(pictures)
+            .map(|(name, bytes)| (name.as_str(), &bytes[..])),
+    );
+    pack(&parts)
+}
+
+/// How many pictures there are, and how many are said to be missing.
+fn count(blocks: &[Block]) -> (usize, usize) {
+    let of = |is: fn(&Block) -> bool| blocks.iter().filter(|block| is(block)).count();
+    (
+        of(|block| matches!(block, Block::Picture { .. })),
+        of(|block| matches!(block, Block::PictureMissing(_))),
+    )
+}
+
+#[test]
+fn many_pictures_come_in_their_places() {
+    // Each has its own shape, so that a picture in the wrong place shows. The first are the largest.
+    let mut pictures: Vec<_> = (0..24u32).map(|at| jpeg(1500 - at * 50, 400)).collect();
+    pictures[5] = b"no picture".to_vec();
+    pictures[7].truncate(300);
+    let all = load(with_pictures(&pictures), &Cancel::new()).unwrap();
+    assert_eq!(count(&all[0]), (0, 0), "the text first");
+    let after_text = &all[1..];
+    assert!(after_text.len() >= 2 && count(&after_text[0]).0 >= 1);
+    for blocks in &all {
+        assert_eq!(blocks.len(), all[0].len(), "nothing moves");
+    }
+    let last = all.last().unwrap();
+    for (at, pair) in last.chunks(2).enumerate() {
+        assert_eq!(text(&pair[0]).text, at.to_string());
+        match &pair[1] {
+            Block::Picture { bitmap, alt, .. } => {
+                assert_eq!(**alt, at.to_string());
+                let shape = (1500 - at as u32 * 50) as f32 / 400.0;
+                let got = bitmap.width() as f32 / bitmap.height() as f32;
+                assert!((shape - got).abs() < 0.05, "{at}: {shape} {got}");
+            }
+            Block::PictureMissing(alt) => {
+                assert!([5, 7].contains(&at) && **alt == *at.to_string());
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(count(last).0 + count(last).1, 24);
+}
+
+#[test]
+fn pictures_stop_at_the_limit() {
+    // No size in the document, so they are as wide as the view allows and 16,384 high at most: 300 by 16,384 are 19 MB.
+    let tall = jpeg(300, 16_384);
+    let pictures: Vec<_> = (0..12).map(|_| tall.clone()).collect();
+    let file = with_pictures_of(&pictures, (0, 0));
+    let all = load(file, &Cancel::new()).unwrap();
+    let last = all.last().unwrap();
+    let held: usize = last.iter().map(Block::byte_len).sum();
+    let (there, missing) = count(last);
+    assert!(there > 0 && there + missing == 12);
+    // One may go beyond it, as the last one that was begun below it.
+    let one = 300 * 16_384 * 4;
+    assert!(held < PICTURES + one + (1 << 20), "{held}");
+    assert_eq!(there, (PICTURES / one + 1).min(12));
+}
+
+#[test]
+fn pictures_end_with_the_selection() {
+    let pictures: Vec<_> = (0..40).map(|_| jpeg(2500, 1800)).collect();
+    let file: Arc<dyn ByteSource> = Arc::new(MemSource::new(with_pictures(&pictures)));
+    let start = Instant::now();
+    load_from(file.clone(), &Cancel::new(), |_| {}).unwrap();
+    let whole = start.elapsed();
+    let cancel = Cancel::new();
+    let mut stopped = None;
+    let result = load_from(file, &cancel, |blocks| {
+        if count(blocks).0 > 0 {
+            stopped.get_or_insert_with(Instant::now);
+            cancel.cancel();
+        }
+    });
+    assert!(matches!(result, Err(Fail::Cancelled)));
+    let after = stopped.unwrap().elapsed();
+    assert!(after < whole / 2, "{after:?} of {whole:?}");
+}
+
+/// A file whose request is cancelled as soon as it is read from `from` on.
+struct Left {
+    file: MemSource,
+    from: u64,
+    cancel: Cancel,
+}
+
+impl ByteSource for Left {
+    fn len(&self) -> u64 {
+        self.file.len()
+    }
+    fn local_path(&self) -> Option<&std::path::Path> {
+        None
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8], cancel: &Cancel) -> std::io::Result<usize> {
+        if (self.from..self.len() - 4096).contains(&offset) {
+            self.cancel.cancel();
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        self.file.read_at(offset, buf, cancel)
+    }
+    fn reach(&self) -> Reach {
+        Reach::Remote // in small reads
+    }
+}
+
+#[test]
+fn a_picture_that_was_not_read_to_its_end_is_not_damaged() {
+    let mut photo = jpeg(64, 64);
+    photo.extend(noise(300_000));
+    let file = with_pictures(&[photo]);
+    let cancel = Cancel::new();
+    let from = file.len() as u64 - 200_000;
+    let source = Left {
+        file: MemSource::new(file),
+        from,
+        cancel: cancel.clone(),
+    };
+    let mut missing = 0;
+    let result = load_from(Arc::new(source), &cancel, |blocks| {
+        missing += count(blocks).1;
+    });
+    assert!(cancel.is_cancelled(), "it got that far");
+    assert!(matches!(result, Err(Fail::Cancelled)) && missing == 0);
+}
+
+/// Bytes that can't be packed any smaller.
+pub(crate) fn noise(len: usize) -> Vec<u8> {
+    let mut noise = 1u32;
+    std::iter::repeat_with(|| {
+        noise ^= noise << 13;
+        noise ^= noise >> 17;
+        noise ^= noise << 5;
+        noise as u8
+    })
+    .take(len)
+    .collect()
+}
+
+#[test]
+fn a_report_costs_what_its_text_does() {
+    let mut photo = jpeg(64, 64);
+    photo.extend(noise(3_000_000));
+    let file = with_pictures(&[photo.clone(), photo.clone(), photo.clone(), photo]);
+    let len = file.len() as u64;
+    assert!(len > 10 << 20);
+    let source = Counting::new(file.clone(), Reach::Share);
+    let near = Near::over(&(source.clone() as Arc<dyn ByteSource>));
+    let (packed, cost) = text_cost(&near).unwrap();
+    assert!(packed < 2000 && cost == Cost::Slow, "{packed} {cost:?}");
+    // What was read for this is used for loading. Each photo is in a few pieces.
+    load_from(near, &Cancel::new(), |_| {}).unwrap();
+    let reads = source.reads.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(reads < 30, "{reads}");
+
+    let of = |reach| text_cost(&(Counting::new(file.clone(), reach) as Arc<dyn ByteSource>));
+    assert!(of(Reach::Local).is_some());
+    assert!(of(Reach::Remote).is_none() && of(Reach::CloudPlaceholder).is_none());
+    let damaged = Counting::new(vec![7; 2 << 20], Reach::Local) as Arc<dyn ByteSource>;
+    assert!(text_cost(&damaged).is_none());
+}
+
+fn text_cost(source: &Arc<dyn ByteSource>) -> Option<(u64, Cost)> {
+    super::text(source, &Cancel::new())
+}
+
+#[test]
+fn a_letter_is_read_once() {
+    let body = "<w:p><w:r><w:t>Dear Sir or Madam</w:t></w:r></w:p>".repeat(3000);
+    let source = Counting::new(docx(&body), Reach::Share);
+    load_from(source.clone(), &Cancel::new(), |_| {}).unwrap();
+    assert_eq!(source.reads.load(std::sync::atomic::Ordering::Relaxed), 1);
+    // From a server that asks for each request everything stays as it was.
+    let far = Counting::new(docx(&body), Reach::Remote);
+    load_from(far.clone(), &Cancel::new(), |_| {}).unwrap();
+    let read = far.read.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(read < far.len() as usize * 8);
 }

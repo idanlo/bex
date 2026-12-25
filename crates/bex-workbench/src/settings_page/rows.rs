@@ -337,7 +337,7 @@ const ANIMATIONS: [(Animation, &str); 2] = [
     (Animation::Off, "Off"),
 ];
 const PREVIEW_LIMITS: [(PreviewLimit, &str); 4] = [
-    (PreviewLimit::Mb100, "100 MB"),
+    (PreviewLimit::Mb128, "128 MB"),
     (PreviewLimit::Mb20, "20 MB"),
     (PreviewLimit::Gb1, "1 GB"),
     (PreviewLimit::None, "No limit"),
@@ -614,8 +614,47 @@ fn copy_diagnostics(window: &mut Window, cx: &mut App) {
             },
         );
     }
+    text += accessibility(window, cx);
     for lines in &Registry::get(cx).diagnostics {
         text += &lines(cx);
     }
     cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(text));
+}
+
+/// Whether a screen reader or another program asked for the elements of a window that is open now. GPUI draws everything
+/// anew in such a window until it closes, so a Bex that feels slow on one PC only is often explained by this.
+fn accessibility(window: &Window, cx: &mut App) -> &'static str {
+    if !window.is_a11y_enabled() {
+        return "Accessibility off for this run\n";
+    }
+    // This window is on loan and says nothing here.
+    let asked = window.is_a11y_active()
+        || cx.windows().into_iter().any(|other| {
+            other
+                .update(cx, |_, window, _| window.is_a11y_active())
+                .unwrap_or(false)
+        });
+    if asked {
+        "Accessibility asked for by another program\n"
+    } else {
+        "Accessibility not asked for\n"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_preview_limits_have_the_words_of_the_specification() {
+        let words = PREVIEW_LIMITS.map(|(_, name)| name).join(" \u{b7} ");
+        assert_eq!(words, "128 MB \u{b7} 20 MB \u{b7} 1 GB \u{b7} No limit");
+        // The first one in the list is the default, and every name says what the limit is.
+        assert_eq!(PREVIEW_LIMITS[0].0, PreviewLimit::default());
+        let bytes = PREVIEW_LIMITS.map(|(limit, _)| limit.bytes());
+        assert_eq!(
+            bytes,
+            [Some(128 << 20), Some(20 << 20), Some(1 << 30), None]
+        );
+    }
 }

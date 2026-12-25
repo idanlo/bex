@@ -1,10 +1,14 @@
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, DismissEvent, Entity, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, KeyBinding, Modifiers, MouseButton, ParentElement as _,
-    Pixels, Point, Render, Role, Styled as _, Subscription, Task, TestAppContext,
-    VisualTestContext, Window, anchored, div, point, px, size,
+    AnyElement, App, AppContext as _, Bounds, Context, DismissEvent, Entity, FocusHandle,
+    Focusable as _, InteractiveElement as _, IntoElement, KeyBinding, Modifiers, MouseButton,
+    ParentElement as _, Pixels, Point, Render, Role, Styled as _, Subscription, Task,
+    TestAppContext, VisualTestContext, Window, anchored, div, point, px, size,
 };
 
 use super::*;
@@ -179,6 +183,50 @@ impl Fixture {
 
     pub(in crate::controls) fn is_open(&self) -> bool {
         self.host.read_with(&self.cx, |host, _| host.open.is_some())
+    }
+
+    /// Draws one frame, in which `id` has to be, and sees that nothing is animated after it. One more is allowed, for
+    /// what was measured in the first.
+    fn complete_in_one_frame(&mut self, id: &'static str) -> Bounds<Pixels> {
+        self.cx.run_until_parked();
+        self.cx.platform_window().simulate_scheduled_frame();
+        let first = self.cx.debug_bounds(id).expect("it is in the first frame");
+        let mut more = 0;
+        while self.cx.platform_window().frame_scheduled() {
+            more += 1;
+            assert!(more < 2, "it is animated");
+            self.cx.platform_window().simulate_scheduled_frame();
+            self.cx.run_until_parked();
+        }
+        self.wait(200);
+        assert_eq!(self.cx.debug_bounds(id), Some(first), "it does not travel");
+        first
+    }
+
+    /// A submenu "Lazy" with one item "Late", which is there this long after it was asked for. Counts how often that is.
+    fn lazy(&self, takes: u64) -> (MenuEntry, Rc<Cell<usize>>) {
+        let late: MenuEntry = self.item("Late").into();
+        let asked = Rc::new(Cell::new(0));
+        let count = asked.clone();
+        let load: LazyEntries = Rc::new(move |_, cx| {
+            count.set(count.get() + 1);
+            let late = late.clone();
+            let timer = cx.background_executor().timer(Duration::from_millis(takes));
+            cx.foreground_executor().spawn(async move {
+                timer.await;
+                vec![late]
+            })
+        });
+        let item = MenuItem::new("lazy", "Lazy").kind(MenuItemKind::LazySubmenu(load));
+        (item.into(), asked)
+    }
+
+    /// Goes on for this long and looks at every step. Says whether "Loading…" was there in one.
+    fn says_loading_within(&mut self, millis: u64) -> bool {
+        (0..millis / 5).fold(false, |said, _| {
+            self.wait(5);
+            self.shown("menu.loading") || said
+        })
     }
 
     fn list_has_keyboard(&mut self) -> bool {
@@ -557,16 +605,18 @@ fn the_pointer_opens_a_submenu_after_a_moment(cx: &mut TestAppContext) {
     f.open(entries, false);
     f.hover("menu.more");
     assert_eq!(f.highlighted().as_deref(), Some("More"));
-    f.wait(150);
+    f.wait(110);
     assert!(!f.shown("menu.inside"));
-    f.wait(60);
-    assert!(f.shown("menu.inside"));
+    f.cx.scheduler().advance_clock(Duration::from_millis(15));
+    let submenu = f.complete_in_one_frame("menu.sub");
+    let row = f.cx.debug_bounds("menu.more").expect("its item");
+    assert_eq!(submenu.top(), row.top(), "level with its item");
 
     // Straight down it goes to the next item, and the submenu closes a moment later.
     f.hover("menu.last");
     assert_eq!(f.highlighted().as_deref(), Some("Last"));
     assert!(f.shown("menu.inside"));
-    f.wait(210);
+    f.wait(125);
     assert!(!f.shown("menu.inside"));
 
     f.click("menu.more");
@@ -622,7 +672,9 @@ fn the_way_into_a_submenu_may_cross_other_items(cx: &mut TestAppContext) {
     f.move_to(more);
     f.move_to(more + point(px(30.), px(32.)));
     assert_eq!(f.highlighted().as_deref(), Some("More"));
-    f.wait(210);
+    f.wait(190);
+    assert!(f.shown("menu.in3"), "a hand may stop for a moment");
+    f.wait(20);
     assert_eq!(f.highlighted().as_deref(), Some("Next"));
     assert!(!f.shown("menu.in3"));
 }
@@ -703,30 +755,22 @@ fn a_page_ends_at_the_last_item_that_can_be_chosen(cx: &mut TestAppContext) {
 #[gpui::test]
 fn entries_can_come_later(cx: &mut TestAppContext) {
     let mut f = fixture(cx);
-    let late: MenuEntry = f.item("Late").into();
-    let load: LazyEntries = Rc::new(move |_, cx| {
-        let late = late.clone();
-        let timer = cx.background_executor().timer(Duration::from_millis(300));
-        cx.foreground_executor().spawn(async move {
-            timer.await;
-            vec![late]
-        })
-    });
+    let (lazy, _) = f.lazy(300);
     let nothing: LazyEntries = Rc::new(|_, _| Task::ready(Vec::new()));
     let entries = vec![
-        MenuItem::new("lazy", "Lazy")
-            .kind(MenuItemKind::LazySubmenu(load))
-            .into(),
+        lazy,
         MenuItem::new("none", "None")
             .kind(MenuItemKind::LazySubmenu(nothing))
             .into(),
     ];
     f.open(entries, true);
     f.keys("right");
+    assert!(!f.shown("menu.sub"), "they may be there in a moment");
+    f.wait(150);
     assert!(f.shown("menu.loading"));
     f.keys("down enter");
     assert!(f.is_open(), "the note can't be chosen");
-    f.wait(301);
+    f.wait(150);
     assert!(!f.shown("menu.loading"));
     assert_eq!(f.highlighted().as_deref(), Some("Late"));
     f.keys("escape down right");
@@ -735,6 +779,175 @@ fn entries_can_come_later(cx: &mut TestAppContext) {
     f.wait(301);
     f.keys("enter");
     assert_eq!(f.chosen(), ["late"]);
+}
+
+#[gpui::test]
+fn a_lookup_that_ends_soon_never_says_loading(cx: &mut TestAppContext) {
+    let mut f = fixture(cx);
+    let entries = |f: &Fixture, takes| {
+        let (lazy, asked) = f.lazy(takes);
+        (vec![f.item("First").into(), lazy], asked)
+    };
+    // With the pointer. The lookup has a head start while it rests.
+    let (list, asked) = entries(&f, 200);
+    f.open(list, false);
+    f.hover("menu.lazy");
+    f.wait(30);
+    assert_eq!(asked.get(), 0, "it may only be passing");
+    f.wait(15);
+    assert_eq!(asked.get(), 1);
+    assert!(!f.says_loading_within(190));
+    assert!(!f.shown("menu.sub"), "nor is there an empty box");
+    f.cx.scheduler().advance_clock(Duration::from_millis(15));
+    f.complete_in_one_frame("menu.sub");
+    assert!(f.shown("menu.late"));
+    assert_eq!(asked.get(), 1, "it asks once");
+    f.keys("escape escape");
+
+    // With a key.
+    let (list, _) = entries(&f, 100);
+    f.open(list, true);
+    f.keys("down right");
+    assert!(!f.says_loading_within(110));
+    assert_eq!(f.ring().as_deref(), Some("Late"));
+    f.keys("escape escape");
+
+    // One that takes long says so.
+    let (list, _) = entries(&f, 1000);
+    f.open(list, false);
+    f.hover("menu.lazy");
+    f.wait(260);
+    assert!(!f.shown("menu.sub"));
+    f.wait(15);
+    assert!(f.shown("menu.loading"));
+    f.wait(900);
+    assert!(f.shown("menu.late") && !f.shown("menu.loading"));
+}
+
+#[gpui::test]
+fn keys_wait_for_a_submenu_that_is_not_drawn_yet(cx: &mut TestAppContext) {
+    let mut f = fixture(cx);
+    let entries = |f: &Fixture| {
+        let (lazy, _) = f.lazy(100);
+        vec![lazy, f.item("Next").into()]
+    };
+    let list = entries(&f);
+    f.open(list, true);
+    f.keys("right down enter n pagedown");
+    assert!(
+        f.is_open() && f.chosen().is_empty(),
+        "they were not meant for this menu"
+    );
+    assert_eq!(f.ring().as_deref(), Some("Lazy"), "something has the ring");
+    f.wait(110);
+    assert_eq!(f.ring().as_deref(), Some("Late"));
+    f.keys("enter");
+    assert_eq!(f.chosen(), ["late"]);
+
+    for key in ["escape", "left"] {
+        let list = entries(&f);
+        f.open(list, true);
+        f.keys("right");
+        f.keys(key);
+        f.wait(300);
+        assert!(f.is_open() && !f.shown("menu.sub"), "{key} calls it off");
+        assert_eq!(f.ring().as_deref(), Some("Lazy"));
+        f.keys("down enter");
+        assert_eq!(f.chosen(), ["next"]);
+    }
+
+    // Nobody can see that the pointer is about to open one, so Esc means the menu.
+    let list = entries(&f);
+    f.open(list, false);
+    f.hover("menu.lazy");
+    f.wait(125);
+    f.keys("escape");
+    assert!(!f.is_open());
+
+    // The pointer moves on before the submenu is there.
+    let list = entries(&f);
+    f.open(list, false);
+    f.hover("menu.lazy");
+    f.wait(125);
+    f.hover("menu.next");
+    assert_eq!(f.highlighted().as_deref(), Some("Next"));
+    f.wait(300);
+    assert!(!f.shown("menu.sub"));
+
+    // A key goes into one that the pointer is opening.
+    f.hover("menu.lazy");
+    f.wait(125);
+    f.keys("right");
+    f.wait(100);
+    assert_eq!(f.ring().as_deref(), Some("Late"));
+}
+
+#[gpui::test]
+fn a_pointer_that_passes_slowly_opens_nothing(cx: &mut TestAppContext) {
+    let mut f = fixture(cx);
+    let (lazy, asked) = f.lazy(0);
+    let inner = vec![f.item("Inside").into()];
+    let entries = vec![
+        lazy,
+        MenuItem::new("more", "More").submenu(inner).into(),
+        f.item("Last").into(),
+    ];
+    f.open(entries, false);
+    // Three pixels every 20 ms: over 200 ms on each item.
+    let row = f.cx.debug_bounds("menu.lazy").expect("an item");
+    let last = f.center("menu.last");
+    let mut at = point(row.center().x, row.top() + px(1.));
+    while at.y < last.y {
+        f.move_to(at);
+        f.wait(20);
+        assert!(!f.shown("menu.sub"), "{at:?}");
+        at.y += px(3.);
+    }
+    assert_eq!(asked.get(), 0);
+
+    // It stops, and trembles a little.
+    let more = f.center("menu.more");
+    f.move_to(more - point(px(0.), px(8.)));
+    f.wait(100);
+    f.move_to(more);
+    f.wait(60);
+    f.move_to(more + point(px(1.), px(-2.)));
+    f.wait(50);
+    assert!(!f.shown("menu.inside"));
+    f.wait(15);
+    assert!(f.shown("menu.inside"));
+
+    // Slowly up over an item with a submenu of its own: the open one closes, and the next one waits for a rest.
+    let lazy = f.center("menu.lazy");
+    let mut opened = Vec::new();
+    for step in 0..9 {
+        f.move_to(lazy + point(px(0.), px(12. - 3. * step as f32)));
+        f.wait(20);
+        opened.push((f.shown("menu.inside"), f.shown("menu.late")));
+    }
+    assert_eq!(opened.first(), Some(&(true, false)));
+    assert_eq!(opened.last(), Some(&(false, false)));
+    f.wait(125);
+    assert!(f.shown("menu.late"));
+}
+
+#[gpui::test]
+fn along_an_item_is_the_way_into_its_submenu(cx: &mut TestAppContext) {
+    let mut f = fixture(cx);
+    let inner = vec![f.item("Inside").into()];
+    f.open(
+        vec![MenuItem::new("more", "More").submenu(inner).into()],
+        false,
+    );
+    let row = f.cx.debug_bounds("menu.more").expect("an item");
+    for step in 0..7 {
+        f.move_to(point(
+            row.left() + px(10. + 15. * step as f32),
+            row.center().y,
+        ));
+        f.wait(20);
+    }
+    assert!(f.shown("menu.inside"), "it need not stop");
 }
 
 #[gpui::test]

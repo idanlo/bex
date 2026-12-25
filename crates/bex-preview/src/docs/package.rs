@@ -63,11 +63,19 @@ impl Package {
     }
 
     /// The unpacked size of a part, as the container says. 0 if there is none.
-    pub fn size(&mut self, name: &str) -> u64 {
+    pub fn size(&self, name: &str) -> u64 {
         let Some(&index) = self.parts.get(&name.to_lowercase()) else {
             return 0;
         };
-        self.zip.by_index(index).map_or(0, |part| part.size())
+        // From the directory: nothing is read for it.
+        self.zip.by_index_data(index).map_or(0, |part| part.size())
+    }
+
+    /// What a part takes in the file, as the container says. 0 if there is none.
+    pub fn packed_size(&self, name: &str) -> u64 {
+        let index = self.parts.get(&name.to_lowercase());
+        let part = index.and_then(|index| self.zip.by_index_data(*index).ok());
+        part.map_or(0, |part| part.compressed_size())
     }
 
     /// A part, as a reader that ends at `most` bytes. `None` if there is no such part.
@@ -110,6 +118,16 @@ impl Package {
         let mut bytes = Vec::new();
         part.read_to_end(&mut bytes).map_err(|e| io_fail(&e))?;
         Ok(Some(bytes))
+    }
+
+    /// The first `most` bytes of a part. None if there is no such part.
+    pub fn beginning(&mut self, name: &str, most: u64) -> Result<Vec<u8>, Fail> {
+        let mut bytes = Vec::new();
+        if let Some(part) = self.part(name, LARGEST_PART)? {
+            let read = part.take(most).read_to_end(&mut bytes);
+            read.map_err(|e| io_fail(&e))?;
+        }
+        Ok(bytes)
     }
 
     /// What a part refers to, by id. Empty if it refers to nothing.
@@ -264,6 +282,8 @@ pub mod tests {
             b"<a/>"
         );
         assert_eq!(package.size("word/document.xml"), 4);
+        assert!(package.packed_size("word/document.xml") > 0);
+        assert_eq!((package.size("no"), package.packed_size("no")), (0, 0));
     }
 
     #[test]

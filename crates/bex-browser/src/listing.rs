@@ -1,11 +1,14 @@
 //! One open folder in a tab: its rows, what is selected, and where the list is scrolled to.
 
 use std::{
+    cell::Cell,
+    ops::Range,
     rc::Rc,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicBool, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
     },
+    time::Duration,
 };
 
 use bex_core::{
@@ -22,15 +25,18 @@ use futures::{
     channel::mpsc::{self, UnboundedReceiver, UnboundedSender},
 };
 use gpui::{
-    App, AppContext as _, Pixels, ScrollStrategy, Task, UniformListScrollHandle, point, px,
+    App, AppContext as _, Context, Pixels, ScrollStrategy, Task, UniformListScrollHandle, point, px,
 };
 
-use crate::{rows::Row, search::Tally, shared::Shared};
+use crate::{icons::IconHandle, rows::Row, search::Tally, shared::Shared, tab::FilesTab};
 
 /// Rows whose texts and icons are kept ready. A few screens.
 const PREPARED: usize = 600;
 /// More selected names than this are not remembered for Back.
 const KEPT_NAMES: usize = 2000;
+/// How long rows of a folder on another computer have to stay on the screen until their own icons are fetched. Longer than
+/// a step takes for somebody who passes through folders, or a turn of the wheel for somebody who scrolls.
+const IN_VIEW_FOR: Duration = Duration::from_millis(200);
 
 /// What happened on another thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +96,21 @@ impl Opened {
         dirs: &DirEngine,
         watcher: &dyn Watcher,
     ) -> Self {
+        Self::begin(location, options, dirs, Some(watcher))
+    }
+
+    /// Starts reading a folder that nobody has opened yet, and that may never be. It isn't watched, so whoever shows it
+    /// calls [`Listing::check_later`].
+    pub fn unwatched(location: &Location, options: ViewOptions, dirs: &DirEngine) -> Self {
+        Self::begin(location, options, dirs, None)
+    }
+
+    fn begin(
+        location: &Location,
+        options: ViewOptions,
+        dirs: &DirEngine,
+        watcher: Option<&dyn Watcher>,
+    ) -> Self {
         let (wake, wakes) = mpsc::unbounded();
         let watching = Arc::new(Watching {
             dir: OnceLock::new(),
@@ -97,7 +118,7 @@ impl Opened {
             wake: wake.clone(),
         });
         // Before the listing: what changes in between would be missed.
-        let watch = watch(location, &watching, watcher);
+        let watch = watcher.and_then(|watcher| watch(location, &watching, watcher));
         let dir = dirs.open(location.clone(), options.clone(), move || {
             wake.unbounded_send(Wake::Snapshot).ok();
         });
@@ -117,6 +138,12 @@ impl Opened {
         self.watching.wake.unbounded_send(wake).ok();
     }
 
+    /// Nobody wants it. Frees the memory on another thread, as [`Listing::discard`] does.
+    pub fn discard(self, cx: &App) {
+        self.dir.stop();
+        cx.background_spawn(async move { drop(self) }).detach();
+    }
+
     /// Whether there is something to show: rows, or that there are none.
     pub fn has_answer(&self) -> bool {
         let now = self.dir.snapshot();
@@ -124,7 +151,47 @@ impl Opened {
     }
 }
 
+/// Rows that wait for their own icon, which is on another computer.
+struct Lingering {
+    /// The rows on the screen.
+    range: Range<usize>,
+    missing: Vec<IconHandle>,
+    /// Until the time is over. It can be over while the tab shows another folder, and this one may come back.
+    waits: Rc<Cell<bool>>,
+    _task: Task<()>,
+}
+
+/// How far a list from memory has been compared with its folder.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Check {
+    /// It was read when it was opened, and nobody has to look again.
+    #[default]
+    Done,
+    /// It is still being read for the first time, without anybody watching at the start. Then it is read once more.
+    Later,
+    /// It is what was here some time ago. The folder is being read behind it.
+    Running,
+    /// The same, but the person has stopped the reading. Nothing may be deleted on the word of such a list.
+    Stopped,
+}
+
+impl Check {
+    /// Its rows are from some time ago, whether or not somebody is looking what has become of them.
+    pub fn is_old(self) -> bool {
+        matches!(self, Self::Running | Self::Stopped)
+    }
+}
+
+/// Tells the lists of a tab apart, for what arrives from other threads.
+static NUMBERS: AtomicU64 = AtomicU64::new(0);
+
 pub(crate) struct Listing {
+    pub number: u64,
+    pub check: Check,
+    /// Names that the person has given here while the list was being compared. They know them.
+    pub given_names: Vec<Name>,
+    /// Where the list from memory was put. Somewhere else, the person has scrolled it.
+    put_at: Option<Pixels>,
     pub dir: Dir,
     pub snapshot: Arc<Snapshot>,
     pub selection: Rc<Selection>,
@@ -142,6 +209,10 @@ pub(crate) struct Listing {
     pub stale: bool,
     /// Types whose name Windows was asked for.
     types_asked: usize,
+    /// Which [round](bex_core::dir::TypeNames::round) of names these were.
+    types_round: u64,
+    /// Rows without their own icon that have just come into view.
+    lingering: Option<Lingering>,
     watching: Arc<Watching>,
     watch: Option<Registration>,
     /// Watching was tried again, together with reading the folder.
@@ -171,6 +242,10 @@ impl Listing {
             ..
         } = opened;
         let listing = Self {
+            number: NUMBERS.fetch_add(1, Relaxed),
+            check: Check::Done,
+            given_names: Vec::new(),
+            put_at: None,
             snapshot: first,
             dir,
             selection: Rc::default(),
@@ -182,6 +257,8 @@ impl Listing {
             unwatched: watch.is_none(),
             stale: false,
             types_asked: 0,
+            types_round: 0,
+            lingering: None,
             watching,
             watch,
             tried_again: false,
@@ -201,6 +278,10 @@ impl Listing {
         wake: UnboundedSender<Wake>,
     ) -> Self {
         Self {
+            number: NUMBERS.fetch_add(1, Relaxed),
+            check: Check::Done,
+            given_names: Vec::new(),
+            put_at: None,
             snapshot: dir.snapshot(),
             dir,
             selection: Rc::default(),
@@ -212,6 +293,8 @@ impl Listing {
             unwatched: false,
             stale: false,
             types_asked: 0,
+            types_round: 0,
+            lingering: None,
             tried_again: false,
             drive_gone: false,
             watching: Arc::new(Watching {
@@ -278,7 +361,77 @@ impl Listing {
             self.watch_again(cx);
             self.tried_again = true;
         }
+        if self.check == Check::Stopped {
+            self.check = Check::Running;
+        }
         self.dir.refresh();
+    }
+
+    /// Whether it can be kept for the way back once the tab has left it: all of it is here, and it has rows. An empty
+    /// folder is read again as quickly as it would be shown, and "This folder is empty" must not be a guess.
+    pub fn is_whole(&self) -> bool {
+        self.tally.is_none()
+            && !self.snapshot.is_empty()
+            && self.snapshot.view().filter.is_empty()
+            && (self.check == Check::Running
+                || matches!(
+                    self.snapshot.state(),
+                    LoadState::Done | LoadState::Refreshing
+                ))
+    }
+
+    /// Ends everything that goes on in it, for as long as the tab is somewhere else: no thread, no watcher, no handle.
+    pub fn put_away(&mut self) {
+        self.watching.active.store(false, Relaxed);
+        self.stop_watching();
+        self.dir.leave();
+        // A filter, or hidden items, that the person asked for just before leaving and that never reached the screen.
+        self.dir.set_view(self.snapshot.view().clone());
+        // Icons and texts can be others by then, and are made again for one screen in no time.
+        self.rows.clear();
+    }
+
+    /// Shows what was here when the tab left, and reads the folder again behind it.
+    pub fn come_back(&mut self, restore: Option<Kept>, row_height: Pixels, cx: &App) {
+        let now = self.dir.snapshot();
+        if !now.is_empty() && !matches!(now.state(), LoadState::Failed(_)) {
+            self.snapshot = now; // what was still on its way when the tab left
+        }
+        self.selection = Rc::default();
+        self.scroll = UniformListScrollHandle::new();
+        self.fresh = true;
+        self.restore = restore;
+        self.stale = false;
+        self.watching.active.store(true, Relaxed);
+        self.check_now(cx);
+        self.restore_kept(row_height, false);
+        if self.fresh {
+            Rc::make_mut(&mut self.selection).focus_row(&self.snapshot, 0);
+        }
+        self.put_at = Some(self.scroll_offset());
+    }
+
+    /// Watches it and reads it again, while its rows stay. From here on it is up to date once that has ended.
+    pub fn check_now(&mut self, cx: &App) {
+        self.watch_again(cx); // before reading, as when it is opened
+        self.check = Check::Running;
+        self.given_names.clear();
+        self.put_at = None;
+        self.tried_again = true;
+        self.dir.refresh();
+    }
+
+    /// Takes a folder over that was read ahead and not watched.
+    pub fn check_later(&mut self) {
+        self.check = Check::Later;
+    }
+
+    /// Stops reading it: Esc. The rows stay, and are not taken for what is in the folder now.
+    pub fn stop(&mut self) {
+        self.dir.stop();
+        if self.check != Check::Done {
+            self.check = Check::Stopped;
+        }
     }
 
     /// It can't be watched any more, or still not. Unless it is being read already, that tells whether it is there.
@@ -316,6 +469,12 @@ impl Listing {
         ) {
             self.tried_again = false;
         }
+        // Not only in the last one: when the folder is read a second time right after the first, the last one has no news.
+        let compares = self.check.is_old();
+        let stopped = matches!(self.snapshot.state(), LoadState::Stopped);
+        if compares && !stopped && self.dir.is_up_to_date(&self.snapshot) {
+            self.check = Check::Done;
+        }
         let (selected, focus) = (self.selection.len(), self.selection.focus());
         let sizes = self.selection.summary(&before);
         let seen = |snapshot: &Snapshot| {
@@ -325,13 +484,23 @@ impl Listing {
         let changed = seen(&before) != seen(&self.snapshot);
         if !self.selection.is_empty() || self.selection.focus().is_some() {
             Rc::make_mut(&mut self.selection).follow(&before, &self.snapshot);
+            if compares {
+                self.let_go_of_renamed(&before);
+            }
         }
+        let offset = self.scroll_offset();
+        // Below a pixel it is the drawing that has rounded it.
+        let scrolled = self.put_at.is_some_and(|at| (at - offset).abs() >= px(1.));
         if before.view().sort == self.snapshot.view().sort {
             self.keep_place(&before, row_height);
         } else {
             self.show_new_order();
         }
-        self.restore_kept(row_height);
+        self.restore_kept(row_height, scrolled);
+        self.put_at = self
+            .put_at
+            .filter(|_| !scrolled && self.check.is_old())
+            .map(|_| self.scroll_offset());
         if self.fresh && !self.snapshot.is_empty() {
             // Rows still go in above it while it loads.
             Rc::make_mut(&mut self.selection).focus_row(&self.snapshot, 0);
@@ -342,6 +511,31 @@ impl Listing {
             || sizes != self.selection.summary(&self.snapshot)
     }
 
+    /// Takes rows out of the selection that turned out to have another name since the tab was here last. The person
+    /// has chosen what they read in the old list, and Delete must not fall on a name that they haven't seen. Some
+    /// servers also give the number of a deleted file to the next new one, which then looks like a new name.
+    fn let_go_of_renamed(&mut self, before: &Snapshot) {
+        let renamed: Vec<_> = self
+            .selection
+            .selected_rows(&self.snapshot)
+            .filter(|item| {
+                let was = before.item(item.slot);
+                was.is_some_and(|was| was.name != item.name)
+                    && !self
+                        .given_names
+                        .iter()
+                        .any(|name| name.as_ref() == item.name)
+            })
+            .map(|item| item.slot)
+            .collect();
+        for slot in renamed {
+            if let Some(row) = self.snapshot.row_of(slot) {
+                let selection = Rc::make_mut(&mut self.selection);
+                selection.set_rows(&self.snapshot, row..row + 1, false);
+            }
+        }
+    }
+
     /// The folder has just gone away, with a share or a drive. A message stands where the rows were, so nothing may find
     /// them there any more: no click, no key, no command and no preview. What was selected is, once they are back.
     fn lose_rows(&mut self, now: &Snapshot, row_height: Pixels) -> bool {
@@ -349,6 +543,7 @@ impl Listing {
         self.put_selection_away(row_height);
         self.snapshot = Arc::new(now.without_rows());
         self.tried_again = false;
+        self.check = Check::Done;
         had_any
     }
 
@@ -387,8 +582,9 @@ impl Listing {
         }
     }
 
-    /// Selects what was selected when the person left, as soon as the items are here.
-    fn restore_kept(&mut self, row_height: Pixels) {
+    /// Selects what was selected when the person left, as soon as the items are here. `scrolled`: the person has moved
+    /// the list since, and it stays there.
+    fn restore_kept(&mut self, row_height: Pixels, scrolled: bool) {
         let Some(kept) = &self.restore else {
             return;
         };
@@ -399,6 +595,14 @@ impl Listing {
             Some(row)
         });
         if focus.is_none() && !self.is_finished() {
+            return;
+        }
+        if focus.is_none() && kept.focus.is_some() && self.check == Check::Running {
+            // It may be newer than this list. Meanwhile the list is where it was.
+            let top = self.restore.as_mut().and_then(|kept| kept.top.take());
+            if let Some(offset) = self.offset_of(top, row_height) {
+                self.scroll_to(offset);
+            }
             return;
         }
         let Some(kept) = self.restore.take() else {
@@ -426,10 +630,10 @@ impl Listing {
             }
             self.fresh = false;
         }
-        match kept.top.and_then(|(name, inside)| {
-            let row = self.snapshot.find(name.as_ref())?;
-            Some(row_height * row as f32 + px(inside))
-        }) {
+        if scrolled {
+            return;
+        }
+        match self.offset_of(kept.top, row_height) {
             Some(offset) => self.scroll_to(offset),
             None => {
                 if let Some(row) = focus {
@@ -437,6 +641,12 @@ impl Listing {
                 }
             }
         }
+    }
+
+    fn offset_of(&self, top: Option<(Name, f32)>, row_height: Pixels) -> Option<Pixels> {
+        let (name, inside) = top?;
+        let row = self.snapshot.find(name.as_ref())?;
+        Some(row_height * row as f32 + px(inside))
     }
 
     /// What to remember of it in the history.
@@ -481,32 +691,101 @@ impl Listing {
         handle.set_offset(point(handle.offset().x, -offset));
     }
 
-    /// Asks Windows what it calls the types that have appeared since the last time.
+    /// Gives the types that have appeared since the last time the names Windows has for them. It is asked for those that
+    /// nobody has seen since Bex started.
     pub fn name_types(&mut self, cx: &App) {
         let types = self.snapshot.types();
-        let new: Vec<Arc<str>> = types
-            .iter()
-            .skip(self.types_asked)
+        let round = Shared::of(cx).services.dirs.type_names().round();
+        if std::mem::replace(&mut self.types_round, round) != round {
+            self.types_asked = 0; // file associations have changed since
+        }
+        if self.types_asked == types.len() {
+            return;
+        }
+        let services = &Shared::of(cx).services;
+        let dirs = services.dirs.clone();
+        let (mut known, mut new) = (Vec::new(), Vec::new());
+        for file_type in types.iter().skip(self.types_asked) {
             // Bex says "Folder", and so does Windows.
-            .filter(|file_type| !file_type.kind.is_container())
-            .map(|file_type| file_type.extension.clone())
-            .collect();
+            if file_type.kind.is_container() {
+                continue;
+            }
+            let extension = file_type.extension.clone();
+            match dirs.type_names().get(&extension) {
+                Some(name) if name == file_type.name => {}
+                // Another folder has asked since this type was seen here.
+                Some(name) => known.push((extension, name)),
+                None => new.push(extension),
+            }
+        }
         self.types_asked = types.len();
+        if !known.is_empty() {
+            self.dir.set_type_names(known);
+        }
         if new.is_empty() {
             return;
         }
         let dir = self.dir.downgrade();
-        Shared::of(cx).services.platform.shell.type_names(
+        services.platform.shell.type_names(
             new,
             Box::new(move |names| match names {
                 Ok(names) => {
-                    if let Some(dir) = dir.upgrade() {
+                    // After a change of the file associations everybody asks again.
+                    if dirs.type_names().learn(round, &names)
+                        && let Some(dir) = dir.upgrade()
+                    {
                         dir.set_type_names(names);
                     }
                 }
                 Err(error) => log::debug!("no type names: {error}"),
             }),
         );
+    }
+
+    /// Fetches the icons that files on other computers have of their own for the rows on the screen, once these have
+    /// stayed there for a moment: every one of them is several questions to the server. Called whenever the rows are drawn.
+    /// `rows` are those at `range`.
+    pub fn fetch_icons_later(
+        &mut self,
+        range: Range<usize>,
+        rows: &[Rc<Row>],
+        cx: &mut Context<FilesTab>,
+    ) {
+        let missing = rows.iter().filter(|row| row.icon.is_later());
+        let missing: Vec<IconHandle> = missing.map(|row| row.icon.clone()).collect();
+        if missing.is_empty() {
+            self.lingering = None;
+            return;
+        }
+        if let Some(lingering) = &mut self.lingering
+            && lingering.range == range
+            && lingering.waits.get()
+        {
+            lingering.missing = missing;
+            return;
+        }
+        let wait = cx.background_executor().timer(IN_VIEW_FOR);
+        let waits = Rc::new(Cell::new(true));
+        let waited = waits.clone();
+        let task = cx.spawn(async move |tab, cx| {
+            wait.await;
+            waited.set(false);
+            tab.update(cx, |tab, cx| {
+                let these = |lingering: &mut Lingering| Rc::ptr_eq(&lingering.waits, &waited);
+                let lingering = tab.shown_mut().and_then(|now| now.lingering.take_if(these));
+                if let Some(Lingering { missing, .. }) = lingering {
+                    let (tab, icons) = (cx.entity_id(), Shared::of(cx).icons.clone());
+                    icons.update(cx, |icons, _| icons.fetch(tab, missing));
+                }
+            })
+            .ok();
+        });
+        self.lingering = Some(Lingering {
+            range,
+            missing,
+            waits,
+            _task: task,
+        });
     }
 
     /// Frees the memory on another thread: letting go of half a million names takes a while.

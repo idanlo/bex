@@ -5,7 +5,7 @@ use std::{
     ops::Range,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
     },
 };
 
@@ -36,6 +36,25 @@ const MOST_BYTES: usize = MOST_CHARS * 4 + 8;
 
 /// What is read at once while counting lines.
 const STEP: usize = 1 << 20;
+
+/// What is counted of a file on this PC before anybody scrolls. A quarter of a second on a slow disk, and nearly every
+/// text is smaller.
+pub const COUNTED_AT_FIRST: u64 = 16 << 20;
+
+/// How much more of a file can be scrolled to at a time where every byte costs: one in the cloud, or one that stays in
+/// memory as far as it is read.
+const FARTHER: u64 = 4 << 20;
+
+/// What is counted before anybody scrolls where that would be too much: until there are so many lines as fill a tall
+/// view, in so many bytes.
+const FILLS: (u64, u64) = (100, 1 << 20);
+
+/// As long as there may be more, a view makes room for so many lines: more than it can have on the screen, so that one can
+/// scroll and get to what comes after a very long line.
+const ROOM: u64 = 500;
+
+/// Fewer lines say nothing about how many there are.
+const FEW: u64 = 10;
 
 /// Decoded lines in memory, at most.
 const KEPT: usize = 8 << 20;
@@ -112,6 +131,8 @@ pub struct TextFile {
     state: Mutex<State>,
     /// Held while one more stretch of the file is being counted, so that two threads don't count the same.
     counting: Mutex<()>,
+    /// Counting on has failed, and was not tried again.
+    failed: AtomicBool,
     /// Comes after the first lines have been shown: loading a grammar takes longer than they do.
     colours: OnceLock<Colouring>,
 }
@@ -226,6 +247,41 @@ impl Index {
         };
         self.lines + u64::from(last)
     }
+
+    /// Lines that can be shown once `more` bytes after the counted ones are counted too, if they are as long as those.
+    fn after(&self, more: u64) -> u64 {
+        if self.complete || self.lines == 0 {
+            // Without a single line end nothing says how long a line is.
+            return self.known();
+        }
+        let more = u128::from(more) * u128::from(self.lines) / u128::from(self.counted.max(1));
+        self.known()
+            .saturating_add(u64::try_from(more).unwrap_or(u64::MAX))
+    }
+}
+
+/// The stretch of the file that was read last, while one page after the other is loaded. Several pages are in one block, and
+/// each would read it again. Gone when that is done.
+#[derive(Default)]
+struct LastBlock {
+    offset: u64,
+    bytes: Vec<u8>,
+}
+
+impl LastBlock {
+    /// The block that starts at `offset`. Empty past the end.
+    fn read(
+        &mut self,
+        source: &dyn ByteSource,
+        offset: u64,
+        cancel: &Cancel,
+    ) -> Result<&[u8], Fail> {
+        if self.offset != offset || self.bytes.is_empty() {
+            self.bytes = source.read_up_to(offset, BLOCK, cancel)?;
+            self.offset = offset;
+        }
+        Ok(&self.bytes)
+    }
 }
 
 impl State {
@@ -301,6 +357,7 @@ impl TextFile {
             source,
             state: Mutex::new(State::new(index, before)),
             counting: Mutex::new(()),
+            failed: AtomicBool::new(false),
         };
         // The first lines come from what was read anyway.
         file.decode_from(head, usable);
@@ -362,6 +419,41 @@ impl TextFile {
         self.state.lock().index.complete
     }
 
+    /// Counts what may be counted before anybody scrolls, and calls back after each stretch.
+    ///
+    /// Of a file on this PC that is all, or the first [`COUNTED_AT_FIRST`] bytes. Over a network it would be a transfer
+    /// that nobody asked for, and out of an archive all of it in memory: there it is what [fills](FILLS) a view, and the
+    /// rest is counted as far as somebody scrolls.
+    pub fn count_first(&self, cancel: &Cancel, mut counted: impl FnMut()) -> Result<(), Fail> {
+        while self.counts_on() && self.count_more(cancel)? {
+            counted();
+        }
+        Ok(())
+    }
+
+    /// Whether [`count_first`](Self::count_first) has not come to its end.
+    fn counts_on(&self) -> bool {
+        let index = self.state.lock().index;
+        if self.source.reach() == Reach::Local && !self.source.keeps_what_it_reads() {
+            return !index.complete && index.counted < COUNTED_AT_FIRST;
+        }
+        !index.complete && index.known() < FILLS.0 && index.counted < FILLS.1
+    }
+
+    /// Bytes that were not counted yet.
+    fn left(&self, index: &Index) -> u64 {
+        self.source.len().saturating_sub(index.counted)
+    }
+
+    /// How much of them can be scrolled to.
+    fn farther(&self) -> u64 {
+        if self.source.reach() == Reach::Remote || self.source.keeps_what_it_reads() {
+            FARTHER
+        } else {
+            u64::MAX
+        }
+    }
+
     /// Whether there is a colouring for this file.
     pub fn is_coloured(&self) -> bool {
         self.colours.get().is_some()
@@ -380,7 +472,18 @@ impl TextFile {
             Reach::Share => STEP / 4,
             Reach::Remote => BLOCK,
         };
-        let chunk = self.source.read_up_to(index.counted, step, cancel)?;
+        // Nothing is left over that is smaller than a step: nobody would know that there are lines in it.
+        let left = self.source.len().saturating_sub(index.counted);
+        let step = if left < 2 * step as u64 {
+            2 * step
+        } else {
+            step
+        };
+        let chunk = self
+            .source
+            .read_up_to(index.counted, step, cancel)
+            .inspect_err(|_| self.failed.store(!cancel.is_cancelled(), Relaxed))?;
+        self.failed.store(false, Relaxed);
         let before = index.count(&chunk, self.source.len());
         let mut state = self.state.lock();
         state.index = index;
@@ -401,7 +504,12 @@ impl TextFile {
     }
 
     /// Reads and decodes one page. `None` when it is past the end.
-    fn load(&self, at: u64, cancel: &Cancel) -> Result<Option<Vec<TextLine>>, Fail> {
+    fn load(
+        &self,
+        at: u64,
+        last: &mut LastBlock,
+        cancel: &Cancel,
+    ) -> Result<Option<Vec<TextLine>>, Fail> {
         let first = at * PAGE;
         let (ends, encoding, mark, known, block, skip) = {
             let state = self.state.lock();
@@ -429,7 +537,7 @@ impl TextFile {
         }
         while lines.len() < want {
             cancel.check()?;
-            let chunk = self.source.read_up_to(offset, BLOCK, cancel)?;
+            let chunk = last.read(&*self.source, offset, cancel)?;
             if chunk.is_empty() {
                 break;
             }
@@ -439,7 +547,7 @@ impl TextFile {
             if base == 0 && mark > 0 {
                 start = mark.min(chunk.len());
             }
-            ends.each(&chunk, |after| {
+            ends.each(chunk, |after| {
                 if !started {
                     skip -= 1;
                     start = after;
@@ -531,12 +639,17 @@ impl TextFile {
     }
 
     /// Loads the pages of a range that are missing.
-    fn load_missing(&self, range: Range<u64>, cancel: &Cancel) -> Result<(), Fail> {
+    fn load_missing(
+        &self,
+        range: Range<u64>,
+        last: &mut LastBlock,
+        cancel: &Cancel,
+    ) -> Result<(), Fail> {
         for at in range.start / PAGE..range.end.div_ceil(PAGE) {
             if self.state.lock().pages.contains_key(&at) {
                 continue;
             }
-            let Some(lines) = self.load(at, cancel)? else {
+            let Some(lines) = self.load(at, last, cancel)? else {
                 break;
             };
             let mut state = self.state.lock();
@@ -571,6 +684,7 @@ impl TextFile {
         let last = range.end.min(known).div_ceil(PAGE);
         // What a line looks like depends on everything above it, so begin where the parser has been.
         let first = (range.start / PAGE).min(colours.pages() as u64);
+        let mut block = LastBlock::default();
         for at in first..last {
             if self.state.lock().pages.get(&at).is_some_and(|p| p.coloured) {
                 continue;
@@ -579,7 +693,7 @@ impl TextFile {
                 return Ok(false);
             }
             cancel.check()?;
-            self.load_missing(at * PAGE..(at + 1) * PAGE, cancel)?;
+            self.load_missing(at * PAGE..(at + 1) * PAGE, &mut block, cancel)?;
             let lines = match self.state.lock().pages.get(&at) {
                 Some(page) if page.whole => page.lines.clone(),
                 _ => return Ok(false),
@@ -674,6 +788,35 @@ impl TextDoc for TextFile {
         (state.index.known(), state.index.complete)
     }
 
+    fn about_lines(&self) -> Option<u64> {
+        let index = self.state.lock().index;
+        if index.complete || index.lines < FEW || self.counts_on() {
+            return None;
+        }
+        Some(index.after(self.left(&index)))
+    }
+
+    fn lines_to_scroll(&self) -> u64 {
+        let index = self.state.lock().index;
+        let lines = index.after(self.left(&index).min(self.farther()));
+        if index.complete || self.failed.load(Relaxed) || self.counts_on() {
+            return lines;
+        }
+        // Always more than are known, however few the lines so far promise: who gets there asks for them, and only then are
+        // they looked for.
+        lines.max(index.known() + 1).max(ROOM)
+    }
+
+    fn scrolls_to_end(&self) -> bool {
+        let index = self.state.lock().index;
+        index.complete || self.left(&index) <= self.farther()
+    }
+
+    fn may_come(&self, line: u64) -> bool {
+        let index = self.state.lock().index;
+        !index.complete && line >= index.known() && !self.failed.load(Relaxed)
+    }
+
     fn lines(&self, range: Range<u64>) -> Vec<Option<TextLine>> {
         let mut state = self.state.lock();
         let now = state.touch();
@@ -689,7 +832,7 @@ impl TextDoc for TextFile {
 
     fn fetch(&self, range: Range<u64>, cancel: &Cancel) -> Result<(), Fail> {
         while self.state.lock().index.known() < range.end && self.count_more(cancel)? {}
-        self.load_missing(range.clone(), cancel)?;
+        self.load_missing(range.clone(), &mut LastBlock::default(), cancel)?;
         // Coloured before it is shown, if that is quick. Otherwise as far as it got, and the rest the next time.
         let start = std::time::Instant::now();
         self.colour(range, cancel, || start.elapsed() > super::COLOUR_BUDGET)?;
@@ -744,6 +887,7 @@ impl TextDoc for TextFile {
             source: self.source.clone(),
             state: Mutex::new(new),
             counting: Mutex::new(()),
+            failed: AtomicBool::new(false),
             colours: OnceLock::new(),
         };
         if let Some(colours) = self.colours.get() {
@@ -863,6 +1007,10 @@ mod tests {
         }
         assert_eq!(file.line_count(), (200_000, true));
         // With the text itself, which is in memory here.
+        assert_eq!(
+            (file.lines_to_scroll(), file.about_lines()),
+            (200_000, None)
+        );
         let held = file.byte_len() - text.len();
         assert!(held < KEPT + (1 << 20), "{held}");
         assert!(file.lines(199_999..200_005).len() == 1);
@@ -907,8 +1055,8 @@ mod tests {
         assert_eq!(whole.as_deref(), Some(long.as_str()));
     }
 
-    /// Pretends to be 3 GB of the same line, and counts what is read.
-    struct Huge(AtomicU64);
+    /// Pretends to be 3 GB of the same line, and counts what is read. Fails while the last number isn't zero.
+    struct Huge(AtomicU64, Reach, AtomicU64);
     const LINE: &[u8] = b"2026-12-24 08:00:00 INFO the same line again and again, 64 bytes\n";
 
     impl ByteSource for Huge {
@@ -918,7 +1066,10 @@ mod tests {
         fn local_path(&self) -> Option<&Path> {
             None
         }
-        fn read_at(&self, offset: u64, buf: &mut [u8], _: &Cancel) -> io::Result<usize> {
+        fn read_at(&self, offset: u64, buf: &mut [u8], cancel: &Cancel) -> io::Result<usize> {
+            if cancel.is_cancelled() || self.2.load(Relaxed) > 0 {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             let count = (buf.len() as u64).min(self.len() - offset) as usize;
             for (i, b) in buf[..count].iter_mut().enumerate() {
                 *b = LINE[((offset + i as u64) % LINE.len() as u64) as usize];
@@ -927,13 +1078,13 @@ mod tests {
             Ok(count)
         }
         fn reach(&self) -> Reach {
-            Reach::Local
+            self.1
         }
     }
 
     #[test]
     fn huge_files_open_at_once() {
-        let source = Arc::new(Huge(AtomicU64::new(0)));
+        let source = Arc::new(Huge(AtomicU64::new(0), Reach::Local, AtomicU64::new(0)));
         let head = source.read_up_to(0, BLOCK, &Cancel::new()).unwrap();
         let file = TextFile::new(source.clone(), &head, None);
         assert!(file.line_count().0 > 900);
@@ -941,6 +1092,82 @@ mod tests {
         assert_eq!(source.0.load(Relaxed), BLOCK as u64);
         file.fetch(100_000..100_050, &Cancel::new()).unwrap();
         assert!(source.0.load(Relaxed) < 10 << 20);
+    }
+
+    /// Selecting it reads the first part, and scrolling as far as somebody scrolls.
+    #[test]
+    fn huge_files_are_counted_as_far_as_they_are_scrolled() {
+        let source = Arc::new(Huge(AtomicU64::new(0), Reach::Local, AtomicU64::new(0)));
+        let read = || source.0.load(Relaxed);
+        let head = source.read_up_to(0, BLOCK, &Cancel::new()).unwrap();
+        let file = TextFile::new(source.clone(), &head, None);
+        assert_eq!(file.about_lines(), None, "in a moment it is known better");
+        file.count_first(&Cancel::new(), || {}).unwrap();
+        assert!(read() < COUNTED_AT_FIRST + (2 << 20), "{}", read());
+        let near = |lines: u64, all: u64| lines.abs_diff(all) < all / 100;
+        assert!(near(file.lines_to_scroll(), 50_000_000));
+        assert!(near(file.about_lines().unwrap(), 50_000_000));
+        assert!(!file.line_count().1);
+
+        // Far away: it may come, is asked for, and is there. Not more is read for it than there is before it.
+        let far = 1_000_000;
+        assert!(file.may_come(far) && file.wants(far..far + 50) && !file.may_come(5));
+        file.fetch(far..far + 50, &Cancel::new()).unwrap();
+        assert!(file.lines(far..far + 50).iter().all(Option::is_some));
+        assert!(!file.may_come(far));
+        assert!(read() < (far + 50) * LINE.len() as u64 + (4 << 20));
+
+        // Nobody waits for ever for what can't be read.
+        source.2.store(1, Relaxed);
+        assert!(file.fetch(2_000_000..2_000_010, &Cancel::new()).is_err());
+        assert!(!file.may_come(2_000_000));
+        let gone = Cancel::new();
+        gone.cancel();
+        source.2.store(0, Relaxed);
+        file.fetch(1_100_000..1_100_010, &Cancel::new()).unwrap();
+        assert!(file.may_come(2_000_000));
+        assert!(file.fetch(2_000_000..2_000_010, &gone).is_err());
+        assert!(file.may_come(2_000_000), "somebody scrolled on");
+    }
+
+    /// Where each byte is a request, or stays in memory, the bar grows a part at a time.
+    #[test]
+    fn little_of_a_far_file_can_be_jumped_to() {
+        for (reach, bar) in [
+            (Reach::Share, 50_000_000),
+            (Reach::Remote, (FARTHER + BLOCK as u64) / 65),
+        ] {
+            let source = Arc::new(Huge(AtomicU64::new(0), reach, AtomicU64::new(0)));
+            let head = source.read_up_to(0, BLOCK, &Cancel::new()).unwrap();
+            let file = TextFile::new(source.clone(), &head, None);
+            file.count_first(&Cancel::new(), || {}).unwrap();
+            assert_eq!(
+                source.0.load(Relaxed),
+                BLOCK as u64,
+                "nobody asked for more"
+            );
+            let lines = file.lines_to_scroll();
+            assert!(lines.abs_diff(bar) < bar / 100, "{lines} {bar}");
+            assert!(file.about_lines().unwrap() > 49_000_000);
+        }
+        // One endless line: nothing says how many there are.
+        let file = open("x".repeat(BLOCK * 3).as_bytes());
+        assert_eq!((file.lines_to_scroll(), file.about_lines()), (1, None));
+    }
+
+    /// The colours need every line, and there are many pages in a block.
+    #[test]
+    fn a_block_is_read_once_for_its_pages() {
+        let source = Arc::new(Huge(AtomicU64::new(0), Reach::Local, AtomicU64::new(0)));
+        let head = source.read_up_to(0, BLOCK, &Cancel::new()).unwrap();
+        let file = TextFile::new(source.clone(), &head, None);
+        while file.line_count().0 < 9000 {
+            file.count_more(&Cancel::new()).unwrap();
+        }
+        let before = source.0.load(Relaxed);
+        file.fetch(1000..9000, &Cancel::new()).unwrap();
+        // 125 pages in 8 blocks. Where two meet, the page takes both.
+        assert!(source.0.load(Relaxed) - before < 26 * BLOCK as u64);
     }
 
     #[test]

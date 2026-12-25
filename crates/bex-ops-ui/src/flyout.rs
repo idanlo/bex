@@ -41,8 +41,6 @@ const LINE_LEFT: Pixels = px(24.);
 const LIST_HEIGHT: Pixels = px(5. * 74.);
 /// How far it travels when it opens by itself.
 const ARRIVES: Pixels = px(8.);
-/// The same when it was asked for.
-const OPENS: Pixels = px(4.);
 
 /// Who opened it. That decides how it arrives and whether it has the keyboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -437,20 +435,15 @@ impl Render for Flyout {
         let shadow = Elevation::Flyout.shadows(theme.mode);
         let surface = match self.opened_by {
             _ if cx.reduce_motion() => surface.shadow(shadow).into_any_element(),
-            OpenedBy::Keyboard | OpenedBy::Answer => surface.shadow(shadow).into_any_element(),
+            // Whoever asked for it is looking at it.
+            OpenedBy::Keyboard | OpenedBy::Answer | OpenedBy::Pointer => {
+                surface.shadow(shadow).into_any_element()
+            }
             OpenedBy::Itself => motion::fade_in(
                 "operations.arrives",
                 motion::DURATION_DIALOG_IN,
                 motion::Side::Below,
                 ARRIVES,
-                shadow,
-                surface,
-            ),
-            OpenedBy::Pointer => motion::fade_in(
-                "operations.opens",
-                motion::DURATION_MENU_IN,
-                motion::Side::Below,
-                OPENS,
                 shadow,
                 surface,
             ),

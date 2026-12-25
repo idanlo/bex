@@ -44,7 +44,7 @@ impl Watcher for Watching {
 }
 
 impl Watching {
-    fn is_on(&self, folder: &str) -> bool {
+    pub(super) fn is_on(&self, folder: &str) -> bool {
         let folders = self.folders.lock();
         folders
             .iter()
@@ -76,12 +76,14 @@ pub(super) struct Drives {
     /// Of 100 GB, on each of them. `None`: they don't answer.
     free: Arc<Mutex<Option<u64>>>,
     changed: Arc<Mutex<Option<Changed>>>,
+    /// The folder of the person who is signed in. Windows always has one, and most tests don't care.
+    pub(super) profile: Arc<Mutex<Option<LocalPath>>>,
     /// What File Explorer and Clover say. Neither is there without it.
     pub(super) outside: Arc<Mutex<HashMap<PinSource, Result<OutsidePins>>>>,
 }
 
 impl Drives {
-    fn set(&self, letters: &str) {
+    pub(super) fn set(&self, letters: &str) {
         *self.letters.lock() = letters.chars().collect();
         let changed = self.changed.lock().clone();
         if let Some(changed) = changed {
@@ -92,6 +94,9 @@ impl Drives {
 
 impl Places for Drives {
     fn known_folder(&self, which: KnownFolder) -> Option<LocalPath> {
+        if which == KnownFolder::Profile {
+            return self.profile.lock().clone();
+        }
         (which == KnownFolder::Documents).then(|| LocalPath::parse(r"C:\work").expect("a path"))
     }
 
@@ -621,9 +626,71 @@ fn a_network_drive_on_home_can_be_disconnected(cx: &mut TestAppContext) {
     f.until("the drive is there", |_| true);
     f.press("home.drive:N", MouseButton::Right);
     assert!(f.shows("menu.disconnect"));
+    // That is for what is in its folders.
+    assert!(f.shows("menu.copypath") && !f.shows("menu.copynetworkpath"));
     f.keys("escape");
     f.press("home.drive:D", MouseButton::Right);
     assert!(f.shows("menu.open") && !f.shows("menu.disconnect"));
+}
+
+/// "Copy network path" is in every menu of such a drive and in no other, and needs nothing but the list of drives.
+#[gpui::test]
+fn what_is_on_a_network_drive_has_a_path_for_others(cx: &mut TestAppContext) {
+    let (mut f, _, drives) = world(cx, r"L:\a b", "CLN", false, |disk| {
+        for folder in [r"L:\a b", r"N:\x", r"C:\work", r"\\nas\team"] {
+            disk.add_file(&at(&format!(r"{folder}\one.txt")), vec![]);
+            disk.add_dir(&at(&format!(r"{folder}\sub")));
+        }
+    });
+    let entry = "menu.copynetworkpath";
+    let share = drives.drives().remove(1).remote.expect("a share");
+    let share = format!(r"{}\a b", share.display());
+    let copied = |f: &mut Fixture| {
+        let (reply, text) = futures::channel::oneshot::channel();
+        f.cx.update(|_, cx| {
+            let clipboard = &Shared::of(cx).services.platform.clipboard;
+            clipboard.text(Box::new(move |text| _ = reply.send(text)));
+        });
+        let text = futures::executor::block_on(text).expect("an answer");
+        text.expect("no error").unwrap_or_default()
+    };
+    // The folder itself, one thing in it, and several.
+    f.keys("shift-f10");
+    f.press(entry, MouseButton::Left);
+    assert_eq!(copied(&mut f), share);
+    f.keys("down shift-f10");
+    f.press(entry, MouseButton::Left);
+    assert_eq!(copied(&mut f), format!(r"{share}\sub"));
+    f.keys("ctrl-a shift-f10");
+    f.press(entry, MouseButton::Left);
+    // Without quotation marks: File Explorer's address bar opens no path that has them.
+    let both = format!("{share}\\sub\n{share}\\one.txt");
+    assert_eq!(copied(&mut f), both);
+
+    // The drive goes while its menu is open.
+    f.keys("shift-f10");
+    drives.set("CN");
+    f.settle();
+    f.press(entry, MouseButton::Left);
+    assert_eq!(copied(&mut f), both);
+    assert!(f.shows("status.result"));
+
+    for (folder, is_there) in [
+        (r"N:\x", true),
+        (r"L:\a b", false),
+        (r"C:\work", false),
+        (r"\\nas\team", false),
+    ] {
+        let tab = f.tab.clone();
+        f.cx.update(|_, cx| tab.update(cx, |tab, cx| tab.go(at(folder), None, cx)));
+        f.loaded();
+        for keys in ["shift-f10", "ctrl-a shift-f10"] {
+            f.keys(keys);
+            assert!(f.shows("menu.copypath"), "{folder}");
+            assert_eq!(f.shows(entry), is_there, "{folder}");
+            f.keys("escape");
+        }
+    }
 }
 
 #[test]

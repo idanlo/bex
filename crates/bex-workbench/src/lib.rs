@@ -188,7 +188,7 @@ mod window;
 mod workbench;
 
 pub use address::{AddressResolver, Destination, Suggestion, find_folder, not_found};
-pub use addresses::init_addresses;
+pub use addresses::{Spelling, init_addresses, on_spelling};
 pub use command::{
     Availability, BarItem, BarMenu, Command, CommandBarLayout, CommandScope, MenuBuilder,
 };

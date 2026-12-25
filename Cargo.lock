@@ -44,9 +44,7 @@ dependencies = [
 
 [[package]]
 name = "accesskit_windows"
-version = "0.35.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2cf48dbd04039df6029473f97881c7302010896ff48fa1d967422f312f44a12c"
+version = "0.35.3+bex.1"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -511,7 +509,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "bex-app"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "bex-archive",
@@ -538,12 +536,15 @@ dependencies = [
  "log",
  "parking_lot 0.12.5",
  "raw-window-handle",
+ "serde",
+ "serde_json",
  "tempfile",
+ "windows",
 ]
 
 [[package]]
 name = "bex-archive"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "bex-core",
  "bex-platform",
@@ -566,7 +567,7 @@ dependencies = [
 
 [[package]]
 name = "bex-bench"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "bex-archive",
  "bex-core",
@@ -581,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "bex-browser"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "bex-archive",
@@ -602,7 +603,7 @@ dependencies = [
 
 [[package]]
 name = "bex-cli"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "bex-archive",
  "bex-core",
@@ -621,7 +622,7 @@ dependencies = [
 
 [[package]]
 name = "bex-core"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "bitflags",
  "log",
@@ -633,7 +634,7 @@ dependencies = [
 
 [[package]]
 name = "bex-ops"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "bex-core",
  "bex-platform",
@@ -647,7 +648,7 @@ dependencies = [
 
 [[package]]
 name = "bex-ops-ui"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "bex-core",
  "bex-ops",
@@ -663,7 +664,7 @@ dependencies = [
 
 [[package]]
 name = "bex-platform"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "bex-core",
  "bitflags",
@@ -680,7 +681,7 @@ dependencies = [
 
 [[package]]
 name = "bex-preview"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "bex-core",
  "bex-platform",
@@ -717,7 +718,7 @@ dependencies = [
 
 [[package]]
 name = "bex-preview-ui"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "bex-core",
  "bex-platform",
@@ -738,7 +739,7 @@ dependencies = [
 
 [[package]]
 name = "bex-s3"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "base64 0.23.1",
  "bex-core",
@@ -764,7 +765,7 @@ dependencies = [
 
 [[package]]
 name = "bex-s3-ui"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "bex-core",
@@ -783,7 +784,7 @@ dependencies = [
 
 [[package]]
 name = "bex-scan"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "bex-core",
  "bex-platform",
@@ -798,7 +799,7 @@ dependencies = [
 
 [[package]]
 name = "bex-settings"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "bex-core",
  "log",
@@ -810,7 +811,7 @@ dependencies = [
 
 [[package]]
 name = "bex-storage-ui"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "bex-core",
@@ -826,7 +827,7 @@ dependencies = [
 
 [[package]]
 name = "bex-term"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "alacritty_terminal",
  "base64 0.23.1",
@@ -843,7 +844,7 @@ dependencies = [
 
 [[package]]
 name = "bex-terminal-ui"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "bex-core",
  "bex-term",
@@ -858,7 +859,7 @@ dependencies = [
 
 [[package]]
 name = "bex-ui"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "gpui",
  "log",
@@ -868,7 +869,7 @@ dependencies = [
 
 [[package]]
 name = "bex-workbench"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "bex-core",

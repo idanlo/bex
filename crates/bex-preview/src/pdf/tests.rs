@@ -314,3 +314,91 @@ fn a_page_ends_when_nobody_waits() {
     let took = start.elapsed();
     assert!(took.as_millis() < 500, "the next page waited {took:?}");
 }
+
+/// A file of zeros on a share with this at its end, and how much of it was read.
+struct OnShare {
+    len: u64,
+    end: &'static [u8],
+    read: AtomicUsize,
+}
+
+impl ByteSource for OnShare {
+    fn len(&self) -> u64 {
+        self.len
+    }
+
+    fn local_path(&self) -> Option<&std::path::Path> {
+        None
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8], _: &Cancel) -> std::io::Result<usize> {
+        let n = buf.len().min((self.len - offset) as usize);
+        let end = self.len - self.end.len() as u64;
+        for (at, byte) in (offset..).zip(&mut buf[..n]) {
+            *byte = at.checked_sub(end).map_or(0, |i| self.end[i as usize]);
+        }
+        self.read.fetch_add(n, Relaxed);
+        Ok(n)
+    }
+
+    fn reach(&self) -> Reach {
+        Reach::Share
+    }
+}
+
+/// A large file on a share that the system can't open is read whole only when somebody asks for it. Elsewhere than on
+/// Windows there is no system's renderer, which is a refusal like any other.
+#[test]
+fn a_large_file_that_the_system_refuses_is_not_read_whole_unasked() {
+    let open = |len, end| {
+        let source = Arc::new(OnShare {
+            len,
+            end,
+            read: AtomicUsize::new(0),
+        });
+        let result = PdfDoc::open(source.clone(), None, &Cancel::new());
+        (result.err(), source.read.load(Relaxed) as u64)
+    };
+    // One that was cut off, and one that ends as it should.
+    for end in [&b""[..], b"startxref\n0\n%%EOF"] {
+        let (fail, read) = open(SECOND_LOOK_SHARE + 1, end);
+        assert!(matches!(fail, Some(Fail::TooLarge(len)) if len == SECOND_LOOK_SHARE + 1));
+        assert!(read < 100_000, "read {read} bytes");
+        let (fail, read) = open(IN_MEMORY_SHARE + 1, end);
+        assert!(matches!(fail, Some(Fail::Damaged)));
+        assert!(read > IN_MEMORY_SHARE, "read {read} bytes");
+    }
+}
+
+#[test]
+fn the_end_of_a_file_that_was_cut_off_is_missing() {
+    let has_end = |bytes| has_end(&MemSource::new(bytes), &Cancel::new()).unwrap();
+    let whole = pdf(&[RED_CORNER]);
+    let more = [&whole[..], &[0; 5000]].concat();
+    assert!(has_end(whole.clone()));
+    assert!(has_end(more), "with something behind it");
+    assert!(!has_end(whole[..whole.len() - 40].to_vec()));
+    assert!(!has_end(Vec::new()));
+}
+
+/// What Windows says about a protected file is enough to ask for its password, or to ask once more.
+#[test]
+fn a_protected_file_on_a_share_is_not_read_to_ask_for_its_password() {
+    let look = |fail, len| second_look(fail, len, || Ok(())).err();
+    for len in [IN_MEMORY_SHARE + 1, IN_MEMORY] {
+        assert!(matches!(look(Fail::Encrypted, len), Some(Fail::Encrypted)));
+        assert!(matches!(look(Fail::Cancelled, len), Some(Fail::Cancelled)));
+    }
+    assert!(look(Fail::Damaged, SECOND_LOOK_SHARE).is_none());
+    for fail in [Fail::Damaged, Fail::Unsupported, Fail::Blocked("limit")] {
+        assert!(matches!(
+            look(fail, IN_MEMORY),
+            Some(Fail::TooLarge(IN_MEMORY))
+        ));
+    }
+    // It is not too large but out of reach, and nobody would come further with "Preview anyway".
+    let gone = second_look(Fail::Damaged, IN_MEMORY, || {
+        Err(Fail::Io(std::io::ErrorKind::HostUnreachable.into()))
+    });
+    assert!(matches!(gone, Err(Fail::Io(_))));
+}

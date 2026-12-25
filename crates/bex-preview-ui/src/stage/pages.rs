@@ -1,6 +1,9 @@
 //! Documents and slides: a column of pages, of which only the visible ones are drawn.
 
-use std::{ops::Range, sync::Arc};
+use std::{
+    ops::Range,
+    sync::{Arc, Weak},
+};
 
 use bex_preview::{FileKind, PagedDoc, api::fit, pipeline::Preview};
 use bex_ui::{ActiveTheme as _, ScrollPane, Scrollbar, TypeExt as _};
@@ -33,6 +36,9 @@ pub(super) struct PagesView {
     widest: Pixels,
     /// What `pages` was made for: how many, their box, and the place of each if every one has its own.
     laid_out: Option<(usize, (u16, u16), Size<Pixels>)>,
+    /// The document that `pages` was made for. What was kept of a closed one stands in for it while it is opened, and the
+    /// file may be another one by then. `Weak` keeps nothing of it open, but no other can get its address.
+    laid_out_for: Option<Weak<dyn PagedDoc>>,
 }
 
 impl PagesView {
@@ -86,7 +92,7 @@ impl PagesView {
     /// stays where it is.
     fn lay_out(
         &mut self,
-        doc: &dyn PagedDoc,
+        doc: &Arc<dyn PagedDoc>,
         px_box: (u16, u16),
         room: Size<Pixels>,
         one_each: bool,
@@ -97,7 +103,7 @@ impl PagesView {
             px_box,
             if one_each { room } else { Size::default() },
         );
-        if self.laid_out == Some(key) {
+        if self.laid_out == Some(key) && is_of(&self.laid_out_for, doc) {
             return ScrollPane::view(room, self.widest).height;
         }
         let same_zoom = self
@@ -108,8 +114,9 @@ impl PagesView {
             .get(self.current)
             .map(|page| -self.scroll.offset().y - page.0);
         self.laid_out = Some(key);
+        self.laid_out_for = Some(Arc::downgrade(doc));
         self.count = key.0;
-        self.pages.clear();
+        let old = std::mem::take(&mut self.pages);
         let sizes = (0..self.count).map(|page| fit(doc.page_size(page), px_box));
         let sizes: Vec<_> = sizes
             .map(|(w, h)| size(px(f32::from(w) / scale), px(f32::from(h) / scale)))
@@ -130,16 +137,30 @@ impl PagesView {
             }
         }
         self.height = if one_each { top } else { top - GAP + PADDING };
-        // A zoom has moved the position already.
+        // A zoom has moved the position already, and where no page has moved it stays as it is, across too.
         if let Some(before) = before
             && same_zoom
+            && old != self.pages
         {
-            let top = self.pages.get(self.current).map_or(px(0.), |page| page.0);
-            self.scroll
-                .set_offset(point(px(0.), -(top + before).max(px(0.))));
+            let page = self.pages.get(self.current).copied();
+            let (top, high) = page.unwrap_or_default();
+            let y = match one_each {
+                // A slide stands in the middle of its space, also after one of another shape. If the deck has become
+                // shorter than that, it is the last one.
+                true if high < view => view * self.current.min(self.count.saturating_sub(1)) as f32,
+                true => top + before.max(-PADDING),
+                false => top + before,
+            };
+            self.scroll.set_offset(point(px(0.), -y.max(px(0.))));
         }
         view
     }
+}
+
+/// Whether something that was made for `known` is for this document.
+pub(super) fn is_of(known: &Option<Weak<dyn PagedDoc>>, doc: &Arc<dyn PagedDoc>) -> bool {
+    let is_it = |known: &Weak<dyn PagedDoc>| std::ptr::addr_eq(known.as_ptr(), Arc::as_ptr(doc));
+    known.as_ref().is_some_and(is_it)
 }
 
 /// Draws the pages in a place as large as `room`.
@@ -184,7 +205,7 @@ pub(super) fn render(
     let slides = stage.previews.read(cx).view().kind == Some(FileKind::Pptx);
     let view = &mut stage.pages;
     view.slides = slides;
-    let height = view.lay_out(doc.as_ref(), px_box, room, with_strip && landscape, scale);
+    let height = view.lay_out(&doc, px_box, room, with_strip && landscape, scale);
     let visible = view.visible(height);
     view.current = view.most_visible(visible.clone(), height);
     let tops: Vec<Pixels> = visible.clone().map(|page| view.pages[page].0).collect();
@@ -307,7 +328,11 @@ mod tests {
     use super::*;
 
     /// Slides, all of one size.
-    struct Slides(usize);
+    struct Slides(usize, (f32, f32));
+
+    fn slides(count: usize, size: (f32, f32)) -> Arc<dyn PagedDoc> {
+        Arc::new(Slides(count, size))
+    }
 
     impl PagedDoc for Slides {
         fn page_count(&self) -> usize {
@@ -315,7 +340,7 @@ mod tests {
         }
 
         fn page_size(&self, _: usize) -> (f32, f32) {
-            (400., 200.)
+            self.1
         }
 
         fn render(&self, _: usize, _: (u16, u16), _: &Cancel) -> Result<Bitmap, Fail> {
@@ -335,16 +360,65 @@ mod tests {
     fn slides_stand_above_the_bar_at_the_bottom() {
         let mut view = PagesView::default();
         let room = size(px(500.), px(300.));
-        let height = view.lay_out(&Slides(3), (400, 300), room, true, 1.);
+        let doc = slides(3, (400., 200.));
+        let height = view.lay_out(&doc, (400, 300), room, true, 1.);
         assert_eq!((height, view.widest), (px(300.), px(400.)));
         // In the middle of the space that each has for itself.
         assert_eq!(view.pages[1], (px(350.), px(200.)));
         assert_eq!(view.height, px(900.));
         // Larger than the space for it is wide: the bar needs room, and three slides fill three times what is left.
-        let height = view.lay_out(&Slides(3), (520, 390), room, true, 1.);
+        let height = view.lay_out(&doc, (520, 390), room, true, 1.);
         let left = px(300.) - metrics::SCROLLBAR_LANE;
         assert_eq!((height, view.widest), (left, px(520.)));
         assert_eq!(view.height, left * 3.);
         assert_eq!(view.pages[2], (left * 2. + px(12.), px(260.)));
+    }
+
+    #[test]
+    fn a_slide_of_another_shape_stands_where_a_fresh_one_would() {
+        let mut view = PagesView::default();
+        let room = size(px(500.), px(300.));
+        let (wide, high) = (slides(3, (400., 200.)), slides(3, (400., 300.)));
+        let px_box = (400, 300);
+        view.lay_out(&high, px_box, room, true, 1.);
+        // At the second slide, as after a key.
+        view.scroll
+            .set_offset(point(px(0.), PADDING - view.pages[1].0));
+        view.current = 1;
+        view.lay_out(&wide, px_box, room, true, 1.);
+        assert_eq!(view.scroll.offset().y, px(-300.));
+        view.lay_out(&high, px_box, room, true, 1.);
+        assert_eq!(view.scroll.offset().y, PADDING - view.pages[1].0);
+        // Saved again without its last two slides.
+        view.current = 2;
+        view.lay_out(&slides(1, (400., 200.)), px_box, room, true, 1.);
+        assert_eq!(view.scroll.offset().y, px(0.));
+        view.lay_out(&slides(0, (400., 200.)), px_box, room, true, 1.);
+    }
+
+    #[test]
+    fn another_document_with_as_many_pages_is_laid_out_anew() {
+        let mut view = PagesView::default();
+        let room = size(px(500.), px(300.));
+        let mut lay_out = |doc: &Arc<dyn PagedDoc>, at: Option<gpui::Point<Pixels>>| {
+            if let Some(at) = at {
+                view.scroll.set_offset(at);
+            }
+            view.lay_out(doc, (400, 1600), room, false, 1.);
+            (view.pages[1], view.scroll.offset())
+        };
+        // What was kept of a closed document.
+        let kept = slides(3, (300., 400.));
+        let high = fit((300., 400.), (400, 1600)).1;
+        let second = |high: f32| (PADDING + px(high) + GAP, px(high));
+        assert_eq!(lay_out(&kept, None).0, second(high.into()));
+        // The same one, open again: it stays where it was scrolled to.
+        let at = point(px(-20.), px(-100.));
+        let same = slides(3, (300., 400.));
+        assert_eq!(lay_out(&same, Some(at)), (second(high.into()), at));
+        // The file is another one, of the same name, size and date.
+        let other = slides(3, (400., 200.));
+        let (page, offset) = lay_out(&other, None);
+        assert_eq!((page, offset.y), (second(200.), at.y));
     }
 }

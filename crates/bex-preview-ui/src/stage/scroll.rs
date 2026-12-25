@@ -58,13 +58,18 @@ impl Rows {
         let now = self.handle.offset().y;
         if now != self.told {
             // The wheel, the bar or the size of the window moved it.
+            let (space, now_at) = (self.hidden_space(), f64::from(-now.as_f32()));
+            let was_past_end = f64::from(-self.told.as_f32()) > space;
             self.told = now;
-            let space = self.hidden_space();
-            self.top = if space > 0. {
-                f64::from(-now.as_f32()) / space * self.hidden()
-            } else {
-                0.
-            };
+            // The view got higher, and GPUI has taken the space back to its end. Nobody has scrolled. Of a very long text a
+            // pixel of the space is many rows, so that would be a jump.
+            if !(was_past_end && (space - now_at).abs() < 1.) {
+                self.top = if space > 0. {
+                    now_at / space * self.hidden()
+                } else {
+                    0.
+                };
+            }
         }
         self.top = self.top.clamp(0., self.hidden());
         self.top
@@ -118,6 +123,35 @@ mod tests {
         // The bar is dragged to the middle.
         rows.handle.set_offset(point(px(0.), px(-500_000.)));
         assert!((rows.top() - 1_500_000.).abs() < 1.);
+    }
+
+    /// At the end of a huge log, a line below the preview went away and came back while the file was loaded again.
+    #[test]
+    fn a_higher_view_does_not_scroll_a_million_rows() {
+        let mut rows = Rows {
+            count: 1_000_000,
+            height: px(20.),
+            view: px(500.),
+            ..Rows::default()
+        };
+        rows.scroll_to(f64::MAX);
+        rows.count += 5;
+        rows.scroll_to(999_975.);
+        let gpui_ends_it = |rows: &Rows| {
+            let y = rows.handle.offset().y.max(rows.view - rows.space());
+            rows.handle.set_offset(point(px(0.), y));
+        };
+        for view in [520., 500., 520., 500.] {
+            rows.view = px(view);
+            gpui_ends_it(&rows);
+            assert_eq!(rows.top(), 999_975.);
+        }
+        // Somebody drags the bar up and then to its end.
+        rows.handle.set_offset(point(px(0.), px(-500_000.)));
+        assert!((rows.top() - 500_250.).abs() < 100.);
+        rows.handle
+            .set_offset(point(px(0.), rows.view - rows.space()));
+        assert!(rows.is_at_end());
     }
 
     #[test]

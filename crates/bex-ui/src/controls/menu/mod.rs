@@ -44,7 +44,7 @@ impl MenuEntry {
     }
 }
 
-/// Reads the entries of a submenu. It runs when the submenu opens.
+/// Reads the entries of a submenu. It runs when the submenu opens, or a moment before.
 pub type LazyEntries = Rc<dyn Fn(&mut Window, &mut App) -> Task<Vec<MenuEntry>>>;
 
 /// What kind of thing a [`MenuItem`] is.
@@ -58,8 +58,9 @@ pub enum MenuItemKind {
     Radio(bool),
     /// Opens more items.
     Submenu(Vec<MenuEntry>),
-    /// Opens items that have to be looked up first, such as "Open with". The submenu opens at once and says "Loading…"
-    /// until they are there. Nothing is asked before the person opens it.
+    /// Opens items that have to be looked up first, such as "Open with". The submenu shows when they are there, and says
+    /// "Loading…" when that takes long. They are asked for when a key or a click opens it, or once the pointer is still
+    /// on the item.
     LazySubmenu(LazyEntries),
 }
 

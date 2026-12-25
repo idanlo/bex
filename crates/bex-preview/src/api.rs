@@ -146,6 +146,11 @@ pub trait ByteSource: Send + Sync {
         false
     }
 
+    /// Whether it reads in larger pieces than it is asked for and keeps them, so that many small reads cost no more than one.
+    fn reads_pieces(&self) -> bool {
+        false
+    }
+
     /// Reads only these bytes, for somebody who wants a few here and there. Where [`read_at`](Self::read_at) fetches more
     /// than it was asked for, because reading usually goes on, this doesn't, and nothing of it is kept.
     fn read_apart(&self, offset: u64, buf: &mut [u8], cancel: &Cancel) -> io::Result<usize> {

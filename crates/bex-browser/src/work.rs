@@ -13,7 +13,7 @@ use std::{
 
 use bex_core::{
     Location, Name, NameRef,
-    dir::{Change, LoadState, Notice, Slot, Snapshot},
+    dir::{Change, Item, LoadState, Notice, Slot, Snapshot},
 };
 use bex_ops::{Direction, Job, JobKind, OnConflict, Outcome, Phase, ProblemKind, Request, Source};
 use bex_platform::{FilesOnClipboard, OpenAs};
@@ -32,6 +32,7 @@ use gpui::{
 use crate::{
     commands::{Redo, Undo},
     elsewhere,
+    listing::{Check, Listing},
     objects::Counting,
     search::by_folder,
     shared::{Shared, measure_drives},
@@ -45,6 +46,8 @@ const SAID: Duration = Duration::from_secs(8);
 const QUICK: Duration = Duration::from_millis(500);
 /// How often a running job is asked how far it is.
 const LOOK: Duration = Duration::from_millis(100);
+/// Whoever presses Delete this soon after a selected item has changed under their hands may not have seen it yet.
+const SEEN: Duration = Duration::from_secs(1);
 /// More new names than this are read with the whole folder.
 const FEW: usize = 200;
 
@@ -305,6 +308,9 @@ pub(crate) fn did_all(outcome: &Outcome) -> bool {
 /// Tells every open folder what changed in it, so that the result shows at once and not when the disk reports it.
 fn show_everywhere(job: &Job, outcome: &Outcome, then: &Then, cx: &mut App) {
     let complete = did_all(outcome);
+    for tab in Shared::tabs(cx) {
+        tab.read(cx).changed_in(&outcome.folders);
+    }
     if complete
         && let Then::Renamed(items, _) = then
         && items.len() == outcome.results.len()
@@ -406,6 +412,37 @@ pub(crate) struct Leaving {
     slots: Vec<Slot>,
     over: bool,
     choices: usize,
+}
+
+/// Delete was pressed on a list from memory. It waits until the list has been compared with the folder.
+pub(crate) struct LateDelete {
+    permanently: bool,
+    /// The number of the list.
+    listing: u64,
+    /// What the person saw.
+    seen: Arc<Snapshot>,
+    slots: Vec<Slot>,
+    choices: usize,
+}
+
+impl LateDelete {
+    /// Whether exactly what was selected still is, and looks as it did.
+    fn is_as_seen(&self, listing: &Listing) -> bool {
+        let selection = &listing.selection;
+        self.slots.len() == selection.len()
+            && self.slots.iter().all(|slot| selection.contains(*slot))
+            && looks_as_in(&self.seen, listing)
+    }
+}
+
+/// Whether what is selected in a list looks as it did before.
+pub(crate) fn looks_as_in(before: &Snapshot, listing: &Listing) -> bool {
+    let look = |item: &Item| (item.kind, item.size, item.modified, item.id);
+    let mut selected = listing.selection.selected_rows(&listing.snapshot);
+    selected.all(|is| {
+        let was = before.item(is.slot);
+        was.is_some_and(|was| was.name == is.name && look(&was) == look(&is))
+    })
 }
 
 /// The rows that have these names, from the top down. Otherwise which of the names is not there; asked again, that one
@@ -703,6 +740,57 @@ impl FilesTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.is_compared(cx)
+            && let Some(listing) = self.ready()
+        {
+            // Another file can have the name by now.
+            let seen = listing.snapshot.clone();
+            let selected = listing.selection.selected_rows(&seen);
+            let slots: Vec<Slot> = selected.map(|item| item.slot).collect();
+            self.late_delete = (!slots.is_empty()).then_some(LateDelete {
+                permanently,
+                listing: listing.number,
+                slots,
+                seen,
+                choices: self.choices,
+            });
+            return;
+        }
+        let now = cx.background_executor().now();
+        let just_now = |at: Instant| now.saturating_duration_since(at) < SEEN;
+        let asks = self.looks_new.is_some_and(just_now);
+        self.ask_and_delete(permanently, asks, window, cx);
+    }
+
+    /// Goes on with a Delete that waited for the list.
+    pub(crate) fn delete_compared(&mut self, cx: &mut Context<Self>) {
+        let Some(late) = &self.late_delete else {
+            return;
+        };
+        let here = |listing: &&Listing| listing.number == late.listing;
+        let listing = self.listing.as_ref().filter(here);
+        let Some(listing) = listing.filter(|_| late.choices == self.choices) else {
+            self.late_delete = None;
+            return;
+        };
+        if listing.check == Check::Running {
+            return;
+        }
+        let (permanently, as_seen) = (late.permanently, late.is_as_seen(listing));
+        self.late_delete = None;
+        self.in_window(cx, move |tab, window, cx| {
+            tab.ask_and_delete(permanently, !as_seen, window, cx);
+        });
+    }
+
+    /// `asks`: also where Settings say that the Recycle Bin needs no question.
+    fn ask_and_delete(
+        &mut self,
+        permanently: bool,
+        asks: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(folder) = self.folder().filter(|_| self.changeable().is_some()) else {
             return;
         };
@@ -714,7 +802,8 @@ impl FilesTab {
         let Some(first) = items.first().and_then(|item| item.entry.clone()) else {
             return;
         };
-        if !permanently && !Shared::of(cx).services.settings.get().confirm_recycle {
+        let asks = asks || Shared::of(cx).services.settings.get().confirm_recycle;
+        if !permanently && !asks {
             return self.delete_now(items, false, window, cx);
         }
         let format = Shared::of(cx).services.platform.format.clone();

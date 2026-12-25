@@ -27,6 +27,7 @@ use crate::{
         Ask, Conflict, OnConflict, OnError, Problem, ProblemKind, is_whole_drive, same_date,
     },
     transfer,
+    turns::FolderId,
 };
 
 /// What the person wants for an item.
@@ -307,6 +308,8 @@ fn hash_of(what: impl Hash) -> u64 {
 /// A folder that is being worked on. Lives as long as something in it does.
 pub(crate) struct Folder {
     pub item: Item,
+    /// Where its files arrive, or are deleted. Two chosen folders of the same name go into one.
+    pub place: FolderId,
     pub state: Mutex<FolderState>,
 }
 
@@ -1331,8 +1334,10 @@ impl Inner {
 
     fn enter(self: &Arc<Self>, item: Item, is_lead: bool) {
         let created = item.how != How::Delete && !item.merge;
+        let place = hash_of(item.to.as_ref().unwrap_or(&item.from).folder_key());
         let folder = Arc::new(Folder {
             item,
+            place,
             state: Mutex::new(FolderState {
                 left: 1,
                 created,

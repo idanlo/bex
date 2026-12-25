@@ -17,7 +17,7 @@ use super::{
     alarm::Alarm,
     load::{self, Depth, Doc, Event, Options, Out, Task, Tools, Want},
     pool::{Health, Job, Lane, Pool},
-    shown::{Drawn, Kept, Slot, Store, Thumbs},
+    shown::{Cover, Drawn, Kept, Slot, Store, Thumbs},
 };
 use crate::{
     api::{Bitmap, Cancel, Cost, Fact, Fail, FileKind, Key, Reach, Tier},
@@ -33,6 +33,9 @@ struct Current<P> {
     /// The tier that it came from. `None` for what was kept from before a reload.
     tier: Option<Tier>,
     facts: Vec<Fact>,
+    /// `preview` and `facts` are still those of the file before it changed.
+    old_preview: bool,
+    old_facts: bool,
     stage: Stage,
     /// When it was selected.
     since: Instant,
@@ -41,6 +44,12 @@ struct Current<P> {
     ended: Option<Instant>,
     /// When it was no longer the one to show.
     left: Option<Instant>,
+    /// When its picture came, if that was after it was no longer the one to show.
+    came: Option<Instant>,
+    /// Loaded by the worker that loads ahead.
+    by_ahead: bool,
+    /// Decoded once more for another size: `preview` is the one from before.
+    again: bool,
     /// Whether the full tier needn't wait for a rest.
     at_once: bool,
     /// Loaded without an error, so worth keeping.
@@ -75,6 +84,7 @@ struct Viewing {
     ticket: u64,
     want: Want,
     cancel: Cancel,
+    since: Instant,
 }
 
 /// The previews of one window. See the [module](super).
@@ -93,6 +103,9 @@ pub struct Session<P> {
     previous: Option<Current<P>>,
     /// Pictures that came too late to be shown, until the facts about them are there too. Then they are kept.
     late: Vec<Current<P>>,
+    /// Photos that were left while they were being decoded, and may finish. At most one for each kind of worker, so
+    /// that there is always one for the item that is selected. None of them has anything to show yet.
+    passed: Vec<Current<P>>,
     /// Items to load ahead, the nearest first, each with whether it is that.
     near: VecDeque<(Item, bool)>,
     ahead: Option<Current<P>>,
@@ -105,6 +118,8 @@ pub struct Session<P> {
     viewing: Option<Viewing>,
     /// The last one that ended, and how often it was asked for since. Stops a view from asking for ever.
     viewed: Option<(Want, bool, u32)>,
+    /// Reading the lines on the screen took long, so the file is not loaded again before this.
+    reload_after: Option<Instant>,
     visible: Range<usize>,
 
     store: Store<P>,
@@ -149,6 +164,7 @@ impl<P: Clone> Session<P> {
             current: None,
             previous: None,
             late: Vec::new(),
+            passed: Vec::new(),
             near: VecDeque::new(),
             ahead: None,
             ahead_due: None,
@@ -157,6 +173,7 @@ impl<P: Clone> Session<P> {
             idle_due: None,
             grammars_due: None,
             viewing: None,
+            reload_after: None,
             viewed: None,
             visible: 0..1,
             store: Store::default(),
@@ -184,6 +201,7 @@ impl<P: Clone> Session<P> {
         self.near.clear();
         self.ahead_due = None;
         self.cancel_ahead();
+        self.give_up_passed(|_| true);
         self.forget_late();
         for kept in self.store.close_documents(0) {
             self.let_go(kept);
@@ -320,7 +338,16 @@ impl<P: Clone> Session<P> {
         if doc.wants(lines.clone()) {
             let doc = Doc::Text(doc.clone());
             self.want(Want::Lines(lines), doc);
+        } else if (self.viewing.as_ref()).is_some_and(|v| !v.want.overlaps(&Want::Lines(lines))) {
+            // Somebody has scrolled back. What lies far away in a huge file is not looked for any longer.
+            self.stop_viewing();
         }
+    }
+
+    /// Whether a part of the current document is being read because a view has asked for it. There is an answer in any case:
+    /// then the view has changed.
+    pub fn is_fetching(&self) -> bool {
+        self.viewing.is_some()
     }
 
     /// These rows of a sheet are visible. Loads them if they are missing, and finds out how many there are.
@@ -399,8 +426,13 @@ impl<P: Clone> Session<P> {
         }
         let count = shown.doc.page_count();
         let around = [Some(pages.end), pages.start.checked_sub(1)];
+        // Whoever opens a document draws its first page without being asked. But the worker that loads ahead gets hardly
+        // any time on a busy PC, so what somebody looks at isn't left to it.
+        let is_coming =
+            |c: &Current<P>| c.stage == Stage::Running && c.task.key.px == px && !c.by_ahead;
+        let first = self.current.as_ref().is_some_and(is_coming);
         let missing = |page: &usize| {
-            let there = shown.drawn.get(page).is_some_and(|d| d.px == px);
+            let there = shown.drawn.get(page).is_some_and(|d| d.px == px) || first && *page == 0;
             *page < count && !there && !shown.failed.contains(page)
         };
         let wanted = pages.clone().chain(around.into_iter().flatten());
@@ -498,12 +530,14 @@ impl<P: Clone> Session<P> {
         }
         self.leave(now);
 
+        self.store.forget_older(&id, &mut self.dropped);
         let slot = Slot { id, show_as: None };
         let is_it = |c: &Current<P>| c.stage == Stage::Done && c.good && c.slot() == slot;
         if self.previous.as_ref().is_some_and(is_it) {
             self.current = self.previous.take().map(|c| Current {
                 since: now,
                 left: None,
+                came: None,
                 ..c
             });
             self.counters.from_store += 1;
@@ -513,6 +547,16 @@ impl<P: Clone> Session<P> {
                 facts: kept.facts,
                 poster_asked: true,
                 ..Current::finished(kept.task, kept.preview, now)
+            });
+        } else if let Some(photo) = self.take_passed(&slot) {
+            let patience = now + self.env.rules.ahead_patience;
+            self.current = Some(Current {
+                since: now,
+                left: None,
+                came: None,
+                at_once,
+                race_at: photo.by_ahead.then_some(patience),
+                ..photo
             });
         } else if self.take_over_ahead(&slot) {
             self.counters.from_ahead += 1;
@@ -525,6 +569,14 @@ impl<P: Clone> Session<P> {
             });
         } else {
             self.begin(now, item, Options::default(), at_once);
+        }
+        if let Some(current) = &mut self.current
+            && current.preview.is_none()
+            && let Some(cover) = self.store.take_cover(&slot)
+        {
+            // As after a reload: it stays until there is something of the document itself.
+            (current.preview, current.tier) = (Some(Preview::Pages(cover.pages)), None);
+            current.facts = cover.facts;
         }
         if self.current.as_ref().is_some_and(|c| c.preview.is_some()) {
             self.retire_previous();
@@ -573,8 +625,9 @@ impl<P: Clone> Session<P> {
     fn begin(&mut self, now: Instant, item: Item, options: Options, at_once: bool) {
         let task = self.task(item, options);
         let local = matches!(task.item.location, Location::Local(_));
-        let small = self.thumbs.get(&task.key.id);
-        let thumbnail = small.is_some();
+        let covered = self.store.has_cover(&task.slot());
+        let small = self.thumbs.get(&task.key.id).filter(|_| !covered);
+        let thumbnail = covered || small.is_some();
         let kind = FileKind::from_name(&task.item.entry.name.display());
         if local && !thumbnail && has_thumbnail(kind) && !task.item.entry.kind.is_container() {
             self.ask_thumbnail(&task, false);
@@ -589,13 +642,18 @@ impl<P: Clone> Session<P> {
         let mut new = Current {
             task,
             preview: small.map(Preview::Picture),
-            tier: thumbnail.then_some(Tier::Quick),
+            tier: (thumbnail && !covered).then_some(Tier::Quick),
             facts: Vec::new(),
+            old_preview: false,
+            old_facts: false,
             stage: Stage::Opening,
             since: now,
             begun: now,
             ended: None,
             left: None,
+            came: None,
+            by_ahead: false,
+            again: false,
             at_once,
             good: false,
             poster_asked: false,
@@ -605,8 +663,9 @@ impl<P: Clone> Session<P> {
         if let Some(old) = keeps {
             if old.preview.is_some() {
                 (new.preview, new.tier) = (old.preview, None);
+                new.old_preview = old.old_preview;
             }
-            new.facts = old.facts;
+            (new.facts, new.old_facts) = (old.facts, old.old_facts);
             // They may be the last thing that keeps a file open.
             self.workers.chore(move || drop((old.task, old.rival)));
         }
@@ -615,10 +674,10 @@ impl<P: Clone> Session<P> {
 
     /// Starts loading the current item in the foreground, because the worker that began ahead gave up on it or takes
     /// long. Returns the task of that worker. When the item was selected stays.
-    fn begin_over(&mut self, now: Instant) -> Option<Arc<Task>> {
+    fn begin_over(&mut self, now: Instant, at_once: bool) -> Option<Arc<Task>> {
         let current = self.current.as_ref()?;
         let (task, since) = (current.task.clone(), current.since);
-        self.begin(now, task.item.clone(), task.options.clone(), true);
+        self.begin(now, task.item.clone(), task.options.clone(), at_once);
         if let Some(current) = &mut self.current {
             current.since = since;
         }
@@ -640,6 +699,7 @@ impl<P: Clone> Session<P> {
         };
         let loser = if rival.number == winner {
             current.stage = Stage::Running; // the other one may have been waiting for a rest
+            current.by_ahead = true;
             std::mem::replace(&mut current.task, rival)
         } else {
             rival
@@ -741,7 +801,8 @@ impl<P: Clone> Session<P> {
         let Some(mut current) = self.current.take() else {
             return;
         };
-        if current.stage != Stage::Done {
+        let goes_on = self.may_finish(&current);
+        if current.stage != Stage::Done && !goes_on {
             current.cancel();
         }
         current.race_at = None;
@@ -750,8 +811,11 @@ impl<P: Clone> Session<P> {
         }
         current.left = Some(now);
         let task = &current.task;
-        // It must be possible to rename or delete it from now on.
-        if let Some(opened) = task.opened.get() {
+        // It must be possible to rename or delete it from now on. What goes on lets go of it at its end, and gives way to
+        // an operation of Bex before.
+        if let Some(opened) = task.opened.get()
+            && !goes_on
+        {
             let source = opened.source.clone();
             self.workers.chore(move || source.release());
         }
@@ -763,6 +827,76 @@ impl<P: Clone> Session<P> {
         }
     }
 
+    /// Whether an item that is left may be loaded to its end: a photo on a disk of this PC that a worker is at. With a
+    /// key held, large ones would otherwise all be thrown away half done, and there would be nothing to see.
+    fn may_finish(&self, left: &Current<P>) -> bool {
+        let Task { item, opened, .. } = &*left.task;
+        let opened = opened.get();
+        let kind = opened.map(|opened| opened.kind);
+        let kind = kind.unwrap_or_else(|| FileKind::from_name(&item.entry.name.display()));
+        let near = matches!(item.location, Location::Local(_))
+            && opened.is_none_or(|opened| opened.source.reach() == Reach::Local);
+        let is_at_it = left.is_loading() && !matches!(left.stage, Stage::Due(_));
+        if !(near && is_at_it && is_photo(kind) && left.rival.is_none() && !left.again) {
+            return false;
+        }
+        // Then only its facts are missing, which takes no time. Otherwise one at a time, or the selected item would have
+        // to wait for a worker.
+        let others = self.previous.iter().chain(&self.passed);
+        let mut others = others.filter(|c| c.is_loading() && c.tier != Some(Tier::Full));
+        left.tier == Some(Tier::Full) || others.all(|c| c.by_ahead != left.by_ahead)
+    }
+
+    /// Takes back a photo that was left and is still being decoded.
+    fn take_passed(&mut self, slot: &Slot) -> Option<Current<P>> {
+        let is_it = |c: &Current<P>| c.is_loading() && c.slot() == *slot;
+        if let Some(previous) = self.previous.take_if(|c| is_it(c)) {
+            return Some(previous);
+        }
+        let at = self.passed.iter().position(is_it)?;
+        Some(self.passed.swap_remove(at))
+    }
+
+    /// Something of a photo has come that is not selected any more. Shows it if there is nothing else to show and the
+    /// selection still moves on. Returns whether it does.
+    fn place_passed(&mut self, number: u64, now: Instant) -> bool {
+        let Some(at) = self.passed.iter().position(|c| c.is(number)) else {
+            // It is the one before, which has got a better picture.
+            return self.is_empty() && self.previous.as_ref().is_some_and(|c| c.is(number));
+        };
+        let photo = self.passed.swap_remove(at);
+        let newer = self.previous.as_ref().is_none_or(|p| p.left <= photo.left);
+        if newer && self.is_empty() && now < self.moves_until() {
+            self.retire_previous();
+            self.previous = Some(Current {
+                came: Some(now),
+                ..photo
+            });
+            return true;
+        }
+        self.retire(photo);
+        false
+    }
+
+    /// Stops the photos that were left and that this is true of, and closes their files.
+    fn give_up_passed(&mut self, which: impl Fn(&Current<P>) -> bool) {
+        for photo in self.passed.extract_if(.., |c| which(c)).collect::<Vec<_>>() {
+            photo.cancel();
+            let task = photo.task;
+            self.workers.chore(move || {
+                if let Some(opened) = task.opened.get() {
+                    opened.source.release();
+                }
+            });
+        }
+    }
+
+    /// Until when the selection counts as moving on, if nothing else is selected.
+    fn moves_until(&self) -> Instant {
+        let since = self.current.as_ref().map(|c| c.since);
+        since.unwrap_or_else(Instant::now) + self.env.rules.hold_previous
+    }
+
     fn retire_previous(&mut self) {
         if let Some(previous) = self.previous.take() {
             self.retire(previous);
@@ -770,8 +904,25 @@ impl<P: Clone> Session<P> {
     }
 
     /// Keeps what may be wanted again and lets go of the rest.
-    fn retire(&mut self, old: Current<P>) {
+    fn retire(&mut self, mut old: Current<P>) {
         let slot = old.slot();
+        if old.old_facts {
+            old.facts.clear();
+        }
+        if old.left.is_some() && old.is_loading() {
+            if old.tier != Some(Tier::Full) {
+                // Only something small came of it so far.
+                old.tier = None;
+                let small = old.preview.take();
+                self.drop_elsewhere(small);
+                self.passed.push(old);
+            } else if old.task.key.px == self.px && !self.has(&slot) {
+                self.late.push(old);
+            } else {
+                self.drop_elsewhere(old.preview);
+            }
+            return;
+        }
         let Some(preview) = old.preview else {
             let task = old.task;
             self.workers.chore(move || drop(task));
@@ -782,9 +933,12 @@ impl<P: Clone> Session<P> {
             facts: old.facts,
             task: old.task,
         };
+        if old.old_preview {
+            return self.discard(kept); // nothing of it is kept as what the file is now
+        }
         let (limit, most) = (self.env.rules.cache, self.env.rules.kept);
         let gone = if old.good && old.stage == Stage::Done {
-            self.store.put(slot, kept, limit, most)
+            self.store.put(slot, kept, limit, most, &mut self.dropped)
         } else {
             vec![kept]
         };
@@ -810,7 +964,20 @@ impl<P: Clone> Session<P> {
         preview.filter(|p| p.is_document()).count()
     }
 
+    /// Closes a document, or drops something else that was kept. The first page of a document stays.
     fn let_go(&mut self, kept: Kept<P>) {
+        let mut all = vec![kept];
+        while let Some(mut kept) = all.pop() {
+            if let Some(cover) = remember(&mut kept) {
+                let (limit, most) = (self.env.rules.cache, self.env.rules.kept);
+                let (slot, dropped) = (kept.task.slot(), &mut self.dropped);
+                all.extend(self.store.put_cover(slot, cover, limit, most, dropped));
+            }
+            self.discard(kept);
+        }
+    }
+
+    fn discard(&mut self, kept: Kept<P>) {
         self.drop_elsewhere(Some(kept.preview));
         // The source may be the last thing that keeps a file open.
         let task = kept.task;
@@ -846,6 +1013,7 @@ impl<P: Clone> Session<P> {
     /// Gives up on what has no facts yet.
     fn forget_late(&mut self) {
         for late in std::mem::take(&mut self.late) {
+            late.cancel();
             self.retire(late);
         }
     }
@@ -857,7 +1025,7 @@ impl<P: Clone> Session<P> {
 
     fn stop_viewing(&mut self) {
         self.workers.clear(Lane::View);
-        self.viewed = None;
+        (self.viewed, self.reload_after) = (None, None);
         if let Some(viewing) = self.viewing.take() {
             viewing.cancel.cancel();
         }
@@ -898,6 +1066,7 @@ impl<P: Clone> Session<P> {
             ticket,
             want,
             cancel,
+            since: Instant::now(),
         });
         self.arm();
     }
@@ -911,6 +1080,16 @@ impl<P: Clone> Session<P> {
                 if let Some(current) = self.of(task.number)
                     && current.task.number == task.number
                 {
+                    if current.left.is_some() {
+                        let local = |o: &load::Opened| o.source.reach() == Reach::Local;
+                        if goes_on && task.opened.get().is_some_and(local) {
+                            current.stage = Stage::Running;
+                        } else {
+                            // It would only begin to decode once the selection rests, or is not on this PC.
+                            self.give_up(task.number);
+                        }
+                        return false;
+                    }
                     let heavy = task.opened.get().is_some_and(|o| o.cost == Cost::Heavy);
                     current.stage = if goes_on {
                         Stage::Running
@@ -935,7 +1114,7 @@ impl<P: Clone> Session<P> {
             Event::Facts { task, facts } => {
                 let is_current = self.is_current(task.number);
                 if let Some(current) = self.of(task.number) {
-                    current.facts = facts;
+                    (current.facts, current.old_facts) = (facts, false);
                 } else if let Some(late) = self.late.iter_mut().find(|c| c.is(task.number)) {
                     late.facts = facts;
                 }
@@ -948,8 +1127,11 @@ impl<P: Clone> Session<P> {
                 {
                     self.workers.chore(move || drop(rival)); // the foreground is at it already
                 } else if self.is_current(task.number) {
-                    // It has been selected in the meantime, so load it like any other.
-                    self.begin_over(now);
+                    // It has been selected in the meantime, so load it like any other: while a key is held, not in full.
+                    let at_once = self.current.as_ref().is_some_and(|c| c.at_once);
+                    self.begin_over(now, at_once);
+                } else if self.passed.iter().any(|c| c.is(task.number)) {
+                    self.give_up(task.number);
                 } else if let Some(skipped) = self.ahead.take_if(|a| a.is(task.number)) {
                     self.retire(skipped);
                     self.load_ahead(now);
@@ -989,7 +1171,7 @@ impl<P: Clone> Session<P> {
                     }
                     (Some(Preview::Pages(pages)), Err(e)) => {
                         log::debug!("page {page}: {e}");
-                        pages.failed.insert(page);
+                        pages.fail(page, &mut dropped);
                     }
                     (_, Ok(drawn)) => dropped.push(drawn.picture.image),
                     (_, Err(_)) => {}
@@ -1002,6 +1184,9 @@ impl<P: Clone> Session<P> {
                 let Some(viewing) = self.viewing.take_if(|v| v.ticket == ticket) else {
                     return false;
                 };
+                if matches!(viewing.want, Want::Lines(_)) {
+                    self.reload_after = Some(now + 4 * viewing.since.elapsed());
+                }
                 if let Want::Better(done, _) = &viewing.want
                     && let Some(current) = &mut self.current
                     && let Some(Preview::Pages(pages)) = &mut current.preview
@@ -1025,12 +1210,25 @@ impl<P: Clone> Session<P> {
         self.current.as_ref().is_some_and(|c| c.is(number))
     }
 
-    /// The item that a task is loading: the current one or the one loaded ahead.
+    /// The item that a task is loading: the current one, the one loaded ahead, or one that was left and may finish.
     fn of(&mut self, number: u64) -> Option<&mut Current<P>> {
+        let previous = self.previous.as_mut().filter(|c| c.is_loading());
         [&mut self.current, &mut self.ahead]
             .into_iter()
             .flatten()
+            .chain(previous)
+            .chain(&mut self.passed)
             .find(|c| c.is(number))
+    }
+
+    /// Stops one that was left.
+    fn give_up(&mut self, number: u64) {
+        if let Some(previous) = &self.previous
+            && previous.is(number)
+        {
+            previous.cancel(); // what there is of it stays for its time
+        }
+        self.give_up_passed(|c| c.is(number));
     }
 
     fn take_content(
@@ -1075,6 +1273,7 @@ impl<P: Clone> Session<P> {
         }
         let old = current.preview.take();
         let old_tier = current.tier.replace(tier);
+        let outdated = std::mem::take(&mut current.old_preview);
         let mut gone = None;
         let mut taken = false;
         let own = |small: Picture<P>| Picture {
@@ -1095,6 +1294,12 @@ impl<P: Clone> Session<P> {
                 taken = small.shared;
                 pages.cover = Some(own(small));
             }
+            // The same document as the last time, open again. What is known of its first page stays until that is drawn.
+            (Some(Preview::Pages(mut old)), Preview::Pages(new))
+                if old.is_remembered() && !outdated =>
+            {
+                (new.cover, new.cover_is_kept) = (old.take_first(), true);
+            }
             // The same document, further on. Its pages stay.
             (Some(Preview::Pages(old)), Preview::Pages(new)) if Arc::ptr_eq(&old.doc, &new.doc) => {
                 *new = old;
@@ -1110,7 +1315,7 @@ impl<P: Clone> Session<P> {
             self.thumbs.give(&task.key.id);
         }
         self.drop_elsewhere(gone);
-        is_current
+        is_current || self.place_passed(task.number, now)
     }
 
     fn take_thumbnail(&mut self, number: u64, bitmap: Bitmap, poster: bool, now: Instant) -> bool {
@@ -1154,6 +1359,18 @@ impl<P: Clone> Session<P> {
         now: Instant,
     ) -> bool {
         if tier == Tier::Quick && result.is_ok() {
+            return false;
+        }
+        if let Some(previous) = &mut self.previous
+            && previous.is(task.number)
+            && previous.is_loading()
+        {
+            previous.good = result.is_ok() && previous.tier == Some(Tier::Full);
+            previous.stage = Stage::Done;
+            return false;
+        }
+        if self.passed.iter().any(|c| c.is(task.number)) {
+            self.give_up(task.number); // it has ended without a picture
             return false;
         }
         if let Some(late) = self.late.iter().position(|c| c.is(task.number)) {
@@ -1271,8 +1488,10 @@ impl<P: Clone> Session<P> {
         let mut changed = false;
         if is_due(self.reload_due())
             && let Some(reload) = self.reload.take()
-            && let Some(current) = &self.current
+            && let Some(current) = &mut self.current
         {
+            // It stays on the screen, but is not what the file is now.
+            (current.old_preview, current.old_facts) = (true, true);
             let options = current.task.options.clone();
             current.cancel();
             self.stop_viewing();
@@ -1284,7 +1503,7 @@ impl<P: Clone> Session<P> {
             && current.tier != Some(Tier::Full)
         {
             log::debug!("loading ahead takes long; the foreground begins too");
-            let rival = self.begin_over(now);
+            let rival = self.begin_over(now, true);
             if let Some(current) = &mut self.current {
                 current.rival = rival;
             }
@@ -1311,9 +1530,13 @@ impl<P: Clone> Session<P> {
             self.idle_due = None;
             self.forget_late();
             let rules = &self.env.rules;
-            let gone = self.store.shrink(rules.idle_cache, rules.kept / 4);
-            for kept in gone {
+            let (limit, most) = (rules.idle_cache, rules.kept / 4);
+            for kept in self.store.shrink(limit, most, &mut self.dropped) {
                 self.let_go(kept);
+            }
+            // First pages may have been kept of those.
+            for kept in self.store.shrink(limit, most, &mut self.dropped) {
+                self.discard(kept);
             }
             let limit = self.env.rules.thumbnails / 4;
             self.thumbs.shrink(limit, &mut self.dropped);
@@ -1330,6 +1553,10 @@ impl<P: Clone> Session<P> {
         if self.previous.is_some() && now >= self.hold_until() {
             self.retire_previous();
             changed = true;
+        }
+        if !self.passed.is_empty() {
+            let (rests, most) = (now >= self.moves_until(), self.env.rules.finish_passed);
+            self.give_up_passed(|c| rests || c.left.is_none_or(|left| now >= left + most));
         }
         // What was ready before the spinner's time never shows one, so only its coming is a change.
         if self.is_empty() && now >= self.spinner_at() {
@@ -1370,7 +1597,15 @@ impl<P: Clone> Session<P> {
             // A file that changes faster than it loads would never get to show anything.
             _ => current.begun + rules.reload_patience,
         };
-        Some(rested.max(earliest))
+        // The same goes for the lines on the screen, which a view asks for after the load: on a slow share they would
+        // never come if every change of the file gave up reading them.
+        let lines = match &self.viewing {
+            Some(viewing) if matches!(viewing.want, Want::Lines(_)) => {
+                Some(viewing.since + rules.reload_patience)
+            }
+            _ => self.reload_after,
+        };
+        Some(rested.max(earliest).max(lines.unwrap_or(earliest)))
     }
 
     /// Decodes the current picture for the size and theme of now. The old one is stretched meanwhile.
@@ -1384,6 +1619,7 @@ impl<P: Clone> Session<P> {
         }
         if let Some(current) = &mut self.current {
             current.task = task.clone();
+            current.again = true;
             (current.stage, current.begun) = (Stage::Running, now);
             self.put(Lane::Full, &task, Depth::Full { thumbnail: true });
         }
@@ -1398,7 +1634,8 @@ impl<P: Clone> Session<P> {
             let id = source::identity(&item.location, &item.entry);
             let slot = Slot { id, show_as: None };
             let shown = [&self.current, &self.previous];
-            let shown = shown.into_iter().flatten().any(|c| c.slot() == slot);
+            let shown = shown.into_iter().flatten().any(|c| c.slot() == slot)
+                || self.passed.iter().any(|c| c.slot() == slot);
             let kind = FileKind::from_name(&item.entry.name.display());
             // Quick to rule out: nothing is touched that isn't here or costs a download.
             let here = matches!(item.location, Location::Local(_))
@@ -1420,11 +1657,16 @@ impl<P: Clone> Session<P> {
                 preview: None,
                 tier: None,
                 facts: Vec::new(),
+                old_preview: false,
+                old_facts: false,
                 stage: Stage::Running,
                 since: now,
                 begun: now,
                 ended: None,
                 left: None,
+                came: None,
+                by_ahead: true,
+                again: false,
                 at_once: true,
                 good: false,
                 poster_asked: false,
@@ -1458,8 +1700,13 @@ impl<P: Clone> Session<P> {
 
     /// How long the preview of the item before may stay.
     fn hold_until(&self) -> Instant {
-        let left = self.previous.as_ref().and_then(|previous| previous.left);
-        left.unwrap_or_else(|| self.could_begin()) + self.env.rules.hold_previous
+        let hold = self.env.rules.hold_previous;
+        let previous = self.previous.as_ref();
+        if let Some(came) = previous.and_then(|previous| previous.came) {
+            return (came + hold).min(self.moves_until());
+        }
+        let left = previous.and_then(|previous| previous.left);
+        left.unwrap_or_else(|| self.could_begin()) + hold
     }
 
     fn spinner_at(&self) -> Instant {
@@ -1478,7 +1725,11 @@ impl<P: Clone> Session<P> {
                 state: State::Nothing,
             };
         };
-        let kind = |c: &Current<P>| c.task.opened.get().map(|opened| opened.kind);
+        let kind = |c: &Current<P>| match (c.task.opened.get(), &c.preview) {
+            (Some(opened), _) => Some(opened.kind),
+            (None, Some(Preview::Pages(pages))) => pages.remembered,
+            _ => None,
+        };
         let mut view = View {
             item: Some(&current.task.item),
             kind: kind(current),
@@ -1524,6 +1775,7 @@ impl<P: Clone> Session<P> {
             None,
             None,
             None,
+            None,
         ];
         if let Some(current) = &self.current {
             if current.stage == Stage::Done {
@@ -1542,13 +1794,19 @@ impl<P: Clone> Session<P> {
         let stuck = self.env.rules.stuck;
         next[8] = self.workers.check_at(now, stuck);
         next[9] = self.ahead_worker.check_at(now, stuck);
+        let most = self.env.rules.finish_passed;
+        let passed = self.passed.iter().filter_map(|c| c.left);
+        next[10] = passed
+            .min()
+            .map(|left| (left + most).min(self.moves_until()));
         self.alarm.set(next.into_iter().flatten().min());
     }
 }
 
 impl<P> Drop for Session<P> {
     fn drop(&mut self) {
-        for current in [&self.current, &self.ahead].into_iter().flatten() {
+        let shown = [&self.current, &self.ahead, &self.previous].into_iter();
+        for current in shown.flatten().chain(&self.passed) {
             current.cancel();
         }
         if let Some(viewing) = &self.viewing {
@@ -1567,6 +1825,11 @@ impl<P> Current<P> {
         self.task.number == number || self.rival.as_ref().is_some_and(|r| r.number == number)
     }
 
+    /// Whether a worker is at it, or will be, and nobody has told it to stop.
+    fn is_loading(&self) -> bool {
+        self.stage != Stage::Done && !self.task.cancel.is_cancelled()
+    }
+
     fn cancel(&self) {
         self.task.cancel.cancel();
         if let Some(rival) = &self.rival {
@@ -1580,11 +1843,16 @@ impl<P> Current<P> {
             preview: Some(preview),
             tier: Some(Tier::Full),
             facts: Vec::new(),
+            old_preview: false,
+            old_facts: false,
             stage: Stage::Done,
             since: now,
             begun: now,
             ended: None,
             left: None,
+            came: None,
+            by_ahead: false,
+            again: false,
             at_once: true,
             good: true,
             poster_asked: false,
@@ -1605,6 +1873,45 @@ impl Task {
 
 /// The rule that is named when a decoder hangs.
 const TOO_LONG: &str = "took-too-long";
+
+/// Pictures that are decoded in one go and take long when they are large.
+fn is_photo(kind: FileKind) -> bool {
+    use FileKind::*;
+    matches!(
+        kind,
+        Jpeg | Png | Bmp | WebP | Heif | Avif | JpegXl | CameraRaw
+    )
+}
+
+/// What to keep of a document that is closed. Nothing if it is not on a disk of this PC, if the person was asked for a
+/// password or anything else to see it, or if the file is another one by now.
+fn remember<P>(kept: &mut Kept<P>) -> Option<Cover<P>> {
+    let Preview::Pages(pages) = &mut kept.preview else {
+        return None;
+    };
+    let Task {
+        item,
+        opened,
+        options,
+        ..
+    } = &*kept.task;
+    let kind = match opened.get() {
+        Some(opened) if opened.source.reach() == Reach::Local && !is_outdated(&kept.task) => {
+            opened.kind
+        }
+        Some(_) => return None,
+        // Left before it was open again.
+        None => pages.remembered?,
+    };
+    let local = matches!(item.location, Location::Local(_));
+    if !local || *options != Options::default() {
+        return None;
+    }
+    Some(Cover {
+        pages: pages.remember(kind)?,
+        facts: std::mem::take(&mut kept.facts),
+    })
+}
 
 /// Kinds that Windows makes thumbnails of.
 fn has_thumbnail(kind: FileKind) -> bool {

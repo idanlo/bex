@@ -2,9 +2,9 @@
 
 use std::{collections::HashSet, sync::Arc};
 
-use bex_core::{Location, path::LocalPath};
+use bex_core::{Error, Location, path::LocalPath};
 use bex_ops::{OnConflict, Request};
-use bex_platform::{Clipboard, FileIntent, FilesOnClipboard, Registration, paths_as_text};
+use bex_platform::{Clipboard, FileIntent, FilesOnClipboard, Pasted, Registration, paths_as_text};
 use bex_workbench::TabItem as _;
 use futures::{
     StreamExt as _,
@@ -23,10 +23,28 @@ pub(crate) fn copy_as_path(paths: &[LocalPath], window: &Window, cx: &App) {
     }
 }
 
+/// Puts paths on the clipboard as they are, one per line. Not in quotation marks, unlike "Copy as path": these are made
+/// to be sent to a colleague, and File Explorer's address bar does not open a path in quotation marks.
+fn copy_plain_paths(paths: &[LocalPath], window: &Window, cx: &App) {
+    let lines: Vec<_> = paths.iter().map(LocalPath::display).collect();
+    let clipboard = &Shared::of(cx).services.platform.clipboard;
+    if let Err(error) = clipboard.set_text(owner_of(window), &lines.join("\n")) {
+        log::warn!("cannot copy the network path: {error}");
+    }
+}
+
+/// The path as other PCs find it: `share` is what its drive letter was mapped to.
+fn network_path(path: &LocalPath, share: &LocalPath) -> Option<LocalPath> {
+    let mut names = path.components();
+    names.try_fold(share.clone(), |at, name| at.join(name))
+}
+
 /// What is on the clipboard, as far as lists show it.
 pub(crate) struct OnClipboard {
     clipboard: Arc<dyn Clipboard>,
     has_files: bool,
+    /// A picture or text, which can be pasted as a new file.
+    has_content: bool,
     /// What was copied in S3 or in an archive. Windows' clipboard only takes files with a path, so this is for Bex
     /// alone, until anything else is copied anywhere.
     ours: Vec<Location>,
@@ -50,6 +68,7 @@ impl OnClipboard {
                 while changes.try_recv().is_ok() {}
                 let Ok(cut) = this.update(cx, |this, cx| {
                     this.has_files = this.clipboard.has_files();
+                    this.has_content = this.clipboard.has_picture() || this.clipboard.has_text();
                     this.ours.clear();
                     cx.notify();
                     ask_cut(&*this.clipboard)
@@ -78,6 +97,7 @@ impl OnClipboard {
         Self {
             clipboard,
             has_files: false,
+            has_content: false,
             ours: Vec::new(),
             cut: Vec::new(),
             _changes: registration,
@@ -183,15 +203,54 @@ impl FilesTab {
     }
 
     pub(crate) fn copy_paths(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        copy_as_path(&self.paths_to_copy(cx), window, cx);
+    }
+
+    fn paths_to_copy(&self, cx: &App) -> Vec<LocalPath> {
         let mut paths = self.chosen_paths(cx);
         if paths.is_empty() {
             // Nothing is selected: the folder itself, as its menu says.
             paths.extend(self.place().local().cloned());
         }
-        copy_as_path(&paths, window, cx);
+        paths
     }
 
-    /// Puts the files on the clipboard into a folder.
+    /// Whether "Copy network path" is for what is shown here. Everything in a list is on the drive of its folder.
+    pub(crate) fn on_network_drive(&self, cx: &App) -> bool {
+        let folder = self.place().local();
+        folder.is_some_and(|at| Shared::of(cx).places.read(cx).is_network(&at.root()))
+    }
+
+    pub(crate) fn copy_network_paths(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.place().local().map(LocalPath::root) else {
+            return;
+        };
+        let drives = Shared::of(cx).places.read(cx).drives();
+        let drive = drives.iter().find(|drive| drive.drive.root.is_same(&root));
+        let share = drive.and_then(|drive| drive.drive.remote.as_ref());
+        let there: Option<Vec<_>> = share.and_then(|share| {
+            let paths = self.paths_to_copy(cx);
+            paths.iter().map(|at| network_path(at, share)).collect()
+        });
+        if let Some(there) = there {
+            return copy_plain_paths(&there, window, cx);
+        }
+        let text = format!(
+            "Nothing was copied: Windows doesn't say which network folder {} stands for.",
+            root.name_or_root().display()
+        );
+        let work = Shared::of(cx).work.clone();
+        work.update(cx, |work, cx| work.tell(text.into(), cx));
+    }
+
+    /// Whether what is on the clipboard can go into a folder. A picture or text only becomes a file on a disk.
+    pub(crate) fn can_paste(&self, into: &Location, cx: &App) -> bool {
+        let clipboard = Shared::of(cx).clipboard.read(cx);
+        let makes_file = into.local().is_some() && self.writable().is_some();
+        clipboard.has_files() || clipboard.has_content && makes_file
+    }
+
+    /// Puts the files on the clipboard into a folder, or makes one of the picture or text there.
     pub(crate) fn paste(&mut self, into: Location, window: &mut Window, cx: &mut Context<Self>) {
         let ours = Shared::of(cx).clipboard.read(cx).ours.clone();
         if let (Some(Location::Archive { .. }), Location::Local(folder)) = (ours.first(), &into) {
@@ -204,17 +263,42 @@ impl FilesTab {
         }
         let files = ask(&*Shared::of(cx).services.platform.clipboard);
         cx.spawn(async move |this, cx| {
-            let Ok(Some(files)) = files.await else {
+            let Ok(files) = files.await else {
                 return;
             };
             this.update(cx, |tab, cx| {
-                tab.in_window(cx, move |tab, window, cx| {
-                    tab.put(files, into, window, cx);
+                tab.in_window(cx, move |tab, window, cx| match files {
+                    Some(files) => tab.put(files, into, window, cx),
+                    None => tab.paste_content(into, window, cx),
                 });
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Makes a file of the picture or text on the clipboard. The program it is from may take a while to hand it over,
+    /// so the job waits for that.
+    fn paste_content(&mut self, into: Location, window: &mut Window, cx: &mut Context<Self>) {
+        const PICTURE: &str = "Pasted picture.png";
+        const TEXT: &str = "Pasted text.txt";
+        let clipboard = Shared::of(cx).services.platform.clipboard.clone();
+        let name = match clipboard.has_picture() {
+            _ if into.local().is_none() => return,
+            true => PICTURE,
+            false if clipboard.has_text() => TEXT,
+            false => return,
+        };
+        let read = move || {
+            let (reply, content) = std::sync::mpsc::channel();
+            clipboard.content(Box::new(move |content| _ = reply.send(content)));
+            match content.recv().ok().transpose()?.flatten() {
+                Some(Pasted::Picture(png)) => Ok((PICTURE.into(), png)),
+                Some(Pasted::Text(text)) => Ok((TEXT.into(), text.into_bytes())),
+                None => Err(Error::other("It isn't on the clipboard any more.")),
+            }
+        };
+        self.make_file(into, &name.into(), read, window, cx);
     }
 
     /// Copies or moves files into a folder.
@@ -294,6 +378,12 @@ mod tests {
         fn take_back(&self, owner: Owner) -> Result<()> {
             self.memory.take_back(owner)
         }
+        fn has_picture(&self) -> bool {
+            self.memory.has_picture()
+        }
+        fn content(&self, _: Reply<Option<Pasted>>) {
+            panic!("nobody pastes");
+        }
         fn has_text(&self) -> bool {
             self.memory.has_text()
         }
@@ -305,6 +395,36 @@ mod tests {
         }
         fn on_change(&self, changed: Changed) -> Result<Registration> {
             self.memory.on_change(changed)
+        }
+    }
+
+    #[test]
+    fn a_letter_becomes_its_share() {
+        let path = |text: &str| LocalPath::parse(text).expect("a path");
+        let team = r"\\files01\team";
+        for (at, share, expected) in [
+            (
+                r"S:\Projects\plan.docx",
+                team,
+                r"\\files01\team\Projects\plan.docx",
+            ),
+            (r"s:\a b\c  d.txt", team, r"\\files01\team\a b\c  d.txt"),
+            (
+                "S:\\\u{5D3}\u{5D5}\u{5D7}\\\u{5E1}\u{5D5}\u{5E3}.pdf",
+                team,
+                "\\\\files01\\team\\\u{5D3}\u{5D5}\u{5D7}\\\u{5E1}\u{5D5}\u{5E3}.pdf",
+            ),
+            (r"S:\odd.\end.", team, r"\\files01\team\odd.\end."),
+            (r"S:\", team, team),
+            (r"S:\x", r"\\files01\team\", r"\\files01\team\x"),
+            (
+                r"S:\x",
+                r"\\files01\team\a\N & S",
+                r"\\files01\team\a\N & S\x",
+            ),
+        ] {
+            let there = network_path(&path(at), &path(share)).expect("a path");
+            assert_eq!(there.display(), expected, "{at}");
         }
     }
 

@@ -1,20 +1,23 @@
 //! Searching below the open folder (ux-spec.md, section 6). The results are a list of their own, from many folders, and
 //! the folder waits behind it as the person left it.
 
+mod walk;
+
 use std::{
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet, VecDeque},
     ops::ControlFlow,
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use bex_core::{
-    Entry, Location,
-    backend::{Backend, Backends},
+    Entry, Location, Name,
+    backend::Backend,
     dir::{Change, Fit, LoadState, Matcher, Snapshot, Sort, SortBy, ViewOptions, WeakDir},
     error::Result,
     job::Cancel,
@@ -22,21 +25,25 @@ use bex_core::{
 use bex_settings::FolderView;
 use bex_workbench::{SearchScope, SearchState, TabEvent};
 use futures::channel::mpsc;
-use gpui::{App, AppContext as _, Context, SharedString, Window};
+use gpui::{App, AppContext as _, Context, SharedString, Task, Window};
 use parking_lot::{Condvar, Mutex};
 
 use crate::{
-    listing::{Listing, Wake, next_wakes},
+    listing::{Check, Listing, Wake, next_wakes},
     messages::{Answer, Message},
     shared::Shared,
     tab::{FilesTab, view_options},
 };
+use walk::{Reading, Rest, Walk, folders_in};
 
-/// Folders below are not looked into before the person has stopped typing for this long. What is in the open folder
-/// itself shows at once.
-const TYPING: Duration = Duration::from_millis(150);
-/// Folders that are read at the same time. Most of the time goes into waiting for the disk, or for a server.
-const READERS: usize = 6;
+/// Names that were read longer ago than this answer the next letter at once, and are then compared with the disk:
+/// nobody watches all the folders below.
+const FRESH: Duration = Duration::from_secs(1);
+/// A walk that takes longer than this, as on a server, begins again with the next letter for the same reason. What it
+/// knows so far shows at once.
+const LONG: Duration = Duration::from_secs(3);
+/// The names are kept for this long after the last letter. A search that only stands there keeps its results.
+const KEPT_FOR: Duration = Duration::from_secs(60);
 /// Nobody looks through more. The first letter of a word is in half of the names of a disk.
 const MOST: usize = 100_000;
 
@@ -46,15 +53,103 @@ pub(crate) struct Search {
     pub folder: Listing,
     /// It is still drawn, because nothing has been found so far and the search has only just begun.
     pub folder_shows: bool,
-    walk: Walk,
+    word: Word,
+    /// Reads the names, or has read them. One for all words, as long as what it knows is right.
+    walk: Option<Walk>,
+    /// The one before it, ended, while `walk` finds out what has changed since.
+    before: Option<Walk>,
+    /// Bex has changed something since the walk began.
+    outdated: Cell<bool>,
+    /// The folders in which Bex has changed something while the present word was still looked for.
+    changed: RefCell<Vec<Location>>,
+    /// Lets go of the names when nobody has typed for a while.
+    forget: Option<Task<()>>,
 }
 
-/// Ends the threads of a search with it.
-struct Walk(Cancel);
+/// What looks for the present word. It ends with this.
+struct Word {
+    cancel: Cancel,
+    /// Where it waits for more names.
+    waits_for: Weak<Reading>,
+}
 
-impl Drop for Walk {
+impl Drop for Word {
     fn drop(&mut self) {
-        self.0.cancel();
+        self.cancel.cancel();
+        if let Some(reading) = self.waits_for.upgrade() {
+            reading.wake_all();
+        }
+    }
+}
+
+impl Search {
+    fn of(folder: Listing) -> Self {
+        Self {
+            folder,
+            folder_shows: true,
+            word: Word {
+                cancel: Cancel::new(),
+                waits_for: Weak::new(),
+            },
+            walk: None,
+            before: None,
+            outdated: Cell::new(false),
+            changed: RefCell::default(),
+            forget: None,
+        }
+    }
+
+    /// Nothing is looked for any more, and nothing is known for the next word.
+    pub(crate) fn stop(&mut self) {
+        self.word.cancel.cancel();
+        self.forget_names();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn keeps_names(&self) -> bool {
+        self.walk.is_some() || self.before.is_some()
+    }
+
+    fn forget_names(&mut self) {
+        (self.walk, self.before) = (None, None);
+    }
+
+    /// The names for the next word, and those from before that they are compared with. `anew`: nothing that is known
+    /// counts.
+    fn names(
+        &mut self,
+        anew: bool,
+        options: &ViewOptions,
+        start: impl FnOnce() -> Walk,
+    ) -> (Option<Arc<Reading>>, Option<Arc<Reading>>) {
+        let anew = anew || self.outdated.take();
+        let known = self
+            .walk
+            .take()
+            .filter(|walk| !anew && walk.is_for(options));
+        match known {
+            None => self.before = None,
+            Some(walk) => {
+                let standing = walk.standing();
+                let is_old = match standing.since {
+                    Some(since) => since.elapsed() >= FRESH,
+                    None => standing.began.is_some_and(|b| b.elapsed() >= LONG),
+                };
+                if standing.complete {
+                    self.before = None;
+                }
+                if !is_old {
+                    self.walk = Some(walk);
+                } else if self.before.is_none() {
+                    // One that is there already knows more than one that isn't complete.
+                    walk.end();
+                    self.before = Some(walk);
+                }
+            }
+        }
+        let walk = self.walk.get_or_insert_with(start);
+        let reading = |walk: &Walk| walk.reading().cloned();
+        (reading(walk), self.before.as_ref().and_then(reading))
     }
 }
 
@@ -87,8 +182,12 @@ impl FilesTab {
         self.old.as_mut().or(folder).or(self.listing.as_mut())
     }
 
-    /// The open folder, and results if there are any: everything that wants to hear what became of a file.
+    /// The open folder, and results if there are any: everything that wants to hear what became of a file. The names
+    /// that a search keeps don't hear it, so the next letter reads them again.
     pub(crate) fn listings(&self) -> impl Iterator<Item = &Listing> {
+        if let Some(search) = &self.results {
+            search.outdated.set(true);
+        }
         let folder = self.results.iter().map(|search| &search.folder);
         self.listing.iter().chain(folder)
     }
@@ -154,8 +253,28 @@ impl FilesTab {
         behind.or(self.listing.as_ref())
     }
 
-    /// An undo has changed something in these folders. What it has put back is a result again, if it was one: nobody
-    /// watches all the folders that results are in.
+    /// Bex has changed something in these folders. A search that is still running may have read them before that, or have
+    /// told what an undo has changed back by now. So it looks at them again when it is done.
+    pub(crate) fn changed_in(&self, folders: &[Location]) {
+        let running = self.listing.as_ref().is_some_and(|l| !l.is_finished());
+        if let Some(search) = self.results.as_ref().filter(|_| running) {
+            search.changed.borrow_mut().extend_from_slice(folders);
+        }
+    }
+
+    /// Looks again at what has changed while it was looking.
+    fn look_at_the_changed(&self, cx: &App) {
+        let finished = self.listing.as_ref().is_some_and(Listing::is_finished);
+        if let Some(search) = self.results.as_ref().filter(|_| finished) {
+            let mut folders = search.changed.take();
+            let mut known = HashSet::new();
+            folders.retain(|folder| known.insert(folder.folder_key()));
+            self.find_again(&folders, cx);
+        }
+    }
+
+    /// An undo has changed something in these folders. What it has put back is a result again, if it was one, and what it
+    /// has taken away is none any more: nobody watches all the folders that results are in.
     pub(crate) fn find_again(&self, folders: &[Location], cx: &App) {
         let (Some(search), Some(listing)) = (&self.results, &self.listing) else {
             return;
@@ -172,26 +291,28 @@ impl FilesTab {
             return;
         }
         let options = listing.snapshot.view().clone();
-        let (dir, cancel) = (listing.dir.downgrade(), search.walk.0.clone());
+        let (dir, cancel) = (listing.dir.downgrade(), search.word.cancel.clone());
         let backends = Shared::of(cx).services.backends.clone();
         cx.background_spawn(async move {
             let (mut found, mut plain) = (Vec::new(), Vec::new());
             for folder in folders {
-                let mut here = Vec::new();
+                // A result can have been given a name that nobody would find.
+                let (mut here, mut names) = (Vec::new(), HashSet::new());
                 let listed = backends.for_location(&folder).and_then(|backend| {
                     backend.list(&folder, &cancel, &mut |mut entries| {
-                        entries.retain(|entry| {
-                            let fits = matcher.fit(entry.name.as_ref(), &mut plain).is_some();
-                            fits && !options.hides(entry.attrs)
-                        });
+                        entries.retain(|entry| !options.hides(entry.attrs));
+                        names.extend(entries.iter().map(|entry| entry.name.clone()));
+                        entries
+                            .retain(|entry| matcher.fit(entry.name.as_ref(), &mut plain).is_some());
                         here.append(&mut entries);
                         ControlFlow::Continue(())
                     })
                 });
+                let names = listed.is_ok().then_some(names);
                 if let Err(error) = listed {
                     log::debug!("not looked through again: {error}");
                 }
-                found.push((folder, here));
+                found.push((folder, here, names));
             }
             let Some(dir) = dir.upgrade().filter(|_| !cancel.is_cancelled()) else {
                 return;
@@ -201,7 +322,21 @@ impl FilesTab {
             let there: HashSet<String> = slots
                 .filter_map(|&slot| Some(shown.location_of(slot)?.to_key()))
                 .collect();
-            for (folder, mut here) in found {
+            for (folder, mut here, names) in found {
+                if let Some(names) = names {
+                    // Undoing a rename takes a name away, and so does undoing a copy.
+                    let key = folder.folder_key();
+                    let slots = shown.slots().iter();
+                    let gone = slots.filter_map(|&slot| {
+                        let is_here = shown.location_of(slot)?.parent()?.folder_key() == key;
+                        let name = shown.item(slot).filter(|_| is_here)?.name.to_name();
+                        (!names.contains(&name)).then_some(Change::Removed(name, None))
+                    });
+                    let gone: Vec<_> = gone.collect();
+                    if !gone.is_empty() {
+                        dir.apply_in(&folder, gone);
+                    }
+                }
                 here.retain(|entry| {
                     let at = folder.child(&entry.name, entry.kind);
                     at.is_some_and(|at| !there.contains(&at.to_key()))
@@ -256,6 +391,10 @@ impl FilesTab {
         if let Some(results) = self.listing.replace(search.folder) {
             results.discard(cx);
         }
+        let check = self.listing.as_ref().map(|folder| folder.check);
+        if check == Some(Check::Running) {
+            self.follow_check(cx);
+        }
     }
 
     fn find_below(&mut self, query: &str, read_again: bool, cx: &mut Context<Self>) {
@@ -269,11 +408,7 @@ impl FilesTab {
         let mut search = match self.results.take() {
             None => {
                 self.drop_old(cx);
-                Search {
-                    folder: before,
-                    folder_shows: true,
-                    walk: Walk(Cancel::new()),
-                }
+                Search::of(before)
             }
             Some(search) => {
                 view = Some(before.view.clone());
@@ -287,7 +422,7 @@ impl FilesTab {
             }
         };
         (self.renaming, self.expected, self.leaving) = (None, None, None);
-        search.walk = Walk(Cancel::new());
+        search.word.cancel.cancel();
         let folder = &search.folder;
         if !folder.snapshot.view().filter.is_empty() {
             folder.dir.set_view(view_options(&folder.view, None, cx));
@@ -298,6 +433,10 @@ impl FilesTab {
             ..folder.view.clone()
         });
         let options = view_options(&view, None, cx);
+        if let Some(old) = &self.old {
+            // Those that also have the new text stay until there is something new.
+            old.dir.set_view(view_options(&old.view, Some(query), cx));
+        }
         let services = Shared::of(cx).services.clone();
         let (wake, mut wakes) = mpsc::unbounded();
         let wakes_up = wake.clone();
@@ -310,17 +449,21 @@ impl FilesTab {
         let tally = Arc::new(Tally::default());
         let walker = Walker {
             matcher,
-            options,
             dir: dir.downgrade(),
-            cancel: search.walk.0.clone(),
+            options: options.clone(),
+            cancel: Cancel::new(),
             tally: tally.clone(),
+            told: Mutex::default(),
         };
         let mut results = Listing::found(dir, view, tally, wake);
         results.task = Some(cx.spawn(async move |this, cx| {
             while let Some(wakes) = next_wakes(&mut wakes).await {
                 let arrived = this.update(cx, |tab, cx| {
                     if wakes.contains(&Wake::Snapshot) {
+                        tab.old_results_arrived();
                         tab.arrived(cx);
+                        tab.names_settled();
+                        tab.look_at_the_changed(cx);
                         cx.emit(TabEvent::Search);
                     }
                 });
@@ -329,17 +472,77 @@ impl FilesTab {
                 }
             }
         }));
+        search.changed.take(); // it reads everything after those changes
         let (here, top) = (folder.snapshot.clone(), folder.location().clone());
+        // A list from memory is still being compared with the folder.
+        let read_again = read_again || folder.check.is_old();
         let here = Some(here).filter(|here| !read_again && is_complete(here));
+        let (names, before) = search.names(read_again, &options.clone(), || {
+            Walk::start(services.backends, top, here, options, walk::MEMORY)
+        });
+        search.word = Word {
+            cancel: walker.cancel.clone(),
+            waits_for: names.as_ref().map(Arc::downgrade).unwrap_or_default(),
+        };
         let started = thread::Builder::new()
             .name("bex-search".into())
-            .spawn(move || walker.run(&services.backends, top, here));
+            .spawn(move || walker.run(names.as_ref(), before.as_deref()));
         if let Err(error) = started {
             results.dir.finish(Err(error.into()));
         }
+        search.forget = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(KEPT_FOR).await;
+                let over = this.update(cx, |tab, _| tab.forget_names());
+                if over.unwrap_or(true) {
+                    return;
+                }
+            }
+        }));
         self.listing = Some(results);
         self.results = Some(search);
         self.follow_search(cx);
+    }
+
+    /// The rows from before the last letter have been filtered by it. Rows that don't have the new text go, unless none
+    /// would be left: then all of them stand there for a moment longer, and [`follow_search`](Self::follow_search) ends
+    /// that.
+    fn old_results_arrived(&mut self) {
+        let row_height = self.row_height;
+        let Some(old) = self.old.as_mut().filter(|old| old.tally.is_some()) else {
+            return;
+        };
+        if !old.dir.snapshot().is_empty() {
+            old.take_snapshot(row_height);
+        }
+    }
+
+    /// Whether the rows from before the last letter are filtered by it, and may stay until there is something new.
+    pub(crate) fn old_results_fit(&self) -> bool {
+        self.results.is_some()
+            && self.old.as_ref().is_some_and(|old| {
+                let filter = &old.snapshot.view().filter;
+                Some(filter.as_str()) == self.search.as_deref()
+            })
+    }
+
+    /// Once the disk was compared with the names from before, those are not needed any more.
+    fn names_settled(&mut self) {
+        let finished = self.listing.as_ref().is_some_and(Listing::is_finished);
+        if finished && let Some(search) = &mut self.results {
+            let complete = search.walk.as_ref().is_some_and(|w| w.standing().complete);
+            search.before.take_if(|_| complete);
+        }
+    }
+
+    /// Nobody has typed for a while. Returns whether there is nothing left to let go of.
+    fn forget_names(&mut self) -> bool {
+        // As long as it is looking, it needs them.
+        let finished = self.listing.as_ref().is_none_or(Listing::is_finished);
+        if finished && let Some(search) = &mut self.results {
+            search.forget_names();
+        }
+        finished
     }
 
     /// How the search goes, for the box.
@@ -367,14 +570,23 @@ fn is_complete(folder: &Snapshot) -> bool {
         && matches!(folder.state(), LoadState::Done | LoadState::Refreshing)
 }
 
-/// What one search needs on its threads.
+/// What one word needs on its threads.
 struct Walker {
     matcher: Matcher,
     options: ViewOptions,
     dir: WeakDir,
     cancel: Cancel,
     tally: Arc<Tally>,
+    /// The results that came from the names of before, by [`Location::folder_key`], as long as the disk has not said that
+    /// they are still there.
+    told: Mutex<HashMap<String, Told>>,
 }
+
+/// Results in one folder.
+type Told = (Arc<Location>, HashMap<Name, Entry>);
+
+/// Names that are not to be told again, by their folder.
+type Known = HashMap<Arc<Location>, HashSet<Name>>;
 
 /// The folders that nobody has read yet.
 #[derive(Default)]
@@ -391,9 +603,10 @@ struct Waiting {
 }
 
 impl Walker {
-    /// Looks through a folder and everything below it. `here`: what is in the folder itself, if that is known.
-    fn run(&self, backends: &Backends, top: Location, here: Option<Arc<Snapshot>>) {
-        let result = self.search(backends, top, here);
+    /// Looks through the names of a walk while they arrive. `before`: names that show at once, and that may be wrong by
+    /// now.
+    fn run(&self, names: Option<&Arc<Reading>>, before: Option<&Reading>) {
+        let result = names.map_or(Ok(()), |names| self.search(names, before));
         if let Some(dir) = self.dir.upgrade()
             && !self.cancel.is_cancelled()
         {
@@ -401,35 +614,81 @@ impl Walker {
         }
     }
 
-    fn search(
-        &self,
-        backends: &Backends,
-        top: Location,
-        here: Option<Arc<Snapshot>>,
-    ) -> Result<()> {
-        let top = Arc::new(top);
-        let mut below = VecDeque::new();
-        // Asked for before the first folder below: for an archive it opens the file.
-        let backend = match here {
-            Some(here) => {
-                let entries = here.rows(0..here.len()).map(|item| item.to_entry());
-                below.extend(self.look_at(&top, entries));
-                thread::sleep(TYPING);
-                self.cancel.check()?;
-                backends.for_location(&top)?
+    fn search(&self, names: &Arc<Reading>, before: Option<&Reading>) -> Result<()> {
+        names.go_on();
+        if let Some(before) = before {
+            self.look_through(before, true);
+        }
+        self.look_through(names, false);
+        self.cancel.check()?;
+        self.tally.unread.fetch_add(names.result()?, Relaxed);
+        if self.is_over() {
+            names.rest(&self.cancel);
+            return Ok(());
+        }
+        if let Some(rest) = names.left() {
+            self.read_rest(rest);
+        }
+        self.cancel.check()?;
+        if !self.is_over() {
+            self.take_away_the_rest();
+        }
+        Ok(())
+    }
+
+    /// Tells what matches among the names, also among those that are still being read.
+    fn look_through(&self, names: &Reading, may_be_wrong: bool) {
+        /// The list shows something new 20 times a second. Looking at each folder by itself would wake this thread tens of
+        /// thousands of times, but the first results are for now.
+        const AT_ONCE: Duration = Duration::from_millis(100);
+        const TOGETHER: Duration = Duration::from_millis(4);
+        /// Once the screen is full and the first moment is over, more results only change how many there are. Drawing the
+        /// window for that 20 times a second takes the processor from those who read.
+        const ONLY_MORE: Duration = Duration::from_millis(200);
+        const SCREENS: usize = 500;
+        const FIRST_MOMENT: Duration = Duration::from_millis(500);
+        let (mut at, mut plain) = (0, Vec::new());
+        let since = Instant::now();
+        while let Some(parts) = names.next(at, || self.is_over()) {
+            for part in &parts {
+                if self.is_over() {
+                    return;
+                }
+                let found = part.matching(&self.matcher, &mut plain);
+                if may_be_wrong && !found.is_empty() {
+                    let mut told = self.told.lock();
+                    let (_, here) = told
+                        .entry(part.folder.folder_key())
+                        .or_insert_with(|| (part.folder.clone(), HashMap::new()));
+                    here.extend(
+                        found
+                            .iter()
+                            .map(|entry| (entry.name.clone(), entry.clone())),
+                    );
+                    drop(told);
+                    self.push(&part.folder, found);
+                } else {
+                    self.tell(&part.folder, found);
+                }
             }
-            None => {
-                let backend = backends.for_location(&top)?;
-                below.extend(self.read(&*backend, &top)?);
-                thread::sleep(TYPING);
-                backend
+            at += parts.len();
+            let lasts = since.elapsed();
+            if lasts > FIRST_MOMENT && self.tally.found.load(Relaxed) >= SCREENS {
+                names.gather(ONLY_MORE, || self.is_over());
+            } else if lasts > AT_ONCE && parts.len() < 8 {
+                thread::sleep(TOGETHER);
             }
-        };
+        }
+    }
+
+    /// What there was no room for is read for this word alone.
+    fn read_rest(&self, rest: Rest) {
         let queue = Queue::default();
-        queue.state.lock().folders = below;
+        queue.state.lock().folders = rest.folders;
+        let (backend, known) = (&*rest.backend, &rest.known);
         thread::scope(|scope| {
-            for _ in 1..READERS {
-                let reader = || self.read_all(&*backend, &queue);
+            for _ in 1..rest.readers {
+                let reader = || self.read_all(backend, &queue, known);
                 // Fewer of them find the same.
                 if let Err(error) = thread::Builder::new()
                     .name("bex-search".into())
@@ -438,9 +697,22 @@ impl Walker {
                     log::debug!("one thread less for a search: {error}");
                 }
             }
-            self.read_all(&*backend, &queue);
+            self.read_all(backend, &queue, known);
         });
-        self.cancel.check()
+    }
+
+    /// Results that the disk doesn't have any more.
+    fn take_away_the_rest(&self) {
+        let told = std::mem::take(&mut *self.told.lock());
+        let Some(dir) = self.dir.upgrade() else {
+            return;
+        };
+        for (folder, gone) in told.into_values() {
+            let gone = gone.into_keys().map(|name| Change::Removed(name, None));
+            let gone: Vec<_> = gone.collect();
+            self.tally.found.fetch_sub(gone.len(), Relaxed);
+            dir.apply_in(&folder, gone);
+        }
     }
 
     fn is_over(&self) -> bool {
@@ -448,7 +720,8 @@ impl Walker {
     }
 
     /// Reads folders until none is left. What is near comes first.
-    fn read_all(&self, backend: &dyn Backend, queue: &Queue) {
+    fn read_all(&self, backend: &dyn Backend, queue: &Queue, known: &Known) {
+        let mut buffer = Vec::new();
         let mut state = queue.state.lock();
         loop {
             if self.is_over() {
@@ -463,7 +736,9 @@ impl Walker {
             };
             state.busy += 1;
             drop(state);
-            let below = self.read(backend, &folder).unwrap_or_else(|error| {
+            let known = known.get(&folder);
+            let below = self.read(backend, &folder, known, &mut buffer);
+            let below = below.unwrap_or_else(|error| {
                 if !error.is_cancelled() {
                     log::debug!("not searched: {error}");
                     self.tally.unread.fetch_add(1, Relaxed);
@@ -478,11 +753,23 @@ impl Walker {
         queue.changed.notify_all();
     }
 
-    /// Reads one folder and tells what matches in it. Returns the folders in it.
-    fn read(&self, backend: &dyn Backend, folder: &Arc<Location>) -> Result<Vec<Arc<Location>>> {
+    /// Reads one folder and tells what matches in it, but for what is `known`. Returns the folders in it.
+    fn read(
+        &self,
+        backend: &dyn Backend,
+        folder: &Arc<Location>,
+        known: Option<&HashSet<Name>>,
+        buffer: &mut Vec<u64>,
+    ) -> Result<Vec<Arc<Location>>> {
         let mut below = Vec::new();
-        let listed = backend.list(folder, &self.cancel, &mut |entries| {
-            below.extend(self.look_at(folder, entries));
+        let listed = backend.list_with(folder, buffer, &self.cancel, &mut |mut entries| {
+            entries.retain(|entry| {
+                // What is in a hidden folder is hidden too, although it doesn't say so itself.
+                !self.options.hides(entry.attrs)
+                    && !known.is_some_and(|known| known.contains(&entry.name))
+            });
+            below.extend(folders_in(folder, &entries));
+            self.look_at(folder, entries);
             if self.is_over() {
                 ControlFlow::Break(())
             } else {
@@ -500,23 +787,11 @@ impl Walker {
         }
     }
 
-    /// Tells which of these match, the best first. Returns the folders among them that are to be looked into.
-    fn look_at(
-        &self,
-        folder: &Arc<Location>,
-        entries: impl IntoIterator<Item = Entry>,
-    ) -> Vec<Arc<Location>> {
-        let (mut best, mut others, mut below) = (Vec::new(), Vec::new(), Vec::new());
+    /// Tells which of these match, the best first.
+    fn look_at(&self, folder: &Arc<Location>, entries: Vec<Entry>) {
+        let (mut best, mut others) = (Vec::new(), Vec::new());
         let mut plain = Vec::new();
         for entry in entries {
-            // What is in a hidden folder is hidden too, although it doesn't say so itself.
-            if self.options.hides(entry.attrs) {
-                continue;
-            }
-            // Links are not followed: they can lead in circles, and what they lead to is found where it is.
-            if entry.kind.is_container() && !entry.attrs.is_link() {
-                below.extend(folder.child(&entry.name, entry.kind).map(Arc::new));
-            }
             match self.matcher.fit(entry.name.as_ref(), &mut plain) {
                 Some(Fit::Starts) => best.push(entry),
                 Some(Fit::Contains) => others.push(entry),
@@ -524,17 +799,48 @@ impl Walker {
             }
         }
         best.append(&mut others);
-        if best.is_empty() {
-            return below;
+        self.tell(folder, best);
+    }
+
+    /// Shows what was found on the disk. What the names of before had shown already is only compared.
+    fn tell(&self, folder: &Arc<Location>, mut found: Vec<Entry>) {
+        if found.is_empty() {
+            return;
         }
-        let found = self.tally.found.fetch_add(best.len(), Relaxed) + best.len();
-        if found >= MOST {
+        let mut told = self.told.lock();
+        if !told.is_empty()
+            && let Some((_, here)) = told.get_mut(&folder.folder_key())
+        {
+            let mut changed = Vec::new();
+            found.retain(|entry| {
+                let Some(before) = here.remove(&entry.name) else {
+                    return true;
+                };
+                let of = |entry: &Entry| (entry.kind, entry.size, entry.modified, entry.attrs);
+                if of(&before) != of(entry) {
+                    changed.push(Change::Modified(entry.clone()));
+                }
+                false
+            });
+            if let Some(dir) = self.dir.upgrade().filter(|_| !changed.is_empty()) {
+                dir.apply_in(folder, changed);
+            }
+        }
+        drop(told);
+        self.push(folder, found);
+    }
+
+    fn push(&self, folder: &Arc<Location>, found: Vec<Entry>) {
+        if found.is_empty() {
+            return;
+        }
+        let all = self.tally.found.fetch_add(found.len(), Relaxed) + found.len();
+        if all >= MOST {
             self.tally.full.store(true, Relaxed);
         }
         if let Some(dir) = self.dir.upgrade() {
-            dir.push(folder.clone(), best);
+            dir.push(folder.clone(), found);
         }
-        below
     }
 }
 
@@ -593,4 +899,93 @@ pub(crate) fn by_folder(
         all[at].1.push(change);
     }
     all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bex_core::{
+        backend::{Backends, Caps},
+        dir::DirEngine,
+        location::Scheme,
+        sort::NaturalKeyer,
+        testing::{MemBackend, at},
+    };
+
+    /// Everything a word finds, with its folder, once it is over.
+    fn look_for(word: &str, engine: &DirEngine, walk: &Walk, before: Option<&Walk>) -> Vec<String> {
+        let options = ViewOptions::default();
+        let dir = engine.collect(at(r"C:\w"), Caps::default(), options.clone(), || {});
+        let walker = Walker {
+            matcher: Matcher::new(word).unwrap(),
+            options,
+            dir: dir.downgrade(),
+            cancel: Cancel::new(),
+            tally: Arc::default(),
+            told: Mutex::default(),
+        };
+        let before = before.and_then(Walk::reading).map(|before| &**before);
+        walker.run(walk.reading(), before);
+        let until = Instant::now() + Duration::from_secs(5);
+        while !matches!(dir.snapshot().state(), LoadState::Done) {
+            assert!(Instant::now() < until, "{:?}", dir.snapshot().state());
+            thread::sleep(Duration::from_millis(2));
+        }
+        let shown = dir.snapshot();
+        assert_eq!(walker.tally.found.load(Relaxed), shown.len());
+        let rows = shown.rows(0..shown.len());
+        let mut found: Vec<_> = rows
+            .map(|item| {
+                let at = shown.location_of(item.slot).unwrap();
+                format!("{at} {}", item.size.unwrap_or(0))
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// Whatever the limit is, every word finds the same, and nothing twice.
+    #[test]
+    fn the_limit_changes_nothing_that_is_found() {
+        let disk = MemBackend::new();
+        disk.set_batch(4);
+        for folder in 0..30 {
+            for file in 0..10 {
+                let path = format!(r"C:\w\a{}\b{folder}\report {file}.txt", folder % 3);
+                disk.add_file(&at(&path), vec![0; file]);
+            }
+            disk.add_dir(&at(&format!(r"C:\w\report {folder}")));
+        }
+        let backends = Backends::new();
+        let shared: Arc<dyn Backend> = Arc::new(disk.clone());
+        backends.register(Scheme::Local, move |_, _| Ok(shared.clone()));
+        let engine = DirEngine::new(backends.clone(), Arc::new(NaturalKeyer));
+        let start = |limit| {
+            let options = ViewOptions::default();
+            Walk::start(backends.clone(), at(r"C:\w"), None, options, limit)
+        };
+        let all = start(walk::MEMORY);
+        assert_eq!(look_for("report", &engine, &all, None).len(), 330);
+        for limit in [0, 700, 2000, 6000, 20_000] {
+            let some = start(limit);
+            for word in ["r", "report 1", "nothing"] {
+                let right = look_for(word, &engine, &all, None);
+                let found = look_for(word, &engine, &some, None);
+                assert_eq!(found, right, "{word} with {limit}");
+            }
+        }
+
+        // Compared with the disk, the names of before are put right.
+        disk.delete(&at(r"C:\w\a0\b0\report 1.txt")).unwrap();
+        disk.delete(&at(r"C:\w\report 11")).unwrap();
+        disk.add_file(&at(r"C:\w\a1\b1\report 2.txt"), vec![0; 99]);
+        disk.add_file(&at(r"C:\w\new\report 2.txt"), vec![0; 5]);
+        for limit in [walk::MEMORY, 6000] {
+            let now = start(limit);
+            let right = look_for("report", &engine, &start(walk::MEMORY), None);
+            assert_eq!(right.len(), 330 - 2 + 1);
+            let found = look_for("report", &engine, &now, Some(&all));
+            assert_eq!(found, right, "with {limit}");
+        }
+    }
 }
