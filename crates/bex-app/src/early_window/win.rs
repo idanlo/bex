@@ -21,7 +21,7 @@ use windows::{
             Dwm::{
                 DWMWA_CLOAK, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_TRANSITIONS_FORCEDISABLED,
                 DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_VISIBLE_FRAME_BORDER_THICKNESS,
-                DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWMWINDOWATTRIBUTE,
+                DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWMWINDOWATTRIBUTE, DwmFlush,
                 DwmGetWindowAttribute, DwmSetWindowAttribute,
             },
             Gdi::{
@@ -49,14 +49,14 @@ use windows::{
 
 use super::{Look, Plan, Screen, plan, saved, surfaces};
 
-/// It never stands there longer than this. A start that takes so long has gone wrong somewhere, and a window that answers
-/// nothing would only make it look worse. Twice as long if the real one is made by then, and not yet shown.
-const AT_MOST: Duration = Duration::from_secs(5);
+/// It never stands there longer than this. Going earlier would hurt the slowest starts: the window would come, go, and
+/// come once more. Starts of five seconds were seen in the VMs, with nothing wrong but a busy graphics driver.
+const AT_MOST: Duration = Duration::from_secs(10);
 
 /// How long the message box waits for it to be gone.
 const PATIENCE: Duration = Duration::from_secs(1);
 
-/// To the window: the real one, whose handle comes along, is on the screen.
+/// To the window: Windows is done with showing the real one, and it is where it belongs.
 const SHOWN: u32 = WM_APP;
 /// To the window: there will be no real one.
 const NEVER: u32 = WM_APP + 1;
@@ -64,7 +64,8 @@ const NEVER: u32 = WM_APP + 1;
 /// How far it is. It is locked for a single call to Windows at most, also by the main thread.
 static STAGE: Mutex<Stage> = Mutex::new(Stage::None);
 static OVER: Condvar = Condvar::new();
-/// The real window, as soon as it is made.
+/// The real window, as soon as it is made. From then on it is cloaked, until [`change_over`]. It changes under the lock of
+/// [`STAGE`].
 static REAL: AtomicIsize = AtomicIsize::new(0);
 
 #[derive(Clone, Copy, PartialEq)]
@@ -80,7 +81,8 @@ enum Stage {
 /// Shows the window, from a thread of its own. Returns at once.
 ///
 /// Only for a start that opens a window in this process.
-pub fn open(folder: &DataFolder) {
+/// `for_a_place`: Bex is started with something to open.
+pub fn open(folder: &DataFolder, for_a_place: bool) {
     // Asked for by whoever measures what it brings.
     if std::env::var_os("BEX_NO_EARLY_WINDOW").is_some_and(|value| value == "1") {
         return;
@@ -89,7 +91,7 @@ pub fn open(folder: &DataFolder) {
     let folder = folder.clone();
     let work = move || {
         let begun = Instant::now();
-        match stand_in(&folder) {
+        match stand_in(&folder, for_a_place) {
             // The log has its file by now, unless the window never came.
             Ok(Some(story)) => log::info!("{story}"),
             Ok(None) => log::debug!("no early window: {:?}", begun.elapsed()),
@@ -118,32 +120,53 @@ pub fn follow(cx: &mut App) {
                     *stage = Stage::None;
                     return;
                 }
-                Stage::Here(early) => early,
+                Stage::Here(_) if real == Owner::NONE || REAL.load(Relaxed) != 0 => return,
+                Stage::Here(early) => {
+                    // From here on it is uncloaked by whatever comes first: the early window, or its end.
+                    REAL.store(real.0, Relaxed);
+                    cloak(hwnd(real.0), true);
+                    early
+                }
             }
         };
-        if real == Owner::NONE {
-            return;
-        }
-        REAL.store(real.0, Relaxed);
         // The window is on the screen already, as far as anybody can see. It must not open once more.
         set_transitions(hwnd(real.0), false);
         window.on_next_frame(move |_, cx| {
             // GPUI draws and shows the window right after this, and only then are other tasks run.
-            cx.spawn(async move |_| {
-                // In case Windows didn't tell it: see `Shown`.
-                hide(hwnd(early));
+            cx.spawn(async move |cx| {
+                settle(real, early);
                 // SAFETY: only numbers are sent. A window that is gone is an error.
-                let told = unsafe {
-                    PostMessageW(Some(hwnd(early)), SHOWN, WPARAM(real.0 as usize), LPARAM(0))
-                };
-                if told.is_err() {
-                    set_transitions(hwnd(real.0), true);
+                let told = unsafe { PostMessageW(Some(hwnd(early)), SHOWN, WPARAM(0), LPARAM(0)) };
+                if told.is_ok() {
+                    // The other thread needs a few milliseconds. If it ever hung, Bex would run and nobody would see it.
+                    cx.background_executor().timer(PATIENCE).await;
                 }
+                cloak(hwnd(real.0), false);
+                set_transitions(hwnd(real.0), true);
             })
             .detach();
         });
     })
     .detach();
+}
+
+/// Where the real window belongs, now that Windows has shown it.
+///
+/// Windows lets a new window come to the front only if the person has done nothing since the start. After a key or a
+/// click it opens behind the program they came from, and Bex would seem to vanish. For the main thread, outside of any
+/// update.
+fn settle(real: Owner, early: isize) {
+    // SAFETY: questions and requests about windows by their handles. One that is gone is an error.
+    unsafe {
+        let front = GetForegroundWindow();
+        if front == hwnd(early) {
+            // They have clicked on it.
+            let _ = SetForegroundWindow(hwnd(real.0));
+        } else if front != hwnd(real.0) && IsWindow(Some(hwnd(early))).as_bool() {
+            // Whatever they are doing keeps the keyboard, and stays above Bex if it was.
+            bex_platform::place_behind(real, Owner(early));
+        }
+    }
 }
 
 /// No window comes. Blocks until this one is gone, a second at most.
@@ -165,8 +188,16 @@ pub fn close() {
     }
 }
 
+/// It is gone, or never came. The real window can't be left cloaked by a start that went another way.
 fn over() {
-    *STAGE.lock() = Stage::None;
+    let real = {
+        let mut stage = STAGE.lock();
+        *stage = Stage::None;
+        REAL.load(Relaxed)
+    };
+    if real != 0 {
+        cloak(hwnd(real), false);
+    }
     OVER.notify_all();
 }
 
@@ -175,14 +206,14 @@ fn hwnd(window: isize) -> HWND {
 }
 
 /// The whole life of the window. `None`: it was not wanted here, or the real one was as quick.
-fn stand_in(folder: &DataFolder) -> Result<Option<String>> {
+fn stand_in(folder: &DataFolder, for_a_place: bool) -> Result<Option<String>> {
     if !opens_as_usual() || has_contrast_theme() || !process::has_desktop() {
         return Ok(None);
     }
     let Some((settings, state)) = saved(folder) else {
         return Ok(None);
     };
-    let Some(plan) = plan(&settings, &state, &screens()) else {
+    let Some(plan) = plan(&settings, &state, &screens(), for_a_place) else {
         return Ok(None);
     };
     let look = Look {
@@ -212,9 +243,6 @@ fn stand_in(folder: &DataFolder) -> Result<Option<String>> {
     let same = real.is_none_or(|real| window.stands_like(real));
     let until = process::age();
     drop(window);
-    if let Some(real) = real {
-        set_transitions(real, true);
-    }
     let ms = |age: Option<Duration>| age.unwrap_or_default().as_secs_f64() * 1000.;
     let end = match real {
         None => "no window came",
@@ -352,16 +380,40 @@ fn set_transitions(window: HWND, on: bool) {
     }
 }
 
-/// Takes it off the screen. The real window covers it already, but while both can be seen, so can both shadows, one on
-/// the other.
-fn hide(early: HWND) {
-    set(early, DWMWA_CLOAK, BOOL::from(true)).ok();
+/// Whether Windows leaves a window out of the picture. Everything else about it stays as if it were shown.
+fn cloak(window: HWND, on: bool) {
+    if let Err(error) = set(window, DWMWA_CLOAK, BOOL::from(on)) {
+        log::debug!("could not cloak a window: {error}");
+    }
+}
+
+/// The one goes and the other comes in the same picture of the screen: both at once would have two shadows, one on the
+/// other. For the thread of the early window. A second call changes nothing.
+fn change_over(early: HWND) {
+    if CHANGED.replace(true) {
+        return;
+    }
+    // SAFETY: nothing is handed over. It returns right after a picture, so both calls come long before the next.
+    let _ = unsafe { DwmFlush() };
+    cloak(hwnd(REAL.load(Relaxed)), false);
+    cloak(early, true);
+}
+
+/// Whether one window is somewhere above the other.
+fn is_above(window: HWND, other: HWND) -> bool {
+    // SAFETY: questions about windows by their handles. One that is gone is an error, and ends it.
+    let above = |window| unsafe { GetWindow(window, GW_HWNDPREV) }.ok();
+    // Windows may change the order meanwhile, so the walk could be sent in circles.
+    std::iter::successors(above(other), |next| above(*next))
+        .take(1000)
+        .any(|next| next == window)
 }
 
 thread_local! {
     /// What is left of the frame above the client area.
     static TOP: Cell<i32> = const { Cell::new(0) };
     static EARLY: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
+    static CHANGED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Has Windows tell this thread when the real window comes to the screen.
@@ -406,8 +458,12 @@ unsafe extern "system" fn shown(
     _: u32,
     _: u32,
 ) {
-    if object == OBJID_WINDOW.0 && window.0 as isize == REAL.load(Relaxed) {
-        hide(EARLY.get());
+    // Below the early one it is also below the program in front: see `settle`.
+    if object == OBJID_WINDOW.0
+        && window.0 as isize == REAL.load(Relaxed)
+        && is_above(window, EARLY.get())
+    {
+        change_over(EARLY.get());
     }
 }
 
@@ -551,14 +607,14 @@ impl Early {
         // SAFETY: messages of this thread, whose only window this is.
         unsafe {
             SetTimer(Some(self.0), 1, AT_MOST.as_millis() as u32, None);
-            let mut waited = false;
             let mut message = MSG::default();
             while GetMessageW(&mut message, None, 0, 0).0 > 0 {
                 if message.hwnd == self.0 {
                     match message.message {
-                        SHOWN => return Some(HWND(message.wParam.0 as *mut c_void)),
-                        // The real one is made and only has to be drawn. Without this one the screen would blink now.
-                        WM_TIMER if REAL.load(Relaxed) != 0 && !waited => waited = true,
+                        SHOWN => {
+                            change_over(self.0);
+                            return Some(hwnd(REAL.load(Relaxed)));
+                        }
                         NEVER | WM_TIMER => return None,
                         _ => {}
                     }
@@ -659,7 +715,20 @@ unsafe extern "system" fn procedure(
         }
         // It can be neither moved nor sized, and a click on it doesn't go to what is below.
         WM_NCHITTEST => LRESULT(HTCLIENT as isize),
-        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATEANDEAT as isize),
+        // A click says that the person wants Bex in front, and gives this process the right to come there. The real
+        // window then gets the keyboard from this one: Windows would refuse it after a click that went nowhere.
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => {
+            let real = hwnd(REAL.load(Relaxed));
+            // SAFETY: requests about windows by their handles.
+            unsafe {
+                let is_here = IsWindowVisible(real).as_bool();
+                let _ = SetForegroundWindow(if is_here { real } else { window });
+            }
+            LRESULT(0)
+        }
+        // Its frame always looks like that of the window in front, also while it hands over the keyboard.
+        // SAFETY: called by Windows with what it gave us.
+        WM_NCACTIVATE => unsafe { DefWindowProcW(window, message, WPARAM(1), lparam) },
         WM_CLOSE | WM_SYSCOMMAND | WM_DPICHANGED => LRESULT(0),
         // SAFETY: called by Windows with what it gave us.
         _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },

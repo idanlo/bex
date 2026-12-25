@@ -5,8 +5,9 @@
 //! without Direct3D is there long before them. A thread of its own makes it, so the main thread neither waits for it nor
 //! is held up by it, and takes it away right after the real one was shown on top of it.
 //!
-//! It is a stand-in and no more: no button on the taskbar, not in Alt+Tab, never the keyboard, and no answer to the mouse.
-//! Where it might look different from the real window it doesn't come: see [`plan`].
+//! It is a stand-in and no more: no button on the taskbar, not in Alt+Tab, and no answer to keys and
+//! clicks, except that a click brings Bex to the front. Where it might look different from the real window it doesn't
+//! come: see [`plan`].
 
 use bex_settings::{DataFolder, Document as _, Settings, State, TabPosition, WindowState};
 use bex_ui::{AccentRamp, Colors, Sizes, ThemeChoice, ThemeMode, metrics};
@@ -21,10 +22,10 @@ pub use win::{close, follow, open};
 
 /// Bex runs on the Mac for development only.
 #[cfg(not(windows))]
-pub fn open(folder: &DataFolder) {
+pub fn open(folder: &DataFolder, for_a_place: bool) {
     let _ = (
-        folder,
-        plan as fn(_, _, _) -> _,
+        (folder, for_a_place),
+        plan as fn(_, _, _, _) -> _,
         surfaces as fn(_, _, _) -> _,
     );
 }
@@ -76,8 +77,10 @@ struct Plan {
 
 /// Works out where the window of this start will be, and what it will look like, as [`bex_workbench::open_session`] does.
 ///
+/// `for_a_place`: Bex is started with something to open, which is then in front instead of the tab of last time.
+///
 /// `None` when that can't be known here. It is then better to show nothing than a window that jumps.
-fn plan(settings: &Settings, state: &State, screens: &[Screen]) -> Option<Plan> {
+fn plan(settings: &Settings, state: &State, screens: &[Screen], for_a_place: bool) -> Option<Plan> {
     let window = state.windows.last();
     let place = window.and_then(|window| place(window, screens));
     let (frame, scale, maximized) = match place {
@@ -138,7 +141,7 @@ fn plan(settings: &Settings, state: &State, screens: &[Screen]) -> Option<Plan> 
             metrics::NAVPANE_MIN_WIDTH,
             metrics::NAVPANE_MAX_WIDTH,
         ),
-        files: tab.is_none_or(|tab| tab.kind == bex_browser::KIND),
+        files: for_a_place || tab.is_none_or(|tab| tab.kind == bex_browser::KIND),
     })
 }
 
@@ -332,7 +335,7 @@ mod tests {
     #[test]
     fn it_stands_where_the_last_window_was() {
         let settings = Settings::default();
-        let there = |state: &State| plan(&settings, state, &screens()).expect("a place");
+        let there = |state: &State| plan(&settings, state, &screens(), false).expect("a place");
         let on_main = there(&state(100., 60., 1000., 700.));
         assert_eq!(on_main.frame, physical(150, 90, 1500, 1050));
         assert_eq!((on_main.scale, on_main.maximized), (1.5, None));
@@ -352,7 +355,7 @@ mod tests {
         let odd = state(f32::NAN, 60., 1000., 700.);
         let none = state(0., 0., 0., 0.);
         for state in [State::default(), gone, odd, none] {
-            let plan = plan(&settings, &state, &screens()).expect("a place");
+            let plan = plan(&settings, &state, &screens(), false).expect("a place");
             assert_eq!((plan.frame, plan.maximized), (middle, None));
         }
         // A window is no larger than its screen.
@@ -362,21 +365,21 @@ mod tests {
             scale: 1.,
             is_main: true,
         }];
-        let plan = plan(&settings, &State::default(), &small).expect("a place");
+        let plan = plan(&settings, &State::default(), &small, false).expect("a place");
         assert_eq!(plan.frame, physical(0, 0, 1024, 720));
     }
 
     #[test]
     fn it_does_not_come_where_the_place_is_not_certain() {
         let settings = Settings::default();
-        assert_eq!(plan(&settings, &State::default(), &[]), None);
+        assert_eq!(plan(&settings, &State::default(), &[], false), None);
         // In logical pixels there is a gap between a main screen at 150% and one at 100% on its right. The middle of this
         // window is in it, and GPUI would put it somewhere else.
         let mut right = screens();
         right[1].physical.origin.x = DevicePixels(2880);
         right[1].work.origin.x = DevicePixels(2880);
         let between = state(1900., 10., 1100., 600.);
-        assert_eq!(plan(&settings, &between, &right), None);
+        assert_eq!(plan(&settings, &between, &right, false), None);
     }
 
     #[test]
@@ -400,7 +403,7 @@ mod tests {
     fn it_has_the_surfaces_of_the_window() {
         let settings = Settings::default();
         let mut state = state(100., 60., 1000., 700.);
-        let mut plan = plan(&settings, &state, &screens()).expect("a place");
+        let mut plan = plan(&settings, &state, &screens(), false).expect("a place");
         let client = size(DevicePixels(1500), DevicePixels(1050));
         let look = Look {
             mode: ThemeMode::Dark,
@@ -440,7 +443,13 @@ mod tests {
             location: None,
             data: serde_json::Value::Null,
         }];
-        let other = super::plan(&settings, &state, &screens()).expect("a place");
+        let other = super::plan(&settings, &state, &screens(), false).expect("a place");
         assert_eq!(surfaces(&other, client, look).len(), 3);
+        let place = super::plan(&settings, &state, &screens(), true).expect("a place");
+        assert_eq!(
+            surfaces(&place, client, look),
+            on_mica,
+            "a folder is opened"
+        );
     }
 }

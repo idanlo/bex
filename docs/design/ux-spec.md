@@ -29,10 +29,11 @@ From top to bottom: tab strip with caption buttons, navigation row (Back, Forwar
 Windows and the graphics driver need a moment before Bex can draw, and much longer after the PC was switched on. Until then the empty window is there: the frame, the strip for the tabs, and the plain surfaces of the panes, with nothing on them.
 
 - It stands where the real window will be: the same place, size, monitor and maximized state, light or dark, with the plain grey that Windows shows for the first moment of Mica, or the plain colour without it. The person sees one window that fills.
-- It answers nothing. It has no button on the taskbar, is not in Alt+Tab and never gets the keyboard: the real window does, as soon as it is there.
+- It has no button on the taskbar and is not in Alt+Tab, and nothing in it answers. A click anywhere in it brings Bex to the front: the real window then has the keyboard as soon as it is there.
+- Windows lets the real window come to the front unless the person has pressed a key or clicked elsewhere since the start. The program they are in then keeps the keyboard, and the real window opens exactly where the empty one stood: above the programs that this covered, below one that was brought forward since.
 - The window doesn't grow or fade in when Bex starts. It is there at once, and what is in it comes in one step.
 - It doesn't come when the start is handed to a Bex that runs already, for a window that opens minimized or maximized by its shortcut, with a contrast theme, or when the place of last time can't be read. The window then opens as Windows opens any other.
-- It goes when the real window is shown, before the message that [no window can be opened](#when-no-window-can-be-opened), and after 5 seconds. When the real one is made by then and only has to be drawn, it waits another 5 for it.
+- It goes when the real window is shown, before the message that [no window can be opened](#when-no-window-can-be-opened), and after 10 seconds. A start that takes longer shows a moment without a window.
 
 ### Response times
 

@@ -94,7 +94,7 @@ fn start(folder: DataFolder) {
         }
     };
     if !gallery {
-        early_window::open(&folder);
+        early_window::open(&folder, !launch.open.is_empty());
     }
     logger::init(&folder);
     perf::init(bex_platform::process::age());
