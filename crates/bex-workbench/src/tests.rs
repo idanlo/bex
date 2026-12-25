@@ -2360,6 +2360,7 @@ fn verbs_stand_side_by_side_and_items_can_come_later(cx: &mut TestAppContext) {
     );
     fixture.keys("up right");
     assert_eq!(asked.get(), 1);
+    fixture.wait(bex_ui::motion::SUBMENU_NOTE);
     assert!(fixture.shown("menu.loading"));
     fixture.wait(std::time::Duration::from_secs(1));
     assert!(!fixture.shown("menu.loading"));

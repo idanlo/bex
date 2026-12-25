@@ -626,7 +626,7 @@ and preview pane together. This is the only form for something Bex offers by its
 - Highlighted with the pointer: `subtle-fill-color-secondary`. Highlighted with a key: the focus ring and no fill, around the whole 32 px line from edge to edge, and around the shape of a verb, as in File Explorer **[measured]**. An item whose submenu has the keyboard keeps the fill. Keys pass greyed out items by, unless the menu has no others **[measured]**. Pressed `subtle-fill-color-tertiary`. Checked: `E73E` in the icon slot. One of a set: `E915` in the slot.
 - Separator: 1 px, full width, 4 px above and below, so that the next item is 41 px down, as in the menus of File Explorer **[measured]**.
 - The file menu starts with a row of verbs: Cut, Copy, Rename, Share, Delete. Each is a 56 x 48 shape with a 16 px icon, 5 px, and a 12 px label. They stand 60 apart from the left, whatever the width of the menu, so that Cut and Copy are always at the same place **[measured]**. A name that needs more room moves all of them further apart. Left and Right move in it.
-- A submenu whose items are looked up when it opens says "Loading…" until they are there, and "Nothing here" when there are none.
+- A submenu whose items are looked up shows once they are there. After `bex-duration-submenu-note` it shows "Loading…" until then, and "Nothing here" when there are none.
 - Menus open at the pointer, or 2 px below their button, left edges aligned. They stay inside the window, 8 px from its edge, because GPUI can't draw outside it. Where there is no room they open to the other side of the pointer or the button, as in Windows. A menu taller than the window scrolls.
 - A submenu overlaps its parent by 5 px, and its top edge is level with its item **[measured]**.
 
@@ -745,8 +745,9 @@ These are not animations. The pointer passes over many things on its way, and a 
 | --- | --- | --- |
 | Tooltip, first one | `bex-duration-tooltip-delay` 400 ms on the control | What Windows itself calls resting (`SPI_GETMOUSEHOVERTIME`). Crossing a button takes a fraction of it. With a tooltip showing, or within a second after it, the next one doesn't wait |
 | Tooltip of an item in the list | 1 second | In a list the pointer is always on something |
-| Submenu | `bex-duration-submenu-rest` 120 ms on its item, for opening it and for closing that of another item. A click doesn't wait | Going down a menu passes an item in less |
+| Submenu | `bex-duration-submenu-rest` 120 ms, still on its item for opening it, and on another item for closing it. A click doesn't wait | Going down a menu passes an item in less, or doesn't stop on it: more than 2 px up or down starts the wait again. Along the item is the way into the submenu, so that doesn't |
 | Stopping on another item on the way into an open submenu | `bex-duration-submenu-hold` 200 ms | Closing what the person is about to reach costs more than closing it late |
+| "Loading…" in a submenu whose items are looked up | `bex-duration-submenu-note` 150 ms after it would have opened | Usually the items are there first, and a line that goes at once is a flash. The lookup starts when the pointer has been still for 40 ms, so the wait covers a part of it |
 
 ### Rules for building it
 

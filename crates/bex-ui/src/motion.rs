@@ -33,11 +33,15 @@ pub const TOOLTIP_DELAY: Duration = Duration::from_millis(400);
 /// After a tooltip closes, the next one appears without delay or animation for this long.
 pub const TOOLTIP_SKIP_WINDOW: Duration = Duration::from_secs(1);
 
-/// How long the pointer rests on a menu item before its submenu opens, or before the submenu of another item closes.
+/// How long the pointer is still on a menu item before its submenu opens, or on it before the submenu of another item
+/// closes.
 pub const SUBMENU_REST: Duration = Duration::from_millis(120);
 /// How long it may stop on another item on its way into an open submenu. Longer than [`SUBMENU_REST`]: closing what the
 /// person is about to reach costs more than closing it late.
 pub const SUBMENU_HOLD: Duration = Duration::from_millis(200);
+/// How long a submenu waits for entries that are being looked up before it says "Loading…". Most lookups take less, and
+/// a line that is gone again at once is only a flash.
+pub const SUBMENU_NOTE: Duration = Duration::from_millis(150);
 
 /// CSS `cubic-bezier(x1, y1, x2, y2)`: an easing curve through (0, 0) and (1, 1).
 ///
@@ -330,6 +334,7 @@ mod tests {
             ("tooltip-delay", TOOLTIP_DELAY),
             ("submenu-rest", SUBMENU_REST),
             ("submenu-hold", SUBMENU_HOLD),
+            ("submenu-note", SUBMENU_NOTE),
         ] {
             let name = format!("`bex-duration-{name}`");
             let expected = format!("{name} {} ms", duration.as_millis());
@@ -351,6 +356,7 @@ mod tests {
             DURATION_MOVE,
             SUBMENU_REST,
             SUBMENU_HOLD,
+            SUBMENU_NOTE,
         ] {
             assert!(duration <= MOST, "{duration:?}");
         }
