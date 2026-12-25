@@ -179,7 +179,18 @@ impl Job {
         let job = &self.0;
         let progress = job.progress();
         let comparing;
-        let (phase, lost, untrusted, silent, active, skipped, skipped_bytes, questions, problems) = {
+        let (
+            phase,
+            lost,
+            untrusted,
+            silent,
+            active,
+            skipped,
+            going,
+            skipped_bytes,
+            questions,
+            problems,
+        ) = {
             let mut state = job.state.lock();
             comparing = state.comparing();
             (
@@ -189,6 +200,7 @@ impl Job {
                 state.out_of_reach(),
                 state.active(),
                 state.skipped,
+                state.going.len() as u64,
                 state.skipped_bytes,
                 state.questions.len(),
                 state.problem_count,
@@ -198,7 +210,7 @@ impl Job {
         // What was left out is not to be done any more, so it counts as done, without speeding anything up.
         let left = Progress {
             bytes_total: progress.bytes_total.saturating_sub(skipped_bytes),
-            items_total: progress.items_total.saturating_sub(skipped),
+            items_total: progress.items_total.saturating_sub(skipped + going),
             ..progress
         };
         // One of several connections can be lost while the others go on.

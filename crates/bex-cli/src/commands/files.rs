@@ -417,6 +417,9 @@ fn report(context: &mut Context, job: &Job) -> Result<(), Failure> {
     if outcome.skipped > 0 {
         write!(out, ", left out {}", outcome.skipped)?;
     }
+    if !outcome.going.is_empty() {
+        write!(out, ", {} will go when closed", outcome.going.len())?;
+    }
     if outcome.cancelled {
         write!(out, ", stopped early")?;
     }

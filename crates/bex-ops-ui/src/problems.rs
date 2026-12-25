@@ -45,6 +45,8 @@ enum Help {
     ShowInStorage,
     TryAgain,
     Skip,
+    /// There is nothing to decide.
+    Ok,
     AsAdministrator,
     ChangeAnyway,
     MoveAnyway,
@@ -60,6 +62,7 @@ impl Help {
             Self::ShowInStorage => "storage",
             Self::TryAgain => "again",
             Self::Skip => "skip",
+            Self::Ok => "ok",
             Self::AsAdministrator => "administrator",
             Self::ChangeAnyway => "change",
             Self::MoveAnyway => "move",
@@ -77,6 +80,7 @@ impl Help {
             Self::TryAgain if lost => "Resume".into(),
             Self::TryAgain => "Try again".into(),
             Self::Skip => "Skip".into(),
+            Self::Ok => "OK".into(),
             Self::AsAdministrator => "Continue as administrator".into(),
             Self::ChangeAnyway => match about.kind {
                 JobKind::Recycle | JobKind::Delete => "Delete it anyway".into(),
@@ -112,6 +116,7 @@ fn helps(problem: &Problem, cx: &App) -> Vec<Help> {
         P::NoPermission if problem.can_elevate => vec![Help::AsAdministrator, Help::Skip],
         P::DiskFull | P::ConnectionLost | P::SignIn => vec![Help::TryAgain, Help::CancelJob],
         P::TooLarge => vec![Help::Skip, Help::CancelJob],
+        P::BeingDeleted if problem.goes_later => vec![Help::Ok],
         P::BeingDeleted if !problem.target_is_going() => vec![Help::Skip],
         P::SourceGone | P::IntoItself | P::Link | P::Changed | P::WholeDrive => vec![Help::Skip],
         P::BadName => vec![Help::Rename, Help::Skip],
@@ -377,7 +382,7 @@ impl ProblemsDialog {
         let Some(id) = row.id else { return };
         let answer = match help {
             Help::TryAgain => Answer::TryAgain,
-            Help::Skip => Answer::Skip,
+            Help::Skip | Help::Ok => Answer::Skip,
             Help::ChangeAnyway => Answer::ChangeAnyway,
             Help::MoveAnyway => Answer::GoOn,
             Help::DeletePermanently => Answer::DeletePermanently,
@@ -579,6 +584,9 @@ impl ProblemsDialog {
                     "The certificate isn't trusted".into()
                 }
                 ProblemKind::ConnectionLost => "The connection was lost".into(),
+                _ if only.problem.goes_later => {
+                    format!("{} is not gone yet", text::quoted(&only.problem.at))
+                }
                 _ => text::could_not(&self.about, &text::quoted(&only.problem.at)),
             },
             (_, count) => text::could_not(&self.about, &text::items(count as u64, words)),
@@ -722,7 +730,11 @@ impl Render for ProblemsDialog {
                         .on_press(cx.listener(|dialog, _, _, cx| dialog.retry(cx))),
                 );
             }
-            buttons.push(button(IDS[1], "Skip all".into(), 1).on_press(cx.listener(
+            let all = match self.rows.iter().all(|row| row.problem.goes_later) {
+                true => "OK",
+                false => "Skip all",
+            };
+            buttons.push(button(IDS[1], all.into(), 1).on_press(cx.listener(
                 |dialog, _, _, cx| {
                     dialog.with_job(cx, Job::skip_problems);
                 },

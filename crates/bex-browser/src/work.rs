@@ -263,7 +263,10 @@ impl Work {
 
 /// Tells every open folder what changed in it, so that the result shows at once and not when the disk reports it.
 fn show_everywhere(job: &Job, outcome: &Outcome, then: &Then, cx: &mut App) {
-    let complete = !outcome.cancelled && outcome.problem_count == 0 && outcome.skipped == 0;
+    let complete = !outcome.cancelled
+        && outcome.problem_count == 0
+        && outcome.skipped == 0
+        && outcome.going.is_empty();
     if complete && matches!(then, Then::Renamed(_)) {
         return; // the tab says it itself. Reading the folder again would move the row away
     }
@@ -484,7 +487,10 @@ impl FilesTab {
                 }
                 self.items_left(cx);
                 // Nobody watches all the folders that results are in.
-                let all = outcome.problem_count == 0 && !outcome.cancelled && outcome.skipped == 0;
+                let all = outcome.problem_count == 0
+                    && !outcome.cancelled
+                    && outcome.skipped == 0
+                    && outcome.going.is_empty();
                 if !all && self.results.is_some() {
                     self.search_again(true, cx);
                 }

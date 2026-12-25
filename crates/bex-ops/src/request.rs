@@ -449,6 +449,9 @@ pub struct Problem {
     pub on_server: bool,
     /// It is a folder that was to be deleted, and everything in it is gone already. Only the empty folder stays.
     pub emptied: bool,
+    /// The job is to delete it, and that is on its way: it goes by itself when the last who has it open closes it. There is
+    /// nothing left to decide. `Skip` only ends the question, and the item is in [`Outcome::going`] and not skipped.
+    pub goes_later: bool,
 }
 
 impl Problem {
@@ -463,6 +466,7 @@ impl Problem {
             can_elevate: false,
             on_server: false,
             emptied: false,
+            goes_later: false,
         }
     }
 
@@ -513,6 +517,8 @@ pub struct Outcome {
     pub bytes: u64,
     /// Items that were found but left out.
     pub skipped: u64,
+    /// Items that are deleted, and are there until the last who has them open closes them.
+    pub going: Vec<Location>,
     /// How long it worked, without pauses and waiting.
     pub took: Duration,
     /// Items that could not be done, the first thousand of them.
