@@ -848,8 +848,8 @@ fn is_going(path: &LocalPath) -> bool {
 }
 
 /// Sees to it that something is gone that was deleted where that waits for the last who has it open. If that is a
-/// preview of ours, it closes the file. Anybody else gets a second: a scanner or the listing of another program needs
-/// no more. After that it is in use, and that is what the person has to hear.
+/// preview of ours, it closes the file. Anybody else gets a moment: a scanner or the listing of another program needs no
+/// more, and operations try again a few times. After that it is in use, and that is what the person has to hear.
 fn until_gone(path: &LocalPath) -> Result<()> {
     let is_there = || match open(path, FILE_READ_ATTRIBUTES.0, FILE_FLAG_OPEN_REPARSE_POINT) {
         Ok(_) => true,
@@ -864,7 +864,7 @@ fn until_gone(path: &LocalPath) -> Result<()> {
     // A connection to a server closes a file a moment after we did.
     if !is_there()
         || give_way(|was_open| was_open && goes_within(&[0, 20, 100]))
-        || goes_within(&[20, 80, 200, 300, 400])
+        || goes_within(&[20, 80, 200])
     {
         return Ok(());
     }
