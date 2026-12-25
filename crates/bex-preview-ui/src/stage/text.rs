@@ -611,9 +611,10 @@ pub(super) fn render(
         let item = stage.previews.read(cx).item();
         item.is_some_and(|item| words::is_prose(&item.entry))
     };
+    let newest = doc;
     let (doc, leads) = match stage.leads(cx) {
-        true => to_draw(stage, doc, prose, cx),
-        false => (doc, false),
+        true => to_draw(stage, newest.clone(), prose, cx),
+        false => (newest.clone(), false),
     };
     let theme = cx.theme();
     let (count, complete) = doc.line_count();
@@ -746,7 +747,7 @@ pub(super) fn render(
             view.rows.view = left;
             view.rows.scroll_to(f64::MAX);
         }
-        return render(stage, doc, room, window, cx);
+        return render(stage, newest, room, window, cx);
     }
     // Hebrew and Arabic start at the right, which is known when all of them are laid out.
     let edge = across.max(view.widest);
