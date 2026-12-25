@@ -75,6 +75,9 @@ Select a file and the preview pane beside the list shows it. **Alt+P** closes th
 Quick Look, a larger preview over the window. The arrow keys go on to the next file while either is open. If you had a
 Bex older than 0.1.4, the pane opens once after the update. If you close it, it stays closed.
 
+A file that Bex shows in a preview is not locked by it: in Bex you can replace, move, rename and delete it like any
+other, and the preview then shows the new file.
+
 - **Documents:** PDF, Word (`.docx`), PowerPoint (`.pptx`) and Excel files. Bex draws them itself, so Office does not
   have to be installed.
 - **Pictures:** JPEG, PNG, GIF (the first picture), WebP, BMP, TIFF, ICO and SVG. HEIC and AVIF only if Windows has the
@@ -90,7 +93,8 @@ Bex older than 0.1.4, the pane opens once after the update. If you close it, it 
 
 A copy that takes longer than two seconds shows its progress, speed and time left, and you can pause or cancel it. If
 names clash, Bex first copies everything that does not clash, then asks once about the rest: replace, skip, or keep
-both. If a file is open in another program, Bex names the program, and the other files go on. Copy and paste, and drag
+both. If a file is open in another program, Bex says so, with the program's name where Windows gives it, and "Try again"
+works once the file is closed there. The other files go on. Copy and paste, and drag
 and drop, work between Bex and File Explorer in both directions.
 
 Ctrl+Z takes back a copy, a move, a rename or a delete to the Recycle Bin, until you close Bex. It does not bring back a
@@ -140,13 +144,13 @@ download. The secret key goes to Windows Credential Manager, not into Bex's sett
 *A bucket on a small test server that made its certificate itself. Bex says so once, above the files.*
 
 **If Windows doesn't know the server's certificate,** as with many company servers, there is still nothing to set up.
-Bex remembers that certificate, connects, and tells you in one line above the files. "Show certificate…" shows what was
-remembered, and "Don't trust it" takes it back and ends the connection. The line is there again at each start of Bex
+Bex remembers that certificate, connects, and tells you in a notice above the files. "Show certificate…" shows what was
+remembered, and "Don't trust it" takes it back and ends the connection. The notice is there again at each start of Bex
 until you close it with its cross. After that it doesn't come back for that certificate.
 
 From then on Bex stops if the server shows a different certificate. It sends no key and no request, and a page asks you
-to look at the new one. It goes on without asking only if the same authority has provably issued both, and then one
-line above the files tells you about it. Bex also stops if Windows trusted the server until now and suddenly doesn't, or
+to look at the new one. It goes on without asking only if the same authority has provably issued both, and then a
+notice above the files tells you about it. Bex also stops if Windows trusted the server until now and suddenly doesn't, or
 if the certificate was withdrawn.
 
 This is how SSH does it: **the first connection is believed.** Bex does not notice somebody who already stands between
@@ -154,7 +158,9 @@ your PC and the server at that moment, only somebody who comes later. To be sure
 certificate…" and compare the SHA-256 fingerprint with the one your IT department gives you.
 
 Two choices are under **Settings, S3 locations**. "A certificate Windows doesn't know" can also be "Ask me first", or
-"Refuse". "Fetch a missing issuer certificate" is for servers that leave out part of their proof. Bex then gets that
+"Refuse". "Refuse" takes effect at once for listings, also in locations that are open. Only while the preview pane shows a
+file from such a location does the connection Bex already had stay open for some seconds.
+"Fetch a missing issuer certificate" is for servers that leave out part of their proof. Bex then gets that
 part itself, which is the one request described under [No internet](#no-internet).
 
 Several machines behind one address, each with a certificate it made itself, stop Bex at every machine that it hasn't
@@ -338,6 +344,8 @@ These are only in the way:
 - **Deleting in a folder that only an administrator may change** offers "Continue as administrator". Look whether the
   files are really gone. On a drive whose Recycle Bin was never used it ends with an error, and the files stay.
 - **In Storage, with a filter on,** deleting a folder on a network drive asks twice.
+- **A file on a network drive that another program has open** can't be replaced until that program closes it. Bex says so
+  and offers "Try again".
 - **Replacing thousands of small files on a network drive** is slow: 15,000 took more than a minute in our test.
 - **Files cut in another program** turn pale in Bex a third of a second later than before. If that program hangs, they
   do not turn pale at all. Pasting works.
@@ -359,7 +367,13 @@ These are only in the way:
   Press "Forget" there too: right-click it, "Properties".
 - **A server that made its certificate itself** stops Bex each time it gets a new one. Ask IT, then trust the new one.
 - **If only a part of the file in which Bex keeps the S3 locations is damaged,** Bex leaves that part out without a
-  word. If nothing in the file can be read, Bex says so.
+  word. If none of the locations in it can be read, Bex says so.
+- **If another program has the file with your tabs locked while Bex starts,** Bex opens without them and doesn't say so.
+  The file stays as it is and your old tabs come back at the next start, but the tabs of that one run are not kept. If the
+  file was damaged, Bex keeps it aside and saves your tabs as soon as the other program lets go; the same goes for the
+  settings.
+- **With more than 5,000 items selected, or with a folder among them,** the preview pane shows no total size. The status
+  bar has the size of the files.
 - **After you change "Refuse" in Settings back to another choice,** S3 tabs that show the page about it stay as they
   are. Press F5 there. We read this in the code and did not try it.
 - **Terminal tabs on Windows 10** use an older console of Windows. From what we could imitate on Windows 11: a long
