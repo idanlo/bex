@@ -84,7 +84,9 @@ cargo test -p <crate>                      tests on the Mac
 tools/clippy -p <crate>                    clippy with warnings as errors (not `cargo clippy`: it mixes up checkouts)
 tools/check [-p <crate>]                   format, clippy for the Mac and for Windows, and the tests: clean before `dev`
 cargo check -p <crate> --target aarch64-pc-windows-msvc     the Windows code must type-check too
-tools/build-win [--release] [-p bex-cli]   cross-build and stage to ~/.cache/bex/out/<stage>/  (use this for any .exe)
+tools/build-win [--release] [-p bex-cli]   cross-build and stage to ~/.cache/bex/out/<stage>/  (use this for any .exe).
+                                           Without -p it stages bex.exe and bex-cli.exe. Every call first removes
+                                           the stage's .exe files: a call with -p bex-cli after it leaves no bex.exe
 tools/vm/lane acquire --owner <you>        take a test VM: prints LANE=<n> VM=<id>
 tools/vm/lane release <n> --owner <you>    give it back, always, also after a failure of your work. If `acquire`
                                            itself failed you hold nothing: do not release, do not touch a VM
