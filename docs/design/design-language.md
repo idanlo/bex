@@ -721,6 +721,7 @@ What is done tens of times a day moves barely or not at all. An animation never 
 
 | Trigger | Behaviour |
 | --- | --- |
+| The window when Bex starts | There at once, empty, and filled in one step. Windows' own opening animation would run in a window that is about to be replaced: see [ux-spec](ux-spec.md#until-the-window-can-be-drawn). A further window of a running Bex opens as Windows likes |
 | Going to a folder, back, forward, up, refresh | New content on the next frame it is ready |
 | Selection, focus ring, marquee, keyboard movement | Next frame |
 | Hover and press on anything | Next frame. The fill changes, nothing scales |

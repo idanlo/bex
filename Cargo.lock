@@ -538,7 +538,10 @@ dependencies = [
  "log",
  "parking_lot 0.12.5",
  "raw-window-handle",
+ "serde",
+ "serde_json",
  "tempfile",
+ "windows",
 ]
 
 [[package]]
