@@ -76,6 +76,10 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   been struck out, so perhaps `note.end` in `win/file_ops.rs` hears an error there that it doesn't take for a lost
   connection. The operation does say that items had a problem. To see it: `cut.ps1` in
   `~/.cache/bex/out/fast-repair-net-ops-kit`.
+- **`bex-preview-ui`: a Word or Markdown file that is saved again while it is shown** jumps to its top if it has more or
+  fewer paragraphs than before. `stage/blocks.rs` resets its list whenever the number of blocks is another one, and the
+  place goes with it. Seen in a VM on 25 Dec 2026 (scroll down in a `.md`, append a paragraph with another program), in
+  0.1.5 too. Text and PDF files keep their place.
 
 Whoever finds another one writes it here.
 

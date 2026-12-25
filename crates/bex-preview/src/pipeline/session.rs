@@ -84,6 +84,7 @@ struct Viewing {
     ticket: u64,
     want: Want,
     cancel: Cancel,
+    since: Instant,
 }
 
 /// The previews of one window. See the [module](super).
@@ -117,6 +118,8 @@ pub struct Session<P> {
     viewing: Option<Viewing>,
     /// The last one that ended, and how often it was asked for since. Stops a view from asking for ever.
     viewed: Option<(Want, bool, u32)>,
+    /// Reading the lines on the screen took long, so the file is not loaded again before this.
+    reload_after: Option<Instant>,
     visible: Range<usize>,
 
     store: Store<P>,
@@ -170,6 +173,7 @@ impl<P: Clone> Session<P> {
             idle_due: None,
             grammars_due: None,
             viewing: None,
+            reload_after: None,
             viewed: None,
             visible: 0..1,
             store: Store::default(),
@@ -338,6 +342,12 @@ impl<P: Clone> Session<P> {
             // Somebody has scrolled back. What lies far away in a huge file is not looked for any longer.
             self.stop_viewing();
         }
+    }
+
+    /// Whether a part of the current document is being read because a view has asked for it. There is an answer in any case:
+    /// then the view has changed.
+    pub fn is_fetching(&self) -> bool {
+        self.viewing.is_some()
     }
 
     /// These rows of a sheet are visible. Loads them if they are missing, and finds out how many there are.
@@ -1015,7 +1025,7 @@ impl<P: Clone> Session<P> {
 
     fn stop_viewing(&mut self) {
         self.workers.clear(Lane::View);
-        self.viewed = None;
+        (self.viewed, self.reload_after) = (None, None);
         if let Some(viewing) = self.viewing.take() {
             viewing.cancel.cancel();
         }
@@ -1056,6 +1066,7 @@ impl<P: Clone> Session<P> {
             ticket,
             want,
             cancel,
+            since: Instant::now(),
         });
         self.arm();
     }
@@ -1173,6 +1184,9 @@ impl<P: Clone> Session<P> {
                 let Some(viewing) = self.viewing.take_if(|v| v.ticket == ticket) else {
                     return false;
                 };
+                if matches!(viewing.want, Want::Lines(_)) {
+                    self.reload_after = Some(now + 4 * viewing.since.elapsed());
+                }
                 if let Want::Better(done, _) = &viewing.want
                     && let Some(current) = &mut self.current
                     && let Some(Preview::Pages(pages)) = &mut current.preview
@@ -1583,7 +1597,15 @@ impl<P: Clone> Session<P> {
             // A file that changes faster than it loads would never get to show anything.
             _ => current.begun + rules.reload_patience,
         };
-        Some(rested.max(earliest))
+        // The same goes for the lines on the screen, which a view asks for after the load: on a slow share they would
+        // never come if every change of the file gave up reading them.
+        let lines = match &self.viewing {
+            Some(viewing) if matches!(viewing.want, Want::Lines(_)) => {
+                Some(viewing.since + rules.reload_patience)
+            }
+            _ => self.reload_after,
+        };
+        Some(rested.max(earliest).max(lines.unwrap_or(earliest)))
     }
 
     /// Decodes the current picture for the size and theme of now. The old one is stretched meanwhile.
