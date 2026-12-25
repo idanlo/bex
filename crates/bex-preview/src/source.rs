@@ -37,7 +37,11 @@ use bex_platform::{
 use parking_lot::RwLock;
 
 use self::quiet::{QUIET, Rests, watch};
-use crate::api::{ByteSource, Cancel, Reach};
+use crate::{
+    api::{ByteSource, Cancel, Reach},
+    model::Cut,
+    text,
+};
 
 fn interrupted() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "cancelled")
@@ -69,7 +73,7 @@ impl std::error::Error for NotHere {}
 #[derive(Clone)]
 pub struct MemSource {
     bytes: Arc<[u8]>,
-    first_part: bool,
+    cut: Option<Cut>,
 }
 
 impl MemSource {
@@ -77,21 +81,33 @@ impl MemSource {
     pub fn new(bytes: impl Into<Arc<[u8]>>) -> Self {
         Self {
             bytes: bytes.into(),
-            first_part: false,
+            cut: None,
         }
     }
 
-    /// The first bytes of a text that goes on. They end with the last whole line, if there is one.
+    /// The first bytes of a text that goes on. The piece of a line at their end is left out if it is short.
     pub(crate) fn first_part(mut bytes: Vec<u8>) -> Self {
-        // Where a letter has two bytes, the end of the line has two as well.
-        let wide = bytes.iter().take(64).any(|b| *b == 0);
-        if !wide && let Some(end) = memchr::memrchr(b'\n', &bytes) {
-            bytes.truncate(end + 1);
-        }
-        Self {
-            first_part: true,
-            ..Self::new(bytes)
-        }
+        let lines = text::after_last_line(&bytes);
+        // 64 KB of 4 MB. Otherwise it is much of what there is to see.
+        let cut = if bytes.len() - lines <= bytes.len() / 64 {
+            bytes.truncate(lines);
+            Cut::AfterLine
+        } else {
+            bytes.truncate(text::whole_letters(&bytes));
+            Cut::InLine
+        };
+        Self::new(bytes).with_cut(Some(cut))
+    }
+
+    /// What could be read of a text before an error.
+    pub(crate) fn readable_part(mut bytes: Vec<u8>) -> Self {
+        bytes.truncate(text::whole_letters(&bytes));
+        Self::new(bytes).with_cut(Some(Cut::Unreadable))
+    }
+
+    /// The same bytes, as a text that ends too early.
+    pub(crate) fn with_cut(self, cut: Option<Cut>) -> Self {
+        Self { cut, ..self }
     }
 }
 
@@ -100,8 +116,8 @@ impl ByteSource for MemSource {
         self.bytes.len() as u64
     }
 
-    fn is_first_part(&self) -> bool {
-        self.first_part
+    fn cut(&self) -> Option<Cut> {
+        self.cut
     }
 
     fn local_path(&self) -> Option<&Path> {

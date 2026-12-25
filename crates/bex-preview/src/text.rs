@@ -13,6 +13,7 @@ use std::{
 };
 
 pub(crate) use colour::{forget as forget_grammars, loaded as has_grammars};
+pub(crate) use encoding::{after_last_line, whole_letters};
 pub use file::{TextFile, is_rtl};
 pub use hex::HexFile;
 
@@ -65,7 +66,8 @@ impl Texts {
                 .is_ok()
                 .then(|| json::spread(&all[mark..]));
             if let Some(spread) = spread.flatten() {
-                let source: Arc<dyn ByteSource> = Arc::new(MemSource::new(spread));
+                let source: Arc<dyn ByteSource> =
+                    Arc::new(MemSource::new(spread).with_cut(req.source.cut()));
                 let head = source.read_up_to(0, HEAD, &req.cancel)?;
                 return Ok((TextFile::new(source, &head, None), head));
             }

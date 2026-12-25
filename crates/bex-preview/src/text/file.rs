@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     api::{ByteSource, Cancel, Fail, Reach},
-    model::{TextDoc, TextLine},
+    model::{Cut, TextDoc, TextLine},
 };
 
 /// Lines are kept and dropped in groups of this many.
@@ -752,8 +752,8 @@ impl TextDoc for TextFile {
         Some(Arc::new(new))
     }
 
-    fn is_first_part(&self) -> bool {
-        self.source.is_first_part()
+    fn cut(&self) -> Option<Cut> {
+        self.source.cut()
     }
 
     fn encoding(&self) -> Arc<str> {
