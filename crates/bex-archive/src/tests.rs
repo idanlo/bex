@@ -1223,22 +1223,31 @@ fn pausing_holds_an_extraction() {
     });
 }
 
+/// Who left them, and whether somebody has worked in them since, their name doesn't tell. The next start of Bex removes
+/// its own.
 #[test]
-fn leftovers_of_a_crash_are_removed() {
-    let bench = Bench::new();
-    let file = bench.archive("a.zip", &zip_of(&[("x", vec![1])]));
-    let left = bench.temp.path().join("out/.a.bex-partial");
-    fs::create_dir_all(left.join("files/half")).unwrap();
-    fs::write(left.join("in use"), "").unwrap();
-    bench.extract(&file, Layout::Here);
-    assert_eq!(bench.files("out").len(), 1);
-    // One that is really in use stays.
-    fs::create_dir_all(&left).unwrap();
-    let lock = fs::File::create(left.join("in use")).unwrap();
-    lock.lock().unwrap();
-    bench.extract(&file, Layout::Folder);
-    assert!(left.join("in use").exists());
-    assert_eq!(bench.files("out").len(), 5);
+fn an_older_folder_of_an_extraction_stays() {
+    for locked in [false, true] {
+        let bench = Bench::new();
+        let file = bench.archive("a.zip", &zip_of(&[("x", vec![1])]));
+        let left = bench.temp.path().join("out/.a.bex-partial");
+        fs::create_dir_all(left.join("files")).unwrap();
+        fs::write(left.join("files/mine.doc"), "my work").unwrap();
+        let lock = fs::File::create(left.join("in use")).unwrap();
+        if locked {
+            lock.lock().unwrap();
+        }
+        bench.extract(&file, Layout::Here);
+        bench.extract(&file, Layout::Folder);
+        assert_eq!(
+            fs::read(left.join("files/mine.doc")).unwrap(),
+            b"my work",
+            "{locked}"
+        );
+        drop(lock);
+        let files = bench.files("out");
+        assert_eq!(files.len(), 7, "{files:?}");
+    }
 }
 
 /// Only Windows keeps marks. Which archives have one and which files get it is tested in `zone.rs`, everywhere.

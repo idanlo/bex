@@ -19,10 +19,10 @@ use bex_core::{
     error::{Error, ErrorKind},
     job::Cancel,
     location::{ConnId, Location},
-    name::NameRef,
+    name::{Name, NameRef},
     path::LocalPath,
 };
-use bex_platform::{MemorySecrets, Secret};
+use bex_platform::{MemorySecrets, Secret, partial_name};
 use bex_s3::{Action, Pasted, Place, Problem, S3, StorageClass};
 use bex_settings::{AcceptedCertificate, Addressing, Connection, DataFolder, Proxy, SignIn, Trust};
 
@@ -463,13 +463,13 @@ fn download(
         return Err(Error::from(ErrorKind::AlreadyExists));
     }
     let mut from = place.open_read(at, range)?;
-    let mut name = to.file_name().unwrap_or_default().to_owned();
-    name.push(".bex-part");
-    let partial = to.with_file_name(name);
-    let result = File::create(&partial)
-        .map_err(Error::from)
-        .and_then(|mut file| pump(&mut from, &mut file))
-        .and_then(|bytes| Ok(fs::rename(&partial, to).map(|()| bytes)?));
+    let name = Name::from_os(to.file_name().unwrap_or_default());
+    let partial = to.with_file_name(&*partial_name(name.as_ref()).display());
+    // Never a file that is there already: it would be somebody's.
+    let mut file = File::create_new(&partial)?;
+    let written = pump(&mut from, &mut file);
+    drop(file);
+    let result = written.and_then(|bytes| Ok(fs::rename(&partial, to).map(|()| bytes)?));
     if result.is_err() {
         _ = fs::remove_file(&partial);
     }

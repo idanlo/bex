@@ -6,8 +6,8 @@
 
 use std::{
     collections::HashSet,
-    fs::{self, File, OpenOptions},
-    io::{self, BufWriter, Read, Seek, SeekFrom, Write},
+    fs::File,
+    io::{BufWriter, Read, Seek, SeekFrom, Write},
     ops::ControlFlow,
     sync::{
         Arc,
@@ -25,7 +25,10 @@ use bex_core::{
     name::NameRef,
     path::LocalPath,
 };
-use bex_platform::legacy::{LocalTime, move_new, set_hidden};
+use bex_platform::{
+    legacy::{LocalTime, move_new, set_hidden},
+    unfinished::HalfFile,
+};
 use crossbeam_channel::{Receiver, Sender, bounded};
 use flate2::{Compress, Compression, FlushCompress, Status};
 
@@ -163,7 +166,9 @@ pub(crate) fn zip(
     let mut problems = Problems::default();
     let inputs = find_inputs(backends, items, ctl, &mut problems)?;
     ctl.stats.finish_total();
-    let unfinished = Unfinished::create(target)?;
+    let folder = target.parent().ok_or(ErrorKind::NotFound)?;
+    // A hidden file next to its future place.
+    let unfinished = HalfFile::create(target).map_err(|e| e.at(&folder.into()))?;
     let writer = write_all(&unfinished, &inputs, options, ctl, &mut problems);
     let writer = writer.map_err(|e| e.or_at(&target.clone().into()))?;
     if writer.records == 0
@@ -185,7 +190,7 @@ pub(crate) fn zip(
     };
     created.packed = writer.finish()?;
     ctl.checkpoint()?;
-    created.file = unfinished.place(target)?;
+    created.file = place(unfinished, target)?;
     Ok(created)
 }
 
@@ -301,80 +306,32 @@ fn list_into(
     Ok(())
 }
 
-/// The archive while it is being made: a hidden file next to its future place.
-struct Unfinished {
-    path: Option<LocalPath>,
-}
-
-impl Unfinished {
-    fn create(target: &LocalPath) -> Result<Self> {
-        let folder = target.parent().ok_or(ErrorKind::NotFound)?;
-        let name = target.file_name().ok_or(ErrorKind::NotFound)?.display();
-        for number in 1..100 {
-            let name = match number {
-                1 => format!(".{name}.bex-partial"),
-                _ => format!(".{name} ({number}).bex-partial"),
-            };
-            let path = folder.join(&*name).ok_or(ErrorKind::TooLong)?;
-            let created = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path.to_path_buf());
-            match created {
-                Ok(_) => {
-                    if let Err(e) = set_hidden(&path, true) {
-                        log::debug!("the unfinished archive stays visible: {e}");
-                    }
-                    return Ok(Self { path: Some(path) });
-                }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(Error::from(e).at(&folder.into())),
+/// Gives the finished archive its name, or the next one that is free.
+fn place(mut unfinished: HalfFile, target: &LocalPath) -> Result<LocalPath> {
+    unfinished.complete()?;
+    set_hidden(unfinished.path(), false)?;
+    let folder = target.parent().ok_or(ErrorKind::NotFound)?;
+    let name = target.file_name().ok_or(ErrorKind::NotFound)?.display();
+    let mut to = target.clone();
+    for number in 2..10_000 {
+        match move_new(unfinished.path(), &to) {
+            Ok(()) => {
+                unfinished.placed();
+                return Ok(to);
             }
-        }
-        Err(ErrorKind::AlreadyExists.into())
-    }
-
-    fn open(&self) -> Result<File> {
-        let path = self.path.as_ref().ok_or(ErrorKind::NotFound)?;
-        Ok(OpenOptions::new().write(true).open(path.to_path_buf())?)
-    }
-
-    fn place(mut self, target: &LocalPath) -> Result<LocalPath> {
-        let from = self.path.as_ref().ok_or(ErrorKind::NotFound)?;
-        set_hidden(from, false)?;
-        let folder = target.parent().ok_or(ErrorKind::NotFound)?;
-        let name = target.file_name().ok_or(ErrorKind::NotFound)?.display();
-        let mut to = target.clone();
-        for number in 2..10_000 {
-            match move_new(from, &to) {
-                Ok(()) => {
-                    self.path = None;
-                    return Ok(to);
-                }
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                    to = folder
-                        .join(&*numbered(&name, number))
-                        .ok_or(ErrorKind::TooLong)?;
-                }
-                Err(e) => return Err(e.at(&target.clone().into())),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                to = folder
+                    .join(&*numbered(&name, number))
+                    .ok_or(ErrorKind::TooLong)?;
             }
-        }
-        Err(ErrorKind::AlreadyExists.into())
-    }
-}
-
-impl Drop for Unfinished {
-    fn drop(&mut self) {
-        if let Some(path) = &self.path
-            && let Err(e) = fs::remove_file(path.to_path_buf())
-        {
-            log::warn!("an unfinished archive could not be deleted: {e}");
+            Err(e) => return Err(e.at(&target.clone().into())),
         }
     }
+    Err(ErrorKind::AlreadyExists.into())
 }
 
 fn write_all(
-    unfinished: &Unfinished,
+    unfinished: &HalfFile,
     inputs: &[Input],
     options: &CreateOptions,
     ctl: &JobCtl,
@@ -385,7 +342,7 @@ fn write_all(
         .unwrap_or_else(|| thread::available_parallelism().map_or(4, |n| n.get()))
         .clamp(1, 64);
     let level = Compression::new(options.level.clamp(1, 9));
-    let mut writer = Writer::new(unfinished.open()?);
+    let mut writer = Writer::new(unfinished.file()?);
     let stop = &AtomicBool::new(false);
     thread::scope(|scope| {
         let (give, take) = bounded::<Task>(threads * 2);

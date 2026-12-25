@@ -89,6 +89,7 @@ fn main() {
     }
     // The disk is asked while GPUI starts, and the main thread does not wait for either.
     let (journal, cache) = (folder.journal(), folder.cache());
+    bex_platform::unfinished::keep_in(folder.path().join(UNFINISHED));
     let platform = bex_platform::Services::new();
     let (ready, kept) = read_files(folder, journal.clone(), platform.clone(), launch.clone());
     // For the end: parts of cancelled uploads are still being removed from their servers then.
@@ -180,6 +181,9 @@ impl Default for Files {
     }
 }
 
+/// Where in the data folder Bex writes down which files it has not finished.
+const UNFINISHED: &str = "unfinished";
+
 /// The window waits so long for the first rows of its folder. A slow folder shows up in a window that is there.
 const FIRST_ROWS: Duration = Duration::from_millis(20);
 
@@ -201,6 +205,7 @@ fn read_files(
     let (sender, ready) = oneshot::channel();
     let kept = Arc::new(OnceLock::new());
     let keep = kept.clone();
+    let unfinished = folder.path().join(UNFINISHED);
     let read = move || Files {
         saved: SavedFiles::read(&folder),
         connections: folder.store(),
@@ -232,6 +237,8 @@ fn read_files(
                 Ok(false) => {}
                 Err(error) => log::warn!("Win+E: {error}"),
             }
+            // Last, because it can wait long for a server.
+            bex_platform::unfinished::tidy(&unfinished);
         });
     if let Err(error) = spawned {
         log::error!("cannot read the settings: {error}");
