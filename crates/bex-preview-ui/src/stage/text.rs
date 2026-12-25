@@ -6,13 +6,13 @@ use bex_preview::{
     Cancel,
     model::{TextDoc, TextLine, Tone},
 };
-use bex_ui::{ActiveTheme as _, ScrollPane, Scrollbar, TERMINAL};
+use bex_ui::{ActiveTheme as _, ProgressBar, ScrollPane, Scrollbar, TERMINAL};
 use gpui::{
     AnyElement, AppContext as _, Bounds, ClipboardItem, ClipboardKind, ContentMask, Context,
     CursorStyle, Font, IndentAdjustment, InteractiveElement as _, IntoElement, LineFragment,
     MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, ScrollEvent,
     ShapedLine, SharedString, Size, StatefulInteractiveElement as _, Styled as _, TextAlign,
-    TextRun, Window, canvas, div, fill, point, px, size,
+    TextRun, Window, canvas, div, fill, point, prelude::FluentBuilder as _, px, size,
 };
 
 use super::{
@@ -104,7 +104,11 @@ pub(super) struct TextView {
 impl TextView {
     pub fn select_all(&mut self) {
         if let Some(doc) = &self.doc {
-            let (lines, _) = doc.line_count();
+            // Where the last line is may not be known yet.
+            let lines = match doc.line_count() {
+                (lines, true) => lines,
+                _ => u64::MAX,
+            };
             self.selection = Some(((0, 0), (lines, 0)));
         }
     }
@@ -190,10 +194,12 @@ impl TextView {
             return;
         }
         // The line at the top stays there.
-        let top = self.wrapped.as_ref().and_then(|wrapped| {
-            let row = self.rows.top() as usize;
-            wrapped.rows.get(row).map(|(line, _)| *line)
-        });
+        let row = self.rows.top() as u64;
+        let top = match &self.wrapped {
+            Some(wrapped) => wrapped.rows.get(row as usize).map(|(line, _)| *line),
+            // Its end was found while somebody was scrolling.
+            None => (row > 0).then_some(row),
+        };
         let mut wrapper = window.text_system().line_wrapper(font.clone(), size);
         let mut rows = Vec::with_capacity(lines.len());
         for (line, text) in (0..count).zip(&lines) {
@@ -316,7 +322,7 @@ pub(super) fn render(
     let theme = cx.theme();
     let style = TERMINAL.scaled(theme.fonts.scale * stage.zoom_now(cx));
     let font: Font = theme.fonts.mono.clone();
-    let (count, _) = doc.line_count();
+    let (count, complete) = doc.line_count();
     let prose = {
         let item = stage.previews.read(cx).item();
         item.is_some_and(|item| words::is_prose(&item.entry))
@@ -324,19 +330,27 @@ pub(super) fn render(
     let leads = stage.leads(cx);
     let across = room.width - PADDING_X * 2.;
     let view = &mut stage.text;
+    let same = view.doc.as_ref().is_some_and(|old| Arc::ptr_eq(old, &doc));
+    let had = view.rows.count;
+    let at_end = same && view.rows.is_at_end();
     view.doc = Some(doc.clone());
     if prose {
         view.wrap(doc.as_ref(), &font, style.size, across, window);
     }
     view.rows.count = match &view.wrapped {
         Some(wrapped) => wrapped.rows.len() as u64,
-        None => count,
+        None => doc.lines_to_scroll(),
     };
     view.rows.height = style.line_height;
     view.rows.around = PADDING_Y * 2.;
     // A bar at the bottom has its place under the lines. Once there was a line that needs it, it stays.
     view.rows.view = view.for_lines(room).height;
-    let top = view.rows.top();
+    let mut top = view.rows.top();
+    if same && view.rows.count != had && top > 0. {
+        // It was a guess, and now more is known. The bar goes where these lines are, and whoever went to the end is there.
+        view.rows.scroll_to(if at_end { f64::MAX } else { top });
+        top = view.rows.top();
+    }
     let many = view.rows.rows_visible();
     let first = top.floor() as u64;
     let visible = first..(first + many.ceil() as u64 + 1).min(view.rows.count.max(1));
@@ -355,7 +369,7 @@ pub(super) fn render(
         stage.previews.update(cx, |previews, _| {
             if let Some(session) = previews.session() {
                 // All of what is broken into rows.
-                let small = prose && count <= MOST_WRAPPED.0;
+                let small = prose && complete && count <= MOST_WRAPPED.0;
                 session.show_lines(if small {
                     0..count.max(1)
                 } else {
@@ -364,6 +378,8 @@ pub(super) fn render(
             }
         });
     }
+    // Somebody jumped past what was counted: nothing shows until the lines there are found, and that can take a while.
+    let is_far = leads && doc.may_come(from);
     let lines = doc.lines(wanted);
     let view = &mut stage.text;
     view.drawn.clear();
@@ -515,36 +531,42 @@ pub(super) fn render(
     let space = view.rows.space() + PADDING_Y * 2.;
     let wide = view.wide();
     let handle = view.rows.handle.clone();
-    let content = div()
-        .size_full()
-        .relative()
-        .child(
-            div()
-                .id("text")
-                .size_full()
-                .overflow_scroll()
-                .track_scroll(&handle)
-                .child(div().w(wide).h(space)),
-        )
-        .child(painted)
-        .child(
-            div()
-                .id("text-mouse")
-                .absolute()
-                .inset_0()
-                .cursor(CursorStyle::IBeam)
-                .on_scroll(cx.listener(wheel))
-                .on_mouse_down(MouseButton::Left, cx.listener(press))
-                .on_mouse_move(cx.listener(drag))
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|stage, _, _, _| stage.text.selecting = false),
-                )
-                .on_mouse_up_out(
-                    MouseButton::Left,
-                    cx.listener(|stage, _, _, _| stage.text.selecting = false),
-                ),
-        );
+    let content =
+        div()
+            .size_full()
+            .relative()
+            .child(
+                div()
+                    .id("text")
+                    .size_full()
+                    .overflow_scroll()
+                    .track_scroll(&handle)
+                    .child(div().w(wide).h(space)),
+            )
+            .child(painted)
+            .when(is_far, |content| {
+                content.child(div().absolute().top_0().left_0().right_0().child(
+                    ProgressBar::waiting(stage.id("loading"), "Loading the preview"),
+                ))
+            })
+            .child(
+                div()
+                    .id("text-mouse")
+                    .absolute()
+                    .inset_0()
+                    .cursor(CursorStyle::IBeam)
+                    .on_scroll(cx.listener(wheel))
+                    .on_mouse_down(MouseButton::Left, cx.listener(press))
+                    .on_mouse_move(cx.listener(drag))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|stage, _, _, _| stage.text.selecting = false),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|stage, _, _, _| stage.text.selecting = false),
+                    ),
+            );
     ScrollPane::new(content, Scrollbar::vertical(stage.id("scroll"), &handle))
         .across(
             Scrollbar::horizontal(stage.id("scroll_across"), &handle),
@@ -625,11 +647,15 @@ pub(super) fn copy(stage: &mut Stage, cx: &mut Context<Stage>) {
 fn collect(doc: &dyn TextDoc, from: At, to: At) -> String {
     const PART: u64 = 2_000;
     let cancel = Cancel::new();
-    let end = (to.0 + 1).min(doc.line_count().0);
+    let end = |doc: &dyn TextDoc| match doc.line_count() {
+        (lines, true) => lines.min(to.0.saturating_add(1)),
+        // The lines up to there are found on the way.
+        _ => to.0.saturating_add(1),
+    };
     let mut text = String::new();
     let mut at = from.0;
-    while at < end && text.len() < MOST_COPIED {
-        let part = at..(at + PART).min(end);
+    while at < end(doc) && text.len() < MOST_COPIED {
+        let part = at..(at + PART).min(end(doc));
         if doc.wants(part.clone()) && doc.fetch(part.clone(), &cancel).is_err() {
             break;
         }
@@ -743,6 +769,54 @@ mod tests {
         assert_eq!(rest, "def  ghijkl\tmnop\r\nla");
         // Up to somewhere in it: that and no more.
         assert_eq!(collect(&doc, (1, 0), (1, 4)), "abcd");
+    }
+
+    /// As a file that is counted as far as somebody looks.
+    struct Growing(std::sync::atomic::AtomicU64);
+
+    impl TextDoc for Growing {
+        fn line_count(&self) -> (u64, bool) {
+            let known = self.0.load(std::sync::atomic::Ordering::Relaxed);
+            (known, known == 5_000)
+        }
+
+        fn lines(&self, range: Range<u64>) -> Vec<Option<TextLine>> {
+            let known = self.line_count().0;
+            let there = range.start..range.end.min(known);
+            there.map(|n| Some(line(&n.to_string(), &[]))).collect()
+        }
+
+        fn wants(&self, range: Range<u64>) -> bool {
+            let (known, complete) = self.line_count();
+            !complete && range.end > known
+        }
+
+        fn fetch(&self, range: Range<u64>, _: &Cancel) -> Result<(), Fail> {
+            let to = range.end.min(5_000);
+            self.0.store(to, std::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        }
+
+        fn encoding(&self) -> Arc<str> {
+            "UTF-8".into()
+        }
+
+        fn byte_len(&self) -> usize {
+            0
+        }
+    }
+
+    #[test]
+    fn all_is_copied_of_what_was_not_counted_yet() {
+        let mut view = TextView {
+            doc: Some(Arc::new(Growing(10.into()))),
+            ..Default::default()
+        };
+        view.select_all();
+        let (from, to) = view.range().unwrap();
+        let all = collect(view.doc.as_deref().unwrap(), from, to);
+        assert_eq!(all.lines().count(), 5_000);
+        assert!(all.ends_with("4999\r\n"));
     }
 
     #[test]

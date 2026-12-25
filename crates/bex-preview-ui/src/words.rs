@@ -84,6 +84,13 @@ pub(crate) fn lines(count: u64, cut: Option<Cut>, format: &dyn Format) -> Option
     }
 }
 
+/// The same while they are only counted in a part of the file: about how many there are, in two digits.
+pub(crate) fn about_lines(count: u64, format: &dyn Format) -> String {
+    let unit = 10_u64.pow(count.max(1).ilog10().saturating_sub(1));
+    let round = count.saturating_add(unit / 2) / unit * unit;
+    format!("About {}", format.number(round))
+}
+
 /// What is said below the cells of a sheet that has more on it than cells.
 pub(crate) fn left_out(what: LeftOut) -> Option<&'static str> {
     match (what.charts, what.pictures) {
@@ -298,6 +305,14 @@ mod tests {
             )
         );
         assert_eq!(lines(3001, None, format.as_ref()), fact("3,001"));
+        for (count, says) in [
+            (25_890_412, "About 26,000,000"),
+            (99_600, "About 100,000"),
+            (7, "About 7"),
+            (0, "About 0"),
+        ] {
+            assert_eq!(about_lines(count, format.as_ref()), says);
+        }
     }
 
     #[test]

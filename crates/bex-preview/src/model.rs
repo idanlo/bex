@@ -38,6 +38,24 @@ pub trait TextDoc: Send + Sync {
     /// Lines found so far, and whether the whole file has been indexed. Quick. Grows while indexing goes on.
     fn line_count(&self) -> (u64, bool);
 
+    /// About how many lines there are in all, while [`line_count`](Self::line_count) only knows a part of them. `None`
+    /// where that is not known, or will be in a moment. Quick.
+    fn about_lines(&self) -> Option<u64> {
+        None
+    }
+
+    /// How many lines a view makes room for: those found so far, and more or less as many as are still to come. Showing
+    /// one that is not found yet is a matter of [`fetch`](Self::fetch). Quick.
+    fn lines_to_scroll(&self) -> u64 {
+        self.line_count().0
+    }
+
+    /// Whether this line may be there but was not found yet, and finding it has not failed. Quick.
+    fn may_come(&self, line: u64) -> bool {
+        let _ = line;
+        false
+    }
+
     /// The lines of `range` that are in memory, `None` in the place of each that is not. Quick.
     fn lines(&self, range: Range<u64>) -> Vec<Option<TextLine>>;
 

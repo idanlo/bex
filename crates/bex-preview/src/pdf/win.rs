@@ -1,12 +1,9 @@
 //! What Windows does for PDFs: `Windows.Data.Pdf` draws the pages hayro can't, and DirectWrite finds fonts.
 
-use std::{
-    ffi::c_void,
-    sync::{
-        Arc, OnceLock,
-        atomic::{AtomicU32, AtomicU64, Ordering::Relaxed},
-        mpsc::sync_channel,
-    },
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicU32, Ordering::Relaxed},
+    mpsc::sync_channel,
 };
 
 use windows::{
@@ -15,25 +12,21 @@ use windows::{
     Graphics::Imaging::BitmapEncoder,
     Storage::Streams::{DataReader, IRandomAccessStream, InMemoryRandomAccessStream},
     Win32::{
-        Foundation::{E_NOTIMPL, E_OUTOFMEMORY, S_FALSE, S_OK},
+        Foundation::E_OUTOFMEMORY,
         System::{
-            Com::{
-                CoIncrementMTAUsage, ISequentialStream_Impl, IStream, IStream_Impl, LOCKTYPE,
-                STATFLAG, STATSTG, STGC, STGTY_STREAM, STREAM_SEEK, STREAM_SEEK_CUR,
-                STREAM_SEEK_SET,
-            },
+            Com::CoIncrementMTAUsage,
             WinRT::{BSOS_DEFAULT, CreateRandomAccessStreamOverStream},
         },
     },
 };
-use windows_core::{HRESULT, HSTRING, Ref, Result, implement};
+use windows_core::{HRESULT, HSTRING, Result};
 
 use super::render::wait;
-use crate::api::{Bitmap, ByteSource, Cancel, Fail, Part};
+use crate::{
+    api::{Bitmap, ByteSource, Cancel, Fail, Part},
+    win::stream,
+};
 
-const STG_E_INVALIDFUNCTION: HRESULT = HRESULT(0x8003_0001_u32 as i32);
-const STG_E_ACCESSDENIED: HRESULT = HRESULT(0x8003_0005_u32 as i32);
-const STG_E_READFAULT: HRESULT = HRESULT(0x8003_001E_u32 as i32);
 /// `ERROR_WRONG_PASSWORD`, which is also the answer when none was given.
 const WRONG_PASSWORD: HRESULT = HRESULT(0x8007_052B_u32 as i32);
 
@@ -75,12 +68,9 @@ impl Document {
     ) -> std::result::Result<Self, Fail> {
         join_apartment();
         let closed = Cancel::new();
-        let stream: IStream = SourceStream {
-            source,
-            position: AtomicU64::new(0),
-            cancel: closed.clone(),
-        }
-        .into();
+        // It asks for 256 bytes and then for 8 KB, twice or more in the same place, and goes from there to the next page
+        // or back through the file. Each of those would be a round trip to the server.
+        let (stream, _) = stream::over(source, closed.clone());
         // SAFETY: the stream is a valid COM object, and the function keeps its own reference to it.
         let stream: IRandomAccessStream =
             unsafe { CreateRandomAccessStreamOverStream(&stream, BSOS_DEFAULT) }.map_err(fail)?;
@@ -272,121 +262,6 @@ fn unpack_bmp(file: &[u8]) -> Option<Bitmap> {
         data.chunks_exact(stride).for_each(&mut push);
     }
     Bitmap::from_bgra(width, rows as u32, bgra)
-}
-
-/// A [`ByteSource`] as the stream that Windows reads from.
-#[implement(IStream)]
-struct SourceStream {
-    source: Arc<dyn ByteSource>,
-    position: AtomicU64,
-    cancel: Cancel,
-}
-
-impl ISequentialStream_Impl for SourceStream_Impl {
-    fn Read(&self, out: *mut c_void, len: u32, read: *mut u32) -> HRESULT {
-        let mut done = 0;
-        let mut status = S_OK;
-        if !out.is_null() && len > 0 {
-            // SAFETY: the caller gives a buffer of `len` bytes that is ours until we return. It may not have been
-            // written to, so it is cleared first.
-            let buffer = unsafe {
-                out.cast::<u8>().write_bytes(0, len as usize);
-                std::slice::from_raw_parts_mut(out.cast::<u8>(), len as usize)
-            };
-            while done < buffer.len() {
-                let at = self.position.load(Relaxed);
-                match self.source.read_at(at, &mut buffer[done..], &self.cancel) {
-                    Ok(0) => {
-                        status = S_FALSE;
-                        break;
-                    }
-                    Ok(n) => {
-                        done += n;
-                        self.position.store(at + n as u64, Relaxed);
-                    }
-                    Err(_) => {
-                        status = STG_E_READFAULT;
-                        break;
-                    }
-                }
-            }
-        }
-        if !read.is_null() {
-            // SAFETY: not null, and then the interface says it points to a number that takes the count.
-            unsafe { read.write(done as u32) };
-        }
-        status
-    }
-
-    fn Write(&self, _: *const c_void, _: u32, _: *mut u32) -> HRESULT {
-        STG_E_ACCESSDENIED
-    }
-}
-
-impl IStream_Impl for SourceStream_Impl {
-    fn Seek(&self, delta: i64, origin: STREAM_SEEK, new: *mut u64) -> Result<()> {
-        let base = match origin {
-            STREAM_SEEK_SET => 0,
-            STREAM_SEEK_CUR => self.position.load(Relaxed),
-            _ => self.source.len(),
-        };
-        let position = base
-            .checked_add_signed(delta)
-            .ok_or(STG_E_INVALIDFUNCTION)?;
-        self.position.store(position, Relaxed);
-        if !new.is_null() {
-            // SAFETY: not null, and then the interface says it points to a number that takes the position.
-            unsafe { new.write(position) };
-        }
-        Ok(())
-    }
-
-    fn Stat(&self, out: *mut STATSTG, _: &STATFLAG) -> Result<()> {
-        if out.is_null() {
-            return Err(STG_E_INVALIDFUNCTION.into());
-        }
-        let stat = STATSTG {
-            r#type: STGTY_STREAM.0 as u32,
-            cbSize: self.source.len(),
-            ..Default::default()
-        };
-        // SAFETY: not null, and then the interface says it points to a structure to fill in.
-        unsafe { out.write(stat) };
-        Ok(())
-    }
-
-    fn Clone(&self) -> Result<IStream> {
-        Ok(SourceStream {
-            source: self.source.clone(),
-            position: AtomicU64::new(self.position.load(Relaxed)),
-            cancel: self.cancel.clone(),
-        }
-        .into())
-    }
-
-    fn CopyTo(&self, _: Ref<IStream>, _: u64, _: *mut u64, _: *mut u64) -> Result<()> {
-        Err(E_NOTIMPL.into())
-    }
-
-    fn SetSize(&self, _: u64) -> Result<()> {
-        Err(STG_E_ACCESSDENIED.into())
-    }
-
-    fn Commit(&self, _: &STGC) -> Result<()> {
-        Ok(())
-    }
-
-    fn Revert(&self) -> Result<()> {
-        Ok(())
-    }
-
-    fn LockRegion(&self, _: u64, _: u64, _: &LOCKTYPE) -> Result<()> {
-        Err(STG_E_INVALIDFUNCTION.into())
-    }
-
-    fn UnlockRegion(&self, _: u64, _: u64, _: u32) -> Result<()> {
-        Err(STG_E_INVALIDFUNCTION.into())
-    }
 }
 
 /// The fonts that are installed.
