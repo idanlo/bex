@@ -7,6 +7,11 @@
 //!
 //! Only the oldest folders take turns, not all of them: a folder that is begun is also finished soon. A cancel leaves
 //! fewer of them half done, and what is known about a folder ([`there`](crate::there)) can be forgotten.
+//!
+//! Where files are added to a server, few threads may be in one folder at the same time ([`Turns::limit`]). More would
+//! only wait there for each other, and each has written down the file it is about to make. The next start of Bex knows a
+//! file that was left unfinished by its being made within seconds of that (`unfinished.rs` in `bex-platform`). With
+//! sixteen in the queue for one folder and 60 ms for each answer it took ten seconds, and empty files stayed behind.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -15,12 +20,14 @@ const FOLDERS_PER_THREAD: usize = 4;
 
 /// Names a folder. What isn't in a folder of the job goes together under 0: these are the chosen items, and they all go
 /// into one folder.
-pub(crate) type FolderId = usize;
+pub(crate) type FolderId = u64;
 
 /// Work in the order it is to be done.
 pub(crate) struct Turns<T> {
     /// How many folders take turns. 0: everything goes in the order it came.
     folders: usize,
+    /// So many threads at most get something from the same folder.
+    limit: usize,
     in_order: VecDeque<T>,
     by_folder: HashMap<FolderId, VecDeque<T>>,
     /// The folders that have something in `by_folder`. The first ones take turns, and of these whoever had its turn is
@@ -36,6 +43,7 @@ impl<T> Turns<T> {
     pub fn new() -> Self {
         Self {
             folders: 0,
+            limit: usize::MAX,
             in_order: VecDeque::new(),
             by_folder: HashMap::new(),
             turns: VecDeque::new(),
@@ -48,6 +56,12 @@ impl<T> Turns<T> {
     pub fn spread(&mut self, threads: usize) {
         debug_assert!(self.is_empty());
         self.folders = threads * FOLDERS_PER_THREAD;
+    }
+
+    /// From now on, no more than that many threads get something from the same folder. Only together with
+    /// [`spread`](Self::spread).
+    pub fn limit(&mut self, threads: usize) {
+        self.limit = threads;
     }
 
     pub fn len(&self) -> usize {
@@ -80,7 +94,27 @@ impl<T> Turns<T> {
         queue
     }
 
-    /// The next one. Looks at no more than the folders that take turns, whatever is queued.
+    /// Whether as many threads are busy in a folder as may be. Whoever has something for it has to put it in here.
+    pub fn is_full(&self, folder: FolderId) -> bool {
+        self.limit != usize::MAX && self.threads_in(folder) >= self.limit
+    }
+
+    /// Whether [`take`](Self::take) would give something: work that waits for others in its folder is nothing for a
+    /// thread that has nothing to do.
+    pub fn is_ready(&self) -> bool {
+        if self.folders == 0 {
+            return !self.in_order.is_empty();
+        }
+        let mut in_turn = self.turns.iter().take(self.folders);
+        in_turn.any(|folder| !self.is_full(*folder))
+    }
+
+    /// Whether no thread is busy in any folder.
+    pub fn is_at_rest(&self) -> bool {
+        self.busy.is_empty()
+    }
+
+    /// The next one, if its folder isn't full. Looks at no more than the folders that take turns, whatever is queued.
     pub fn take(&mut self) -> Option<T> {
         if self.folders == 0 {
             let work = self.in_order.pop_front()?;
@@ -90,6 +124,9 @@ impl<T> Turns<T> {
         let in_turn = self.turns.iter().take(self.folders).enumerate();
         // The first of several that are equal: the one whose turn is the longest ago.
         let (at, _) = in_turn.min_by_key(|(_, folder)| self.threads_in(**folder))?;
+        if self.is_full(*self.turns.get(at)?) {
+            return None;
+        }
         let folder = self.turns.remove(at)?;
         let queue = self.by_folder.get_mut(&folder)?;
         let work = queue.pop_front()?;
@@ -139,7 +176,7 @@ mod tests {
     use super::*;
 
     /// Folder 1 with its files, then folder 2 with its files, as a listing finds them.
-    fn turns(threads: usize, folders: usize, files: usize) -> Turns<(usize, usize)> {
+    fn turns(threads: usize, folders: u64, files: usize) -> Turns<(u64, usize)> {
         let mut turns = Turns::new();
         turns.spread(threads);
         for folder in 1..=folders {
@@ -149,7 +186,7 @@ mod tests {
     }
 
     /// What `threads` threads do that all take equally long. Each row is what they have at the same time.
-    fn rounds(turns: &mut Turns<(usize, usize)>, threads: usize) -> Vec<Vec<(usize, usize)>> {
+    fn rounds(turns: &mut Turns<(u64, usize)>, threads: usize) -> Vec<Vec<(u64, usize)>> {
         let mut rounds = Vec::new();
         while !turns.is_empty() {
             let mut now = Vec::new();
@@ -167,14 +204,14 @@ mod tests {
         rounds
     }
 
-    fn folders_in(round: &[(usize, usize)]) -> usize {
+    fn folders_in(round: &[(u64, usize)]) -> usize {
         let mut folders: Vec<_> = round.iter().map(|(folder, _)| *folder).collect();
         folders.sort_unstable();
         folders.dedup();
         folders.len()
     }
 
-    fn is_everything_once(rounds: &[Vec<(usize, usize)>], folders: usize, files: usize) {
+    fn is_everything_once(rounds: &[Vec<(u64, usize)>], folders: u64, files: usize) {
         let mut all: Vec<_> = rounds.iter().flatten().copied().collect();
         all.sort_unstable();
         let wanted = (1..=folders).flat_map(|folder| (0..files).map(move |file| (folder, file)));
@@ -227,6 +264,45 @@ mod tests {
     }
 
     #[test]
+    fn no_more_than_the_limit_in_one_folder() {
+        let mut one = turns(16, 1, 100);
+        one.limit(4);
+        let rounds_of_one = rounds(&mut one, 16);
+        assert_eq!(rounds_of_one.len(), 25, "four each time, and never none");
+        is_everything_once(&rounds_of_one, 1, 100);
+
+        let mut three = turns(16, 3, 100);
+        three.limit(4);
+        let rounds = rounds(&mut three, 16);
+        is_everything_once(&rounds, 3, 100);
+        for now in &rounds {
+            for folder in 1..=3 {
+                assert!(now.iter().filter(|work| work.0 == folder).count() <= 4);
+            }
+        }
+        assert_eq!(rounds.len(), 25);
+    }
+
+    #[test]
+    fn what_waits_for_its_folder_is_not_ready() {
+        let mut turns = turns(16, 1, 3);
+        turns.limit(2);
+        assert!(turns.is_ready());
+        turns.begin(1);
+        turns.begin(1);
+        assert!(!turns.is_ready() && turns.is_full(1) && turns.take().is_none());
+        assert_eq!(turns.len(), 3, "it is still there");
+        // Another folder isn't held up, and one that ends makes room.
+        turns.push_back(2, (2, 0));
+        assert!(turns.is_ready());
+        assert_eq!(turns.take(), Some((2, 0)));
+        turns.end(1);
+        assert_eq!(turns.take(), Some((1, 0)));
+        turns.end(1);
+        assert!(turns.is_at_rest());
+    }
+
+    #[test]
     fn few_folders_are_shared_evenly() {
         let mut turns = turns(16, 3, 100);
         for now in rounds(&mut turns, 16).iter().take(15) {
@@ -254,9 +330,9 @@ mod tests {
 
     #[test]
     fn ten_thousand_folders() {
-        const FOLDERS: usize = 10_000;
+        const FOLDERS: u64 = 10_000;
         let mut turns = turns(16, FOLDERS, 5);
-        assert_eq!(turns.len(), FOLDERS * 5);
+        assert_eq!(turns.len(), 50_000);
         let start = Instant::now();
         let rounds = rounds(&mut turns, 16);
         let took = start.elapsed();

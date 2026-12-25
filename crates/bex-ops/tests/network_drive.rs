@@ -81,6 +81,55 @@ fn sixteen_at_once_and_not_in_one_folder() {
     assert!(folders >= 8 * rows, "{folders} folders in {rows} rows");
 }
 
+/// Sixteen that wait for each other in one folder of a server have all written down a file that they make much later.
+/// The next start doesn't know those files by then, so what a forced end leaves of them would stay.
+#[test]
+fn few_add_to_the_same_folder() {
+    let flat: &dyn Fn(&str, usize) -> String = &|_, n| format!(r"C:\in\{n}.txt");
+    let many: &dyn Fn(&str, usize) -> String = &|_, n| format!(r"C:\{}\photos\{n}.txt", n % 10);
+    let inside = vec![at(r"C:\in")];
+    let chosen = (0..100).map(|n| at(&flat("", n))).collect();
+    // They have one name and go into one folder.
+    let merged = (0..10).map(|n| at(&format!(r"C:\{n}\photos"))).collect();
+    for (what, name, items) in [
+        ("a folder", flat, inside),
+        ("chosen files", flat, chosen),
+        ("folders of the same name", many, merged),
+    ] {
+        for fails_first in [false, true] {
+            let lab = Lab::with_one_share(TAKES);
+            (0..100).for_each(|n| lab.file(&name(what, n), &format!("this is {n}")));
+            if fails_first {
+                // All of them are tried again, and at about the same time.
+                let mut failed = HashSet::new();
+                *lab.crowd.after_copy.lock().unwrap() =
+                    Some(Box::new(move |to| match failed.insert(to.to_string()) {
+                        true => Err(Error::new(ErrorKind::InUse)),
+                        false => Ok(()),
+                    }));
+            }
+            let request = Request::copy(items.clone(), at(r"D:\out"));
+            let outcome = lab.run(request.on_conflict(OnConflict::Replace));
+            assert_eq!(outcome.problem_count, 0, "{what}");
+            let files = lab.below(r"D:\out");
+            assert_eq!(files.iter().filter(|n| n.ends_with(".txt")).count(), 100);
+            let (small, ..) = lab.crowd.most();
+            assert!((2..=4).contains(&small), "{what}, {fails_first}: {small}");
+        }
+    }
+}
+
+/// Nothing is written down on the server for these, and there it is no slower for being one folder.
+#[test]
+fn all_take_from_the_same_folder() {
+    let lab = Lab::with_one_share(TAKES);
+    (0..200).for_each(|n| lab.file(&format!(r"D:\in\{n}.txt"), "x"));
+    let outcome = lab.run(Request::copy([at(r"D:\in")], at(r"C:\out")));
+    assert_eq!((outcome.items, outcome.problem_count), (201, 0));
+    let (small, ..) = lab.crowd.most();
+    assert!((8..=17).contains(&small), "{small} at once");
+}
+
 #[test]
 fn a_disk_of_this_pc_stays_as_it_was() {
     let lab = Lab::new(true);

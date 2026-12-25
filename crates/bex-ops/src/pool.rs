@@ -71,6 +71,10 @@ impl Lanes {
         small: 16,
         large: 1,
     };
+    /// So many of the threads for small files may add to the same folder of a server. That is as many as there were
+    /// before there were sixteen, and in one folder more are no faster. Why they must not be more: see
+    /// [`turns`](crate::turns).
+    pub(crate) const ADD_TO_ONE_FOLDER: usize = 4;
 }
 
 /// A piece of work for one thread.
@@ -112,10 +116,10 @@ impl Work {
         matches!(self, Self::Item(item) if item.is_rename())
     }
 
-    /// Where the server has to add or take away a name for this. The same source folder is also the same target folder.
+    /// Where the server has to add or take away a name for this.
     fn folder(&self) -> FolderId {
         match self {
-            Self::Item(item) => item.folder.as_ref().map_or(0, |f| Arc::as_ptr(f).addr()),
+            Self::Item(item) => item.folder.as_ref().map_or(0, |folder| folder.place),
             Self::Skip(work) => work.folder(),
             _ => 0,
         }
@@ -396,6 +400,11 @@ impl State {
         self.small.spread(self.lanes.small);
     }
 
+    /// The job adds files to a server. Together with [`spread`](Self::spread).
+    pub fn limit_folders(&mut self) {
+        self.small.limit(Lanes::ADD_TO_ONE_FOLDER);
+    }
+
     pub fn push_later(&mut self, work: Work, delay: Duration) {
         if work.finds() {
             self.finding += 1;
@@ -500,7 +509,7 @@ impl State {
 
     /// Whether there may be something for a thread that waits.
     fn is_waiting(&self) -> bool {
-        self.can_rename() || self.small.len() + self.large.len() + self.find.len() > 0
+        self.can_rename() || self.small.is_ready() || self.large.len() + self.find.len() > 0
     }
 
     /// The next piece of work for a thread, if there is one it may do.
@@ -508,12 +517,16 @@ impl State {
         if self.halted || (self.in_order && self.running > 0) {
             return None;
         }
-        if self
+        while self
             .later
             .peek()
             .is_some_and(|later| later.0.due <= Instant::now())
             && let Some(Reverse(later)) = self.later.pop()
         {
+            if !later.work.finds() && self.small.is_full(later.work.folder()) {
+                self.push_first(later.work);
+                continue;
+            }
             // Counted already. A second rename at the same time, now and then, does no harm.
             self.running_large += usize::from(later.work.is_large());
             self.renaming |= later.work.is_rename();
@@ -559,7 +572,7 @@ impl State {
         if self.idle > 0 || self.halted || self.in_order {
             return None;
         }
-        let small = self.can_rename() || self.small.len() + self.find.len() > 0;
+        let small = self.can_rename() || self.small.is_ready() || !self.find.is_empty();
         if small && self.small_threads < self.lanes.small {
             self.small_threads += 1;
             return Some(Role::Small);
@@ -569,6 +582,11 @@ impl State {
             return Some(Role::Large);
         }
         None
+    }
+
+    /// Whether every thread has said where it is no longer busy.
+    pub fn is_at_rest(&self) -> bool {
+        self.running == 0 && self.small.is_at_rest()
     }
 
     fn nothing_left(&self) -> bool {
@@ -632,7 +650,8 @@ impl Inner {
                 Turn::Leave => return,
             };
             let (large, finds, rename) = (work.is_large(), work.finds(), work.is_rename());
-            let folder = work.folder();
+            // What finds something is in many folders, one after the other, and keeps nobody out of the first.
+            let folder = (!finds).then(|| work.folder());
             if catch_unwind(AssertUnwindSafe(|| self.perform(work, role == Role::Lead))).is_err() {
                 // The hook has logged the details. The item is lost to the counters, the others are not.
                 log::error!("a step of a file operation panicked");
@@ -642,7 +661,9 @@ impl Inner {
             state.running -= 1;
             state.running_large -= usize::from(large);
             state.renaming &= !rename;
-            state.small.end(folder);
+            if let Some(folder) = folder {
+                state.small.end(folder);
+            }
             state.finding -= usize::from(finds);
             if state.finding == 0 && state.stages.is_empty() {
                 self.ctl.stats.finish_total();
@@ -666,7 +687,9 @@ impl Inner {
                 }
             } else if let Some(work) = state.take(role) {
                 state.running += 1;
-                state.small.begin(work.folder());
+                if !work.finds() {
+                    state.small.begin(work.folder());
+                }
                 // With one lane, whoever is hired would copy beside this thread.
                 let copies_alone = state.lanes.large == 0 && role == Role::Lead && !work.finds();
                 let hire = if copies_alone { None } else { state.wanted() };

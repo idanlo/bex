@@ -405,6 +405,8 @@ struct Plan {
     /// The disks to line up for. Empty if nothing is copied.
     volumes: Vec<(VolumeKey, Location)>,
     lanes: Option<Lanes>,
+    /// Files are made on a network drive.
+    adds_to_share: bool,
     folders: Vec<Location>,
 }
 
@@ -460,6 +462,9 @@ impl Shared {
                 state.lanes = engine.lanes.or(plan.lanes).unwrap_or(Lanes::SSD);
                 if plan.lanes == Some(Lanes::SHARE) {
                     state.spread();
+                    if plan.adds_to_share {
+                        state.limit_folders();
+                    }
                 }
                 state.folders = plan.folders;
             }
@@ -909,6 +914,7 @@ impl Inner {
         };
         plan.touch(Some(to.clone()));
         let target = look(&to);
+        plan.adds_to_share = self.caps(&to).is_some_and(is_share);
         let mut volumes: Vec<_> = target.iter().cloned().collect();
         let mut from: Vec<Location> = Vec::new();
         for source in &items {
@@ -969,6 +975,7 @@ impl Inner {
         let outcome = {
             let mut state = self.state.lock();
             state.stop_clock();
+            debug_assert!(state.is_at_rest(), "a thread is still counted in a folder");
             Outcome {
                 cancelled: self.ctl.is_cancelled(),
                 items: progress.items_done,
