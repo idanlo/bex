@@ -544,3 +544,26 @@ fn a_kept_page_goes_when_it_can_not_be_drawn_any_more() {
     assert_eq!(stage.session.take_dropped().len(), 1);
     end.send(()).unwrap();
 }
+
+#[test]
+fn the_worker_that_loads_ahead_goes_on_with_what_comes_next_while_there_is_something_to_see() {
+    for something in [true, false] {
+        let mut stage = Stage::new();
+        let (begun, end) = stage.actor.gate("1.jpg");
+        let near = vec![stage.file("1.jpg")];
+        let item = stage.file("0.jpg");
+        stage.session.show_at(stage.now, item, near);
+        stage.settle();
+        stage.pass(ms(1000));
+        stage.until("the next one", |_| begun.try_recv().is_ok());
+        stage.show("1.jpg");
+        let task = stage.session.current.as_ref().unwrap().task.clone();
+        assert!(stage.session.current.as_ref().unwrap().by_ahead);
+        stage.pass(ms(if something { 33 } else { 101 }));
+        assert_eq!(stage.picture().is_some(), something);
+        stage.show("pages-1.bak");
+        assert_eq!(task.cancel.is_cancelled(), something);
+        end.send(()).unwrap();
+        stage.settle();
+    }
+}
