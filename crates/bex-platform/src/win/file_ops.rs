@@ -1640,7 +1640,7 @@ mod tests {
                 .all(|s| s.as_ref().unwrap_err().is_cancelled())
         );
         assert_eq!(after_stops, ["b.bin", "c.bin"]);
-        written.map(Result::unwrap);
+        written.into_iter().for_each(Result::unwrap);
         assert_eq!(at_the_end, ["b.bin", "c.bin", "e.bin"]);
         assert_eq!(streams.map(Result::unwrap), [SIZE; 2]);
     }
