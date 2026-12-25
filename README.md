@@ -52,7 +52,9 @@ Windows' file memory emptied, as after a restart, the empty window came after 0.
 but Home was not reliably complete any sooner: after 1.7 to 2.0 seconds, against 1.4 to 2.0 with 0.1.5. Small folders,
 the first look at a PDF or a photo, copying on the PC's own drive, and copying many files into one single folder of a
 network drive are as fast as in 0.1.5. All lines were measured with builds from shortly before the finished one, and
-none of them on Windows 10, on a spinning disk or with a real file server. What the speed costs is under [Known
+none of them on Windows 10, on a spinning disk or with a real file server. The two start times are from films of the
+screen; counted again on the finished build, by Bex's own marks, something of Bex was on the screen about 0.07 seconds
+sooner in 20 of 20 starts, and the moment the full window opens was the same in both versions, about 0.11 seconds. What the speed costs is under [Known
 problems](#known-problems).
 
 **Beside File Explorer,** with an older version of Bex: the same folder of 100,000 files, on the same Windows 11 virtual
@@ -142,7 +144,7 @@ and drop, work between Bex and File Explorer in both directions.
 
 **Paste a screenshot as a file.** With a picture or text on the clipboard instead of files, Ctrl+V in a folder makes a
 file of it: `Pasted picture.png` or `Pasted text.txt`, selected, with its name ready to type over. Ctrl+Z takes it away
-again. It works in folders on this PC and on network drives.
+again (twice, if you typed a name). It works in folders on this PC and on network drives.
 
 Ctrl+Z takes back a copy, a move, a rename or a delete to the Recycle Bin, until you close Bex. It does not bring back a
 file that you chose to replace.
@@ -446,9 +448,14 @@ These are only in the way:
 - **Paste as a file:** cells copied in Excel will probably become a picture, because Excel offers both and Bex takes the
   picture. We did not try Excel, a browser or Paint. Old kinds of pictures with fewer than 24 bits a pixel are refused
   ("The picture on the clipboard can't be read."), and so is more than 256 MB on the clipboard.
+- **If you press Ctrl+V with a picture or text while Quick Look is open,** the new file's name is open for typing behind
+  Quick Look, where you can't see it. What you type then becomes its name. Press Esc twice, or close Quick Look first.
+- **Right after Back to a folder on a very slow server,** dragging a file by its name can open the box for a new name
+  instead of dragging. Press Esc and drag again once the bar above the list has gone.
 - **"Copy network path"** names what the drive letter was mapped to, as Windows says it. With DFS that is the DFS name,
   not the server behind it. The menus of the navigation pane do not have the entry.
-- **The speed of 0.1.6 costs memory:** about 100 MB instead of 77 after some use in our test. While a search is open it
+- **The speed of 0.1.6 costs memory:** about 100 MB instead of 77 after some use in our test, and 117 instead of 78
+  after a longer one. While a search is open it
   is about 85 MB instead of 50 on drive C:, and 62 instead of 45 on a network drive. While you go quickly through many
   documents with pictures it can be about 240 MB instead of 162 for a moment (measured once).
 - **If you hold Down over large Word files on a network drive,** Bex can read more from it than 0.1.5 did: 29 to 43 MB
