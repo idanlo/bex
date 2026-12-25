@@ -14,8 +14,8 @@ use std::{
 };
 
 use bex_core::{
-    Attrs, Backend, Backends, Cancel, ConnId, Entry, Error, ErrorKind, Kind, LocalPath, Location,
-    Name, Reason, Scheme,
+    Attrs, Backends, Cancel, ConnId, Entry, Error, ErrorKind, Kind, LocalPath, Location, Name,
+    Reason, Scheme,
     sort::{NaturalKeyer, SortKeyer as _},
     worker::Worker,
 };
@@ -36,8 +36,12 @@ use crate::{
 const PATIENCE: Duration = Duration::from_secs(1);
 /// What a guess gets at least, after the ones before it have used up the time: enough for a disk in this computer.
 const LEAST_PATIENCE: Duration = Duration::from_millis(100);
-/// How long a place that exists is asked for the true spelling of the folders above it.
+/// How long a place that exists is asked for the true spelling of the folders above it, while somebody waits.
 const SPELLING: Duration = Duration::from_millis(50);
+/// The same beside a folder that is open already.
+const SPELLING_BESIDE: Duration = Duration::from_secs(5);
+/// The spelling is not told before this: the place that it is about has to be open by then.
+const SPELLING_AFTER: Duration = Duration::from_millis(10);
 /// How long suggestions wait for a folder before the history is shown without it. The folder follows when it is read.
 const SUGGEST_AFTER: Duration = Duration::from_millis(250);
 /// How long the content of a folder is good for. Every letter asks for the same folder again.
@@ -80,6 +84,7 @@ pub(crate) struct Addresses {
     known: Arc<Known>,
     listing: Arc<Listing>,
     lookups: Arc<Lanes>,
+    spelling: Arc<Lanes>,
     programs: Arc<dyn Programs>,
     backends: Backends,
     /// The folder that suggestions did not wait for, and the text it was for.
@@ -97,6 +102,7 @@ impl Addresses {
                 state: Mutex::default(),
             }),
             lookups: Arc::new(Lanes::new("bex-address")),
+            spelling: Arc::new(Lanes::new("bex-spelling")),
             backends,
             late: Rc::default(),
         }
@@ -115,47 +121,64 @@ impl Addresses {
             let (known, text, base) = (self.known.clone(), text.to_owned(), base.cloned());
             async move { guesses(&text, base.as_ref(), &known, [].iter()) }
         });
-        self.first_of(guessing.await, patience, cx).await
+        let found = self.first_of(guessing.await, patience, Spell::First, cx);
+        found.await.map(|(place, _)| place)
     }
 
-    /// The first guess that exists, or that nobody can say doesn't.
+    /// The first guess that exists, or that nobody can say doesn't. And whether the disk has written only the last name of
+    /// the place that was asked for, so that the folders above it may be written in another way.
     async fn first_of(
         &self,
         guesses: Vec<Guess>,
         patience: Duration,
+        spell: Spell,
         cx: &mut AsyncApp,
-    ) -> Option<Destination> {
+    ) -> Option<(Destination, bool)> {
         let until = cx.background_executor().now() + patience;
+        // The suggestions have read the folder above it a moment ago: it is there, and it is a folder.
+        if let Some(Guess { at, sure: true }) = guesses.first()
+            && spell.for_place(at) == Spell::Beside
+            && let Some(at) = self.listing.just_seen(at)
+        {
+            let place = Destination::Place {
+                location: at,
+                select: None,
+            };
+            return Some((place, true));
+        }
         for Guess { at, sure } in guesses {
+            let spell = spell.for_place(&at);
             // Pages always exist. For S3 the tab asks: it has the sign-in, and it can say what is wrong.
             if matches!(at.scheme(), Scheme::Page | Scheme::S3) {
-                return Some(Destination::Place {
+                let place = Destination::Place {
                     location: at,
                     select: None,
-                });
+                };
+                return Some((place, false));
             }
             let answer = {
                 let left = until.saturating_duration_since(cx.background_executor().now());
                 let left = left.max(LEAST_PATIENCE);
                 let mut timer = cx.background_executor().timer(left).fuse();
-                let mut entry = self.look(&at).fuse();
+                let mut entry = self.look(&at, spell).fuse();
                 futures::select_biased! {
                     entry = entry => entry.ok(),
                     _ = timer => None,
                 }
             };
             match answer {
-                Some(Ok((at, entry))) => return Some(found(at, entry)),
+                Some(Ok((at, entry))) => return Some((found(at, entry), spell == Spell::Beside)),
                 // `backup.zip\` can be a folder with that name, and the next guess says so.
                 Some(Err(error))
                     if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::Unsupported)
                         || error_is_about_the_name(&error) => {}
                 // Not allowed, or no answer yet. The tab shows which, and can wait and try again.
                 _ if sure => {
-                    return Some(Destination::Place {
+                    let place = Destination::Place {
                         location: at,
                         select: None,
-                    });
+                    };
+                    return Some((place, false));
                 }
                 _ => {}
             }
@@ -163,8 +186,13 @@ impl Addresses {
         None
     }
 
-    /// Asks what is at a place, and how the place is really written.
-    fn look(&self, at: &Location) -> oneshot::Receiver<bex_core::Result<(Location, Entry)>> {
+    /// Asks what is at a place, and how the place is really written: all of it, or the last name if the rest is asked for
+    /// beside.
+    fn look(
+        &self,
+        at: &Location,
+        spell: Spell,
+    ) -> oneshot::Receiver<bex_core::Result<(Location, Entry)>> {
         let (answer, receiver) = oneshot::channel();
         let (backends, place) = (self.backends.clone(), at.clone());
         self.lookups.queue(at, move || {
@@ -174,11 +202,76 @@ impl Addresses {
             }
             let found = backends.for_location(&place).and_then(|backend| {
                 let entry = backend.stat(&place)?;
-                Ok((true_spelling(&*backend, &place, &entry), entry))
+                // An archive opens as a place of its own, and nobody could tell that one later how it is written.
+                let is_archive = entry.kind == Kind::File && entry.name.as_ref().is_archive();
+                let spelled = match (spell, &place) {
+                    (Spell::Beside, Location::Local(path)) if !is_archive => {
+                        let folder = path.parent().filter(|_| path.file_name().is_some());
+                        let spelled = folder.and_then(|folder| folder.join(&entry.name));
+                        spelled.map_or_else(|| place.clone(), Location::Local)
+                    }
+                    _ => {
+                        let last = Some(entry.name.clone());
+                        let until = Instant::now() + SPELLING;
+                        true_spelling(&place, last, |folder| {
+                            let folder = Location::Local(folder.clone());
+                            let asked = (Instant::now() < until).then(|| backend.stat(&folder));
+                            Some(asked?.ok()?.name)
+                        })
+                    }
+                };
+                Ok((spelled, entry))
             });
             answer.send(found).ok();
         });
         receiver
+    }
+
+    /// Asks how the path of a place is written that is being opened as it was typed, and tells it if that is different.
+    /// `last`: the last name is right already.
+    fn spell_beside(&self, at: &Location, last: bool, cx: &AsyncApp) {
+        let Location::Local(path) = at else {
+            return;
+        };
+        let folders = std::iter::successors(Some(path.clone()), LocalPath::parent);
+        let unsure = folders.skip(last as usize);
+        if unsure.filter(|path| path.file_name().is_some()).count() == 0 {
+            return;
+        }
+        let (answer, answered) = oneshot::channel();
+        let cancel = Cancel::new();
+        // A lane of its own, where the latest question counts: the next address does not wait for the names in this one.
+        self.spelling.run(at, cancel.clone(), {
+            let (backends, listing, at) = (self.backends.clone(), self.listing.clone(), at.clone());
+            let last = last.then(|| path.file_name().map(|name| name.to_name()));
+            move || {
+                let until = Instant::now() + SPELLING_BESIDE;
+                let Ok(backend) = backends.for_location(&at) else {
+                    return;
+                };
+                let spelled = true_spelling(&at, last.flatten(), |folder| {
+                    if let Some(name) = listing.spelling_of(folder) {
+                        return Some(name);
+                    }
+                    let asks = Instant::now() < until && !cancel.is_cancelled();
+                    let asked = asks.then(|| backend.stat(&Location::Local(folder.clone())));
+                    Some(asked?.ok()?.name)
+                });
+                answer.send(spelled).ok();
+            }
+        });
+        let typed = at.clone();
+        cx.spawn(async move |cx| {
+            let opens = cx.background_executor().timer(SPELLING_AFTER);
+            let Ok(spelled) = answered.await else {
+                return;
+            };
+            if spelled != typed {
+                opens.await;
+                cx.update(|cx| tell(&Spelling { typed, spelled }, cx));
+            }
+        })
+        .detach();
     }
 
     /// Runs `notepad notes.txt` in the folder of the tab.
@@ -241,6 +334,86 @@ impl Addresses {
     }
 }
 
+/// When the folders above a place are asked how they are written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Spell {
+    /// Before the answer: whoever asked keeps the path.
+    First,
+    /// Beside the opening of the place, which starts with the path as it was typed. Each folder is several questions to
+    /// a server, one after the other.
+    Beside,
+}
+
+impl Spell {
+    /// A folder above the place may be written in Windows' short way: `C:\LONGFO~1\sub`, and `%TEMP%` on some computers.
+    /// Its real name differs in more than capitals, so for an open folder it would be another place. It is asked first.
+    fn for_place(self, at: &Location) -> Self {
+        let is_short = |name: &str| {
+            let mut after = name.split('~').skip(1);
+            after.any(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+        };
+        let folders =
+            std::iter::successors(at.local().and_then(LocalPath::parent), LocalPath::parent);
+        let mut names =
+            folders.filter_map(|folder| Some(folder.file_name()?.display().into_owned()));
+        match names.any(|name| is_short(&name)) {
+            true => Self::First,
+            false => self,
+        }
+    }
+}
+
+/// A place that was opened as it was typed, and how the disk writes it. See [`on_spelling`].
+#[derive(Clone, Debug)]
+pub struct Spelling {
+    typed: Location,
+    spelled: Location,
+}
+
+impl Spelling {
+    /// How the disk writes a place, if that is the one that was typed or in it. `None` for others, when it is written like
+    /// that already, and when more than capitals differs: what is open at the one is not at the other.
+    pub fn of(&self, at: &Location) -> Option<Location> {
+        // What is in an archive was looked up in it, and S3 has only one spelling.
+        at.local()?;
+        let mut names = at.names_below(&self.typed)?.into_iter();
+        let spelled = names.try_fold(self.spelled.clone(), |at, name| {
+            at.child(&name, Kind::Folder)
+        })?;
+        (spelled != *at && spelled.is_same(at)).then_some(spelled)
+    }
+}
+
+type Listener = Rc<dyn Fn(&Spelling, &mut App)>;
+
+#[derive(Default)]
+struct Listeners(Vec<Listener>);
+
+impl Global for Listeners {}
+
+/// Hears how places are really written that opened from the address bar: `C:\Users\sam` for `c:\USERS\sam`. The tab opens
+/// with what was typed, because asking takes time on a server, and corrects its address when this comes.
+pub fn on_spelling(listener: impl Fn(&Spelling, &mut App) + 'static, cx: &mut App) {
+    cx.default_global::<Listeners>().0.push(Rc::new(listener));
+}
+
+fn tell(spelling: &Spelling, cx: &mut App) {
+    let recent = &AppState::get(cx).recent_locations;
+    if recent.iter().any(|place| spelling.of(&place.0).is_some()) {
+        AppState::update(cx, |state| {
+            for place in &mut state.recent_locations {
+                if let Some(spelled) = spelling.of(&place.0) {
+                    place.0 = spelled;
+                }
+            }
+        });
+    }
+    let listeners = cx.default_global::<Listeners>().0.clone();
+    for listener in listeners {
+        listener(spelling, cx);
+    }
+}
+
 /// How sure it is that a place is meant.
 #[derive(Clone, Debug, PartialEq)]
 struct Guess {
@@ -277,9 +450,14 @@ impl AddressResolver for Addresses {
         });
         let this = self.clone();
         cx.spawn(async move |cx| {
-            let found = this.first_of(guessing.await, PATIENCE, cx).await;
-            if let Some(place) = found {
-                return Ok(into_archive(place));
+            let found = this.first_of(guessing.await, PATIENCE, Spell::Beside, cx);
+            if let Some((place, as_typed)) = found.await {
+                let place = into_archive(place);
+                if as_typed && let Destination::Place { location, select } = &place {
+                    // What is selected has its right name. The folder it is in was not asked.
+                    this.spell_beside(location, select.is_none(), cx);
+                }
+                return Ok(place);
             }
             let words = cx.update(|cx| {
                 ask_words(&text, base.as_ref(), cx).or_else(|| own_words(&text, base.as_ref(), cx))
@@ -476,8 +654,13 @@ fn percent_decoded(text: &str) -> Option<String> {
 }
 
 /// `c:\users\SAM` as the disk writes it: `C:\Users\sam`. The disk only gives the name of the last part, so the folders on
-/// the way are asked too. When that takes long, because they are far away, the rest stays as it was typed. Blocks.
-fn true_spelling(disk: &dyn Backend, at: &Location, entry: &Entry) -> Location {
+/// the way are asked too, with `name_of`. Those that it has no name for stay as they were typed. `last` is the name of the
+/// last part, if that is known. Blocks.
+fn true_spelling(
+    at: &Location,
+    last: Option<Name>,
+    name_of: impl Fn(&LocalPath) -> Option<Name>,
+) -> Location {
     let Location::Local(path) = at else {
         return at.clone();
     };
@@ -485,14 +668,13 @@ fn true_spelling(disk: &dyn Backend, at: &Location, entry: &Entry) -> Location {
     if path.file_name().is_none() {
         return at.clone();
     }
-    let until = Instant::now() + SPELLING;
-    let mut names = vec![entry.name.clone()];
+    let mut names = vec![
+        last.or_else(|| name_of(path))
+            .unwrap_or_else(|| path.name_or_root()),
+    ];
     let mut above = path.parent();
     while let Some(folder) = above.filter(|folder| folder.file_name().is_some()) {
-        let asked = (Instant::now() < until)
-            .then(|| disk.stat(&Location::Local(folder.clone())).ok())
-            .flatten();
-        names.push(asked.map_or_else(|| folder.name_or_root(), |entry| entry.name));
+        names.push(name_of(&folder).unwrap_or_else(|| folder.name_or_root()));
         above = folder.parent();
     }
     let root = Some(path.root());
@@ -1028,6 +1210,31 @@ struct Reading {
 }
 
 impl Listing {
+    /// A folder that the suggestions have just read, written as the disk writes its last name.
+    fn just_seen(&self, at: &Location) -> Option<Location> {
+        let Location::Local(path) = at else {
+            return None;
+        };
+        let name = self.spelling_of(path)?;
+        path.parent()?.join(&name).map(Location::Local)
+    }
+
+    /// How the disk writes the last name of a folder, if the suggestions have just read the one it is in.
+    fn spelling_of(&self, path: &LocalPath) -> Option<Name> {
+        let typed = path.file_name()?;
+        let name = typed.display().to_lowercase();
+        let folder = Location::Local(path.parent()?).folder_key();
+        let state = self.state.lock();
+        // The key of a folder on a disk goes by how it was typed, and that can differ from letter to letter.
+        let same = |key: &str| Location::from_key(key).is_some_and(|at| at.folder_key() == folder);
+        let mut kept = state.kept.iter().rev();
+        let (_, _, names) = kept.find(|(key, read, _)| read.elapsed() < FRESH && same(key))?;
+        let mut found = names.iter().filter(|found| *found.lower == *name);
+        let first = found.next()?;
+        // Linux and some folders of Windows tell `Docs` from `docs`: which one is meant, only the disk can say.
+        found.next().is_none().then(|| first.name.clone())
+    }
+
     /// The folders in a folder. The answer never comes when the server hangs, and is empty after an error.
     fn ask(self: &Arc<Self>, folder: &Location) -> oneshot::Receiver<Names> {
         let (answer, receiver) = oneshot::channel();

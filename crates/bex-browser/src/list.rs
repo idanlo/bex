@@ -21,7 +21,7 @@ use crate::{
     messages,
     mouse::LIST_TOP,
     rename::Renaming,
-    rows::{Preparing, Row},
+    rows::{self, Preparing, Row},
     shared::Shared,
     tab::{FilesTab, Slow},
 };
@@ -175,28 +175,42 @@ impl FilesTab {
     }
 
     /// Makes the texts of rows that have come into view, and asks for their icons.
-    fn prepare(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<Rc<Row>> {
+    pub(crate) fn prepare(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<Rc<Row>> {
         let shared = Shared::of(cx);
         let (services, icons) = (shared.services.clone(), shared.icons.clone());
         let show_extensions = services.settings.get().show_extensions;
         let icon_size = (metrics::ICON_SIZE * self.scale).round();
+        let network_drives = shared.places.read(cx).network_letters();
         let Some(listing) = self.shown_mut() else {
             return Vec::new();
         };
         let within = (listing.tally.as_ref()).map(|_| listing.dir.location().clone());
+        let folder = listing.dir.location().local();
+        let is_on_network =
+            folder.is_none_or(|folder| rows::is_far(folder, network_drives.as_deref()));
         let Listing { rows, snapshot, .. } = listing;
-        icons.update(cx, |icons, _| {
+        let tab = cx.entity_id();
+        let ready: Vec<Rc<Row>> = icons.update(cx, |icons, _| {
             let mut preparing = Preparing {
                 platform: &services.platform,
-                icons,
+                icons: &mut *icons,
+                network_drives: network_drives.as_deref(),
                 icon_size: f32::from(icon_size) as u32,
                 show_extensions,
                 within: within.as_ref(),
             };
             let row =
                 |item| RowCache::get(rows, snapshot, item, |item| preparing.row(item)).clone();
-            snapshot.rows(range).map(row).collect()
-        })
+            let ready: Vec<_> = snapshot.rows(range.clone()).map(row).collect();
+            // Made before the drives were known, and it turns out that they are on this computer.
+            if network_drives.is_some() && !is_on_network {
+                icons.fetch_now(&ready);
+            }
+            icons.only_for(tab, &ready);
+            ready
+        });
+        listing.fetch_icons_later(range, &ready, cx);
+        ready
     }
 
     /// Before it asks for the rows on the screen, the list asks for the first one, twice, to see how high a row is.

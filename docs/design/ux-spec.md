@@ -252,8 +252,9 @@ A drag starts after 4 px (the system drag distance) from an icon, a name, or any
 1. The tab title, address and selection in the navigation pane change on the next frame.
 2. The old list stays for up to 100 ms, because most folders are ready by then. After that it is cleared.
 3. Rows appear in blocks as they are read. The first block fills the screen. Order is final once reading ends, and before that new rows go in where they belong without moving what is under the pointer more than once a second.
-4. Icons start as the generic one for the type and are replaced when the shell answers. Row height never changes.
-5. Pressing Back at any time cancels the load.
+4. Icons start as the generic one for the type and are replaced when the shell answers. A file never shows the icon of a folder. Row height never changes. On a network drive, the icons that programs, shortcuts and the like have of their own are fetched once their rows have stayed in view for 200 ms, from the top down, and drawn several at a time.
+5. The Type column has Windows' name for a type from the first moment. Only a type that nobody has seen since Bex started says "PDF File" until Windows has answered. When another program takes over a type, open folders follow.
+6. Pressing Back at any time cancels the load.
 
 History holds 100 entries per tab. Each has its selection and scroll position. Press and hold Back or Forward for 400 ms, or right-click it, for the list.
 
@@ -272,6 +273,7 @@ Up goes to the parent folder, from a drive to This PC, from This PC to Home. Hom
 - Suggestions come from the folders below what has been typed, then from history. They never overwrite the text. Down goes into the list, Tab takes the first suggestion, and `\` continues inside it.
 - Enter goes there. Ctrl+Enter opens a new tab. Esc or clicking elsewhere restores the breadcrumb.
 - Enter closes the suggestions at once. If finding the place takes longer than 300 ms, a thin moving bar below the field says that it goes on. Esc gives up.
+- The folder opens with the path as it was typed. Capitals that the disk writes in another way are corrected in the address, the tab and the history when the disk has said so. A path with a short Windows name in it (`C:\LONGFO~1\sub`, and `%TEMP%` on some PCs) is the exception: its real names are looked up first, and the folder opens under them.
 - Spaces and quotes around the text are ignored, and `/` counts as `\` in Windows paths.
 
 | Typed | Result |

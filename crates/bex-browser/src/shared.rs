@@ -105,6 +105,10 @@ pub(crate) fn install(services: BrowserServices, cx: &mut App) {
                     cx.update(|cx| {
                         let icons = Shared::of(cx).icons.clone();
                         icons.update(cx, |icons, cx| icons.clear(cx));
+                        Shared::of(cx).services.dirs.type_names().forget();
+                        for tab in Shared::tabs(cx) {
+                            tab.update(cx, |tab, cx| tab.name_types_again(cx));
+                        }
                         settings_changed(cx); // the rows hold on to their icons
                     });
                 }
@@ -112,6 +116,14 @@ pub(crate) fn install(services: BrowserServices, cx: &mut App) {
             .detach(),
         Err(error) => log::debug!("new programs go unnoticed: {error}"),
     }
+    bex_workbench::on_spelling(
+        |spelling, cx| {
+            for tab in Shared::tabs(cx) {
+                tab.update(cx, |tab, cx| tab.respell(spelling, cx));
+            }
+        },
+        cx,
+    );
     cx.spawn(async move |cx| {
         // Nobody needs these for the first list, so they don't compete with it.
         cx.background_executor().timer(AFTER_START).await;
