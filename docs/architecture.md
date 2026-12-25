@@ -370,7 +370,7 @@ every other task of the window until the drag ends (measured: 0 timer ticks in 2
 | `bex-shell`, `bex-shell-far`, two `bex-thumbs`, two `bex-thumbs-far` | Platform, COM single-threaded apartments: icons, type names, thumbnails | From first use, asleep between requests |
 | `bex-watchdog` | Platform: replaces a thread of the line above, or gives up a menu, that a call holds too long | While something is asked |
 | `bex-menu`, `bex-open` | Platform: one per native menu, and per file opened or shown in Properties | For the request |
-| `bex-fileop-*` | Copies, moves, deletes and archives: a few workers per operation (up to 8 for small files and 2 for large ones on a disk of this PC, 16 and 1 on a network drive, where each gets files from another folder and at most 4 add files to the same one: `turns.rs`), `-read` and `-write` beside a large file, `-shell` for the Recycle Bin | For the operation |
+| `bex-fileop-*` | Copies, moves, deletes and archives: a few workers per operation (up to 8 for small files and 2 for large ones on a disk of this PC, 16 and 1 on a network drive, where each gets files from another folder and at most 5 add files to the same one: `turns.rs`), `-read` and `-write` beside a large file, `-shell` for the Recycle Bin | For the operation |
 | Two `bex-preview`, `bex-prefetch` | Preview pipeline, one-job mailboxes: a new request replaces the waiting one | End 30 s after the last preview |
 | `bex-preview-time` | Preview pipeline: "after 80 ms of rest", spinners, tidying up | While a moment is waited for |
 | `bex-pdf` | One per open PDF: its fonts and glyphs can't change threads. At most two may be busy with a page nobody wants any more | Ends 5 s after its last page |

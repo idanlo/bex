@@ -71,10 +71,10 @@ impl Lanes {
         small: 16,
         large: 1,
     };
-    /// So many of the threads for small files may add to the same folder of a server. That is as many as there were
-    /// before there were sixteen, and in one folder more are no faster. Why they must not be more: see
-    /// [`turns`](crate::turns).
-    pub(crate) const ADD_TO_ONE_FOLDER: usize = 4;
+    /// So many threads may add small files to the same folder of a server. That is as many as there were before there
+    /// were sixteen: four, and the first thread helped them. In one folder more are no faster, and with four it took two
+    /// hundredths longer. Why they must not be more: see [`turns`](crate::turns).
+    pub(crate) const ADD_TO_ONE_FOLDER: usize = 5;
 }
 
 /// A piece of work for one thread.

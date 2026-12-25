@@ -114,7 +114,7 @@ fn few_add_to_the_same_folder() {
             let files = lab.below(r"D:\out");
             assert_eq!(files.iter().filter(|n| n.ends_with(".txt")).count(), 100);
             let (small, ..) = lab.crowd.most();
-            assert!((2..=4).contains(&small), "{what}, {fails_first}: {small}");
+            assert!((2..=5).contains(&small), "{what}, {fails_first}: {small}");
         }
     }
 }
