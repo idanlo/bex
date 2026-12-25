@@ -515,14 +515,17 @@ impl FilesTab {
         cx.notify();
     }
 
-    /// Follows how long a search takes, as [`load`](Self::load) does for a folder.
+    /// Follows how long a search takes, as [`load`](Self::load) does for a folder. Rows from before the last letter that
+    /// have the new text too stay longer: until something new is found, or the search is over.
     pub(crate) fn follow_search(&mut self, cx: &mut Context<Self>) {
         self.slow = Slow::No;
         self.slowly = Some(cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             executor.timer(OLD_LIST).await;
             this.update(cx, |tab, cx| {
-                tab.drop_old(cx);
+                if !tab.old_results_fit() {
+                    tab.drop_old(cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -868,6 +871,9 @@ impl FilesTab {
         match &self.listing {
             Some(listing) if !listing.is_finished() => {
                 listing.dir.stop();
+                if let Some(search) = &mut self.results {
+                    search.stop();
+                }
                 self.drop_old(cx);
                 true
             }

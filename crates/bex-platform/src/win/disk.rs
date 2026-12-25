@@ -618,6 +618,16 @@ impl Backend for LocalBackend {
         cancel: &Cancel,
         sink: &mut dyn FnMut(Vec<Entry>) -> ControlFlow<()>,
     ) -> Result<()> {
+        self.list_with(at, &mut Vec::new(), cancel, sink)
+    }
+
+    fn list_with(
+        &self,
+        at: &Location,
+        buffer: &mut Vec<u64>,
+        cancel: &Cancel,
+        sink: &mut dyn FnMut(Vec<Entry>) -> ControlFlow<()>,
+    ) -> Result<()> {
         let folder = path(at)?;
         cancel.check()?;
         if let (true, Some(server)) = (folder.is_server(), folder.server()) {
@@ -625,7 +635,7 @@ impl Backend for LocalBackend {
             let _ = sink(shares);
             return Ok(());
         }
-        self.read_folder(at, &mut Vec::new(), cancel, &mut |_, bytes, class| {
+        self.read_folder(at, buffer, cancel, &mut |_, bytes, class| {
             let entries = listing::read(bytes, class);
             if entries.is_empty() {
                 return ControlFlow::Continue(());

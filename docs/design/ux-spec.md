@@ -298,6 +298,10 @@ Up goes to the parent folder, from a drive to This PC, from This PC to Home. Hom
 Placeholder: "Search Downloads". In S3 it is "Filter by prefix", in a terminal "Find in terminal", in settings "Find a setting".
 
 - Results start with the first letter, without pressing Enter. Matches in this folder come first, in the same frame. Matches in subfolders follow as they are found.
+- On a disk the folders below are read at once. On a network location Bex waits 150 ms first, once per search and not again at every letter.
+- **While letters are typed the list isn't emptied, and it never keeps rows that don't have the new text.** Of the rows that were there, those with the new text stay until the first new result is there or the search is over. If none of them has it, what was there stays for a tenth of a second at most, and after that "Searching “names”…" stands in the middle until something is found.
+- Rows that only stay are there to be read, because they may be out of date. A click, a double click, the menu, a drag, Enter and Delete do nothing with them, nothing is selected, and the status bar doesn't count them. Down or Enter from the box waits for the first real result.
+- The names that were read are kept while the search is open, so that the next letter needs no new reading: at most 96 MB of them, about a million items, and for a minute after the last letter. Beyond that size the rest is read again for every word, and nothing is missing. When the last reading is more than a second old, the next letter shows what is known at once, "searching…" stands in the status bar, and what was made, changed, renamed or deleted since by anybody is put right by the time that goes away. After a change by Bex itself, everything is read again.
 - Matching is on names: every word must be in the name, in any order. `*` and `?` work as usual. `.pdf` finds an extension.
 - Results replace the list, in Details, with Name, Folder, Date modified, Type and Size. Matches are highlighted. Sort is by relevance (starts with, then contains) until a header is clicked.
 - The status bar says "214 results", and while running "214 results, searching…".
@@ -1025,6 +1029,7 @@ Messages sit in the middle of the list, 14 / 20: one sentence in primary text, a
 | Loading over 5 seconds | "Still waiting for \\files01…" | Stop |
 | Empty folder | "This folder is empty." | |
 | Only hidden items | "This folder has 3 hidden items." | Show hidden items |
+| Searching, and nothing found so far | "Searching “names”…", from the moment the earlier rows have gone. After 5 seconds "Still searching “names”…" | Stop, after 5 seconds |
 | No search results | "No items match “rackk”." | Search this PC |
 | Filter hides everything | "No files over 1 GB." | Show all files |
 | Folder is gone | "“invoices-2026” isn't here any more. It may have been moved, renamed or deleted." | Go to Downloads, Try again |
