@@ -20,6 +20,7 @@ use super::*;
 struct Prompting {
     disk: Arc<dyn FastOps>,
     prompts: Arc<AtomicUsize>,
+    is_server: bool,
 }
 
 fn set_mode(folder: &Path, mode: u32) {
@@ -27,6 +28,10 @@ fn set_mode(folder: &Path, mode: u32) {
 }
 
 impl FastOps for Prompting {
+    fn is_on_server(&self, _: &LocalPath) -> bool {
+        self.is_server
+    }
+
     fn rename(&self, from: &LocalPath, to: &LocalPath, replace: bool) -> Result<()> {
         self.disk.rename(from, to, replace)
     }
@@ -68,11 +73,16 @@ const FILES: [&str; 3] = ["in/a.txt", "in/b.txt", "in/c.txt"];
 
 /// Three files, and a folder that takes none.
 fn locked(cx: &mut TestAppContext) -> (Fixture, Arc<AtomicUsize>) {
+    locked_on(cx, false)
+}
+
+fn locked_on(cx: &mut TestAppContext, is_server: bool) -> (Fixture, Arc<AtomicUsize>) {
     let prompts = Arc::<AtomicUsize>::default();
     let fixture = Fixture::with(cx, |services| {
         services.fast_ops = Arc::new(Prompting {
             disk: services.fast_ops.clone(),
             prompts: prompts.clone(),
+            is_server,
         });
     });
     for file in FILES {
@@ -101,6 +111,22 @@ fn one_question_for_one_folder(cx: &mut TestAppContext) {
     assert!(!fixture.shown("dialog.problems"));
     assert_eq!(fixture.notice().as_deref(), Some("Copied 3 items"));
     set_mode(&fixture.path("locked"), 0o755);
+}
+
+/// No administrator of this PC can help on a server. "Try again" is for somebody who has got the permission meanwhile.
+#[gpui::test]
+fn a_server_is_not_asked_for_an_administrator(cx: &mut TestAppContext) {
+    let (mut fixture, prompts) = locked_on(cx, true);
+    fixture.copy(&FILES, "locked");
+    assert!(fixture.shown("problems.row:0") && !fixture.shown("problems.row:1"));
+    fixture.click("dialog.primary");
+    fixture.work();
+    assert_eq!((copied(&fixture), prompts.load(Ordering::Relaxed)), (0, 0));
+    assert!(fixture.shown("dialog.problems"), "it is still refused");
+    set_mode(&fixture.path("locked"), 0o755);
+    fixture.click("dialog.primary");
+    fixture.work();
+    assert_eq!((copied(&fixture), prompts.load(Ordering::Relaxed)), (3, 0));
 }
 
 #[gpui::test]

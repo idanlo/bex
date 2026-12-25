@@ -13,6 +13,7 @@ use ruzstd::decoding::{
 
 use crate::{
     error::damaged,
+    names::safe_name,
     source::{Section, read_exact_at},
 };
 
@@ -147,21 +148,27 @@ fn is_tar_header(block: &[u8]) -> bool {
     header.cksum().is_ok_and(|stored| stored == sum)
 }
 
-/// The name of an archive without the extensions of its format: `logs` for `logs.tar.gz`, `data.json` for
-/// `data.json.gz`. The name itself if nothing is left.
-pub(crate) fn stem(name: &str, format: Format) -> &str {
-    let without = |name: &'_ str| -> usize {
-        let extension = NameRef::new(name).extension().len();
-        name.len() - if extension == 0 { 0 } else { extension + 1 }
-    };
-    let mut stem = &name[..without(name)];
-    if format == Format::Tar(None) || matches!(format, Format::Tar(Some(_))) {
-        let inner = &stem[..without(stem)];
-        if stem[inner.len()..].eq_ignore_ascii_case(".tar") {
-            stem = inner;
-        }
+/// The name of the folder that an archive is extracted to, in the menu and on the disk: `logs` for `logs.zip`, and for
+/// `logs.tar.gz` and `logs.tgz` too.
+///
+/// It goes by the name alone, so that nobody has to open the archive to say it. Quick.
+pub fn folder_name(archive: &str) -> String {
+    let one = stem(archive);
+    let packed = [".gz", ".bz2", ".xz", ".zst"]
+        .iter()
+        .any(|end| archive[one.len()..].eq_ignore_ascii_case(end));
+    let inner = stem(one);
+    let is_tar = packed && one[inner.len()..].eq_ignore_ascii_case(".tar");
+    safe_name(if is_tar { inner } else { one }).into_owned()
+}
+
+/// A name without its last extension: `data.json` for `data.json.gz`. The name itself if nothing is left.
+pub(crate) fn stem(name: &str) -> &str {
+    match NameRef::new(name).extension().len() {
+        0 => name,
+        extension if extension + 1 == name.len() => name,
+        extension => &name[..name.len() - extension - 1],
     }
-    if stem.is_empty() { name } else { stem }
 }
 
 /// More than this for one decoder is refused. Honest archives stay far below, and a few bytes in a hostile one can
@@ -364,20 +371,33 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn stems() {
-        let gz = Format::Tar(Some(Codec::Gzip));
-        for (name, format, expected) in [
-            ("a.zip", Format::Zip, "a"),
-            ("route-engine-2.1.tar.gz", gz, "route-engine-2.1"),
-            ("x.TAR", Format::Tar(None), "x"),
-            ("x.tgz", gz, "x"),
-            ("report.2026.zip", Format::Zip, "report.2026"),
-            ("data.json.gz", Format::Single(Codec::Gzip), "data.json"),
-            ("a.tar.zip", Format::Zip, "a.tar"),
-            ("noextension", Format::Zip, "noextension"),
-            (".zip", Format::Zip, ".zip"),
+    fn folder_names() {
+        for (name, expected) in [
+            ("t70.zip", "t70"),
+            ("t70.7z", "t70"),
+            ("t70.tar", "t70"),
+            ("t70.tar.gz", "t70"),
+            ("t70.tgz", "t70"),
+            ("t70.tar.bz2", "t70"),
+            ("t70.tbz2", "t70"),
+            ("t70.tar.xz", "t70"),
+            ("t70.txz", "t70"),
+            ("t70.tar.zst", "t70"),
+            ("t70.tzst", "t70"),
+            ("T70.TAR.GZ", "T70"),
+            ("route-engine-2.1.tar.gz", "route-engine-2.1"),
+            ("report.2026.zip", "report.2026"),
+            ("data.json.gz", "data.json"),
+            // Only a packed tar has two extensions.
+            ("a.tar.zip", "a.tar"),
+            ("tar.gz", "tar"),
+            ("star.gz", "star"),
+            ("noextension", "noextension"),
+            (".zip", ".zip"),
+            (".tar.gz", ".tar"),
+            ("con.tar.gz", "_con"),
         ] {
-            assert_eq!(stem(name, format), expected, "{name}");
+            assert_eq!(folder_name(name), expected, "{name}");
         }
     }
 }

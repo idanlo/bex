@@ -11,7 +11,9 @@ use bex_ui::{
     ActiveTheme as _, ControlExt as _, Elevation, Icon, IconButton, IconName, Label, ProgressBar,
     Scrollbar, TooltipExt as _, TooltipPlacement, TypeExt as _, metrics, motion,
 };
-use bex_workbench::{OverlayId, OverlayOptions, OverlayStack, Placement, actions, show_overlay};
+use bex_workbench::{
+    OverlayId, OverlayOptions, OverlayStack, Placement, Workbench, actions, show_overlay,
+};
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, DismissEvent, Entity, EventEmitter,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
@@ -139,7 +141,11 @@ impl Flyout {
             Phase::Finished if row.has_problems() => {
                 Icon::new(IconName::Warning).color(colors.system_fill_color_caution)
             }
-            Phase::Finished if !row.outcome.as_ref().is_some_and(text::nothing_done) => {
+            Phase::Finished
+                if !(row.outcome.as_ref()).is_some_and(|outcome| {
+                    text::nothing_done(outcome) || text::only_going(outcome)
+                }) =>
+            {
                 Icon::new(IconName::Done)
             }
             _ => Icon::new(kind_icon(row.about.kind)),
@@ -450,13 +456,16 @@ impl Render for Flyout {
             ),
         };
 
+        // The card of the first start has buttons where the flyout would be.
+        let offer =
+            Workbench::of(window, cx).map_or(px(0.), |workbench| workbench.read(cx).offer_height());
         let viewport = window.viewport_size();
         let width = WIDTH.min(viewport.width - metrics::SPACE_M * 2.);
         div()
             .absolute()
             .left(viewport.width - width - metrics::SPACE_M)
             // Its bottom edge is measured from the rectangle in the corner of the window at which it hangs.
-            .bottom(theme.sizes.statusbar_height + metrics::SPACE_S - viewport.height)
+            .bottom(theme.sizes.statusbar_height + offer + metrics::SPACE_S - viewport.height)
             .w(width)
             .child(surface)
     }

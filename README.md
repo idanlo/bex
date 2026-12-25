@@ -21,7 +21,8 @@ checksums, and there is a short [website](https://idanlo.github.io/bex/).
 1. Download `bex.exe` and copy it to any folder on the PC. If Edge holds the download back, see
    [Getting it](#getting-it).
 2. Double-click it. It opens on Home, with your drives and pinned folders.
-3. Use it like File Explorer. Then try **Space** on a file for a quick look, and **Ctrl+\`** for a terminal in the
+3. A card at the bottom of the window offers to open Bex with Win+E. Nothing changes unless you say yes.
+4. Use it like File Explorer. Then try **Space** on a file for a quick look, and **Ctrl+\`** for a terminal in the
    folder you are in.
 
 ## How fast it is
@@ -47,9 +48,13 @@ The rest was measured for Bex alone, on the same day:
 | Processor time with the window open and nobody touching it | 141 ms in 10 minutes |
 
 These come from ARM64 release builds of that day, made before version 0.1.2, in virtual machines (4 cores, 6 GB) on a
-Mac that was busy with other work. Where no preview is named, the preview pane was closed. **Bex has not been measured on an Intel PC yet.** Not everything is faster: archives
-with thousands of small files take as long to extract as in File Explorer. How the measuring is done is in
-[docs/testing/baseline.md](docs/testing/baseline.md).
+Mac that was busy with other work. Where no preview is named, the preview pane was closed. **Bex
+has not been measured on an Intel PC yet.** Not everything is faster: archives with thousands of small files take as long
+to extract as in File Explorer.
+
+Up to version 0.1.4 Bex was not at rest in two cases: while a copy waited for your answer it used about 7% of a processor
+core, and after a Storage tab had been opened it woke up a few times a second until you closed Bex. Version 0.1.5 does
+neither. How the measuring is done is in [docs/testing/baseline.md](docs/testing/baseline.md).
 
 ## What you can do with it
 
@@ -58,6 +63,12 @@ with thousands of small files take as long to extract as in File Explorer. How t
 Tabs work as in a browser: Ctrl+T opens one, Ctrl+Shift+T brings back the one you closed, and you can drag them into
 another order. They sit along the top or down the side. When you start Bex again, the tabs that were open when you
 closed it are back.
+
+Win+E can open Bex instead of File Explorer. Bex asks about that once, on a card at the bottom of the window: "Open Bex
+with Win+E" or "Not now". It is for you only, and you can undo it on the card or later under Settings, Startup. On a
+company PC, ask IT first: security software may report the change. If Bex runs from a zip, a network drive or a USB
+stick, the card asks you to copy `bex.exe` to a folder on the PC first. If the copy of Bex that Win+E opens is gone, the
+card says so.
 
 The rest is where File Explorer has it: the address bar with its path, the search box, Home, pinned folders and drives
 on the left, and Windows' own menu behind "Show more options".
@@ -87,7 +98,8 @@ three seconds after you last looked through the preview. Until then it can keep 
 - **Web pages,** as a page. Scripts do not run and nothing is loaded from the network.
 - **Archives,** as a tree of what is inside. On a network drive one click on a large `.tar.gz`, `.tar.xz`, `.tar.bz2` or
   `.tar.zst` reads 16 MB at most: the preview shows the files found so far and says, for example, "More than 836 files".
-  Open or extract the archive to get everything in it.
+  Open or extract the archive to get everything in it. A plain `.tar` in S3 is read in the same way: usually far less
+  than 16 MB for each click, and never more.
 
 ![Quick Look over a folder: a slide titled Revenue with a bar chart of three quarters in three years, and a strip with small pictures of the first seven slides on its left.](docs/screenshots/quick-look.png)
 *Quick Look on a slide deck. Space opens it, Space closes it.*
@@ -183,6 +195,10 @@ could delete every file of a shared folder (the release notes say how).
 Everything Bex needs is inside `bex.exe` or already part of Windows, and it writes nothing next to itself. It also
 starts from a network share or from a folder where you have no write permission.
 
+Keep `bex.exe` in a folder with a short path, such as `C:\Tools`. From a path of 260 characters or more Bex mostly can't
+open its window. It then says so in a message. There is a message with the reason, too, when something else is in the
+way, such as the graphics driver.
+
 **The very first start can take 5 to 12 seconds with nothing on the screen,** above all on a PC without internet. Windows
 holds up a program file that it has never seen, most likely to check it for viruses. Wait, and do not click again. Later
 starts are much quicker.
@@ -222,7 +238,8 @@ We tried this on Windows 11 only, outside a company domain. The details, and a m
 
 **Where it keeps things.** Settings, open tabs, pinned folders and the log are in `%LOCALAPPDATA%\Bex`.
 
-**Removing it.** If you turned on "Open Bex with Win+E" (Settings, Startup), turn it off first, or Win+E stops working.
+**Removing it.** If you turned on "Open Bex with Win+E", on the card at the first start or in Settings, Startup, turn it
+off there first, or Win+E stops working.
 Then close Bex, and delete `bex.exe` and these:
 
 - the folder `%LOCALAPPDATA%\Bex`
@@ -309,7 +326,7 @@ The full list is in [the UX spec, section 2](docs/design/ux-spec.md#2-keyboard).
 
 ## Known problems
 
-These are known in version 0.1.4, from our own testing in virtual machines with Windows 11. The `README.txt` in the
+These are known in version 0.1.5, from our own testing in virtual machines with Windows 11. The `README.txt` in the
 release's zip has them too. If you meet another one, [tell us](https://github.com/idanlo/bex/issues). That page is
 public: take server names and addresses out of what you paste there.
 
@@ -325,8 +342,9 @@ These can cost you a file or a change:
   file.
 - **If somebody saves a file while Bex is replacing it with a very large one,** that change can be lost. Bex looks at
   the file right before the copy starts, and not again when it ends. This too we read in the code and did not try.
-- **If the PC loses power, or Bex is ended by force,** while it copies many small files, some of the copies can be empty
-  although their names look right. The originals are not touched. Copy them again.
+- **If the PC loses power** while Bex copies many small files, some of the copies can be empty or unreadable although
+  their names look right. The next start of Bex removes those it can be sure about; we did not try this with a real
+  power cut. The originals are not touched. Copy them again.
 - **A file that you open from S3 is a read-only copy,** and Bex says so. What you change does not go back to S3.
   Download the file, change it, and upload it again.
 - **A network drive has no Recycle Bin,** and neither has a drive letter made with `subst`. Delete there is for good,
@@ -338,26 +356,41 @@ These are only in the way:
   test program showed that the imitation makes the mistake, so a real Intel PC should not have it. If you see it, turn
   the preview pane off with Alt+P and tell us.
 - **If Bex is ended by force** (Task Manager, or the PC is switched off) while it copies, moves, extracts or compresses,
-  a few unfinished items can stay behind: files whose names end in `.bex-partial`, and hidden files or folders of that
-  kind after extracting or compressing. Your originals, and the files that were to be replaced, are not damaged. Run the
-  copy again and choose Replace. What ends in `.bex-partial` can be deleted once no Bex on any PC is copying into that
-  folder. Bex 0.1.2 did the same.
+  unfinished items can stay behind: files whose names end in `.bex-partial`, hidden folders of that kind, and some empty
+  files under their normal names. The next start of Bex on that PC, by the same person, removes them. For that it
+  contacts the shares it was writing to, for up to 30 days if they do not answer. It only removes what it wrote down
+  itself and nobody has changed since. When it is not sure, for example on a USB stick with FAT or exFAT, on a server
+  whose clock is wrong, or when another program has the file open, the item stays. So do items that older versions left.
+  You can delete those yourself once no Bex on any PC is copying into that folder. Your originals, and the files that
+  were to be replaced, are not damaged; run the copy again and choose Replace.
+  One rare kind can stay too: a copy of the right size with only zeros in it, if the file was saved in the last seconds
+  before it was copied and the copy goes to a disk or server that keeps only rough dates (FAT, exFAT, some network
+  storage). If a copy that was interrupted does not open, copy it again.
+- **While an archive is being extracted,** leave the hidden folder whose name ends in `.bex-partial` alone. A new file
+  that you save in there can be deleted if the extraction is cancelled or fails.
 - **If a pinned folder is on a server that hangs,** the other pins of File Explorer may be missing in Bex too. F5 on
   Home asks again.
 - **Deleting in a folder that only an administrator may change** offers "Continue as administrator". Look whether the
   files are really gone. On a drive whose Recycle Bin was never used it ends with an error, and the files stay.
 - **In Storage, with a filter on,** deleting a folder on a network drive asks twice.
-- **A file on a network drive that another program has open** can't be replaced until that program closes it. Bex says so
-  and offers "Try again". If you delete such a file, Bex says the same, but the server has marked the file by then: it
-  goes away once the other program closes it, also if you chose "Skip".
-- **A folder on a network drive where you may add files but not change or delete them** (a hand-in folder) takes only
-  files under 1 MB from Bex. For a larger one Bex asks for an administrator, which does not help there, and a file whose
-  name ends in `.bex-partial` stays in the folder; only somebody with more rights can delete it. Use File Explorer for
-  such folders. We found this while testing 0.1.4; versions 0.1.2 and 0.1.3 have the same code.
+- **On a network drive or a FAT disk, Bex does not replace or delete a file that another program has open.** It says that
+  the file is in use. If you choose "Skip", the file stays as it is, also after the other program closes it. "Try again"
+  deletes it once it is closed. This also goes for a file with several names (hard links) that is open under any of them.
+  A few programs hold a file in a way that can't be seen beforehand. Bex then deletes it, it goes when that program closes
+  it, and Bex says so: "will be deleted when it is closed". So does an empty folder that somebody is looking at.
+- **A folder on a network drive where you may add files but not change or delete them** (a hand-in folder) takes files of
+  any size from Bex. Extracting or compressing an archive into such a folder still fails, there and on the PC's own
+  disks, and leaves an unfinished item that you can't delete: do it in another folder and copy the result. New files and
+  folders there keep their first name, and Undo can't take a copy back.
+  If such a folder on a server gives you even less (the right "Synchronize" is missing), files from 1 MB on are copied
+  twice, and files that carry a mark of the web (downloads, mail attachments) are refused, by Windows' own copy command
+  too.
 - **The list of a large `.tar.gz`** (or `.tar.xz`, `.tar.bz2`, `.tar.zst`) in the preview pane can end early on a network
-  drive, also for one of a few megabytes if it takes longer than a second. It then says "More than … files".
-- **If somebody replaces an archive while you look at a text or table inside it,** the preview can show old and new
-  lines together without saying so. Nothing on the disk is wrong. Press F5 in that tab.
+  drive: after 16 MB or one second, and after five seconds if the file itself has 16 MB or less. In S3 the limit is 16 MB
+  or five seconds, also for a plain `.tar`. It then says "More than … files".
+- **If somebody replaces an archive while a tab is inside it,** the new content shows when you come back to the tab or
+  press F5, not at once. A text or table that you are looking at just then can show old and new lines together without
+  saying so. Nothing on the disk is wrong.
 - **Replacing thousands of small files on a network drive** is slow: 15,000 took more than a minute in our test.
 - **Files cut in another program** turn pale in Bex a third of a second later than before. If that program hangs, they
   do not turn pale at all. Pasting works.
@@ -384,6 +417,9 @@ These are only in the way:
   The file stays as it is and your old tabs come back at the next start, but the tabs of that one run are not kept. If the
   file was damaged, Bex keeps it aside and saves your tabs as soon as the other program lets go; the same goes for the
   settings.
+- **If you rename a folder that is open in another tab,** that tab keeps the old address and the old list, and files do not
+  open from there. Go to the folder again under its new name.
+- **A `.zst` file that was put together from several parts** shows only its first part in the preview, without saying so.
 - **With more than 5,000 items selected, or with a folder among them,** the preview pane shows no total size. The status
   bar has the size of the files.
 - **After you change "Refuse" in Settings back to another choice,** S3 tabs that show the page about it stay as they
@@ -409,7 +445,7 @@ Bex is young. These parts do not exist yet:
 - **Dragging files from S3 to other programs.** Use Download. An upload that loses the server for more than about a
   minute and a half starts again from the beginning.
 - **A signature** on `bex.exe`, so that Windows does not ask, and **an installer** for those who want one.
-- **Experience on real hardware.** Earlier versions run on a few PCs, some of them with Windows 10. Version 0.1.4 itself
+- **Experience on real hardware.** Earlier versions run on a few PCs, some of them with Windows 10. Version 0.1.5 itself
   was tried only in virtual machines with Windows 11 that imitate an Intel processor, with network drives only from
   shares on the same machine, and with S3 only on small test servers. Try it on copies before you trust it with the only
   version of something.

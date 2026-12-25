@@ -65,6 +65,7 @@ fn ask_problem(
         ProblemKind::InUse => "File in use",
         ProblemKind::DiskFull => "Not enough space",
         ProblemKind::ConnectionLost => "Connection lost",
+        ProblemKind::BeingDeleted => "Item is being deleted",
         ProblemKind::SourceGone => "Item not found",
         ProblemKind::ReadOnly => "Read-only file",
         _ => "Something went wrong",
@@ -77,7 +78,7 @@ fn ask_problem(
         ),
         ProblemKind::ReadOnly => ("Change it anyway", Answer::ChangeAnyway),
         ProblemKind::LosesData => ("Move it anyway", Answer::GoOn),
-        ProblemKind::FolderAndFile => ("Keep both", Answer::KeepBoth),
+        ProblemKind::FolderAndFile | ProblemKind::MayNotReplace => ("Keep both", Answer::KeepBoth),
         ProblemKind::ConnectionLost => ("Resume", Answer::TryAgain),
         // Trying again can't help with these.
         ProblemKind::SourceGone
@@ -86,6 +87,8 @@ fn ask_problem(
         | ProblemKind::IntoItself
         | ProblemKind::WholeDrive
         | ProblemKind::Link => ("Skip", Answer::Skip),
+        ProblemKind::BeingDeleted if problem.goes_later => ("OK", Answer::Skip),
+        ProblemKind::BeingDeleted if !problem.target_is_going() => ("Skip", Answer::Skip),
         _ => ("Try again", Answer::TryAgain),
     };
     let can_skip = answer != Answer::Skip

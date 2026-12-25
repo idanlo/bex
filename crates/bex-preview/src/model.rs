@@ -22,6 +22,17 @@ use bex_core::entry::Time;
 use crate::api::{Bitmap, Cancel, Fail};
 pub use crate::columns::{Column, Word, columns, is_number};
 
+/// Why a text ends before its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cut {
+    /// It is long, and this is its first part. All of these lines are whole.
+    AfterLine,
+    /// It is long, and this is its first part. The last of these lines goes on.
+    InLine,
+    /// Reading failed on the way. This is what came before; the last line may go on.
+    Unreadable,
+}
+
 /// Text shown line by line: plain text, code, logs, and bytes as hex.
 pub trait TextDoc: Send + Sync {
     /// Lines found so far, and whether the whole file has been indexed. Quick. Grows while indexing goes on.
@@ -53,6 +64,11 @@ pub trait TextDoc: Send + Sync {
     /// where there is no choice, as in the hex view. Quick; the first lines have to be fetched again.
     fn reopen_as(&self, encoding: &str) -> Option<Arc<dyn TextDoc>> {
         let _ = encoding;
+        None
+    }
+
+    /// Whether the text goes on after these lines, and the rest can't be had. Say so. Quick.
+    fn cut(&self) -> Option<Cut> {
         None
     }
 
@@ -408,6 +424,8 @@ pub struct TreeNode {
     pub folder: bool,
     /// Its size; for a folder, of everything in it.
     pub size: u64,
+    /// The archive doesn't say how large it is, and `size` is 0. Don't show that one.
+    pub size_unknown: bool,
     /// The size as stored, where the archive says.
     pub packed: Option<u64>,
     /// When it was last changed, or [`Time::UNKNOWN`].
@@ -451,10 +469,30 @@ pub enum CardReason {
     TookTooLong,
     /// A safety rule refused: the rule's name.
     Blocked(Arc<str>),
-    /// Reading failed: the system's message.
-    ReadFailed(Arc<str>),
+    /// Reading failed.
+    ReadFailed(Unreadable),
     /// The file has no content: 0 bytes.
     Empty,
+}
+
+/// Why a file can't be read, as far as it helps a person. There is no text in it: what the system and the backends say goes
+/// to the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Unreadable {
+    /// It isn't there any more, or not in this version.
+    Gone,
+    /// This person may not read it.
+    NoPermission,
+    /// Another program has it open and doesn't share it.
+    InUse,
+    /// The server or the drive doesn't answer.
+    OutOfReach,
+    /// The archive around it wants a password. The list asks for it, not the preview.
+    LockedArchive,
+    /// It is in cold storage and has to be restored first.
+    Archived,
+    /// Anything else.
+    Other,
 }
 
 /// Something a card offers. The UI shows a button and asks the pipeline again with the matching option.

@@ -733,6 +733,65 @@ fn what_the_administrator_is_needed_for() {
     assert_eq!(there, at(r"C:\out"));
 }
 
+/// Nobody on this PC can allow anything on a server, so nobody is asked for an administrator there.
+#[test]
+fn what_a_server_refuses() {
+    let denied = ErrorKind::AccessDenied;
+    let ask = |request: Request, lock: &str| {
+        let lab = Lab::new(true);
+        lab.file(r"C:\in\a.txt", "x");
+        lab.file(r"\\files\team\out\old.txt", "x");
+        lab.disk.refuse(&at(lock), Some(denied));
+        let job = lab.engine.start(request);
+        let problem = problem(&lab.asks(&job)[0]).clone();
+        assert_eq!(problem.kind, ProblemKind::NoPermission);
+        (problem.can_elevate, problem.on_server, problem.error)
+    };
+    let out = r"\\files\team\out";
+    let copy = Request::copy([at(r"C:\in\a.txt")], at(out));
+    let (can_elevate, on_server, error) = ask(copy, r"\\files\team\out\a.txt");
+    assert_eq!((can_elevate, on_server), (false, true));
+    assert_eq!(error.location(), Some(&at(out)));
+    let new = Request::new_folder(at(out), "New".into());
+    let (can_elevate, on_server, _) = ask(new, r"\\files\team\out\New");
+    assert_eq!((can_elevate, on_server), (false, true));
+}
+
+/// A folder on a server that only takes files: what is there can't be replaced, but another one can go beside it.
+#[test]
+fn a_server_that_lets_nothing_be_replaced() {
+    let lab = Lab::new(true);
+    let there = |name: &str| at(&format!(r"{ONLY_TAKES}\{name}"));
+    lab.dated(r"C:\in\a.txt", "new", 20);
+    lab.dated(&there("a.txt").to_string(), "old", 10);
+    let request = Request::copy([at(r"C:\in\a.txt")], at(ONLY_TAKES));
+    let job = lab.engine.start(request.on_conflict(OnConflict::Replace));
+    let questions = lab.asks(&job);
+    let problem = problem(&questions[0]);
+    assert_eq!(problem.kind, ProblemKind::MayNotReplace);
+    assert!(!problem.can_elevate);
+    assert_eq!(problem.error.location(), Some(&there("a.txt")));
+    assert!(job.answer(questions[0].id, Answer::KeepBoth));
+    assert_eq!(lab.ends(&job).items, 1);
+    assert_eq!(lab.text(&there("a.txt").to_string()).unwrap(), "old");
+    assert_eq!(lab.text(&there("a (2).txt").to_string()).unwrap(), "new");
+}
+
+/// A folder on a server that takes nothing: "Keep both" couldn't work there either.
+#[test]
+fn a_server_that_takes_nothing() {
+    let lab = Lab::new(true);
+    lab.dated(r"C:\in\a.txt", "new", 20);
+    lab.dated(&format!(r"{ONLY_SHOWS}\a.txt"), "old", 10);
+    let request = Request::copy([at(r"C:\in\a.txt")], at(ONLY_SHOWS));
+    let job = lab.engine.start(request.on_conflict(OnConflict::Replace));
+    let questions = lab.asks(&job);
+    let problem = problem(&questions[0]);
+    assert_eq!(problem.kind, ProblemKind::NoPermission);
+    assert!(problem.on_server && !problem.can_elevate);
+    assert_eq!(problem.error.location(), Some(&at(ONLY_SHOWS)));
+}
+
 /// Windows can't be asked to go on in the middle of a folder, so that must not be offered.
 #[test]
 fn a_folder_that_cannot_be_read() {

@@ -218,7 +218,7 @@ impl Focusable for PreviewPane {
 
 impl PreviewView for PreviewPane {
     fn name(&self, cx: &App) -> SharedString {
-        match self.previews.read(cx).item() {
+        match self.previews.read(cx).item_in(Place::Pane) {
             Some(item) => format!("Preview of {}", item.entry.name.display()).into(),
             None => "Preview".into(),
         }
@@ -230,7 +230,7 @@ impl Render for PreviewPane {
         let theme = cx.theme();
         let format = Previews::environment(cx).services.format.clone();
         let previews = self.previews.read(cx);
-        let entry = previews.item().map(|item| item.entry.clone());
+        let entry = previews.item_in(Place::Pane).map(|item| item.entry.clone());
         let mut rows: Vec<Row> = Vec::new();
         let name: SharedString =
             match previews.subject() {

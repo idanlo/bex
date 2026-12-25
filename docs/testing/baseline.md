@@ -22,8 +22,40 @@ an Intel PC.
 **The 0.0 ms were too short a look.** Windows counts processor time in steps of 15.6 ms, and GPUI's `VSyncProvider` thread
 uses about 0.07 ms twice a second, so 20 s of it stay below the first step. Counted per thread by cycles and context
 switches in the whole app (commit `a5f2068`, 125 s): 258 wakes and 17 ms, 0.014% of one core, and no other thread woke
-without a reason. This is the one allowed exception, see architecture.md, section 1. To measure idle, count switches per
-thread, or run for ten minutes: about 82 ms is GPUI's, and everything above that is ours.
+without a reason. This is the one allowed exception, see architecture.md, section 1. To measure idle, count thread by
+thread, as in the next section.
+
+## Idle, thread by thread
+
+`tools/vm/idle-threads.ps1 -Id <process id> [-Seconds 120]` lists every thread that woke: how often, for how long by its
+cycles, when, and its name. Three things made the counts of 25 December say 94 to 270 ms in a minute, and none was Bex's own:
+
+- **Windows' own number is no measure here.** It gives a whole step of 15.6 ms to whatever runs as the clock ticks, and a
+  thread that a timer wakes runs just then. GPUI's check takes 4 to 11 ms in a minute and shows as anything from 0 to 47.
+- **VMPal Tools (0.83) ask the window in front.** Through UI Automation, every five seconds, and every two and a half while
+  an agent works in the VM: 40 to 200 wakes and 4 to 12 ms each time. Count with another window in front (`run.ps1
+  -NoFocus`). The script tells the two apart, and names who asked.
+- Windows' timers on the thread pool: about ten wakes and 1 to 3 ms in a minute.
+
+Two things were Bex's, and both are gone ([`research/gpui.md`](../research/gpui.md), "Frames and idling"). ARM64 release,
+lane 1, 25 December, another window in front unless it says otherwise, 60 s each after at least 10 quiet seconds, **wakes / ms
+in a minute**, of all threads:
+
+| | 0.1.4 (`49367bf8`) | After | |
+| --- | --- | --- | --- |
+| Home | 132 / 13.7 | 130 / 6.9 (over 300 s) | nothing of ours |
+| A PDF in the pane | 130 / 10.8 | 131 / 7.3 (over 300 s) | nothing of ours |
+| The same in front, all threads | 2,064 / 108 | not repeated | VMPal Tools asked 22 times. Not asked: 152 / 17.1 |
+| Pane closed after a PDF | 126 / 6.5 | 129 / 9.6 (both over 120 s, counted again) | the previews tidy up once and end |
+| Minimised, a PDF selected | 127 / 8.3 | 132 / 8.1 (both over 120 s, counted again) | nothing of ours |
+| After Quick Look, a terminal, Settings, a copy, the address bar | 164 / 26.2 | 158 / 17.6 | the previews tidy up once and end |
+| A Storage tab that has finished | **520 / 29.5** | **145 / 12.1** | `blocking-1` to `-3`, twice a second each, for ever |
+| A copy that waits for an answer | **9,990 / 3,964** | **163 / 24.5** | the window was drawn ten times a second |
+| The same, minimised | **2,684 / 115** | **126 / 7.6** | |
+
+Both builds side by side for 300 s, on Home and with a PDF: 129 to 131 wakes and 6.6 to 7.3 ms in a minute, of it 4.4 to 5.0
+ms `VSyncProvider`. `main` did not wake once in the five minutes. The first frame in `names` is as quick as before: median
+of 8 starts each, taking turns, 103 ms before and 105 ms after.
 
 ## Where the start goes
 
@@ -77,6 +109,18 @@ with a load of 6 to 13. Open and closed took turns; a start on Home or in `C:\Be
 | Down held for 300 files of `many-100k`: the list changed, 95% of the steps within | 299 times, 36 ms | 300 times, 39 ms |
 | The same in 380 PDF, Office, picture, archive and code files, two runs open and one closed | 295 and 297 times, 47 and 38 ms | 301 times, 39 ms |
 | Processor time and working set for that | 4.9 and 4.5 s, 148 and 140 MB | 1.6 s, 73 MB |
+
+### With the card of the first start
+
+The card that offers Win+E is there at a start with an empty data folder. `run.ps1` and `measure.ps1` start without it
+(`BEX_LAYOUT=no-offer`), so all other numbers stay comparable; `-Offer` starts with it. Commit `dbb3b6d`, ARM64 release,
+lane 4, 25 December, a Mac with a load of 3 to 7. Card and mark took turns, a new process and data folder each time:
+
+| | With the card | With the mark `answered` |
+| --- | --- | --- |
+| First frame on Home, median of 16 | 110 ms (88 to 226) | 116 ms (77 to 423) |
+| From "GPUI ready" to the first frame, median | 39 ms | 42 ms |
+| Settings read until it is known who has Win+E, on a thread of its own | 0.2 to 0.6 ms | 0.1 to 0.6 ms, without asking Windows |
 
 ## Listing a folder
 

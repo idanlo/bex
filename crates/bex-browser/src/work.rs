@@ -60,8 +60,8 @@ pub(crate) enum Then {
     Edit,
     /// Selects what took the place of the items that are gone.
     AfterDelete(Arc<Snapshot>, Vec<Slot>),
-    /// The name that was typed is in use, or not.
-    Renamed(Vec<(Name, Name)>),
+    /// These items, as they were, got the name that was typed, or didn't.
+    Renamed(Vec<Source>, Name),
     /// Files that were cut are where they were pasted.
     Pasted(FilesOnClipboard),
     /// Opens the copy that was made of something in S3.
@@ -119,26 +119,52 @@ impl Work {
     fn follow(&mut self, followed: Followed, cx: &mut Context<Self>) {
         self.said = None;
         self.followed.push(followed);
-        if self.looking.is_none() {
-            self.looking = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(QUICK).await;
-                loop {
-                    let goes_on = this.update(cx, |work, cx| {
-                        cx.notify();
-                        let goes_on = !work.followed.is_empty();
-                        if !goes_on {
-                            work.looking = None;
-                        }
-                        goes_on
-                    });
-                    if !goes_on.unwrap_or(false) {
-                        break;
-                    }
-                    cx.background_executor().timer(LOOK).await;
-                }
-            }));
-        }
+        self.look(QUICK, cx);
         cx.notify();
+    }
+
+    /// Redraws the line about running jobs as long as it can say something new by itself.
+    fn look(&mut self, first: Duration, cx: &mut Context<Self>) {
+        if self.looking.is_some() || !self.moves() {
+            return;
+        }
+        self.looking = Some(cx.spawn(async move |this, cx| {
+            let mut wait = first;
+            loop {
+                cx.background_executor().timer(wait).await;
+                wait = LOOK;
+                let goes_on = this.update(cx, |work, cx| {
+                    cx.notify();
+                    let goes_on = work.moves();
+                    if !goes_on {
+                        work.looking = None;
+                    }
+                    goes_on
+                });
+                if !goes_on.unwrap_or(false) {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Whether the line changes without the engine saying anything. A job that is held, waits for another one or for an
+    /// answer stays as it is, perhaps overnight, and the engine tells when it goes on. With controls of their own the
+    /// jobs aren't in the line at all.
+    fn moves(&self) -> bool {
+        self.started.is_none()
+            && self.followed.iter().any(|followed| {
+                followed.since.elapsed() < QUICK
+                    || matches!(
+                        followed.job.status().phase,
+                        Phase::Running | Phase::Stopping
+                    )
+            })
+    }
+
+    #[cfg(test)]
+    pub fn is_looking(&self) -> bool {
+        self.looking.is_some()
     }
 
     fn changed(&mut self, job: Job, cx: &mut Context<Self>) {
@@ -155,7 +181,13 @@ impl Work {
                 self.over(followed, outcome, cx);
                 self.ask_next(cx);
             }
-            _ => self.ask_next(cx),
+            _ => {
+                self.look(LOOK, cx);
+                if self.started.is_none() {
+                    cx.notify(); // the last look may have been before this
+                }
+                self.ask_next(cx);
+            }
         }
     }
 
@@ -261,11 +293,32 @@ impl Work {
     }
 }
 
+/// Whether a job did everything that was asked. Only then is it known without the disk what became of each item: of what
+/// was skipped, refused or stopped, an [`Outcome`] says only how much there was.
+pub(crate) fn did_all(outcome: &Outcome) -> bool {
+    !outcome.cancelled
+        && outcome.problem_count == 0
+        && outcome.skipped == 0
+        && outcome.going.is_empty()
+}
+
 /// Tells every open folder what changed in it, so that the result shows at once and not when the disk reports it.
 fn show_everywhere(job: &Job, outcome: &Outcome, then: &Then, cx: &mut App) {
-    let complete = !outcome.cancelled && outcome.problem_count == 0 && outcome.skipped == 0;
-    if complete && matches!(then, Then::Renamed(_)) {
-        return; // the tab says it itself. Reading the folder again would move the row away
+    let complete = did_all(outcome);
+    if complete
+        && let Then::Renamed(items, _) = then
+        && items.len() == outcome.results.len()
+    {
+        // Reading the folder again would move the row away.
+        let renamed = renamed(items, &outcome.results);
+        for tab in Shared::tabs(cx) {
+            for listing in tab.read(cx).listings() {
+                for (folder, changes) in &renamed {
+                    listing.dir.apply_in(folder, changes.clone());
+                }
+            }
+        }
+        return;
     }
     let gone = if complete {
         gone(job, then)
@@ -307,6 +360,16 @@ fn show_everywhere(job: &Job, outcome: &Outcome, then: &Then, cx: &mut App) {
             listing.dir.apply_in(folder, changes.clone());
         }
     }
+}
+
+/// The new names of items that all have one, by folder. They come from the engine: it takes another one than was typed
+/// where that is in use.
+fn renamed(items: &[Source], results: &[Location]) -> Vec<(Location, Vec<Change>)> {
+    by_folder(items.iter().zip(results).filter_map(|(item, now)| {
+        let mut to = item.entry.clone()?;
+        let from = std::mem::replace(&mut to.name, now.file_name()?);
+        Some((item.at.parent()?, Change::Renamed { from, to }))
+    }))
 }
 
 /// What a job that did everything took away, by folder.
@@ -484,8 +547,7 @@ impl FilesTab {
                 }
                 self.items_left(cx);
                 // Nobody watches all the folders that results are in.
-                let all = outcome.problem_count == 0 && !outcome.cancelled && outcome.skipped == 0;
-                if !all && self.results.is_some() {
+                if !did_all(outcome) && self.results.is_some() {
                     self.search_again(true, cx);
                 }
             }
@@ -494,7 +556,7 @@ impl FilesTab {
                     self.open_copy(file.clone(), how, cx);
                 }
             }
-            Then::Renamed(names) => self.rename_over(names, outcome, window, cx),
+            Then::Renamed(items, name) => self.rename_over(&items, &name, outcome, window, cx),
         }
         cx.emit(bex_workbench::TabEvent::Commands); // what can be undone is something else now
     }

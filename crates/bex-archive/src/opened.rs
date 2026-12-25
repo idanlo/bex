@@ -107,7 +107,7 @@ fn single(source: &dyn Source, name: &str, codec: Codec) -> Contents {
         stamp: Stamp::Unknown,
         ..Item::default()
     };
-    contents.add(format::stem(name, Format::Single(codec)), false, item);
+    contents.add(format::stem(name), false, item);
     contents.tree.finish();
     contents
 }

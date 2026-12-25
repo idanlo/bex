@@ -48,6 +48,10 @@ Three rules follow from the table, and they apply to every crate:
   processor time in 125 s. That is about 82 ms in ten minutes, 0.014% of one core. It draws nothing.
 - Everything of Bex's own is still at zero, and has to stay there: in those 125 s no other thread woke, except for a
   file that really changed in the open folder.
+- What else shows in a count and is not Bex's: Windows' own timers on its thread pool, about ten wakes and 1 to 3 ms in a
+  minute (idle connections in `rpcrt4.dll`, `dcomp.dll`, the heap in `ntdll.dll`), and whoever reads the window through UI
+  Automation. In the test VMs that is VMPal Tools, every five seconds, when Bex is in front: see
+  [`testing/baseline.md`](testing/baseline.md#idle-thread-by-thread).
 - What would remove it: a change in GPUI, such as a much longer wait while no window wants a frame, or being told
   about a lost device instead of asking. GPUI is pinned and not patched here, so that is to be proposed upstream or
   taken with the next pin.
@@ -234,10 +238,50 @@ error, and the others are simple stand-ins; the first page of the crate says wha
 Windows from putting another file in its place and from renaming the folder around it, and the answer reads like a
 missing permission. Whoever keeps a file open to read more of it later, as the sources of a preview do, registers it.
 `FastOps::rename`, which also ends every copy, and the extraction ask all of them to close only when Windows has
-refused, and try again before one is opened anew. `FastOps::delete` does so where a server would keep the name until the
-last handle is closed, and says "in use", not "done", if somebody else still has it open after a moment. Other people
-can't ask, so a preview also closes its file by itself when nothing has been read for three seconds, and opens it again
-on the next read (`bex-preview`, `source/quiet.rs`: one thread that sleeps until then and ends). A new kind of source that keeps a file open has to register too.
+refused, and try again before one is opened anew. `FastOps::delete` does the same.
+Other people can't ask, so a preview also closes its file by itself when nothing has been read for three seconds, and
+opens it again on the next read (`bex-preview`, `source/quiet.rs`: one thread that sleeps until then and ends). A new
+kind of source that keeps a file open has to register too.
+
+**In use means untouched.** On a server and on FAT, a delete is only a mark: it waits for the last handle, nobody can open
+the file meanwhile, and nobody can take the mark back once the handle that set it is closed. So `FastOps::delete`, and
+`delete_original` at the end of a move, first open a file there for themselves, sharing nothing. If anybody has it open,
+that is refused and nothing has happened: "in use". Folders are not refused like that, because everybody who looks at one
+has it open. NTFS and ReFS on this PC take the name away at once, so nothing changes there. What is marked all the same,
+by somebody else or while a program holds only its attributes, is an error with `Reason::BeingDeleted`, never one about a
+permission. That reason comes only from the status `STATUS_DELETE_PENDING`, which `disk::open_sharing` reads before
+anything else runs on the thread. Win32 has "access denied" for it and for a real lack of permission, and nothing else
+tells them apart: a guess would call a colleague's protected file deleted. A server that hides the status gets the words
+about the permission. In a delete, `bex-ops` sets `Problem::goes_later` for it and counts the item in `Outcome::going`,
+not in `skipped`.
+
+**A copy has its final name only when it is complete.** From 1 MB on it is written as `<name>.<random>.bex-partial`, and
+marked for deletion until the content is there, so that Windows or the server deletes it when Bex ends or the connection
+breaks. On a server Bex keeps a second handle to the file (`kept` in `win/file_ops.rs`), and gives
+it its name through that one after `CopyFile2` has returned. The handle matters in a folder that takes files and
+lets nobody change them: whoever makes a file there may do everything with it until it is closed, and nothing afterwards.
+**An old file is never replaced before `CopyFile2` is done**: after the content come the other streams, such as the mark
+of the web, and a cancel or a full disk there deletes the file that was being written, whatever its name is by then. If
+the name is taken, the file is closed and renamed by path. While another stream is copied the file is marked for deletion
+again; only while one is opened it can't be. So a Bex that is ended by force while it copies files with other streams to a
+share does leave a `.bex-partial` there: 10 of 31 such ends did in a test. With the fewest rights that let anybody add a file, a server refuses the new
+name even to the handle: then the file is deleted through it and copied again under its own name.
+It can't be found out before, because Windows itself answers "in use" for a file on a server that this PC has open. On
+this PC's own disks a second handle keeps the file open and marked when `CopyFile2` is done with it, and the file gets
+its name through that one, so that Bex can't be ended between the two. Where that doesn't work (FAT, a file with other
+streams) it is closed and renamed by path, and a folder that only takes files is found out before the first byte: the
+file is written under its own name there, marked in the same way. Files below 1 MB are written like that everywhere. The
+price of that way: such a file has its name as soon as its content is complete, so a cancel or a failure in a later
+stream takes it away again. And if Bex is ended by force just then, the file stays with its whole content, but perhaps
+without its mark of the web.
+
+**A copy that fails leaves nothing**, on any disk: not under the real name, and no `.bex-partial`. Windows says that a
+stream is finished also just before it says that the rest could not be read, for example because another program has
+locked a part of the file. So whether a new file may stay is decided only when `CopyFile2` has returned, through a second
+handle that Bex has to every file it writes: after an error it is marked for deletion once more. And `CopyFile2` calls it
+a success when the source was made shorter meanwhile, with zeros in the place of the rest. Bex compares what has arrived
+with the size that Windows named at the start; if it is less, and the source is not as it was listed any more, the copy
+has failed with "in use". A source that grows is copied as long as it was at the start.
 
 COM threads are Bex's own and named: `bex-shell` for icons and names, `bex-shell-far` for icons of items on network
 drives, two `bex-thumbs` and two `bex-thumbs-far` in the same way, one `bex-menu` per context menu, one `bex-open` per
@@ -331,6 +375,7 @@ every other task of the window until the drag ends (measured: 0 timer ticks in 2
 | `bex-preview-time` | Preview pipeline: "after 80 ms of rest", spinners, tidying up | While a moment is waited for |
 | `bex-pdf` | One per open PDF: its fonts and glyphs can't change threads. At most two may be busy with a page nobody wants any more | Ends 5 s after its last page |
 | `bex.exe --pdf-helper`, a process | Windows' own PDF renderer, for pages that hayro can't draw and for large files on shares. Nothing else can stop it or limit its memory (1 GB). `main` begins with `bex_preview::pdf::serve_if_asked`, which turns the process into it | Ends 5 s after its last page, when nobody wants that page any more, after 30 s with one page, and with Bex |
+| `bex-drives`, `bex-storage-map` | Storage tab: which drives there are and hearing of new ones, and the last scan of a place on disk | For the request |
 | `bex-scan`, `bex-find` | Storage scan and search below a folder, up to `min(cores, 8)`; 8 on a server, 1 on a hard disk. Their priority is the lowest, so that the window stays quick | For the scan or the search |
 | `bex-s3-*` | Parts of an upload, reading ahead, copies, deletes, connecting, tidying up. Everything else runs on the caller's thread | For the request |
 | `bex-term`, `-read`, `-write`, `-find` | Terminal: start and wait for the shell, its output, what is typed, searching | For the session or the search |
@@ -354,6 +399,7 @@ still waiting when the last window closes is written then.
 | `folders.json` | View, sort and column widths per folder, capped at 2,000 entries |
 | `connections.json` | S3 connections without secrets. Secrets go to Credential Manager |
 | `journal/` | Undo journal for file operations |
+| `unfinished/` | One list per running Bex of the files it has not finished. A Bex that was ended leaves its list, and the next start deletes what is on it, if it still is what Bex wrote (`bex_platform::unfinished`). For that the next start contacts the shares that Bex was writing to when it was ended, by itself, for up to 30 days if they don't answer. Files are never looked for by name, and no operation takes over or empties a file or folder that it finds: an extraction always makes its hidden folder new, `.<name>.bex-partial` or the next number (`.<name> (2).bex-partial`), and one that is there stays as it is. A hidden folder that holds anything Bex did not leave there, a link too, is kept whole and struck off the list |
 | `cache/` | Folder-size cache (off by default) |
 | `cache/storage/` | The last scan of up to eight large places, 200 MB at most, whose map the Storage tab shows at once while it reads the place again |
 | `logs/bex.log` | Log, rotated at 1 MB. `BEX_LOG=debug` raises the level. `BEX_PERF=1` adds start-up and navigation timings |

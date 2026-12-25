@@ -32,6 +32,7 @@ mod archives;
 mod objects;
 mod pins;
 mod places;
+mod renames;
 mod search;
 
 struct Fixture {
@@ -215,6 +216,13 @@ impl Fixture {
         self.settle();
     }
 
+    fn act_refresh(&mut self) {
+        let tab = self.tab.clone();
+        self.cx
+            .update(|_, cx| tab.update(cx, |tab, cx| tab.refresh(cx)));
+        self.settle();
+    }
+
     fn navigate(&mut self, to: NavigateTo) {
         let tab = self.tab.clone();
         self.cx
@@ -301,6 +309,37 @@ fn a_new_folder_has_focus_but_no_selection(cx: &mut TestAppContext) {
     f.keys("down");
     assert_eq!(f.selected(), ["Zoo"]);
     assert_eq!(f.status(), ["12 items", "1 item selected"]);
+}
+
+/// The preview adds up what is selected, and asks again only when it is told to.
+#[gpui::test]
+fn another_size_of_any_selected_file_is_told(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    f.keys("end shift-up shift-up");
+    assert_eq!(f.selected(), ["h.txt", "i.txt", "j.txt"]);
+    let told = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = told.clone();
+    let tab = f.tab.clone();
+    let _follow = f.cx.update(|_, cx| {
+        cx.subscribe(&tab, move |_, event, _| {
+            if matches!(event, bex_workbench::TabEvent::Selection) {
+                count.set(count.get() + 1);
+            }
+        })
+    });
+    // Not the one with the focus.
+    assert_eq!(f.focused(), "h.txt");
+    f.disk.add_file(&at(r"C:\work\j.txt"), vec![0; 5000]);
+    f.act_refresh();
+    f.until("the new size is here", |tab| {
+        let listing = tab.listing.as_ref().expect("a folder");
+        listing.selection.summary(&listing.snapshot).bytes == 7000
+    });
+    assert_eq!(told.get(), 1);
+    // Nothing is said when it is the same.
+    f.act_refresh();
+    f.loaded();
+    assert_eq!(told.get(), 1);
 }
 
 #[gpui::test]
@@ -941,6 +980,49 @@ fn a_full_list_leaves_room_for_its_folder(cx: &mut TestAppContext) {
     assert_eq!(f.tab.read_with(&f.cx, |tab, _| tab.row_at(last)), Some(5));
 }
 
+/// The workbench puts a card below the list, and says so before the list is less high.
+#[gpui::test]
+fn the_focused_row_stays_above_what_comes_from_below(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", |disk| {
+        for index in 100..300 {
+            disk.add_file(&at(&format!(r"C:\work\{index}.txt")), vec![]);
+        }
+    });
+    let height = f.listing(|list| list.scroll.0.borrow().base_handle.bounds().size.height);
+    let row_height = f.tab.read_with(&f.cx, |tab, _| tab.row_height);
+    let last_row = (height / row_height) as usize - 1;
+    let mut shrinks_at = |row: usize, scrolled: bool| {
+        f.cx.simulate_resize(size(px(1200.), px(800.)));
+        f.settle();
+        f.keys("home");
+        for _ in 0..row {
+            f.keys("down");
+        }
+        if scrolled {
+            f.listing(|list| {
+                list.scroll
+                    .scroll_to_item_strict(150, gpui::ScrollStrategy::Top)
+            });
+            f.tab.update(&mut f.cx, |_, cx| cx.notify());
+            f.settle();
+        }
+        let tab = f.tab.clone();
+        tab.update(&mut f.cx, |tab, cx| tab.keep_focused_in_view(cx));
+        f.cx.simulate_resize(size(px(1200.), px(720.)));
+        f.settle();
+        let (list, top) = f.listing(|list| {
+            let handle = list.scroll.0.borrow().base_handle.clone();
+            (handle.bounds(), -handle.offset().y)
+        });
+        (top, row_height * (row + 1) as f32 - top <= list.size.height)
+    };
+    assert_eq!(shrinks_at(1, false), (px(0.), true), "nothing moves");
+    let last = shrinks_at(last_row, false);
+    assert!(last.0 > px(0.) && last.1, "{last:?}");
+    let away = shrinks_at(1, true);
+    assert!(away.0 > px(1000.), "what is out of sight stays there");
+}
+
 #[gpui::test]
 fn columns_that_do_not_fit_are_scrolled_to(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx, r"C:\work", small);
@@ -1486,6 +1568,67 @@ mod files {
         assert!(f.exists(&format!(r"{target}\{moved}")));
         assert!(!f.exists(&format!(r"C:\work\{moved}")));
         assert!(f.has(&moved));
+    }
+
+    /// Whether the line about running jobs is drawn again and again.
+    fn is_looking(f: &mut Fixture) -> bool {
+        f.cx.update(|_, cx| crate::shared::Shared::of(cx).work.read(cx).is_looking())
+    }
+
+    /// Copies a file to where there is one of its name.
+    fn ask(f: &mut Fixture) -> bex_ops::Job {
+        f.click(2, Modifiers::none());
+        f.keys("ctrl-c home enter");
+        f.loaded();
+        f.keys("ctrl-v");
+        let engine =
+            f.cx.update(|_, cx| crate::shared::Shared::of(cx).services.ops.clone());
+        let job = engine.jobs().pop().expect("a job");
+        assert_eq!(
+            job.wait_for(Duration::from_secs(20)),
+            bex_ops::Phase::NeedsAnswer
+        );
+        job
+    }
+
+    /// The question may be there overnight.
+    #[gpui::test]
+    fn nothing_ticks_while_a_copy_waits_for_an_answer(cx: &mut TestAppContext) {
+        let fill = |disk: &MemBackend| {
+            small(disk);
+            disk.add_file(&at(r"C:\work\sub\a.txt"), vec![1; 10]);
+        };
+        let mut f = Fixture::new(cx, r"C:\work", fill);
+        let job = ask(&mut f);
+        assert!(is_looking(&mut f), "for the first moment");
+        let mut rests = || {
+            for _ in 0..200 {
+                f.cx.executor().advance_clock(Duration::from_millis(100));
+                f.settle();
+                if !is_looking(&mut f) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("the line about the copy is drawn for ever");
+        };
+        rests();
+        // It goes on, and is over.
+        job.answer_conflicts(bex_ops::OnConflict::KeepBoth);
+        job.wait();
+        rests();
+    }
+
+    #[gpui::test]
+    fn jobs_with_controls_of_their_own_tick_there(cx: &mut TestAppContext) {
+        let mut f = Fixture::new(cx, r"C:\work", |disk| {
+            small(disk);
+            disk.add_file(&at(r"C:\work\sub\a.txt"), vec![1; 10]);
+        });
+        f.cx.update(|_, cx| crate::set_operations_ui(|_, _, _| {}, cx));
+        let job = ask(&mut f);
+        assert!(!is_looking(&mut f));
+        job.cancel();
     }
 
     /// Says what Windows says while files are dragged, and gives the tag that Windows would show.

@@ -337,7 +337,9 @@ fn ask(context: &Context, job: &Job, question: &Question) {
             match problem.kind {
                 ProblemKind::ReadOnly => answers.push(("change", Answer::ChangeAnyway)),
                 ProblemKind::LosesData => answers = vec![("go-on", Answer::GoOn)],
-                ProblemKind::FolderAndFile => answers.push(("keep-both", Answer::KeepBoth)),
+                ProblemKind::FolderAndFile | ProblemKind::MayNotReplace => {
+                    answers.push(("keep-both", Answer::KeepBoth))
+                }
                 ProblemKind::NoRecycleBin => answers = vec![("delete", Answer::DeletePermanently)],
                 _ => {}
             }
@@ -414,6 +416,9 @@ fn report(context: &mut Context, job: &Job) -> Result<(), Failure> {
     }
     if outcome.skipped > 0 {
         write!(out, ", left out {}", outcome.skipped)?;
+    }
+    if !outcome.going.is_empty() {
+        write!(out, ", {} will go when closed", outcome.going.len())?;
     }
     if outcome.cancelled {
         write!(out, ", stopped early")?;

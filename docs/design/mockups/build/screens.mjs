@@ -2,6 +2,8 @@ import * as s from './shell.mjs';
 import { icon, file } from './icons.mjs';
 import { squarify } from './treemap.mjs';
 export const screens = {};
+// For a page that is not one window of 1440 x 900.
+export const sizes = {};
 const add = (name, title, inner, css) => { screens[name] = s.page(`Bex: ${title}`, inner, css); };
 
 const downloadsCrumb = `<span style="padding:0 4px 0 6px">${file('downloads')}</span>` + s.crumbs(['This PC', 'Local Disk (C:)', 'Users', 'sam', 'Downloads']);
@@ -259,3 +261,60 @@ add('command-palette', 'Command palette', downloads({ cls: { 'Rack layout B2 rev
 ${pc('terminal', 'Open <b>term</b>inal here', 'Ctrl+`', true)}${pc('terminal', 'New <b>term</b>inal tab: Command Prompt', '')}${pc('terminal', 'New <b>term</b>inal tab: PowerShell', '')}${pc('settings', '<b>Term</b>inal settings', '')}</div>`, `
 .pal { left: 420px; top: 44px; width: 600px; padding: 0 0 4px; } .pin { height: 44px; display: flex; align-items: center; gap: 12px; padding: 0 16px; border-bottom: 1px solid var(--divider-stroke-color-default); margin-bottom: 4px; }
 .pi { height: 36px; margin: 0 4px; padding: 0 12px; display: flex; align-items: center; gap: 12px; border-radius: 4px; } .pi b { font-weight: 600; } .pi .ac { margin-left: auto; font-size: 12px; color: var(--text-fill-color-secondary); } .pi.on { background: var(--bex-selection-fill); }`);
+
+// 13. The card of the first start: five windows of 1180 x 760 and one of 640 x 560, on one page
+const caps = '<span class="caps"><kbd>Win</kbd><kbd>E</kbd></span>';
+const ask = (glyph, title, text, yes, cls = '') => `<div class="ask"><div class="glyph">${glyph}</div><div class="say"><b>${title}</b><p>${text}</p></div><div class="yes"><span class="btn ${cls}">${yes}</span></div></div>`;
+const offer = (rows, no) => `<section class="offer"><div class="asks">${rows.join('')}</div><div class="no"><span class="btn">${no}</span></div></section>`;
+const honest = 'It changes Windows for you only. The taskbar’s File Explorer button opens Bex too, the one in Start doesn’t. On a company PC, ask IT first: security software may report it.';
+const winE = ask(caps, 'Win+E can open Bex instead of File Explorer.', honest, 'Open Bex with Win+E', 'primary');
+const cards = {
+  ask: offer([winE], 'Not now'),
+  yes: offer([ask(caps, 'Win+E opens Bex now.', 'So does the File Explorer button on the taskbar. Undo this here, or later in Settings, Startup. Turn it off there before you delete bex.exe, or Win+E stops working.', 'Undo')], 'Close'),
+  other: offer([ask(caps, 'Win+E opens Files.App.Launcher.exe now. It can open Bex instead.', honest, 'Open Bex with Win+E', 'primary')], 'Not now'),
+  share: offer([ask(caps, 'Win+E can open Bex once bex.exe is on this PC.', 'It runs from \\\\files01\\tools now. From there Win+E would be slow, and do nothing while the network is away. Copy bex.exe to a folder on this PC and start it there: Bex then asks again.', 'Show bex.exe')], 'Not now'),
+  two: offer([winE, ask(file('folder', 28), 'Folders from other apps can open in Bex too.', 'Words, rules and the button of this row are not decided. It shows only that a second row has a place.', 'Open folders from other apps in Bex')], 'Not now'),
+};
+const emptyPane = '<aside class="preview"><div class="none sec">Select a file to preview it.</div></aside>';
+const newHome = `<div class="home">
+<h2>${icon('chevronDown', 12)}Drives</h2><div class="drv">${drv.map(([k, n, p, f]) => `<div class="dr">${file(k, 40)}<div class="grow"><div>${n}</div>${s.meter(p, 'big')}<div class="sec num">${f}</div></div></div>`).join('')}</div>
+<h2>${icon('chevronDown', 12)}Pinned</h2><div class="pins">${pins.slice(0, 4).map(([k, n, p]) => `<div class="pn">${file(k, 32)}<div class="grow"><div class="cut-off">${n}</div><div class="sec cut-off">${p}</div></div></div>`).join('')}</div>
+<h2>${icon('chevronDown', 12)}Recent</h2><div class="sec" style="padding:4px 8px">Files you open will show up here.</div></div>`;
+const under = (main, card) => `<div class="content over"><div class="upper">${main}</div>${card}</div>`;
+const homeAt = (card) => s.windowOf({
+  top: s.titlebar([['home', 'Home', 'on']]), cmds: s.folderCommands({ sel: false, preview: true }),
+  nav: s.navrow({ crumb: `<span style="padding:0 4px 0 6px">${icon('home')}</span>` + s.crumbs(['Home']), search: 'Search Home', up: false }),
+  body: s.navpane('Home') + under(newHome + emptyPane, card), status: s.statusbar(['3 drives', '4 pinned'], '', false),
+});
+const folderAt = (card, small = false) => s.windowOf({
+  top: s.titlebar(small ? [['downloads', 'Downloads', 'on'], ['folder', 'Releases']] : s.TABS.slice(0, 3)),
+  nav: small ? `<div class="navrow"><span class="ib">${icon('paneLeft')}</span><span class="ib">${icon('back')}</span><span class="ib off">${icon('forward')}</span><span class="ib">${icon('up')}</span><span class="ib">${icon('refresh')}</span><div class="field grow">${downloadsCrumb}<span class="grow"></span><span class="crumb-sep">${icon('chevronDown', 12)}</span></div><span class="ib">${icon('search')}</span></div>` : downloadsNav,
+  cmds: small ? s.folderCommands({ preview: false }).replace(/<span>(New|Sort|View|Preview)<\/span>/g, '') : s.folderCommands({ preview: true }),
+  body: (small ? '' : s.navpane()) + under(listBox(s.listOf(s.D, small ? {} : pdfSel), { thumb: [32, 150], cols: small ? 'minmax(0,1fr) 148px 76px' : 'minmax(0,1fr) 146px 76px', names: [['Name'], ['Date modified'], ['Size', 'r']] }).replace(/(<div class="row [^"]*"><div class="name">.*?<\/div><div>[^<]*<\/div>)<div>[^<]*<\/div>/g, '$1') + (small ? '' : s.previewPane), card),
+  status: small ? s.statusbar(['26 items'], freeC) : status1,
+});
+sizes['first-start'] = '2456,2472';
+add('first-start', 'The card at the first start', `<div class="sheet">${[
+  ['The first start, asking', homeAt(cards.ask)],
+  ['After “Open Bex with Win+E”', homeAt(cards.yes)],
+  ['Another program has Win+E, on a PC that knew an older Bex', folderAt(cards.other)],
+  ['bex.exe runs from a network share', homeAt(cards.share)],
+  ['With a second row, later', folderAt(cards.two)],
+  ['640 wide', folderAt(cards.ask, true), 'small'],
+].map(([t, w, c = '']) => `<figure class="${c}"><figcaption>${t}</figcaption><div class="frame">${w}</div></figure>`).join('')}</div>`, `
+body { width: 2456px; height: 2472px; background: #fff; } [data-theme="dark"] body { background: #000; }
+.sheet { display: grid; grid-template-columns: 1180px 1180px; gap: 24px 32px; padding: 24px 32px; } figcaption { font: 600 14px/20px var(--font-text); height: 32px; }
+.frame { width: 1180px; height: 760px; overflow: hidden; border-radius: 8px; background: #d5dae4; box-shadow: 0 0 0 1px var(--surface-stroke-color-default); } [data-theme="dark"] .frame { background: #0c0f15; }
+.small .frame { width: 640px; height: 560px; }
+.none { margin: auto; }
+.home { flex: 1; min-width: 0; padding: 8px 12px; } .home h2 { font: 600 14px/20px var(--font-text); display: flex; align-items: center; gap: 8px; height: 36px; padding-left: 8px; }
+.drv, .pins { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding-left: 8px; margin-bottom: 8px; }
+.dr, .pn { display: flex; align-items: center; gap: 12px; padding: 8px; border-radius: 4px; min-width: 0; } .meter.big { height: var(--bex-meter-height-large); border-radius: 4px; margin: 5px 0 4px; }
+.content.over { flex-direction: column; background: none; } .upper { background: var(--layer-fill-color-default); flex: 1; min-height: 0; display: flex; }
+.offer { flex: none; display: flex; align-items: flex-start; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--divider-stroke-color-default); }
+.asks { flex: 1; min-width: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; gap: 12px 0; }
+.ask { display: contents; } .glyph { padding-right: 16px; } .say { max-width: 640px; } .say b { font: 600 14px/20px var(--font-text); display: block; } .say p { margin-top: 2px; color: var(--text-fill-color-secondary); }
+.yes { padding-left: 24px; } .yes .btn { width: 100%; }
+.caps { display: flex; gap: 4px; } .caps kbd { height: 28px; min-width: 28px; padding: 0 7px; display: grid; place-items: center; border-radius: 4px; font: 600 12px/16px var(--font-small); background: var(--control-fill-color-default); border: 1px solid var(--control-stroke-color-default); border-bottom: 2px solid var(--control-strong-stroke-color-default); }
+.small .offer { display: grid; grid-template-columns: max-content max-content 1fr; } .small .asks, .small .ask { display: contents; }
+.small .say { grid-column: 2 / 4; } .small .yes { grid-column: 2; padding: 0; } .small .no { grid-column: 3; } .small .glyph { padding-right: 8px; }`);

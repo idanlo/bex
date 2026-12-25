@@ -1,7 +1,7 @@
 //! What is previewed in one window: the selection it follows, the session that loads it, and the icons it needs.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -168,6 +168,8 @@ pub(crate) struct Several {
     pub items: Vec<SelectedItem>,
     /// Which of them Quick Look shows.
     pub at: usize,
+    /// The one that the keyboard is on in the list.
+    focused: Option<Location>,
     /// The size of all of them. `None` if it isn't known: there are too many, or a folder that nobody has counted.
     pub size: Option<u64>,
     /// The number of items of each type.
@@ -175,16 +177,24 @@ pub(crate) struct Several {
 }
 
 impl Several {
-    fn new(selection: &TabSelection) -> Self {
+    /// `before` is what was selected until now, and `beside` gives the items around the focused one in the list.
+    fn new(
+        selection: &TabSelection,
+        before: Option<&Self>,
+        beside: impl Fn(isize) -> Option<SelectedItem>,
+    ) -> Self {
         let items = if selection.count <= MOST_SUMMED {
             selection.items()
         } else {
             Vec::new()
         };
         let focused = selection.focused.as_ref().map(|item| &item.location);
-        let at = items
-            .iter()
-            .position(|item| Some(&item.location) == focused);
+        let on_focused = place_of(focused, &items);
+        let at = match (before, on_focused) {
+            (Some(before), Some(_)) if before.has_moved_to(focused, &items, beside) => on_focused,
+            (Some(before), _) => before.place_in(&items, on_focused).or(on_focused),
+            (None, _) => on_focused,
+        };
         let mut types: Vec<(SharedString, usize)> = Vec::new();
         for item in &items {
             let name = words::type_of(&item.entry);
@@ -201,11 +211,55 @@ impl Several {
         Self {
             count: selection.count,
             at: at.unwrap_or(0),
+            focused: focused.cloned(),
             size: is_known.then(|| items.iter().map(|item| item.entry.size).sum()),
             types,
             items,
         }
     }
+
+    /// Whether the person has gone to another item in the list, one of those selected `now`. The list also moves the focus
+    /// by itself, when the item that has it is deleted.
+    fn has_moved_to(
+        &self,
+        focused: Option<&Location>,
+        now: &[SelectedItem],
+        beside: impl Fn(isize) -> Option<SelectedItem>,
+    ) -> bool {
+        let was = self.focused.as_ref();
+        let is_beside = |by| beside(by).is_some_and(|item| Some(&item.location) == was);
+        focused != was
+            && (place_of(was, now).is_some()
+                // It was not selected before: a deletion selects nothing.
+                || place_of(focused, &self.items).is_none()
+                // Shift+Up has taken the old one out of the selection.
+                || is_beside(1)
+                || is_beside(-1))
+    }
+
+    /// Where the item that Quick Look shows is `now`. If it is gone, the next one that is left, or the one before.
+    fn place_in(&self, now: &[SelectedItem], on_focused: Option<usize>) -> Option<usize> {
+        let shown = &self.items.get(self.at)?.location;
+        let place = place_of(Some(shown), now);
+        // With the focus on it, the list has looked for the next one already.
+        if place.is_some() || on_focused.is_some() && self.focused.as_ref() == Some(shown) {
+            return place;
+        }
+        let left: HashSet<_> = now.iter().map(|item| &item.location).collect();
+        let (above, below) = self.items.split_at(self.at);
+        let nearest = below.iter().chain(above.iter().rev());
+        place_of(
+            nearest
+                .map(|item| &item.location)
+                .find(|at| left.contains(at)),
+            now,
+        )
+    }
+}
+
+fn place_of(location: Option<&Location>, items: &[SelectedItem]) -> Option<usize> {
+    let location = location?;
+    items.iter().position(|item| item.location == *location)
 }
 
 /// How long the last selection took, for the log.
@@ -358,6 +412,10 @@ impl Previews {
         }
         *shown = visible;
         self.zoom = 1.;
+        if self.quick_look && place == Place::QuickLook {
+            // It opens on the focused item, and not where it was the last time.
+            self.subject = Subject::Nothing;
+        }
         if self.pane || self.quick_look {
             self.release = None;
             // Quick Look opens in another size, and whatever is there is stretched until it is sharp.
@@ -467,13 +525,20 @@ impl Previews {
         let workbench = workbench.read(cx);
         let tab = workbench.active_tab();
         let selection = tab.map(|tab| tab.selection(cx)).unwrap_or_default();
+        let item_at = cx.global::<Setup>().item_at.clone();
         let subject = match selection.count {
             0 => Subject::Nothing,
             1 => selection.single().map_or(Subject::Nothing, Subject::One),
-            _ => Subject::Several(Several::new(&selection)),
+            _ => {
+                let before = match &self.subject {
+                    Subject::Several(several) => Some(several),
+                    _ => None,
+                };
+                let beside = |by| item_at.as_ref()?(tab?, by, cx);
+                Subject::Several(Several::new(&selection, before, beside))
+            }
         };
         // Which way the person is going: the item they came from is next to this one.
-        let item_at = cx.global::<Setup>().item_at.clone();
         let near = match (&subject, item_at, tab) {
             (Subject::One(_), Some(item_at), Some(tab)) => {
                 let at = |offset| item_at(tab, offset, cx);
@@ -509,6 +574,15 @@ impl Previews {
             // The pane sums up. Quick Look shows one of them.
             Subject::Several(several) if self.quick_look => several.items.get(several.at),
             Subject::Several(_) => None,
+        }
+    }
+
+    /// The one item that is shown in this place. With several selected Quick Look shows one of them, while the pane behind
+    /// it goes on summing them up.
+    pub(crate) fn item_in(&self, place: Place) -> Option<&SelectedItem> {
+        match &self.subject {
+            Subject::Several(_) if place == Place::Pane => None,
+            _ => self.item(),
         }
     }
 
@@ -744,8 +818,8 @@ impl Previews {
             }
             Some(Preview::Text(doc)) => {
                 let (lines, complete) = doc.line_count();
-                if complete {
-                    add("Lines", format.number(lines));
+                if complete && let Some(lines) = words::lines(lines, doc.cut(), format) {
+                    add("Lines", lines);
                 }
                 add("Encoding", doc.encoding().to_string());
             }
@@ -869,7 +943,92 @@ mod tests {
             };
             kinds.iter().enumerate().map(item).collect::<Vec<_>>()
         };
-        Several::new(&TabSelection::new(None, false, items().len(), items))
+        Several::new(
+            &TabSelection::new(None, false, items().len(), items),
+            None,
+            |_| None,
+        )
+    }
+
+    fn item(name: &str, size: u64) -> SelectedItem {
+        SelectedItem {
+            location: Location::parse(&format!(r"C:\files\{name}.txt")).unwrap(),
+            entry: Entry::file(format!("{name}.txt"), size),
+        }
+    }
+
+    /// The files whose names are the letters of `names`, with the focus on one of them.
+    fn letters(names: &str, focus: &str, size: impl Fn(char) -> u64) -> TabSelection {
+        let items: Vec<_> = names
+            .chars()
+            .map(|name| item(&name.to_string(), size(name)))
+            .collect();
+        let selected = names.contains(focus);
+        let focus = Some(item(focus, 10));
+        TabSelection::new(focus, selected, items.len(), move || items.clone())
+    }
+
+    fn shown(several: &Several) -> (String, usize) {
+        let shown = &several.items[several.at];
+        (shown.entry.name.display().to_string(), several.at + 1)
+    }
+
+    #[test]
+    fn quick_look_keeps_its_place_while_files_change() {
+        let alone = |_| None;
+        let same = |_| 10;
+        let mut before = Several::new(&letters("abcdef", "a", same), None, alone);
+        assert_eq!(shown(&before), ("a.txt".into(), 1));
+        before.at = 2;
+        let after = |names, focus| {
+            let now = letters(names, focus, same);
+            shown(&Several::new(&now, Some(&before), alone))
+        };
+        // Another one grows.
+        let grown = letters("abcdef", "a", |name| if name == 'f' { 50 } else { 10 });
+        let grown = Several::new(&grown, Some(&before), alone);
+        assert_eq!(
+            (shown(&grown), grown.size),
+            (("c.txt".into(), 3), Some(100))
+        );
+        // The shown one grows: it is told with its new size, so that it is loaded again.
+        let grown = letters("abcdef", "a", |name| if name == 'c' { 50 } else { 10 });
+        let grown = Several::new(&grown, Some(&before), alone);
+        assert_eq!(
+            (shown(&grown), grown.items[2].entry.size),
+            (("c.txt".into(), 3), 50)
+        );
+        // Others are deleted, also the one with the focus, which the list then moves on.
+        assert_eq!(after("abcdf", "a"), ("c.txt".into(), 3));
+        assert_eq!(after("bcdef", "b"), ("c.txt".into(), 2));
+        // The shown one is deleted, and what comes after it too.
+        assert_eq!(after("abdef", "a"), ("d.txt".into(), 3));
+        assert_eq!(after("ab", "a"), ("b.txt".into(), 2));
+        // Another order.
+        assert_eq!(after("fedcba", "a"), ("c.txt".into(), 4));
+        // Another folder.
+        assert_eq!(after("xyz", "y"), ("y.txt".into(), 2));
+    }
+
+    #[test]
+    fn quick_look_follows_the_focus() {
+        let same = |_| 10;
+        let mut before = Several::new(&letters("abcd", "d", same), None, |_| None);
+        assert_eq!(shown(&before), ("d.txt".into(), 4));
+        // Shift+Down and Shift+Up, whether Quick Look has gone on by itself or not.
+        for at in [3, 1] {
+            before.at = at;
+            let longer = Several::new(&letters("abcde", "e", same), Some(&before), |_| None);
+            assert_eq!(shown(&longer), ("e.txt".into(), 5));
+            let below = |by| (by == 1).then(|| item("d", 10));
+            let shorter = Several::new(&letters("abc", "c", same), Some(&before), below);
+            assert_eq!(shown(&shorter), ("c.txt".into(), 3));
+        }
+        // Ctrl+Up only moves the focus: to one of them, or to one that isn't selected.
+        let within = Several::new(&letters("abcd", "c", same), Some(&before), |_| None);
+        assert_eq!(shown(&within), ("c.txt".into(), 3));
+        let outside = Several::new(&letters("abcd", "x", same), Some(&before), |_| None);
+        assert_eq!(shown(&outside), ("b.txt".into(), 2));
     }
 
     #[test]

@@ -4,7 +4,7 @@ use bex_core::{Entry, entry::Time};
 use bex_platform::Format;
 use bex_preview::{
     FileKind,
-    model::{CardReason, LeftOut, TreeSummary},
+    model::{CardReason, Cut, LeftOut, TreeSummary, Unreadable},
 };
 use gpui::SharedString;
 
@@ -63,6 +63,27 @@ pub(crate) fn first_rows(rows: u64, format: &dyn Format) -> SharedString {
     format!("First {} rows", format.number(rows)).into()
 }
 
+/// What is said below a text that goes on.
+pub(crate) fn cut_text(cut: Cut, lines: u64, format: &dyn Format) -> SharedString {
+    match cut {
+        Cut::AfterLine if lines == 1 => "First 1 line".into(),
+        Cut::AfterLine => format!("First {} lines", format.number(lines)).into(),
+        Cut::InLine => "Only the first part is shown.".into(),
+        Cut::Unreadable => "This file can't be read to the end.".into(),
+    }
+}
+
+/// The number of lines, among the facts. `None` if there is nothing to say: of a single line only a part is there.
+pub(crate) fn lines(count: u64, cut: Option<Cut>, format: &dyn Format) -> Option<String> {
+    match cut {
+        None => Some(format.number(count)),
+        Some(Cut::AfterLine) => Some(format!("First {}", format.number(count))),
+        // The last one may be a part of a line.
+        Some(_) if count > 1 => Some(format!("More than {}", format.number(count - 1))),
+        Some(_) => None,
+    }
+}
+
 /// What is said below the cells of a sheet that has more on it than cells.
 pub(crate) fn left_out(what: LeftOut) -> Option<&'static str> {
     match (what.charts, what.pictures) {
@@ -106,9 +127,32 @@ pub(crate) fn reason(
             "limit" => "This file is too large or complex to preview.".into(),
             _ => "This file can't be previewed.".into(),
         },
-        CardReason::ReadFailed(why) => format!("This file can't be read. {why}").into(),
+        CardReason::ReadFailed(why) => unreadable(*why, entry),
         CardReason::Empty => "This file is empty.".into(),
         _ => entry.map_or("No preview for this file.".into(), no_preview),
+    }
+}
+
+/// Why a file can't be read.
+fn unreadable(why: Unreadable, entry: Option<&Entry>) -> SharedString {
+    match (why, entry) {
+        (Unreadable::Gone, Some(entry)) => {
+            format!("“{}” was moved or deleted.", entry.name.display()).into()
+        }
+        (Unreadable::Gone, None) => "This file was moved or deleted.".into(),
+        (Unreadable::NoPermission, _) => "You don't have permission to open this file.".into(),
+        (Unreadable::InUse, _) => "This file is open in another program.".into(),
+        (Unreadable::OutOfReach, _) => {
+            "Can't reach this file. Check the network or VPN.".into()
+        }
+        (Unreadable::LockedArchive, _) => {
+            "This file can't be read. Its archive is protected. Open the file to enter the password."
+                .into()
+        }
+        (Unreadable::Archived, _) => {
+            "This file is archived and has to be restored before it can be read.".into()
+        }
+        (Unreadable::Other, _) => "This file can't be read.".into(),
     }
 }
 
@@ -215,6 +259,45 @@ mod tests {
             );
             assert_eq!(reason.as_ref(), says);
         }
+    }
+
+    #[test]
+    fn a_file_that_is_gone_is_called_by_its_name() {
+        let entry = Entry::file("long.csv", 5);
+        let say = |why| {
+            let why = CardReason::ReadFailed(why);
+            reason(&why, Some(&entry), format().as_ref())
+        };
+        assert_eq!(
+            say(Unreadable::Gone).as_ref(),
+            "“long.csv” was moved or deleted."
+        );
+        assert_eq!(say(Unreadable::Other).as_ref(), "This file can't be read.");
+    }
+
+    #[test]
+    fn a_part_of_a_text_is_never_called_the_whole() {
+        let format = format();
+        let say = |cut, count| {
+            let below = cut_text(cut, count, format.as_ref());
+            (below, lines(count, Some(cut), format.as_ref()))
+        };
+        let fact = |text: &str| Some(text.to_string());
+        let first = say(Cut::AfterLine, 37_558);
+        assert_eq!(first, ("First 37,558 lines".into(), fact("First 37,558")));
+        let one = say(Cut::AfterLine, 1);
+        assert_eq!(one, ("First 1 line".into(), fact("First 1")));
+        let part = "Only the first part is shown.";
+        assert_eq!(say(Cut::InLine, 2), (part.into(), fact("More than 1")));
+        assert_eq!(say(Cut::InLine, 1), (part.into(), None));
+        assert_eq!(
+            say(Cut::Unreadable, 1990),
+            (
+                "This file can't be read to the end.".into(),
+                fact("More than 1,989")
+            )
+        );
+        assert_eq!(lines(3001, None, format.as_ref()), fact("3,001"));
     }
 
     #[test]

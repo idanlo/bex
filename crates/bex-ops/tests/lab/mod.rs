@@ -54,8 +54,15 @@ pub type Meanwhile = dyn FnMut(&Location) + Send;
 pub type Everything = Vec<(String, Option<Vec<u8>>)>;
 pub type Afterwards = dyn FnMut(&Location) -> Result<()> + Send;
 
+/// On a server, where people may add files and not change them.
+pub const ONLY_TAKES: &str = r"\\files\handin";
+/// On a server, where people may only read.
+pub const ONLY_SHOWS: &str = r"\\files\readonly";
 /// Only administrators may delete what is in here.
 pub const LOCKED: &str = r"C:\locked";
+
+/// What is called like this is deleted, and goes when some program closes it.
+pub const GOING: &str = "going";
 
 impl Crowd {
     /// The connection is lost right after the first file with this name was complete.
@@ -210,10 +217,16 @@ impl FastOps for MemFast {
     }
 
     fn may_delete(&self, path: &LocalPath) -> Result<()> {
-        match path.display().starts_with(LOCKED) {
+        let path = path.display();
+        let locked = [LOCKED, ONLY_TAKES, ONLY_SHOWS];
+        match locked.iter().any(|folder| path.starts_with(folder)) {
             true => Err(ErrorKind::AccessDenied.into()),
             false => Ok(()),
         }
+    }
+
+    fn may_add_to(&self, folder: &LocalPath) -> bool {
+        !folder.display().starts_with(ONLY_SHOWS)
     }
 
     fn as_administrator(&self, _: Owner, tasks: &[AdminTask]) -> Result<Vec<Result<()>>> {
@@ -254,6 +267,10 @@ impl FastOps for MemFast {
 
     fn delete(&self, path: &LocalPath) -> Result<()> {
         self.may_delete(path)?;
+        if path.display().ends_with(GOING) {
+            let refused = Error::from_windows(5).with_reason(Reason::BeingDeleted);
+            return Err(refused.at(&local(path)));
+        }
         if self.0.stat(&local(path)).is_ok() {
             self.0
                 .edit(&local(path), |entry| entry.attrs.remove(Attrs::READ_ONLY));

@@ -25,7 +25,10 @@ use bex_platform::{Drive, KnownFolder, Places, Registration, Secret, VolumeInfo,
 use proptest::prelude::*;
 
 use crate::{
-    format::tests::{CODECS, pack},
+    format::{
+        folder_name,
+        tests::{CODECS, pack},
+    },
     sevenz::tests::{pack as pack_7z, pack_with as pack_7z_with},
     zip::tests::{Raw, RawEntry},
     *,
@@ -327,6 +330,27 @@ fn times_come_along() {
             let metadata = fs::metadata(bench.temp.path().join(path)).unwrap();
             let modified = Time::from(metadata.modified().unwrap());
             assert_eq!(modified.unix_seconds(), Some(WHEN as i64), "{name} {path}");
+        }
+    }
+}
+
+/// The folder is the one that the menu names, whatever the ending.
+#[test]
+fn a_packed_tar_goes_to_a_folder_without_either_ending() {
+    let tar = tar_of(&[("a.txt", vec![1]), ("b.txt", vec![2])]);
+    for (codec, ends) in CODECS.into_iter().zip([
+        [".tar.gz", ".tgz", ".TAR.GZ"],
+        [".tar.bz2", ".tbz2", ".Tar.Bz2"],
+        [".tar.xz", ".txz", ".TXZ"],
+        [".tar.zst", ".tzst", ".tar.ZST"],
+    ]) {
+        for end in ends {
+            let bench = Bench::new();
+            let name = format!("t70{end}");
+            assert_eq!(folder_name(&name), "t70");
+            bench.extract(&bench.archive(&name, &pack(codec, &tar)), Layout::Folder);
+            let files = bench.files("out");
+            assert!(files.contains_key("t70/a.txt"), "{name} {files:?}");
         }
     }
 }
@@ -1223,22 +1247,31 @@ fn pausing_holds_an_extraction() {
     });
 }
 
+/// Who left them, and whether somebody has worked in them since, their name doesn't tell. The next start of Bex removes
+/// its own.
 #[test]
-fn leftovers_of_a_crash_are_removed() {
-    let bench = Bench::new();
-    let file = bench.archive("a.zip", &zip_of(&[("x", vec![1])]));
-    let left = bench.temp.path().join("out/.a.bex-partial");
-    fs::create_dir_all(left.join("files/half")).unwrap();
-    fs::write(left.join("in use"), "").unwrap();
-    bench.extract(&file, Layout::Here);
-    assert_eq!(bench.files("out").len(), 1);
-    // One that is really in use stays.
-    fs::create_dir_all(&left).unwrap();
-    let lock = fs::File::create(left.join("in use")).unwrap();
-    lock.lock().unwrap();
-    bench.extract(&file, Layout::Folder);
-    assert!(left.join("in use").exists());
-    assert_eq!(bench.files("out").len(), 5);
+fn an_older_folder_of_an_extraction_stays() {
+    for locked in [false, true] {
+        let bench = Bench::new();
+        let file = bench.archive("a.zip", &zip_of(&[("x", vec![1])]));
+        let left = bench.temp.path().join("out/.a.bex-partial");
+        fs::create_dir_all(left.join("files")).unwrap();
+        fs::write(left.join("files/mine.doc"), "my work").unwrap();
+        let lock = fs::File::create(left.join("in use")).unwrap();
+        if locked {
+            lock.lock().unwrap();
+        }
+        bench.extract(&file, Layout::Here);
+        bench.extract(&file, Layout::Folder);
+        assert_eq!(
+            fs::read(left.join("files/mine.doc")).unwrap(),
+            b"my work",
+            "{locked}"
+        );
+        drop(lock);
+        let files = bench.files("out");
+        assert_eq!(files.len(), 7, "{files:?}");
+    }
 }
 
 /// Only Windows keeps marks. Which archives have one and which files get it is tested in `zone.rs`, everywhere.

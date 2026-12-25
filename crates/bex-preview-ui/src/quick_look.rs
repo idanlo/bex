@@ -334,7 +334,11 @@ impl Render for QuickLook {
                 let one = many.trim_end_matches('s');
                 Some(format!(
                     "{value} {}",
-                    if value.as_ref() == "1" { one } else { &many }
+                    if value.as_ref() == "1" || value.ends_with(" 1") {
+                        one
+                    } else {
+                        &many
+                    }
                 ))
             }
             _ => None,

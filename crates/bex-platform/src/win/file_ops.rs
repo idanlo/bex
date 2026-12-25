@@ -8,7 +8,7 @@ use std::{
     ops::ControlFlow,
     os::windows::{
         fs::OpenOptionsExt,
-        io::{AsRawHandle, OwnedHandle},
+        io::{AsRawHandle, BorrowedHandle, OwnedHandle},
     },
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     time::Duration,
@@ -21,6 +21,7 @@ use bex_core::{
     entry::{Attrs, Entry, Time},
     error::{Error, ErrorKind, Reason, Result},
     job::JobCtl,
+    location::Location,
     name::NameRef,
     path::LocalPath,
 };
@@ -42,13 +43,14 @@ use windows::{
 };
 
 use super::{
-    disk::{about, attributes, change, id, open},
+    disk::{about, attributes, change, id, open, open_sharing},
     error, file_operation, pcwstr, places, text,
 };
 use crate::{
     AdminTask, DriveKind, FastOps, Owner,
     fast_ops::{have_same_content, is_copy_of, partial_of},
     give_way::give_way,
+    unfinished::{Note, is_gone},
 };
 
 /// Windows' own copy engine, `MoveFileEx`, and deleting by handle.
@@ -64,7 +66,8 @@ const UNBUFFERED: u64 = 256 << 20;
 ///
 /// It leaves a gap: Windows makes the file a moment before [`doom`] can mark it. Of 20 copies of small files killed on
 /// purpose, that left 91 empty files and 6 of the right size without their content. Another name for every file closes
-/// it, but 3,000 small files then took 957 ms instead of 655, and 7.2 s instead of 2.2 on a share (Windows 11 VM).
+/// it, but 3,000 small files then took 957 ms instead of 655, and 7.2 s instead of 2.2 on a share (Windows 11 VM). So
+/// they are written down, and the next start of Bex deletes them ([`crate::unfinished`]).
 const SMALL: u64 = 1 << 20;
 
 /// Compressing these again on the way to a server only costs time.
@@ -87,8 +90,8 @@ impl FastOps for WindowsFileOps {
         job: &JobCtl,
         progress: OnProgress<'_>,
     ) -> Result<()> {
-        let (size, attrs) = size_and_attributes(from)?;
-        self.copy_as(from, size, attrs, to, replace, job, progress)
+        let what = Source::ask(from).map_err(|e| why_refused(e, from, to))?;
+        self.copy_as(from, what, to, replace, job, progress)
     }
 
     fn copy_known(
@@ -100,7 +103,12 @@ impl FastOps for WindowsFileOps {
         job: &JobCtl,
         progress: OnProgress<'_>,
     ) -> Result<()> {
-        self.copy_as(from, known.size, known.attrs, to, replace, job, progress)
+        let what = Source {
+            size: known.size,
+            attrs: known.attrs,
+            modified: known.modified,
+        };
+        self.copy_as(from, what, to, replace, job, progress)
     }
 
     fn copy_link(&self, from: &LocalPath, to: &LocalPath) -> Result<()> {
@@ -128,62 +136,7 @@ impl FastOps for WindowsFileOps {
         copy: &LocalPath,
         job: &JobCtl,
     ) -> Result<()> {
-        let file = match open(
-            path,
-            DELETE.0 | FILE_READ_ATTRIBUTES.0,
-            FILE_FLAG_OPEN_REPARSE_POINT,
-        ) {
-            // This is another try, and the one before has deleted it.
-            Err(e) if e.kind() == ErrorKind::AccessDenied && is_going(path) => {
-                return until_gone(path);
-            }
-            file => file?,
-        };
-        // With the right to date it: a second handle would cost each file that goes to a server more round trips.
-        let look = |access| open(copy, access, FILE_FLAG_OPEN_REPARSE_POINT);
-        let copied = look(FILE_READ_ATTRIBUTES.0 | FILE_WRITE_ATTRIBUTES.0)
-            // There are folders where people may add files and not change them.
-            .or_else(|e| match e.kind() {
-                ErrorKind::AccessDenied => look(FILE_READ_ATTRIBUTES.0),
-                _ => Err(e),
-            })
-            // Not `NotFound`, which would read as if the file itself had gone.
-            .map_err(|e| match e.kind() {
-                ErrorKind::NotFound => ErrorKind::Changed.into(),
-                _ => e,
-            })?;
-        if same_file(&file, &copied)? {
-            return Err(ErrorKind::AlreadyExists.into());
-        }
-        let (now, there) = (about(&file)?, about(&copied)?);
-        let is_copy = match is_copy_of(&there, &now, known) {
-            Some(answer) => answer,
-            // Reading takes a while, in which somebody can save the file.
-            None => {
-                have_same_content(path, copy, job)?
-                    && about(&file).is_ok_and(|e| (e.size, e.modified) == (now.size, now.modified))
-            }
-        };
-        if !is_copy {
-            return Err(ErrorKind::Changed.into());
-        }
-        if now.created.is_known() && now.created != there.created {
-            // 0 leaves the other values as they are.
-            let created = FILE_BASIC_INFO {
-                CreationTime: now.created.filetime().max(0),
-                ..Default::default()
-            };
-            if let Err(e) = set(&copied, FileBasicInfo, &created) {
-                log::debug!("a moved file is new from today: {e}"); // no reason to keep both
-            }
-        }
-        // By the same handle, so there is no moment in between.
-        let marked = delete_open(&file, path, true)?;
-        drop(file);
-        match marked {
-            Marked::Gone => Ok(()),
-            Marked::WhenClosed => until_gone(path),
-        }
+        see_it_gone(path, |alone| mark_original(path, known, copy, job, alone))
     }
 
     fn keeps_streams(&self, folder: &LocalPath) -> Result<bool> {
@@ -226,6 +179,14 @@ impl FastOps for WindowsFileOps {
         used_by(path)
     }
 
+    fn is_on_server(&self, path: &LocalPath) -> bool {
+        places::drive_kind(&path.root()) == DriveKind::Network
+    }
+
+    fn may_add_to(&self, folder: &LocalPath) -> bool {
+        open(folder, FILE_ADD_FILE.0, FILE_FLAGS_AND_ATTRIBUTES(0)).is_ok()
+    }
+
     fn as_administrator(&self, owner: Owner, tasks: &[AdminTask]) -> Result<Vec<Result<()>>> {
         // Another process does it, which can't ask our previews to close their files.
         give_way(|_| ());
@@ -238,8 +199,7 @@ impl WindowsFileOps {
     fn copy_as(
         &self,
         from: &LocalPath,
-        size: u64,
-        attrs: Attrs,
+        what: Source,
         to: &LocalPath,
         replace: bool,
         job: &JobCtl,
@@ -252,36 +212,56 @@ impl WindowsFileOps {
             }
             progress(bytes)
         };
-        copy(from, size, attrs, to, replace, &mut step)
+        copy(from, what, to, replace, &mut step).map_err(|e| why_refused(e, from, to))
     }
 }
 
-fn size_and_attributes(path: &LocalPath) -> Result<(u64, Attrs)> {
-    let path = path.to_win32();
-    let mut about = WIN32_FILE_ATTRIBUTE_DATA::default();
-    // SAFETY: `path` ends with a zero, and the structure is the one of this level.
-    unsafe {
-        GetFileAttributesExW(
-            pcwstr(&path),
-            GetFileExInfoStandard,
-            (&raw mut about).cast(),
-        )
+/// What matters about a file that is copied.
+#[derive(Clone, Copy)]
+struct Source {
+    size: u64,
+    attrs: Attrs,
+    modified: Time,
+}
+
+impl Source {
+    fn is_as(&self, known: &Self) -> bool {
+        (self.size, self.modified) == (known.size, known.modified)
     }
-    .map_err(error)?;
-    let size = (about.nFileSizeHigh as u64) << 32 | about.nFileSizeLow as u64;
-    Ok((size, Attrs::from_windows(about.dwFileAttributes, 0)))
+
+    fn ask(path: &LocalPath) -> Result<Self> {
+        let path = path.to_win32();
+        let mut about = WIN32_FILE_ATTRIBUTE_DATA::default();
+        // SAFETY: `path` ends with a zero, and the structure is the one of this level.
+        unsafe {
+            GetFileAttributesExW(
+                pcwstr(&path),
+                GetFileExInfoStandard,
+                (&raw mut about).cast(),
+            )
+        }
+        .map_err(error)?;
+        let date = about.ftLastWriteTime;
+        let date = (date.dwHighDateTime as u64) << 32 | date.dwLowDateTime as u64;
+        Ok(Self {
+            size: (about.nFileSizeHigh as u64) << 32 | about.nFileSizeLow as u64,
+            attrs: Attrs::from_windows(about.dwFileAttributes, 0),
+            modified: Time::from_filetime(date as i64),
+        })
+    }
 }
 
 /// Partial files that could not be deleted because their disk or server was gone. They go as soon as something else has
 /// been copied to where they are.
-static LEFT_BEHIND: Mutex<Vec<LocalPath>> = Mutex::new(Vec::new());
+static LEFT_BEHIND: Mutex<Vec<(LocalPath, Note)>> = Mutex::new(Vec::new());
 
-fn drop_partial(partial: &LocalPath) {
+fn drop_partial(partial: &LocalPath, note: Note) {
     if let Err(e) = delete(partial, true)
-        && e.kind() != ErrorKind::NotFound
+        && !is_gone(&e)
     {
         log::warn!("a partial file stays behind for now: {e}");
-        LEFT_BEHIND.lock().push(partial.clone());
+        // Still written down there, so the next start of Bex finds it if this one doesn't get to it.
+        LEFT_BEHIND.lock().push((partial.clone(), note));
     }
 }
 
@@ -292,20 +272,26 @@ fn drop_left_behind(beside: &LocalPath) {
             return;
         }
         let folder = beside.parent();
-        left.extract_if(.., |partial| partial.parent() == folder)
+        left.extract_if(.., |(partial, _)| partial.parent() == folder)
             .collect()
     };
-    ours.iter().for_each(drop_partial);
+    for (partial, note) in ours {
+        drop_partial(&partial, note);
+    }
 }
 
 fn copy(
     from: &LocalPath,
-    size: u64,
-    attrs: Attrs,
+    what: Source,
     to: &LocalPath,
     replace: bool,
     step: OnProgress<'_>,
 ) -> Result<()> {
+    let Source {
+        size,
+        attrs,
+        modified,
+    } = what;
     let mut flags = COPY_FILE_FAIL_IF_EXISTS;
     let kinds = [from, to].map(|p| places::drive_kind(&p.root()));
     let remote = kinds.contains(&DriveKind::Network);
@@ -319,10 +305,14 @@ fn copy(
         flags |= COPY_FILE_ENABLE_SPARSE_COPY;
     }
     if !replace && size < SMALL {
-        match copy_file_2(from, to, flags, Under::OwnName, step) {
+        let note = Note::own_name(to, size, modified);
+        match copy_file_2(from, what, to, flags, Under::OwnName, step) {
             Err(Failed::NotThisWay) => {} // then the longer one
-            Err(Failed::With(e)) => return Err(too_large(e, size, to)),
-            Ok(()) => return Ok(()),
+            Err(Failed::With(e)) => {
+                note.end(&e);
+                return Err(too_large(e, size, to));
+            }
+            Ok(_) => return Ok(()),
         }
     }
     // Find out now what would stop the last step, and not after 20 GB.
@@ -332,13 +322,56 @@ fn copy(
         return Err(Error::from_windows(ERROR_FILE_EXISTS.0));
     }
     let partial = partial_of(to)?;
-    match copy_file_2(from, &partial, flags, Under::Partial, step) {
-        Ok(()) => {}
+    let note = Note::partial(&partial, size, modified);
+    let under = match kinds[1] {
+        DriveKind::Network => Under::Partial(to, replace),
+        _ => Under::PartialHeld(to, replace),
+    };
+    // Between here and its name the next start knows a file by when Bex was last at work. Small ones follow each other
+    // quickly enough to tell.
+    let complete = || {
+        if size >= SMALL {
+            note.complete(&partial, size, modified);
+        }
+    };
+    let mut step = |done| {
+        if done >= size {
+            complete();
+        }
+        step(done)
+    };
+    let done = match copy_file_2(from, what, &partial, flags, under, &mut step) {
+        Ok(Copied::Partial(Some(file))) => {
+            complete();
+            let given = spare(HANDLE(file.as_raw_handle()))
+                .and_then(|()| give_name(file, &partial, to, replace));
+            match given {
+                Ok(()) => Ok(Copied::Named),
+                Err(e) if e.kind() == ErrorKind::AccessDenied && is_free(to) => {
+                    let _ = delete(&partial, true); // it is gone already unless the name was tried by path
+                    Err(Failed::NotThisWay)
+                }
+                Err(e) => {
+                    drop_partial(&partial, note);
+                    return Err(e);
+                }
+            }
+        }
+        done => done,
+    };
+    match done {
+        // Nothing is left under the name that was written down.
+        Ok(Copied::Named) => {
+            drop(note);
+            drop_left_behind(to);
+            return Ok(());
+        }
+        Ok(Copied::Partial(_)) => complete(),
         // The person may add files to this folder and not touch them again, which some shares are for. There is nothing
-        // to replace then, and renaming would fail.
+        // to replace then, and renaming would fail. Some servers only say so at the end, see [`take_name`].
         Err(Failed::NotThisWay) => {
-            return match copy_file_2(from, to, flags, Under::OwnName, step) {
-                Ok(()) => Ok(()),
+            return match copy_file_2(from, what, to, flags, Under::OwnName, &mut step) {
+                Ok(_) => Ok(()),
                 Err(Failed::With(e)) => Err(too_large(e, size, to)),
                 Err(Failed::NotThisWay) => Err(Error::from_windows(ERROR_ACCESS_DENIED.0)),
             };
@@ -346,14 +379,37 @@ fn copy(
         Err(Failed::With(e)) => {
             // Windows has deleted it already, unless it couldn't reach it any more. Trying now would only take time.
             if e.kind() == ErrorKind::Offline {
-                LEFT_BEHIND.lock().push(partial);
+                LEFT_BEHIND.lock().push((partial, note));
+            } else {
+                note.end(&e);
             }
             return Err(too_large(e, size, to));
         }
     }
-    rename(&partial, to, replace).inspect_err(|_| drop_partial(&partial))?;
+    if let Err(e) = rename(&partial, to, replace) {
+        drop_partial(&partial, note);
+        return Err(e);
+    }
+    drop(note);
     drop_left_behind(to);
     Ok(())
+}
+
+/// The last step, with the file still open and just spared: these are two calls right after each other. By path, Windows
+/// opens the file once more in between and asks what it is, which is long enough to be ended in the middle: that left
+/// four files for each time Bex was killed while it replaced small ones.
+fn give_name(file: OwnedHandle, partial: &LocalPath, to: &LocalPath, replace: bool) -> Result<()> {
+    let handle = HANDLE(file.as_raw_handle());
+    let has_its_name = take_name(handle, to, replace);
+    if has_its_name.is_err() {
+        let _ = doom(handle); // nobody may be able to when it is closed
+    }
+    drop(file);
+    match has_its_name? {
+        true => Ok(()),
+        // Finds out why, and can replace a file that somebody reads.
+        false => rename(partial, to, replace),
+    }
 }
 
 struct Volume {
@@ -427,15 +483,27 @@ fn is_compressed(path: &LocalPath) -> bool {
 
 /// The name that content is written under.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Under {
+enum Under<'a> {
     /// The final one. So the file has to be able to delete itself while it isn't complete.
     OwnName,
-    /// One that says that it isn't complete. So it has to be possible to rename it.
-    Partial,
+    /// One that says that it isn't complete. So it has to be possible to rename it. With the final one, and whether to
+    /// replace what has that.
+    Partial(&'a LocalPath, bool),
+    /// The same, and on a disk of this PC the file stays open and doomed when Windows has finished with it. Whoever gets
+    /// the handle has to [`spare`] it.
+    PartialHeld(&'a LocalPath, bool),
+}
+
+/// What a finished copy is like.
+enum Copied {
+    /// It has its final name.
+    Named,
+    /// It has the one it was written under. With the file, if it is still open and doomed.
+    Partial(Option<OwnedHandle>),
 }
 
 enum Failed {
-    /// This disk, server or folder can't do what [`Under`] needs. Nothing was copied.
+    /// This disk, server or folder can't do what [`Under`] needs. Nothing is there.
     NotThisWay,
     With(Error),
 }
@@ -444,7 +512,7 @@ enum Failed {
 ///
 /// Windows closes it when Bex is killed, and a server does when the connection is lost. So half a file never stays, and
 /// nobody can open it before it is complete. Fails on disks and servers that don't know it.
-fn doom(file: HANDLE) -> Result<()> {
+pub fn doom(file: HANDLE) -> Result<()> {
     let flags = FILE_DISPOSITION_FLAG_DELETE.0 | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE.0;
     let info = FILE_DISPOSITION_INFO_EX {
         Flags: FILE_DISPOSITION_INFO_EX_FLAGS(flags),
@@ -456,9 +524,60 @@ fn doom(file: HANDLE) -> Result<()> {
     })
 }
 
-fn spare(file: HANDLE) -> Result<()> {
+pub fn spare(file: HANDLE) -> Result<()> {
     let info = FILE_DISPOSITION_INFO { DeleteFile: false };
     set_raw(file, FileDispositionInfo, &info)
+}
+
+/// Whether an open file is on a server, whatever its path looks like. The PC knows that by itself.
+fn is_remote(file: HANDLE) -> bool {
+    let mut about = FILE_REMOTE_PROTOCOL_INFO::default();
+    // SAFETY: Windows is told how much room there is. A handle that is closed is refused.
+    unsafe {
+        GetFileInformationByHandleEx(
+            file,
+            FileRemoteProtocolInfo,
+            (&raw mut about).cast(),
+            size_of_val(&about) as u32,
+        )
+    }
+    .is_ok()
+}
+
+/// Gives a complete file its final name through a handle from before it was closed.
+///
+/// There are folders where people may add files and not change them, for handing something in. Whoever makes a file may
+/// do everything with it until they close it. After that nobody could rename it there, nor delete it. It can't be known
+/// before: a server isn't even asked whether a file may be deleted while the same PC has it open, because Windows says
+/// by itself that it is in use.
+///
+/// `false` if it has to be done by path, after the file is closed: a server that can't do it like this, or a preview
+/// that is in the way. After an error the file has to be doomed again, because nobody may be able to delete it later.
+/// That is `AccessDenied` for a free name where not even the handle may rename, with the fewest rights to add a file.
+fn take_name(file: HANDLE, name: &LocalPath, replace: bool) -> Result<bool> {
+    let flags = match replace {
+        true => FILE_RENAME_FLAG_REPLACE_IF_EXISTS,
+        false => 0,
+    };
+    let Err(refused) = rename_open(file, name, FileRenameInfo, flags) else {
+        return Ok(true);
+    };
+    let is_free = is_free(name);
+    if is_free && refused.kind() == ErrorKind::AccessDenied {
+        return Err(refused);
+    }
+    if !is_free && replace {
+        can_replace(name)?;
+    } else if !is_free {
+        return Err(Error::from_windows(ERROR_FILE_EXISTS.0));
+    }
+    log::debug!("a complete file is renamed after it is closed: {refused}");
+    Ok(false)
+}
+
+fn is_free(name: &LocalPath) -> bool {
+    open(name, FILE_READ_ATTRIBUTES.0, FILE_FLAG_OPEN_REPARSE_POINT)
+        .is_err_and(|e| e.kind() == ErrorKind::NotFound)
 }
 
 struct Callback<'a> {
@@ -466,39 +585,74 @@ struct Callback<'a> {
     /// A panic must not run into Windows' code. It is carried around it.
     panic: Option<Box<dyn Any + Send>>,
     to: &'a LocalPath,
-    under: Under,
+    under: Under<'a>,
+    /// Whether the new file is on a server and can be deleted through its handle.
+    is_remote: bool,
+    /// Our own handle to the new file. It outlives the copy: only when Windows has returned is it known whether the file
+    /// may stay. On a server the file also gets its name through it, see [`take_name`].
+    kept: Option<OwnedHandle>,
     /// The new file while it is doomed. Its handle is open for as long as Windows copies.
     doomed: Option<HANDLE>,
+    /// Whether it stays doomed in `kept` when Windows has finished, see [`Under::PartialHeld`].
+    held: bool,
+    /// Whether the content is complete.
+    ended: bool,
+    /// Whether less than a whole stream has arrived.
+    short: bool,
     failed: Option<Failed>,
     stopped: bool,
 }
 
 impl Callback<'_> {
-    /// The new file is there, and empty.
-    fn begin(&mut self, file: HANDLE) -> Result<(), Failed> {
-        if self.under == Under::Partial
-            && open(self.to, DELETE.0, FILE_FLAG_OPEN_REPARSE_POINT)
+    /// The new file is there, and empty. `more` than its content will be copied: other streams.
+    fn begin(&mut self, file: HANDLE, more: bool) -> Result<(), Failed> {
+        // SAFETY: Windows has this handle open during the call.
+        let own = unsafe { BorrowedHandle::borrow_raw(file.0) }.try_clone_to_owned();
+        self.kept = Some(own.map_err(|e| Failed::With(e.into()))?);
+        // Not asked about the small ones, of which there are thousands.
+        if self.under != Under::OwnName {
+            self.is_remote = is_remote(file);
+        }
+        if self.under != Under::OwnName && !self.is_remote {
+            // Other streams can't be opened while it is doomed.
+            if matches!(self.under, Under::PartialHeld(..)) && !more && doom(file).is_ok() {
+                self.held = true;
+                return Ok(());
+            }
+            if open(self.to, DELETE.0, FILE_FLAG_OPEN_REPARSE_POINT)
                 .is_err_and(|e| e.kind() == ErrorKind::AccessDenied)
-        {
-            return Err(Failed::NotThisWay);
+            {
+                return Err(Failed::NotThisWay);
+            }
         }
         self.doomed = doom(file).is_ok().then_some(file);
         if self.doomed.is_none() && self.under == Under::OwnName {
             return Err(Failed::NotThisWay);
         }
+        self.is_remote &= self.doomed.is_some();
         Ok(())
     }
 
-    /// The content is complete. What comes now are other streams, dates and attributes.
+    /// Another stream is open. The file is doomed again, which it can't be while one is opened.
+    fn begin_another(&mut self) -> Result<(), Failed> {
+        if let (true, Some(kept)) = (self.is_remote, &self.kept) {
+            let file = HANDLE(kept.as_raw_handle());
+            self.doomed = doom(file).is_ok().then_some(file);
+        }
+        Ok(())
+    }
+
+    /// A stream is complete, and the first one is the content. What comes now are other streams, dates and attributes.
+    ///
+    /// Windows also says this when it was told to stop, and just before it says that it could not read or write the rest.
+    /// So the file is only spared for now, and doomed again when `CopyFile2` returns an error.
     fn end(&mut self) -> Result<(), Failed> {
-        // Windows also says that a stream is finished after an error, or when it was told to stop.
         if self.stopped {
             return Ok(());
         }
-        self.doomed
-            .take()
-            .map_or(Ok(()), spare)
-            .map_err(Failed::With)
+        self.ended = true;
+        let file = self.doomed.take();
+        file.map_or(Ok(()), spare).map_err(Failed::With)
     }
 
     fn go_on_if(
@@ -520,11 +674,12 @@ impl Callback<'_> {
 /// eight threads, 5.0 s against 1.2 s), with streams, dates and attributes still to do.
 fn copy_file_2(
     from: &LocalPath,
+    what: Source,
     to: &LocalPath,
     flags: COPYFILE_FLAGS,
-    under: Under,
+    under: Under<'_>,
     step: OnProgress<'_>,
-) -> Result<(), Failed> {
+) -> Result<Copied, Failed> {
     /// Windows calls this on the thread that copies, before the first chunk, after each, and between streams.
     unsafe extern "system" fn told(
         message: *const COPYFILE2_MESSAGE,
@@ -540,11 +695,17 @@ fn copy_file_2(
                 let started = unsafe { message.Info.StreamStarted };
                 // The first stream is the content. The others can only be opened when the file is there to stay.
                 if started.dwStreamNumber != 1 {
-                    return COPYFILE2_PROGRESS_CONTINUE;
+                    return callback.go_on_if(Callback::begin_another);
                 }
-                return callback.go_on_if(|this| this.begin(started.hDestinationFile));
+                let (all, own) = (started.uliTotalFileSize, started.uliStreamSize);
+                return callback.go_on_if(|this| this.begin(started.hDestinationFile, all != own));
             }
-            COPYFILE2_CALLBACK_STREAM_FINISHED => return callback.go_on_if(Callback::end),
+            COPYFILE2_CALLBACK_STREAM_FINISHED => {
+                // SAFETY: as above.
+                let ended = unsafe { message.Info.StreamFinished };
+                callback.short |= ended.uliStreamBytesTransferred < ended.uliStreamSize;
+                return callback.go_on_if(Callback::end);
+            }
             COPYFILE2_CALLBACK_ERROR => {
                 callback.stopped = true;
                 return COPYFILE2_PROGRESS_CONTINUE;
@@ -568,11 +729,16 @@ fn copy_file_2(
         panic: None,
         to,
         under,
+        is_remote: false,
+        kept: None,
         doomed: None,
+        held: false,
+        ended: false,
+        short: false,
         failed: None,
         stopped: false,
     };
-    let target = to;
+    let (source, target) = (from, to);
     let (from, to) = (from.to_win32(), to.to_win32());
     let context = &raw mut callback;
     let copy = |flags| {
@@ -595,13 +761,47 @@ fn copy_file_2(
     {
         result = copy(COPYFILE_FLAGS(flags.0 & !extra.0));
     }
+    let mut result = result.map_err(error);
+    // Somebody made the source shorter meanwhile. Windows calls that a success, and the rest of the new file is zeros. A
+    // server that copies by itself calls it "access denied". A disk that merely counts differently has a source that is
+    // as it was.
+    let may_be_cut = match &result {
+        Ok(()) => true,
+        Err(e) => e.kind() == ErrorKind::AccessDenied,
+    };
+    if callback.short && may_be_cut && !Source::ask(source).is_ok_and(|now| now.is_as(&what)) {
+        result = Err(Error::from_windows(ERROR_SHARING_VIOLATION.0));
+    }
+    let mut kept = callback.kept.take();
+    if let Err(e) = &result
+        && let Some(file) = kept.take()
+    {
+        let is_doomed = doom(HANDLE(file.as_raw_handle())); // nobody may be able to when it is closed
+        drop(file);
+        // A disk that can't do it like this. Nobody else has a file with a name of this kind.
+        let is_ours = under != Under::OwnName && callback.failed.is_none();
+        if is_doomed.is_err() && is_ours && e.kind() != ErrorKind::Offline {
+            let _ = delete(target, true);
+        }
+    }
     if let Some(panic) = callback.panic {
         resume_unwind(panic);
     }
     if let Some(failed) = callback.failed {
         return Err(failed);
     }
-    let result = match result.map_err(error) {
+    if let Err(e) = &result
+        && callback.ended
+        && e.kind() == ErrorKind::AccessDenied
+        && callback.held
+        && let Under::PartialHeld(name, replace) = under
+    {
+        // Another stream that is empty, so that the sizes didn't tell, and it can't be opened in a doomed file. That is
+        // gone by now, and the next one takes the longer way.
+        let under = Under::Partial(name, replace);
+        return copy_file_2(source, what, target, flags, under, callback.step);
+    }
+    let result = match result {
         // It would be gone by now.
         Ok(()) if callback.doomed.is_some() => Err(Error::other("Windows didn't finish the copy")),
         result => result,
@@ -623,7 +823,30 @@ fn copy_file_2(
             return Err(Failed::With(Error::from_windows(ERROR_SHARING_VIOLATION.0)));
         }
     }
-    result.map_err(Failed::With)
+    result.map_err(Failed::With)?;
+    if callback.held {
+        return Ok(Copied::Partial(kept));
+    }
+    let kept = kept.filter(|_| callback.is_remote);
+    let (Under::Partial(name, replace) | Under::PartialHeld(name, replace), Some(kept)) =
+        (under, kept)
+    else {
+        return Ok(Copied::Partial(None));
+    };
+    let file = HANDLE(kept.as_raw_handle());
+    match take_name(file, name, false) {
+        Ok(true) => Ok(Copied::Named),
+        Ok(false) => Ok(Copied::Partial(None)),
+        // By path, as everywhere else.
+        Err(e) if replace && e.kind() == ErrorKind::AlreadyExists => Ok(Copied::Partial(None)),
+        Err(e) => {
+            let _ = doom(file);
+            Err(match e.kind() {
+                ErrorKind::AccessDenied => Failed::NotThisWay,
+                _ => Failed::With(e),
+            })
+        }
+    }
 }
 
 /// Moves within a volume. Tells "no permission" from "in use", for which Windows has one code here. Bex's own previews
@@ -636,7 +859,7 @@ pub fn rename(from: &LocalPath, to: &LocalPath, replace: bool) -> Result<()> {
         ErrorKind::AccessDenied if !replace && is_taken(from, to) => {
             return Err(Error::from_windows(ERROR_ALREADY_EXISTS.0));
         }
-        ErrorKind::AccessDenied => why_not_moved(from, to, replace, refused),
+        ErrorKind::AccessDenied => why_refused(why_not_moved(from, to, replace, refused), from, to),
         _ => refused,
     };
     if refused.kind() != ErrorKind::InUse {
@@ -718,6 +941,21 @@ fn replace_open(from: &LocalPath, to: &LocalPath) -> Result<()> {
         DELETE.0 | SYNCHRONIZE.0 | FILE_READ_ATTRIBUTES.0,
         FILE_FLAG_OPEN_REPARSE_POINT,
     )?;
+    rename_open(
+        HANDLE(file.as_raw_handle()),
+        to,
+        FileRenameInfoEx,
+        FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS,
+    )
+}
+
+/// `class` is `FileRenameInfo` or `FileRenameInfoEx`. The first one takes no other flag than the one for replacing.
+fn rename_open(
+    file: HANDLE,
+    to: &LocalPath,
+    class: FILE_INFO_BY_HANDLE_CLASS,
+    flags: u32,
+) -> Result<()> {
     let name = to.to_win32();
     let units = name.strip_suffix(&[0]).unwrap_or(&name);
     // The structure has room for one unit, and Windows wants a zero after the last one too.
@@ -726,23 +964,14 @@ fn replace_open(from: &LocalPath, to: &LocalPath) -> Result<()> {
     let info = room.as_mut_ptr().cast::<FILE_RENAME_INFO>();
     // SAFETY: `room` is zeroed, aligned to 8 bytes and long enough for the structure with the whole name.
     unsafe {
-        (&raw mut (*info).Anonymous.Flags)
-            .write(FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS);
+        (&raw mut (*info).Anonymous.Flags).write(flags);
         (&raw mut (*info).FileNameLength).write(units.len() as u32 * 2);
         (&raw mut (*info).FileName)
             .cast::<u16>()
             .copy_from_nonoverlapping(units.as_ptr(), units.len());
     }
     // SAFETY: Windows only reads, and is told how much there is.
-    unsafe {
-        SetFileInformationByHandle(
-            HANDLE(file.as_raw_handle()),
-            FileRenameInfoEx,
-            info.cast(),
-            size as u32,
-        )
-    }
-    .map_err(error)
+    unsafe { SetFileInformationByHandle(file, class, info.cast(), size as u32) }.map_err(error)
 }
 
 /// Whether the person may put something into the folder that `path` is in.
@@ -800,79 +1029,243 @@ fn set_raw<T>(file: HANDLE, class: FILE_INFO_BY_HANDLE_CLASS, info: &T) -> Resul
 
 /// Deletes a file, a link or an empty folder, by handle: one way for all three, and links are never followed. When it
 /// says that it is done, the name is gone. Bex's own previews are never the reason that it isn't.
+///
+/// When it says that a file is in use, the file is as it was, and stays when whoever has it open closes it.
 pub fn delete(path: &LocalPath, also_read_only: bool) -> Result<()> {
     if path.is_root() {
         return Err(Error::unsupported());
     }
-    let step = || {
-        let file = open(
-            path,
-            DELETE.0 | FILE_READ_ATTRIBUTES.0,
-            FILE_FLAG_OPEN_REPARSE_POINT,
-        )?;
-        delete_open(&file, path, also_read_only)
-    };
-    let marked = match step() {
-        Err(e) if e.kind() == ErrorKind::AccessDenied && is_going(path) => Marked::WhenClosed,
-        Err(e)
-            if matches!(e.kind(), ErrorKind::AccessDenied | ErrorKind::InUse)
-                && e.reason().is_none() =>
-        {
-            give_way(|was_open| match was_open {
-                true => step().map_err(|_| e),
-                false => Err(e),
-            })?
-        }
-        done => done?,
-    };
-    match marked {
-        Marked::Gone => Ok(()),
-        Marked::WhenClosed => until_gone(path),
-    }
+    see_it_gone(path, |alone| {
+        let file = open_to_delete(path, alone)?;
+        delete_open(&file, path, also_read_only, alone)
+    })
 }
 
 /// What Windows means by "deleted".
-enum Marked {
+pub enum Marked {
     /// The name goes with the handle that deleted it.
     Gone,
     /// It goes when nobody has it open any more. Until then it is in every listing, and nobody can open it.
     WhenClosed,
+    /// Nothing has happened: here a mark waits for the last who has the file open, and nobody can take it back. So it
+    /// has to be opened again in a way that shows that nobody has.
+    NotAlone,
+}
+
+/// Runs `mark`, which marks what is at `path` as deleted, until that has worked and the name is gone. `mark` is told
+/// whether it has to have the file for itself: see [`open_to_delete`].
+///
+/// If it is refused, previews of ours close their files. On a server, anybody else gets a moment too: a scanner or the
+/// listing of another program needs no more, and operations try again a few times.
+fn see_it_gone(path: &LocalPath, mut mark: impl FnMut(bool) -> Result<Marked>) -> Result<()> {
+    let on_server = places::drive_kind(&path.root()) == DriveKind::Network;
+    let mut step = || {
+        let marked = mark(on_server)?;
+        match marked {
+            Marked::NotAlone => mark(true),
+            marked => Ok(marked),
+        }
+    };
+    let is_refused = |done: &Result<Marked>| {
+        done.as_ref().is_err_and(|e| {
+            matches!(e.kind(), ErrorKind::AccessDenied | ErrorKind::InUse) && e.reason().is_none()
+        })
+    };
+    let mut done = step();
+    if is_refused(&done) && is_going(path) {
+        done = Ok(Marked::WhenClosed);
+    }
+    if is_refused(&done) {
+        let in_use = done.as_ref().is_err_and(|e| e.kind() == ErrorKind::InUse);
+        let (ours, others): (&[u64], &[u64]) = match on_server && in_use {
+            // A connection to a server closes a file a moment after we did.
+            true => (&[0, 20, 100], &[20, 80, 200]),
+            false => (&[0], &[]),
+        };
+        let mut again = |waits: &[u64]| {
+            for wait in waits {
+                std::thread::sleep(Duration::from_millis(*wait));
+                let next = step();
+                if !is_refused(&next) {
+                    done = next;
+                    return true;
+                }
+            }
+            false
+        };
+        if !give_way(|was_open| was_open && again(ours)) {
+            again(others);
+        }
+    }
+    match done {
+        Ok(Marked::Gone) => Ok(()),
+        // Somebody else has marked it, or this try is the second one.
+        Err(e) if e.reason() == Some(Reason::BeingDeleted) => until_gone(path),
+        Ok(_) => until_gone(path),
+        Err(e) => Err(e),
+    }
+}
+
+/// Opens a file, a link or a folder to delete it.
+///
+/// `alone` is for where a mark can't be taken back and waits for the last who has the file open: on servers and on FAT.
+/// Then this fails with `InUse` if anybody has it open, also if they share it for deleting. Without that, the file would
+/// go when they close it, whatever the person has answered by then.
+///
+/// Folders are never refused like that. Everybody who looks at one has it open, and closes it when it is deleted. And
+/// only empty ones are deleted, so nothing is lost with one.
+fn open_to_delete(path: &LocalPath, alone: bool) -> Result<OwnedHandle> {
+    let access = DELETE.0 | FILE_READ_ATTRIBUTES.0;
+    let shared = || open(path, access, FILE_FLAG_OPEN_REPARSE_POINT);
+    if !alone {
+        return shared();
+    }
+    let nobody = FILE_SHARE_MODE(0);
+    match open_sharing(path, access, FILE_FLAG_OPEN_REPARSE_POINT, nobody) {
+        Err(e) if e.kind() == ErrorKind::InUse => match is_folder(path) {
+            true => shared(),
+            false => Err(e),
+        },
+        Err(e)
+            if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::Offline)
+                || e.reason() == Some(Reason::BeingDeleted) =>
+        {
+            Err(e)
+        }
+        // Nothing may become impossible to delete because a server doesn't know this.
+        Err(_) => shared(),
+        file => file,
+    }
+}
+
+/// A link to a folder counts as one.
+fn is_folder(path: &LocalPath) -> bool {
+    open(path, FILE_READ_ATTRIBUTES.0, FILE_FLAG_OPEN_REPARSE_POINT)
+        .and_then(|file| attributes(&file))
+        .is_ok_and(|(about, _)| about & FILE_ATTRIBUTE_DIRECTORY.0 != 0)
+}
+
+/// Marks the original of a move as deleted if the copy is complete.
+fn mark_original(
+    path: &LocalPath,
+    known: &Entry,
+    copy: &LocalPath,
+    job: &JobCtl,
+    alone: bool,
+) -> Result<Marked> {
+    let mut file = open_to_delete(path, alone)?;
+    // With the right to date it: a second handle would cost each file that goes to a server more round trips.
+    let look = |access| open(copy, access, FILE_FLAG_OPEN_REPARSE_POINT);
+    let copied = look(FILE_READ_ATTRIBUTES.0 | FILE_WRITE_ATTRIBUTES.0)
+        // There are folders where people may add files and not change them.
+        .or_else(|e| match e.kind() {
+            ErrorKind::AccessDenied => look(FILE_READ_ATTRIBUTES.0),
+            _ => Err(e),
+        })
+        // Not `NotFound`, which would read as if the file itself had gone.
+        .map_err(|e| match e.kind() {
+            ErrorKind::NotFound => ErrorKind::Changed.into(),
+            _ => e,
+        })?;
+    if same_file(&file, &copied)? {
+        return Err(ErrorKind::AlreadyExists.into());
+    }
+    let (now, there) = (about(&file)?, about(&copied)?);
+    let is_as_it_was = |file: &OwnedHandle| {
+        about(file).is_ok_and(|e| (e.size, e.modified) == (now.size, now.modified))
+    };
+    // Reading takes a while, in which somebody can save the file.
+    let is_copy = match is_copy_of(&there, &now, known) {
+        Some(answer) => answer,
+        // For itself is too much for this: nobody could read it, also not we.
+        None if alone => {
+            let itself = old_id(&file);
+            drop(file);
+            let same = have_same_content(path, copy, job)?;
+            file = open_to_delete(path, alone)?;
+            same && old_id(&file) == itself && is_as_it_was(&file)
+        }
+        None => have_same_content(path, copy, job)? && is_as_it_was(&file),
+    };
+    if !is_copy {
+        return Err(ErrorKind::Changed.into());
+    }
+    if now.created.is_known() && now.created != there.created {
+        // 0 leaves the other values as they are.
+        let created = FILE_BASIC_INFO {
+            CreationTime: now.created.filetime().max(0),
+            ..Default::default()
+        };
+        if let Err(e) = set(&copied, FileBasicInfo, &created) {
+            log::debug!("a moved file is new from today: {e}"); // no reason to keep both
+        }
+    }
+    // By the same handle, so there is no moment in between.
+    delete_open(&file, path, true, alone)
 }
 
 /// Whether it is deleted already and only waits for somebody who has it open. Windows says "access denied" to everybody
-/// who asks for it, which is no matter of permission where the person may put something into the folder.
+/// who asks for it, and only its inner code tells that from a missing permission. Nothing else may: a colleague's
+/// protected file must never be said to be deleted.
 fn is_going(path: &LocalPath) -> bool {
     open(path, FILE_READ_ATTRIBUTES.0, FILE_FLAG_OPEN_REPARSE_POINT)
-        .is_err_and(|e| e.kind() == ErrorKind::AccessDenied)
-        && may_create_in(path)
+        .is_err_and(|e| e.reason() == Some(Reason::BeingDeleted))
+}
+
+/// "Access denied", with the item that caused it if one of these is being deleted. No administrator can help then.
+pub fn why_refused(refused: Error, from: &LocalPath, to: &LocalPath) -> Error {
+    if refused.kind() != ErrorKind::AccessDenied
+        || !matches!(refused.reason(), None | Some(Reason::BeingDeleted))
+    {
+        return refused;
+    }
+    match [from, to].into_iter().find(|path| is_going(path)) {
+        Some(path) => being_deleted(path),
+        None => refused,
+    }
+}
+
+fn being_deleted(path: &LocalPath) -> Error {
+    Error::from_windows(ERROR_ACCESS_DENIED.0)
+        .with_reason(Reason::BeingDeleted)
+        .at(&Location::Local(path.clone()))
 }
 
 /// Sees to it that something is gone that was deleted where that waits for the last who has it open. If that is a
-/// preview of ours, it closes the file. Anybody else gets a moment: a scanner or the listing of another program needs no
-/// more, and operations try again a few times. After that it is in use, and that is what the person has to hear.
+/// preview of ours, it closes the file. Anybody else gets a moment. After that nobody can use it any more, but it is
+/// there, and that is what the person has to hear.
 fn until_gone(path: &LocalPath) -> Result<()> {
-    let is_there = || match open(path, FILE_READ_ATTRIBUTES.0, FILE_FLAG_OPEN_REPARSE_POINT) {
-        Ok(_) => true,
-        Err(e) => matches!(e.kind(), ErrorKind::AccessDenied | ErrorKind::InUse),
+    // Why it isn't gone yet. Without the inner code, "access denied" is what it says.
+    let still = || match open(path, FILE_READ_ATTRIBUTES.0, FILE_FLAG_OPEN_REPARSE_POINT) {
+        Err(e) if e.kind() == ErrorKind::AccessDenied && e.reason().is_none() => Some(e),
+        Err(e) if !matches!(e.kind(), ErrorKind::AccessDenied | ErrorKind::InUse) => None,
+        _ => Some(being_deleted(path)),
     };
-    let goes_within = |waits: &[u64]| {
-        waits.iter().any(|wait| {
-            std::thread::sleep(Duration::from_millis(*wait));
-            !is_there()
-        })
-    };
-    // A connection to a server closes a file a moment after we did.
-    if !is_there()
-        || give_way(|was_open| was_open && goes_within(&[0, 20, 100]))
-        || goes_within(&[20, 80, 200])
-    {
-        return Ok(());
+    let mut why = still();
+    if why.is_some() {
+        let mut goes_within = |waits: &[u64]| {
+            waits.iter().any(|wait| {
+                std::thread::sleep(Duration::from_millis(*wait));
+                why = still();
+                why.is_none()
+            })
+        };
+        // A connection to a server closes a file a moment after we did.
+        if !give_way(|was_open| was_open && goes_within(&[0, 20, 100])) {
+            goes_within(&[20, 80, 200]);
+        }
     }
-    Err(Error::from_windows(ERROR_SHARING_VIOLATION.0))
+    why.map_or(Ok(()), Err)
 }
 
-/// Marks what is open as deleted. `path` is where it is. The caller closes it, and then sees to what is left to do.
-fn delete_open(file: &OwnedHandle, path: &LocalPath, also_read_only: bool) -> Result<Marked> {
+/// Marks what is open as deleted. `path` is where it is, and `alone` how [`open_to_delete`] has opened it. The caller
+/// closes it, and then sees to what is left to do.
+pub fn delete_open(
+    file: &OwnedHandle,
+    path: &LocalPath,
+    also_read_only: bool,
+    alone: bool,
+) -> Result<Marked> {
     // POSIX: the name is gone at once, even if somebody still reads the file. Without it, the folder around it could
     // not be deleted until they stop.
     let mut flags = FILE_DISPOSITION_FLAG_DELETE.0 | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS.0;
@@ -892,6 +1285,9 @@ fn delete_open(file: &OwnedHandle, path: &LocalPath, also_read_only: bool) -> Re
         // FAT, and servers that don't know the call.
         Err(e) if matches!(e.code(), Some(1 | 50 | 87 | 124)) => {
             let about = attributes(file)?.0;
+            if !alone && about & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
+                return Ok(Marked::NotAlone);
+            }
             let read_only = about & FILE_ATTRIBUTE_READONLY.0 != 0;
             if read_only && also_read_only {
                 set_read_only(path, false)?;
@@ -1174,6 +1570,7 @@ pub struct FileSink {
     to: LocalPath,
     replace: bool,
     modified: Option<Time>,
+    note: Option<Note>,
 }
 
 impl FileSink {
@@ -1185,6 +1582,8 @@ impl FileSink {
             return Err(Error::from_windows(ERROR_FILE_EXISTS.0));
         }
         let partial = partial_of(to)?;
+        let modified = options.modified.unwrap_or(Time::UNKNOWN);
+        let note = Note::partial(&partial, options.size_hint.unwrap_or(0), modified);
         let file = File::options()
             .access_mode(GENERIC_WRITE.0 | DELETE.0)
             .create_new(true)
@@ -1197,6 +1596,7 @@ impl FileSink {
             to: to.clone(),
             replace: options.replace,
             modified: options.modified,
+            note: Some(note),
         };
         // Reserves the room, so that a full disk is noticed now. Not worth a call for small files.
         if let (Some(size), Some(file)) = (options.size_hint, &sink.file)
@@ -1236,12 +1636,21 @@ impl Sink for FileSink {
         if let Some(time) = self.modified.and_then(Time::to_system_time) {
             self.file()?.set_modified(time)?;
         }
+        let about = self.file()?.metadata()?;
+        if let Some(note) = &self.note {
+            note.complete(&self.partial, about.len(), Time::from(about.modified()?));
+        }
+        let file = self
+            .file
+            .take()
+            .ok_or_else(|| io::Error::other("the file is closed"))?;
+        let file = OwnedHandle::from(file);
         if self.doomed {
-            spare(HANDLE(self.file()?.as_raw_handle()))?;
+            spare(HANDLE(file.as_raw_handle()))?;
             self.doomed = false;
         }
-        self.file = None; // closes it: an open file can't be renamed
-        rename(&self.partial, &self.to, self.replace)?;
+        give_name(file, &self.partial, &self.to, self.replace)?;
+        self.note = None;
         drop_left_behind(&self.to);
         self.partial = self.to.clone(); // nothing left to clean up
         Ok(())
@@ -1251,8 +1660,11 @@ impl Sink for FileSink {
 impl Drop for FileSink {
     fn drop(&mut self) {
         self.file = None;
-        if self.partial != self.to && !self.doomed {
-            drop_partial(&self.partial);
+        if self.partial != self.to
+            && !self.doomed
+            && let Some(note) = self.note.take()
+        {
+            drop_partial(&self.partial, note);
         }
     }
 }
@@ -1417,6 +1829,57 @@ mod tests {
         }
     }
 
+    /// The new file is held open to its last step, in which other streams can't be opened.
+    #[test]
+    fn replacing_keeps_streams_date_and_attributes() {
+        let t = Temp::new();
+        for (name, stream) in [("none", None), ("some", Some("x")), ("empty", Some(""))] {
+            let (from, to) = (
+                t.file(name, "new"),
+                t.file(&format!("{name} to"), "old one"),
+            );
+            if let Some(content) = stream {
+                fs::write(format!("{}:more", from.to_path_buf().display()), content).unwrap();
+            }
+            set_date(&from, 1_000_000_000);
+            set_read_only(&from, true).unwrap();
+            copy_of(&from, &to, true).unwrap();
+            assert_eq!(text(&to).as_deref(), Some("new"));
+            let (one, other) = (entry(&from), entry(&to));
+            assert_eq!(
+                (one.modified, one.attrs),
+                (other.modified, other.attrs),
+                "{name}"
+            );
+            if let Some(content) = stream {
+                let more = format!("{}:more", to.to_path_buf().display());
+                assert_eq!(fs::read_to_string(more).unwrap(), content);
+            }
+            // Now it is read-only, and stays.
+            assert!(copy_of(&from, &to, true).is_err());
+        }
+        assert_eq!(names(&t).len(), 6, "no partial file: {:?}", names(&t));
+        for name in names(&t) {
+            set_read_only(&t.at(&name), false).unwrap();
+        }
+    }
+
+    /// Somebody reads the old file and lets others delete it.
+    #[test]
+    fn a_file_that_is_read_can_be_replaced_as_before() {
+        let t = Temp::new();
+        let (from, to) = (t.file("a", "new"), t.file("b", "old"));
+        let reader = File::open(to.to_path_buf()).unwrap();
+        let replaced = copy_of(&from, &to, true);
+        drop(reader);
+        assert_eq!(names(&t), ["a", "b"]);
+        let now = text(&to);
+        assert_eq!(
+            now.as_deref(),
+            Some(if replaced.is_ok() { "new" } else { "old" })
+        );
+    }
+
     /// While it is copied nobody can open it, and cancelling leaves nothing.
     #[test]
     fn half_a_file_is_never_there() {
@@ -1450,8 +1913,37 @@ mod tests {
     #[test]
     fn a_folder_that_only_takes() {
         let t = Temp::new();
+        only_takes(&t, &t.at(""), ONLY_TAKES);
+        let t = Temp::new();
+        only_takes(&t, &t.at(""), BARELY_TAKES);
+    }
+
+    /// The same through a share, where Windows' answers differ. Only an administrator gets to this one.
+    #[test]
+    fn a_folder_on_a_share_that_only_takes() {
+        for rights in [ONLY_TAKES, BARELY_TAKES] {
+            let t = Temp::new();
+            if let Some(there) = on_share(&t) {
+                only_takes(&t, &there, rights);
+            }
+        }
+    }
+
+    /// For the folder and what is in it, and for files only.
+    const ONLY_TAKES: [&str; 2] = ["(OI)(CI)(RX,WD,AD,WEA,WA)", "(OI)(IO)(RX)"];
+    /// The least with which something can be put into a folder. Not even the handle that made a file may rename it.
+    const BARELY_TAKES: [&str; 2] = ["(CI)(X,WD,AD)", "(OI)(IO)(W)"];
+
+    /// `there` is another path of `t`.
+    fn only_takes(t: &Temp, there: &LocalPath, rights: [&str; 2]) {
+        const SIZE: usize = 3 << 20;
         let from = t.at("a.bin");
-        fs::write(from.to_path_buf(), vec![7; 3 << 20]).unwrap();
+        fs::write(from.to_path_buf(), vec![7; SIZE]).unwrap();
+        // A server takes no other streams with so few rights, whoever copies.
+        let has_streams = rights == ONLY_TAKES;
+        if has_streams {
+            fs::write(t.at("a.bin:more").to_path_buf(), vec![8; SIZE]).unwrap();
+        }
         let folder = t.at("box");
         fs::create_dir(folder.to_path_buf()).unwrap();
         let user = std::env::var("USERNAME").unwrap();
@@ -1463,21 +1955,368 @@ mod tests {
                 .unwrap();
             assert!(done.status.success(), "{done:?}");
         };
-        icacls(&[
-            "/inheritance:r",
-            "/grant",
-            &format!("{user}:(OI)(CI)(RX,WD,AD,WEA,WA)"),
-        ]);
-        let copied = copy_of(&from, &t.at(r"box\b.bin"), false);
-        let again = copy_of(&from, &t.at(r"box\b.bin"), false);
-        let there: Vec<_> = fs::read_dir(folder.to_path_buf())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
+        let [all, files] = rights.map(|rights| format!("{user}:{rights}"));
+        icacls(&["/inheritance:r", "/grant", &all, "/grant", &files]);
+        let into = |name: &str| there.join("box").unwrap().join(name).unwrap();
+        let there_now = || -> Vec<_> {
+            if rights == BARELY_TAKES {
+                icacls(&["/grant", &format!("{user}:(RX)")]);
+            }
+            let mut names: Vec<_> = fs::read_dir(folder.to_path_buf())
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            if rights == BARELY_TAKES {
+                icacls(&["/grant:r", &all, "/grant", &files]);
+            }
+            names
+        };
+        let copied = copy_of(&from, &into("b.bin"), false);
+        let again = copy_of(&from, &into("b.bin"), false);
+        let replaced = copy_of(&from, &into("b.bin"), true);
+        // What was to be replaced can be gone by the time it is.
+        let new = copy_of(&from, &into("c.bin"), true);
+        let after_copies = there_now();
+        // Stopped within the content, and after it.
+        let stopped =
+            [SIZE as u64 / 2, SIZE as u64 + u64::from(has_streams)].map(|at| {
+                WindowsFileOps.copy(&from, &into("d.bin"), false, &JobCtl::new(), &mut |done| {
+                    match done >= at {
+                        true => ControlFlow::Break(()),
+                        false => ControlFlow::Continue(()),
+                    }
+                })
+            });
+        let after_stops = there_now();
+        let write = |name: &str, commits: bool| -> Result<()> {
+            let mut sink = Box::new(FileSink::create(&into(name), &WriteOpts::default())?);
+            sink.write_all(&vec![9; SIZE])?;
+            match commits {
+                true => sink.commit(),
+                false => Ok(()),
+            }
+        };
+        let written = [write("e.bin", true), write("f.bin", false)];
+        let at_the_end = there_now();
         icacls(&["/reset", "/T"]);
+        let streams = [r"box\b.bin", r"box\b.bin:more"]
+            .map(|name| fs::read(t.at(name).to_path_buf()).map(|content| content.len()));
+
         copied.unwrap();
         assert_eq!(again.unwrap_err().kind(), ErrorKind::AlreadyExists);
-        assert_eq!(there, ["b.bin"]);
+        assert_eq!(replaced.unwrap_err().kind(), ErrorKind::AccessDenied);
+        new.unwrap();
+        assert_eq!(after_copies, ["b.bin", "c.bin"]);
+        assert!(
+            stopped
+                .iter()
+                .all(|s| s.as_ref().unwrap_err().is_cancelled())
+        );
+        assert_eq!(after_stops, ["b.bin", "c.bin"]);
+        let [written, dropped] = written;
+        dropped.unwrap();
+        match written {
+            Ok(()) => assert_eq!(at_the_end, ["b.bin", "c.bin", "e.bin"]),
+            Err(e) => {
+                assert_eq!((rights, e.kind()), (BARELY_TAKES, ErrorKind::AccessDenied));
+                assert_eq!(at_the_end, ["b.bin", "c.bin"]);
+            }
+        }
+        let [content, more] = streams;
+        assert_eq!(content.unwrap(), SIZE);
+        assert_eq!(more.ok(), has_streams.then_some(SIZE));
+    }
+
+    /// Runs a tool of Windows, which has to work.
+    fn tool(name: &str, args: &[&str]) {
+        let done = std::process::Command::new(name).args(args).output();
+        let done = done.unwrap();
+        assert!(done.status.success(), "{name} {args:?}: {done:?}");
+    }
+
+    /// Another program has locked a part of the file, as mail stores and databases do. The folder is as it was before,
+    /// and what was to be replaced is there.
+    #[test]
+    fn what_cannot_be_read_to_its_end_leaves_nothing() {
+        let t = Temp::new();
+        fs::create_dir(t.at("box").to_path_buf()).unwrap();
+        for folder in [Some(t.at("")), on_share(&t)].into_iter().flatten() {
+            let to = folder.join("box").unwrap().join("b.bin").unwrap();
+            // The size, whether there is another stream, and whether that one is locked.
+            for (size, more, locks_more) in [
+                (600_000, false, false),
+                (600_000, true, false),
+                (600_000, true, true),
+                (5 << 20, false, false),
+                (5 << 20, true, false),
+                (5 << 20, true, true),
+            ] {
+                let content: Vec<u8> = (0..size).map(|i| (i / 7) as u8).collect();
+                let from = t.file("a.bin", "");
+                fs::write(from.to_path_buf(), &content).unwrap();
+                let stream = format!("{}:more", from.to_path_buf().display());
+                if more {
+                    fs::write(&stream, &content).unwrap();
+                }
+                let path = match locks_more {
+                    true => stream.into(),
+                    false => from.to_path_buf(),
+                };
+                let locks = hold_path(&path, ALL);
+                let handle = HANDLE(locks.as_raw_handle());
+                // SAFETY: the handle is open.
+                unsafe { LockFile(handle, size as u32 / 2, 0, 1000, 0) }.unwrap();
+                for replace in [false, true] {
+                    let what = format!("{to} {size} {more} {locks_more} {replace}");
+                    if replace {
+                        t.file(r"box\b.bin", "old");
+                    }
+                    let copied = copy_of(&from, &to, replace);
+                    let there: Vec<_> = fs::read_dir(t.at("box").to_path_buf())
+                        .unwrap()
+                        .map(|e| e.unwrap().file_name())
+                        .collect();
+                    assert_eq!(there.len(), usize::from(replace), "{what}: {there:?}");
+                    let old = replace.then_some("old");
+                    assert_eq!(text(&t.at(r"box\b.bin")).as_deref(), old, "{what}");
+                    assert_eq!(copied.unwrap_err().kind(), ErrorKind::InUse, "{what}");
+                }
+                drop(locks);
+                copy_of(&from, &to, true).unwrap();
+                assert!(fs::read(to.to_path_buf()).unwrap() == content);
+                delete(&to, true).unwrap();
+                delete(&from, true).unwrap();
+            }
+        }
+    }
+
+    /// The opposite: a good copy that is taken for a bad one.
+    #[test]
+    fn every_kind_of_file_arrives_whole() {
+        let t = Temp::new();
+        let long = ["d", "e"].map(|name| name.repeat(130));
+        fs::create_dir_all(t.at(&long.join(r"\")).to_path_buf()).unwrap();
+        for folder in [Some(t.at("")), on_share(&t)].into_iter().flatten() {
+            for kind in [
+                "plain",
+                "sparse",
+                "compressed",
+                "read-only",
+                "stream",
+                "long",
+            ] {
+                for size in [0, 1, (1 << 20) - 1, 1 << 20, 3 << 20] {
+                    let from = t.file("a.bin", "");
+                    let path = from.to_path_buf();
+                    // The tools don't know long paths.
+                    let name = path.display().to_string();
+                    let name = name.trim_start_matches(r"\\?\").to_owned();
+                    match kind {
+                        "sparse" => tool("fsutil", &["sparse", "setflag", &name]),
+                        "compressed" => tool("compact", &["/c", &name]),
+                        "stream" => {
+                            fs::write(format!("{name}:more"), vec![9; 2 * size + 5]).unwrap()
+                        }
+                        _ => {}
+                    }
+                    let mut content = vec![0; size];
+                    // Holes and what can be compressed, and something at the end.
+                    for at in (0..size / 3).chain(size.saturating_sub(9)..size) {
+                        content[at] = (at / 3 % 251) as u8 + 1;
+                    }
+                    if kind == "sparse" {
+                        let mut file = File::options().write(true).open(&path).unwrap();
+                        file.write_all(&content[..size / 3]).unwrap();
+                        let end = size.saturating_sub(9);
+                        io::Seek::seek(&mut file, io::SeekFrom::Start(end as u64)).unwrap();
+                        file.write_all(&content[end..]).unwrap();
+                    } else {
+                        fs::write(&path, &content).unwrap();
+                    }
+                    set_read_only(&from, kind == "read-only").unwrap();
+                    let to = match kind {
+                        "long" => long
+                            .iter()
+                            .fold(folder.clone(), |at, name| at.join(name.as_str()).unwrap())
+                            .join("b.bin")
+                            .unwrap(),
+                        _ => folder.join("b.bin").unwrap(),
+                    };
+                    for replace in [false, true] {
+                        let what = format!("{to} {kind} {size} {replace}");
+                        if let Err(e) = copy_of(&from, &to, replace) {
+                            panic!("{what}: {e}");
+                        }
+                        assert!(fs::read(to.to_path_buf()).unwrap() == content, "{what}");
+                        let more = fs::metadata(format!("{}:more", to.to_path_buf().display()));
+                        let expected = (kind == "stream").then_some(2 * size as u64 + 5);
+                        assert_eq!(more.ok().map(|more| more.len()), expected, "{what}");
+                        set_read_only(&to, false).unwrap();
+                    }
+                    delete(&to, true).unwrap();
+                    delete(&from, true).unwrap();
+                    assert_eq!(names(&t).len(), 1, "{:?}", names(&t));
+                }
+            }
+        }
+    }
+
+    /// A log that is written meanwhile, and a file that is cut.
+    #[test]
+    fn a_file_that_changes_its_size_meanwhile() {
+        let t = Temp::new();
+        for folder in [Some(t.at("")), on_share(&t)].into_iter().flatten() {
+            let to = folder.join("b.bin").unwrap();
+            for (size, new_size) in [
+                (600_000u64, 700_000u64),
+                (600_000, 300_000),
+                (600_000, 0),
+                (24 << 20, 25 << 20),
+                (24 << 20, 5 << 20),
+                (24 << 20, 0),
+            ] {
+                for (from_folder, replace) in [(t.at(""), false), (folder.clone(), true)] {
+                    let what = format!("{to} {size} {new_size} {replace}");
+                    let content: Vec<u8> = (0..size).map(|i| (i / 7 % 251) as u8 + 1).collect();
+                    let old = replace.then(|| text(&t.file("b.bin", "old"))).flatten();
+                    t.file("a.bin", "");
+                    let from = from_folder.join("a.bin").unwrap();
+                    fs::write(from.to_path_buf(), &content).unwrap();
+                    let mut other = File::options()
+                        .write(true)
+                        .share_mode(ALL.0)
+                        .open(t.at("a.bin").to_path_buf())
+                        .unwrap();
+                    let mut change = true;
+                    let known = Source::ask(&from).unwrap();
+                    // For a small one the first message comes when everything is read. Listed before, and changed since.
+                    if size < SMALL {
+                        resize(&mut other, size, new_size);
+                        change = false;
+                    }
+                    let copied = copy(&from, known, &to, replace, &mut |_| {
+                        if std::mem::take(&mut change) {
+                            resize(&mut other, size, new_size);
+                        }
+                        ControlFlow::Continue(())
+                    });
+                    let now = fs::read(t.at("b.bin").to_path_buf()).ok();
+                    let source = fs::read(from.to_path_buf()).unwrap();
+                    match copied {
+                        Ok(()) => {
+                            let now = now.unwrap();
+                            let is_part = source.starts_with(&now) || now == content;
+                            assert!(is_part, "{what}: {}", now.len());
+                            assert!(now.len() as u64 >= size.min(new_size), "{what}");
+                        }
+                        Err(e) => {
+                            assert!(new_size < size, "{what}: {e}");
+                            assert_eq!(e.kind(), ErrorKind::InUse, "{what}");
+                            assert_eq!(
+                                now.as_deref(),
+                                old.as_ref().map(|o| o.as_bytes()),
+                                "{what}"
+                            );
+                            // The next attempt finds a file that is left alone.
+                            copy_of(&from, &to, replace).unwrap();
+                            assert!(fs::read(to.to_path_buf()).unwrap() == source);
+                        }
+                    }
+                    assert_eq!(names(&t), ["a.bin", "b.bin"]);
+                    delete(&t.at("b.bin"), true).unwrap();
+                }
+            }
+        }
+    }
+
+    fn resize(file: &mut File, size: u64, new_size: u64) {
+        match new_size.checked_sub(size) {
+            Some(more) => {
+                io::Seek::seek(file, io::SeekFrom::Start(size)).unwrap();
+                file.write_all(&vec![255; more as usize]).unwrap();
+            }
+            None => file.set_len(new_size).unwrap(),
+        }
+    }
+
+    /// In any other folder on a share the content doesn't stand under the final name before it is complete, and what is
+    /// replaced stays until then.
+    #[test]
+    fn half_a_file_is_never_there_on_a_share() {
+        let t = Temp::new();
+        let Some(there) = on_share(&t) else { return };
+        let from = t.at("a.bin");
+        fs::write(from.to_path_buf(), vec![7; 3 << 20]).unwrap();
+        let to = there.join("b.bin").unwrap();
+        for replace in [false, true] {
+            for stops in [true, false] {
+                let mut seen = 0;
+                let copied =
+                    WindowsFileOps.copy(&from, &to, replace, &JobCtl::new(), &mut |done| {
+                        if done == 3 << 20 {
+                            return ControlFlow::Continue(());
+                        }
+                        seen += 1;
+                        let names = names(&t);
+                        assert!(names.iter().any(|n| n.ends_with(crate::PARTIAL_SUFFIX)));
+                        let old = fs::metadata(t.at("b.bin").to_path_buf()).ok();
+                        assert_eq!(old.map(|old| old.len()), replace.then_some(3));
+                        match stops {
+                            true => ControlFlow::Break(()),
+                            false => ControlFlow::Continue(()),
+                        }
+                    });
+                assert!(seen > 0);
+                assert_eq!(copied.is_err(), stops);
+                assert_eq!(names(&t).len(), 1 + usize::from(replace || !stops));
+            }
+            assert_eq!(
+                fs::metadata(t.at("b.bin").to_path_buf()).unwrap().len(),
+                3 << 20
+            );
+            t.file("b.bin", "old");
+        }
+    }
+
+    /// The content is not all of a file: whatever stops the copy of the rest, such as the mark of the web, the old file
+    /// is still there, or nothing.
+    #[test]
+    fn what_is_replaced_stays_until_everything_is_copied() {
+        const SIZE: u64 = 3 << 20;
+        let t = Temp::new();
+        let from = t.file("a.bin", "");
+        for name in ["a.bin", "a.bin:more", "a.bin:other"] {
+            fs::write(t.at(name).to_path_buf(), vec![7; SIZE as usize]).unwrap();
+        }
+        for folder in [Some(t.at("")), on_share(&t)].into_iter().flatten() {
+            let to = folder.join("b.bin").unwrap();
+            for replace in [false, true] {
+                let old = replace.then(|| text(&t.file("b.bin", "old"))).flatten();
+                for stop in [SIZE, SIZE + 1, 2 * SIZE, 2 * SIZE + 1, 3 * SIZE] {
+                    let copied =
+                        WindowsFileOps.copy(&from, &to, replace, &JobCtl::new(), &mut |done| {
+                            if done > SIZE {
+                                assert_eq!(text(&t.at("b.bin")), old, "at {done}");
+                            }
+                            match done >= stop {
+                                true => ControlFlow::Break(()),
+                                false => ControlFlow::Continue(()),
+                            }
+                        });
+                    assert!(copied.unwrap_err().is_cancelled(), "{to} {replace} {stop}");
+                    assert_eq!(text(&t.at("b.bin")), old, "{to} {stop}");
+                    assert_eq!(names(&t).len(), 1 + usize::from(replace), "{to} {stop}");
+                }
+                copy_of(&from, &to, replace).unwrap();
+                for name in ["b.bin", "b.bin:more", "b.bin:other"] {
+                    let there = fs::metadata(t.at(name).to_path_buf()).unwrap();
+                    assert_eq!(there.len(), SIZE);
+                }
+                assert_eq!(names(&t), ["a.bin", "b.bin"]);
+                delete(&t.at("b.bin"), true).unwrap();
+            }
+        }
     }
 
     #[test]
@@ -1671,19 +2510,209 @@ mod tests {
         let _looker = Looker::at(&from);
         original(&from, &entry(&from), &copy).unwrap();
         assert_eq!(names(), 1);
+    }
 
-        // Somebody else who has it open keeps it there, and then it isn't done. Once they close it, it is.
-        let held = share("copy.txt");
-        let open = File::open(held.to_path_buf()).unwrap();
-        for _ in 0..2 {
-            let refused = delete(&held, false).unwrap_err();
-            assert_eq!(refused.kind(), ErrorKind::InUse);
-            assert_eq!(names(), 1);
+    /// Opens a file as another program would.
+    fn hold(path: &LocalPath, share: FILE_SHARE_MODE) -> File {
+        hold_path(&path.to_path_buf(), share)
+    }
+
+    fn hold_path(path: &std::path::Path, share: FILE_SHARE_MODE) -> File {
+        let mut options = File::options();
+        options.read(true).share_mode(share.0);
+        options.open(path).unwrap()
+    }
+
+    /// This folder through the share, if there is a way to it.
+    fn on_share(t: &Temp) -> Option<LocalPath> {
+        let text = t.at("").display().into_owned();
+        let there = format!(r"\\localhost\{}${}", &text[..1], &text[2..]);
+        let there = LocalPath::parse(&there).unwrap();
+        follow(&there)
+            .inspect_err(|e| eprintln!("skipped, there is no {there}: {e}"))
+            .ok()
+            .map(|_| there)
+    }
+
+    const ALL: FILE_SHARE_MODE =
+        FILE_SHARE_MODE(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0);
+
+    /// "In use" is a promise: whoever hears it can leave the file out, and still has it afterwards.
+    #[test]
+    fn what_is_in_use_on_a_share_stays() {
+        let _alone = crate::give_way::ALONE.lock();
+        let t = Temp::new();
+        let Some(share) = on_share(&t) else { return };
+        let at = |name: &str| share.join(&NameRef::new(name).to_name()).unwrap();
+        for sharing in [ALL, FILE_SHARE_READ, FILE_SHARE_MODE(0)] {
+            t.file("a.txt", "still here");
+            let a = at("a.txt");
+            let held = hold(&a, sharing);
+            for _ in 0..2 {
+                assert_eq!(delete(&a, true).unwrap_err().kind(), ErrorKind::InUse);
+            }
+            if sharing == ALL {
+                assert_eq!(text(&a).as_deref(), Some("still here"));
+                copy_of(&a, &at("copy.txt"), false).unwrap();
+                rename(&a, &at("b.txt"), false).unwrap();
+                rename(&at("b.txt"), &a, false).unwrap();
+                // The last step of a move to another disk is a delete too.
+                let refused = original(&a, &entry(&a), &t.at("copy.txt")).unwrap_err();
+                assert_eq!(refused.kind(), ErrorKind::InUse);
+                delete(&at("copy.txt"), true).unwrap();
+            }
+            drop(held);
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(text(&t.at("a.txt")).as_deref(), Some("still here"));
+            delete(&a, true).unwrap();
+            assert!(names(&t).is_empty());
         }
-        drop(open);
-        let gone = delete(&held, false).map_err(|e| e.kind());
-        assert!(matches!(gone, Ok(()) | Err(ErrorKind::NotFound)));
-        assert_eq!(names(), 0);
+
+        // Read-only, with a second stream, with a second name, with a long path.
+        let a = t.file("a.txt", "x");
+        set_read_only(&a, true).unwrap();
+        let refused = delete(&at("a.txt"), false).unwrap_err();
+        assert_eq!(refused.reason(), Some(Reason::ReadOnly));
+        delete(&at("a.txt"), true).unwrap();
+        t.file("a.txt", "x");
+        t.file("a.txt:more", "y");
+        delete(&at("a.txt"), false).unwrap();
+        t.file("a.txt", "x");
+        fs::hard_link(t.at("a.txt").to_path_buf(), t.at("b.txt").to_path_buf()).unwrap();
+        delete(&at("a.txt"), false).unwrap();
+        assert_eq!(names(&t), ["b.txt"]);
+        delete(&at("b.txt"), false).unwrap();
+        let long = "n".repeat(200);
+        let deep = format!(r"{long}\{long}");
+        fs::create_dir_all(t.at(&deep).to_path_buf()).unwrap();
+        let file = format!(r"{deep}\a.txt");
+        t.file(&file, "x");
+        for name in [&file, &deep, &long] {
+            let path = LocalPath::parse(&format!(r"{}\{name}", share.display())).unwrap();
+            delete(&path, false).unwrap();
+        }
+        assert!(names(&t).is_empty());
+    }
+
+    /// Everybody who looks at a folder has it open.
+    #[test]
+    fn a_folder_that_is_looked_at_on_a_share_is_deleted() {
+        let _alone = crate::give_way::ALONE.lock();
+        let t = Temp::new();
+        let Some(share) = on_share(&t) else { return };
+        let folder = share.join(&NameRef::new("folder").to_name()).unwrap();
+        fs::create_dir(t.at("folder").to_path_buf()).unwrap();
+        let looks = open(&folder, FILE_LIST_DIRECTORY.0, FILE_FLAGS_AND_ATTRIBUTES(0)).unwrap();
+        let refused = delete(&folder, false).unwrap_err();
+        assert_eq!(refused.reason(), Some(Reason::BeingDeleted));
+        drop(looks);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(names(&t).is_empty());
+    }
+
+    /// A colleague's file, in a folder where everybody may put something. Nobody deletes it, and nobody may say so.
+    #[test]
+    fn what_is_protected_is_not_being_deleted() {
+        let _alone = crate::give_way::ALONE.lock();
+        let t = Temp::new();
+        let icacls = |what: &LocalPath, args: &[&str]| {
+            let done = std::process::Command::new("icacls")
+                .arg(what.to_path_buf())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{done:?}");
+        };
+        let on = [Some(t.at("")), on_share(&t)];
+        // "Modify" is what people have on shared folders. With "full control" the folder lets them delete anything in it.
+        let modify = ["/inheritance:r", "/grant", "*S-1-1-0:(OI)(CI)M"];
+        icacls(&t.at(""), &modify);
+        for place in on.into_iter().flatten() {
+            let at = |name: &str| place.join(&NameRef::new(name).to_name()).unwrap();
+            t.file("a.txt", "salaries");
+            t.file("mine.txt", "mine");
+            // Only for the system: the test also runs as an administrator.
+            icacls(
+                &t.at("a.txt"),
+                &["/inheritance:r", "/grant", "*S-1-5-18:(F)"],
+            );
+            let (a, mine, b) = (at("a.txt"), at("mine.txt"), at("b.txt"));
+            let steps: [(&str, &dyn Fn() -> Result<()>); 8] = [
+                ("copy", &|| copy_of(&a, &b, false)),
+                ("rename", &|| rename(&a, &b, false)),
+                ("copy over it", &|| copy_of(&mine, &a, true)),
+                ("move over it", &|| rename(&mine, &a, true)),
+                ("extract", &|| crate::legacy::move_new(&a, &b)),
+                ("delete", &|| delete(&a, false)),
+                ("delete, also read-only", &|| delete(&a, true)),
+                ("the end of a move", &|| original(&a, &entry(&mine), &mine)),
+            ];
+            let said: Vec<_> = steps
+                .iter()
+                .map(|(what, step)| {
+                    let begun = std::time::Instant::now();
+                    (what, step(), begun.elapsed())
+                })
+                .collect();
+            icacls(&t.at("a.txt"), &["/reset"]);
+            for (what, said, took) in said {
+                let refused = said.unwrap_err();
+                assert_eq!(refused.kind(), ErrorKind::AccessDenied, "{what}: {refused}");
+                assert_eq!(refused.reason(), None, "{what} at {place}");
+                // Whoever waits for a file to go takes 300 ms.
+                assert!(took < Duration::from_millis(250), "{what}: {took:?}");
+            }
+            assert_eq!(text(&t.at("a.txt")).as_deref(), Some("salaries"));
+            assert_eq!(names(&t), ["a.txt", "mine.txt"]);
+        }
+        icacls(&t.at(""), &["/reset"]);
+    }
+
+    /// Somebody else has deleted it, in the way that waits. No administrator can help.
+    #[test]
+    fn what_is_being_deleted_is_no_matter_of_permission() {
+        let _alone = crate::give_way::ALONE.lock();
+        let t = Temp::new();
+        let on = [Some(t.at("")), on_share(&t)];
+        for place in on.into_iter().flatten() {
+            let at = |name: &str| place.join(&NameRef::new(name).to_name()).unwrap();
+            t.file("new.txt", "new");
+            t.file("a.txt", "x");
+            let a = at("a.txt");
+            let held = hold(&t.at("a.txt"), ALL);
+            let theirs = open(&a, DELETE.0, FILE_FLAG_OPEN_REPARSE_POINT).unwrap();
+            let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+            set(&theirs, FileDispositionInfo, &info).unwrap();
+            drop(theirs);
+            let refused = open(&a, FILE_READ_ATTRIBUTES.0, FILE_FLAG_OPEN_REPARSE_POINT);
+            assert_eq!(refused.unwrap_err().reason(), Some(Reason::BeingDeleted));
+            for refused in [
+                copy_of(&a, &at("b.txt"), false),
+                rename(&a, &at("b.txt"), false),
+                rename(&at("new.txt"), &a, true),
+                copy_of(&at("new.txt"), &a, true),
+                delete(&a, true),
+            ] {
+                let refused = refused.unwrap_err();
+                assert_eq!(refused.reason(), Some(Reason::BeingDeleted), "{refused}");
+                assert_eq!(refused.location(), Some(&Location::Local(a.clone())));
+            }
+            // Without replacing, the name is taken, which is as true.
+            for refused in [
+                rename(&at("new.txt"), &a, false),
+                crate::legacy::move_new(&at("new.txt"), &a),
+            ] {
+                let refused = refused.unwrap_err();
+                assert!(
+                    refused.kind() == ErrorKind::AlreadyExists
+                        || refused.reason() == Some(Reason::BeingDeleted),
+                    "{refused}"
+                );
+            }
+            drop(held);
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(names(&t), ["new.txt"]);
+        }
     }
 
     #[test]

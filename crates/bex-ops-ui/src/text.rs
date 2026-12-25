@@ -250,6 +250,12 @@ pub(crate) fn title(about: &About, what: &str, phase: &Phase, outcome: Option<&O
         };
         return format!("Couldn't {} {what}{to}", verb.plain);
     }
+    if finished && let Some(outcome) = outcome.filter(|outcome| only_going(outcome)) {
+        return match outcome.going.as_slice() {
+            [only] => will_go(only),
+            _ => format!("{what} will be deleted when they are closed"),
+        };
+    }
     if finished && outcome.is_some_and(nothing_done) {
         return format!("Skipped {what}");
     }
@@ -260,6 +266,27 @@ pub(crate) fn title(about: &About, what: &str, phase: &Phase, outcome: Option<&O
 /// Whether every item was skipped: then nothing was copied, and nothing may say so.
 pub(crate) fn nothing_done(outcome: &Outcome) -> bool {
     outcome.items == 0 && outcome.skipped > 0
+}
+
+/// Whether all that was to be deleted waits for the programs that have it open.
+pub(crate) fn only_going(outcome: &Outcome) -> bool {
+    outcome.items == 0 && outcome.skipped == 0 && !outcome.going.is_empty()
+}
+
+fn will_go(item: &Location) -> String {
+    format!("{} will be deleted when it is closed", quoted(item))
+}
+
+/// The same behind what was done.
+fn and_will_go(outcome: &Outcome, words: &Words) -> String {
+    match outcome.going.as_slice() {
+        [] => String::new(),
+        [only] => format!(". {}.", will_go(only)),
+        all => format!(
+            ". {} will be deleted when they are closed.",
+            items(all.len() as u64, words)
+        ),
+    }
 }
 
 /// Whether the Recycle Bin took nothing of a delete, and the person has said that it may go for good.
@@ -275,8 +302,10 @@ fn is_all_gone(about: &About, outcome: &Outcome) -> bool {
 pub(crate) fn what_was_done(about: &About, outcome: &Outcome, words: &Words) -> Option<String> {
     let deletes = matches!(about.kind, JobKind::Delete | JobKind::Recycle)
         && about.direction == Direction::Forward;
-    (about.items > usize::from(!deletes) && outcome.items > 0 && outcome.skipped > 0)
-        .then(|| items(outcome.items, words))
+    (about.items > usize::from(!deletes)
+        && outcome.items > 0
+        && (outcome.skipped > 0 || !outcome.going.is_empty()))
+    .then(|| items(outcome.items, words))
 }
 
 /// What an undo takes back of an operation that was stopped: of 5 chosen items 1 was copied. The title of the operation
@@ -394,6 +423,10 @@ pub(crate) fn notice(
         Direction::Undo => undone_except(about.kind, stays, words),
         Direction::Redo => String::new(),
     };
+    let limits = match (only_going(outcome), and_will_go(outcome, words)) {
+        (false, more) if !more.is_empty() => and_then(limits, &more),
+        _ => limits,
+    };
     if let Some(text) = damaged(about, outcome, words) {
         return Some(and_then(text, &limits));
     }
@@ -429,7 +462,7 @@ pub(crate) fn notice(
     if nothing_done(outcome) {
         let skipped = items(outcome.skipped, words);
         return Some(match about.direction {
-            Direction::Forward => format!("Skipped {skipped}"),
+            Direction::Forward => format!("Skipped {skipped}{limits}"),
             Direction::Undo => format!("Nothing was undone, skipped {skipped}"),
             Direction::Redo => format!("Nothing was redone, skipped {skipped}"),
         });
@@ -593,6 +626,10 @@ fn finished(
         0 => String::new(),
         skipped => format!(", {} skipped", words.number(skipped)),
     };
+    let going = match outcome.going.len() as u64 {
+        0 => String::new(),
+        going => format!(", {} still open", words.number(going)),
+    };
     let limits = match (about.direction, self::stays(outcome)) {
         // What was moved goes back, and only what it replaced is gone.
         (Direction::Forward, stays @ 1..)
@@ -622,7 +659,7 @@ fn finished(
         }
         _ => String::new(),
     };
-    format!("{amount} in {}{skipped}{limits}", took(outcome.took))
+    format!("{amount} in {}{skipped}{going}{limits}", took(outcome.took))
 }
 
 /// "0.4 seconds", "12 seconds", "3 minutes".
@@ -756,6 +793,8 @@ pub(crate) fn problem(
                     format!("it's open in {first} and {} other programs", rest.len())
                 }
             },
+            // It is deleted, and waits for whoever has it open.
+            ProblemKind::BeingDeleted => "it's open in another program".into(),
             ProblemKind::NoPermission => "you don't have permission to delete it".into(),
             _ => "Windows couldn't delete it".into(),
         };
@@ -789,11 +828,34 @@ pub(crate) fn problem(
                 rest.len()
             ),
         },
+        ProblemKind::BeingDeleted => {
+            let what = quoted(problem.error.location().unwrap_or(&problem.at));
+            format!("{what} is being deleted and can't be used any more.")
+        }
         ProblemKind::NoPermission if problem.can_elevate => {
             let what = quoted(problem.error.location().unwrap_or(&problem.at));
             format!("You need administrator permission to change {what}.")
         }
+        ProblemKind::NoPermission if problem.on_server => {
+            let place = problem.error.location().unwrap_or(&problem.at);
+            // The source of a copy only has to be read.
+            let verb = match kind {
+                JobKind::Copy | JobKind::Compress if place.is_same(&problem.at) => "open",
+                _ => "change",
+            };
+            let place = quoted(place);
+            format!("You don't have permission to {verb} {place} on this server.")
+        }
         ProblemKind::NoPermission => format!("You don't have permission to change {at}."),
+        ProblemKind::MayNotReplace => {
+            let place = problem.error.location().or(problem.to.as_ref());
+            let place = place.unwrap_or(&problem.at);
+            // One sentence for several names the folder they are in.
+            let is_file = problem.to.as_ref().is_none_or(|to| to.is_same(place));
+            let files = if is_file { "" } else { "files in " };
+            let place = quoted(place);
+            format!("You don't have permission to replace {files}{place} on this server.")
+        }
         ProblemKind::ReadOnly => format!("{at} is read-only."),
         ProblemKind::DiskFull => match problem.needs {
             0 => format!("{} is full.", words.disk(on)),
@@ -1141,7 +1203,9 @@ mod tests {
             used_by: Vec::new(),
             needs: 0,
             can_elevate: false,
+            on_server: false,
             emptied: false,
+            goes_later: false,
         }
     }
 
@@ -1331,6 +1395,19 @@ mod tests {
         };
         let copy = about(JobKind::Copy, 3, Some(r"P:\releases"));
         let say = |wrong: &Problem| problem(wrong, &copy, progress, &words);
+
+        let mut going = wrong(ProblemKind::BeingDeleted);
+        assert_eq!(
+            say(&going),
+            "“plan.docx” is being deleted and can't be used any more."
+        );
+        assert!(!going.target_is_going());
+        going.error = going.error.at(&at(r"P:\releases\old.docx"));
+        assert_eq!(
+            say(&going),
+            "“old.docx” is being deleted and can't be used any more."
+        );
+        assert!(going.target_is_going());
 
         let mut open = wrong(ProblemKind::InUse);
         assert_eq!(
@@ -1539,6 +1616,48 @@ mod tests {
             Some("Deleted 2 items permanently, skipped 1")
         );
         assert_eq!(what_was_done(&delete, &done(3, 0), &words), None);
+    }
+
+    /// A program holds it in a way that Bex can't see beforehand. It is deleted, so nothing may say that it was skipped.
+    #[test]
+    fn what_goes_when_it_is_closed_was_not_skipped() {
+        let words = words();
+        let say = |chosen: usize, outcome: &Outcome| {
+            let delete = about(JobKind::Delete, chosen, None);
+            let what =
+                what_was_done(&delete, outcome, &words).unwrap_or_else(|| what(&delete, &words));
+            (
+                notice(&delete, &what, 0, outcome, &words).unwrap(),
+                title(&delete, &what, &Phase::Finished, Some(outcome)),
+                finished(&delete, 0, Progress::default(), Some(outcome), &words),
+            )
+        };
+        let outcome = |items: u64, skipped: u64, going: &[&str]| Outcome {
+            skipped,
+            going: going
+                .iter()
+                .map(|name| at(&format!(r"S:\hold\{name}")))
+                .collect(),
+            undo: Undoable::No,
+            ..done(items, 0)
+        };
+        let one = "“a.txt” will be deleted when it is closed";
+        let (notice, title, line) = say(1, &outcome(0, 0, &["a.txt"]));
+        assert_eq!((&*notice, &*title), (one, one));
+        assert_eq!(line, "0 items in 0.4 seconds, 1 still open");
+        let (notice, title, _) = say(2, &outcome(0, 0, &["a.txt", "b.txt"]));
+        let two = "2 items will be deleted when they are closed";
+        assert_eq!((&*notice, &*title), (two, two));
+        let (notice, title, line) = say(10, &outcome(8, 1, &["a.txt"]));
+        assert_eq!(
+            notice,
+            format!("Deleted 8 items permanently, skipped 1. {one}.")
+        );
+        assert_eq!(title, "Deleted 8 items permanently");
+        assert_eq!(line, "8 items in 0.4 seconds, 1 skipped, 1 still open");
+        // The folder it is in stays, and that is skipped.
+        let (notice, ..) = say(1, &outcome(0, 1, &["a.txt"]));
+        assert_eq!(notice, format!("Skipped 1 item. {one}."));
     }
 
     #[test]
@@ -1950,6 +2069,45 @@ mod tests {
         assert_eq!(
             format!("{before}{place}{after}"),
             r"3 files in P:\releases have the same names as files you're copying."
+        );
+    }
+
+    #[test]
+    fn what_a_server_refuses() {
+        let refused = |kind, item: &str, place: &str| Problem {
+            at: at(item),
+            to: Some(at(r"X:\handin\a.txt")),
+            error: Error::new(ErrorKind::AccessDenied).at(&at(place)),
+            on_server: true,
+            ..wrong(kind)
+        };
+        let says = |problem_: &Problem| {
+            problem(
+                problem_,
+                &about(JobKind::Copy, 2, None),
+                Progress::default(),
+                &words(),
+            )
+        };
+        let kind = ProblemKind::NoPermission;
+        assert_eq!(
+            says(&refused(kind, r"C:\in\a.txt", r"X:\handin")),
+            "You don't have permission to change “handin” on this server."
+        );
+        assert_eq!(
+            says(&refused(kind, r"X:\a.txt", r"X:\a.txt")),
+            "You don't have permission to open “a.txt” on this server."
+        );
+        let kind = ProblemKind::MayNotReplace;
+        let one = refused(kind, r"C:\in\a.txt", r"X:\handin\a.txt");
+        assert_eq!(
+            says(&one),
+            "You don't have permission to replace “a.txt” on this server."
+        );
+        let two = refused(kind, r"C:\in\b.txt", r"X:\handin\b.txt");
+        assert_eq!(
+            says(&one_lock([&one, &two].into_iter()).unwrap()),
+            "You don't have permission to replace files in “handin” on this server."
         );
     }
 

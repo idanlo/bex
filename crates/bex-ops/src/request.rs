@@ -337,8 +337,15 @@ pub enum ProblemKind {
     /// Windows wants an administrator. Answer: `AsAdministrator`, if [`Problem::can_elevate`]. Then
     /// [`Error::location`] of [`Problem::error`] is what they are needed for: the item, or the folder it goes into.
     NoPermission,
+    /// The person may not replace the file that is there, and it is on a server, where no administrator of this PC can
+    /// help. They may still be allowed to put another one beside it. Answer: `KeepBoth`.
+    MayNotReplace,
     /// The file that would be replaced is read-only. Answer: `ChangeAnyway`.
     ReadOnly,
+    /// It was deleted, by this job or by somebody else, and goes when the last who has it open closes it. Nobody can use
+    /// it until then. [`Error::location`] of [`Problem::error`] says which one: the item, or what has its name in the
+    /// target.
+    BeingDeleted,
     /// The disk is full. **The whole job waits.** [`Problem::needs`] says how much is still to come.
     DiskFull,
     /// The connection is lost. **The whole job waits.** `TryAgain` goes on where it was.
@@ -396,6 +403,7 @@ impl ProblemKind {
     pub(crate) fn of(error: &Error) -> Self {
         match error.reason() {
             Some(Reason::ReadOnly) => return Self::ReadOnly,
+            Some(Reason::BeingDeleted) => return Self::BeingDeleted,
             Some(Reason::TooLarge) => return Self::TooLarge,
             Some(Reason::BadName) => return Self::BadName,
             _ => {}
@@ -437,8 +445,13 @@ pub struct Problem {
     pub needs: u64,
     /// Whether asking for an administrator can help.
     pub can_elevate: bool,
+    /// The permission is missing on a server: [`Error::location`] of [`Problem::error`] is there.
+    pub on_server: bool,
     /// It is a folder that was to be deleted, and everything in it is gone already. Only the empty folder stays.
     pub emptied: bool,
+    /// The job is to delete it, and that is on its way: it goes by itself when the last who has it open closes it. There is
+    /// nothing left to decide. `Skip` only ends the question, and the item is in [`Outcome::going`] and not skipped.
+    pub goes_later: bool,
 }
 
 impl Problem {
@@ -451,8 +464,17 @@ impl Problem {
             used_by: Vec::new(),
             needs: 0,
             can_elevate: false,
+            on_server: false,
             emptied: false,
+            goes_later: false,
         }
+    }
+
+    /// Whether what is being deleted is what has the name in the target. The item itself is fine then, and trying again
+    /// helps once the other one is gone.
+    pub fn target_is_going(&self) -> bool {
+        self.kind == ProblemKind::BeingDeleted
+            && self.error.location().is_some_and(|which| *which != self.at)
     }
 }
 
@@ -495,6 +517,8 @@ pub struct Outcome {
     pub bytes: u64,
     /// Items that were found but left out.
     pub skipped: u64,
+    /// Items that are deleted, and are there until the last who has them open closes them.
+    pub going: Vec<Location>,
     /// How long it worked, without pauses and waiting.
     pub took: Duration,
     /// Items that could not be done, the first thousand of them.
@@ -541,4 +565,18 @@ pub enum Undoable {
     Partly,
     /// Everything.
     Yes,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_being_deleted_needs_no_administrator() {
+        let refused = Error::from_windows(5);
+        assert_eq!(ProblemKind::of(&refused), ProblemKind::NoPermission);
+        let going = refused.with_reason(Reason::BeingDeleted);
+        assert_eq!(ProblemKind::of(&going), ProblemKind::BeingDeleted);
+        assert!(!ProblemKind::BeingDeleted.stops_the_job());
+    }
 }

@@ -102,7 +102,8 @@ fn row(
         .rows
         .get(at + 1)
         .is_some_and(|(below, _)| *below > depth);
-    let size = (!node.folder).then(|| Previews::environment(cx).services.format.size(node.size));
+    let size = (!node.folder && !node.size_unknown)
+        .then(|| Previews::environment(cx).services.format.size(node.size));
     let entry = match node.folder {
         true => bex_core::Entry::folder(node.name.as_ref()),
         false => bex_core::Entry::file(node.name.as_ref(), node.size),

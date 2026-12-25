@@ -15,6 +15,7 @@
 //!   AddressBar | SearchBox
 //!     TextField                      the address while it is edited, what is searched for
 //!   NavPane                          the navigation pane
+//!   Offer                            the card at the first start
 //!   FileList | Terminal | Storage    what the current tab shows
 //!     TextField                      a rename box or another field inside it
 //! Menu | Dialog | QuickLook | Palette    overlays: NOT inside Workbench
@@ -71,6 +72,8 @@ pub mod context {
     pub const TERMINAL: &str = "Terminal";
     /// The storage map.
     pub const STORAGE: &str = "Storage";
+    /// The card at the first start.
+    pub const OFFER: &str = "Offer";
     /// An open menu.
     pub const MENU: &str = "Menu";
     /// An open dialog.
@@ -181,6 +184,9 @@ pub const DEFAULT_KEYS: &[Keys] = &[
     everywhere("window.full_screen", "f11"),
     window("preview.toggle", "alt-p"),
     window("preview.toggle", "alt-shift-p"),
+    // Only while the card of the first start asks.
+    within(NOT_TYPING, "offer.wine.on", "alt-e"),
+    within(OFFER, "overlay.dismiss", "escape"),
     // In a terminal, the plain keys belong to its program. These replace them.
     within(TERMINAL, "tab.close", "ctrl-shift-w"),
     within(TERMINAL, "tab.reopen", "ctrl-shift-t"),
@@ -622,6 +628,7 @@ mod tests {
             "ctrl-r",
             "alt-p",
             "alt-shift-p",
+            "alt-e",
         ];
         let tabs = [
             "ctrl-shift-left",

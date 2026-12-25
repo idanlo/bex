@@ -31,6 +31,7 @@ use crate::{
     drives::Drives,
     header::{Header, HeaderEvent, Words},
     map::{MapEvent, MapView, Zoom},
+    on_thread,
     picture::{Picture, Target},
     saved_root,
     side::{self, SideEvent, SideList},
@@ -406,11 +407,9 @@ impl StorageTab {
             return;
         };
         let place = root.clone();
-        let saved = cx
-            .background_executor()
-            .spawn_blocking(move || cache.read(&place));
+        let saved = on_thread("bex-storage-map", move || cache.read(&place));
         self.opening = Some(cx.spawn(async move |this, cx| {
-            let saved = saved.await;
+            let saved = saved.await.ok().flatten();
             this.update(cx, |this, cx| {
                 this.opening = None;
                 this.begin(root, saved, cx);
@@ -457,9 +456,7 @@ impl StorageTab {
     fn keep(&self, cx: &mut Context<Self>) {
         let saved = self.run.as_ref().and_then(|run| run.scan.saved());
         if let (Some(saved), Some(cache)) = (saved, Shared::get(cx).cache.clone()) {
-            cx.background_executor()
-                .spawn_blocking(move || cache.write(&saved))
-                .detach();
+            drop(on_thread("bex-storage-map", move || cache.write(&saved)));
         }
     }
 

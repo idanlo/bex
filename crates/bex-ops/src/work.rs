@@ -154,6 +154,8 @@ pub(crate) struct Item {
     /// It was looked for in what is known of the folder it goes into, see [`there`](crate::there).
     pub looked: bool,
     pub tries: u8,
+    /// See [`Problem::goes_later`]. As the last attempt has found it.
+    pub goes_later: bool,
 }
 
 impl Item {
@@ -189,6 +191,7 @@ impl Item {
             changes: 0,
             looked: false,
             tries: 0,
+            goes_later: false,
         }
     }
 
@@ -322,6 +325,8 @@ pub(crate) struct FolderState {
     /// Hashes of what the listing has given so far. Gone when the listing is complete.
     seen: Vec<u64>,
     pub tries: u8,
+    /// See [`Problem::goes_later`]. As the last attempt has found it.
+    pub goes_later: bool,
 }
 
 impl Drop for Folder {
@@ -381,6 +386,8 @@ pub(crate) enum End {
     /// The Recycle Bin has counted it already.
     Counted,
     Skipped,
+    /// It is deleted, and goes when the last who has it open closes it.
+    Going,
     /// The job was cancelled before.
     Dropped,
 }
@@ -1470,6 +1477,7 @@ impl Inner {
             }
         }
         let kept = item.how != How::Copy && keeps(&folder);
+        let goes_later = kept && folder.state.lock().goes_later;
 
         let with_folder = self.goes_with_folder(item);
         let local = item.to.as_ref().is_some_and(|to| to.local().is_some());
@@ -1501,7 +1509,10 @@ impl Inner {
         } else if item.how == How::Delete
             && item.folder.is_none()
             // Stopped before anything in it was deleted, or everything was left out: then nothing has happened.
-            && (!kept || self.ctl.stats.read().items_done > 0)
+            && (!kept
+                || goes_later
+                || self.ctl.stats.read().items_done > 0
+                || !self.state.lock().going.is_empty())
         {
             self.record(Step::Lost {
                 at: Key(item.from.clone()),
@@ -1509,6 +1520,8 @@ impl Inner {
         }
         let end = if cancelled {
             End::Dropped
+        } else if goes_later {
+            End::Going
         } else if kept && item.how == How::Delete {
             End::Skipped
         } else {
@@ -1582,6 +1595,7 @@ impl Inner {
                 self.state.lock().done_at = Some(Instant::now());
             }
             End::Counted | End::Dropped => {}
+            End::Going => self.state.lock().going.push(item.from.clone()),
             End::Skipped => {
                 let mut state = self.state.lock();
                 state.skipped += 1;
@@ -1703,7 +1717,7 @@ impl Inner {
                 })
             }
             _ if item.how == How::Delete
-                && matches!(end, End::Done | End::Counted)
+                && matches!(end, End::Done | End::Counted | End::Going)
                 && item.folder.is_none() =>
             {
                 self.record(Step::Lost {
@@ -1717,7 +1731,13 @@ impl Inner {
     /// Goes on without something, because of an answer or a rule.
     fn skip(self: &Arc<Self>, work: Work) {
         match work {
-            Work::Item(mut item) => self.end(&mut item, End::Skipped),
+            Work::Item(mut item) => {
+                let end = match item.goes_later {
+                    true => End::Going,
+                    false => End::Skipped,
+                };
+                self.end(&mut item, end);
+            }
             Work::Batch(items) => items
                 .into_iter()
                 .for_each(|mut item| self.end(&mut item, End::Skipped)),
@@ -1780,9 +1800,13 @@ impl Inner {
             if let Work::Close(folder) = &work {
                 problem.emptied = item.how == How::Delete && folder.state.lock().has_any;
             }
+            problem.goes_later =
+                problem.kind == ProblemKind::BeingDeleted && item.how == How::Delete;
             deletes = item.goal == Goal::Delete || item.act == Act::Recycle;
             let delay = match problem.kind {
-                ProblemKind::InUse => [150, 350, 500].get(tries as usize),
+                ProblemKind::InUse | ProblemKind::BeingDeleted => {
+                    [150, 350, 500].get(tries as usize)
+                }
                 _ if problem.error.code() == Some(NOT_EMPTY) => [150, 350, 500].get(tries as usize),
                 ProblemKind::ConnectionLost => [1000, 3000, 6000].get(tries as usize),
                 _ => None,
@@ -1821,7 +1845,12 @@ impl Inner {
                 // While it waits for an answer, another item can have the name. Not if its copy is there already.
                 let is_there = item.copied;
                 self.let_go(&mut item, is_there);
+                item.goes_later = problem.goes_later;
                 Work::Item(item)
+            }
+            Work::Close(folder) => {
+                folder.state.lock().goes_later = problem.goes_later;
+                Work::Close(folder)
             }
             work => work,
         };
@@ -1834,7 +1863,10 @@ impl Inner {
             _ => false,
         };
         if state.on_error == OnError::Skip || quiet {
-            state.note(problem);
+            // What has only to wait is no problem.
+            if !problem.goes_later {
+                state.note(problem);
+            }
             state.push(Work::Skip(Box::new(work)));
             drop(state);
             if stops {
@@ -1860,7 +1892,7 @@ impl Inner {
     fn problem(&self, item: &Item, fault: Fault) -> Problem {
         let Fault { kind, error, to } = fault;
         let to = to.or_else(|| item.to.clone());
-        let kind = kind.unwrap_or_else(|| self.classify(item, &error));
+        let mut kind = kind.unwrap_or_else(|| self.classify(item, &error));
         // An administrator can't write to a disc or to a drive that is locked either.
         let hopeless = matches!(
             error.reason(),
@@ -1877,8 +1909,21 @@ impl Inner {
             }
             _ => error,
         };
+        let on_server = kind == ProblemKind::NoPermission
+            && error
+                .location()
+                .and_then(Location::local)
+                .is_some_and(|place| self.fast().is_on_server(place));
+        let error = match &to {
+            Some(old) if on_server && self.may_not_replace(item, &error, old) => {
+                kind = ProblemKind::MayNotReplace;
+                error.at(old)
+            }
+            _ => error,
+        };
         let can_elevate = kind == ProblemKind::NoPermission
             && !hopeless
+            && !on_server
             && item.from.local().is_some()
             && item.to.as_ref().is_none_or(|to| to.local().is_some())
             && (matches!(item.act, Act::Recycle | Act::Restore) || self.admin_task(item).is_some());
@@ -1888,9 +1933,28 @@ impl Inner {
         };
         Problem {
             can_elevate,
+            on_server,
             to: to.clone(),
             ..Problem::new(kind, at.clone(), error)
         }
+    }
+
+    /// Whether it is the old file that can't be changed, and not the item or the whole folder: `error` names what is locked
+    /// already. Then another file can go beside it.
+    fn may_not_replace(&self, item: &Item, error: &Error, old: &Location) -> bool {
+        let refused = |path| {
+            let answer = self.fast().may_delete(path);
+            answer.is_err_and(|e| e.kind() == ErrorKind::AccessDenied)
+        };
+        item.replace
+            && !item.copied
+            && error
+                .location()
+                .is_some_and(|place| !place.is_same(&item.from))
+            && old.local().is_some_and(refused)
+            && (old.parent().as_ref())
+                .and_then(Location::local)
+                .is_some_and(|folder| self.fast().may_add_to(folder))
     }
 
     /// What the permission is missing for: the folder an item goes into, unless it is the item itself that can't be read

@@ -63,6 +63,7 @@ mod secrets;
 mod settled;
 mod shell;
 mod system;
+pub mod unfinished;
 mod unsupported;
 mod watcher;
 #[cfg(windows)]

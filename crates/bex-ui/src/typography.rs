@@ -166,11 +166,44 @@ fn apply<E: Styled>(element: E, family: &Font, style: TypeStyle) -> E {
         .line_height(style.line_height)
 }
 
+/// How wide a text of the [`GROUP_LABEL`] style is, for the keys that are drawn on the card of the first start.
+pub fn label_text_width(text: &SharedString, fonts: &Fonts, window: &Window) -> Pixels {
+    let font = Font {
+        weight: GROUP_LABEL.weight,
+        ..fonts.small.clone()
+    };
+    text_width(text, &font, GROUP_LABEL.scaled(fonts.scale), window)
+}
+
 /// How wide a text of the [`LIST`] style is, for bars that decide what fits before they are laid out.
 ///
 /// GPUI keeps shaped lines from one frame to the next, so asking for the same text again costs next to nothing.
 pub fn list_text_width(text: &SharedString, fonts: &Fonts, window: &Window) -> Pixels {
     text_width(text, &fonts.small, LIST.scaled(fonts.scale), window)
+}
+
+/// How many lines a text takes when it is wrapped at `width`, for what decides before it is laid out whether there is room.
+pub fn wrapped_lines(
+    text: &SharedString,
+    font: &Font,
+    style: TypeStyle,
+    width: Pixels,
+    window: &Window,
+) -> usize {
+    let font = Font {
+        weight: style.weight,
+        ..font.clone()
+    };
+    let run = run_of(text, &font);
+    window
+        .text_system()
+        .shape_text(text.clone(), style.size, &[run], Some(width), None)
+        .map_or(1, |lines| {
+            lines
+                .iter()
+                .map(|line| line.wrap_boundaries().len() + 1)
+                .sum()
+        })
 }
 
 /// The same for the [`BODY`] style, for buttons.
@@ -179,19 +212,22 @@ pub(crate) fn body_text_width(text: &SharedString, fonts: &Fonts, window: &Windo
 }
 
 fn text_width(text: &SharedString, font: &Font, style: TypeStyle, window: &Window) -> Pixels {
-    let run = TextRun {
+    window
+        .text_system()
+        .shape_line(text.clone(), style.size, &[run_of(text, font)], None)
+        .width()
+        .ceil()
+}
+
+fn run_of(text: &SharedString, font: &Font) -> TextRun {
+    TextRun {
         len: text.len(),
         font: font.clone(),
         color: black(),
         background_color: None,
         underline: None,
         strikethrough: None,
-    };
-    window
-        .text_system()
-        .shape_line(text.clone(), style.size, &[run], None)
-        .width()
-        .ceil()
+    }
 }
 
 /// Joins a name and a shortcut the way tooltips show them: "Refresh (F5)".

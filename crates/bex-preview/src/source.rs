@@ -37,7 +37,11 @@ use bex_platform::{
 use parking_lot::RwLock;
 
 use self::quiet::{QUIET, Rests, watch};
-use crate::api::{ByteSource, Cancel, Reach};
+use crate::{
+    api::{ByteSource, Cancel, Reach},
+    model::Cut,
+    text,
+};
 
 fn interrupted() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "cancelled")
@@ -67,18 +71,53 @@ impl std::error::Error for NotHere {}
 
 /// Bytes in memory. For tests, and for entries taken out of an archive.
 #[derive(Clone)]
-pub struct MemSource(Arc<[u8]>);
+pub struct MemSource {
+    bytes: Arc<[u8]>,
+    cut: Option<Cut>,
+}
 
 impl MemSource {
     /// A source of these bytes.
     pub fn new(bytes: impl Into<Arc<[u8]>>) -> Self {
-        Self(bytes.into())
+        Self {
+            bytes: bytes.into(),
+            cut: None,
+        }
+    }
+
+    /// The first bytes of a text that goes on. The piece of a line at their end is left out if it is short.
+    pub(crate) fn first_part(mut bytes: Vec<u8>) -> Self {
+        let lines = text::after_last_line(&bytes);
+        // 64 KB of 4 MB. Otherwise it is much of what there is to see.
+        let cut = if bytes.len() - lines <= bytes.len() / 64 {
+            bytes.truncate(lines);
+            Cut::AfterLine
+        } else {
+            bytes.truncate(text::whole_letters(&bytes));
+            Cut::InLine
+        };
+        Self::new(bytes).with_cut(Some(cut))
+    }
+
+    /// What could be read of a text before an error.
+    pub(crate) fn readable_part(mut bytes: Vec<u8>) -> Self {
+        bytes.truncate(text::whole_letters(&bytes));
+        Self::new(bytes).with_cut(Some(Cut::Unreadable))
+    }
+
+    /// The same bytes, as a text that ends too early.
+    pub(crate) fn with_cut(self, cut: Option<Cut>) -> Self {
+        Self { cut, ..self }
     }
 }
 
 impl ByteSource for MemSource {
     fn len(&self) -> u64 {
-        self.0.len() as u64
+        self.bytes.len() as u64
+    }
+
+    fn cut(&self) -> Option<Cut> {
+        self.cut
     }
 
     fn local_path(&self) -> Option<&Path> {
@@ -89,9 +128,9 @@ impl ByteSource for MemSource {
         if cancel.is_cancelled() {
             return Err(interrupted());
         }
-        let start = usize::try_from(offset).map_or(self.0.len(), |o| o.min(self.0.len()));
-        let n = buf.len().min(self.0.len() - start);
-        buf[..n].copy_from_slice(&self.0[start..start + n]);
+        let start = usize::try_from(offset).map_or(self.bytes.len(), |o| o.min(self.bytes.len()));
+        let n = buf.len().min(self.bytes.len() - start);
+        buf[..n].copy_from_slice(&self.bytes[start..start + n]);
         Ok(n)
     }
 
@@ -100,7 +139,7 @@ impl ByteSource for MemSource {
     }
 
     fn held_bytes(&self) -> usize {
-        self.0.len()
+        self.bytes.len()
     }
 }
 

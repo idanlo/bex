@@ -16,7 +16,7 @@ use std::{fmt, io, path::Path, sync::Arc};
 pub use bex_core::Cancel;
 use bex_core::{Backend, Location, entry::Time};
 
-use crate::model::{Block, InfoCard, TableDoc, TextDoc, TreeDoc, WebDoc};
+use crate::model::{Block, Cut, InfoCard, TableDoc, TextDoc, TreeDoc, WebDoc};
 
 /// Pixels: 8 bits per channel in the order blue, green, red, alpha, alpha not multiplied in, rows from the top, no
 /// padding between rows. This is the layout GPUI uploads without converting.
@@ -144,6 +144,17 @@ pub trait ByteSource: Send + Sync {
     /// archive. Read no more of such a source than is shown, even where [`reach`](Self::reach) is [`Reach::Local`].
     fn keeps_what_it_reads(&self) -> bool {
         false
+    }
+
+    /// Reads only these bytes, for somebody who wants a few here and there. Where [`read_at`](Self::read_at) fetches more
+    /// than it was asked for, because reading usually goes on, this doesn't, and nothing of it is kept.
+    fn read_apart(&self, offset: u64, buf: &mut [u8], cancel: &Cancel) -> io::Result<usize> {
+        self.read_at(offset, buf, cancel)
+    }
+
+    /// Whether these are only the first bytes of a longer text, of which the rest can't be had.
+    fn cut(&self) -> Option<Cut> {
+        None
     }
 
     /// Whether the end may be looked for, such as the last row of a table, when only the start is shown. Not where that

@@ -743,7 +743,7 @@ impl FilesTab {
         if let Some(listing) = &self.listing
             && self.active
             && listing.unwatched
-            && matches!(listing.location(), Location::Local(_))
+            && (matches!(listing.location(), Location::Local(_)) || listing.is_in_archive())
             && listing.is_finished()
         {
             self.refresh(cx);
@@ -1172,6 +1172,10 @@ impl TabItem for FilesTab {
             self.hide_tip(cx);
             self.pointer = mouse::Pointer::default();
         }
+    }
+
+    fn keep_focus_in_view(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.keep_focused_in_view(cx);
     }
 }
 

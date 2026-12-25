@@ -346,6 +346,8 @@ impl<'a> Bench<'a> {
         unsafe {
             std::env::set_var("BEX_DATA_DIR", home.join("bex-data"));
             std::env::set_var("BEX_PERF", "1");
+            // Nobody is there to press OK if it can't open its window.
+            std::env::set_var("BEX_NO_BOX", "1");
         }
         wait_for_closed_explorer()?;
 
@@ -1059,6 +1061,8 @@ impl<'a> Bench<'a> {
         });
         let settings = serde_json::json!({
             "reopen_tabs": false, "preview_pane": false, "preview_pane_opened_once": true,
+            // The card of the first start takes three rows of the list, and nobody answers it here.
+            "win_e_offer": "answered",
         });
         fs::write(folder.join("settings.json"), settings.to_string())?;
         fs::write(
