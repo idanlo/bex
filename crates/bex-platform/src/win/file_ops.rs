@@ -622,6 +622,9 @@ pub fn rename(from: &LocalPath, to: &LocalPath, replace: bool) -> Result<()> {
         return Ok(());
     };
     let refused = match refused.kind() {
+        ErrorKind::AccessDenied if !replace && is_taken(from, to) => {
+            return Err(Error::from_windows(ERROR_ALREADY_EXISTS.0));
+        }
         ErrorKind::AccessDenied => why_not_moved(from, to, replace, refused),
         _ => refused,
     };
@@ -657,6 +660,12 @@ fn move_file(from: &LocalPath, to: &LocalPath, replace: bool) -> Result<()> {
     };
     // SAFETY: both texts end with a zero and live until the call returns.
     unsafe { MoveFileExW(pcwstr(&old), pcwstr(&new), flags) }.map_err(error)
+}
+
+/// Whether there is something at `to` already. A server answers "access denied", and not that, when somebody has open
+/// what is there.
+pub fn is_taken(from: &LocalPath, to: &LocalPath) -> bool {
+    !from.is_same(to) && open(to, FILE_READ_ATTRIBUTES.0, FILE_FLAG_OPEN_REPARSE_POINT).is_ok()
 }
 
 /// The reason for an "access denied" of [`move_file`].
@@ -1542,6 +1551,34 @@ mod tests {
         let _looker = Looker::at(&t.file(r"folder\a.txt", "a"));
         rename(&folder, &other, false).unwrap();
         assert_eq!(text(&t.at(r"other\a.txt")).as_deref(), Some("a"));
+    }
+
+    /// The same through a share, where Windows' answers differ. Only an administrator gets to this one.
+    #[test]
+    fn a_preview_is_not_in_the_way_on_a_share() {
+        let t = Temp::new();
+        t.file("new.txt", "new");
+        t.file("old.txt", "old");
+        let share = |name: &str| {
+            let text = t.at(name).display().into_owned();
+            LocalPath::parse(&format!(r"\\localhost\{}${}", &text[..1], &text[2..])).unwrap()
+        };
+        let (new, old) = (share("new.txt"), share("old.txt"));
+        if let Err(e) = follow(&old) {
+            eprintln!("skipped, there is no {old}: {e}");
+            return;
+        }
+        let looker = Looker::at(&old);
+        // It asks first, and has to hear that there is something, not that somebody may not.
+        for refused in [
+            rename(&new, &old, false),
+            crate::legacy::move_new(&new, &old),
+        ] {
+            assert_eq!(refused.unwrap_err().kind(), ErrorKind::AlreadyExists);
+        }
+        assert!(looker.0.lock().is_some());
+        rename(&new, &old, true).unwrap();
+        assert_eq!(text(&t.at("old.txt")).as_deref(), Some("new"));
     }
 
     #[test]
