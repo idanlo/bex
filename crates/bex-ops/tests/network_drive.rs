@@ -6,7 +6,7 @@
 mod lab;
 
 use std::{
-    collections::HashMap,
+    collections::HashSet,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -70,16 +70,15 @@ fn sixteen_at_once_and_not_in_one_folder() {
     let (small, ..) = lab.crowd.most();
     // The first thread helps the sixteen.
     assert!((10..=17).contains(&small), "{small} at once");
-    // While they arrive, there is no stretch of files from one folder, as there is in the order of the list.
+    // In the order of the list, sixteen files that arrive together would be from two or three folders. On average,
+    // because on a busy computer the threads can be ahead of the one that finds the folders.
     let order = order.lock().unwrap();
-    let mut most = 0;
-    for some in order[order.len() / 4..].chunks(16) {
-        let mut folders = HashMap::<_, usize>::new();
-        some.iter()
-            .for_each(|name| *folders.entry(name).or_default() += 1);
-        most = most.max(folders.into_values().max().unwrap());
-    }
-    assert!(most <= FILES / 2, "{most} of 16 files were in one folder");
+    let rows = order.chunks_exact(16).map(|row| {
+        let folders: HashSet<_> = row.iter().collect();
+        folders.len()
+    });
+    let (rows, folders) = (rows.len(), rows.sum::<usize>());
+    assert!(folders >= 8 * rows, "{folders} folders in {rows} rows");
 }
 
 #[test]
