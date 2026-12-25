@@ -539,13 +539,15 @@ struct Callback<'a> {
 impl Callback<'_> {
     /// The new file is there, and empty.
     fn begin(&mut self, file: HANDLE) -> Result<(), Failed> {
-        self.remote = is_remote(file).then_some(file);
-        if self.under != Under::OwnName
-            && self.remote.is_none()
-            && open(self.to, DELETE.0, FILE_FLAG_OPEN_REPARSE_POINT)
-                .is_err_and(|e| e.kind() == ErrorKind::AccessDenied)
-        {
-            return Err(Failed::NotThisWay);
+        // Not asked about the small ones, of which there are thousands.
+        if self.under != Under::OwnName {
+            self.remote = is_remote(file).then_some(file);
+            if self.remote.is_none()
+                && open(self.to, DELETE.0, FILE_FLAG_OPEN_REPARSE_POINT)
+                    .is_err_and(|e| e.kind() == ErrorKind::AccessDenied)
+            {
+                return Err(Failed::NotThisWay);
+            }
         }
         self.doomed = doom(file).is_ok().then_some(file);
         if self.doomed.is_none() && self.under == Under::OwnName {
