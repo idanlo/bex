@@ -507,11 +507,12 @@ impl ByteSource for Left {
     fn read_at(&self, offset: u64, buf: &mut [u8], cancel: &Cancel) -> std::io::Result<usize> {
         if (self.from..self.len() - 4096).contains(&offset) {
             self.cancel.cancel();
+            return Err(std::io::ErrorKind::Interrupted.into());
         }
         self.file.read_at(offset, buf, cancel)
     }
     fn reach(&self) -> Reach {
-        Reach::Share
+        Reach::Remote // in small reads
     }
 }
 

@@ -1172,9 +1172,9 @@ fn a_word_file_counts_with_its_text() {
     assert_eq!(stage.reason(), Some(CardReason::TooLarge(size)));
 }
 
-#[test]
-fn a_word_file_on_a_share_that_is_passed_is_not_read() {
-    let mut stage = Stage::with(|env| {
+/// A session over files that are on a network drive.
+fn on_a_share() -> Stage {
+    Stage::with(|env| {
         let share = MemBackend::new();
         share.set_caps(Caps {
             remote: true,
@@ -1183,31 +1183,77 @@ fn a_word_file_on_a_share_that_is_passed_is_not_read() {
         let share: Arc<dyn Backend> = Arc::new(share);
         env.backends
             .register(Scheme::Local, move |_, _| Ok(share.clone()));
-    });
+    })
+}
+
+/// A Word file of 17 MB, nearly all of it a photo.
+fn report() -> Vec<u8> {
     let text = b"<w:document><w:body><w:p><w:r><w:t>Report</w:t></w:r></w:p></w:body></w:document>";
-    let file = crate::docs::pack(&[
+    crate::docs::pack(&[
         ("word/document.xml", text),
         ("word/media/image1.jpg", &noise(17 << 20)),
-    ]);
-    let report = stage.file_with("report.docx", &file);
+    ])
+}
+
+/// What the current item costs, and how much of its file has been read and kept.
+fn opened_far(stage: &Stage) -> (Cost, usize) {
+    let task = &stage.session.current.as_ref().unwrap().task;
+    let opened = task.opened.get().unwrap();
+    assert_eq!(opened.source.reach(), Reach::Share);
+    (opened.cost, opened.source.held_bytes())
+}
+
+#[test]
+fn a_word_file_on_a_share_that_is_passed_is_not_read() {
+    let mut stage = on_a_share();
+    let report = stage.file_with("report.docx", &report());
     stage.show("a.bak");
     stage.settle();
     stage.pass(ms(50));
     stage.session.show_at(stage.now, report, Vec::new());
     stage.settle();
-    let opened = |stage: &Stage| {
-        let task = &stage.session.current.as_ref().unwrap().task;
-        let opened = task.opened.get().unwrap();
-        assert_eq!(opened.source.reach(), Reach::Share);
-        (opened.cost, opened.source.held_bytes())
-    };
-    assert_eq!(opened(&stage), (Cost::Slow, 4096), "only its first bytes");
+    assert_eq!(
+        opened_far(&stage),
+        (Cost::Slow, 4096),
+        "only its first bytes"
+    );
     // The selection rests: now it is read, without the longer wait for heavy files.
     stage.pass(ms(81));
     stage.settle();
     assert_eq!(stage.state(), State::Ready);
     let view = stage.session.view_at(stage.now);
     assert!(matches!(view.preview, Some(Preview::Blocks(blocks)) if blocks.len() == 1));
+}
+
+#[test]
+fn what_loading_ahead_left_alone_is_not_loaded_in_full_while_a_key_is_held() {
+    let mut stage = on_a_share();
+    let report = stage.file_with("report.docx", &report());
+    stage.show("a.bak");
+    stage.settle();
+    stage.pass(ms(33));
+    let (b, c) = (stage.file("b.bak"), stage.file("c.bak"));
+    // The one after the next is loaded ahead, which on a share comes to nothing.
+    stage.session.show_at(stage.now, b, vec![c, report.clone()]);
+    let start = Instant::now();
+    while !stage.session.ahead_worker.is_idle() {
+        assert!(start.elapsed() < WAIT);
+        thread::sleep(ms(1));
+    }
+    assert!(stage.session.ahead.is_some());
+    // It is selected before anybody has heard of that.
+    stage.now += ms(33);
+    stage.session.show_at(stage.now, report, Vec::new());
+    assert_eq!(stage.session.counters().from_ahead, 1);
+    stage.settle();
+    assert_eq!(
+        opened_far(&stage),
+        (Cost::Slow, 4096),
+        "only its first bytes"
+    );
+    stage.pass(ms(81));
+    stage.settle();
+    assert_eq!(stage.state(), State::Ready);
 }
 
 #[test]

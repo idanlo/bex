@@ -341,7 +341,9 @@ fn examine(
             let refused = !options.asked
                 && reach != Reach::Local
                 && source.len() > rules.largest(kind, reach);
-            if passed || refused {
+            if depth == Depth::Ahead && reach != Reach::Local {
+                // Nothing is loaded ahead from there, so nothing more is read either.
+            } else if passed || refused {
                 // The selection moves on, and nothing is read of a file that nobody stops at: a held key passes thirty in
                 // a second, and one read can take a slow server that long. If it does rest here, the list comes first
                 // anyway. Of one that is too large the same goes.
@@ -652,6 +654,9 @@ mod tests {
             assert!(reach == Reach::Local || reads == 2);
         }
         assert_eq!(examined(5 << 20, Reach::Local, Depth::Ahead, &rules), head);
+        // Nothing is loaded ahead from a share.
+        let ahead = examined(17 << 20, Reach::Share, Depth::Ahead, &rules);
+        assert_eq!(ahead, (Cost::Heavy, 1, HEAD));
         // It is too large in any case.
         let strict = Rules {
             largest_share: 1 << 20,
