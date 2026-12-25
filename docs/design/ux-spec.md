@@ -116,7 +116,7 @@ These are targets for the build, not measurements.
 | Tab, Shift+Tab while renaming | Saves and renames the next or previous item | Known |
 | Delete, Ctrl+D | Moves to the Recycle Bin | MS |
 | Shift+Delete | Deletes permanently, after asking | MS |
-| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste | MS |
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste. A picture or text is pasted as a new file (section 13) | MS |
 | Ctrl+Shift+C | Copies the full paths, quoted, one per line | Known |
 | Ctrl+Z, Ctrl+Y | Undo and redo the last file operation | MS |
 | Ctrl+Shift+N | New folder, ready to be named | MS |
@@ -433,7 +433,7 @@ Enabled when:
 | New | A folder you can write to |
 | Cut, Delete | A selection you can change |
 | Copy, Share | A selection. Share needs files, not only folders |
-| Paste | Files on the clipboard and a folder you can write to |
+| Paste | Files on the clipboard and a folder you can write to. A picture or text will do where it can be pasted as a new file (section 13) |
 | Rename | One or more items |
 | Download | A selection in S3 |
 | Stop | A scan is running |
@@ -542,7 +542,7 @@ Order matters more than length: people find items by position. An item that can'
 | **Search result** | As its type, with "Open file location" after Open |
 | **Item in an archive** | [Copy] — Open · Quick Look — Extract to… · Properties |
 
-- Paste is in the row when the target is a folder and the clipboard has files.
+- Paste is in the row when the target is a folder and the clipboard has files, or a picture or text that can be pasted there as a new file (section 13).
 - "Open with" lists the apps Windows suggests, then "Choose another app". "Compress to" has "ZIP file", "7z file" and "TAR file".
 - "Show more options" opens Windows' own menu, including everything other programs added to it. It is slower, so it is never loaded before it is asked for.
 - "Copy network path" is there only for what is on a network drive with a letter. It copies `\\server\share\Projects\plan.docx` for `S:\Projects\plan.docx`, one per line and without the quotes of "Copy as path": it is made to be sent to a colleague, and File Explorer's address bar opens no path in quotes. The start is what the letter was mapped to, as Windows says it: a DFS path is followed no further. If Windows can't say, as when the drive was disconnected while the menu was open, the clipboard stays as it is and the status bar says for 8 seconds: "Nothing was copied: Windows doesn't say which network folder S: stands for."
@@ -604,6 +604,13 @@ The taskbar button shows the combined progress, red when something failed, yello
 Closing the last window while something runs asks: "2 operations are still running. If you cancel them, what is done so far stays as it is." with "Finish, then close", "Cancel them and close" and "Keep Bex open". After the first one the status bar says "Bex closes when this is done." with "Keep Bex open", and the flyout opens. If one of them fails, Bex stays open.
 
 **When a question comes by itself.** Within 5 seconds of starting or answering the operation, its dialog opens. Later, and whenever the keyboard is in a text field or a terminal, only the flyout opens, without taking the keyboard. A key only answers a dialog that came by itself when the person can have seen it, because Enter and Space press "Continue", and what that replaces is gone. The dialog ignores keys in its first second, for half a second after every key that came too early, and for 3 seconds after a key it has no use for: a letter, an arrow, Ctrl+L. A Space after such a key is part of a text and starts those 3 seconds again. Esc, which decides nothing, only waits for the first two. The first key that counts, or a click in the dialog, ends all of this. The times are measured when a key arrives. After "Decide later" the operation asks nothing by itself any more until the person answers one of its questions.
+
+### Pasting a picture or text
+
+- With no files on the clipboard, Paste makes a file of the picture there, `Pasted picture.png`, or else of the text, `Pasted text.txt` (UTF-8, the text as it is). A picture keeps its transparency.
+- If the name is taken, the file gets a number, as with Keep both: `Pasted picture (2).png`. It is selected and its name is open for editing, like that of a new folder. Pasted into a folder in the list, it is only put there. Undo takes it away again, as "Undo new file".
+- Only in a folder on this PC or on a network drive. In S3, in an archive, on Home and in search results, Paste is for files alone.
+- What doesn't work is said like that of a new file, and nothing is left behind: "Couldn't create “Pasted picture.png”. There is more than 256 MB on the clipboard.", "The picture on the clipboard can't be read.", "It isn't on the clipboard any more." or "Another program is using the clipboard."
 
 ### Conflicts
 

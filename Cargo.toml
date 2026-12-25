@@ -173,7 +173,7 @@ icu_segmenter = { version = "2.3", default-features = false, features = ["compil
 native-tls = "0.2.18"
 
 # --- bex-app, bex-cli -------------------------------------------------------
-png = "0.18" # for bex-cli, to look at icons and thumbnails. The version GPUI has
+png = "0.18" # for pictures on the clipboard, and for bex-cli. The version GPUI has
 
 [patch.crates-io]
 # TLS on Windows, changed so that judging a certificate opens no connections (CLAUDE.md, rule 9).
