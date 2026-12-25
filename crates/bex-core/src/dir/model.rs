@@ -208,6 +208,8 @@ pub(super) struct Model {
     /// Names that something happened to since the listing began. The listing may have read them before that, so what
     /// it says about them is ignored: we know better.
     touched: HashMap<Name, Touched>,
+    /// Names that search results were given by a rename, with the number of their folder.
+    given: HashSet<(u32, Name)>,
 
     opened: Instant,
     timing: Timing,
@@ -252,6 +254,7 @@ impl Model {
             refresh: None,
             state: LoadState::Loading,
             touched: HashMap::new(),
+            given: HashSet::new(),
             opened: Instant::now(),
             timing: Timing::default(),
             sequence: 0,
@@ -405,12 +408,25 @@ impl Model {
         let first = self.live == 0 && !batch.is_empty();
         let start = Instant::now();
         for entry in batch {
-            if !self.is_touched(entry.name.as_ref(), entry.kind) {
-                self.add(entry, place);
+            if self.is_touched(entry.name.as_ref(), entry.kind) {
+                continue;
+            }
+            match self.given_to(entry, place) {
+                Some(slot) => self.update(slot, entry),
+                None => self.add(entry, place),
             }
         }
         self.timing.sorting += start.elapsed();
         if first { Urgency::Now } else { Urgency::Soon }
+    }
+
+    /// The search result that was renamed to this before the search came to it.
+    fn given_to(&self, entry: &Entry, place: u32) -> Option<Slot> {
+        // Nearly always empty, and this is asked for every item of a listing.
+        let is_given = !self.given.is_empty() && self.given.contains(&(place, entry.name.clone()));
+        is_given
+            .then(|| self.find_like(entry.name.as_ref(), entry.kind, place))
+            .flatten()
     }
 
     fn add(&mut self, entry: &Entry, place: u32) {
@@ -506,6 +522,9 @@ impl Model {
                 let container = Some(to.kind.is_container());
                 self.touch(from.as_ref(), container);
                 self.touch(to.name.as_ref(), container);
+                if self.places.is_some() {
+                    self.given.insert((place, to.name.clone()));
+                }
                 match self.find_like(from.as_ref(), to.kind, place) {
                     Some(slot) => self.rename(slot, &to, noticed),
                     None => self.put(&to, place),
@@ -1688,6 +1707,38 @@ mod tests {
         );
         let now = change(Some(&ten), renamed("index.js", Entry::file("a.js", 1)));
         assert_eq!(now, [r"1\index.js", r"2\a", r"10\a.js", r"10\b", r"10\c"]);
+    }
+
+    /// Bex renames a result while the search still reads, which then finds the new name on the disk.
+    #[test]
+    fn a_renamed_result_is_not_found_a_second_time() {
+        let mut model = Model::new(
+            Location::parse(r"C:\x").unwrap(),
+            Arc::new(NaturalKeyer),
+            view(SortBy::Arrival),
+            true,
+        );
+        let at = |path: &str| Arc::new(Location::parse(path).unwrap());
+        let (one, two) = (at(r"C:\x\1"), at(r"C:\x\2"));
+        model.handle(Message::Started(0, Start::New));
+        for place in [&one, &two] {
+            model.handle(Message::Found(place.clone(), vec![Entry::file("a", 1)]));
+        }
+        let slot = model.snapshot().slot(0).unwrap();
+        model.handle(Message::Hold(slot)); // as while its name is edited
+        let change = renamed("a", Entry::file("b", 1));
+        model.handle(Message::Changes(Some((*one).clone()), vec![change]));
+        model.handle(Message::Found(one.clone(), vec![Entry::file("b", 7)]));
+        // In another folder it is another file.
+        model.handle(Message::Found(two, vec![Entry::file("b", 3)]));
+        let found = [("b".to_owned(), 7), ("a".into(), 1), ("b".into(), 3)];
+        assert_eq!(sizes(&model.snapshot()), found);
+        assert_eq!(model.snapshot().slot(0), Some(slot), "it may be selected");
+        // Once it is gone, the name is found like any other.
+        let gone = Change::Removed("b".into(), None);
+        model.handle(Message::Changes(Some((*one).clone()), vec![gone]));
+        model.handle(Message::Found(one, vec![Entry::file("b", 9)]));
+        assert_eq!(model.snapshot().len(), 3);
     }
 
     #[test]

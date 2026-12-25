@@ -51,6 +51,19 @@ pub trait Backend: Send + Sync {
         sink: &mut dyn FnMut(Vec<Entry>) -> ControlFlow<()>,
     ) -> Result<()>;
 
+    /// The same with a buffer that the caller keeps from folder to folder, for going through tens of thousands of them.
+    /// What is in it means nothing to anybody else, and a backend that needs none ignores it.
+    fn list_with(
+        &self,
+        at: &Location,
+        buffer: &mut Vec<u64>,
+        cancel: &Cancel,
+        sink: &mut dyn FnMut(Vec<Entry>) -> ControlFlow<()>,
+    ) -> Result<()> {
+        let _ = buffer;
+        self.list(at, cancel, sink)
+    }
+
     /// Lists a folder from where an earlier call stopped, or from the top. For places where one folder can hold
     /// millions of items; elsewhere this is [`list`](Self::list), and nothing can be continued.
     ///

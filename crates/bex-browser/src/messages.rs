@@ -101,6 +101,11 @@ pub(crate) fn message(
                 &[Answer::Stop],
             ));
         }
+        // The rows from before have gone, and nothing else has come so far.
+        LoadState::Loading if snapshot.is_empty() && listing.tally.is_some() => {
+            let what = listing.location().title();
+            return Some(Message::new(format!("Searching “{what}”\u{2026}"), &[]));
+        }
         LoadState::Loading if snapshot.is_empty() && slow == Slow::Text => {
             let what = waits_for(listing.location());
             return Some(Message::new(
