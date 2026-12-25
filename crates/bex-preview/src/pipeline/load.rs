@@ -18,6 +18,7 @@ use crate::{
         Bitmap, ByteSource, Cancel, Content, Cost, Fact, Fail, FileKind, Key, PagedDoc, Provider,
         Reach, Request, Tier,
     },
+    docs,
     model::{CardReason, InfoCard, TableDoc, TextDoc},
     source::{self, BlockCache},
 };
@@ -60,6 +61,8 @@ pub(super) struct Opened {
     /// Who can show it, best first.
     pub providers: Vec<Arc<dyn Provider>>,
     pub cost: Cost,
+    /// What the largest size that is loaded unasked is about: the file, or of a Word file on this PC only its text.
+    pub counts: u64,
 }
 
 /// Answers of the workers.
@@ -192,7 +195,7 @@ pub(super) fn open(task: Arc<Task>, depth: Depth, tools: &Tools, rules: &Rules) 
     let out = &tools.out;
     let mut goes_on = false;
     guarded(&task, Tier::Quick, out, || {
-        let mut opened = look(&task, tools)?;
+        let mut opened = look(&task, depth, tools)?;
         if opened.kind == FileKind::Html
             && rules.warm_browser
             && opened.source.reach() == Reach::Local
@@ -281,7 +284,7 @@ fn is_picture(kind: FileKind) -> bool {
 }
 
 /// Opens the source and finds out what it is.
-fn look(task: &Task, tools: &Tools) -> Result<Opened, Fail> {
+fn look(task: &Task, depth: Depth, tools: &Tools) -> Result<Opened, Fail> {
     task.cancel.check()?;
     let Item { location, entry } = &task.item;
     let options = &task.options;
@@ -307,6 +310,7 @@ fn look(task: &Task, tools: &Tools) -> Result<Opened, Fail> {
         .cloned()
         .collect();
     let mut opened = Opened {
+        counts: source.len(),
         source,
         kind,
         providers,
@@ -317,6 +321,18 @@ fn look(task: &Task, tools: &Tools) -> Result<Opened, Fail> {
     let mut costs = costs.filter_map(|provider| provider.cost(Tier::Full, &request));
     if let Some(cost) = costs.next() {
         opened.cost = cost;
+    }
+    // Nothing is loaded ahead from a share, so nothing more is read there either.
+    let is_near = opened.source.reach() == Reach::Local;
+    if kind == FileKind::Docx && (is_near || depth != Depth::Ahead) {
+        // What is read for this is used for loading it.
+        opened.source = docs::near(&opened.source);
+        if let Some((text, cost)) = docs::docx::text(&opened.source, &task.cancel) {
+            opened.cost = cost;
+            if is_near {
+                opened.counts = text;
+            }
+        }
     }
     Ok(opened)
 }
@@ -342,7 +358,7 @@ pub(super) fn full(task: Arc<Task>, tools: &Tools, rules: &Rules) {
             }));
             return Ok(());
         }
-        if len > rules.largest(opened.kind, source.reach()) && !task.options.asked {
+        if opened.counts > rules.largest(opened.kind, source.reach()) && !task.options.asked {
             return Err(Fail::TooLarge(len));
         }
         let request = opened.request(&task);
@@ -395,8 +411,11 @@ pub(super) fn full(task: Arc<Task>, tools: &Tools, rules: &Rules) {
                     Err(e) => log::debug!("no facts about {}: {e}", request.name),
                 }
             }
-            // The scroll bar is only right when the last row is known. From a server that would load all of the file.
+            // The scroll bar is only right when the last row is known. From a server that would load all of the file. In a
+            // spreadsheet it takes half a second of work, so that waits until somebody looks at it for a while.
+            let is_sheet = matches!(opened.kind, FileKind::Xlsx | FileKind::OtherSheet);
             if result.is_ok()
+                && !is_sheet
                 && source.reach() != Reach::Remote
                 && let Some(doc) = table
             {

@@ -254,6 +254,7 @@ impl TableDoc for CsvDoc {
             rows: index.rows,
             columns: index.columns,
             complete: index.complete,
+            highest: index.rows,
             capped: false,
             widths: self.widths.clone(),
             left_out: LeftOut::default(),

@@ -4,6 +4,9 @@
 //! ([`TableDoc::fetch`], [`TableDoc::read_to_end`]), up to 100,000 rows or half of what is left of 64 MB for the whole
 //! document: so a sheet can have 32 MB, and those after it still get something. What has been read stays in memory,
 //! packed; a sheet can only be read from its start, so reading further passes over the rows that are there.
+//!
+//! All rows of a long sheet are half a second of work for a processor, so [`TableDoc::read_to_end`] first waits until
+//! somebody has looked at the first ones for a while, or scrolls.
 
 mod numfmt;
 mod ods;
@@ -12,7 +15,7 @@ use std::{
     collections::HashMap,
     ops::Range,
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
     },
     time::{Duration, Instant},
@@ -28,7 +31,7 @@ use parking_lot::Mutex;
 use super::{
     chunk::{COLUMNS, Chunk, ROWS, widest},
     cost, csv,
-    file::{self, File, Switch, settled},
+    file::{self, File, Near, Switch, settled},
     package::{Package, old_container},
     xml::{Node, io_fail},
 };
@@ -49,6 +52,11 @@ const XLS_CELLS: usize = 8_000_000;
 const LARGEST_TEXTS: u64 = 192 << 20;
 /// Unpacked texts of a workbook that take a noticeable time to read. The names of the sheets are shown before.
 const MANY_TEXTS: u64 = 4 << 20;
+
+/// How long the first rows are looked at before the others are read.
+const REST: Duration = Duration::from_secs(1);
+/// The shortest that a row can be in the XML of a sheet: with a number and one cell of a digit.
+const SHORTEST_ROW: u64 = 24;
 
 /// Shows XLSX, XLSB, XLS and ODS files.
 pub struct SheetProvider;
@@ -73,18 +81,24 @@ impl Provider for SheetProvider {
 
 fn load(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> {
     let region = Region::new(&*bex_platform::Services::new().format);
-    let (source, cancel) = (&req.source, &req.cancel);
+    let cancel = &req.cancel;
+    let near = Near::new(&req.source);
+    let source: &Arc<dyn ByteSource> = &match &near {
+        Some(near) => near.clone(),
+        None => req.source.clone(),
+    };
+    let near = near.as_ref().map(Arc::downgrade).unwrap_or_default();
     let head = source.read_up_to(0, 512, cancel)?;
     if !head.starts_with(b"PK") {
         return match old_container(&**source, cancel)? {
-            Some(Fail::Unsupported) => old_workbook(req, region, emit),
+            Some(Fail::Unsupported) => old_workbook(req, source, region, emit),
             Some(fail) => Err(fail),
             // Many programs that export "Excel" write text or HTML under that name.
             None if head.trim_ascii_start().starts_with(b"<") || head.contains(&0) => {
                 Err(Fail::Unsupported)
             }
             None => {
-                let doc = csv::CsvDoc::open(source.clone(), &req.name, true, cancel)?;
+                let doc = csv::CsvDoc::open(req.source.clone(), &req.name, true, cancel)?;
                 emit(Content::Table(Arc::new(doc)));
                 Ok(())
             }
@@ -104,7 +118,7 @@ fn load(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> {
     }
     if package.has("xl/workbook.bin") {
         let book = Book::Binary(source.clone());
-        let doc = Arc::new(SheetDoc::new(Vec::new(), region, Some(book), texts));
+        let doc = Arc::new(SheetDoc::new(Vec::new(), region, Some(book), texts).with(near));
         doc.open_book(cancel)?;
         doc.fetch(0, 0..1, cancel)?;
         emit(Content::Table(doc));
@@ -113,7 +127,7 @@ fn load(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> {
     let List { sheets, charts } = sheet_list(&mut package)?;
     let (names, parts): (Vec<_>, Vec<_>) = sheets.into_iter().unzip();
     let book = Book::Closed(source.clone());
-    let doc = Arc::new(SheetDoc::new(names, region, Some(book), texts));
+    let doc = Arc::new(SheetDoc::new(names, region, Some(book), texts).with(near));
     let mut look = |sheets: Range<usize>| -> Result<bool, Fail> {
         let mut found = false;
         for at in sheets {
@@ -129,8 +143,10 @@ fn load(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> {
                 other => other.unwrap_or_default(),
             };
             found |= mirrored || what != LeftOut::default();
+            let size = package.size(&parts[at]);
             let sheet = &mut doc.sheets.lock()[at];
             (sheet.left_out, sheet.right_to_left) = (what, mirrored);
+            sheet.size = Some(size);
         }
         Ok(found)
     };
@@ -219,14 +235,19 @@ fn right_to_left(package: &mut Package, sheet: &str) -> Result<bool, Fail> {
     }
 }
 
-fn old_workbook(req: &Request, region: Region, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> {
+fn old_workbook(
+    req: &Request,
+    source: &Arc<dyn ByteSource>,
+    region: Region,
+    emit: &mut dyn FnMut(Content),
+) -> Result<(), Fail> {
     if req.source.len() > LARGEST_XLS {
         return Err(Fail::TooLarge(req.source.len()));
     }
     let cancel = &req.cancel;
     let mut options = XlsOptions::default();
     options.max_cells = XLS_CELLS;
-    let (file, _) = file::open(req.source.clone(), cancel);
+    let (file, _) = file::open(source.clone(), cancel);
     let mut book = Xls::new_with_options(file, options).map_err(|error| match error {
         XlsError::Io(error) => io_fail(&error),
         XlsError::Password => Fail::Encrypted,
@@ -315,6 +336,12 @@ pub struct SheetDoc {
     open: AtomicBool,
     /// How many are waiting to read: whoever reads to the end lets them go first.
     waiting: AtomicUsize,
+    /// What the reader keeps of the file itself, for as long as there is a reader.
+    near: Weak<Near>,
+    /// Somebody has the first rows on the screen.
+    seen: AtomicBool,
+    /// Somebody has looked further than that.
+    moved: AtomicBool,
 }
 
 #[derive(Default)]
@@ -322,6 +349,10 @@ struct State {
     name: Arc<str>,
     chunks: Vec<Arc<Chunk>>,
     rows: u64,
+    /// How many rows the file says there are. 0 if it doesn't.
+    stated: u64,
+    /// The size of the part with the cells, where that is known.
+    size: Option<u64>,
     columns: u32,
     bytes: usize,
     complete: bool,
@@ -329,6 +360,21 @@ struct State {
     widths: Arc<[u16]>,
     left_out: LeftOut,
     right_to_left: bool,
+}
+
+impl State {
+    /// See [`Sheet::highest`]. Some programs write that a sheet has one row, or all that there can be.
+    fn highest(&self) -> u64 {
+        let stated = self.stated.min(MOST_ROWS);
+        let room = self.size.is_none_or(|size| size / SHORTEST_ROW >= stated);
+        if self.complete {
+            self.rows
+        } else if stated > 0 && stated >= self.rows && room {
+            stated
+        } else {
+            self.rows.min(ROWS as u64)
+        }
+    }
 }
 
 impl SheetDoc {
@@ -340,9 +386,35 @@ impl SheetDoc {
             texts: usize::try_from(texts).unwrap_or(usize::MAX),
             open: AtomicBool::new(false),
             waiting: AtomicUsize::new(0),
+            near: Weak::new(),
+            seen: AtomicBool::new(false),
+            moved: AtomicBool::new(false),
         };
         names.iter().for_each(|name| doc.add_sheet(name));
         doc
+    }
+
+    fn with(self, near: Weak<Near>) -> Self {
+        Self { near, ..self }
+    }
+
+    /// Whoever draws the rows asks for those on the screen.
+    fn looked_at(&self, sheet: usize, range: &Range<u64>) {
+        self.seen.store(true, Relaxed);
+        if sheet > 0 || range.start > 0 {
+            self.moved.store(true, Relaxed);
+        }
+    }
+
+    /// Waits until the first rows have been on the screen for a while, or somebody wants to see more. It ends within a
+    /// second. If nobody draws the rows, whoever asks for the end has a use for it.
+    fn rest(&self, cancel: &Cancel) -> Result<(), Fail> {
+        let start = Instant::now();
+        while self.seen.load(Relaxed) && !self.moved.load(Relaxed) && start.elapsed() < REST {
+            cancel.check()?;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(cancel.check()?)
     }
 
     fn add_sheet(&self, name: &str) {
@@ -437,12 +509,18 @@ impl SheetDoc {
                 // Whoever waits is let in once this turn has brought something: a chunk that isn't full is read again.
                 Ok::<bool, Fail>(more && !(yields && filler.kept && self.waiting.load(Relaxed) > 0))
             };
+        let stated = |end: (u32, u32)| {
+            // The first cell alone is what is written by programs that don't know better.
+            let rows = if end.0 > 0 { u64::from(end.0) + 1 } else { 0 };
+            self.sheets.lock()[sheet].stated = rows;
+        };
         let mut at_end = true;
         match book {
             Book::Xlsx(book, switch) => {
                 switch.set(cancel);
                 let since_1904 = book.has_1904_epoch();
                 let mut cells = book.worksheet_cells_reader(&name).map_err(xlsx_fail)?;
+                stated(cells.dimensions().end);
                 let mut styles: HashMap<usize, Option<NumberFormat>> = HashMap::new();
                 while let Some((cell, style)) =
                     cells.next_cell_with_style_id().map_err(xlsx_fail)?
@@ -463,6 +541,7 @@ impl SheetDoc {
                 switch.set(cancel);
                 let since_1904 = book.has_1904_epoch();
                 let mut cells = book.worksheet_cells_reader(&name).map_err(xlsb_fail)?;
+                stated(cells.dimensions().end);
                 while let Some(cell) = cells.next_cell().map_err(xlsb_fail)? {
                     let (row, column) = cell.get_position();
                     if !each(row, column, cell.get_value(), None, since_1904)? {
@@ -475,6 +554,9 @@ impl SheetDoc {
         }
         if at_end {
             filler.finish();
+        }
+        if let Some(near) = self.near.upgrade() {
+            near.rest();
         }
         if self.sheets.lock().iter().all(|sheet| sheet.complete) {
             // Its texts are in the rows now.
@@ -495,6 +577,7 @@ impl TableDoc for SheetDoc {
                 rows: sheet.rows,
                 columns: sheet.columns,
                 complete: sheet.complete,
+                highest: sheet.highest(),
                 capped: sheet.capped,
                 widths: sheet.widths.clone(),
                 left_out: sheet.left_out,
@@ -504,12 +587,14 @@ impl TableDoc for SheetDoc {
     }
 
     fn rows(&self, sheet: usize, range: Range<u64>) -> Option<Arc<[TableRow]>> {
+        self.looked_at(sheet, &range);
         let sheets = self.sheets.lock();
         let sheet = sheets.get(sheet).filter(|sheet| range.end <= sheet.rows)?;
         csv::gather(range, |number| sheet.chunks.get(number).cloned())
     }
 
     fn widths(&self, sheet: usize, range: Range<u64>) -> Option<Vec<u16>> {
+        self.looked_at(sheet, &range);
         let sheets = self.sheets.lock();
         let sheet = sheets.get(sheet)?;
         widest(csv::chunks_of(range).map(|number| sheet.chunks.get(number).cloned()))
@@ -534,6 +619,9 @@ impl TableDoc for SheetDoc {
         cancel: &Cancel,
         grown: &mut dyn FnMut(),
     ) -> Result<(), Fail> {
+        if !self.has(sheet, u64::MAX)? {
+            self.rest(cancel)?;
+        }
         while !self.has(sheet, u64::MAX)? {
             let done = settled(self.read(sheet, u64::MAX, true, cancel, grown), cancel)?;
             grown();
@@ -553,7 +641,8 @@ impl TableDoc for SheetDoc {
         } else {
             0
         };
-        sheets.saturating_add(texts)
+        let file = self.near.upgrade().map_or(0, |near| near.own_bytes());
+        sheets.saturating_add(texts).saturating_add(file)
     }
 }
 

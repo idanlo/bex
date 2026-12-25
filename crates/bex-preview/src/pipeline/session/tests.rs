@@ -1099,6 +1099,95 @@ fn every_sheet_has_its_rows() {
 }
 
 #[test]
+fn a_long_sheet_that_is_only_looked_at_is_not_read_to_its_end() {
+    let row = |i| format!(r#"<row r="{i}"><c r="A{i}"><v>{i}</v></c></row>"#);
+    let rows: String = (1..=5000).map(row).collect();
+    let file = crate::docs::sheet::tests::xlsx(&[("Trips", "", &rows)]);
+    let mut stage = Stage::new();
+    let item = stage.file_with("trips.xlsx", &file);
+    stage.session.show_at(stage.now, item, Vec::new());
+    stage.settle();
+    assert_eq!(stage.state(), State::Ready);
+    let known = |stage: &Stage| table(stage).sheets()[0].rows;
+    assert_eq!(known(&stage), 256);
+    // The window draws them, and somebody leaves again.
+    table(&stage).rows(0, 0..40);
+    stage.session.show_rows(0, 0..40);
+    stage.until("it has begun", |s| s.session.counters().started == 2);
+    let trips = table(&stage);
+    stage.show("a.bak");
+    stage.settle();
+    assert_eq!(trips.sheets()[0].rows, 256);
+}
+
+#[test]
+fn a_word_file_counts_with_its_text() {
+    let mut noise = 1u32;
+    let photo: Vec<u8> = std::iter::repeat_with(|| {
+        noise ^= noise << 13;
+        noise ^= noise >> 17;
+        noise ^= noise << 5;
+        noise as u8
+    })
+    .take(17 << 20)
+    .collect();
+    let text = b"<w:document><w:body><w:p><w:r><w:t>Report</w:t></w:r></w:p></w:body></w:document>";
+    let file = crate::docs::pack(&[
+        ("word/document.xml", text),
+        ("word/media/image1.jpg", &photo),
+    ]);
+    // Larger than what waits for a longer rest, and than what is loaded unasked.
+    let mut stage = Stage::with(|env| env.rules.largest_local = 2 << 20);
+    let report = stage.file_with("report.docx", &file);
+    stage.session.show_at(stage.now, report.clone(), Vec::new());
+    stage.settle();
+    assert_eq!(stage.state(), State::Ready);
+    let blocks = |stage: &Stage| match stage.session.view_at(stage.now).preview {
+        Some(Preview::Blocks(blocks)) => blocks.len(),
+        _ => 0,
+    };
+    assert_eq!(blocks(&stage), 1);
+    let size = file.len() as u64;
+    let opened = |stage: &Stage| {
+        let task = &stage.session.current.as_ref().unwrap().task;
+        let opened = task.opened.get().unwrap();
+        (
+            opened.cost,
+            opened.counts < 1000,
+            opened.source.held_bytes(),
+        )
+    };
+    assert!(size > 16 << 20);
+    assert_eq!(
+        opened(&stage),
+        (Cost::Slow, true, 0),
+        "nothing of it is kept"
+    );
+
+    // It is loaded ahead, too.
+    let mut stage = Stage::new();
+    let (letter, report) = (stage.file("a.bak"), stage.file_with("report.docx", &file));
+    stage
+        .session
+        .show_at(stage.now, letter, vec![report.clone()]);
+    stage.settle();
+    stage.pass(ms(500));
+    stage.settle();
+    assert_eq!(stage.session.counters().ahead, 1);
+    let started = stage.session.counters().started;
+    stage.session.show_at(stage.now, report, Vec::new());
+    assert_eq!((blocks(&stage), stage.state()), (1, State::Ready));
+    assert_eq!(stage.session.counters().started, started);
+
+    // One whose text is what is large is still asked about, with the size of the file.
+    let mut stage = Stage::with(|env| env.rules.largest_local = 10);
+    let report = stage.file_with("report.docx", &file);
+    stage.session.show_at(stage.now, report, Vec::new());
+    stage.settle();
+    assert_eq!(stage.reason(), Some(CardReason::TooLarge(size)));
+}
+
+#[test]
 fn a_long_csv_file_has_all_its_rows() {
     let mut stage = Stage::new();
     let text: String = (0..100_000).map(|i| format!("{i},order\n")).collect();

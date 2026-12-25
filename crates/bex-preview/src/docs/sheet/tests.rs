@@ -3,7 +3,7 @@ use std::fmt::Write;
 use super::*;
 use crate::{
     api::{Identity, Key},
-    docs::{chunk::LONGEST, package::tests::pack},
+    docs::{chunk::LONGEST, file::tests::Counting, package::tests::pack},
     source::MemSource,
 };
 
@@ -12,13 +12,15 @@ pub(crate) fn xlsx(sheets: &[(&str, &str, &str)]) -> Vec<u8> {
     xlsx_with(sheets, &[])
 }
 
-/// The same with more parts. A sheet with `chartsheet` in its attributes has a chart and no cells.
+/// The same with more parts. A sheet with `chartsheet` in its attributes has a chart and no cells. A `<dimension>` there is
+/// put where it belongs.
 fn xlsx_with(sheets: &[(&str, &str, &str)], more: &[(&str, &[u8])]) -> Vec<u8> {
     let (mut list, mut relations, mut parts) = (String::new(), String::new(), Vec::new());
     for (i, (name, attrs, rows)) in sheets.iter().enumerate() {
+        let of_sheet = if attrs.starts_with('<') { "" } else { attrs };
         _ = write!(
             list,
-            r#"<sheet name="{name}" sheetId="{}" {attrs} r:id="rId{i}"/>"#,
+            r#"<sheet name="{name}" sheetId="{}" {of_sheet} r:id="rId{i}"/>"#,
             i + 1
         );
         let kind = if attrs.contains("chartsheet") {
@@ -31,6 +33,7 @@ fn xlsx_with(sheets: &[(&str, &str, &str)], more: &[(&str, &[u8])]) -> Vec<u8> {
             r#"<Relationship Id="rId{i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}" Target="worksheets/s{i}.xml"/>"#
         );
         let view = match attrs.contains("rightToLeft") {
+            _ if attrs.contains("<dimension") => (*attrs).to_string(),
             true => format!(
                 r#"<sheetPr/><sheetViews><sheetView {attrs} workbookViewId="0"><pane xSplit="1"/></sheetView></sheetViews>"#
             ),
@@ -69,8 +72,16 @@ fn xlsx_with(sheets: &[(&str, &str, &str)], more: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 fn load(file: Vec<u8>, name: &str, cancel: &Cancel) -> Result<Arc<dyn TableDoc>, Fail> {
+    load_from(Arc::new(MemSource::new(file)), name, cancel)
+}
+
+fn load_from(
+    source: Arc<dyn ByteSource>,
+    name: &str,
+    cancel: &Cancel,
+) -> Result<Arc<dyn TableDoc>, Fail> {
     let request = Request {
-        source: Arc::new(MemSource::new(file)),
+        source,
         key: Key {
             id: Identity {
                 location: bex_core::Location::parse(r"C:\a").unwrap(),
@@ -636,4 +647,102 @@ fn cancelling_the_first_read() {
     let region = Region::new(&*bex_platform::Services::new().format);
     let doc = SheetDoc::new(vec!["a".into()], region, None, 0);
     assert!(doc.fetch(0, 0..1, &Cancel::new()).is_err());
+}
+
+#[test]
+fn the_numbers_of_the_rows_have_room_from_the_start() {
+    let rows = numbered(3000);
+    let sized = |of: &str| format!(r#"<dimension ref="{of}"/>"#);
+    let right = sized("A1:B3000");
+    let one = sized("A1");
+    let few = sized("A1:B90");
+    let all = sized("A1:XFD1048576");
+    let file = xlsx(&[
+        ("right", &right, &rows),
+        ("nothing", "", &rows),
+        ("one", &one, &rows),
+        ("few", &few, &rows),
+        ("all", &all, &rows),
+        ("more", &all, &numbered(100_010)),
+    ]);
+    let doc = load(file, "a.xlsx", &Cancel::new()).unwrap();
+    let cancel = Cancel::new();
+    for (sheet, first, last) in [
+        (0, 3000, 3000),
+        // Not known, or a lie: it grows once.
+        (1, 256, 3000),
+        (2, 256, 3000),
+        (3, 256, 3000),
+        (4, 256, 3000),
+        (5, 100_000, 100_000),
+    ] {
+        doc.fetch(sheet, 0..1, &cancel).unwrap();
+        let known = &doc.sheets()[sheet];
+        assert_eq!((known.rows, known.complete), (256, false));
+        assert_eq!(known.highest, first, "{sheet}");
+        doc.read_to_end(sheet, &cancel, &mut || {}).unwrap();
+        assert_eq!(doc.sheets()[sheet].highest, last, "{sheet}");
+    }
+}
+
+#[test]
+fn the_end_is_read_after_a_rest_or_for_who_scrolls() {
+    let file = xlsx(&[("a", "", &numbered(3000)), ("b", "", &numbered(3000))]);
+    let end = |doc: &dyn TableDoc, sheet: usize, cancel: &Cancel| {
+        let start = Instant::now();
+        let result = doc.read_to_end(sheet, cancel, &mut || {});
+        (result, start.elapsed())
+    };
+    let doc = load(file.clone(), "a.xlsx", &Cancel::new()).unwrap();
+    // The first rows are on the screen, and the selection moves on.
+    assert!(doc.rows(0, 0..40).is_some());
+    let cancel = Cancel::new();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            cancel.cancel();
+        });
+        let (result, took) = end(&*doc, 0, &cancel);
+        assert!(matches!(result, Err(Fail::Cancelled)) && took < REST);
+    });
+    assert_eq!(doc.sheets()[0].rows, 256, "nothing was read for it");
+    // It stays.
+    let (result, took) = end(&*doc, 0, &Cancel::new());
+    assert!(result.is_ok() && took >= REST && doc.sheets()[0].complete);
+
+    // Somebody scrolls while it rests.
+    let doc = load(file.clone(), "a.xlsx", &Cancel::new()).unwrap();
+    assert!(doc.widths(0, 0..40).is_some());
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            doc.rows(0, 3..43);
+        });
+        let (result, took) = end(&*doc, 0, &Cancel::new());
+        assert!(result.is_ok() && took < REST, "{took:?}");
+    });
+    // Whoever turns to another sheet has seen the first.
+    let doc = load(file, "a.xlsx", &Cancel::new()).unwrap();
+    doc.rows(1, 0..0);
+    assert!(end(&*doc, 1, &Cancel::new()).1 < REST);
+}
+
+#[test]
+fn a_small_workbook_is_read_once() {
+    let file = xlsx(&[("a", "", &numbered(60)), ("b", "", &numbered(300))]);
+    let len = file.len();
+    let reads = |source: &Counting| source.reads.load(Relaxed);
+    let share = Counting::new(file.clone(), crate::api::Reach::Share);
+    let doc = load_from(share.clone(), "a.xlsx", &Cancel::new()).unwrap();
+    assert_eq!(reads(&share), 1);
+    let before = doc.byte_len();
+    assert!(before > len, "what is kept of the file counts");
+    doc.fetch(1, 0..300, &Cancel::new()).unwrap();
+    assert_eq!(reads(&share), 1);
+    // Everything has been read: the file is let go.
+    assert!(doc.byte_len() < before);
+    // A server that asks for each request is asked for no more than before.
+    let far = Counting::new(file, crate::api::Reach::Remote);
+    load_from(far.clone(), "a.xlsx", &Cancel::new()).unwrap();
+    assert!(reads(&far) > 5);
 }

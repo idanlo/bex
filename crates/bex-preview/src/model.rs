@@ -343,6 +343,9 @@ pub struct Sheet {
     pub columns: u32,
     /// Whether `rows` is final. False while a large sheet is still being read.
     pub complete: bool,
+    /// The highest number that the column with the numbers of the rows needs room for: the last row's, as far as the file
+    /// can be believed about it. Until the sheet is `complete` a row on the screen can have a higher one.
+    pub highest: u64,
     /// Reading stopped at a limit, of rows or of memory: say "First 100,000 rows", with the number in `rows`.
     pub capped: bool,
     /// A width for each column, in characters: what the widest cell of the first rows needs. Rows further down can need

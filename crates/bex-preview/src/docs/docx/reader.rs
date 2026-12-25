@@ -43,6 +43,7 @@ pub struct Flow {
 }
 
 /// A picture that isn't decoded yet.
+#[derive(Clone)]
 pub struct Wanted {
     pub part: String,
     /// In points. 0 if the document doesn't say.
