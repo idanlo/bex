@@ -5,7 +5,6 @@ use std::{
     ffi::c_void,
     fs::File,
     io::{self, Write},
-    mem::offset_of,
     ops::ControlFlow,
     os::windows::{
         fs::OpenOptionsExt,
@@ -234,6 +233,10 @@ impl FastOps for WindowsFileOps {
         used_by(path)
     }
 
+    fn is_on_server(&self, path: &LocalPath) -> bool {
+        places::drive_kind(&path.root()) == DriveKind::Network
+    }
+
     fn as_administrator(&self, owner: Owner, tasks: &[AdminTask]) -> Result<Vec<Result<()>>> {
         // Another process does it, which can't ask our previews to close their files.
         give_way(|_| ());
@@ -366,10 +369,9 @@ fn copy(
     }
     let partial = partial_of(to)?;
     let note = Note::partial(&partial, size, modified);
-    // A server gets the last of the content when the file is closed, and only then may it have its name.
     let under = match kinds[1] {
-        DriveKind::Network => Under::Partial,
-        _ => Under::PartialHeld,
+        DriveKind::Network => Under::Partial(to, replace),
+        _ => Under::PartialHeld(to, replace),
     };
     // Between here and its name the next start knows a file by when Bex was last at work. Small ones follow each other
     // quickly enough to tell.
@@ -384,12 +386,17 @@ fn copy(
         }
         step(done)
     };
-    let copied = copy_file_2(from, &partial, flags, under, &mut step);
-    if copied.is_ok() {
-        complete();
-    }
-    let held = match copied {
-        Ok(held) => held,
+    let held = match copy_file_2(from, &partial, flags, under, &mut step) {
+        // Nothing is left under the name that was written down.
+        Ok(Copied::Named) => {
+            drop(note);
+            drop_left_behind(to);
+            return Ok(());
+        }
+        Ok(Copied::Partial(held)) => {
+            complete();
+            held
+        }
         // The person may add files to this folder and not touch them again, which some shares are for. There is nothing
         // to replace then, and renaming would fail.
         Err(Failed::NotThisWay) => {
@@ -409,7 +416,12 @@ fn copy(
             return Err(too_large(e, size, to));
         }
     };
-    if let Err(e) = give_name(held, &partial, to, replace) {
+    let given = match held {
+        Some(file) => spare(HANDLE(file.as_raw_handle()))
+            .and_then(|()| give_name(file, &partial, to, replace)),
+        None => rename(&partial, to, replace),
+    };
+    if let Err(e) = given {
         drop_partial(&partial, note);
         return Err(e);
     }
@@ -418,66 +430,17 @@ fn copy(
     Ok(())
 }
 
-/// The last step. While the file is `held` it is doomed, and it takes two calls right after each other to spare it and to
-/// give it its name. By path, Windows opens the file once more in between and asks what it is, which is long enough to
-/// be ended in the middle: that left four files for each time Bex was killed while it replaced small ones.
-fn give_name(
-    held: Option<OwnedHandle>,
-    partial: &LocalPath,
-    to: &LocalPath,
-    replace: bool,
-) -> Result<()> {
-    if let Some(file) = held {
-        spare(HANDLE(file.as_raw_handle()))?;
-        match rename_open(&file, to, replace) {
-            Ok(()) => return Ok(()),
-            // `rename` finds out why, and can replace a file that somebody reads.
-            Err(e) => log::debug!("not by its handle: {e}"),
-        }
+/// The last step, with the file still open and just spared: these are two calls right after each other. By path, Windows
+/// opens the file once more in between and asks what it is, which is long enough to be ended in the middle: that left
+/// four files for each time Bex was killed while it replaced small ones.
+fn give_name(file: OwnedHandle, partial: &LocalPath, to: &LocalPath, replace: bool) -> Result<()> {
+    let has_its_name = take_name(HANDLE(file.as_raw_handle()), to, replace);
+    drop(file);
+    match has_its_name? {
+        true => Ok(()),
+        // Finds out why, and can replace a file that somebody reads.
+        false => rename(partial, to, replace),
     }
-    rename(partial, to, replace)
-}
-
-/// Whether it is on a server, also when a link on this PC led there.
-fn is_remote(file: &OwnedHandle) -> bool {
-    // Larger than the structure, which has grown. Only servers have an answer.
-    let mut about = [0u64; 32];
-    // SAFETY: Windows is told the size of the buffer, and any byte is valid in it.
-    unsafe {
-        GetFileInformationByHandleEx(
-            HANDLE(file.as_raw_handle()),
-            FileRemoteProtocolInfo,
-            about.as_mut_ptr().cast(),
-            size_of_val(&about) as u32,
-        )
-    }
-    .is_ok()
-}
-
-/// Moves what is open, within its volume.
-fn rename_open(file: &OwnedHandle, to: &LocalPath, replace: bool) -> Result<()> {
-    let to = to.to_win32();
-    let name = &to[..to.len() - 1];
-    let start = offset_of!(FILE_RENAME_INFO, FileName);
-    let length = start + size_of_val(&to[..]);
-    // In eights, because the structure has a pointer in it.
-    let mut info = vec![0u64; length.div_ceil(8)];
-    let at: *mut FILE_RENAME_INFO = info.as_mut_ptr().cast();
-    // SAFETY: there is room for the structure and the whole name behind it, at the right alignment, and nothing else
-    // refers to it. Windows only reads.
-    unsafe {
-        (*at).Anonymous.ReplaceIfExists = replace;
-        (*at).FileNameLength = size_of_val(name) as u32;
-        let text = info.as_mut_ptr().cast::<u8>().add(start).cast::<u16>();
-        std::ptr::copy_nonoverlapping(name.as_ptr(), text, name.len());
-        SetFileInformationByHandle(
-            HANDLE(file.as_raw_handle()),
-            FileRenameInfo,
-            info.as_ptr().cast(),
-            length as u32,
-        )
-    }
-    .map_err(error)
 }
 
 struct Volume {
@@ -551,14 +514,23 @@ fn is_compressed(path: &LocalPath) -> bool {
 
 /// The name that content is written under.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Under {
+enum Under<'a> {
     /// The final one. So the file has to be able to delete itself while it isn't complete.
     OwnName,
-    /// One that says that it isn't complete. So it has to be possible to rename it.
-    Partial,
-    /// The same, and the file stays open and doomed when Windows has finished with it. Whoever gets the handle has to
-    /// [`spare`] it.
-    PartialHeld,
+    /// One that says that it isn't complete. So it has to be possible to rename it. With the final one, and whether to
+    /// replace what has that.
+    Partial(&'a LocalPath, bool),
+    /// The same, and on a disk of this PC the file stays open and doomed when Windows has finished with it. Whoever gets
+    /// the handle has to [`spare`] it.
+    PartialHeld(&'a LocalPath, bool),
+}
+
+/// What a finished copy is like.
+enum Copied {
+    /// It has its final name.
+    Named,
+    /// It has the one it was written under. With the file, if it is still open and doomed.
+    Partial(Option<OwnedHandle>),
 }
 
 enum Failed {
@@ -588,12 +560,66 @@ pub fn spare(file: HANDLE) -> Result<()> {
     set_raw(file, FileDispositionInfo, &info)
 }
 
+/// Whether an open file is on a server, whatever its path looks like. The PC knows that by itself.
+fn is_remote(file: HANDLE) -> bool {
+    let mut about = FILE_REMOTE_PROTOCOL_INFO::default();
+    // SAFETY: Windows is told how much room there is. A handle that is closed is refused.
+    unsafe {
+        GetFileInformationByHandleEx(
+            file,
+            FileRemoteProtocolInfo,
+            (&raw mut about).cast(),
+            size_of_val(&about) as u32,
+        )
+    }
+    .is_ok()
+}
+
+/// Gives a complete file its final name through the handle that it was written by.
+///
+/// There are folders where people may add files and not change them, for handing something in. Whoever makes a file may
+/// do everything with it until they close it. After that nobody could rename it there, nor delete it. It can't be known
+/// before: a server isn't even asked whether a file may be deleted while the same PC has it open, because Windows says
+/// by itself that it is in use.
+///
+/// `false` if it has to be done by path, after the file is closed: a server that can't do it like this, or a preview
+/// that is in the way. With an error the file is doomed again.
+fn take_name(file: HANDLE, name: &LocalPath, replace: bool) -> Result<bool> {
+    let flags = match replace {
+        true => FILE_RENAME_FLAG_REPLACE_IF_EXISTS,
+        false => 0,
+    };
+    let Err(refused) = rename_open(file, name, FileRenameInfo, flags) else {
+        return Ok(true);
+    };
+    let never = if replace {
+        can_replace(name).err()
+    } else {
+        let taken = refused.kind() == ErrorKind::AlreadyExists
+            || open(name, FILE_READ_ATTRIBUTES.0, FILE_FLAG_OPEN_REPARSE_POINT).is_ok();
+        taken.then(|| Error::from_windows(ERROR_FILE_EXISTS.0))
+    };
+    match never {
+        Some(why) => {
+            let _ = doom(file);
+            Err(why)
+        }
+        None => {
+            log::debug!("a complete file is renamed after it is closed: {refused}");
+            Ok(false)
+        }
+    }
+}
+
 struct Callback<'a> {
     step: OnProgress<'a>,
     /// A panic must not run into Windows' code. It is carried around it.
     panic: Option<Box<dyn Any + Send>>,
     to: &'a LocalPath,
-    under: Under,
+    under: Under<'a>,
+    /// The new file if it is on a server, see [`take_name`].
+    remote: Option<HANDLE>,
+    has_its_name: bool,
     /// The new file while it is doomed. Its handle is open for as long as Windows copies.
     doomed: Option<HANDLE>,
     /// A second handle to it, which outlives the copy.
@@ -607,24 +633,27 @@ struct Callback<'a> {
 impl Callback<'_> {
     /// The new file is there, and empty. `more` than its content will be copied: other streams.
     fn begin(&mut self, file: HANDLE, more: bool) -> Result<(), Failed> {
-        if self.under == Under::PartialHeld {
-            // Other streams can't be opened while it is doomed.
-            // SAFETY: Windows has this handle open during the call.
-            let own = unsafe { BorrowedHandle::borrow_raw(file.0) }.try_clone_to_owned();
-            if let Ok(own) = own
-                && !more
-                && !is_remote(&own)
-                && doom(file).is_ok()
-            {
-                self.held = Some(own);
-                return Ok(());
-            }
+        // Not asked about the small ones, of which there are thousands.
+        if self.under != Under::OwnName {
+            self.remote = is_remote(file).then_some(file);
         }
-        if self.under != Under::OwnName
-            && open(self.to, DELETE.0, FILE_FLAG_OPEN_REPARSE_POINT)
+        if self.under != Under::OwnName && self.remote.is_none() {
+            // Other streams can't be opened while it is doomed.
+            if matches!(self.under, Under::PartialHeld(..)) && !more {
+                // SAFETY: Windows has this handle open during the call.
+                let own = unsafe { BorrowedHandle::borrow_raw(file.0) }.try_clone_to_owned();
+                if let Ok(own) = own
+                    && doom(file).is_ok()
+                {
+                    self.held = Some(own);
+                    return Ok(());
+                }
+            }
+            if open(self.to, DELETE.0, FILE_FLAG_OPEN_REPARSE_POINT)
                 .is_err_and(|e| e.kind() == ErrorKind::AccessDenied)
-        {
-            return Err(Failed::NotThisWay);
+            {
+                return Err(Failed::NotThisWay);
+            }
         }
         self.doomed = doom(file).is_ok().then_some(file);
         if self.doomed.is_none() && self.under == Under::OwnName {
@@ -643,7 +672,13 @@ impl Callback<'_> {
         self.doomed
             .take()
             .map_or(Ok(()), spare)
-            .map_err(Failed::With)
+            .map_err(Failed::With)?;
+        if let (Under::Partial(name, replace) | Under::PartialHeld(name, replace), Some(file)) =
+            (self.under, self.remote)
+        {
+            self.has_its_name = take_name(file, name, replace).map_err(Failed::With)?;
+        }
+        Ok(())
     }
 
     fn go_on_if(
@@ -667,9 +702,9 @@ fn copy_file_2(
     from: &LocalPath,
     to: &LocalPath,
     flags: COPYFILE_FLAGS,
-    under: Under,
+    under: Under<'_>,
     step: OnProgress<'_>,
-) -> Result<Option<OwnedHandle>, Failed> {
+) -> Result<Copied, Failed> {
     /// Windows calls this on the thread that copies, before the first chunk, after each, and between streams.
     unsafe extern "system" fn told(
         message: *const COPYFILE2_MESSAGE,
@@ -714,6 +749,8 @@ fn copy_file_2(
         panic: None,
         to,
         under,
+        remote: None,
+        has_its_name: false,
         doomed: None,
         held: None,
         ended: false,
@@ -753,10 +790,12 @@ fn copy_file_2(
         && callback.ended
         && WIN32_ERROR::from_error(e) == Some(ERROR_ACCESS_DENIED)
         && callback.held.take().is_some()
+        && let Under::PartialHeld(name, replace) = under
     {
         // Another stream that is empty, so that the sizes didn't tell, and it can't be opened in a doomed file. That is
         // gone by now, and the next one takes the longer way.
-        return copy_file_2(source, target, flags, Under::Partial, callback.step);
+        let under = Under::Partial(name, replace);
+        return copy_file_2(source, target, flags, under, callback.step);
     }
     let result = match result.map_err(error) {
         // It would be gone by now.
@@ -780,7 +819,11 @@ fn copy_file_2(
             return Err(Failed::With(Error::from_windows(ERROR_SHARING_VIOLATION.0)));
         }
     }
-    result.map(|()| callback.held).map_err(Failed::With)
+    result.map_err(Failed::With)?;
+    Ok(match callback.has_its_name {
+        true => Copied::Named,
+        false => Copied::Partial(callback.held),
+    })
 }
 
 /// Moves within a volume. Tells "no permission" from "in use", for which Windows has one code here. Bex's own previews
@@ -875,6 +918,21 @@ fn replace_open(from: &LocalPath, to: &LocalPath) -> Result<()> {
         DELETE.0 | SYNCHRONIZE.0 | FILE_READ_ATTRIBUTES.0,
         FILE_FLAG_OPEN_REPARSE_POINT,
     )?;
+    rename_open(
+        HANDLE(file.as_raw_handle()),
+        to,
+        FileRenameInfoEx,
+        FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS,
+    )
+}
+
+/// `class` is `FileRenameInfo` or `FileRenameInfoEx`. The first one takes no other flag than the one for replacing.
+fn rename_open(
+    file: HANDLE,
+    to: &LocalPath,
+    class: FILE_INFO_BY_HANDLE_CLASS,
+    flags: u32,
+) -> Result<()> {
     let name = to.to_win32();
     let units = name.strip_suffix(&[0]).unwrap_or(&name);
     // The structure has room for one unit, and Windows wants a zero after the last one too.
@@ -883,23 +941,14 @@ fn replace_open(from: &LocalPath, to: &LocalPath) -> Result<()> {
     let info = room.as_mut_ptr().cast::<FILE_RENAME_INFO>();
     // SAFETY: `room` is zeroed, aligned to 8 bytes and long enough for the structure with the whole name.
     unsafe {
-        (&raw mut (*info).Anonymous.Flags)
-            .write(FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS);
+        (&raw mut (*info).Anonymous.Flags).write(flags);
         (&raw mut (*info).FileNameLength).write(units.len() as u32 * 2);
         (&raw mut (*info).FileName)
             .cast::<u16>()
             .copy_from_nonoverlapping(units.as_ptr(), units.len());
     }
     // SAFETY: Windows only reads, and is told how much there is.
-    unsafe {
-        SetFileInformationByHandle(
-            HANDLE(file.as_raw_handle()),
-            FileRenameInfoEx,
-            info.cast(),
-            size as u32,
-        )
-    }
-    .map_err(error)
+    unsafe { SetFileInformationByHandle(file, class, info.cast(), size as u32) }.map_err(error)
 }
 
 /// Whether the person may put something into the folder that `path` is in.
@@ -1401,20 +1450,16 @@ impl Sink for FileSink {
         if let Some(note) = &self.note {
             note.complete(&self.partial, about.len(), Time::from(about.modified()?));
         }
-        let file = self.file.take().map(OwnedHandle::from);
-        let is_here = file.as_ref().is_some_and(|file| !is_remote(file));
-        let held = if self.doomed && is_here {
-            file
-        } else {
-            if self.doomed
-                && let Some(file) = &file
-            {
-                spare(HANDLE(file.as_raw_handle()))?;
-            }
-            None // closes it, for a server has everything only then
-        };
-        self.doomed = false;
-        give_name(held, &self.partial, &self.to, self.replace)?;
+        let file = self
+            .file
+            .take()
+            .ok_or_else(|| io::Error::other("the file is closed"))?;
+        let file = OwnedHandle::from(file);
+        if self.doomed {
+            spare(HANDLE(file.as_raw_handle()))?;
+            self.doomed = false;
+        }
+        give_name(file, &self.partial, &self.to, self.replace)?;
         self.note = None;
         drop_left_behind(&self.to);
         self.partial = self.to.clone(); // nothing left to clean up
@@ -1674,12 +1719,40 @@ mod tests {
         }
     }
 
+    /// The same folder by the administrative share of its disk. `None` where that can't be reached: then there is
+    /// nothing to test, and the test says so.
+    fn shared(t: &Temp) -> Option<LocalPath> {
+        let text = t.at("").display().into_owned();
+        let there = format!(r"\\localhost\{}${}", &text[..1], &text[2..]);
+        let there = LocalPath::parse(&there).unwrap();
+        follow(&there)
+            .inspect_err(|e| eprintln!("skipped, there is no {there}: {e}"))
+            .ok()
+            .map(|_| there)
+    }
+
     /// A folder for handing something in: one may add files, and not touch them again.
     #[test]
     fn a_folder_that_only_takes() {
         let t = Temp::new();
+        only_takes(&t, &t.at(""));
+    }
+
+    /// The same through a share, where Windows' answers differ. Only an administrator gets to this one.
+    #[test]
+    fn a_folder_on_a_share_that_only_takes() {
+        let t = Temp::new();
+        if let Some(there) = shared(&t) {
+            only_takes(&t, &there);
+        }
+    }
+
+    /// `there` is another path of `t`.
+    fn only_takes(t: &Temp, there: &LocalPath) {
+        const SIZE: usize = 3 << 20;
         let from = t.at("a.bin");
-        fs::write(from.to_path_buf(), vec![7; 3 << 20]).unwrap();
+        fs::write(from.to_path_buf(), vec![7; SIZE]).unwrap();
+        fs::write(t.at("a.bin:more").to_path_buf(), vec![8; SIZE]).unwrap();
         let folder = t.at("box");
         fs::create_dir(folder.to_path_buf()).unwrap();
         let user = std::env::var("USERNAME").unwrap();
@@ -1696,16 +1769,99 @@ mod tests {
             "/grant",
             &format!("{user}:(OI)(CI)(RX,WD,AD,WEA,WA)"),
         ]);
-        let copied = copy_of(&from, &t.at(r"box\b.bin"), false);
-        let again = copy_of(&from, &t.at(r"box\b.bin"), false);
-        let there: Vec<_> = fs::read_dir(folder.to_path_buf())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
+        let into = |name: &str| there.join("box").unwrap().join(name).unwrap();
+        let there_now = || -> Vec<_> {
+            let mut names: Vec<_> = fs::read_dir(folder.to_path_buf())
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        let copied = copy_of(&from, &into("b.bin"), false);
+        let again = copy_of(&from, &into("b.bin"), false);
+        let replaced = copy_of(&from, &into("b.bin"), true);
+        // What was to be replaced can be gone by the time it is.
+        let new = copy_of(&from, &into("c.bin"), true);
+        let after_copies = there_now();
+        // Stopped within the content, and after it, when the file has its name already.
+        let stopped =
+            [SIZE as u64 / 2, SIZE as u64 + 1].map(|at| {
+                WindowsFileOps.copy(&from, &into("d.bin"), false, &JobCtl::new(), &mut |done| {
+                    match done >= at {
+                        true => ControlFlow::Break(()),
+                        false => ControlFlow::Continue(()),
+                    }
+                })
+            });
+        let after_stops = there_now();
+        let write = |name: &str, commits: bool| -> Result<()> {
+            let mut sink = Box::new(FileSink::create(&into(name), &WriteOpts::default())?);
+            sink.write_all(&vec![9; SIZE])?;
+            match commits {
+                true => sink.commit(),
+                false => Ok(()),
+            }
+        };
+        let written = [write("e.bin", true), write("f.bin", false)];
+        let at_the_end = there_now();
+        let streams = [r"box\b.bin", r"box\b.bin:more"]
+            .map(|name| fs::read(t.at(name).to_path_buf()).map(|content| content.len()));
         icacls(&["/reset", "/T"]);
+
         copied.unwrap();
         assert_eq!(again.unwrap_err().kind(), ErrorKind::AlreadyExists);
-        assert_eq!(there, ["b.bin"]);
+        assert_eq!(replaced.unwrap_err().kind(), ErrorKind::AccessDenied);
+        new.unwrap();
+        assert_eq!(after_copies, ["b.bin", "c.bin"]);
+        assert!(
+            stopped
+                .iter()
+                .all(|s| s.as_ref().unwrap_err().is_cancelled())
+        );
+        assert_eq!(after_stops, ["b.bin", "c.bin"]);
+        written.into_iter().for_each(Result::unwrap);
+        assert_eq!(at_the_end, ["b.bin", "c.bin", "e.bin"]);
+        assert_eq!(streams.map(Result::unwrap), [SIZE; 2]);
+    }
+
+    /// In any other folder on a share the content doesn't stand under the final name before it is complete, and what is
+    /// replaced stays until then.
+    #[test]
+    fn half_a_file_is_never_there_on_a_share() {
+        let t = Temp::new();
+        let Some(there) = shared(&t) else { return };
+        let from = t.at("a.bin");
+        fs::write(from.to_path_buf(), vec![7; 3 << 20]).unwrap();
+        let to = there.join("b.bin").unwrap();
+        for replace in [false, true] {
+            for stops in [true, false] {
+                let mut seen = 0;
+                let copied =
+                    WindowsFileOps.copy(&from, &to, replace, &JobCtl::new(), &mut |done| {
+                        if done == 3 << 20 {
+                            return ControlFlow::Continue(());
+                        }
+                        seen += 1;
+                        let names = names(&t);
+                        assert!(names.iter().any(|n| n.ends_with(crate::PARTIAL_SUFFIX)));
+                        let old = fs::metadata(t.at("b.bin").to_path_buf()).ok();
+                        assert_eq!(old.map(|old| old.len()), replace.then_some(3));
+                        match stops {
+                            true => ControlFlow::Break(()),
+                            false => ControlFlow::Continue(()),
+                        }
+                    });
+                assert!(seen > 0);
+                assert_eq!(copied.is_err(), stops);
+                assert_eq!(names(&t).len(), 1 + usize::from(replace || !stops));
+            }
+            assert_eq!(
+                fs::metadata(t.at("b.bin").to_path_buf()).unwrap().len(),
+                3 << 20
+            );
+            t.file("b.bin", "old");
+        }
     }
 
     #[test]

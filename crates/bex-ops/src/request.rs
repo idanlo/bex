@@ -337,6 +337,9 @@ pub enum ProblemKind {
     /// Windows wants an administrator. Answer: `AsAdministrator`, if [`Problem::can_elevate`]. Then
     /// [`Error::location`] of [`Problem::error`] is what they are needed for: the item, or the folder it goes into.
     NoPermission,
+    /// The person may not replace the file that is there, and it is on a server, where no administrator of this PC can
+    /// help. They may still be allowed to put another one beside it. Answer: `KeepBoth`.
+    MayNotReplace,
     /// The file that would be replaced is read-only. Answer: `ChangeAnyway`.
     ReadOnly,
     /// The disk is full. **The whole job waits.** [`Problem::needs`] says how much is still to come.
@@ -437,6 +440,8 @@ pub struct Problem {
     pub needs: u64,
     /// Whether asking for an administrator can help.
     pub can_elevate: bool,
+    /// The permission is missing on a server: [`Error::location`] of [`Problem::error`] is there.
+    pub on_server: bool,
     /// It is a folder that was to be deleted, and everything in it is gone already. Only the empty folder stays.
     pub emptied: bool,
 }
@@ -451,6 +456,7 @@ impl Problem {
             used_by: Vec::new(),
             needs: 0,
             can_elevate: false,
+            on_server: false,
             emptied: false,
         }
     }

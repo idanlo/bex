@@ -114,7 +114,7 @@ fn helps(problem: &Problem, cx: &App) -> Vec<Help> {
         P::TooLarge => vec![Help::Skip, Help::CancelJob],
         P::SourceGone | P::IntoItself | P::Link | P::Changed | P::WholeDrive => vec![Help::Skip],
         P::BadName => vec![Help::Rename, Help::Skip],
-        P::FolderAndFile => vec![Help::KeepBoth, Help::Skip],
+        P::FolderAndFile | P::MayNotReplace => vec![Help::KeepBoth, Help::Skip],
         P::ReadOnly => vec![Help::ChangeAnyway, Help::Skip],
         P::LosesData => vec![Help::MoveAnyway, Help::Skip],
         P::NoRecycleBin => vec![Help::DeletePermanently, Help::Skip],
@@ -140,7 +140,8 @@ struct ProblemsDialog {
     count: usize,
     buttons: [FocusHandle; 3],
     /// The questions that wait for an administrator. One answer goes for all of them, because Windows asks once for what
-    /// is answered together. When nothing else is asked, they are one row.
+    /// is answered together. When nothing else is asked, they are one row. Without any, those that a server refuses for
+    /// the same reason: a folder there that takes nothing refuses thousands of files.
     locked: Vec<QuestionId>,
     scroll: ScrollHandle,
     _changed: Subscription,
@@ -275,6 +276,16 @@ impl ProblemsDialog {
             .filter(|(_, problem)| problem.can_elevate)
             .filter_map(|(id, _)| *id)
             .collect();
+        if self.locked.is_empty()
+            && let Some((_, first)) = open.first()
+            && first.on_server
+        {
+            self.locked = open
+                .iter()
+                .filter(|(_, problem)| problem.on_server && problem.kind == first.kind)
+                .filter_map(|(id, _)| *id)
+                .collect();
+        }
         if self.locked.len() == open.len()
             && let Some(problem) = text::one_lock(open.iter().map(|(_, problem)| problem))
         {

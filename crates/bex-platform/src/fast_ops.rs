@@ -183,6 +183,12 @@ pub trait FastOps: Send + Sync {
         Vec::new()
     }
 
+    /// Whether something is on a server, by its path alone. What may be done there is for the server to say, and becoming
+    /// an administrator of this PC doesn't change it.
+    fn is_on_server(&self, path: &LocalPath) -> bool {
+        path.is_unc()
+    }
+
     /// Does what needs an administrator, after Windows has asked for one. One question for all tasks.
     ///
     /// `Err` with kind `Cancelled` if the person said no. Otherwise one result per task: `Ok` only for what was done with

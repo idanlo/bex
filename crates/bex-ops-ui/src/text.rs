@@ -793,7 +793,26 @@ pub(crate) fn problem(
             let what = quoted(problem.error.location().unwrap_or(&problem.at));
             format!("You need administrator permission to change {what}.")
         }
+        ProblemKind::NoPermission if problem.on_server => {
+            let place = problem.error.location().unwrap_or(&problem.at);
+            // The source of a copy only has to be read.
+            let verb = match kind {
+                JobKind::Copy | JobKind::Compress if place.is_same(&problem.at) => "open",
+                _ => "change",
+            };
+            let place = quoted(place);
+            format!("You don't have permission to {verb} {place} on this server.")
+        }
         ProblemKind::NoPermission => format!("You don't have permission to change {at}."),
+        ProblemKind::MayNotReplace => {
+            let place = problem.error.location().or(problem.to.as_ref());
+            let place = place.unwrap_or(&problem.at);
+            // One sentence for several names the folder they are in.
+            let is_file = problem.to.as_ref().is_none_or(|to| to.is_same(place));
+            let files = if is_file { "" } else { "files in " };
+            let place = quoted(place);
+            format!("You don't have permission to replace {files}{place} on this server.")
+        }
         ProblemKind::ReadOnly => format!("{at} is read-only."),
         ProblemKind::DiskFull => match problem.needs {
             0 => format!("{} is full.", words.disk(on)),
@@ -1141,6 +1160,7 @@ mod tests {
             used_by: Vec::new(),
             needs: 0,
             can_elevate: false,
+            on_server: false,
             emptied: false,
         }
     }
@@ -1950,6 +1970,45 @@ mod tests {
         assert_eq!(
             format!("{before}{place}{after}"),
             r"3 files in P:\releases have the same names as files you're copying."
+        );
+    }
+
+    #[test]
+    fn what_a_server_refuses() {
+        let refused = |kind, item: &str, place: &str| Problem {
+            at: at(item),
+            to: Some(at(r"X:\handin\a.txt")),
+            error: Error::new(ErrorKind::AccessDenied).at(&at(place)),
+            on_server: true,
+            ..wrong(kind)
+        };
+        let says = |problem_: &Problem| {
+            problem(
+                problem_,
+                &about(JobKind::Copy, 2, None),
+                Progress::default(),
+                &words(),
+            )
+        };
+        let kind = ProblemKind::NoPermission;
+        assert_eq!(
+            says(&refused(kind, r"C:\in\a.txt", r"X:\handin")),
+            "You don't have permission to change “handin” on this server."
+        );
+        assert_eq!(
+            says(&refused(kind, r"X:\a.txt", r"X:\a.txt")),
+            "You don't have permission to open “a.txt” on this server."
+        );
+        let kind = ProblemKind::MayNotReplace;
+        let one = refused(kind, r"C:\in\a.txt", r"X:\handin\a.txt");
+        assert_eq!(
+            says(&one),
+            "You don't have permission to replace “a.txt” on this server."
+        );
+        let two = refused(kind, r"C:\in\b.txt", r"X:\handin\b.txt");
+        assert_eq!(
+            says(&one_lock([&one, &two].into_iter()).unwrap()),
+            "You don't have permission to replace files in “handin” on this server."
         );
     }
 
