@@ -312,10 +312,12 @@ impl Dir {
         }
     }
 
-    /// Whether the folder is being read, also when no snapshot says so yet: right after [`refresh`](Self::refresh) the
-    /// newest one is still from before.
-    pub fn is_reading(&self) -> bool {
-        self.0.listing.lock().running
+    /// Whether a snapshot has the end of the newest listing in it. Its [`state`](Snapshot::state) alone doesn't say it:
+    /// right after [`refresh`](Self::refresh), and for a moment after the disk has answered, the newest snapshot is
+    /// still from before.
+    pub fn is_up_to_date(&self, snapshot: &Snapshot) -> bool {
+        let listing = self.0.listing.lock();
+        !listing.running && listing.number == snapshot.ended
     }
 
     /// Loads the next part of a folder that is [`LoadState::Partial`]: call it when the person scrolls near the end.
@@ -919,6 +921,32 @@ mod tests {
             all.item(slot).unwrap().name,
             stopped.item(slot).unwrap().name
         );
+    }
+
+    #[test]
+    fn a_snapshot_from_before_a_refresh_is_not_up_to_date() {
+        let test = open(20, |_| {});
+        let before = test.done();
+        assert!(test.dir.is_up_to_date(&before));
+        let gate = test.disk.stall(Op::List, 1);
+        test.dir.refresh();
+        assert!(!test.dir.is_up_to_date(&before));
+        let news = Entry::file("news", 1);
+        test.dir.apply(vec![Change::Added(news)]);
+        let meanwhile = test.until("news", |s| s.len() == 21);
+        assert!(!test.dir.is_up_to_date(&meanwhile));
+        drop(gate);
+        let after = test.until("read", |s| test.dir.is_up_to_date(s));
+        assert_eq!(after.state(), &LoadState::Done);
+        assert!(!test.dir.is_up_to_date(&before), "not the old ones");
+        assert!(!test.dir.is_up_to_date(&meanwhile));
+
+        let gate = test.disk.stall(Op::List, 1);
+        test.dir.refresh();
+        test.dir.stop();
+        let stopped = test.until("stopped", |s| test.dir.is_up_to_date(s));
+        assert_eq!(stopped.state(), &LoadState::Stopped);
+        drop(gate);
     }
 
     #[test]

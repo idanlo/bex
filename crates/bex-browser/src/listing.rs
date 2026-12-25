@@ -411,12 +411,7 @@ impl Listing {
         ) {
             self.tried_again = false;
         }
-        let checked = self.check == Check::Running
-            && !self.dir.is_reading()
-            && !matches!(
-                self.snapshot.state(),
-                LoadState::Loading | LoadState::Refreshing
-            );
+        let checked = self.check == Check::Running && self.dir.is_up_to_date(&self.snapshot);
         if checked {
             self.check = Check::Done;
         }
