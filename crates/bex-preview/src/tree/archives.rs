@@ -434,7 +434,8 @@ struct Fetched {
     most: u64,
     /// Bytes fetched in all.
     total: u64,
-    /// How long a request for a header takes, about.
+    /// Requests for one header so far, and how long the server takes for one, about.
+    small: u32,
     answer: Duration,
 }
 
@@ -482,11 +483,24 @@ impl ByteSource for Requests {
         let end = now.start + now.bytes.len() as u64;
         if !(now.start..end).contains(&offset) {
             if now.total >= self.limits.read || self.since.elapsed() > self.limits.time {
+                log::debug!(
+                    "enough of a tar on a server: {} bytes in {:?}, {:?} for each of {} headers",
+                    now.total,
+                    self.since.elapsed(),
+                    now.answer,
+                    now.small
+                );
                 self.enough.store(u64::MAX, Relaxed);
                 return Err(io::Error::other("enough"));
             }
             let first = now.total == 0;
-            let small = !first && offset != end && self.one_by_one(now.answer, file);
+            // A few in any case: one slow answer says little.
+            let answer = if now.small < 8 {
+                Duration::ZERO
+            } else {
+                now.answer
+            };
+            let small = !first && offset != end && self.one_by_one(answer, file);
             now.most = if small {
                 Self::HEADER
             } else if first || offset != end {
@@ -506,10 +520,11 @@ impl ByteSource for Requests {
             };
             if small {
                 let took = asked.elapsed();
-                now.answer = if now.answer.is_zero() {
-                    took
-                } else {
-                    (now.answer * 3 + took) / 4
+                now.small += 1;
+                now.answer = match now.small {
+                    1 => Duration::ZERO, // with this one the connection may have been made
+                    2 => took,
+                    _ => (now.answer * 7 + took) / 8,
                 };
             }
             bytes.truncate(count);
