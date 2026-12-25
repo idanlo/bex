@@ -99,7 +99,7 @@ impl Provider for Archives {
                         source: req.source.clone(),
                         left: AtomicU64::new(Limits::of(Reach::Share).read),
                         enough: enough.clone(),
-                        last: Some(AtomicU64::new(0)),
+                        steps: Some(Steps::default()),
                     })
                 } else {
                     req.source.clone()
@@ -323,10 +323,47 @@ struct Rationed {
     left: AtomicU64,
     /// Becomes `u64::MAX` when somebody wants more than that. See [`Limited::read`].
     enough: Arc<AtomicU64>,
-    /// Where the last read began, for a tar that isn't compressed: there one header after the other is read, and what is
-    /// between them is skipped. When the last skip was a long one, only the next header is read and not a whole window.
-    last: Option<AtomicU64>,
+    /// For a tar that isn't compressed.
+    steps: Option<Steps>,
 }
+
+/// How much to read of a plain tar at a time. There one header after the other is read, and what is between them is
+/// skipped. After a long skip only the next header is read and not a whole window. Some tars have an extra header before
+/// each, for its times or a long name: so what follows directly grows step by step and not at once.
+struct Steps {
+    /// Where the last read began and ended.
+    start: AtomicU64,
+    end: AtomicU64,
+    most: AtomicU64,
+}
+
+impl Default for Steps {
+    fn default() -> Self {
+        Self {
+            start: AtomicU64::new(0),
+            end: AtomicU64::new(0),
+            most: AtomicU64::new(WINDOW),
+        }
+    }
+}
+
+impl Steps {
+    /// The most that a read there may bring.
+    fn at(&self, offset: u64) -> u64 {
+        let start = self.start.swap(offset, Relaxed);
+        let skipped = offset != self.end.load(Relaxed) && offset.abs_diff(start) > WINDOW;
+        let most = if skipped {
+            1024
+        } else {
+            self.most.load(Relaxed).saturating_mul(2)
+        };
+        self.most.store(most, Relaxed);
+        most
+    }
+}
+
+/// As much as [`WindowReader`] reads after a jump.
+const WINDOW: u64 = 16 << 10;
 
 impl ByteSource for Rationed {
     fn len(&self) -> u64 {
@@ -343,15 +380,14 @@ impl ByteSource for Rationed {
             self.enough.store(u64::MAX, Relaxed);
             return Err(io::Error::other("enough"));
         }
-        let mut most = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX));
-        /// As much as [`WindowReader`] reads after a jump.
-        const WINDOW: u64 = 16 << 10;
-        let last = self.last.as_ref().map(|last| last.swap(offset, Relaxed));
-        if last.is_some_and(|last| offset.abs_diff(last) > WINDOW) {
-            most = most.min(1024);
-        }
+        let step = self.steps.as_ref().map_or(u64::MAX, |s| s.at(offset));
+        let most = usize::try_from(left.min(step)).unwrap_or(usize::MAX);
+        let most = most.min(buf.len());
         let count = self.source.read_at(offset, &mut buf[..most], cancel)?;
         self.left.store(left - count as u64, Relaxed);
+        if let Some(steps) = &self.steps {
+            steps.end.store(offset + count as u64, Relaxed);
+        }
         Ok(count)
     }
 
@@ -409,7 +445,7 @@ fn compressed(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> 
         source: req.source.clone(),
         left: AtomicU64::new(limits.read),
         enough: count.clone(),
-        last: None,
+        steps: None,
     });
     let stop = || count.load(Relaxed) == u64::MAX;
     let mut reader = BufReader::with_capacity(
@@ -694,6 +730,35 @@ mod tests {
         let (tree, read) = from(Reach::Share, &bytes, "a.tar");
         assert_eq!(tree.unwrap().summary().files, 1000);
         assert!(read <= bytes.len() as u64 + 1024, "{read}");
+    }
+
+    /// Names over 100 characters and times with fractions each put an entry of their own before the file's.
+    #[test]
+    fn extra_headers_do_not_cut_the_list_of_a_plain_tar_on_a_share() {
+        for pax in [false, true] {
+            let mut out = tar::Builder::new(Vec::new());
+            for i in 0..600 {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(40_000);
+                let name = if pax {
+                    let time = [("mtime", &b"1766600000.123456"[..])];
+                    out.append_pax_extensions(time).unwrap();
+                    format!("{i}.bin")
+                } else {
+                    format!("{}/{i}.bin", "long".repeat(30))
+                };
+                out.append_data(&mut header, name, &[i as u8; 40_000][..])
+                    .unwrap();
+            }
+            let bytes: Arc<[u8]> = out.into_inner().unwrap().into();
+            let (here, _) = from(Reach::Local, &bytes, "a.tar");
+            let (tree, read) = from(Reach::Share, &bytes, "a.tar");
+            let tree = tree.unwrap();
+            assert_eq!(draw(&*tree), draw(&*here.unwrap()));
+            assert_eq!((tree.summary().files, tree.summary().cut), (600, false));
+            // Less than 4 KB for each, so 4,000 of them stay within the limit.
+            assert!(read < 600 * (4 << 10), "{pax} {read}");
+        }
     }
 
     #[test]
