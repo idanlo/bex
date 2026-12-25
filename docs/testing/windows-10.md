@@ -27,7 +27,7 @@ First press Windows+R, type `winver`, press Enter, and note the version and the 
 
 | | Do this | Right | Wrong |
 | --- | --- | --- | --- |
-| 1 | Double-click `bex.exe` | A window opens. The very first time it can take 5 to 12 seconds. From 0.1.5 on a card along its lower edge offers "Open Bex with Win+E": press "Not now". Steps 28 to 29a are about it | A box about an "entry point" that "could not be located": photograph all of it, it names what is missing. From 0.1.5 on, a box titled "Bex" that says why it can't open its window: photograph it too |
+| 1 | Double-click `bex.exe` | A window opens. The very first time nothing may show for a while: we expect 1 to 12 seconds, and a minute or so if the file was not unblocked and the PC has no internet. Don't click again, and write down how long it took. Steps 39 to 46 find out why. From 0.1.5 on a card along its lower edge offers "Open Bex with Win+E": press "Not now". Steps 28 to 29a are about it | A box about an "entry point" that "could not be located": photograph all of it, it names what is missing. From 0.1.5 on, a box titled "Bex" that says why it can't open its window: photograph it too |
 | 2 | Put a colourful window behind Bex and look at the bar with the tabs. Then click the window behind, and look again | Plain light grey, or nearly black in the dark theme | You see what is behind. If so: in Bex, Settings, Appearance, "Window background", choose "Solid", and say whether that helps. If not: Windows Settings, Personalization, Colors, turn "Transparency effects" off. Say also whether you sit at that PC or use it through Remote Desktop |
 | 3 | Look at all the small pictures in the row of buttons above the files, and at minimize, maximize and close at the top right | Each is a picture | An empty little box, or a gap, instead of one. Which? |
 | 4 | Click a `.zip` file once, then right-click it. Look at the picture beside "Extract" | A page or folder with an arrow | An empty box |
@@ -88,6 +88,51 @@ at the top is 2 and 23, the pins are 24 to 27, Windows+E is 28 and 29, and S3 is
 | 37 | "Choose certificate…" with a file from IT: one `.pem` that holds the company's root certificate and the one in between | Files are listed | "one in between is missing, or it is the wrong file": the file has only the root, or belongs to another server |
 | 37a | Some weeks later, when IT has renewed the server's certificate | Files, and at most a notice "has a new certificate from the same authority". If the server made its certificate itself, a red page: ask IT, then trust the new one | A red page although the same authority issued it. Send "Copy details": the server may not send its issuer's certificate, and then Bex can't know |
 | 38 | If the tab says "Can't make a secure connection": press "Copy details" on that page | "The server ended it" or "Windows says" has a reason, and there is no button to trust anything | The pane at the left says "Not trusted" for it |
+
+**How long the first start takes, and why.** Before Windows runs a program it has never seen, it asks Microsoft's servers
+about it, and without internet it waits. On our Windows 11 test PCs that was 24 to 80 seconds, from four waits
+([first-start-warning.md, section 11](../research/first-start-warning.md#11-the-wait-at-the-first-start)). Which of them
+Windows 10 has, nobody has seen: "Expected" below is reasoned from Microsoft's pages. The steps take ten minutes. They matter
+most on a PC **without** internet, and are useful on any. Ask IT first: they make three copies of `bex.exe` that Windows has not
+seen, which security software may report.
+
+Have `bex.exe` on the PC's own disk and close Bex. Open PowerShell from the Start menu (not as administrator, and not in a tab
+of Bex), and paste this. Change the path in the first line if `bex.exe` is somewhere else:
+
+```powershell
+$from = "$HOME\Downloads\bex.exe"
+$to = "$env:TEMP\BexFirst"; New-Item -ItemType Directory -Force $to | Out-Null
+function New-Bex($name, $zone) {
+  $b = [IO.File]::ReadAllBytes($from); $r = New-Object byte[] 64; (New-Object Random).NextBytes($r)
+  $f = [IO.File]::Create("$to\$name.exe"); $f.Write($b, 0, $b.Length); $f.Write($r, 0, 64); $f.Close()
+  if ($zone) { Set-Content "$to\$name.exe" -Stream Zone.Identifier -Value '[ZoneTransfer]', "ZoneId=$zone" }
+}
+function Start-Bex($name) {
+  $w = [Diagnostics.Stopwatch]::StartNew(); & "$to\$name.exe"
+  "{0:N1} s until Windows let {1} start" -f $w.Elapsed.TotalSeconds, $name
+}
+```
+
+`New-Bex` makes a copy with 64 random bytes at its end, so that Windows has never seen it; with a `3` after the name it also
+gets the mark of a downloaded file. **Close Bex after each start.** If PowerShell refuses this because the company restricts
+it, do steps 39, 44 and 45 with a freshly downloaded `bex.exe` and a watch.
+
+| | Do this | Expected on Windows 10 | It says something else |
+| --- | --- | --- | --- |
+| 39 | `foreach ($n in 'wdcp.microsoft.com', 'checkappexec.microsoft.com') { $w = [Diagnostics.Stopwatch]::StartNew(); $r = Test-NetConnection $n -Port 443; "{0}: name found {1}, connected {2}, {3:N0} s" -f $n, [bool]$r.RemoteAddress, $r.TcpTestSucceeded, $w.Elapsed.TotalSeconds }` | Connected: the PC has internet, and all waits below should be short. Name not found, at once: short too. Not connected after about 20 seconds: the waits below should be there | Name found, and not connected within a few seconds: the network refuses. In our test that waited as long. Write down all lines |
+| 40 | `Get-MpComputerStatus \| Select-Object AMRunningMode, RealTimeProtectionEnabled; Get-MpPreference \| Select-Object MAPSReporting` | `Normal`, `True`, and `2` (cloud protection on) | Another mode, or an error: another antivirus does the work, and its waits are its own. Note its name from Windows Security. `0`: cloud protection is off, so step 42 should not wait |
+| 41 | `New-Bex one; Start-Bex one` and, after closing Bex, `Start-Bex one` again | 1 to 2 seconds, then almost nothing. Windows 10 has no Smart App Control, which was the 24 seconds on our PCs | 8 seconds or more: Windows 10, or the antivirus, has a wait that we don't know. This is the most important answer on this page |
+| 42 | `New-Bex two 3; Start-Bex two` | Without internet about 10 seconds more than step 41: Defender's check of downloaded files. Perhaps a small notice "Security scan required" | No difference to step 41: Defender doesn't hold it here |
+| 43 | Close Bex, `Start-Bex two` again | Almost nothing: Defender asks once per file | It waits again |
+| 44 | Close Bex. `New-Bex three 3; explorer $to`. **Double-click** `three` in that window and start a watch. When a blue window comes, note the time, press **Run** at once, and note when Bex is there. (If it says "Windows protected your PC": More info, Run anyway) | Without internet, where step 39 took 20 seconds: about 20 seconds to the blue window, and 30 after Run. Ours: 22 and 55, with the 24 of Windows 11 in it | No blue window: note that too, and what comes instead |
+| 45 | Close Bex, double-click `three` once more, with the watch | The blue window and its waits again, without Defender's 10 seconds: about 20 before it and 20 after Run | It starts at once: then Windows 10 remembers the answer, and Windows 11 doesn't |
+| 46 | Close Bex. In that folder right-click `three`, Properties, tick "Unblock", OK, and double-click it | It starts at once, without a question | It still asks or waits. If there is no "Unblock", IT has hidden it |
+
+At the end close Bex, and run `Remove-Item $to -Recurse`. If Bex offered to open with Win+E, "Not now" was the right answer:
+these copies are gone now.
+
+If IT tries what [the README](../../README.md#getting-it) says about the name server, on one PC: do steps 39, 42 and 44 again
+with new names in place of `two` and `three`. Expected: a few seconds each.
 
 **Before you measure with the benchmark kit**: the build from `winver` should be 19045.3448 or higher. Below that, and on
 LTSC 2019, Windows can't say how much memory is private, and "0.0 MB private" in the table of an older kit means "not

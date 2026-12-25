@@ -16,6 +16,9 @@ blue window asks whether they want to run it.
    come for the zip that holds the same `bex.exe`.
 5. So the smoothest way we saw is both together: the page offers the zip, and IT sets the policy. Then neither Edge nor
    Windows said anything. Without IT the zip works too, if each person unblocks it **before** unpacking it.
+6. The mark also costs time. On a PC whose network swallows what is sent to Microsoft, the first double-click on a marked
+   `bex.exe` took 80 seconds until Bex was there, and the second 54. Section 11 has every measurement, and what ends the
+   waits. It was measured later than the rest of this note, with version 0.1.5.
 
 ## What this rests on
 
@@ -458,7 +461,7 @@ None of this is written. The first question on a new PC comes before Bex runs, s
 | Bex sees the mark on its own file and shows a line in Settings, About, with a button that opens the Properties of `bex.exe`, where the person ticks Unblock | Ends the repeated question for people who have a marked copy. The person decides, and a company that hides Unblock keeps its rule | A yes. It is a small feature; reading the mark must not happen on the main thread |
 | Bex removes its own mark. **We advise against it** | Would end the question from the second start on | Nothing; please do not choose it. Malware does [the same](https://attack.mitre.org/techniques/T1553/005/), [Elastic publishes a rule](https://www.elastic.co/guide/en/security/8.19/mark-of-the-web-removal-by-an-unusual-process.html) that raises an alarm when an unusual program does it, and it goes around companies that hide Unblock |
 | Sign with a certificate from the company's own authority | Without internet neither window goes away, as far as tried. Useful if IT allows programs by publisher: one rule instead of one for each version (our conclusion). Worthless outside the company | IT issues the certificate, keeps the key and signs each version |
-| Sign with a certificate from a public authority | Without internet probably the same blue window with a name in it (our conclusion). With internet the name at once, and fewer warnings after weeks and hundreds of installs (documented). Smart App Control accepts it (documented) | A choice from the list below, a name that everybody sees, perhaps money |
+| Sign with a certificate from a public authority | Without internet probably the same blue window with a name in it (our conclusion), but the 24 seconds of section 11 should go: seen with another signed program, not with Bex. With internet the name at once, and fewer warnings after weeks and hundreds of installs (documented). Smart App Control accepts it (documented) | A choice from the list below, a name that everybody sees, perhaps money |
 
 ### If we sign with a public certificate
 
@@ -498,7 +501,7 @@ The two offers for open source need a licence for Bex first: the repository has 
 10. The blue window for a page over https with nothing set. Windows was only asked for the zone: internet, as with http.
 11. More than one start for the unblocked `bex.exe`.
 12. Whether Windows really signs in by itself to the named site.
-13. A company's or a public certificate; the signer in the machine's Trusted Publishers; a signed copy with internet.
+13. A company's certificate, or `bex.exe` with a public one (section 11 has another program with a public one); the signer in the machine's Trusted Publishers; a signed copy with internet.
 14. Chrome, Firefox, mail, chat, a USB stick, IT's distribution tools.
 15. The policy, or the setting made by hand, with "Automatically detect intranet network" switched on, on a PC outside a
     domain.
@@ -594,3 +597,207 @@ Without internet Edge says "Microsoft Defender SmartScreen was not able to scan
 bex.exe" instead. Click the three dots there, then "Keep". It does not ask a
 second time. About the zip it said nothing in our tests.
 ```
+
+**STARTING IT, the paragraph about the very first start.** Its text in the package 0.1.5:
+
+```text
+The very first start on a PC can take 5 to 12 seconds before any window shows,
+most likely because Windows checks a program it has never seen. Wait, and do not
+click again. In our tests later starts took 0.1 to 0.2 seconds, and the first one
+after a restart of the PC about 0.75 seconds.
+```
+
+New, from section 11:
+
+```text
+At the very first start nothing may show for a long time. Before Windows runs a
+program it has never seen, it asks Microsoft's servers about it, and without
+internet it waits for an answer that never comes. Bex can't show anything then,
+because Windows has not started it yet. Wait, and do not click again.
+
+In our tests on Windows 11 it took 1 to 4 seconds with internet. Without internet
+it took 24 seconds for an unblocked bex.exe. For one that was not unblocked it
+took 80 seconds: 22 of nothing, then Windows' blue window, and after "Run" 55 more
+of nothing. The second start of that file took 54 seconds. So unblock it first,
+as in step 1. An unblocked file starts at once from the second time on.
+
+On a PC that your company manages, and on Windows 10, we expect less: no wait for
+an unblocked file. We have not seen either. The README on the web page of Bex says
+how to test it, and what your IT department can do.
+```
+
+## 11. The wait at the first start
+
+Measured on 25 December 2026, between about 10:00 and 11:50. The question here is not what Windows asks but how long
+nothing shows. The answer in one sentence: **Windows waits for Microsoft's servers before it lets the process exist.** It is
+not Bex, whose `main` runs about 30 ms after that, and only to a small part the work of a virus scan.
+
+### How it was measured
+
+- **PCs:** clones of one Windows 11 Pro 24H2 VM (26100, ARM64, 4 cores) on a busy Mac. Defender as shipped, with tamper
+  protection on, engine 1.1.26110.12. **Smart App Control in evaluation mode.** That decides the largest number below.
+- **Program:** `bex.exe` 0.1.5, 45 MB, ARM64, unsigned, unless a table says otherwise. Windows remembers what it has checked, so
+  a "new" file is a copy with 64 random bytes added at its end.
+- **Time:** from the request to start until Bex's `main`, or until the program had ended where the table says so. These starts
+  were made by a program (`CreateProcess`), which does not involve SmartScreen. Only table D is what a double-click does.
+- **Without internet** means one of three things, and they behave very differently. *Packets dropped*: names are found, and
+  nothing that is sent gets an answer; a connection attempt gives up after 21 s. *No such name*: the name server says at
+  once that the name does not exist (NXDOMAIN). *Refused*: the name leads to a place that nobody serves; it was imitated with
+  a port of the PC itself, and the refusal was not checked separately.
+- **Who:** two engineers, one after the other. [P] and [M] in the tables say which. Runs before the network adapter was
+  restarted were thrown away, because Defender's open connection had survived the cut.
+
+The report is `start-first-start.json` in `~/.cache/bex/qa/reports`, and the scripts are in
+`~/.cache/bex/out/start-kit/first-start`. Neither is in the repository.
+
+### The four waits
+
+| Wait | How long, packets dropped | For which files | How often | Where it exists |
+| --- | --- | --- | --- | --- |
+| **SmartScreen** (`checkappexec.microsoft.com`) | About 21 s before the blue window, and about 21 s again after Run | Marked as internet, started by double-click | **At every start** | Windows 10 and 11 (Windows 10 documented, not seen) |
+| **Smart App Control** | 24.3 s: three questions of 8.0 s each | Every program file without a trusted public signature, marked or not | Once per file | Windows 11 only, and off on PCs in enterprise management (documented) |
+| **Defender's cloud check** (`wdcp.microsoft.com`, `wdcpalt.microsoft.com`) | 10.6 s. Windows shows a small notice, "Security scan required … could take up to 10 seconds" | Any mark: `ZoneId` 1, 2 or 3 | Once per file | Windows 10 and 11 with Defender (Windows 10 documented, not seen) |
+| **Defender's own scan** | About 1 s for 45 MB, growing with size: 10 to 15 ms per MB with the cloud switched off, 20 to 30 ms with internet. This one is work, not waiting | Every new file | Once per file | The same |
+
+With internet the questions together cost about 0.4 s, for a program of 47 KB too.
+
+That the 24 s belong to Smart App Control is in Windows' own trace: Code Integrity names the policy
+`VerifiedAndReputableDesktopEvaluation` three times, 8.1 s apart, and gives a total of 24.35 s. Defender's recording shows
+three scans of 10.8 to 10.9 s in the same time, 8 s apart, and only 2 to 3 s of processor time.
+
+### A. With internet [P]
+
+| File | Starts | Request to `main` |
+| --- | --- | --- |
+| `bex.exe`, new, no mark | 10 | Median 1.52 s (1.32 to 2.10). First picture: median 1.8 s (1.4 to 3.2) |
+| The same file, second start | 4 | 21 to 32 ms |
+| Marked, zones 1, 2 and 3 | 9 | 2.25 to 2.68 s, one of them 3.96 s |
+| A program of 47 KB (until it ended) | About 25 | 0.4 to 1.0 s |
+| `bex-cli.exe`, 25 MB (until it ended) | 5 | 0.99 to 1.23 s |
+| `bex.exe` with 100 MB of noise added | 2 | 3.6 and 4.5 s |
+| The x86-64 `bex.exe`, 52 MB, translated by Windows | 2 | 2.0 and 2.3 s |
+| Signed, with a certificate that only this PC trusts | 2 | 1.3 and 1.7 s |
+| In a folder that Defender excludes | 2 | 1.3 and 1.6 s |
+| From `\\localhost`, as a share | 2 | 1.8 and 2.1 s |
+| Out of a zip | 2 | 1.4 and 1.6 s |
+| Left on the disk for 25 s first | 2 | 1.4 and 1.5 s |
+
+### B. Packets dropped
+
+| File | Starts | Request to `main` |
+| --- | --- | --- |
+| `bex.exe`, new, no mark | 6 [P, M] | 24.3 to 24.5 s |
+| Marked, zones 1, 2 and 3 | 9 [P, M] | 35.0 to 35.4 s |
+| The same file, second and third start | 3 [M] | 27 to 40 ms |
+| A copy of a file that had been started | 1 [P] | 24.4 s |
+| A program of 47 KB | 1 [P] | 24.1 s |
+| Excluded folder, no mark | 3 [P] | 24.4 s |
+| Excluded folder, marked | 2 [P, M] | 24.4 s, so the 10.6 s are gone |
+| Certificate that only this PC trusts | 1 [P] | 24.4 s |
+| From a share; 40 s on the disk first | 1 each [P] | 24.8 s; 24.3 s |
+| Marked, "block at first sight" off; samples never sent | 1 each [P] | 35.2 s; 35.1 s |
+| Defender's cloud protection off, no mark | 4 [P] | 0.51 to 0.57 s |
+| Defender's cloud protection off, marked | 4 [P] | 0.53 to 0.69 s |
+| Cloud protection off: 47 KB; 25 MB; `bex.exe` and 100 MB | 3 each [P] | 0.1 s; 0.3 to 0.5 s; 1.5 to 2.2 s |
+| A new unsigned DLL, when it is loaded, also in an excluded folder | 3 [M] | 8.0 to 8.1 s each |
+
+### C. How the network says no [M]
+
+Three rounds, the first two rows in turns.
+
+| Network | No mark | Marked | 47 KB |
+| --- | --- | --- | --- |
+| Refused | 24.4 to 24.6 s | 33.1 to 34.0 s | 24.2 s |
+| No such name | 0.98 to 1.46 s | 1.6 to 2.4 s | 0.1 s |
+| The name server does not answer at all [P, 3 starts] | 20.4, 1.4 and 13.3 s | Not tried | Not tried |
+
+"No such name" was said about every name, by a small name server written for the test, and not only about Microsoft's three.
+
+### D. A real double-click [M]
+
+`bex.exe` with the internet mark, the blue window answered with Run. **One run each.**
+
+| Case | Blue window after | Bex's window after |
+| --- | --- | --- |
+| Packets dropped, first start | 21.8 s | **79.7 s**, with the click on Run at about 25 s |
+| Packets dropped, second start of the same file | 22.4 s | **54.5 s**, with the click at about 33 s |
+| No such name, new file | 0.8 s | **4.2 s** |
+
+An earlier try at the first case had the blue window at 22 s and was cut off by the script. In the second case the network
+came back 6 s before Bex appeared, so its 54 s may be a little too short. Pictures, outside the repository:
+`shots/start/first-start/1-smartscreen-and-defender-scan-notice.jpg` and `2-after-run-nothing-for-the-rest.jpg`.
+
+### E. A public signature, packets dropped [M]
+
+We have no public certificate, so PuTTY's `plink.exe` (0.9 MB) stood in: made new with its signature still valid, against
+the same file with the signature removed. The times are until the start was allowed.
+
+| | Signed | Signature removed |
+| --- | --- | --- |
+| No mark | 36 and 30 ms | 24,071 and 24,053 ms |
+| Marked | 35 ms | 24,102 ms, and about 10 s before that, when the script read the file |
+
+### What ends the waits
+
+| Measure | Ends | Leaves | How sure |
+| --- | --- | --- | --- |
+| **No mark on the file** (unblocked before the first start, or the page in Local intranet) | SmartScreen's 2 × 21 s at every start, and Defender's 10.6 s | Smart App Control's 24 s, once per file | Files without a mark were measured. The download with the policy was not repeated for this |
+| **The name server says "no such name"** for `wdcp.microsoft.com`, `wdcpalt.microsoft.com` and `checkappexec.microsoft.com`. Only for PCs without internet: elsewhere it takes cloud protection away | 79.7 to 4.2 s by double-click; 24.4 to 1.0-1.5 s without a mark; 35 to 1.6-2.4 s with one | The blue window itself | Measured, for all names at once. That later starts of a marked file get about 42 s faster is our conclusion |
+| **Defender's cloud protection off** | 24 s and 10.6 s, down to 0.5-0.7 s | SmartScreen | Measured with Defender's local setting (`MAPSReporting` 0), not with the group policy. Weakens the PC wherever it does have internet |
+| **Bex's folder excluded in Defender** | The 10.6 s | The 24 s, and SmartScreen by our conclusion | Two starts |
+| **A public signature** | The 24 s, probably also the 10.6 s | Probably the blue window and its waits | Seen with `plink.exe`. The 10.6 s may depend on a well-known signer. A PC that never had internet may lack the root certificate |
+
+**Trusted sites (value `2`) are second best here.** They end the blue window (section 2), but the file keeps a mark, and
+any mark costs the 10.6 s. This is a reason for the value `1`.
+
+**What does not help:** a smaller program (47 KB waits 24 s too), a zip, a share, a certificate that only the PC trusts,
+"block at first sight" off (one start), and a firewall that refuses instead of dropping (as far as it was imitated).
+
+**For Bex itself:** it stays one file. On a PC with Smart App Control and no internet each new unsigned DLL cost another 8 s,
+and each new program 24 s, so a small starter in front of Bex would make the first start slower.
+
+### What to expect on a company PC and on Windows 10
+
+Reasoned, not seen:
+
+- Smart App Control is off on managed PCs and does not exist in Windows 10. So a file without a mark should start after a
+  second or two.
+- A marked one should wait 10.6 s for Defender, and by double-click 2 × 21 s for SmartScreen where the network drops packets.
+- 1.5 + 10.6 = 12 s fits the "5 to 12 seconds" that this project wrote until 0.1.5. That is a sum, not an observation.
+- With another antivirus Defender's part should not apply, but that program may have a wait of its own.
+
+**A quick test:** `Test-NetConnection wdcp.microsoft.com -Port 443` in PowerShell. "Name resolution … failed" at once: the waits
+should be small. About 20 seconds: this PC has the problem. The name is found and the connection fails quickly: that is the
+row "Refused" of table C, where the waits stayed. `docs/testing/windows-10.md`, steps 39 to 46, has the longer test.
+
+### What was not tried
+
+1. Windows 10, an Intel PC, a managed PC or one in a domain, a proxy, another antivirus.
+2. "No such name" for only the three names, and any way of setting it up on a real name server. Two traps, both from
+   documentation: an empty zone named after the host does not say "no such name" but "the name exists and has no address"
+   ([RFC 2308](https://www.rfc-editor.org/rfc/rfc2308), NODATA), and Microsoft's pages on
+   [DNS policies](https://learn.microsoft.com/en-us/windows-server/networking/dns/deploy/dns-policies-overview) do not say which
+   answer `DENY` gives. Their `IGNORE` gives none, which is the slow case.
+3. The group policy "Join Microsoft MAPS".
+4. `bex.exe` with a public certificate; allowing it by hash or certificate, which as far as we know needs Defender for
+   Endpoint.
+5. Smart App Control off, on purpose: it may not be possible to put back. SmartScreen off. Real-time protection off.
+6. The same right after a restart of Windows, and whether a restart or new virus definitions bring the wait back.
+7. Defender's cloud time-out. By Microsoft's page it can only be made longer than 10 s.
+8. A second run of each double-click.
+
+### Sources
+
+- [Eric Lawrence on Smart App Control](https://textslashplain.com/2026/04/28/smart-app-control/): it asks the cloud about unsigned
+  code, DLLs too. He also says that it can ask with Defender's cloud protection off; on our PCs switching that off ended the
+  wait.
+- Microsoft: [Smart App Control](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/smart-app-control)
+  (off in enterprise management), and [for developers](https://learn.microsoft.com/en-us/windows/apps/develop/smart-app-control/overview)
+  (evaluation mode; a signature of a trusted authority is enough).
+- Microsoft: [block at first sight](https://learn.microsoft.com/en-us/defender-endpoint/configure-block-at-first-sight-microsoft-defender-antivirus)
+  (documented for files from the internet zone; we saw the wait with zones 1 and 2 as well), its
+  [time-out](https://learn.microsoft.com/en-us/defender-endpoint/configure-cloud-block-timeout-period-microsoft-defender-antivirus),
+  [cloud protection](https://learn.microsoft.com/en-us/defender-endpoint/cloud-protection-configure) and
+  [tamper protection](https://learn.microsoft.com/en-us/defender-endpoint/tamper-protection-overview).
+- [Others with slow first starts](https://learn.microsoft.com/en-us/answers/questions/2028859/windows-11-23h2-and-cryptsvc-huge-delays-in-softwa),
+  ended by switching Smart App Control off.

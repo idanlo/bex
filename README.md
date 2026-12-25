@@ -20,7 +20,9 @@ checksums, and there is a short [website](https://idanlo.github.io/bex/).
 
 1. Download `bex.exe` and copy it to any folder on the PC. If Edge holds the download back, see
    [Getting it](#getting-it).
-2. Double-click it. It opens on Home, with your drives and pinned folders.
+2. Double-click it. It opens on Home, with your drives and pinned folders. The very first time, Windows can hold it back
+   with nothing on the screen, on a PC without internet for more than a minute. Wait, and do not click again:
+   [Getting it](#getting-it) says why, and what shortens it.
 3. A card at the bottom of the window offers to open Bex with Win+E. Nothing changes unless you say yes.
 4. Use it like File Explorer. Then try **Space** on a file for a quick look, and **Ctrl+\`** for a terminal in the
    folder you are in.
@@ -199,9 +201,40 @@ Keep `bex.exe` in a folder with a short path, such as `C:\Tools`. From a path of
 open its window. It then says so in a message. There is a message with the reason, too, when something else is in the
 way, such as the graphics driver.
 
-**The very first start can take 5 to 12 seconds with nothing on the screen,** above all on a PC without internet. Windows
-holds up a program file that it has never seen, most likely to check it for viruses. Wait, and do not click again. Later
-starts are much quicker.
+**The very first start can show nothing for a long time.** Before Windows runs a program file that it has never seen, it
+asks Microsoft's servers about it. On a PC without internet it waits for an answer that never comes. Bex can't show
+anything in that time, because Windows has not started it yet. **Wait, and do not click again.** What we measured:
+
+| The PC, and the file | First start | The same file again |
+| --- | --- | --- |
+| With internet | 1.3 to 2.1 seconds until Bex began to run, 2.3 to 4 seconds if the file still had its download mark | At once |
+| No internet, file unblocked (see below) | 24 seconds | At once |
+| No internet, downloaded and **not** unblocked | 80 seconds: 22 seconds of nothing, the blue window of Windows, and after **Run** another 55 seconds of nothing | 54 seconds, with the blue window again |
+
+*Measured on 25 December 2026 with version 0.1.5 (the ARM64 build) in Windows 11 test PCs, virtual machines on a busy Mac.
+"No internet" means a network that swallows everything sent to Microsoft without an answer. The two times in the last row
+are one double-click each, until Bex's window, with our own click on Run in them. The other times are until Bex began to
+run, for files that a script started; the window comes a moment later. "At once" is under 0.1 seconds.*
+
+**What shortens it:**
+
+- **Unblock the file before the first start:** right-click it, **Properties**, tick **Unblock**, OK. A zip is unblocked
+  the same way before you unpack it. Then the blue window and its waits are gone, at every start and not only the first.
+- **On an internal web page,** the IT department can do the same for everybody: see "Giving Bex to colleagues" below.
+- **The IT department can make Windows get its answer at once,** by letting the company's name server say that three
+  Microsoft names do not exist. In our test a double-click like the one of 80 seconds then took 4. That was one try, with
+  a small name server of our own that said so about every name, not only those three. The names are in
+  [the note on the first start](docs/research/first-start-warning.md#what-ends-the-waits).
+
+**Your PC may behave differently.** The 24 seconds come from Smart App Control, a part of Windows 11. Microsoft says it is
+off on PCs that a company manages, and Windows 10 does not have it. So we expect no such wait there for an unblocked file,
+and for a file that is not unblocked about 10 seconds plus the blue window with its waits. That is reasoned: we have seen
+neither a managed PC nor Windows 10. Each new version of Bex is a new file, so its first start waits again.
+
+**A quick test** shows whether a PC without internet has these waits. Open PowerShell and run
+`Test-NetConnection wdcp.microsoft.com -Port 443`. If it says at once that the name can't be resolved, the waits should be
+small (we conclude that from our tests). If it takes about 20 seconds, expect them. If it finds the name and still says
+`TcpTestSucceeded : False` after a short time, expect them too: in our test a refused connection did not shorten the wait.
 
 **If the browser holds it back.** Bex is not signed yet, so Edge says "bex.exe isn't commonly downloaded. Make sure you
 trust bex.exe before you open it." and shows no button. Move the mouse over that message and click the three dots, then
@@ -213,17 +246,20 @@ zip there either.
 
 **If Windows stops it.** If the file came by download, mail or chat, Windows may show "Windows
 protected your PC", with "Unknown publisher". Choose **More info**, then **Run anyway**. On a PC without internet it
-says "SmartScreen can't be reached right now" instead: choose **Run**. Without internet it asked at every start in our
-tests, until we unblocked the file: right-click it, choose **Properties**, tick **Unblock**, and press OK. Unblock a zip
-in the same way **before** you unpack it, or the unpacked `bex.exe` asks too. A company can block unsigned programs
+says "SmartScreen can't be reached right now" instead: choose **Run**, once, and wait. In our test that window took 22
+seconds to come, and after **Run** nothing showed for almost a minute at the first start. Windows may also show a small
+notice, "Security scan required". Without internet it asked at every start in our tests, and made us wait at both starts
+that we timed. Unblocking the file ends that: right-click it, choose **Properties**, tick **Unblock**, and press OK.
+Unblock a zip in the same way **before** you unpack it, or the unpacked `bex.exe` asks too. A company can block unsigned programs
 altogether. Then only the IT department can allow it.
 
 **Giving Bex to colleagues without that question.**
 
 - *From an internal web page:* offer the zip, because Edge has a message of its own about `bex.exe`. The IT department adds
-  the page's address to the group policy "Site to Zone Assignment List" with the value 1 (Local intranet). Then close Edge,
-  open it again and download Bex again. In our test nothing asked any more, neither Edge nor Windows. Without the IT
-  department, each person unblocks the zip before unpacking it.
+  the page's address to the group policy "Site to Zone Assignment List" with the value 1 (Local intranet). Take 1 and not
+  2 (Trusted sites): with 2 the file keeps a mark, and any mark cost about 10 seconds at the first start without internet.
+  Then close Edge, open it again and download Bex again. In our test nothing asked any more, neither Edge nor Windows.
+  Without the IT department, each person unblocks the zip before unpacking it.
 - *From a network share:* unblock `bex.exe`, put it on the share, and let people copy it to their own disk. A share whose
   name has dots, or is an IP address, counts as the internet, also behind a drive letter: Windows asks at every start from
   there, and File Explorer marks the copies, so unblock the copy. A short name such as `\\server\share` counts as local by
@@ -233,7 +269,8 @@ altogether. Then only the IT department can allow it.
   address: Microsoft says that an IP address has no effect for shares, although the policy worked with one on our Windows 11
   test PC.
 
-We tried this on Windows 11 only, outside a company domain. The details, and a mail for the IT department, are in
+We tried this on Windows 11 only, outside a company domain. The details, a mail for the IT department, and every
+measurement of the waits are in
 [`docs/research/first-start-warning.md`](docs/research/first-start-warning.md).
 
 **Where it keeps things.** Settings, open tabs, pinned folders and the log are in `%LOCALAPPDATA%\Bex`.
