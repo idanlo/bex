@@ -201,8 +201,11 @@ altogether. Then only the IT department can allow it.
 - *From a network share:* unblock `bex.exe`, put it on the share, and let people copy it to their own disk. A share whose
   name has dots, or is an IP address, counts as the internet, also behind a drive letter: Windows asks at every start from
   there, and File Explorer marks the copies, so unblock the copy. A short name such as `\\server\share` counts as local by
-  default only on PCs in the company's domain; on our test PC, which is in none, Windows asked there too. The same policy
-  ends this, with the server's exact name. Its IP address worked too on Windows 11. On Windows 10 it may not: use the name.
+  default only on PCs in the company's domain or on a network that the company manages (documented by Microsoft, not seen
+  by us). On our test PC, which is in none and was set the way Windows ships, Windows asked there too. The same policy
+  should end this, with the server's exact name; we tried the name only as a registry entry. Use the name, not the IP
+  address: Microsoft says that an IP address has no effect for shares, although the policy worked with one on our Windows 11
+  test PC.
 
 We tried this on Windows 11 only, outside a company domain. The details, and a mail for the IT department, are in
 [`docs/research/first-start-warning.md`](docs/research/first-start-warning.md).
