@@ -17,7 +17,7 @@ use windows::{
 
 use super::stream::{self, ReadError};
 use crate::{
-    api::{ByteSource, Cancel, Fail},
+    api::{Bitmap, ByteSource, Cancel, Fail},
     image::{Decoded, Header, check_size, fit, upright},
 };
 
@@ -284,6 +284,78 @@ pub fn decode(
         let bitmap = upright(size, pixels, orientation).ok_or(Fail::Damaged)?;
         Ok(Decoded { bitmap, header })
     }
+}
+
+/// Decodes a part of a picture that is in memory to `to`, as it is stored: whoever put it into a document has turned it
+/// already. `size` is what its header says, and `region` the left, top, width and height of the part. For formats
+/// without see-through pixels.
+pub fn decode_plain(
+    bytes: &[u8],
+    size: (u32, u32),
+    region: (u32, u32, u32, u32),
+    to: (u32, u32),
+    cancel: &Cancel,
+) -> Result<Bitmap, Fail> {
+    cancel.check()?;
+    check_size(size)?;
+    let factory = factory()?;
+    let fail = |e: windows::core::Error| {
+        log::debug!("WIC: {e}");
+        Fail::Damaged
+    };
+    let stride = to.0 as usize * 4;
+    let mut pixels = vec![0; stride * to.1 as usize];
+    // SAFETY: the stream keeps a pointer into `bytes`, which outlive it and everything that is made from it here. The
+    // rectangles and formats outlive the calls. Each strip has exactly the rows of its rectangle, which lies inside the
+    // picture as the scaler gives it.
+    unsafe {
+        let stream = factory.CreateStream().map_err(fail)?;
+        stream.InitializeFromMemory(bytes).map_err(fail)?;
+        let decoder = factory
+            .CreateDecoderFromStream(&stream, null(), WICDecodeMetadataCacheOnDemand)
+            .map_err(fail)?;
+        let frame = decoder.GetFrame(0).map_err(fail)?;
+        // The limits were checked for the size that somebody else read.
+        if self::size(&frame).map_err(fail)? != size {
+            return Err(Fail::Damaged);
+        }
+        let mut picture: IWICBitmapSource = frame.cast().map_err(fail)?;
+        let (x, y, width, height) = region;
+        if (width, height) != size {
+            let part = WICRect {
+                X: x as i32,
+                Y: y as i32,
+                Width: width as i32,
+                Height: height as i32,
+            };
+            let clipper = factory.CreateBitmapClipper().map_err(fail)?;
+            clipper.Initialize(&picture, &part).map_err(fail)?;
+            picture = clipper.cast().map_err(fail)?;
+        }
+        if (width, height) != to {
+            let scaler = factory.CreateBitmapScaler().map_err(fail)?;
+            scaler
+                .Initialize(&picture, to.0, to.1, WICBitmapInterpolationModeFant)
+                .map_err(fail)?;
+            picture = scaler.cast().map_err(fail)?;
+        }
+        let picture =
+            WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGRA, &picture).map_err(fail)?;
+        const ROWS: usize = 64;
+        for (at, strip) in pixels.chunks_mut(stride * ROWS).enumerate() {
+            cancel.check()?;
+            let part = WICRect {
+                X: 0,
+                Y: (at * ROWS) as i32,
+                Width: to.0 as i32,
+                Height: (strip.len() / stride) as i32,
+            };
+            picture
+                .CopyPixels(&part, stride as u32, strip)
+                .map_err(fail)?;
+        }
+    }
+    Bitmap::from_bgra(to.0, to.1, pixels).ok_or(Fail::Damaged)
 }
 
 /// What the header says. Decodes nothing.

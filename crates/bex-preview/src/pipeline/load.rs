@@ -18,6 +18,7 @@ use crate::{
         Bitmap, ByteSource, Cancel, Content, Cost, Fact, Fail, FileKind, Key, PagedDoc, Provider,
         Reach, Request, Tier,
     },
+    docs,
     model::{CardReason, InfoCard, TableDoc, TextDoc},
     source::{self, BlockCache},
 };
@@ -192,7 +193,7 @@ pub(super) fn open(task: Arc<Task>, depth: Depth, tools: &Tools, rules: &Rules) 
     let out = &tools.out;
     let mut goes_on = false;
     guarded(&task, Tier::Quick, out, || {
-        let mut opened = look(&task, tools)?;
+        let mut opened = look(&task, depth, tools, rules)?;
         if opened.kind == FileKind::Html
             && rules.warm_browser
             && opened.source.reach() == Reach::Local
@@ -281,24 +282,35 @@ fn is_picture(kind: FileKind) -> bool {
 }
 
 /// Opens the source and finds out what it is.
-fn look(task: &Task, tools: &Tools) -> Result<Opened, Fail> {
+fn look(task: &Task, depth: Depth, tools: &Tools, rules: &Rules) -> Result<Opened, Fail> {
     task.cancel.check()?;
     let Item { location, entry } = &task.item;
-    let options = &task.options;
     let source = source::open(
         &tools.backends,
         &tools.blocks,
         location,
         entry,
-        options.asked,
+        task.options.asked,
     )?;
-    let kind = if source.folder().is_some() {
-        FileKind::Folder
+    examine(source, task, depth, tools, rules)
+}
+
+/// Finds out what a source is and what it costs to show it.
+fn examine(
+    source: Arc<dyn ByteSource>,
+    task: &Task,
+    depth: Depth,
+    tools: &Tools,
+    rules: &Rules,
+) -> Result<Opened, Fail> {
+    let (name, options) = (task.item.entry.name.display(), &task.options);
+    let (kind, head) = if source.folder().is_some() {
+        (FileKind::Folder, Vec::new())
     } else {
         // Also with a choice made: this is where a file that can't be read says so.
         let head = source.read_up_to(0, HEAD, &task.cancel)?;
-        let found = FileKind::of(&entry.name.display(), &head);
-        options.show_as.unwrap_or(found)
+        let found = FileKind::of(&name, &head);
+        (options.show_as.unwrap_or(found), head)
     };
     let providers: Vec<_> = tools
         .providers
@@ -317,6 +329,29 @@ fn look(task: &Task, tools: &Tools) -> Result<Opened, Fail> {
     let mut costs = costs.filter_map(|provider| provider.cost(Tier::Full, &request));
     if let Some(cost) = costs.next() {
         opened.cost = cost;
+    }
+    if kind == FileKind::Docx {
+        // What is read of it from here on is used for loading it.
+        opened.source = docs::near(&opened.source, head);
+        let source = &opened.source;
+        // Of a large one the text says what it costs, and that takes a look at the list of its parts.
+        if opened.cost == Cost::Heavy && docs::docx::has_own_text_size(&**source) {
+            let passed = matches!(depth, Depth::Quick { .. });
+            let reach = source.reach();
+            let refused = !options.asked
+                && reach != Reach::Local
+                && source.len() > rules.largest(kind, reach);
+            if depth == Depth::Ahead && reach != Reach::Local {
+                // Nothing is loaded ahead from there, so nothing more is read either.
+            } else if passed || refused {
+                // The selection moves on, and nothing is read of a file that nobody stops at: a held key passes thirty in
+                // a second, and one read can take a slow server that long. If it does rest here, the list comes first
+                // anyway. Of one that is too large the same goes.
+                opened.cost = Cost::Slow;
+            } else if let Some((_, cost)) = docs::docx::text(source, &task.cancel) {
+                opened.cost = cost;
+            }
+        }
     }
     Ok(opened)
 }
@@ -342,8 +377,17 @@ pub(super) fn full(task: Arc<Task>, tools: &Tools, rules: &Rules) {
             }));
             return Ok(());
         }
-        if len > rules.largest(opened.kind, source.reach()) && !task.options.asked {
-            return Err(Fail::TooLarge(len));
+        let most = rules.largest(opened.kind, source.reach());
+        if len > most && !task.options.asked {
+            // Of a Word file on this PC only the text counts. From a share all its pictures would come.
+            let word = opened.kind == FileKind::Docx && source.reach() == Reach::Local;
+            let text = word
+                .then(|| docs::docx::text(source, &task.cancel))
+                .flatten();
+            task.cancel.check()?;
+            if text.is_none_or(|(text, _)| text > most) {
+                return Err(Fail::TooLarge(len));
+            }
         }
         let request = opened.request(&task);
         let mut result = Err(Fail::Unsupported);
@@ -395,8 +439,11 @@ pub(super) fn full(task: Arc<Task>, tools: &Tools, rules: &Rules) {
                     Err(e) => log::debug!("no facts about {}: {e}", request.name),
                 }
             }
-            // The scroll bar is only right when the last row is known. From a server that would load all of the file.
+            // The scroll bar is only right when the last row is known. From a server that would load all of the file. In a
+            // spreadsheet it takes half a second of work, so that waits until somebody looks at it for a while.
+            let is_sheet = matches!(opened.kind, FileKind::Xlsx | FileKind::OtherSheet);
             if result.is_ok()
+                && !is_sheet
                 && source.reach() != Reach::Remote
                 && let Some(doc) = table
             {
@@ -525,5 +572,99 @@ pub(super) fn view(task: &Task, doc: &Doc, want: &Want, ticket: u64, cancel: &Ca
             ticket,
             ok: result.is_ok(),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bex_core::LocalPath;
+
+    use super::*;
+    use crate::{
+        api::Identity,
+        docs::{Counting, noise, pack},
+        registry,
+    };
+
+    /// What examining a Word file with a photo of `photo` bytes comes to: its cost, reads, and bytes that were read.
+    fn examined(photo: usize, reach: Reach, depth: Depth, rules: &Rules) -> (Cost, usize, usize) {
+        let text =
+            b"<w:document><w:body><w:p><w:r><w:t>Report</w:t></w:r></w:p></w:body></w:document>";
+        let file = pack(&[
+            ("word/document.xml", text),
+            ("word/media/image1.jpg", &noise(photo)),
+        ]);
+        let len = file.len() as u64;
+        let location = Location::Local(LocalPath::parse(r"C:\report.docx").unwrap());
+        let task = Task {
+            number: 1,
+            key: Key {
+                id: Identity {
+                    location: location.clone(),
+                    len,
+                    modified: bex_core::Time::UNKNOWN,
+                    version: None,
+                },
+                part: 0,
+                px: (300, 300),
+                dark: false,
+            },
+            item: Item {
+                location,
+                entry: Entry::file("report.docx", len),
+            },
+            options: Options::default(),
+            cancel: Cancel::new(),
+            opened: OnceLock::new(),
+        };
+        let tools = Tools {
+            backends: Backends::new(),
+            blocks: BlockCache::default(),
+            providers: registry::providers().into(),
+            out: Out {
+                events: crossbeam_channel::unbounded().0,
+                waiting: Arc::default(),
+                notify: Arc::new(|| {}),
+            },
+        };
+        let source = Counting::new(file, reach);
+        let opened = examine(source.clone(), &task, depth, &tools, rules).unwrap();
+        assert_eq!(opened.kind, FileKind::Docx);
+        let count =
+            |of: &std::sync::atomic::AtomicUsize| of.load(std::sync::atomic::Ordering::Relaxed);
+        (opened.cost, count(&source.reads), count(&source.read))
+    }
+
+    #[test]
+    fn little_is_read_of_a_word_file_to_tell_what_it_costs() {
+        let rules = Rules::default();
+        let passed = Depth::Quick { thumbnail: true };
+        let rests = Depth::Full { thumbnail: true };
+        let head = (Cost::Slow, 1, HEAD);
+        for reach in [Reach::Share, Reach::Local] {
+            // The size says enough.
+            assert_eq!(examined(5 << 20, reach, passed, &rules), head);
+            assert_eq!(examined(5 << 20, reach, rests, &rules), head);
+            // It doesn't, but the selection moves on.
+            assert_eq!(examined(17 << 20, reach, passed, &rules), head);
+            // The list of the parts, at the end of the file.
+            let (cost, reads, read) = examined(17 << 20, reach, rests, &rules);
+            assert_eq!(cost, Cost::Slow);
+            assert!(read <= HEAD + (256 << 10), "{read}");
+            assert!(reach == Reach::Local || reads == 2);
+        }
+        assert_eq!(examined(5 << 20, Reach::Local, Depth::Ahead, &rules), head);
+        // Nothing is loaded ahead from a share.
+        let ahead = examined(17 << 20, Reach::Share, Depth::Ahead, &rules);
+        assert_eq!(ahead, (Cost::Heavy, 1, HEAD));
+        // It is too large in any case.
+        let strict = Rules {
+            largest_share: 1 << 20,
+            ..Rules::default()
+        };
+        assert_eq!(examined(17 << 20, Reach::Share, rests, &strict), head);
+        // From a server that asks for each request everything is as it was.
+        let far = (Cost::Heavy, 1, HEAD);
+        assert_eq!(examined(17 << 20, Reach::Remote, rests, &rules), far);
     }
 }

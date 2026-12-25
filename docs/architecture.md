@@ -374,6 +374,7 @@ every other task of the window until the drag ends (measured: 0 timer ticks in 2
 | `bex-menu`, `bex-open` | Platform: one per native menu, and per file opened or shown in Properties | For the request |
 | `bex-fileop-*` | Copies, moves, deletes and archives: a few workers per operation, `-read` and `-write` beside a large file, `-shell` for the Recycle Bin | For the operation |
 | Two `bex-preview`, `bex-prefetch` | Preview pipeline, one-job mailboxes: a new request replaces the waiting one | End 30 s after the last preview |
+| Up to four `bex-pictures`, two while a file is loaded ahead | Decode the pictures of a Word document. What they take together is limited to 256 MB, and what they keep to 64 MB | End with the load of that document |
 | `bex-preview-time` | Preview pipeline: "after 80 ms of rest", spinners, tidying up | While a moment is waited for |
 | `bex-pdf` | One per open PDF: its fonts and glyphs can't change threads. At most two may be busy with a page nobody wants any more | Ends 5 s after its last page |
 | `bex.exe --pdf-helper`, a process | Windows' own PDF renderer, for pages that hayro can't draw and for large files on shares. Nothing else can stop it or limit its memory (1 GB). `main` begins with `bex_preview::pdf::serve_if_asked`, which turns the process into it | Ends 5 s after its last page, when nobody wants that page any more, after 30 s with one page, and with Bex |

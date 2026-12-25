@@ -25,7 +25,21 @@ pub mod rtf;
 pub mod sheet;
 mod xml;
 
-use crate::api::{Cost, Reach, Request};
+#[cfg(test)]
+pub(crate) use {docx::tests::noise, file::tests::Counting, package::tests::pack};
+
+use std::sync::Arc;
+
+use crate::api::{ByteSource, Cost, Reach, Request};
+
+/// The source of an Office file as it is best read: in few large pieces, however small the ones are that are asked for. `head`
+/// is what has been read of its start.
+pub(crate) fn near(source: &Arc<dyn ByteSource>, head: Vec<u8>) -> Arc<dyn ByteSource> {
+    match file::Near::knowing(source, head) {
+        Some(near) => near,
+        None => source.clone(),
+    }
+}
 
 /// What reading a document costs that is read from end to end, `fast` being the size that takes up to 30 ms.
 fn cost(req: &Request, fast: u64) -> Cost {

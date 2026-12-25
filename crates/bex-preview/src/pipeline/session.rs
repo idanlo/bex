@@ -664,10 +664,10 @@ impl<P: Clone> Session<P> {
 
     /// Starts loading the current item in the foreground, because the worker that began ahead gave up on it or takes
     /// long. Returns the task of that worker. When the item was selected stays.
-    fn begin_over(&mut self, now: Instant) -> Option<Arc<Task>> {
+    fn begin_over(&mut self, now: Instant, at_once: bool) -> Option<Arc<Task>> {
         let current = self.current.as_ref()?;
         let (task, since) = (current.task.clone(), current.since);
-        self.begin(now, task.item.clone(), task.options.clone(), true);
+        self.begin(now, task.item.clone(), task.options.clone(), at_once);
         if let Some(current) = &mut self.current {
             current.since = since;
         }
@@ -1116,8 +1116,9 @@ impl<P: Clone> Session<P> {
                 {
                     self.workers.chore(move || drop(rival)); // the foreground is at it already
                 } else if self.is_current(task.number) {
-                    // It has been selected in the meantime, so load it like any other.
-                    self.begin_over(now);
+                    // It has been selected in the meantime, so load it like any other: while a key is held, not in full.
+                    let at_once = self.current.as_ref().is_some_and(|c| c.at_once);
+                    self.begin_over(now, at_once);
                 } else if self.passed.iter().any(|c| c.is(task.number)) {
                     self.give_up(task.number);
                 } else if let Some(skipped) = self.ahead.take_if(|a| a.is(task.number)) {
@@ -1488,7 +1489,7 @@ impl<P: Clone> Session<P> {
             && current.tier != Some(Tier::Full)
         {
             log::debug!("loading ahead takes long; the foreground begins too");
-            let rival = self.begin_over(now);
+            let rival = self.begin_over(now, true);
             if let Some(current) = &mut self.current {
                 current.rival = rival;
             }

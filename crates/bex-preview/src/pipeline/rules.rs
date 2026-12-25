@@ -64,7 +64,8 @@ pub struct Rules {
     pub documents: usize,
     /// Bytes of drawn pages of one document.
     pub pages: usize,
-    /// The largest file on a disk that is read whole without asking. A setting: "Largest file to preview".
+    /// The largest file on a disk that is read whole without asking. A setting: "Largest file to preview". What it is about
+    /// is in [`largest`](Self::largest).
     pub largest_local: u64,
     /// The same on a network share.
     pub largest_share: u64,
@@ -113,7 +114,8 @@ impl Default for Rules {
 }
 
 impl Rules {
-    /// The largest file of this kind that is loaded without asking.
+    /// The largest file of this kind that is loaded without asking. Of a Word file on this PC it is the text that is
+    /// compared with it, not the file.
     pub fn largest(&self, kind: FileKind, reach: Reach) -> u64 {
         use FileKind::*;
         match kind {
@@ -121,6 +123,9 @@ impl Rules {
             Text | Code | Json | Xml | Log | Csv | Tsv | Unknown | AsText | AsHex | Zip
             | SevenZ | Tar | CompressedTar | Rar | Iso | Cabinet | Folder | Program | Shortcut
             | InternetShortcut | Video | Audio | LegacyOffice | Metafile => u64::MAX,
+            // So it is with slides: the list of the parts, and then those of each slide that is on the screen. From a
+            // server that asks for each request, though, a slide with photos is as much as many a file is.
+            Pptx if matches!(reach, Reach::Local | Reach::Share) => u64::MAX,
             _ => match reach {
                 Reach::Local => self.largest_local,
                 Reach::Share => self.largest_share.min(self.largest_local),
@@ -164,5 +169,11 @@ mod tests {
         assert_eq!(rules.largest(FileKind::Log, Reach::Remote), u64::MAX);
         assert_eq!(rules.largest(FileKind::Jpeg, Reach::Remote), 8 << 20);
         assert_eq!(rules.largest(FileKind::Pdf, Reach::Local), 100 << 20);
+        for reach in [Reach::Local, Reach::Share] {
+            assert_eq!(rules.largest(FileKind::Pptx, reach), u64::MAX);
+        }
+        assert_eq!(rules.largest(FileKind::Pptx, Reach::Remote), 8 << 20);
+        assert_eq!(rules.largest(FileKind::Docx, Reach::Local), 100 << 20);
+        assert_eq!(rules.largest(FileKind::Docx, Reach::Share), 64 << 20);
     }
 }
