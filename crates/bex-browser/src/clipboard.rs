@@ -247,7 +247,7 @@ impl FilesTab {
             match content.recv().ok().transpose()?.flatten() {
                 Some(Pasted::Picture(png)) => Ok((PICTURE.into(), png)),
                 Some(Pasted::Text(text)) => Ok((TEXT.into(), text.into_bytes())),
-                None => Err(Error::other("the clipboard is empty by now")),
+                None => Err(Error::other("It isn't on the clipboard any more.")),
             }
         };
         self.make_file(into, &name.into(), read, window, cx);

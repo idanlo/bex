@@ -47,7 +47,7 @@ pub(crate) fn pasted((form, bytes): (Form, Vec<u8>)) -> Result<Pasted> {
         Form::Png => Ok(Pasted::Picture(bytes)),
         Form::Dib => png_of(&bytes)
             .map(Pasted::Picture)
-            .ok_or_else(|| Error::other("the picture on the clipboard can't be read")),
+            .ok_or_else(|| Error::other("The picture on the clipboard can't be read.")),
         Form::Text => Ok(Pasted::Text(text_of(&bytes))),
     }
 }

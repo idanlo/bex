@@ -210,6 +210,9 @@ impl FilesTab {
         let double_click = shared.services.platform.system.double_click_time();
         cx.observe(&icons, |tab, _, cx| tab.icons_arrived(cx))
             .detach();
+        let clipboard = Shared::of(cx).clipboard.clone();
+        cx.observe(&clipboard, |_, _, cx| cx.emit(TabEvent::Commands)) // Paste goes on and off
+            .detach();
         cx.observe(&places, |tab, _, cx| tab.places_changed(cx))
             .detach();
         cx.observe_window_activation(window, |tab, window, cx| {

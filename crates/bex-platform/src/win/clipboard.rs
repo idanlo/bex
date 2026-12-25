@@ -84,6 +84,9 @@ fn number_of(form: Form) -> u32 {
 /// How long to wait for a program that has the clipboard open: on the main thread, and on ours.
 const WAIT: Duration = Duration::from_millis(100);
 const WAIT_LONGER: Duration = Duration::from_millis(1000);
+/// For what a new file is made of. Windows' clipboard history has the clipboard open for as long as the program it is
+/// from takes to hand it over, and then the person's Ctrl+V has to wait for both.
+const WAIT_FOR_CONTENT: Duration = Duration::from_secs(10);
 /// How long a program may take to show that it is not busy, in milliseconds.
 const ANSWERS_WITHIN: u32 = 50;
 
@@ -180,7 +183,7 @@ impl Open {
             };
             let memory = HGLOBAL(handle.0);
             if GlobalSize(memory) > most {
-                return Err(Error::other("there is too much on the clipboard"));
+                return Err(Error::other("There is more than 256 MB on the clipboard."));
             }
             Ok(Some(ole::read(memory)))
         }
@@ -579,7 +582,7 @@ impl Clipboard for WindowsClipboard {
 
     fn content(&self, reply: Reply<Option<Pasted>>) {
         self.worker.post(move || {
-            let best = Open::new(Owner::NONE, WAIT_LONGER).and_then(|open| {
+            let best = Open::new(Owner::NONE, WAIT_FOR_CONTENT).and_then(|open| {
                 best_form(has(FILES), |form| {
                     open.get_up_to(number_of(form), MOST_CONTENT)
                 })

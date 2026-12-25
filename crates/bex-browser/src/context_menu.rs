@@ -271,7 +271,13 @@ impl FilesTab {
         let make = move |job: &bex_ops::External| {
             let (name, bytes) = read()?;
             job.ctl().checkpoint()?; // it may have been cancelled meanwhile
-            let at = write_new(&into, &name, &bytes)?;
+            let at = match write_new(&into, &name, &bytes) {
+                Err(error) if error.kind() == bex_core::ErrorKind::AccessDenied => {
+                    job.problem(&into, error); // it is the folder that nobody may change
+                    return Ok(());
+                }
+                at => at?,
+            };
             let entry = backends.for_location(&at)?.stat(&at)?;
             job.made(&at, &entry);
             Ok(())

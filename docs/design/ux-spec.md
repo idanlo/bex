@@ -607,7 +607,7 @@ Closing the last window while something runs asks: "2 operations are still runni
 - With no files on the clipboard, Paste makes a file of the picture there, `Pasted picture.png`, or else of the text, `Pasted text.txt` (UTF-8, the text as it is). A picture keeps its transparency.
 - If the name is taken, the file gets a number, as with Keep both: `Pasted picture (2).png`. It is selected and its name is open for editing, like that of a new folder. Pasted into a folder in the list, it is only put there. Undo takes it away again, as "Undo new file".
 - Only in a folder on this PC or on a network drive. In S3, in an archive, on Home and in search results, Paste is for files alone.
-- More than 256 MB is not pasted. That, and a picture Bex can't read, ends like a new file that could not be made. Nothing is left behind.
+- What doesn't work is said like that of a new file, and nothing is left behind: "Couldn't create “Pasted picture.png”. There is more than 256 MB on the clipboard.", "The picture on the clipboard can't be read." or "It isn't on the clipboard any more."
 
 ### Conflicts
 
