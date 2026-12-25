@@ -57,6 +57,48 @@ Both builds side by side for 300 s, on Home and with a PDF: 129 to 131 wakes and
 ms `VSyncProvider`. `main` did not wake once in the five minutes. The first frame in `names` is as quick as before: median
 of 8 starts each, taking turns, 103 ms before and 105 ms after.
 
+## Until the window is shown
+
+**Since 25 December 2026 a start is measured until its window is on the screen**, and no longer until "first frame". GPUI
+reaches that mark before it draws and shows the window: about 20 ms before it on a later start, and up to 0.6 s with an
+empty file cache. **Every other number on this page that says "first frame" is older and not comparable** with these.
+
+Two ways to read it, a few milliseconds apart when the files are in memory:
+
+- "Window shown" is Bex's own mark, since the version after 0.1.5. It comes when `ShowWindow` has returned.
+- "Window seen" is what [`starts.ps1`](../../tools/vm/starts.ps1) sees from outside, the same for every version. With an empty
+  file cache it was 170 to 280 ms before the mark (medians of four visits), because `ShowWindow` takes that long to return.
+  That is no fixed distance, and it is longer on a busy PC: don't work out one number from the other.
+
+0.1.5 as released against the build in which the drives and icons wait for the window and no longer for the first frame. ARM64
+release, a new process with empty settings each time, no card, preview pane open, in turns within one visit. Milliseconds since Windows
+created the process, median (fastest to slowest); the comparison is made round by round, less is sooner.
+
+| Window seen | 0.1.5 | After | Round by round |
+| --- | --- | --- | --- |
+| Later starts, Home, 30 (lane 1, 12:14) | 122 (94 to 524) | 121 (97 to 792) | -1, sooner in 16 of 30 |
+| Later starts, `names`, 30 | 120 (95 to 636) | 118 (94 to 2,055) | 0, sooner in 14 of 30 |
+| Empty file cache, Home, 20 (lane 1, 12:19) | 1,124 (790 to 2,045) | 927 (694 to 3,071) | -83, sooner in 15 of 20 |
+| Empty file cache, Home, 24 (lane 3, 12:29) | 983 (788 to 1,706) | 971 (527 to 1,781) | -42, sooner in 14 of 24 |
+| Empty file cache, `names`, 20 (lane 1) | 1,141 (892 to 4,215) | 1,109 (856 to 1,980) | -65, sooner in 12 of 20 |
+| Empty file cache, `names`, 24 (lane 3) | 1,039 (528 to 1,892) | 1,105 (671 to 2,277) | +51, sooner in 11 of 24 |
+
+With an empty file cache single starts differ by more than a second, so the whole number says little. The one step that was changed is clear: on
+Home, from "first frame" until the window is seen, 123 and 125 ms before and 22 and 21 ms after, shorter in 43 of 44 rounds. A second
+engineer, on a busier Mac, had 125 ms before and 52 after, shorter in 21 of 26. So that step is 70 to 100 ms shorter on Home.
+**Over the whole start no gain could be shown for certain**: -72 ms, sooner in 29 of the 44 rounds, and +41 ms, sooner in 12 of 26, in the
+second engineer's visits (lanes 3 and 5, 13:28 and 13:44, the Mac's load 13 to 30). A folder gains nothing: GPUI had shown its
+window before "first frame" already.
+
+The drives are known a moment later for it: on Home 134 instead of 112 ms on later starts (12 ms after the window), and 49 ms later with an
+empty file cache (the median of 44 rounds, sooner in 20 of them).
+
+The Mac's load was 5 to 34 during the later starts, 35 falling to 10 on lane 1 and 4 to 8 on lane 3. The last visit is the quietest and shows the
+smallest gain. "Window shown" of the new build: 126 and 125 ms later, 1,110 to 1,298 with an empty cache.
+
+The steps of a later start on Home, medians of the same 30: `main` 19, GPUI's platform and fonts 27, DXGI 30, Direct3D device 66, theme 68, features
+70, GPUI's window made 96, "first frame" 101, window shown 126.
+
 ## Where the start goes
 
 Medians of the 13 ARM64 starts. The first frame already shows the real folders and drives; the free space follows with the
@@ -145,6 +187,8 @@ tools/build-win --release --stage bex-release
 tools/build-win --release --x64 --stage foundation-x64
 tools/vm/lane acquire --owner <task>
 ```
+
+To compare two builds: `tools/vm/starts.ps1`, `starts-table` and `starts-pairs`, see [`start-times.md`](start-times.md).
 
 In the VM. [`tools/vm/measure.ps1`](../../tools/vm/measure.ps1) starts the build several times with `BEX_PERF=1`, an empty
 data folder and `-NoFocus`, prints the marks of each start, then leaves the last process alone and prints what it used.

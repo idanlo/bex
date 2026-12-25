@@ -94,6 +94,9 @@ impl Log for Logger {
     }
 
     fn log(&self, record: &Record) {
+        if crate::perf::is_on() && record.target().starts_with("gpui_renderer_d3d11") {
+            crate::perf::mark_graphics(record.args());
+        }
         if !self.enabled(record.metadata()) {
             return;
         }

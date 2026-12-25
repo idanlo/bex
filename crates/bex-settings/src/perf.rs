@@ -66,6 +66,16 @@ pub fn mark(name: &'static str) {
     }
 }
 
+/// The two steps of a start that GPUI only tells the log about: it has no marks of its own.
+pub(crate) fn mark_graphics(said: &std::fmt::Arguments) {
+    let said = said.to_string();
+    if said.starts_with("Using GPU") {
+        mark("gpui: DXGI factory and adapter");
+    } else if said.starts_with("Created device") {
+        mark("gpui: Direct3D device");
+    }
+}
+
 /// Starts to measure something.
 pub fn span(name: &'static str) -> Span {
     Span {
@@ -125,10 +135,17 @@ mod tests {
         let b = span("b");
         std::thread::sleep(Duration::from_millis(5));
         b.end();
+        mark_graphics(&format_args!("Using GPU: a card"));
+        mark_graphics(&format_args!(
+            "Created device with Direct3D 11.1 feature level."
+        ));
+        mark_graphics(&format_args!("something else"));
         ON.store(false, Relaxed);
         mark("after");
         let all = marks();
-        assert_eq!(all.iter().map(|m| m.name).collect::<Vec<_>>(), ["a", "b"]);
+        let names: Vec<_> = all.iter().map(|m| m.name).collect();
+        let graphics = ["gpui: DXGI factory and adapter", "gpui: Direct3D device"];
+        assert_eq!(names, ["a", "b", graphics[0], graphics[1]]);
         assert!(all[0].at >= Duration::from_secs(1) && all[1].at > all[0].at);
         assert!(all[1].took.unwrap() >= Duration::from_millis(5));
     }

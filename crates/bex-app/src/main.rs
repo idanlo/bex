@@ -119,11 +119,13 @@ fn start(folder: DataFolder) {
     };
     let failure = Failure::default();
     let failed = failure.clone();
+    perf::mark("gpui: platform and fonts");
     application
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             perf::mark("GPUI ready");
             Theme::init(ThemeChoice::System, cx);
+            perf::mark("theme");
             bex_workbench::init(cx);
             bex_workbench::set_double_click_time(platform.system.double_click_time(), cx);
             front::follow(cx);
@@ -147,6 +149,7 @@ fn start(folder: DataFolder) {
                     look::before_known(no_mica, cx);
                     init_saved(files.saved, cx);
                     apply_variables(cx);
+                    perf::mark("saved state applied");
                     if gallery {
                         open_gallery(failed, cx);
                     } else {
@@ -212,8 +215,8 @@ const UNFINISHED: &str = "unfinished";
 /// The window waits so long for the first rows of its folder. A slow folder shows up in a window that is there.
 const FIRST_ROWS: Duration = Duration::from_millis(20);
 
-/// The drives and the icons wait at most so long for the first frame. A window that starts minimized never draws one. It
-/// has to stay well below the five seconds that an icon may take.
+/// The drives and the icons wait at most so long until the first window is shown. One that starts minimized never draws a
+/// frame. It has to stay well below the five seconds that an icon may take.
 const HOLD_BACK: Duration = Duration::from_secs(2);
 
 /// What a thread of its own makes while GPUI starts: the files, the engines, the folder of the first tab, which is being
@@ -454,6 +457,7 @@ fn open_workbench(
     cx: &mut App,
 ) -> Task<()> {
     init_features(services, views, cache, cx);
+    perf::mark("features ready");
     let opening = open_session(launch, cx);
     cx.spawn(async move |cx| {
         let window = match opening.await {
@@ -466,13 +470,19 @@ fn open_workbench(
             }
         };
         perf::mark("window created");
-        // GPUI shows a window only after its first frame, so this is when the person sees it.
         window
             .update(cx, |_, window, cx| {
-                window.on_next_frame(|_, _| {
+                window.on_next_frame(|_, cx| {
+                    // GPUI is only about to draw now. With an empty file cache the window came half a second later.
                     perf::mark("first frame");
-                    no_window::a_window_is_here();
-                    bex_platform::process::first_frame_is_here();
+                    // It hands this frame to Windows and shows the window before it takes the next task. Whatever else is
+                    // let go before that competes with the first picture.
+                    cx.spawn(async move |_| {
+                        perf::mark("window shown");
+                        no_window::a_window_is_here();
+                        bex_platform::process::first_frame_is_here();
+                    })
+                    .detach();
                 });
                 let storage = std::env::var("BEX_STORAGE").unwrap_or_default();
                 if let Ok(place) = Location::parse(&storage) {

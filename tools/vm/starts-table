@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Tables from the files that tools/vm/starts.ps1 writes: the marks of each way to start, and how long each step took.
+
+  tools/vm/starts-table [--steps] file.csv ...
+
+Without --steps: when each mark came, as "median (fastest to slowest)". With it: the time since the mark before, on the
+main thread only.
+"""
+import csv, statistics, sys
+
+# The marks of other threads. A step on the main thread doesn't end there.
+OTHER = ("settings read", "drives known", "drive answered", "ahead:", "folder listed", "first rows here", "folder complete",
+         "offer known", "look applied", "pins of", "window seen")
+
+WIDE = 23
+steps = "--steps" in sys.argv
+ways, order = {}, []
+for path in [a for a in sys.argv[1:] if a != "--steps"]:
+    for row in csv.DictReader(open(path, encoding="utf-8-sig")):
+        marks = ways.setdefault(row["way"], {}).setdefault((path, row["round"]), {})
+        marks.setdefault(row["mark"], float(row["ms"]))
+
+for runs in ways.values():
+    for marks in runs.values():
+        for name in marks:
+            if name not in order:
+                order.append(name)
+        if steps:
+            # Marks of the same tenth of a millisecond stay in the order of the log.
+            line = [(ms, name) for name, ms in marks.items()
+                    if not name.startswith(OTHER) and name != "asked" and " took " not in name
+                    and ms <= marks.get("window shown", marks.get("first frame", 1e9))]
+            before = 0.0
+            for ms, name in sorted(line, key=lambda mark: mark[0]):
+                marks[name], before = ms - before, ms
+            for name in [n for n in marks if n not in {m for _, m in line}]:
+                del marks[name]
+
+def middle(name):
+    all_ = [m[name] for runs in ways.values() for m in runs.values() if name in m]
+    return statistics.median(all_) if all_ else 1e9
+
+names = [n for n in order if " took " not in n]
+if not steps:
+    names.sort(key=middle)
+print("mark".ljust(34) + "".join(f"{w} [{len(r)}]".rjust(WIDE) for w, r in ways.items()))
+for name in names:
+    cells = []
+    for runs in ways.values():
+        ms = [m[name] for m in runs.values() if name in m]
+        cells.append(f"{statistics.median(ms):.1f} ({min(ms):.0f} to {max(ms):.0f})" if len(ms) * 2 >= len(runs) else "-")
+    if any(c != "-" for c in cells):
+        print(name[:33].ljust(34) + "".join(c.rjust(WIDE) for c in cells))
