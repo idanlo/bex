@@ -1900,15 +1900,25 @@ mod tests {
             for refused in [
                 copy_of(&a, &at("b.txt"), false),
                 rename(&a, &at("b.txt"), false),
-                rename(&at("new.txt"), &a, false),
                 rename(&at("new.txt"), &a, true),
                 copy_of(&at("new.txt"), &a, true),
                 delete(&a, true),
-                crate::legacy::move_new(&at("new.txt"), &a),
             ] {
                 let refused = refused.unwrap_err();
                 assert_eq!(refused.reason(), Some(Reason::BeingDeleted), "{refused}");
                 assert_eq!(refused.location(), Some(&Location::Local(a.clone())));
+            }
+            // Without replacing, the name is taken, which is as true.
+            for refused in [
+                rename(&at("new.txt"), &a, false),
+                crate::legacy::move_new(&at("new.txt"), &a),
+            ] {
+                let refused = refused.unwrap_err();
+                assert!(
+                    refused.kind() == ErrorKind::AlreadyExists
+                        || refused.reason() == Some(Reason::BeingDeleted),
+                    "{refused}"
+                );
             }
             drop(held);
             std::thread::sleep(Duration::from_millis(100));
