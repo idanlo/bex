@@ -592,6 +592,8 @@ The rest of the operation goes on. Problems are collected in one list with "Try 
 | --- | --- | --- |
 | In use | "“Q4 capacity review.pptx” is open in PowerPoint. Close it and try again." If the program is unknown: "is open in another program." | Try again, Skip |
 | No permission | "You need administrator permission to change “hosts”." | Continue as administrator, Skip |
+| No permission, on a server | "You don't have permission to change “handin” on this server." For the source of a copy, which only has to be read: "to open “plan.docx” on this server." | Try again, Skip |
+| May not replace, on a server | "You don't have permission to replace “report.pdf” on this server." For several files in one folder: "to replace files in “handin” on this server." | Keep both, Skip |
 | Disk full | "Projects (P:) is full. This copy needs 12.4 GB more." | Show in Storage, Try again, Cancel copy |
 | Too large for the drive | "“win-build.vhdx” is too large for USB (E:). Files on FAT32 drives can be up to 4 GB." | Skip, Cancel copy |
 | Source gone | "“notes.txt” was moved or deleted." | Skip |
@@ -608,6 +610,8 @@ The rest of the operation goes on. Problems are collected in one list with "Try 
 "In use" is also the text when a file can't be *replaced* because somebody has it open, for which Windows gives the same code as for a missing permission: an administrator couldn't help. Bex's own previews are never the reason. They close the file, and show the new one afterwards. The same goes for deleting: what a server only marks as deleted because somebody has it open is not "Deleted", it is in use. And a preview that nobody scrolls lets its file go after three seconds, so that other people on a shared drive can save over it.
 
 What needs an administrator is asked once for all of it, with one prompt from Windows, and the text names the folder when that is what is protected: "You need administrator permission to change “tools”."
+
+On a network drive an administrator is never offered: the server decides, and becoming administrator on this PC changes nothing there. What a server refuses for the same reason is one question for all of it, like what needs an administrator. A folder that only takes files (one may add them, and not change or delete them again) takes files of any size from Bex, under their own names. What was half written there when a copy is stopped or the connection is lost is deleted by the server, because the person couldn't.
 
 ### Undo
 

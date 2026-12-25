@@ -239,6 +239,16 @@ last handle is closed, and says "in use", not "done", if somebody else still has
 can't ask, so a preview also closes its file by itself when nothing has been read for three seconds, and opens it again
 on the next read (`bex-preview`, `source/quiet.rs`: one thread that sleeps until then and ends). A new kind of source that keeps a file open has to register too.
 
+**A copy has its final name only when it is complete.** From 1 MB on it is written as `<name>.<random>.bex-partial`, and
+marked for deletion until the content is there, so that Windows or the server deletes it when Bex ends or the connection
+breaks. On a server the file then gets its name through the handle that `CopyFile2` wrote it by (`take_name` in
+`win/file_ops.rs`), and by path only if the server can't do that. The handle matters in a folder that takes files and
+lets nobody change them: whoever makes a file there may do everything with it until it is closed, and nothing afterwards.
+It can't be found out before, because Windows itself answers "in use" for a file on a server that this PC has open. On
+this PC's own disks the file is still closed and then renamed, and a folder that only takes files is found out before
+the first byte: the file is written under its own name there, marked in the same way. Files below 1 MB are written like
+that everywhere.
+
 COM threads are Bex's own and named: `bex-shell` for icons and names, `bex-shell-far` for icons of items on network
 drives, two `bex-thumbs` and two `bex-thumbs-far` in the same way, one `bex-menu` per context menu, one `bex-open` per
 file that is opened or whose properties are shown, one `bex-fileop-shell` per use of the Recycle Bin. A slow program that
