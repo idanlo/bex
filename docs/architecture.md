@@ -230,6 +230,12 @@ error, and the others are simple stand-ins; the first page of the crate says wha
 | `System` | Accent colour, light or dark, contrast theme, reduced motion, transparency, text size, caret, battery saver, and their change events. Light and dark reach the window through GPUI, which knows them before the first frame | 13 |
 | `Secrets` | Windows Credential Manager, for S3 keys | terminal-s3.md B3 |
 
+**A file that is only looked at gives way** (`bex_platform::give_way`). Even a handle that shares everything stops
+Windows from putting another file in its place and from renaming the folder around it, and the answer reads like a
+missing permission. Whoever keeps a file open to read more of it later, as the sources of a preview do, registers it.
+`FastOps::rename`, which also ends every copy, and the extraction ask all of them to close only when Windows has
+refused, and try again before one is opened anew. A new kind of source that keeps a file open has to register too.
+
 COM threads are Bex's own and named: `bex-shell` for icons and names, `bex-shell-far` for icons of items on network
 drives, two `bex-thumbs` and two `bex-thumbs-far` in the same way, one `bex-menu` per context menu, one `bex-open` per
 file that is opened or whose properties are shown, one `bex-fileop-shell` per use of the Recycle Bin. A slow program that

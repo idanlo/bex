@@ -1,8 +1,12 @@
 //! See [`crate::legacy`].
 
-use bex_core::{entry::Time, error::Result, path::LocalPath};
+use bex_core::{
+    entry::Time,
+    error::{Error, ErrorKind, Result},
+    path::LocalPath,
+};
 use windows::Win32::{
-    Foundation::{FILETIME, SYSTEMTIME},
+    Foundation::{ERROR_ALREADY_EXISTS, FILETIME, SYSTEMTIME},
     Globalization::GetOEMCP,
     Storage::FileSystem::*,
     System::Time::{
@@ -11,7 +15,7 @@ use windows::Win32::{
     },
 };
 
-use super::{error, pcwstr};
+use super::{error, file_ops::is_taken, pcwstr};
 use crate::legacy::LocalTime;
 
 pub fn local_to_utc(local: LocalTime) -> Option<Time> {
@@ -86,8 +90,15 @@ pub fn set_hidden(path: &LocalPath, hidden: bool) -> Result<()> {
 }
 
 pub fn move_new(from: &LocalPath, to: &LocalPath) -> Result<()> {
-    let (from, to) = (from.to_win32(), to.to_win32());
+    let (old, new) = (from.to_win32(), to.to_win32());
     // SAFETY: both paths end with a zero and live until the call returns. Without flags nothing is replaced, and a
     // target on another volume is refused.
-    unsafe { MoveFileExW(pcwstr(&from), pcwstr(&to), MOVE_FILE_FLAGS(0)) }.map_err(error)
+    unsafe { MoveFileExW(pcwstr(&old), pcwstr(&new), MOVE_FILE_FLAGS(0)) }.map_err(|e| match error(
+        e,
+    ) {
+        e if e.kind() == ErrorKind::AccessDenied && is_taken(from, to) => {
+            Error::from_windows(ERROR_ALREADY_EXISTS.0)
+        }
+        e => e,
+    })
 }

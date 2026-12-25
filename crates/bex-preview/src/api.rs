@@ -129,6 +129,11 @@ pub trait ByteSource: Send + Sync {
     /// for documents that are no longer shown. Blocks.
     fn release(&self) {}
 
+    /// Whether reading has failed because there is another version of the file by now. Loading it anew helps.
+    fn is_outdated(&self) -> bool {
+        false
+    }
+
     /// Bytes of the file that this keeps in memory, for the cache's accounting. Quick: it doesn't wait for a read that
     /// is going on.
     fn held_bytes(&self) -> usize {

@@ -9,9 +9,11 @@ use std::{
         Arc,
         atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
     },
+    time::Instant,
 };
 
 use bex_core::{Attrs, Backend, Backends, Entry, Location};
+use bex_platform::give_way::{GivesWay, register};
 use parking_lot::Mutex;
 
 use super::{FileSource, for_read, interrupted};
@@ -50,14 +52,17 @@ pub fn open(
         Location::Local(path) => Arc::new(FileSource::open_unasked(path.to_path_buf(), reach)?),
         // An archive has to unpack everything before the part that is asked for, so asking for parts again and again
         // would never end.
-        Location::Archive { .. } => Arc::new(SpoolSource {
-            backend,
-            at: at.clone(),
-            len: entry.size,
-            reach,
-            state: Mutex::default(),
-            held: AtomicUsize::new(0),
-        }),
+        Location::Archive { .. } => {
+            let kept = Arc::default();
+            register(&kept);
+            Arc::new(SpoolSource {
+                backend,
+                at: at.clone(),
+                len: entry.size,
+                reach,
+                kept,
+            })
+        }
         _ => Arc::new(BlockSource {
             id: Arc::new(identity(at, entry)),
             backend,
@@ -302,9 +307,38 @@ pub struct SpoolSource {
     at: Location,
     len: u64,
     reach: Reach,
+    kept: Arc<Spooled>,
+}
+
+#[derive(Default)]
+struct Spooled {
     state: Mutex<Spool>,
     /// Bytes in `state`, for whoever can't wait until a read is done.
     held: AtomicUsize,
+}
+
+impl Spooled {
+    fn release(&self, state: &mut Spool) -> bool {
+        let Some(reader) = state.reader.take() else {
+            return false;
+        };
+        // The archive is open through it. What was read stays; more starts from the beginning.
+        drop(reader);
+        if !state.ended {
+            state.bytes = Vec::new();
+            self.held.store(0, Relaxed);
+        }
+        true
+    }
+}
+
+impl GivesWay for Spooled {
+    /// Without a turn for opening it again: that can mean unpacking a lot, which no operation should wait for. The next
+    /// attempt of the operation has better luck.
+    fn give_way(&self, until: Instant) -> bool {
+        let state = self.state.try_lock_until(until);
+        state.is_some_and(|mut state| self.release(&mut state))
+    }
 }
 
 #[derive(Default)]
@@ -335,7 +369,7 @@ impl ByteSource for SpoolSource {
             let error = bex_core::Error::other("too far into a packed file for a preview");
             return Err(error.into());
         }
-        let mut state = self.state.lock();
+        let mut state = self.kept.state.lock();
         let Spool {
             reader,
             bytes,
@@ -359,12 +393,12 @@ impl ByteSource for SpoolSource {
                 other => other,
             };
             bytes.truncate(start + *read.as_ref().unwrap_or(&0));
-            self.held.store(bytes.capacity(), Relaxed);
+            self.kept.held.store(bytes.capacity(), Relaxed);
             *ended = read.map_err(for_read)? == 0;
         }
         if *ended && reader.take().is_some() {
             bytes.shrink_to_fit(); // it grew by doubling
-            self.held.store(bytes.capacity(), Relaxed);
+            self.kept.held.store(bytes.capacity(), Relaxed);
         }
         let from = (offset as usize).min(bytes.len());
         let count = (bytes.len() - from).min(buf.len());
@@ -377,19 +411,12 @@ impl ByteSource for SpoolSource {
     }
 
     fn release(&self) {
-        let mut state = self.state.lock();
-        if let Some(reader) = state.reader.take() {
-            // The archive is open through it. What was read stays; more starts from the beginning.
-            drop(reader);
-            if !state.ended {
-                state.bytes = Vec::new();
-                self.held.store(0, Relaxed);
-            }
-        }
+        let mut state = self.kept.state.lock();
+        self.kept.release(&mut state);
     }
 
     fn held_bytes(&self) -> usize {
-        self.held.load(Relaxed)
+        self.kept.held.load(Relaxed)
     }
 
     fn keeps_what_it_reads(&self) -> bool {

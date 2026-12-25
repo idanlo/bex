@@ -224,6 +224,7 @@ fn all_windows_share_the_closed_tabs(cx: &mut TestAppContext) {
 fn the_arrangement_is_a_setting(cx: &mut TestAppContext) {
     let settings = Settings {
         tab_position: bex_settings::TabPosition::Side,
+        preview_pane: false,
         ..Settings::default()
     };
     let state = State {
@@ -233,7 +234,7 @@ fn the_arrangement_is_a_setting(cx: &mut TestAppContext) {
     };
     let mut fixture = remembering(&["a"], settings, state, cx);
     let layout = fixture.cx.update(|_, cx| ShellLayout::get(cx));
-    assert!(layout.side_tabs);
+    assert!(layout.side_tabs && !layout.preview);
     assert_eq!(layout.nav_width, px(300.));
     assert_eq!(layout.preview_width, ShellLayout::default().preview_width);
 
