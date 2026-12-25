@@ -151,6 +151,7 @@ fn a_replaced_archive_is_read_again_when_its_tab_comes_back(cx: &mut TestAppCont
         f.act(|tab, window, cx| tab.set_active(active, window, cx));
     };
     switch(&mut f, false);
+    fs::write(real.path().join("november.zip"), other).expect("the other archive");
     f.disk.add_file(&file, other.to_vec());
     switch(&mut f, true);
     f.until("the new list is there", |tab| {
