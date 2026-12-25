@@ -84,7 +84,9 @@ other, and the preview then shows the new file.
   codec for them, "HEVC Video Extensions" or "AV1 Video Extension" from the Microsoft Store. Not every PC has them.
 - **Text, Markdown and code** with colours, also a log file of 143 MB.
 - **Web pages,** as a page. Scripts do not run and nothing is loaded from the network.
-- **Archives,** as a tree of what is inside.
+- **Archives,** as a tree of what is inside. On a network drive one click on a large `.tar.gz`, `.tar.xz`, `.tar.bz2` or
+  `.tar.zst` reads 16 MB at most: the preview shows the files found so far and says, for example, "More than 836 files".
+  Open or extract the archive to get everything in it.
 
 ![Quick Look over a folder: a slide titled Revenue with a bar chart of three quarters in three years, and a strip with small pictures of the first seven slides on its left.](docs/screenshots/quick-look.png)
 *Quick Look on a slide deck. Space opens it, Space closes it.*
@@ -346,6 +348,8 @@ These are only in the way:
 - **In Storage, with a filter on,** deleting a folder on a network drive asks twice.
 - **A file on a network drive that another program has open** can't be replaced until that program closes it. Bex says so
   and offers "Try again".
+- **The list of a large `.tar.gz`** (or `.tar.xz`, `.tar.bz2`, `.tar.zst`) in the preview pane can end early on a network
+  drive, also for one of a few megabytes if it takes longer than a second. It then says "More than … files".
 - **Replacing thousands of small files on a network drive** is slow: 15,000 took more than a minute in our test.
 - **Files cut in another program** turn pale in Bex a third of a second later than before. If that program hangs, they
   do not turn pale at all. Pasting works.
