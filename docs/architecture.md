@@ -234,10 +234,18 @@ error, and the others are simple stand-ins; the first page of the crate says wha
 Windows from putting another file in its place and from renaming the folder around it, and the answer reads like a
 missing permission. Whoever keeps a file open to read more of it later, as the sources of a preview do, registers it.
 `FastOps::rename`, which also ends every copy, and the extraction ask all of them to close only when Windows has
-refused, and try again before one is opened anew. `FastOps::delete` does so where a server would keep the name until the
-last handle is closed, and says "in use", not "done", if somebody else still has it open after a moment. Other people
-can't ask, so a preview also closes its file by itself when nothing has been read for three seconds, and opens it again
-on the next read (`bex-preview`, `source/quiet.rs`: one thread that sleeps until then and ends). A new kind of source that keeps a file open has to register too.
+refused, and try again before one is opened anew. `FastOps::delete` does the same.
+Other people can't ask, so a preview also closes its file by itself when nothing has been read for three seconds, and
+opens it again on the next read (`bex-preview`, `source/quiet.rs`: one thread that sleeps until then and ends). A new
+kind of source that keeps a file open has to register too.
+
+**In use means untouched.** On a server and on FAT, a delete is only a mark: it waits for the last handle, nobody can open
+the file meanwhile, and nobody can take the mark back once the handle that set it is closed. So `FastOps::delete`, and
+`delete_original` at the end of a move, first open a file there for themselves, sharing nothing. If anybody has it open,
+that is refused and nothing has happened: "in use". Folders are not refused like that, because everybody who looks at one
+has it open. NTFS and ReFS on this PC take the name away at once, so nothing changes there. What is marked all the same,
+by somebody else or while a program holds only its attributes, is an error with `Reason::BeingDeleted`, never one about a
+permission.
 
 COM threads are Bex's own and named: `bex-shell` for icons and names, `bex-shell-far` for icons of items on network
 drives, two `bex-thumbs` and two `bex-thumbs-far` in the same way, one `bex-menu` per context menu, one `bex-open` per

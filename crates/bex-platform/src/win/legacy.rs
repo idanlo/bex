@@ -15,7 +15,11 @@ use windows::Win32::{
     },
 };
 
-use super::{error, file_ops::is_taken, pcwstr};
+use super::{
+    error,
+    file_ops::{is_taken, why_refused},
+    pcwstr,
+};
 use crate::legacy::LocalTime;
 
 pub fn local_to_utc(local: LocalTime) -> Option<Time> {
@@ -99,6 +103,6 @@ pub fn move_new(from: &LocalPath, to: &LocalPath) -> Result<()> {
         e if e.kind() == ErrorKind::AccessDenied && is_taken(from, to) => {
             Error::from_windows(ERROR_ALREADY_EXISTS.0)
         }
-        e => e,
+        e => why_refused(e, from, to),
     })
 }

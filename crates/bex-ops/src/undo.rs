@@ -11,7 +11,7 @@ use std::{
 use bex_core::{
     backend::Backend,
     entry::{Entry, Kind},
-    error::{Error, ErrorKind, Result},
+    error::{Error, ErrorKind, Reason, Result},
     location::Location,
 };
 
@@ -103,6 +103,9 @@ impl Inner {
             ErrorKind::Changed => ProblemKind::Changed,
             ErrorKind::NotFound if self.has_its_disk(&at) => ProblemKind::Changed,
             ErrorKind::NotFound | ErrorKind::Offline => ProblemKind::ConnectionLost,
+            ErrorKind::AccessDenied if error.reason() == Some(Reason::BeingDeleted) => {
+                ProblemKind::BeingDeleted
+            }
             ErrorKind::AccessDenied => ProblemKind::NoPermission,
             ErrorKind::InUse => ProblemKind::InUse,
             _ => ProblemKind::Other,

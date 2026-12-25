@@ -48,6 +48,7 @@ pub enum ErrorKind {
 /// | Reason | Kind | Who finds out | Text in ux-spec.md |
 /// | --- | --- | --- | --- |
 /// | [`ReadOnly`](Self::ReadOnly) | `AccessDenied` | backends | 13, "Read-only": "Change it anyway" |
+/// | [`BeingDeleted`](Self::BeingDeleted) | `AccessDenied` | Windows, only from its inner code | 13, "Being deleted" |
 /// | [`WriteProtected`](Self::WriteProtected) | `AccessDenied` | Windows, 19 | none yet: "No permission" would offer what can't help |
 /// | [`NeedsAdmin`](Self::NeedsAdmin) | `AccessDenied` | Windows, 740 and 1314 | 13, "No permission" |
 /// | [`TooLarge`](Self::TooLarge) | `NoSpace` | Windows, 223 | 13, "Too large for the drive" |
@@ -71,6 +72,9 @@ pub enum ErrorKind {
 pub enum Reason {
     /// The item is marked read-only. [`Backend::set_meta`](crate::backend::Backend::set_meta) can change that.
     ReadOnly,
+    /// It is deleted already, and goes when the last who has it open closes it. Nobody can open it until then, and no
+    /// administrator can change that.
+    BeingDeleted,
     /// The whole disk is: a switch on the card, or a disc.
     WriteProtected,
     /// It would work as an administrator.
@@ -114,6 +118,7 @@ impl Reason {
     pub fn kind(self) -> ErrorKind {
         match self {
             Self::ReadOnly
+            | Self::BeingDeleted
             | Self::WriteProtected
             | Self::NeedsAdmin
             | Self::Locked
