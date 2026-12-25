@@ -593,7 +593,7 @@ Windows repeats a held key about every 33 ms at most. These are starting values 
 | Full tier, `Instant` or `Fast` (under 30 ms) | At once if the previous change was over 200 ms ago. Otherwise after 60 ms of rest |
 | Full tier, `Slow` (30-500 ms) | Same as `Fast`, but only one at a time |
 | `Heavy`: cold WebView2, handlers, whole S3 objects, folder sizes | After 250 ms of rest |
-| Previous preview | Stays up to 100 ms, then header with icon and skeleton. Never blank, never a spinner before 400 ms |
+| Previous preview | Stays up to 100 ms, then header with icon and skeleton. Never blank, never a spinner before 400 ms. A photo that was left while it was decoded may still finish and be shown while the key is held (ux-spec, section 11): cancelling each at 33 ms left the pane blank for 1.3 to 1.9 s of 1.9 s with 48-megapixel photos |
 | Neighbours | After 120 ms of rest: two ahead in the direction of travel, one behind. Local files, `Fast` or `Slow` only, not on battery saver |
 | Pane resized | Stretch at once, decode again after 120 ms |
 

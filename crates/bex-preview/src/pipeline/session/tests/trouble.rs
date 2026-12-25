@@ -480,6 +480,10 @@ impl Provider for Moody {
             n if n % 13 == 4 => return Err(Fail::Damaged),
             _ => {}
         }
+        if req.name.ends_with(".pdf") {
+            emit(Content::Pages(Arc::new(MoodyBook(n))));
+            return Ok(());
+        }
         let side = |px: u16| u32::from(px).min(120);
         emit(Content::Image(tagged(
             n,
@@ -492,6 +496,32 @@ impl Provider for Moody {
     fn facts(&self, req: &Request) -> Result<Vec<Fact>, Fail> {
         work(300);
         Ok(vec![("Name".into(), req.name.clone())])
+    }
+}
+
+/// Its pages say which file they are of, and some can't be drawn.
+struct MoodyBook(u32);
+
+impl PagedDoc for MoodyBook {
+    fn page_count(&self) -> usize {
+        3
+    }
+    fn page_size(&self, _: usize) -> (f32, f32) {
+        (100.0, 100.0)
+    }
+    fn render(&self, page: usize, px: (u16, u16), cancel: &Cancel) -> Result<Bitmap, Fail> {
+        work(u64::from(self.0 % 9) * 1000);
+        cancel.check()?;
+        if page == 2 {
+            return Err(Fail::Damaged);
+        }
+        Ok(tagged(self.0, px.0.into(), px.1.into()))
+    }
+    fn text(&self, _: usize, _: &Cancel) -> Result<String, Fail> {
+        Ok(String::new())
+    }
+    fn byte_len(&self) -> usize {
+        100
     }
 }
 
@@ -545,7 +575,12 @@ fn all_at_once() {
     let folder = tempfile::tempdir().unwrap();
     let files: Vec<Item> = (0..200u32)
         .map(|n| {
-            let name = format!("{n}.{}", if n % 4 == 0 { "jpg" } else { "bak" });
+            let kind = match n % 4 {
+                0 => "jpg",
+                1 if n % 3 == 0 => "pdf",
+                _ => "bak",
+            };
+            let name = format!("{n}.{kind}");
             let path = folder.path().join(&name);
             fs::write(&path, [1, 2, 3]).unwrap();
             Item {
@@ -607,6 +642,7 @@ fn all_at_once() {
         let picture = match view.preview {
             Some(Preview::Picture(picture)) => Some(&picture.image),
             Some(Preview::Card(card)) => card.picture.as_ref().map(|p| &p.image),
+            Some(Preview::Pages(pages)) => pages.page(0).map(|p| &p.image),
             _ => None,
         };
         let name = item.entry.name.display().to_string();
@@ -667,6 +703,7 @@ fn all_at_once() {
                 continue;
             }
             session.poll();
+            session.show_pages(0..1, (90, 90));
             for picture in session.take_dropped() {
                 *dropped.entry(picture.id).or_default() += 1;
             }
@@ -697,5 +734,5 @@ fn all_at_once() {
         }
     }
     assert!(dropped.values().all(|times| *times == 1));
-    assert!(session.late.is_empty());
+    assert!(session.late.is_empty() && session.passed.is_empty());
 }

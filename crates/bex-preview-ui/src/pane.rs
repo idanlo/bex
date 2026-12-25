@@ -1,6 +1,6 @@
 //! The preview pane: name, content, and what the list does not say about the file.
 
-use bex_core::Entry;
+use bex_core::{Entry, Location};
 use bex_preview::pipeline::State;
 use bex_ui::{
     ActiveTheme as _, ControlExt as _, IconButton, IconName, Label, Shorten, Theme,
@@ -34,7 +34,7 @@ pub(crate) struct PreviewPane {
     focus: FocusHandle,
     /// What is below the content, and the kind of that content. Until something of the next file is there both stay, so that
     /// the pane does not change its shape twice for every step through the list.
-    last: (Kind, Vec<Row>),
+    last: (Kind, Vec<Row>, Option<Location>),
     _follow: [Subscription; 4],
 }
 
@@ -57,7 +57,7 @@ impl PreviewPane {
             previews,
             stage,
             focus,
-            last: (Kind::Nothing, Vec::new()),
+            last: (Kind::Nothing, Vec::new(), None),
             _follow: follow,
         };
         this.look(window, cx);
@@ -258,15 +258,20 @@ impl Render for PreviewPane {
         let nothing = matches!(previews.subject(), Subject::Nothing);
         let several = matches!(previews.subject(), Subject::Several(_));
         let one = !nothing && !several;
-        match previews.view().state {
-            // The picture is still the one before, and so are its facts: both go together.
-            State::Previous if one => rows.clone_from(&self.last.1),
-            State::Waiting | State::Slow if one => {
+        let view = previews.view();
+        let shown = view.preview_of.map(|item| &item.location);
+        match view.state {
+            // The picture is still the one before, and so are its facts: both go together. A photo that was only passed
+            // comes without.
+            State::Previous if one && shown == self.last.2.as_ref() => {
+                rows.clone_from(&self.last.1);
+            }
+            State::Previous | State::Waiting | State::Slow if one => {
                 kind = self.last.0;
                 let names = self.last.1.iter().map(|(name, _)| name.clone());
                 rows = names.map(|name| (name, SharedString::default())).collect();
             }
-            _ => self.last = (kind, rows.clone()),
+            _ => self.last = (kind, rows.clone(), shown.cloned()),
         }
         let framed = kind.is_framed();
         let previews = self.previews.read(cx);

@@ -63,6 +63,7 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
     let (mut own, mut blank, mut oldest) = (0, 0, Duration::ZERO);
     let (mut shows, mut polls) = (Vec::with_capacity(count), Vec::new());
     let mut ready = Vec::new();
+    let mut worst = Slowest::default();
     let start = Instant::now();
     let mut shown = start;
     let mut was_ready = false;
@@ -82,11 +83,7 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
             let left = due.saturating_duration_since(Instant::now());
             match woken.recv_timeout(left) {
                 Ok(()) => {
-                    let now = Instant::now();
-                    session.poll();
-                    drop(session.take_dropped());
-                    look_lines(&mut session, px);
-                    polls.push(now.elapsed());
+                    polls.push(worst.poll(at, &mut session, px));
                     look(&session, shown, &mut was_ready);
                 }
                 Err(RecvTimeoutError::Timeout) => break,
@@ -111,10 +108,7 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
     // The key is let go.
     while !was_ready && shown.elapsed() < Duration::from_secs(30) {
         if woken.recv_timeout(Duration::from_millis(100)).is_ok() {
-            let now = Instant::now();
-            session.poll();
-            look_lines(&mut session, px);
-            polls.push(now.elapsed());
+            polls.push(worst.poll(count, &mut session, px));
         }
         look(&session, shown, &mut was_ready);
     }
@@ -165,6 +159,14 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
             took.last().map_or(0.0, |t| ms(*t))
         )?;
     }
+    writeln!(
+        out,
+        "longest poll: at item {}, {:.2} ms taking in, {:.2} ms freeing pictures, {:.2} ms asking for what is visible",
+        worst.at,
+        ms(worst.parts[0]),
+        ms(worst.parts[1]),
+        ms(worst.parts[2])
+    )?;
     writeln!(out, "{counters:#?}")?;
     writeln!(out, "stored: {} bytes", session.stored_bytes())?;
     writeln!(out, "memory: {}, {}", memory(), private())?;
@@ -193,6 +195,36 @@ fn private() -> String {
     bex_platform::process::memory().map_or("-".into(), |m| {
         format!("private {:.1} MB", m.committed as f64 / f64::from(1 << 20))
     })
+}
+
+/// What the longest call of the main thread was made of.
+#[derive(Default)]
+struct Slowest {
+    at: usize,
+    parts: [Duration; 3],
+}
+
+impl Slowest {
+    /// What a window does when it is woken.
+    fn poll(
+        &mut self,
+        at: usize,
+        session: &mut Session<std::sync::Arc<Bitmap>>,
+        px: (u16, u16),
+    ) -> Duration {
+        let start = Instant::now();
+        session.poll();
+        let taken = start.elapsed();
+        drop(session.take_dropped());
+        let freed = start.elapsed();
+        look_lines(session, px);
+        let all = start.elapsed();
+        if all > self.parts.iter().sum() {
+            let parts = [taken, freed - taken, all - freed];
+            *self = Self { at, parts };
+        }
+        all
+    }
 }
 
 /// Asks for what a pane would show of a document.

@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use bex_preview::{Cancel, PagedDoc, api::fit};
+use bex_preview::{Cancel, PagedDoc, api::fit, pipeline::Preview};
 use bex_ui::{ActiveTheme as _, ControlExt as _, Scrollbar, TypeExt as _, metrics};
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Corners, IntoElement, ParentElement as _,
@@ -114,6 +114,11 @@ pub(super) fn render(
 
 /// Draws the ones that are missing, one after the other and never on this thread.
 fn draw(stage: &mut Stage, doc: Arc<dyn PagedDoc>, scale: f32, cx: &mut Context<Stage>) {
+    // The document is not open again yet, and pages that can't be drawn now would stay empty.
+    let view = stage.previews.read(cx).view();
+    if matches!(view.preview, Some(Preview::Pages(pages)) if pages.is_remembered()) {
+        return;
+    }
     let strip = &mut stage.pages.strip;
     if strip.drawing.is_some() || strip.next().is_none() {
         return;

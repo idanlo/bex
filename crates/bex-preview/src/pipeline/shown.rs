@@ -9,7 +9,7 @@ use std::{
 
 use super::load::Task;
 use crate::{
-    api::{Bitmap, Content, Fact, FileKind, Identity, PagedDoc},
+    api::{Bitmap, Cancel, Content, Fact, Fail, FileKind, Identity, PagedDoc},
     model::{Block, InfoCard, TableDoc, TextDoc, TreeDoc, WebDoc},
 };
 
@@ -62,6 +62,38 @@ pub struct Pages<P> {
     pub(super) finished: HashSet<usize>,
     /// Stands for the first page until that is drawn.
     pub(super) cover: Option<Picture<P>>,
+    /// `cover` is from the last time that the document was open.
+    pub(super) cover_is_kept: bool,
+    /// The document is closed, and this is what was kept of it: what kind it is, `cover`, and the sizes of its pages.
+    pub(super) remembered: Option<FileKind>,
+}
+
+/// More pages than this are not remembered: 80 KB.
+const MOST_PAGES: usize = 10_000;
+
+/// The sizes of the pages of a document that is closed, so that it is laid out as it was. Nothing can be drawn from it.
+struct Remembered(Box<[(f32, f32)]>);
+
+impl PagedDoc for Remembered {
+    fn page_count(&self) -> usize {
+        self.0.len()
+    }
+
+    fn page_size(&self, page: usize) -> (f32, f32) {
+        self.0.get(page).copied().unwrap_or((595.0, 842.0))
+    }
+
+    fn render(&self, _: usize, _: (u16, u16), _: &Cancel) -> Result<Bitmap, Fail> {
+        Err(Fail::Unsupported)
+    }
+
+    fn text(&self, _: usize, _: &Cancel) -> Result<String, Fail> {
+        Err(Fail::Unsupported)
+    }
+
+    fn byte_len(&self) -> usize {
+        size_of_val(&*self.0)
+    }
 }
 
 pub(super) struct Drawn<P> {
@@ -98,7 +130,37 @@ impl<P> Pages<P> {
             failed: HashSet::new(),
             finished: HashSet::new(),
             cover: None,
+            cover_is_kept: false,
+            remembered: None,
         }
+    }
+
+    /// Whether only the first page is there, from the last time, while the document is opened again. Nothing else can be
+    /// drawn until then.
+    pub fn is_remembered(&self) -> bool {
+        self.remembered.is_some()
+    }
+
+    /// The picture of the first page, taken out.
+    pub(super) fn take_first(&mut self) -> Option<Picture<P>> {
+        let drawn = self.drawn.remove(&0).map(|drawn| drawn.picture);
+        drawn.or_else(|| self.cover.take())
+    }
+
+    /// What is worth keeping of a document that is about to be closed: how its first page looks. The picture is taken
+    /// out of this one.
+    pub(super) fn remember(&mut self, kind: FileKind) -> Option<Self> {
+        let count = self.doc.page_count();
+        if !(1..=MOST_PAGES).contains(&count) {
+            return None;
+        }
+        let first = self.take_first()?;
+        let sizes = (0..count).map(|page| self.doc.page_size(page)).collect();
+        Some(Self {
+            cover: Some(first),
+            remembered: Some(kind),
+            ..Self::new(Arc::new(Remembered(sizes)))
+        })
     }
 
     /// The picture of a page, if it has been drawn. It may be for another size: stretch it.
@@ -110,6 +172,18 @@ impl<P> Pages<P> {
     /// Whether this page can't be drawn. Others may still be fine.
     pub fn is_broken(&self, page: usize) -> bool {
         self.failed.contains(&page)
+    }
+
+    /// A page can't be drawn. What was kept of the first one from the last time doesn't stay behind the words that say so:
+    /// it may be of another file.
+    pub(super) fn fail(&mut self, page: usize, dropped: &mut Vec<P>) {
+        self.failed.insert(page);
+        if page == 0
+            && self.cover_is_kept
+            && let Some(cover) = self.cover.take()
+        {
+            cover.let_go(dropped);
+        }
     }
 
     /// Adds a page, and drops the ones farthest from what is visible when there are too many.
@@ -146,7 +220,19 @@ impl<P> Pages<P> {
     }
 
     fn bytes(&self) -> usize {
-        self.drawn.values().map(|d| d.picture.bytes()).sum()
+        let cover = self.cover.as_ref().map_or(0, Picture::bytes);
+        let drawn = self.drawn.values().map(|d| d.picture.bytes());
+        cover + drawn.sum::<usize>()
+    }
+
+    fn let_go(self, dropped: &mut Vec<P>) -> Arc<dyn PagedDoc> {
+        for (_, drawn) in self.drawn {
+            drawn.picture.let_go(dropped);
+        }
+        if let Some(cover) = self.cover {
+            cover.let_go(dropped);
+        }
+        self.doc
     }
 }
 
@@ -204,15 +290,7 @@ impl<P> Preview<P> {
                 }
                 None
             }
-            Self::Pages(pages) => {
-                for (_, drawn) in pages.drawn {
-                    drawn.picture.let_go(dropped);
-                }
-                if let Some(cover) = pages.cover {
-                    cover.let_go(dropped);
-                }
-                Some(Box::new(pages.doc))
-            }
+            Self::Pages(pages) => Some(Box::new(pages.let_go(dropped))),
             Self::Text(doc) => Some(Box::new(doc)),
             Self::Table(doc) => Some(Box::new(doc)),
             Self::Tree(doc) => Some(Box::new(doc)),
@@ -251,9 +329,17 @@ impl<P> Kept<P> {
     }
 }
 
-/// Finished previews, the least recently used dropped first, counted in bytes. Used on one thread only.
+/// What was on screen of a document that is closed: its first page, and the facts.
+pub(super) struct Cover<P> {
+    pub pages: Pages<P>,
+    pub facts: Vec<Fact>,
+}
+
+/// Finished previews and covers, the least recently used dropped first, counted in bytes together. Used on one thread
+/// only.
 pub(super) struct Store<P> {
     kept: HashMap<Slot, (Kept<P>, usize, u64)>,
+    covers: HashMap<Slot, (Cover<P>, usize, u64)>,
     bytes: usize,
     tick: u64,
 }
@@ -262,6 +348,7 @@ impl<P> Default for Store<P> {
     fn default() -> Self {
         Self {
             kept: HashMap::new(),
+            covers: HashMap::new(),
             bytes: 0,
             tick: 0,
         }
@@ -270,7 +357,14 @@ impl<P> Default for Store<P> {
 
 impl<P> Store<P> {
     /// Keeps a preview, and returns what has to go for it: possibly itself.
-    pub fn put(&mut self, slot: Slot, new: Kept<P>, limit: usize, most: usize) -> Vec<Kept<P>> {
+    pub fn put(
+        &mut self,
+        slot: Slot,
+        new: Kept<P>,
+        limit: usize,
+        most: usize,
+        dropped: &mut Vec<P>,
+    ) -> Vec<Kept<P>> {
         let bytes = new.bytes();
         if bytes > limit / 3 {
             return vec![new];
@@ -282,8 +376,53 @@ impl<P> Store<P> {
             self.bytes -= bytes;
             gone.push(old);
         }
-        gone.extend(self.shrink(limit, most));
+        gone.extend(self.shrink(limit, most, dropped));
         gone
+    }
+
+    /// Keeps the first page of a document, and returns what has to go for it.
+    pub fn put_cover(
+        &mut self,
+        slot: Slot,
+        new: Cover<P>,
+        limit: usize,
+        most: usize,
+        dropped: &mut Vec<P>,
+    ) -> Vec<Kept<P>> {
+        let bytes = ENTRY + new.pages.doc.byte_len() + new.pages.bytes();
+        if bytes > limit / 3 {
+            new.pages.let_go(dropped);
+            return Vec::new();
+        }
+        self.tick += 1;
+        self.bytes += bytes;
+        if let Some((old, bytes, _)) = self.covers.insert(slot, (new, bytes, self.tick)) {
+            self.bytes -= bytes;
+            old.pages.let_go(dropped);
+        }
+        self.shrink(limit, most, dropped)
+    }
+
+    pub fn has_cover(&self, slot: &Slot) -> bool {
+        self.covers.contains_key(slot)
+    }
+
+    /// Takes a cover out, to be shown.
+    pub fn take_cover(&mut self, slot: &Slot) -> Option<Cover<P>> {
+        let (cover, bytes, _) = self.covers.remove(slot)?;
+        self.bytes -= bytes;
+        Some(cover)
+    }
+
+    /// Drops the covers of what this file was before it changed.
+    pub fn forget_older(&mut self, now: &Identity, dropped: &mut Vec<P>) {
+        let older = |slot: &&Slot| slot.id.location == now.location && slot.id != *now;
+        let older: Vec<Slot> = self.covers.keys().filter(older).cloned().collect();
+        for slot in older {
+            if let Some(cover) = self.take_cover(&slot) {
+                cover.pages.let_go(dropped);
+            }
+        }
     }
 
     /// Takes a preview out, to be shown.
@@ -298,13 +437,25 @@ impl<P> Store<P> {
     }
 
     /// Drops the oldest until no more than `limit` bytes and `most` previews are left.
-    pub fn shrink(&mut self, limit: usize, most: usize) -> Vec<Kept<P>> {
+    pub fn shrink(&mut self, limit: usize, most: usize, dropped: &mut Vec<P>) -> Vec<Kept<P>> {
         let mut gone = Vec::new();
-        while self.bytes > limit || self.kept.len() > most {
-            let Some(oldest) = self.oldest(|_| true) else {
-                break;
-            };
-            gone.extend(self.take(&oldest));
+        while self.bytes > limit || self.kept.len() + self.covers.len() > most {
+            let covers = self.covers.iter().map(|(slot, (.., used))| (*used, slot));
+            let cover = covers.min_by_key(|(used, _)| *used);
+            let kept = self.oldest(|_| true);
+            let used = |slot: &Slot| self.kept.get(slot).map_or(u64::MAX, |(.., used)| *used);
+            match (kept, cover) {
+                (Some(kept), cover) if cover.is_none_or(|(than, _)| used(&kept) < than) => {
+                    gone.extend(self.take(&kept));
+                }
+                (_, Some((_, cover))) => {
+                    let cover = cover.clone();
+                    if let Some(cover) = self.take_cover(&cover) {
+                        cover.pages.let_go(dropped);
+                    }
+                }
+                _ => break,
+            }
         }
         gone
     }
