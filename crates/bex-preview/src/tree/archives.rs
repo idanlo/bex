@@ -114,10 +114,7 @@ impl Provider for Archives {
                     }
                     _ => req.source.clone(),
                 };
-                let mut reader = WindowReader::new(source, req.cancel.clone());
-                if req.source.reach() != Reach::Local {
-                    reader = reader.without_gaps();
-                }
+                let reader = WindowReader::new(source, req.cancel.clone()).without_gaps();
                 let mut archive = tar::Archive::new(reader);
                 let entries = archive.entries_with_seek()?;
                 tar(entries, req, emit, &|| enough.load(Relaxed) == u64::MAX)

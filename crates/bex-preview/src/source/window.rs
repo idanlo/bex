@@ -66,8 +66,9 @@ impl WindowReader {
         }
     }
 
-    /// The same for a source that has its own way to read from one header to the next, and tells by the places it is asked
-    /// for how far apart they are: nothing that is skipped is read along.
+    /// The same for somebody who only wants headers and skips what is between them: nothing of that is read along. Of a
+    /// large tar it would be nearly all, and on a share there is an own way to read from one header to the next, which
+    /// tells by the places that are asked for how far apart they are.
     pub fn without_gaps(self) -> Self {
         Self { gap: 0, ..self }
     }

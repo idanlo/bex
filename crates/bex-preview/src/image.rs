@@ -8,7 +8,9 @@ mod exif;
 mod raster;
 mod svg;
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
+
+use parking_lot::Mutex;
 
 pub use svg::Vectors;
 
@@ -35,6 +37,8 @@ pub struct Pictures;
 /// A decoded picture.
 pub(crate) struct Decoded {
     pub bitmap: Bitmap,
+    /// What [`header`] says, if the decoder came by it.
+    pub header: Option<Header>,
 }
 
 /// What a picture's header says.
@@ -128,6 +132,22 @@ fn header(source: &Arc<dyn ByteSource>, kind: FileKind, cancel: &Cancel) -> Resu
         other => return other,
     }
     raster::header(source, kind, cancel)
+}
+
+/// The header of the file that was decoded last. The facts about a picture are asked for right after it was decoded, and to
+/// find its header Windows goes through all of some files again: the 47 MB of a PNG, every frame of a GIF.
+static LAST: Mutex<Option<(Weak<dyn ByteSource>, Header)>> = Mutex::new(None);
+
+fn remember(source: &Arc<dyn ByteSource>, header: Header) {
+    *LAST.lock() = Some((Arc::downgrade(source), header));
+}
+
+/// The header of this very file as it was opened, if it is the one that was decoded last.
+fn remembered(source: &Arc<dyn ByteSource>) -> Option<Header> {
+    let last = LAST.lock();
+    let (of, header) = last.as_ref()?;
+    // As long as there is a weak one, no other source gets its place in memory.
+    std::ptr::addr_eq(of.as_ptr(), Arc::as_ptr(source)).then_some(*header)
 }
 
 /// What to install when Windows has no codec for a kind, as the Store calls it.
@@ -268,13 +288,19 @@ impl Provider for Pictures {
         }
         if req.kind == FileKind::Tiff && req.key.part == 0 {
             let header = header(&req.source, req.kind, &req.cancel)?;
+            remember(&req.source, header);
             if header.frames > 1 {
                 emit(Content::Pages(Arc::new(PictureBook::open(req, header)?)));
                 return Ok(());
             }
         }
         match decode(&req.source, req.kind, req.key.part, px(req), &req.cancel) {
-            Ok(picture) => emit(Content::Image(picture.bitmap)),
+            Ok(picture) => {
+                if let Some(header) = picture.header.filter(|_| req.key.part == 0) {
+                    remember(&req.source, header);
+                }
+                emit(Content::Image(picture.bitmap));
+            }
             Err(Fail::Unsupported) => {
                 let missing = codec(req.kind).filter(|_| !codec_works(req.kind));
                 let codec = missing.ok_or(Fail::Damaged)?;
@@ -290,7 +316,10 @@ impl Provider for Pictures {
     }
 
     fn facts(&self, req: &Request) -> Result<Vec<Fact>, Fail> {
-        let header = header(&req.source, req.kind, &req.cancel)?;
+        let header = match remembered(&req.source) {
+            Some(header) => header,
+            None => header(&req.source, req.kind, &req.cancel)?,
+        };
         let mut facts: Vec<Fact> = Vec::new();
         let mut fact = |label: &str, value: String| facts.push((label.into(), value.into()));
         fact(
@@ -385,6 +414,22 @@ mod tests {
         assert_eq!(fit((0, 0), (0, 0)), (1, 1));
         let (w, h) = fit((60_000, 60_000), (65_535, 65_535));
         assert!(u64::from(w) * u64::from(h) <= MOST_OUTPUT + 20_000);
+    }
+
+    #[test]
+    fn a_header_is_remembered_for_its_own_file_only() {
+        let open = || -> Arc<dyn ByteSource> { Arc::new(crate::source::MemSource::new(&b"a"[..])) };
+        let header = Header {
+            size: (3, 2),
+            frames: 7,
+        };
+        let (one, other) = (open(), open());
+        remember(&one, header);
+        assert_eq!(remembered(&other), None);
+        // Other tests may have remembered theirs meanwhile, but never as this one's.
+        assert!(remembered(&one).is_none_or(|found| found == header));
+        drop(one);
+        assert_eq!(remembered(&open()), None);
     }
 
     #[test]
