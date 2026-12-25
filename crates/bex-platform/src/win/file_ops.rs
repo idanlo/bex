@@ -1601,16 +1601,21 @@ mod tests {
         }
     }
 
-    const ONLY_TAKES: &str = "RX,WD,AD,WEA,WA";
+    /// For the folder and what is in it, and for files only.
+    const ONLY_TAKES: [&str; 2] = ["(OI)(CI)(RX,WD,AD,WEA,WA)", "(OI)(IO)(RX)"];
     /// The least with which something can be put into a folder. Not even the handle that made a file may rename it.
-    const BARELY_TAKES: &str = "X,WD,AD";
+    const BARELY_TAKES: [&str; 2] = ["(CI)(X,WD,AD)", "(OI)(IO)(W)"];
 
     /// `there` is another path of `t`.
-    fn only_takes(t: &Temp, there: &LocalPath, rights: &str) {
+    fn only_takes(t: &Temp, there: &LocalPath, rights: [&str; 2]) {
         const SIZE: usize = 3 << 20;
         let from = t.at("a.bin");
         fs::write(from.to_path_buf(), vec![7; SIZE]).unwrap();
-        fs::write(t.at("a.bin:more").to_path_buf(), vec![8; SIZE]).unwrap();
+        // A server takes no other streams with so few rights, whoever copies.
+        let has_streams = rights == ONLY_TAKES;
+        if has_streams {
+            fs::write(t.at("a.bin:more").to_path_buf(), vec![8; SIZE]).unwrap();
+        }
         let folder = t.at("box");
         fs::create_dir(folder.to_path_buf()).unwrap();
         let user = std::env::var("USERNAME").unwrap();
@@ -1622,11 +1627,8 @@ mod tests {
                 .unwrap();
             assert!(done.status.success(), "{done:?}");
         };
-        icacls(&[
-            "/inheritance:r",
-            "/grant",
-            &format!("{user}:(OI)(CI)({rights})"),
-        ]);
+        let [all, files] = rights.map(|rights| format!("{user}:{rights}"));
+        icacls(&["/inheritance:r", "/grant", &all, "/grant", &files]);
         let into = |name: &str| there.join("box").unwrap().join(name).unwrap();
         let there_now = || -> Vec<_> {
             if rights == BARELY_TAKES {
@@ -1638,7 +1640,7 @@ mod tests {
                 .collect();
             names.sort();
             if rights == BARELY_TAKES {
-                icacls(&["/grant:r", &format!("{user}:(OI)(CI)({rights})")]);
+                icacls(&["/grant:r", &all, "/grant", &files]);
             }
             names
         };
@@ -1650,7 +1652,7 @@ mod tests {
         let after_copies = there_now();
         // Stopped within the content, and after it.
         let stopped =
-            [SIZE as u64 / 2, SIZE as u64 + 1].map(|at| {
+            [SIZE as u64 / 2, SIZE as u64 + u64::from(has_streams)].map(|at| {
                 WindowsFileOps.copy(&from, &into("d.bin"), false, &JobCtl::new(), &mut |done| {
                     match done >= at {
                         true => ControlFlow::Break(()),
@@ -1669,9 +1671,9 @@ mod tests {
         };
         let written = [write("e.bin", true), write("f.bin", false)];
         let at_the_end = there_now();
+        icacls(&["/reset", "/T"]);
         let streams = [r"box\b.bin", r"box\b.bin:more"]
             .map(|name| fs::read(t.at(name).to_path_buf()).map(|content| content.len()));
-        icacls(&["/reset", "/T"]);
 
         copied.unwrap();
         assert_eq!(again.unwrap_err().kind(), ErrorKind::AlreadyExists);
@@ -1686,14 +1688,16 @@ mod tests {
         assert_eq!(after_stops, ["b.bin", "c.bin"]);
         let [written, dropped] = written;
         dropped.unwrap();
-        if rights == ONLY_TAKES {
-            written.unwrap();
-            assert_eq!(at_the_end, ["b.bin", "c.bin", "e.bin"]);
-        } else {
-            assert_eq!(written.unwrap_err().kind(), ErrorKind::AccessDenied);
-            assert_eq!(at_the_end, ["b.bin", "c.bin"]);
+        match written {
+            Ok(()) => assert_eq!(at_the_end, ["b.bin", "c.bin", "e.bin"]),
+            Err(e) => {
+                assert_eq!((rights, e.kind()), (BARELY_TAKES, ErrorKind::AccessDenied));
+                assert_eq!(at_the_end, ["b.bin", "c.bin"]);
+            }
         }
-        assert_eq!(streams.map(Result::unwrap), [SIZE; 2]);
+        let [content, more] = streams;
+        assert_eq!(content.unwrap(), SIZE);
+        assert_eq!(more.ok(), has_streams.then_some(SIZE));
     }
 
     /// In any other folder on a share the content doesn't stand under the final name before it is complete, and what is
