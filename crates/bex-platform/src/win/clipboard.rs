@@ -66,7 +66,7 @@ use super::{
 use crate::{
     Changed, Clipboard, DropEffects, FileIntent, FilesOnClipboard, Owner, Pasted, Registration,
     Reply, hdrop,
-    pasted::{Form, MOST_CONTENT, best_form, pasted, text_of},
+    pasted::{Form, best_form, pasted, text_of},
     settled::{self, Look},
 };
 
@@ -87,6 +87,9 @@ const WAIT_LONGER: Duration = Duration::from_millis(1000);
 /// For what a new file is made of. Windows' clipboard history has the clipboard open for as long as the program it is
 /// from takes to hand it over, and then the person's Ctrl+V has to wait for both.
 const WAIT_FOR_CONTENT: Duration = Duration::from_secs(10);
+/// The most that is made a file of. A picture of three 5K screens has 177 MB before it is packed, and it is in memory
+/// twice for a moment.
+const MOST_CONTENT: usize = 256 << 20;
 /// How long a program may take to show that it is not busy, in milliseconds.
 const ANSWERS_WITHIN: u32 = 50;
 
@@ -587,6 +590,8 @@ impl Clipboard for WindowsClipboard {
                     open.get_up_to(number_of(form), MOST_CONTENT)
                 })
             });
+            // Windows keeps what it handed out, as large as it is, in this process until the clipboard is opened again.
+            drop(Open::new(Owner::NONE, WAIT));
             // The clipboard is closed again: packing a picture takes a moment.
             reply(best.and_then(|best| best.map(pasted).transpose()));
         });

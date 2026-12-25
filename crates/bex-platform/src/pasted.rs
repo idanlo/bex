@@ -6,14 +6,6 @@ use bex_core::error::{Error, Result};
 
 use crate::Pasted;
 
-/// The most that is made a file of. A picture of three 5K screens has 177 MB before it is packed, and it is in memory
-/// twice for a moment.
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only Windows has other programs' content")
-)]
-pub(crate) const MOST_CONTENT: usize = 256 << 20;
-
 /// The forms of content that a new file is made of, the best one first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Form {
