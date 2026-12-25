@@ -392,6 +392,11 @@ impl<P: Clone> Session<P> {
         let Some(Preview::Pages(shown)) = self.shown() else {
             return;
         };
+        // The document from before a reload, while the new one is on its way. What was drawn stays. A page that comes, or
+        // fails, only now would count as one of the new document.
+        if self.current.as_ref().is_some_and(|c| c.tier.is_none()) {
+            return;
+        }
         let count = shown.doc.page_count();
         let around = [Some(pages.end), pages.start.checked_sub(1)];
         let missing = |page: &usize| {
@@ -968,6 +973,14 @@ impl<P: Clone> Session<P> {
                     px,
                 });
                 let is_current = self.is_current(number);
+                // It is not the page that is at fault. The document is loaded again, and until then nothing is said.
+                if is_current
+                    && drawn.is_err()
+                    && self.current.as_ref().is_some_and(|c| is_outdated(&c.task))
+                {
+                    self.load_anew(now);
+                    return false;
+                }
                 let mut dropped = std::mem::take(&mut self.dropped);
                 let pages = self.of(number).and_then(|c| c.preview.as_mut());
                 match (pages, drawn) {
@@ -982,9 +995,6 @@ impl<P: Clone> Session<P> {
                     (_, Err(_)) => {}
                 }
                 self.dropped = dropped;
-                if is_current && self.current.as_ref().is_some_and(|c| is_outdated(&c.task)) {
-                    self.load_anew(now);
-                }
                 is_current
             }
             Event::Grown { number } => self.is_current(number),
