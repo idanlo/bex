@@ -242,7 +242,9 @@ fn a_full_disk_with_sixteen_at_once() {
             .count()
     };
     let there = files();
-    assert!((54..=70).contains(&there), "{there}");
+    // 70 fit. The disk in memory looks for room when a file is written and counts it when it is finished, so the last
+    // place can go to several at once. Which is about the disk: none may be there that isn't finished.
+    assert!((54..=70 + 16).contains(&there), "{there}");
     assert_eq!(job.status().progress.bytes_done as usize, there * 100);
     lab.disk.set_capacity(1_000_000);
     assert!(job.answer(questions[0].id, Answer::TryAgain));
