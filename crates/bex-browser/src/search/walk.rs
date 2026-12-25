@@ -25,13 +25,18 @@ pub(super) const MEMORY: usize = 96 << 20;
 /// Before the folders below are read on a server. Somebody who types a word and somebody who only passes the box cost it
 /// the same otherwise.
 const SERVER_WAIT: Duration = Duration::from_millis(150);
-/// The most folders that are read at the same time on a server. It begins with as many as on a disk of this PC.
+/// The most folders that are read at the same time on a server, when it is [`SLOW`].
 const SERVER_READERS: usize = 12;
-/// A server that takes this long to say what is first in a folder keeps those who read waiting, and more of them at the
-/// same time are quicker. One that is quick is held up by them, and so are the letters that are typed.
+/// The most on one that is quick. While letters are typed it is as many as on a disk of this PC: more of them take the
+/// processor from the letters, and from the one who looks through the names.
+const QUICK_READERS: usize = 6;
+/// So long after the last letter nobody seems to type any more.
+const CALM: Duration = Duration::from_millis(300);
+/// A server that takes this long to say what is first in a folder keeps those who read waiting. They cost nothing then,
+/// and more of them are quicker, also while somebody types.
 const SLOW: Duration = Duration::from_millis(5);
-/// By so many the slow answers must outnumber the others.
-const SLOW_ANSWERS: usize = 4;
+/// By so many the slow answers must outnumber the others before there is one more reader. Any server is slow at times.
+const SLOW_ANSWERS: usize = 16;
 /// What a folder that waits to be read takes, about.
 const WAITING_FOLDER: usize = 160;
 /// Parts or folders that are copied under the lock at once. Those who read wait for it, and so does the window.
@@ -155,10 +160,10 @@ struct State {
     busy: usize,
     /// Threads that read, or that prepare it.
     threads: usize,
-    /// As many of them as there should be.
-    readers: usize,
     /// How many more answers of a server were slow than not.
     slow: usize,
+    /// When the present word was typed.
+    typed: Option<Instant>,
     /// Nobody wants more for now: the word has as many results as anybody looks through.
     rests: bool,
     /// It has reached its limit, and keeps nothing more.
@@ -173,6 +178,25 @@ struct State {
 }
 
 impl State {
+    /// How many threads there should be.
+    fn readers(&self, remote: bool) -> usize {
+        let few = local_readers();
+        if !remote {
+            return few;
+        }
+        let is_calm = self.typed.is_some_and(|typed| typed.elapsed() >= CALM);
+        let many = (few + self.slow.saturating_sub(SLOW_ANSWERS)).min(SERVER_READERS);
+        many.max(if is_calm { QUICK_READERS } else { few })
+    }
+
+    /// A server has said what is first in a folder.
+    fn answered(&mut self, after: Duration) {
+        self.slow = match after < SLOW {
+            true => self.slow.saturating_sub(1),
+            false => (self.slow + 1).min(SLOW_ANSWERS + SERVER_READERS),
+        };
+    }
+
     fn is_complete(&self) -> bool {
         self.threads == 0 && self.waiting.is_empty() && self.failed.is_none()
     }
@@ -302,7 +326,6 @@ impl Reading {
         let mut buffer = Vec::new();
         match self.prepare(backends, here, &mut buffer) {
             Ok(backend) => {
-                self.state.lock().readers = local_readers();
                 _ = self.backend.set(backend);
                 self.go_on();
                 self.read_all();
@@ -356,17 +379,18 @@ impl Reading {
     pub fn go_on(self: &Arc<Self>) {
         let mut state = self.state.lock();
         state.rests = false;
-        if self.backend.get().is_none() {
-            return; // the first thread is not so far, or has failed
+        state.typed = Some(Instant::now());
+        // If there is none, the first thread is not so far, or has failed.
+        if let Some((_, remote)) = self.backend.get() {
+            self.fill_up(&mut state, *remote);
         }
-        self.fill_up(&mut state);
     }
 
-    fn fill_up(self: &Arc<Self>, state: &mut State) {
+    fn fill_up(self: &Arc<Self>, state: &mut State, remote: bool) {
         if state.full || self.cancel.is_cancelled() || state.waiting.is_empty() {
             return;
         }
-        while state.threads < state.readers {
+        while state.threads < state.readers(remote) {
             let reader = self.clone();
             let started = thread::Builder::new()
                 .name("bex-search".into())
@@ -383,18 +407,6 @@ impl Reading {
         }
     }
 
-    /// More threads for a server that lets them wait.
-    fn answered(self: &Arc<Self>, state: &mut State, after: Duration) {
-        if after < SLOW {
-            state.slow = state.slow.saturating_sub(1);
-        } else if state.slow < SLOW_ANSWERS {
-            state.slow += 1;
-        } else if state.readers < SERVER_READERS && !state.rests {
-            state.readers += 1;
-            self.fill_up(state);
-        }
-    }
-
     /// Reads folders until none is left. What is near comes first.
     fn read_all(self: &Arc<Self>) {
         let mut buffer = Vec::new();
@@ -402,6 +414,9 @@ impl Reading {
         while let Some((backend, remote)) = self.backend.get() {
             if self.cancel.is_cancelled() || state.rests || state.full {
                 break;
+            }
+            if state.threads > state.readers(*remote) {
+                break; // somebody types again
             }
             let Some(folder) = state.waiting.pop_front() else {
                 if state.busy == 0 {
@@ -427,7 +442,10 @@ impl Reading {
                 }
             }
             if let Some(after) = after.filter(|_| *remote) {
-                self.answered(&mut state, after);
+                state.answered(after);
+                if !state.rests {
+                    self.fill_up(&mut state, *remote);
+                }
             }
             self.folders.notify_all();
         }
@@ -535,13 +553,13 @@ impl Reading {
 
     /// What it has not kept. `None` if that is nothing.
     pub fn left(&self) -> Option<Rest> {
-        let (backend, _) = self.backend.get()?;
+        let (backend, remote) = self.backend.get()?;
         let (cut, readers) = {
             let state = self.state.lock();
             if !state.full {
                 return None;
             }
-            (state.cut.clone(), state.readers)
+            (state.cut.clone(), state.readers(*remote))
         };
         // At its limit it keeps nothing more, and nobody is reading. So the lists stay as they are between two of these.
         let mut folders = VecDeque::new();
@@ -823,48 +841,49 @@ mod tests {
         assert_eq!(reading.result(), Ok(1));
     }
 
-    /// A server with 40 folders that takes `answer` for each.
-    fn readers_for(answer: Duration) -> usize {
+    #[test]
+    fn a_server_that_is_slow_is_asked_by_more_at_once() {
         let (disk, backends) = disk(1);
-        for folder in 0..40 {
+        for folder in 0..100 {
             disk.add_dir(&at(&format!(r"C:\w\{folder}")));
         }
         disk.set_caps(bex_core::Caps {
             remote: true,
             ..disk.caps()
         });
-        let slow: Arc<dyn Backend> = Arc::new(Slow(disk, answer));
+        let slow: Arc<dyn Backend> = Arc::new(Slow(disk, SLOW * 2));
         backends.register(Scheme::Local, move |_, _| Ok(slow.clone()));
         let since = Instant::now();
         let walk = walk(&backends, MEMORY);
-        assert_eq!(all(walk.reading().unwrap()).len(), 51);
-        assert!(since.elapsed() >= SERVER_WAIT);
-        walk.reading().unwrap().state.lock().readers
-    }
-
-    #[test]
-    fn a_server_that_is_slow_is_asked_by_more_at_once() {
-        assert_eq!(readers_for(SLOW * 2), SERVER_READERS);
-        assert!((2..=4).contains(&local_readers()));
-    }
-
-    #[test]
-    fn single_slow_answers_bring_nobody() {
-        let (_, backends) = disk(1);
-        let walk = walk(&backends, MEMORY);
         let reading = walk.reading().unwrap();
-        all(reading);
-        let mut state = reading.state.lock();
+        assert_eq!(all(reading).len(), 111);
+        assert!(since.elapsed() >= SERVER_WAIT);
+        assert_eq!(reading.state.lock().readers(true), SERVER_READERS);
+        assert_eq!(reading.state.lock().readers(false), local_readers());
+    }
+
+    #[test]
+    fn a_quick_server_is_asked_by_more_when_nobody_types() {
+        let mut state = State {
+            typed: Some(Instant::now() + Duration::from_secs(60)),
+            ..State::default()
+        };
+        let few = local_readers();
+        assert!((2..=4).contains(&few));
         for _ in 0..100 {
             for after in [SLOW, Duration::ZERO, Duration::ZERO] {
-                reading.answered(&mut state, after);
+                state.answered(after);
             }
         }
-        assert_eq!(state.readers, local_readers());
-        for _ in 0..100 {
-            reading.answered(&mut state, SLOW);
-        }
-        assert_eq!(state.readers, SERVER_READERS);
+        assert_eq!(state.readers(true), few, "it is slow at times only");
+        state.typed = Instant::now().checked_sub(CALM);
+        assert_eq!(state.readers(true), QUICK_READERS);
+        assert_eq!(state.readers(false), few);
+        // Slow and quick again.
+        (0..100).for_each(|_| state.answered(SLOW));
+        assert_eq!(state.readers(true), SERVER_READERS);
+        (0..100).for_each(|_| state.answered(Duration::ZERO));
+        assert_eq!(state.readers(true), QUICK_READERS);
     }
 
     #[test]
