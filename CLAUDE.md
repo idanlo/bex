@@ -76,22 +76,50 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   been struck out, so perhaps `note.end` in `win/file_ops.rs` hears an error there that it doesn't take for a lost
   connection. The operation does say that items had a problem. To see it: `cut.ps1` in
   `~/.cache/bex/out/fast-repair-net-ops-kit`.
+  0.1.6 writes more files at once, so more are hit: 26 files in 11 cuts, against 3 in 9 for 0.1.5 (empty files, or files
+  of the right size that hold only zeros). Three repair rounds on 25 Dec each closed the known holes and opened a new
+  one; the last could delete a person's own file of the same name, size and second if it held one 4 KB block of zeros.
+  Their branches are not merged and should not be. Start smaller: after a cut, name the files that are not whole, and
+  delete only an empty or all-zero file that Bex itself made in that run.
 - **`bex-preview-ui`: a Word or Markdown file that is saved again while it is shown** jumps to its top if it has more or
   fewer paragraphs than before. `stage/blocks.rs` resets its list whenever the number of blocks is another one, and the
   place goes with it. Seen in a VM on 25 Dec 2026 (scroll down in a `.md`, append a paragraph with another program), in
   0.1.5 too. Text and PDF files keep their place.
-
-- **A text file that grows while it is selected is shown cut off** (`bex-preview`, `bex-preview-ui`; in 0.1.5 too): written
-  again and longer, the preview shows only as many characters as the file had before, still so after 12 seconds. Selecting
-  it again shows all of it. Folders kept for Back make it easier to meet. Steps: `pv.ps1` in
-  `~/.cache/bex/out/perf-kit/fast-repair-folders-back/`; the cause is not known. One engineer has it since 25 Dec (run
-  `fast-2`, part `grown-text`): for anybody else in these crates it is not part of the task.
-
 - **A setting or a sort order changed in the last moment before sign-out or shutdown is lost** (`bex-app`, and whoever
   writes the settings and the tabs; in 0.1.5 too): Bex writes its files a moment after a change and does not answer
   Windows' end-of-session messages, so what was changed about 200 ms before them is not written. Seen on 25 Dec with the
   messages sent by a script: lost 4 times of 4. A repair existed only on the branch of "Bex stays ready", which was
   dropped: write the files, with a time limit, when the message comes.
+
+- **`bex-browser`: a drag right after Back on a slow server opens the rename box** (new in 0.1.6, which keeps lists for
+  Back). While the list from memory is still compared with the server, a drag of the selected file by its name is held
+  back, as intended; but when the button comes up, the press still counts as the second click on the name. Nothing is
+  moved, and what is typed next would rename the file. Seen in 4 of 4 tries with answers 300 ms or more late, not with
+  60 ms. Read in the code, not tried: where `pointer_moved` in `mouse.rs` returns because the list is not compared yet,
+  clear `press.again` and `press.waits`; with several files selected the same path may cut the selection to one.
+  To see it: `hang4.ps1` in `~/.cache/bex/out/rc-files-kit/hang/`.
+- **`bex-browser`: Ctrl+V of a picture or text while Quick Look is open** makes the file and opens its name for typing
+  behind Quick Look: what is typed next renames the file unseen, and the first Esc does not close Quick Look
+  (`start_rename` in `rename.rs`, reached from `paste_content`). Leave the name closed while Quick Look is open.
+  To see it: `t10.ps1` in `~/.cache/bex/out/rc-features-kit/`.
+- **`bex-browser`: "Copy network path" in the moment a drive is disconnected** copies the open folder's path instead of
+  the file's, and says nothing (3 of 4 tries when clicked as soon as `net use N: /delete` returned; never with 150 ms
+  or more in between). `paths_to_copy` in `clipboard.rs` falls back to the open folder once the selection is empty: keep
+  the items the menu was opened for.
+- **`bex-ui`: a text field lays out its whole text on the main thread.** Since 0.1.6 a field takes at most 32,767
+  characters, and a name in a list 2,048, which ended a freeze of minutes after a long Hebrew text was pasted into a
+  name. In the address bar, the search box, the palette and dialogs, dense Hebrew with symbols at that limit can still
+  stop the window for about a second (expected from the times of the name field; not run in those fields). A very long
+  search text is repeated in the "no results" message and covers the window, title bar included, until the search is
+  emptied (seen in one picture, not compared with 0.1.5). `docs/design/ux-spec.md` does not name the two limits yet.
+- **Two tests of `bex-platform` say little** (`win/shell/tests.rs`, run in a VM).
+  `the_picture_of_a_shortcut_is_not_taken_from_everywhere` always fails on its own made-up `chain.lnk`, which Windows
+  refuses to load, so its last checks are never reached. `an_item_that_is_gone_gets_the_icon_of_its_type` failed once in
+  15 runs on `Arc::ptr_eq`: Bex forgets its icons whenever Windows reports a change. Compare size and pixels instead.
+- **Memory after long use is higher than in 0.1.5** (the crate is not known): 117 against 78 MB after a long mixed
+  session, and 80 to 82 against 62 to 65 MB a minute after walking a folder of large mixed files with the preview pane
+  open (three rounds, `memab.ps1` in `~/.cache/bex/out/rc-previews-kit/`). The difference is there 1.5 s after the first
+  file is shown, so a neighbour that is read ahead is likely.
 
 Whoever finds another one writes it here.
 
