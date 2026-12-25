@@ -4,7 +4,6 @@
 //! once the crate that obeys them is there; other crates add their own with [`register_settings_rows`].
 
 mod rows;
-mod win_e;
 
 pub use rows::{
     SettingRow, SettingsSection, Shell, register_settings_rows, set_shells, setting_is_obeyed,
@@ -166,7 +165,7 @@ impl TabItem for SettingsPage {
         // While it was behind, a command may have changed something without telling.
         if active {
             self.done = None;
-            win_e::look(cx);
+            crate::win_e::look(cx);
             cx.notify();
         }
     }
@@ -185,7 +184,7 @@ type Shown = (SettingsSection, Vec<SettingRow>);
 
 impl SettingsPage {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        win_e::look(cx);
+        crate::win_e::look(cx);
         Self {
             filter: SharedString::default(),
             focus_handle: cx.focus_handle(),
@@ -205,7 +204,7 @@ impl SettingsPage {
                 // Another program may have taken Win+E meanwhile.
                 cx.observe_window_activation(window, |_, window, cx| {
                     if window.is_window_active() {
-                        win_e::look(cx);
+                        crate::win_e::look(cx);
                     }
                 }),
             ],

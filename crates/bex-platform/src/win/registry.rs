@@ -8,11 +8,12 @@ use windows::{
             WIN32_ERROR,
         },
         System::Registry::{
-            HKEY, HKEY_CURRENT_USER, KEY_CREATE_SUB_KEY, KEY_READ, KEY_SET_VALUE,
-            REG_CREATE_KEY_DISPOSITION, REG_CREATED_NEW_KEY, REG_DWORD, REG_EXPAND_SZ,
-            REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_REG_DWORD,
-            RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW,
-            RegDeleteKeyW, RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegSetKeyValueW,
+            HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_CREATE_SUB_KEY, KEY_READ,
+            KEY_SET_VALUE, REG_CREATE_KEY_DISPOSITION, REG_CREATED_NEW_KEY, REG_DWORD,
+            REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND,
+            RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW,
+            RegDeleteKeyValueW, RegDeleteKeyW, RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW,
+            RegSetKeyValueW,
         },
     },
     core::PCWSTR,
@@ -55,21 +56,7 @@ impl Registry for CurrentUser {
     }
 
     fn number(&self, key: &str, name: &str) -> Result<Option<u32>> {
-        let (key, name) = (with_zero(key), with_zero(name));
-        let (mut number, mut size) = (0u32, size_of::<u32>() as u32);
-        // SAFETY: the names end with a zero, and Windows is told the size of the number.
-        let asked = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                pcwstr(&key),
-                pcwstr(&name),
-                RRF_RT_REG_DWORD,
-                None,
-                Some((&raw mut number).cast()),
-                Some(&mut size),
-            )
-        };
-        Ok(there(asked)?.map(|()| number))
+        number(HKEY_CURRENT_USER, key, name)
     }
 
     fn make_key(&self, key: &str) -> Result<bool> {
@@ -146,6 +133,31 @@ impl Registry for CurrentUser {
         done(unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, pcwstr(&key)) })?;
         Ok(true)
     }
+}
+
+/// Whether a policy is on, for the person or for the PC.
+pub fn policy(key: &str, name: &str) -> bool {
+    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
+        .into_iter()
+        .any(|of| matches!(number(of, key, name), Ok(Some(value)) if value != 0))
+}
+
+fn number(of: HKEY, key: &str, name: &str) -> Result<Option<u32>> {
+    let (key, name) = (with_zero(key), with_zero(name));
+    let (mut number, mut size) = (0u32, size_of::<u32>() as u32);
+    // SAFETY: the names end with a zero, and Windows is told the size of the number.
+    let asked = unsafe {
+        RegGetValueW(
+            of,
+            pcwstr(&key),
+            pcwstr(&name),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut number).cast()),
+            Some(&mut size),
+        )
+    };
+    Ok(there(asked)?.map(|()| number))
 }
 
 /// Closes a key.

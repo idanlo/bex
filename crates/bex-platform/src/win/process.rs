@@ -1,22 +1,41 @@
 //! This process.
 
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 use bex_core::entry::Time;
+use parking_lot::Mutex;
 use windows::{
     Wdk::Storage::FileSystem::RtlSetProcessPlaceholderCompatibilityMode,
     Win32::{
-        Foundation::FILETIME,
+        Foundation::{FILETIME, HANDLE, HMODULE},
         System::{
-            Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetErrorMode},
+            Diagnostics::Debug::{
+                EXCEPTION_POINTERS, SEM_FAILCRITICALERRORS, SetErrorMode,
+                SetUnhandledExceptionFilter,
+            },
+            LibraryLoader::{
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW,
+                GetModuleHandleExW,
+            },
             ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+            StationsAndDesktops::{
+                GetProcessWindowStation, GetUserObjectInformationW, UOI_FLAGS, USEROBJECTFLAGS,
+            },
             Threading::{
-                GetCurrentProcess, GetCurrentThread, GetProcessTimes, SetThreadPriority,
-                THREAD_PRIORITY_LOWEST,
+                GetCurrentProcess, GetCurrentThread, GetProcessTimes, GetStartupInfoW,
+                STARTF_TITLEISLINKNAME, STARTUPINFOW, SetThreadPriority, THREAD_PRIORITY_LOWEST,
             },
         },
-        UI::Input::KeyboardAndMouse::*,
+        UI::{
+            Input::KeyboardAndMouse::*,
+            Shell::SetCurrentProcessExplicitAppUserModelID,
+            WindowsAndMessaging::{
+                MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW, WSF_VISIBLE,
+            },
+        },
     },
+    core::{HSTRING, PCWSTR},
 };
 
 use crate::process::Memory;
@@ -29,6 +48,35 @@ pub fn init() {
         SetErrorMode(SEM_FAILCRITICALERRORS);
         RtlSetProcessPlaceholderCompatibilityMode(EXPOSE_PLACEHOLDERS);
     }
+}
+
+pub fn leave_file_explorer_button() {
+    let mut start = STARTUPINFOW::default();
+    // SAFETY: it fills in a structure of ours. The title belongs to the process and stays.
+    let title = unsafe {
+        GetStartupInfoW(&mut start);
+        if !start.dwFlags.contains(STARTF_TITLEISLINKNAME) || start.lpTitle.is_null() {
+            return;
+        }
+        start.lpTitle.to_string().unwrap_or_default()
+    };
+    if !is_file_explorer_button(&title) {
+        return;
+    }
+    // Windows takes the path for the name of a program that has given itself none. So the windows come below a button of
+    // Bex that somebody has pinned. A name of our own would stand beside every button pinned so far.
+    if let Ok(exe) = std::env::current_exe() {
+        // Refused for a path that is too long. Then the windows stay below File Explorer's button.
+        // SAFETY: the text lives longer than the call.
+        unsafe { SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(exe.as_path())) }.ok();
+    }
+}
+
+/// Whether the program was started by this link, and it is the one behind the button. Seen in English only: where the link has
+/// another name, the windows stay below File Explorer's button.
+fn is_file_explorer_button(link: &str) -> bool {
+    let link = link.to_lowercase();
+    link.ends_with(r"\user pinned\taskbar\file explorer.lnk")
 }
 
 pub fn age() -> Option<Duration> {
@@ -95,4 +143,83 @@ pub fn give_way() {
     if let Err(e) = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) } {
         log::debug!("can't lower a thread's priority: {e}");
     }
+}
+
+pub fn has_desktop() -> bool {
+    let mut flags = USEROBJECTFLAGS::default();
+    // SAFETY: the station belongs to the process and needs no closing. Windows writes one structure of the size it is told.
+    unsafe {
+        GetProcessWindowStation().and_then(|station| {
+            GetUserObjectInformationW(
+                HANDLE(station.0),
+                UOI_FLAGS,
+                Some((&raw mut flags).cast()),
+                size_of_val(&flags) as u32,
+                None,
+            )
+        })
+    }
+    .is_ok()
+        && flags.dwFlags & WSF_VISIBLE as u32 != 0
+}
+
+pub fn show_box(title: &str, text: &str) {
+    let style = MB_OK | MB_ICONERROR | MB_SETFOREGROUND;
+    // SAFETY: both texts live longer than the call.
+    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), style) };
+}
+
+/// What [`on_crash`] was given.
+static TELL: Mutex<Option<fn(String)>> = Mutex::new(None);
+
+pub fn on_crash(tell: Option<fn(String)>) {
+    let filter = tell.is_some().then_some(crashed as _);
+    *TELL.lock() = tell;
+    // SAFETY: the filter is a function of this program, which stays.
+    unsafe { SetUnhandledExceptionFilter(filter) };
+}
+
+unsafe extern "system" fn crashed(about: *const EXCEPTION_POINTERS) -> i32 {
+    /// `EXCEPTION_CONTINUE_SEARCH`: Windows goes on as if nobody had listened, and reports the crash as always.
+    const GO_ON: i32 = 0;
+    // Taken, so that a second crash meanwhile ends the process.
+    let tell = TELL.try_lock().and_then(|mut tell| tell.take());
+    if let Some(tell) = tell {
+        // SAFETY: Windows gives a record that lives as long as this call, or none.
+        let record = unsafe {
+            about
+                .as_ref()
+                .and_then(|about| about.ExceptionRecord.as_ref())
+        };
+        tell(match record {
+            Some(record) => {
+                let code = record.ExceptionCode.0 as u32;
+                match module_at(record.ExceptionAddress) {
+                    Some(module) => format!("it crashed in {module} (0x{code:08X})"),
+                    None => format!("it crashed (0x{code:08X})"),
+                }
+            }
+            None => "it crashed".into(),
+        });
+    }
+    GO_ON
+}
+
+/// The name of the program or library that has this code.
+fn module_at(code: *const core::ffi::c_void) -> Option<String> {
+    let mut module = HMODULE::default();
+    let mut path = [0; 1024];
+    // SAFETY: the address is only looked up, and the module isn't held. Windows writes no more than fits.
+    let length = unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            PCWSTR(code.cast()),
+            &mut module,
+        )
+        .ok()?;
+        GetModuleFileNameW(Some(module), &mut path)
+    };
+    let path = String::from_utf16_lossy(&path[..length as usize]);
+    let name = Path::new(&path).file_name()?;
+    Some(name.to_string_lossy().into_owned())
 }

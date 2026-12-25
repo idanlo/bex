@@ -42,6 +42,8 @@ pub struct Settings {
     pub new_tab: NewTab,
     /// Reopen the tabs from last time.
     pub reopen_tabs: bool,
+    /// Whether the person has answered the offer to open Bex with Win+E. Windows keeps the setting itself.
+    pub win_e_offer: WinEOffer,
     /// Folders that other programs open come to Bex.
     pub open_folders_from_other_apps: bool,
 
@@ -87,6 +89,7 @@ impl Default for Settings {
             clover_bookmarks: true,
             new_tab: NewTab::Home,
             reopen_tabs: true,
+            win_e_offer: WinEOffer::NotYet,
             open_folders_from_other_apps: false,
             preview_pane: true,
             preview_pane_opened_once: true,
@@ -114,6 +117,19 @@ impl Settings {
 impl Document for Settings {
     const FILE: &'static str = "settings.json";
     const JOINS: bool = true;
+}
+
+/// What became of the offer to open Bex with Win+E: the card at the first start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WinEOffer {
+    /// Nobody has answered it, which is also what a file says that knows no such offer.
+    #[default]
+    NotYet,
+    /// "Not now", when `bex.exe` was where Win+E can't always start it. It asks once more from a better place.
+    BadPlace,
+    /// It never asks again.
+    Answered,
 }
 
 /// What happens when Windows refuses the certificate of an S3 server that Bex doesn't know yet.
@@ -281,5 +297,19 @@ mod tests {
         assert!(!settings.preview_pane_opened_once, "it could be an old one");
         settings.open_preview_once();
         assert_eq!(settings, Settings::default());
+    }
+
+    #[test]
+    fn the_offer_has_the_words_of_the_specification() {
+        for (offer, word) in [
+            (WinEOffer::NotYet, "not-yet"),
+            (WinEOffer::BadPlace, "bad-place"),
+            (WinEOffer::Answered, "answered"),
+        ] {
+            let text = format!(r#"{{ "win_e_offer": "{word}" }}"#);
+            let settings: Settings = serde_json::from_str(&text).unwrap();
+            assert_eq!(settings.win_e_offer, offer);
+            assert!(serde_json::to_string(&settings).unwrap().contains(word));
+        }
     }
 }

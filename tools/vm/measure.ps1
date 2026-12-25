@@ -1,10 +1,13 @@
 # Measure how fast a staged release build starts and what it costs while nobody touches it.
 #
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -File Z:\bex\tools\vm\measure.ps1 -Stage <stage>
-#       [-Runs 5] [-IdleSeconds 20] [-Env "BEX_THEME=dark"] [-Arguments "C:\BexTest\names"]
+#       [-Runs 5] [-IdleSeconds 20] [-Env "BEX_THEME=dark"] [-Arguments "C:\BexTest\names"] [-Offer]
 #
 # The preview pane is open, as at every first start since 0.1.4. The numbers from before that were taken with it closed:
 # to compare with them, add -Env "BEX_LAYOUT=no-preview".
+#
+# Without -Offer, run.ps1 starts Bex without the card that offers Win+E at the first start, so these numbers stay
+# comparable with those from before there was one. With -Offer every run has it.
 #
 # Every run is a new process with an empty data folder, started in the background and never read by an accessibility
 # tool: the first such read turns GPUI's caching off for good. The times are Bex's own (BEX_PERF=1) and count from the
@@ -14,7 +17,8 @@ param(
     [int]$Runs = 5,
     [int]$IdleSeconds = 20,
     [string]$Env = "",
-    [string]$Arguments = ""
+    [string]$Arguments = "",
+    [switch]$Offer
 )
 $ErrorActionPreference = "Stop"
 
@@ -24,7 +28,7 @@ Get-Content "Z:\bex-out\$Stage\BUILD.txt"
 Get-ChildItem "Z:\bex-out\$Stage\*.exe" | ForEach-Object { "{0,-12} {1:N0} bytes" -f $_.Name, $_.Length }
 
 for ($run = 1; $run -le $Runs; $run++) {
-    & "$PSScriptRoot\run.ps1" -Stage $Stage -NoFocus -Env $settings -Arguments $Arguments | Out-Null
+    & "$PSScriptRoot\run.ps1" -Stage $Stage -NoFocus -Env $settings -Arguments $Arguments -Offer:$Offer | Out-Null
     Start-Sleep -Seconds 3
     $marks = Select-String -Path "$folder\data\logs\bex.log" -Pattern 'perf: +([\d.]+) ms +(.+)$' |
         ForEach-Object { "{0} {1}" -f $_.Matches[0].Groups[2].Value, $_.Matches[0].Groups[1].Value }

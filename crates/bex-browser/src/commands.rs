@@ -198,7 +198,7 @@ fn can_extract(scope: &CommandScope, cx: &App) -> Availability {
 }
 
 /// The name of the folder that "Extract to" makes.
-fn extract_name(scope: &CommandScope, cx: &App) -> SharedString {
+pub(crate) fn extract_name(scope: &CommandScope, cx: &App) -> SharedString {
     let Some(tab) = tab_of(scope) else {
         return "Extract to a folder".into();
     };
@@ -209,8 +209,8 @@ fn extract_name(scope: &CommandScope, cx: &App) -> SharedString {
     match tab.archives(cx).as_slice() {
         [one] => {
             let name = one.file_name().unwrap_or_default();
-            let stem = name.as_ref().split_for_rename().0.display().into_owned();
-            format!("Extract to “{stem}\\”").into()
+            let folder = bex_archive::folder_name(&name.as_ref().display());
+            format!("Extract to “{folder}\\”").into()
         }
         _ => "Extract each to its own folder".into(),
     }

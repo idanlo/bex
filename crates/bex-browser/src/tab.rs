@@ -1173,6 +1173,10 @@ impl TabItem for FilesTab {
             self.pointer = mouse::Pointer::default();
         }
     }
+
+    fn keep_focus_in_view(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.keep_focused_in_view(cx);
+    }
 }
 
 impl Render for FilesTab {

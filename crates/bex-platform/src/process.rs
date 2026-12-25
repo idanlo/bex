@@ -13,6 +13,16 @@ pub fn init() {
     crate::win::process::init();
 }
 
+/// Gives Bex its own icon on the taskbar when the File Explorer button there started it, which it does while Win+E opens Bex
+/// ([`crate::win_e`]). Call it before the first window.
+///
+/// Windows puts the windows of a program below the button that started it. That was File Explorer's, and the next press of
+/// it then only showed the windows that were there. Does nothing after any other start.
+pub fn leave_file_explorer_button() {
+    #[cfg(windows)]
+    crate::win::process::leave_file_explorer_button();
+}
+
 /// Until when work that the first window can do without waits at the most.
 static HELD: Mutex<Option<Instant>> = Mutex::new(None);
 static LET_GO: Condvar = Condvar::new();
@@ -92,6 +102,36 @@ pub fn allow_to_front() {
 pub fn give_way() {
     #[cfg(windows)]
     crate::win::process::give_way();
+}
+
+/// Whether the desktop that the windows of this process are on is one that somebody can see. Not for a service, a task
+/// that runs while nobody is signed in, or a sign-in over SSH: a box would wait there for ever.
+pub fn has_desktop() -> bool {
+    #[cfg(windows)]
+    return crate::win::process::has_desktop();
+    #[cfg(not(windows))]
+    false
+}
+
+/// Shows a message of Windows' own, with an "OK", and waits until it is closed. For when there is no window to say it in.
+/// Elsewhere it does nothing.
+///
+/// Call it on a thread of its own: Windows sends the messages of the other windows of the calling thread while it is open.
+pub fn show_box(title: &str, text: &str) {
+    #[cfg(windows)]
+    crate::win::process::show_box(title, text);
+    #[cfg(not(windows))]
+    let _ = (title, text);
+}
+
+/// Has `tell` called when this process crashes, which no `catch_unwind` sees: the driver of a graphics card can do that.
+/// It gets one line about it, such as "it crashed in igd10iumd64.dll (0xC0000005)", on the thread that crashed, and
+/// Windows ends the process when it returns. `None` takes the last one away.
+pub fn on_crash(tell: Option<fn(String)>) {
+    #[cfg(windows)]
+    crate::win::process::on_crash(tell);
+    #[cfg(not(windows))]
+    let _ = tell;
 }
 
 #[cfg(test)]

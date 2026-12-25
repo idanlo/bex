@@ -32,9 +32,9 @@ use flate2::{Decompress, FlushDecompress, Status};
 use crate::{
     contents::Contents,
     error::damaged,
-    format::{self, Codec, Format, stem},
+    format::{self, Codec, Format, folder_name},
     known::temp_room,
-    names::{numbered, safe_name},
+    names::numbered,
     opened::{self, Access, Crc, Opened},
     options::{Ask, Conflict, ExtractOptions, Layout, Resolution, Summary},
     out::{Out, SMALL, read_small, set_folder_time},
@@ -85,7 +85,7 @@ pub(crate) fn extract(job: Extraction<'_>) -> Result<Summary> {
 
     let mut problems = Problems::default();
     let chosen = Chosen::new(opened.tree(), &job.options.only, &mut problems);
-    let folder_name = safe_name(stem(&name, opened.index.format)).into_owned();
+    let folder_name = folder_name(&name);
     let made = MadeFolders::make(job.dest)?;
     let mut placing = Placing {
         folder: folder_name.clone(),

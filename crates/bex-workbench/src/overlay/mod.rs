@@ -378,7 +378,7 @@ impl OverlayStack {
     }
 
     /// When a double click that begins now is over at the latest.
-    fn double_click_over(cx: &App) -> Instant {
+    pub(crate) fn double_click_over(cx: &App) -> Instant {
         let time = cx.try_global::<DoubleClickTime>().copied();
         cx.background_executor().now() + time.unwrap_or_default().0
     }
@@ -410,6 +410,12 @@ impl OverlayStack {
     #[cfg(test)]
     pub(crate) fn progress(&self) -> Option<f32> {
         self.layers.last().map(|layer| layer.entrance.progress())
+    }
+
+    /// Something in the window itself was answered with the pointer and is gone or says something else now: the second
+    /// press of a double click does nothing.
+    pub(crate) fn was_answered(&mut self, cx: &mut Context<Self>) {
+        self.answered_until = Some(Self::double_click_over(cx));
     }
 
     /// Whether something that is open has the keyboard, and will give it back.

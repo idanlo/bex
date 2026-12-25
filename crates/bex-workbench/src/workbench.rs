@@ -2,19 +2,22 @@
 
 use std::{
     collections::{HashMap, VecDeque},
+    path::Path,
     time::Duration,
 };
 
 use bex_core::{Location, Name};
+use bex_platform::win_e::Dead;
 use bex_ui::{
     ActiveTheme as _, ControlExt as _, FocusExt as _, Splitter, Theme, TooltipLayer, TypeExt as _,
     metrics,
 };
 use gpui::{
-    Action, App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle, Global,
-    InteractiveElement as _, IntoElement, MouseButton, NavigationDirection, ParentElement as _,
-    Pixels, Render, Role, SharedString, StyleRefinement, Styled as _, Subscription, WeakEntity,
-    Window, WindowControlArea, WindowId, div, prelude::FluentBuilder as _,
+    Action, App, AppContext as _, Context, DispatchPhase, Entity, EntityId, EventEmitter,
+    FocusHandle, Global, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, NavigationDirection, ParentElement as _, Pixels, Render, Role,
+    SharedString, StyleRefinement, Styled as _, Subscription, WeakEntity, Window,
+    WindowControlArea, WindowId, canvas, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::{
@@ -27,6 +30,7 @@ use crate::{
     layout::Fit,
     navigation_pane::{NavFlyout, NavigationPane},
     navigation_row::NavigationRow,
+    offer::{self, Case, OfferCard, OfferEvent},
     registry::{PreviewHandle, Registry},
     session, show_dialog,
     status_bar::StatusBar,
@@ -77,6 +81,8 @@ pub enum Pane {
     Content,
     /// The preview pane.
     Preview,
+    /// The card of the first start, while it is there.
+    Offer,
     /// The tabs.
     Tabs,
     /// The address bar.
@@ -89,9 +95,10 @@ pub enum Pane {
 
 impl Pane {
     /// Every pane, in the order of F6.
-    pub const ORDER: [Self; 6] = [
+    pub const ORDER: [Self; 7] = [
         Self::Content,
         Self::Preview,
+        Self::Offer,
         Self::Tabs,
         Self::Address,
         Self::Commands,
@@ -105,6 +112,20 @@ struct Tab {
     last_focus: Option<FocusHandle>,
     _events: Subscription,
 }
+
+/// The card of the first start.
+struct Offer {
+    card: Entity<OfferCard>,
+    /// How high it was drawn last. Zero when the tab has no place for it or the window has too little room.
+    height: Pixels,
+    /// The tab and its place when the person said yes. The card goes when they go on from there.
+    answered_at: Option<(EntityId, Option<Location>)>,
+    _events: Subscription,
+}
+
+/// The list and its header keep at least so much of the window. Otherwise the card of the first start waits until the
+/// window has grown.
+const ROOM_FOR_LIST: Pixels = px(200.);
 
 /// What is being closed, while there are questions about it.
 struct Closing {
@@ -168,6 +189,11 @@ pub struct Workbench {
     overlays: Entity<OverlayStack>,
     tooltip: Entity<TooltipLayer>,
     nav_flyout: Option<OverlayId>,
+    offer: Option<Offer>,
+    /// A card that came when the person was in the middle of something. It waits until that is over.
+    waiting_offer: Option<Case>,
+    /// A mouse button is down.
+    is_pressed: bool,
     /// What Windows was told to draw behind the window: Mica, or nothing.
     on_mica: bool,
     _subscriptions: Vec<Subscription>,
@@ -188,6 +214,8 @@ impl Workbench {
         windows.retain(|(_, workbench)| workbench.upgrade().is_some());
         windows.push((window.window_handle().window_id(), this.downgrade()));
 
+        let offer =
+            offer::claim(this.downgrade(), cx).map(|case| Self::new_offer(case, false, window, cx));
         let content_focus = cx.focus_handle();
         let session = session::follow(&this, window, cx);
         let mut subscriptions = vec![
@@ -244,6 +272,9 @@ impl Workbench {
             overlays: OverlayStack::of(window, cx),
             tooltip: TooltipLayer::of(window, cx),
             nav_flyout: None,
+            offer,
+            waiting_offer: None,
+            is_pressed: false,
             // As `open_window` has just asked.
             on_mica: crate::window::mica(cx),
             content_focus,
@@ -653,6 +684,7 @@ impl Workbench {
             }
             workbench.active = index;
             workbench.opened_after_active = 0;
+            workbench.leave_offer(cx);
             cx.emit(WorkbenchEvent::ActiveTabChanged);
             cx.notify();
             let handle = |index: usize| {
@@ -1167,6 +1199,9 @@ impl Workbench {
             _ => {}
         }
         if is_active {
+            if event == TabEvent::Location {
+                self.leave_offer(cx);
+            }
             cx.emit(WorkbenchEvent::ActiveTabUpdated(event));
         }
     }
@@ -1195,6 +1230,11 @@ impl Workbench {
         match pane {
             Pane::Content => self.content_focus.clone(),
             Pane::Preview => self.preview_focus.clone(),
+            // Without a card nothing has this one.
+            Pane::Offer => match &self.offer {
+                Some(offer) => offer.card.read(cx).focus_handle().clone(),
+                None => cx.focus_handle(),
+            },
             Pane::Tabs => self.tab_strip.read(cx).focus_handle.clone(),
             Pane::Address => self.navigation_row.read(cx).focus_handle.clone(),
             Pane::Commands => self.command_bar.read(cx).focus_handle.clone(),
@@ -1207,6 +1247,7 @@ impl Workbench {
         match pane {
             Pane::Content | Pane::Tabs | Pane::Address => true,
             Pane::Preview => fit.preview.is_some(),
+            Pane::Offer => self.offer_height() > px(0.),
             Pane::Commands => self
                 .active_tab()
                 .is_some_and(|tab| !tab.command_bar(cx).is_empty()),
@@ -1254,6 +1295,13 @@ impl Workbench {
                         .map_or(&workbench.preview_focus, |preview| &preview.focus)
                         .clone();
                     window.focus(&handle, cx);
+                }
+                Pane::Offer => {
+                    let offer = this.read(cx).offer.as_ref();
+                    let button = offer.map(|offer| offer.card.read(cx).first_button().clone());
+                    if let Some(button) = button {
+                        window.focus(&button, cx);
+                    }
                 }
                 Pane::Tabs => {
                     let strip = this.read(cx).tab_strip.clone();
@@ -1377,6 +1425,191 @@ impl Workbench {
             .is_some_and(|tab| !tab.command_bar(cx).is_empty())
     }
 
+    // The card of the first start
+
+    fn new_offer(case: Case, is_late: bool, window: &mut Window, cx: &mut Context<Self>) -> Offer {
+        let card = cx.new(|cx| OfferCard::new(case, is_late, window, cx));
+        let events = cx.subscribe_in(&card, window, Self::on_offer_event);
+        Offer {
+            card,
+            height: Pixels::ZERO,
+            answered_at: None,
+            _events: events,
+        }
+    }
+
+    /// How high the card is that stands above the status bar, or zero. What hangs over the lower edge of the window keeps
+    /// away from its buttons.
+    pub fn offer_height(&self) -> Pixels {
+        self.offer
+            .as_ref()
+            .map_or(Pixels::ZERO, |offer| offer.height)
+    }
+
+    /// Something to offer that wasn't known when the window was opened.
+    pub(crate) fn offer_late(&mut self, case: Case, cx: &mut Context<Self>) {
+        self.waiting_offer = Some(case);
+        cx.notify();
+    }
+
+    /// Shows the card that waits, unless the person is in the middle of something. Every frame tries it again, and there
+    /// is one when a menu or a dialog closes, when a field loses the keyboard and when a button comes up.
+    fn show_waiting_offer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_busy = self.is_pressed
+            || !self.overlays.read(cx).is_empty()
+            || (window.context_stack().iter()).any(|context| context.contains(context::TEXT_FIELD));
+        if is_busy {
+            return;
+        }
+        let Some(case) = self.waiting_offer.take() else {
+            return;
+        };
+        self.offer = Some(Self::new_offer(case, true, window, cx));
+        cx.notify();
+        if let Some(tab) = self.active_tab().map(TabHandle::boxed_clone) {
+            window.defer(cx, move |window, cx| tab.keep_focus_in_view(window, cx));
+        }
+    }
+
+    fn on_offer_event(
+        &mut self,
+        card: &Entity<OfferCard>,
+        event: &OfferEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            OfferEvent::Changed => {
+                let at = self
+                    .active_tab()
+                    .filter(|_| card.read(cx).is_done())
+                    .map(|tab| (tab.entity_id(), tab.location(cx)));
+                if let Some(offer) = &mut self.offer {
+                    offer.answered_at = at;
+                }
+                cx.notify();
+            }
+            OfferEvent::ShowExe => {
+                let exe = bex_platform::win_e::this_exe().ok();
+                let exe = exe.and_then(|exe| bex_core::path::LocalPath::from_path(&exe));
+                if let Some((folder, name)) =
+                    exe.and_then(|exe| Some((exe.parent()?, exe.name_or_root())))
+                {
+                    let folder = Location::Local(folder);
+                    self.open_location(folder, Some(name), OpenIn::NewTab, window, cx);
+                }
+            }
+            OfferEvent::Closed(then) => {
+                let had_keyboard = self.focused_pane(window, cx) == Some(Pane::Offer);
+                self.drop_offer(cx);
+                if had_keyboard {
+                    self.focus_pane(Pane::Content, window, cx);
+                }
+                if let Some(text) = then {
+                    self.status_bar
+                        .update(cx, |bar, cx| bar.say_about_offer(text, cx));
+                }
+            }
+        }
+    }
+
+    /// Whether the copy of Bex that has Win+E can be started, for the card if there is one.
+    pub(crate) fn found_for_offer(&self, exe: &Path, dead: Option<Dead>, cx: &mut Context<Self>) {
+        if let Some(offer) = &self.offer {
+            offer.card.update(cx, |card, cx| card.found(exe, dead, cx));
+        }
+    }
+
+    /// Takes the card away. Whoever does that sees to the keyboard: when it was in the card, `on_focus_lost` of the
+    /// window brings it to the list.
+    pub(crate) fn drop_offer(&mut self, cx: &mut Context<Self>) {
+        self.waiting_offer = None;
+        if self.offer.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// The person goes on after a yes. What is on the screen changes anyway, so the card goes with it.
+    fn leave_offer(&mut self, cx: &mut Context<Self>) {
+        let Some((tab, place)) = self
+            .offer
+            .as_ref()
+            .and_then(|offer| offer.answered_at.as_ref())
+        else {
+            return;
+        };
+        let is_there = self
+            .active_tab()
+            .is_some_and(|now| now.entity_id() == *tab && now.location(cx) == *place);
+        if !is_there {
+            self.drop_offer(cx);
+        }
+    }
+
+    /// Finds out how high the card is in this window, and whether it has a place.
+    fn fit_offer(&mut self, fit: Fit, window: &Window, cx: &mut Context<Self>) -> Pixels {
+        let has_place = self.leaves_preview(cx);
+        let layout = ShellLayout::get(cx);
+        let size = window.viewport_size();
+        let nav = if fit.nav_pane {
+            layout.nav_width
+        } else {
+            Pixels::ZERO
+        };
+        let room = size.height - self.top_height(cx) - cx.theme().sizes.statusbar_height;
+        let Some(offer) = &mut self.offer else {
+            return Pixels::ZERO;
+        };
+        let width = size.width - layout.side_width() - nav;
+        let height = offer
+            .card
+            .update(cx, |card, cx| card.fit(width, window, cx));
+        let is_shown = has_place && room - height >= ROOM_FOR_LIST;
+        if !is_shown && offer.height > px(0.) {
+            offer.card.update(cx, |card, _| card.has_arrived());
+        }
+        offer.height = if is_shown { height } else { Pixels::ZERO };
+        offer.height
+    }
+
+    /// Knows whether a mouse button is down, for the card that must not come under it. Dragging files out of the window
+    /// ends without a release, so moving without a button counts as one.
+    fn follow_buttons(cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.weak_entity();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let set = move |is_pressed: bool, cx: &mut App| {
+                    this.update(cx, |workbench, cx| {
+                        let was = std::mem::replace(&mut workbench.is_pressed, is_pressed);
+                        if was && !is_pressed && workbench.waiting_offer.is_some() {
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                };
+                let (down, up, over) = (set.clone(), set.clone(), set);
+                window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        down(true, cx);
+                    }
+                });
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        up(false, cx);
+                    }
+                });
+                window.on_mouse_event(move |moved: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && moved.pressed_button.is_none() {
+                        over(false, cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+
     // Drawing
 
     /// Makes the view of the preview pane when it is first shown. It may look at the window it is for, so this waits until
@@ -1445,6 +1678,10 @@ impl Workbench {
         let colors = theme.colors;
         let layout = ShellLayout::get(cx);
         let fit = self.fit(window, cx);
+        let offer_height = self.fit_offer(fit, window, cx);
+        let offer = (self.offer.as_ref())
+            .filter(|_| offer_height > px(0.))
+            .map(|offer| offer.card.clone());
         let fills_window = self.active_tab().is_some_and(|tab| tab.fills_window(cx));
         let fill = || StyleRefinement::default().size_full();
         let tab = self.active_tab().map(|tab| tab.view());
@@ -1458,15 +1695,18 @@ impl Workbench {
 
         let content = div()
             .flex_1()
-            .min_w_0()
-            .h_full()
+            .min_h_0()
+            .w_full()
             .flex()
             .when(!fills_window, |content| {
                 content
                     .bg(colors.surface_content)
                     .border_t_1()
-                    .border_b_1()
                     .border_color(colors.card_stroke_color_default)
+            })
+            // The card has a line of its own there.
+            .when(!fills_window && offer.is_none(), |content| {
+                content.border_b_1()
             })
             .when(fit.nav_pane, |content| {
                 content
@@ -1486,7 +1726,12 @@ impl Workbench {
             div()
                 .absolute()
                 .top_0()
-                .h_full()
+                // The preview pane ends above the card.
+                .bottom(if right.is_some() {
+                    offer_height
+                } else {
+                    Pixels::ZERO
+                })
                 .when_some(left, |zone, left| {
                     zone.left(left - metrics::RESIZE_ZONE / 2.)
                 })
@@ -1530,10 +1775,21 @@ impl Workbench {
                                 .child(self.navigation_pane.clone().cached(fill())),
                         )
                     })
-                    .child(match preview {
-                        Some((_, preview)) => content.child(preview),
-                        None => content,
-                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(match preview {
+                                Some((_, preview)) => content.child(preview),
+                                None => content,
+                            })
+                            .children(offer.map(|card| {
+                                div().flex_none().w_full().h(offer_height).child(card)
+                            })),
+                    )
                     .when(fit.nav_pane, |row| {
                         row.child(splitter(
                             Some(layout.nav_width),
@@ -1809,6 +2065,24 @@ impl Render for Workbench {
                 cx.listener(|this, _, window, cx| this.navigate(NavigateTo::Forward, window, cx)),
             );
         let main = self.with_actions(main, cx);
+        let asks = self
+            .offer
+            .as_ref()
+            .filter(|offer| offer.height > px(0.) && offer.card.read(cx).offers_switch());
+        let main = main.when_some(asks.map(|offer| offer.card.clone()), |main, card| {
+            main.on_action(move |_: &AcceptOffer, window, cx| {
+                card.update(cx, |card, cx| card.turn_on(window, cx));
+            })
+        });
+        if self.waiting_offer.is_some() {
+            let this = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                this.update(cx, |workbench, cx| {
+                    workbench.show_waiting_offer(window, cx);
+                })
+                .ok();
+            });
+        }
         let main = if layout.side_tabs {
             let width = layout.side_width();
             main.relative()
@@ -1862,6 +2136,11 @@ impl Render for Workbench {
             .when(!mica, |root| {
                 root.bg(theme.colors.solid_background_fill_color_base_alt)
             })
+            // For a card most people see once, the mouse isn't followed for as long as Bex runs.
+            .children(
+                (self.waiting_offer.is_some() || offer::can_come(&cx.weak_entity(), cx))
+                    .then(|| Self::follow_buttons(cx)),
+            )
             .child(main)
             .child(self.overlays.clone())
             // Above the overlays: a window can be minimized and closed whatever is open in it.

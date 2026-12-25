@@ -536,6 +536,7 @@ dependencies = [
  "gpui_platform",
  "gpui_platform_windows",
  "log",
+ "parking_lot 0.12.5",
  "raw-window-handle",
  "tempfile",
 ]
