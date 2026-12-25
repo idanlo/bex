@@ -4,7 +4,8 @@
 writes down how long that took. It needs nothing installed, no administrator and no network, and works with every version.
 
 1. Copy the script and `bex.exe` into one folder on the PC. Close every Bex. Start `bex.exe` once by hand, in case Windows
-   asks whether to run it, and close it again.
+   asks whether to run it, and close it again. If a card about Win+E appears at the bottom of its window, choose "Not now":
+   the blue button points Win+E at this copy, and the key stops working once you delete it.
 2. Open that folder in File Explorer, type `powershell` in its address bar and press Enter. Then type:
 
    ```text
@@ -21,14 +22,17 @@ writes down how long that took. It needs nothing installed, no administrator and
 The files name Windows, the processor, the graphics adapter, the disk and the antivirus. The names of the PC, the person
 and the folders are not in them.
 
-**It leaves the PC as it was.** The measured Bex gets empty settings in `%TEMP%`, which are deleted at the end, so nobody's
-tabs, settings or Win+E are touched. A Bex that is open stays open; the starts are only quicker with it, and the file says so.
+**The measuring leaves the PC as it was.** The Bex that the script starts gets empty settings in `%TEMP%`, which are deleted at the
+end, so nobody's tabs, settings or Win+E are touched. The one start by hand in step 1 is not part of that. It is an ordinary start
+of Bex, with the tabs and settings of the person who is signed in. And if Win+E opens a copy of Bex there that has been deleted or
+moved, that start gives the key to this copy without asking. Settings has the switch for Win+E. A Bex that is open stays open; the starts are only quicker with it, and the file says so.
 To end the measuring early, click on the PowerShell window and press Ctrl+C: that closes what it opened. The X of that window
 would leave one Bex open.
 
 **When it does not run.** "Running scripts is disabled" although the line has `Bypass` in it means that the company has decided it for all
 its PCs. The same goes for "only a small part of its language", which the script says itself. Then ask IT, or
-take another PC. Only the line with `STOPPED` in the file says that a measurement did not come to its end.
+take another PC. When a measurement did not come to its end, the last lines on the screen say so and why, and the file has a line
+with `STOPPED`. Send that file too.
 
 ## What the lines mean
 

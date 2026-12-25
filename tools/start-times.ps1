@@ -24,7 +24,11 @@ if ($ExecutionContext.SessionState.LanguageMode -ne "FullLanguage") {
 foreach ($path in $Exe, $Folder, $Report) {
     if ($path.Contains('"')) { Write-Host "Write the path without a \ at its end: $path"; exit 2 }
 }
-if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { Write-Host "There is no program at $Exe. Give it with -Exe."; exit 2 }
+if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { 
+    Write-Host $(if ($PSBoundParameters.ContainsKey("Exe")) { "There is no file $Exe." }
+        else { "There is no bex.exe in this folder. Copy it here, next to the script, or say with -Exe where it is." })
+    exit 2
+}
 if ($Folder -and -not (Test-Path -LiteralPath $Folder -PathType Container)) { Write-Host "There is no folder $Folder"; exit 2 }
 $Exe = (Resolve-Path -LiteralPath $Exe).ProviderPath
 if ($Folder) { $Folder = (Resolve-Path -LiteralPath $Folder).ProviderPath }
@@ -222,6 +226,7 @@ function Restore-WinE($was) {
 $open = @(Get-Process -Name "bex", ([IO.Path]::GetFileNameWithoutExtension($Exe)) -ErrorAction SilentlyContinue | Select-Object -Unique Id).Count
 $key = @(Get-WinE)
 $code = 0
+$stopped = ""
 try {
     Say "Bex start times, script of 25 December 2026, starts for each part: $Runs"
     if ($open) { Write-Host "A Bex is open. It is left alone, but the starts are quicker with it. Better: Ctrl+C, close it, and start again." }
@@ -251,7 +256,8 @@ catch {
     # What Windows says may have a path in it, so that goes to the screen only.
     $own = $_.CategoryInfo.Category -eq "OperationStopped" -and $_.CategoryInfo.Reason -eq "RuntimeException"
     if (-not $own) { Write-Host $_.Exception.Message }
-    Say "STOPPED      $(if ($own) { $_.Exception.Message } else { "error in line $($_.InvocationInfo.ScriptLineNumber) of the script" })"
+    $stopped = if ($own) { $_.Exception.Message } else { "error in line $($_.InvocationInfo.ScriptLineNumber) of the script" }
+    Say "STOPPED      $stopped"
     $code = 1
 }
 finally {
@@ -268,5 +274,9 @@ finally {
 try { Say-Pc } catch { Say "STOPPED      Windows did not say everything about the PC" }
 $text | Set-Content -LiteralPath $Report -Encoding UTF8
 Write-Host ""
-Write-Host "Done. Send back this file: $Report"
+if ($stopped) {
+    Write-Host "The measurement did NOT come to its end: $stopped."
+    Write-Host "Send back this file all the same: $Report"
+}
+else { Write-Host "Done. Send back this file: $Report" }
 exit $code

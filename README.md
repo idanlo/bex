@@ -43,7 +43,7 @@ The rest was measured for Bex alone, on the same day:
 | A file that was not loaded ahead | 17 ms for a PDF of 300 pages, 36 ms for a deck of 30 slides, 156 ms for a photo of 48 megapixels. Web pages take 0.3 to 0.7 seconds, the first one sometimes more than a second |
 | Copy 20,000 small files (66 MB) to another folder on the same drive | 4.8, 4.9 and 11 seconds in three runs |
 | Map a whole drive in a Storage tab | 3.1 seconds for 477,850 files |
-| Start with a folder of 4,483 files | Half of 31 starts within 158 ms, the slowest 421 ms. With nothing in Windows' memory yet, as after a restart, 0.7 to 0.8 seconds. While the Mac was busiest, up to 1.5 seconds |
+| Start with a folder of 4,483 files | Half of 31 starts within 158 ms, the slowest 421 ms. With nothing in Windows' memory yet, as after a restart, 0.7 to 0.8 seconds. While the Mac was busiest, up to 1.5 seconds. Counted until Bex began to draw, which can be a little before the window is on the screen |
 | Memory (working set) | 56 MB with Home open, 76 MB with ten tabs, 85 MB with the 100,000 files, up to 223 MB while previewing about 85 files |
 | Processor time with the window open and nobody touching it | 141 ms in 10 minutes |
 

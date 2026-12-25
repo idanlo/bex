@@ -67,7 +67,8 @@ Two ways to read it, a few milliseconds apart when the files are in memory:
 
 - "Window shown" is Bex's own mark, since the version after 0.1.5. It comes when `ShowWindow` has returned.
 - "Window seen" is what [`starts.ps1`](../../tools/vm/starts.ps1) sees from outside, the same for every version. With an empty
-  file cache it is 170 to 190 ms before the mark, because `ShowWindow` takes that long to return.
+  file cache it was 170 to 280 ms before the mark (medians of four visits), because `ShowWindow` takes that long to return.
+  That is no fixed distance, and it is longer on a busy PC: don't work out one number from the other.
 
 0.1.5 as released against the build in which the drives and icons wait for the window and no longer for the first frame. ARM64
 release, a new process with empty settings each time, no card, preview pane open, in turns within one visit. Milliseconds since Windows
@@ -83,8 +84,11 @@ created the process, median (fastest to slowest); the comparison is made round b
 | Empty file cache, `names`, 24 (lane 3) | 1,039 (528 to 1,892) | 1,105 (671 to 2,277) | +51, sooner in 11 of 24 |
 
 With an empty file cache single starts differ by more than a second, so the whole number says little. The one step that was changed is clear: on
-Home, from "first frame" until the window is seen, 123 and 125 ms before and 22 and 21 ms after, shorter in 43 of 44 rounds. So Home
-has its window about 100 ms sooner. A folder gains nothing: GPUI had shown its window before "first frame" already.
+Home, from "first frame" until the window is seen, 123 and 125 ms before and 22 and 21 ms after, shorter in 43 of 44 rounds. A second
+engineer, on a busier Mac, had 125 ms before and 52 after, shorter in 21 of 26. So that step is 70 to 100 ms shorter on Home.
+**Over the whole start no gain could be shown for certain**: -72 ms, sooner in 29 of the 44 rounds, and +41 ms, sooner in 12 of 26, in the
+second engineer's visits (lanes 3 and 5, 13:28 and 13:44, the Mac's load 13 to 30). A folder gains nothing: GPUI had shown its
+window before "first frame" already.
 
 The drives are known a moment later for it: on Home 134 instead of 112 ms on later starts (12 ms after the window), and 49 ms later with an
 empty file cache (the median of 44 rounds, sooner in 20 of them).
