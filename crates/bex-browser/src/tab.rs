@@ -382,8 +382,24 @@ impl FilesTab {
             Some(listing) if matches!(listing.snapshot.state(), LoadState::Failed(_)) => {
                 self.try_again(cx);
             }
-            Some(listing) => listing.refresh(cx),
+            Some(listing) => {
+                let was_stopped = listing.check == Check::Stopped;
+                listing.refresh(cx);
+                if was_stopped {
+                    self.follow_check(cx);
+                }
+            }
         }
+    }
+
+    /// Whether the rows are what is in the folder now, and not a list from memory. If the person has stopped the look at
+    /// the folder, it starts once more.
+    pub(crate) fn is_compared(&mut self, cx: &mut Context<Self>) -> bool {
+        let check = self.ready().map(|listing| listing.check);
+        if check == Some(Check::Stopped) {
+            self.refresh(cx);
+        }
+        !check.is_some_and(Check::is_old)
     }
 
     /// Reads a place that failed or was stopped from the start.
@@ -696,7 +712,7 @@ impl FilesTab {
         };
         let had_rows = !listing.snapshot.is_empty();
         let (was_finished, had_failed) = (listing.is_finished(), listing.has_failed());
-        let was_checked = listing.check == Check::Running;
+        let was_checked = listing.check.is_old();
         let before = was_checked.then(|| listing.snapshot.clone());
         let moved = listing.take_snapshot(self.row_height);
         if before.is_some_and(|before| !looks_as_in(&before, listing)) {
@@ -709,7 +725,7 @@ impl FilesTab {
             listing.check_now(cx); // nobody watched it while it was read ahead
         }
         // A list from memory says nothing about the folder yet, nor about the drive or the server it is on.
-        let settled = finished && listing.check != Check::Running;
+        let settled = finished && !listing.check.is_old();
         if perf::is_on() {
             if !had_rows && !empty {
                 perf::mark("first rows here");
@@ -1009,9 +1025,23 @@ impl FilesTab {
 
     /// Stops what is still loading: Esc. Returns whether there was anything to stop.
     pub(crate) fn stop_loading(&mut self, cx: &mut Context<Self>) -> bool {
-        match &self.listing {
+        // A list from memory is there at once. Only a look at the folder that takes long enough to be seen is something
+        // to stop: otherwise an Esc right after Back would leave an old list behind for nothing.
+        let seen = self.slow > Slow::No;
+        match &mut self.listing {
+            Some(listing) if listing.check == Check::Running => {
+                if !seen {
+                    return false;
+                }
+                listing.stop();
+                self.late_delete = None;
+                self.not_slow();
+                cx.emit(TabEvent::Status);
+                cx.notify();
+                true
+            }
             Some(listing) if !listing.is_finished() => {
-                listing.dir.stop();
+                listing.stop();
                 if let Some(search) = &mut self.results {
                     search.stop();
                 }

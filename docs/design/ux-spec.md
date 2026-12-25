@@ -154,7 +154,7 @@ Esc does the first of these that applies, and only that one:
 4. Closes the palette, Quick Look, or a dialog
 5. Leaves address editing, restoring the path
 6. Clears the search and goes back to the folder with the earlier selection
-7. Stops a folder that is still loading or a search that is still running
+7. Stops a folder that is still loading, a list from memory whose waiting bar shows ([section 5](#changing-folder)), or a search that is still running
 8. Cancels a cut, so the icons return to normal
 
 It never clears the selection, cancels a file operation or closes a tab. In the card of the first start it only goes back to the list.
@@ -275,6 +275,7 @@ A drag starts after 4 px (the system drag distance) from an icon, a name, or any
 - Delete and Shift+Delete wait until the folder has been read, because another file can have the name by now. On a disk nobody notices. If everything that was selected is as the person saw it, Delete goes on as always. If something is gone, has another name, or has another size or date, the question of section 13 comes for what is still selected, with what is there now, also where the setting says that the Recycle Bin needs none. The same for a Delete in the first second after such a change. If nothing is selected any more, nothing happens. Selecting something else, or leaving the folder, takes the Delete back. A drag starts only once the folder has been read, too. Cut works at once and on the names: whatever has the name when it is pasted is moved as a whole, and Undo brings it back.
 - Who scrolls the list before the folder has been read stays where they are.
 - When reading takes longer than 300 ms, as on a slow server, the waiting bar moves over the list. After 5 seconds the status bar says "26 items, still waiting for \\files01…". When it fails, the message of section 20 takes the place of the rows, as for a folder that disappears while it is open.
+- Once the waiting bar shows, Esc stops the reading. The rows stay as they were, the bar and the "still waiting" go, and a Delete that waited is taken back. Such a list is still an old one: Delete, or the start of a drag, reads the folder again first, and so does F5. Before the bar shows there is nothing to stop, and Esc does the next thing on its list.
 
 **The selected folder is read ahead.** When one folder has been selected with a key or a click for 100 ms, Bex starts to read it, so that Enter finds the list ready. One at a time, and only an ordinary folder on the fixed disk that the person's own folders are on: not a link, not a folder of a cloud drive, nothing on a server, a USB stick or a second disk, which may be asleep. The list goes when something else is selected or when it has more than 200,000 items. When it is opened, it is compared with the folder once more, as one that was kept.
 

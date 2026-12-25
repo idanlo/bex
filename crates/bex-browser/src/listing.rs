@@ -171,6 +171,15 @@ pub(crate) enum Check {
     Later,
     /// It is what was here some time ago. The folder is being read behind it.
     Running,
+    /// The same, but the person has stopped the reading. Nothing may be deleted on the word of such a list.
+    Stopped,
+}
+
+impl Check {
+    /// Its rows are from some time ago, whether or not somebody is looking what has become of them.
+    pub fn is_old(self) -> bool {
+        matches!(self, Self::Running | Self::Stopped)
+    }
 }
 
 /// Tells the lists of a tab apart, for what arrives from other threads.
@@ -352,6 +361,9 @@ impl Listing {
             self.watch_again(cx);
             self.tried_again = true;
         }
+        if self.check == Check::Stopped {
+            self.check = Check::Running;
+        }
         self.dir.refresh();
     }
 
@@ -414,6 +426,14 @@ impl Listing {
         self.check = Check::Later;
     }
 
+    /// Stops reading it: Esc. The rows stay, and are not taken for what is in the folder now.
+    pub fn stop(&mut self) {
+        self.dir.stop();
+        if self.check != Check::Done {
+            self.check = Check::Stopped;
+        }
+    }
+
     /// It can't be watched any more, or still not. Unless it is being read already, that tells whether it is there.
     pub fn is_unwatched(&mut self) {
         self.watch = None;
@@ -450,8 +470,9 @@ impl Listing {
             self.tried_again = false;
         }
         // Not only in the last one: when the folder is read a second time right after the first, the last one has no news.
-        let compares = self.check == Check::Running;
-        if compares && self.dir.is_up_to_date(&self.snapshot) {
+        let compares = self.check.is_old();
+        let stopped = matches!(self.snapshot.state(), LoadState::Stopped);
+        if compares && !stopped && self.dir.is_up_to_date(&self.snapshot) {
             self.check = Check::Done;
         }
         let (selected, focus) = (self.selection.len(), self.selection.focus());
@@ -478,7 +499,7 @@ impl Listing {
         self.restore_kept(row_height, scrolled);
         self.put_at = self
             .put_at
-            .filter(|_| !scrolled && self.check == Check::Running)
+            .filter(|_| !scrolled && self.check.is_old())
             .map(|_| self.scroll_offset());
         if self.fresh && !self.snapshot.is_empty() {
             // Rows still go in above it while it loads.
