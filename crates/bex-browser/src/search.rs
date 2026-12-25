@@ -526,8 +526,11 @@ struct Walker {
     tally: Arc<Tally>,
     /// The results that came from the names of before, by [`Location::folder_key`], as long as the disk has not said that
     /// they are still there.
-    told: Mutex<HashMap<String, (Arc<Location>, HashMap<Name, Entry>)>>,
+    told: Mutex<HashMap<String, Told>>,
 }
+
+/// Results in one folder.
+type Told = (Arc<Location>, HashMap<Name, Entry>);
 
 /// Names that are not to be told again, by their folder.
 type Known = HashMap<Arc<Location>, HashSet<Name>>;
