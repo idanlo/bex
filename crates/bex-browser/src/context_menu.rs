@@ -280,6 +280,8 @@ impl FilesTab {
             };
             let entry = backends.for_location(&at)?.stat(&at)?;
             job.made(&at, &entry);
+            job.ctl().stats.add_total(1, 0);
+            job.ctl().stats.add_items(1);
             Ok(())
         };
         let job = services
