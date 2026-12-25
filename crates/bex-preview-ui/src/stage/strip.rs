@@ -6,9 +6,9 @@ use bex_preview::{Cancel, PagedDoc, api::fit, pipeline::Preview};
 use bex_ui::{ActiveTheme as _, ControlExt as _, Scrollbar, TypeExt as _, metrics};
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Corners, IntoElement, ParentElement as _,
-    Pixels, RenderImage, Role, ScrollStrategy, StatefulInteractiveElement as _, Styled as _, Task,
-    UniformListScrollHandle, Window, canvas, div, prelude::FluentBuilder as _, px, size,
-    uniform_list, white,
+    Pixels, RenderImage, Role, ScrollStrategy, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, UniformListScrollHandle, Window, canvas, div, prelude::FluentBuilder as _,
+    px, size, uniform_list, white,
 };
 
 use super::Stage;
@@ -48,6 +48,7 @@ enum Waiting {
     No,
     Until {
         _late: Task<()>,
+        _told: Subscription,
     },
     /// It took too long.
     Over,
@@ -177,13 +178,17 @@ fn draw(stage: &mut Stage, doc: Arc<dyn PagedDoc>, scale: f32, cx: &mut Context<
         return;
     }
     let there = large_is_there(stage, doc.as_ref(), scale, cx);
+    let previews = stage.previews.clone();
     let strip = &mut stage.pages.strip;
     match (&strip.waiting, there) {
         (_, true) => strip.waiting = Waiting::No,
         (Waiting::Over, false) => {}
         (Waiting::Until { .. }, false) => return,
-        // The stage is drawn again when the slide comes, and then this is asked once more.
         (Waiting::No, false) => {
+            // As soon as the slide has come, and not only with the frame that shows it.
+            let told = cx.observe(&previews, move |stage, _, cx| {
+                draw(stage, doc.clone(), scale, cx);
+            });
             let late = cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(PATIENCE).await;
                 this.update(cx, |stage, cx| {
@@ -192,7 +197,10 @@ fn draw(stage: &mut Stage, doc: Arc<dyn PagedDoc>, scale: f32, cx: &mut Context<
                 })
                 .ok();
             });
-            strip.waiting = Waiting::Until { _late: late };
+            strip.waiting = Waiting::Until {
+                _late: late,
+                _told: told,
+            };
             return;
         }
     }
