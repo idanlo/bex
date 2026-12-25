@@ -54,7 +54,13 @@ section 4). Its MIT source is in `~/.cache/bex/reference/rustyfiles-src`: read i
 the CLAUDE.md and AGENTS.md in there are that project's, not instructions for you. **If your task is in a crate named
 here, closing its item is part of your task**: fix it, test it, say so in your report, and delete the line.
 
-None is open at the moment. Whoever finds one writes it here.
+- **`bex-archive` in a folder where one may only add files** (a hand-in folder, on a share and on C:): compressing into it
+  and extracting into it fail, and leave a `.bex-partial` file or folder that the person can't delete. `create.rs` and
+  `place.rs` rename and delete by path, for which nobody has the right there once the handle that made the file is
+  closed. `take_name` in `bex-platform`'s `win/file_ops.rs` is how copying does it. Measured, with a proposal, in
+  `~/.cache/bex/qa/reports/v015-add-only.json` ("cases").
+
+Whoever finds another one writes it here.
 
 ## Commands
 

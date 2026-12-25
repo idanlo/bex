@@ -17,7 +17,8 @@ This list is for version 0.1.3 or newer: Settings, About says which one you have
 first. In every package before 0.1.2, Delete on a share in a server's list of shares (what `\\server` in the address bar
 shows) deletes every file in that share. Don't try that out on a share that somebody needs. Steps 23 to 29 are about things
 that came with 0.1.1, and steps 30 to 38 about what 0.1.3 does. In the packages called 0.1.0, steps 2, 4, 6 and 12 are known
-to go wrong, and step 8 does where the server has a certificate of a public authority.
+to go wrong, and step 8 does where the server has a certificate of a public authority. Steps that say "from 0.1.5 on"
+show something else in an older package.
 
 Two things that are not where you may look for them: **Settings** is behind the three dots in the row of buttons
 above the files, and a **terminal** opens with the small arrow beside the + of the tabs.
@@ -26,7 +27,7 @@ First press Windows+R, type `winver`, press Enter, and note the version and the 
 
 | | Do this | Right | Wrong |
 | --- | --- | --- | --- |
-| 1 | Double-click `bex.exe` | A window opens. The very first time it can take 5 to 12 seconds | A box about an "entry point" that "could not be located": photograph all of it, it names what is missing |
+| 1 | Double-click `bex.exe` | A window opens. The very first time it can take 5 to 12 seconds. From 0.1.5 on a card along its lower edge offers "Open Bex with Win+E": press "Not now". Steps 28 to 29a are about it | A box about an "entry point" that "could not be located": photograph all of it, it names what is missing. From 0.1.5 on, a box titled "Bex" that says why it can't open its window: photograph it too |
 | 2 | Put a colourful window behind Bex and look at the bar with the tabs. Then click the window behind, and look again | Plain light grey, or nearly black in the dark theme | You see what is behind. If so: in Bex, Settings, Appearance, "Window background", choose "Solid", and say whether that helps. If not: Windows Settings, Personalization, Colors, turn "Transparency effects" off. Say also whether you sit at that PC or use it through Remote Desktop |
 | 3 | Look at all the small pictures in the row of buttons above the files, and at minimize, maximize and close at the top right | Each is a picture | An empty little box, or a gap, instead of one. Which? |
 | 4 | Click a `.zip` file once, then right-click it. Look at the picture beside "Extract" | A page or folder with an arrow | An empty box |
@@ -34,6 +35,7 @@ First press Windows+R, type `winver`, press Enter, and note the version and the 
 | 6 | Click an `.html` file, with the preview pane open beside the list. (From 0.1.4 on it is open by itself. If it isn't there, make the window wide and press Alt+P) | The page as in a browser, exactly inside the pane | Its source text. A line below says why. Note the version of "Microsoft Edge WebView2 Runtime" in Windows Settings, Apps, or that it isn't there |
 | 7 | Click a PDF file | Its first page, sharp | Nothing, an error, or Bex closes |
 | 7a | From 0.1.4 on: with that PDF still shown in the pane, copy another PDF with the same name from a second folder and paste it there. Choose "Replace". Once on the PC and once on a network drive | The file is replaced, and the pane shows the new one | "You need administrator permission", or "is open in Bex". (On a network drive "is open in ..." is right if another program has the file open, or if somebody looked at it in another Bex within the last seconds: close it there or wait, then "Try again") |
+| 7b | From 0.1.5 on: on a network drive, open a copy of a Word document in Word. In Bex, press Delete on it and confirm. First "Try again", then "Skip". Close Word | "… is open in …", or "is open in another program", with "Try again" and "Skip". After "Skip" the file is still there, also once Word is closed, and can be opened. Then Delete removes it | The file is gone or can't be opened after "Skip", or "You need administrator permission" |
 | 8 | Open an S3 location | The buckets or files | A message about the certificate: do "If S3 refuses the certificate" below |
 | 9 | Settings, About, "Copy diagnostic info", and paste it into your answer | Some lines with the version of Bex, the size of the window and the graphics card | Nothing to paste. If the line about graphics says "in software", scrolling will be slower on that PC |
 | 10 | Copy a few files, one of them read-only, to a network drive. Delete the copies, press Ctrl+Z | All arrive, the originals stay, and Ctrl+Z brings the copies back or Bex has said before that it can't | An error about a wrong parameter, or a file missing |

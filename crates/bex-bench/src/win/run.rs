@@ -346,6 +346,8 @@ impl<'a> Bench<'a> {
         unsafe {
             std::env::set_var("BEX_DATA_DIR", home.join("bex-data"));
             std::env::set_var("BEX_PERF", "1");
+            // Nobody is there to press OK if it can't open its window.
+            std::env::set_var("BEX_NO_BOX", "1");
         }
         wait_for_closed_explorer()?;
 

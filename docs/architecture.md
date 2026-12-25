@@ -253,8 +253,10 @@ breaks. On a server the file then gets its name through the handle that `CopyFil
 `win/file_ops.rs`), and by path only if the server can't do that. The handle matters in a folder that takes files and
 lets nobody change them: whoever makes a file there may do everything with it until it is closed, and nothing afterwards.
 It can't be found out before, because Windows itself answers "in use" for a file on a server that this PC has open. On
-this PC's own disks the file is still closed and then renamed, and a folder that only takes files is found out before
-the first byte: the file is written under its own name there, marked in the same way. Files below 1 MB are written like
+this PC's own disks a second handle keeps the file open and marked when `CopyFile2` is done with it, and the file gets
+its name through that one, so that Bex can't be ended between the two. Where that doesn't work (FAT, a file with other
+streams) it is closed and renamed by path, and a folder that only takes files is found out before the first byte: the
+file is written under its own name there, marked in the same way. Files below 1 MB are written like
 that everywhere.
 
 COM threads are Bex's own and named: `bex-shell` for icons and names, `bex-shell-far` for icons of items on network
