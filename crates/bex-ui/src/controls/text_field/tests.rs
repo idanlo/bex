@@ -196,6 +196,25 @@ fn a_document_that_is_pasted_is_cut(cx: &mut TestAppContext) {
     assert_eq!(f.text(), path);
 }
 
+#[gpui::test]
+fn a_document_that_is_pasted_into_a_name_is_cut_sooner(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, |field| {
+        field
+            .look(FieldLook::Rename)
+            .with_text("Pasted text.txt")
+            .refusing(r#"\/:*?"<>|"#, "Not in a name")
+    });
+    f.field.update(&mut f.cx, |field, cx| field.select_name(cx));
+    f.cx.update(|_, cx| {
+        let copied = "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{2713}\r\n".repeat(20_000);
+        cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(copied));
+    });
+    f.keys("ctrl-v");
+    let text = f.text();
+    assert_eq!(utf16_len(&text), LONGEST_NAME);
+    assert!(text.ends_with(".txt"), "what was not selected stays");
+}
+
 #[test]
 fn text_is_cut_between_letters() {
     assert_eq!(beginning("report", 6), "report");

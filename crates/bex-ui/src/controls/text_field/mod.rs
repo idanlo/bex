@@ -36,6 +36,11 @@ const BLINK_FOR: Duration = Duration::from_secs(5);
 /// document that is pasted by mistake must not stop the window.
 const LONGEST: usize = 32_767;
 
+/// The same for a name in a list, which is where a second Ctrl+V puts a document that the first one made a file of.
+/// Hebrew with a symbol at every other word takes a second at [`LONGEST`]. No file system has names of this length, so
+/// what is cut is still refused as too long and never becomes a name.
+const LONGEST_NAME: usize = 2_048;
+
 /// The key context of every text field. Bindings of lists and trees exclude it, so that letters, Delete, Space and
 /// Ctrl+A belong to the text while a name is being edited inside them.
 const KEY_CONTEXT: &str = "TextField";
@@ -452,7 +457,12 @@ impl TextField {
         let replaced = self.text().get(range.clone()).map_or(0, utf16_len);
         let others = utf16_len(self.text()).saturating_sub(replaced);
         let had_text = !new.is_empty();
-        let new = beginning(new, LONGEST.saturating_sub(others));
+        let longest = if self.look == FieldLook::Rename {
+            LONGEST_NAME
+        } else {
+            LONGEST
+        };
+        let new = beginning(new, longest.saturating_sub(others));
         let allowed = self.allowed(new);
         // Only what is refused was typed, or the field is full: the selection stays, as if the key had not been pressed.
         let nothing_left = allowed.is_empty() && had_text;
