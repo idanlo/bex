@@ -108,7 +108,10 @@ struct Fixture {
 }
 
 fn fixture(form: Form, cx: &mut TestAppContext) -> Fixture {
-    let files = tempfile::tempdir().expect("a folder");
+    fixture_in(tempfile::tempdir().expect("a folder"), form, cx)
+}
+
+fn fixture_in(files: tempfile::TempDir, form: Form, cx: &mut TestAppContext) -> Fixture {
     let folder = DataFolder::at(files.path());
     let (vault, backends) = (Arc::new(Vault::default()), Backends::new());
     let store = folder.store::<Connections>();
@@ -777,4 +780,181 @@ fn an_unknown_certificate_is_remembered_and_can_be_taken_back(cx: &mut TestAppCo
         let connection = saved(f);
         connection.accepted.is_empty() && !connection.ask_at.is_empty()
     });
+}
+
+/// Saves a location that signs in with an access key and trusts the self-signed certificate of its server.
+fn remembered(f: &mut Fixture, asked: &Arc<AtomicUsize>) -> Connection {
+    let places = f.cx.update(|_, cx| crate::places(cx));
+    let settings = f.cx.update(|_, cx| bex_workbench::AppSettings::store(cx));
+    f.cx.update(|_, cx| {
+        places.read(cx).s3.decide_by(move || bex_s3::Rules {
+            unknown: settings.get().unknown_certificate,
+            fetch: false,
+        });
+    });
+    f.write(|d| &d.fields.endpoint, &encrypted(asked.clone()));
+    f.write(|d| &d.fields.key_id, "test");
+    f.write(|d| &d.fields.secret, SECRET);
+    f.confirm();
+    f.wait("the dialog to close", |f| *f.closed.borrow());
+    let saved = f.saved.borrow()[0].clone();
+    assert_eq!(saved.accepted.len(), 1);
+    saved
+}
+
+/// Also on a PC with a profile, which is preselected in a list that nobody sees.
+#[gpui::test]
+fn forgetting_alone_is_saved_without_a_test(cx: &mut TestAppContext) {
+    let asked = Arc::<AtomicUsize>::default();
+    let mut f = fixture(Form::default(), cx);
+    let saved = remembered(&mut f, &asked);
+    let before = asked.load(Relaxed);
+    let closed = Rc::<RefCell<bool>>::default();
+    let shut = closed.clone();
+    let dialog = f.cx.update(|window, cx| {
+        let form = Form::of(&saved);
+        let dialog = cx.new(|cx| LocationDialog::new(form, Box::new(|_, _, _| {}), window, cx));
+        cx.subscribe(&dialog, move |_, _: &DismissEvent, _| {
+            *shut.borrow_mut() = true
+        })
+        .detach();
+        dialog
+    });
+    f.cx.run_until_parked();
+    dialog.update_in(&mut f.cx, |dialog, window, cx| {
+        // As `read_profiles` does when there is one.
+        dialog._profiles = gpui::Task::ready(());
+        dialog.profile.update(cx, |combo, cx| {
+            combo.set_choices(vec!["only".into()], Some(0), "Choose a profile", cx);
+        });
+        let one = saved.accepted[0].clone();
+        dialog.forget(&crate::certificate::Kept::Accepted(one), window, cx);
+        dialog.confirm(window, cx);
+    });
+    f.wait("the dialog to close", |_| *closed.borrow());
+    assert_eq!(asked.load(Relaxed), before, "no test");
+    let now = f.store.get().connections[0].clone();
+    assert!(now.accepted.is_empty() && !now.ask_at.is_empty());
+    assert_eq!(now.sign_in, saved.sign_in);
+}
+
+/// "Refuse" ends what rests on a certificate that Windows doesn't know, and the tabs hear that they have to read again.
+#[gpui::test]
+fn refusing_ends_what_is_open_at_once(cx: &mut TestAppContext) {
+    let asked = Arc::<AtomicUsize>::default();
+    let mut f = fixture(Form::default(), cx);
+    let at = remembered(&mut f, &asked).location();
+    let list = |f: &Fixture| {
+        let backend = f.backends.for_location(&at).expect("a backend");
+        backend.list(&at, &Cancel::new(), &mut |_| ControlFlow::Continue(()))
+    };
+    list(&f).expect("a list");
+    let again = Rc::<RefCell<Vec<Location>>>::default();
+    let (note, place) = (again.clone(), at.clone());
+    f.cx.update(|_, cx| {
+        cx.subscribe(&places(cx), move |_, event: &PlacesEvent, _| {
+            if let PlacesEvent::Saved(saved) = event {
+                note.borrow_mut().extend(saved.place_for(&place));
+            }
+        })
+        .detach();
+    });
+    let choose = |f: &mut Fixture, choice| {
+        f.cx.update(|_, cx| {
+            bex_workbench::AppSettings::update(cx, |to| to.unknown_certificate = choice);
+        });
+        f.cx.run_until_parked();
+    };
+    choose(&mut f, bex_settings::UnknownCertificate::Ask);
+    assert!(
+        again.borrow().is_empty(),
+        "what was remembered still counts"
+    );
+    choose(&mut f, bex_settings::UnknownCertificate::Refuse);
+    f.wait("the tabs to hear", |_| !again.borrow().is_empty());
+    assert_eq!(*again.borrow(), std::slice::from_ref(&at));
+    let before = asked.load(Relaxed);
+    let error = list(&f).expect_err("a refusal");
+    assert_eq!(asked.load(Relaxed), before, "nothing is sent");
+    let said = f.cx.update(|_, cx| {
+        let action = crate::Action::List;
+        crate::trouble(&error, &at, action, cx).expect("a sentence")
+    });
+    assert!(
+        said.text.contains("Bex is set to refuse certificates"),
+        "{}",
+        said.text
+    );
+}
+
+/// A file that is damaged costs the locations. Whoever looks for them hears why, and where the file is.
+#[gpui::test]
+fn locations_that_could_not_be_read_are_told_once(cx: &mut TestAppContext) {
+    let files = tempfile::tempdir().expect("a folder");
+    std::fs::write(
+        files.path().join("connections.json"),
+        "{ \"connections\": [",
+    )
+    .expect("a file");
+    let mut f = fixture_in(files, Form::default(), cx);
+    let section =
+        f.cx.update(|_, cx| cx.new(|cx| S3Section::new(places(cx), cx)));
+    let rows = |f: &mut Fixture| {
+        f.cx.update(|_, cx| {
+            let mut nodes = section.read(cx).nodes(cx);
+            let rows = std::mem::take(&mut nodes[0].children);
+            rows.into_iter()
+                .map(|row| (row.id.to_string(), row.description.unwrap_or_default()))
+                .collect::<Vec<_>>()
+        })
+    };
+    let first = rows(&mut f);
+    assert_eq!((first.len(), &*first[0].0), (2, "nav.s3.unread"));
+    assert!(
+        first[0].1.contains("connections.corrupt.json"),
+        "{}",
+        first[0].1
+    );
+    // A tab from last time.
+    let at = Location::parse("s3://reports/").expect("an address");
+    let error = f.backends.for_location(&at).err().expect("nowhere to go");
+    let said = |f: &mut Fixture| {
+        f.cx.update(|_, cx| crate::trouble(&error, &at, crate::Action::List, cx))
+            .expect("a sentence")
+    };
+    assert_eq!(said(&mut f).text, first[0].1);
+    f.cx.update(|_, cx| places(cx).update(cx, |places, cx| places.unread_was_told(cx)));
+    assert_eq!(rows(&mut f).len(), 1);
+    assert_eq!(
+        said(&mut f).text,
+        first[0].1,
+        "the tab still needs a reason"
+    );
+}
+
+/// The second location at a server doesn't begin with a name that is taken.
+#[gpui::test]
+fn a_second_location_gets_a_name_of_its_own(cx: &mut TestAppContext) {
+    let mut f = fixture(Form::default(), cx);
+    let endpoint = server("200 OK", BUCKETS);
+    let mut first = Form {
+        name: "127.0.0.1".into(),
+        endpoint: endpoint.clone(),
+        key_id: "test".into(),
+        ..Form::default()
+    }
+    .connection();
+    first.id = "first".into();
+    f.store.update(|all| all.connections.push(first));
+    f.write(|d| &d.fields.endpoint, &endpoint);
+    f.write(|d| &d.fields.key_id, "test");
+    f.write(|d| &d.fields.secret, SECRET);
+    f.dialog.clone().update_in(&mut f.cx, |dialog, window, cx| {
+        dialog.press_test(window, cx)
+    });
+    let text = f.answer();
+    assert!(text.starts_with("Connected"), "{text}");
+    f.confirm();
+    f.wait("the dialog to close", |f| *f.closed.borrow());
+    assert_eq!(f.saved.borrow()[0].name, "127.0.0.1 (2)");
 }

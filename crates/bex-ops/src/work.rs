@@ -124,6 +124,10 @@ pub(crate) struct Item {
     /// What is at the target may go. The rule of the job or the person has said so, about the one in `old`.
     pub replace: bool,
     pub old: Option<Entry>,
+    /// The person was shown `old`, so a rule for all conflicts is about that file, and about no other one.
+    shown: bool,
+    /// They are asked once more, because it is another file now.
+    pub again: bool,
     /// Nothing has happened since `old` was looked at.
     fresh: bool,
     /// An attempt broke off after something was written. It can have been complete, and only the answer was lost.
@@ -170,6 +174,8 @@ impl Item {
             naming: Naming::AsIs,
             replace: false,
             old: None,
+            shown: false,
+            again: false,
             fresh: false,
             begun: false,
             broke_off: false,
@@ -221,6 +227,7 @@ impl Item {
     pub fn rename_target(&mut self) {
         // What was known is about another name.
         (self.replace, self.old, self.twin) = (false, None, false);
+        (self.shown, self.again) = (false, false);
         (self.begun, self.broke_off, self.leftover) = (false, false, false);
         let is_folder = self.is_folder();
         let name = match self.naming {
@@ -280,6 +287,12 @@ pub(crate) struct Placed {
     /// Somebody works on it.
     busy: HashSet<u64>,
     there: HashSet<u64>,
+}
+
+/// Whether a file is still the one that `known` is about.
+fn is_as(known: &Entry, now: &Entry) -> bool {
+    let facts = |e: &Entry| (e.size, e.modified, e.kind);
+    facts(known) == facts(now)
 }
 
 fn hash_of(what: impl Hash) -> u64 {
@@ -806,8 +819,7 @@ impl Inner {
             Err(e) if e.kind() == ErrorKind::NotFound => None,
             other => Some(other?),
         };
-        let facts = |e: &Entry| (e.size, e.modified, e.kind);
-        item.replace = now.is_some() && now.as_ref().map(facts) == item.old.as_ref().map(facts);
+        item.replace = now.is_some_and(|now| item.old.as_ref().is_some_and(|old| is_as(old, &now)));
         Ok(())
     }
 
@@ -895,7 +907,13 @@ impl Inner {
             }
             return Ok(Next::Again);
         }
-        if rule == OnConflict::KeepBoth || is_ours && numbers {
+        if is_ours && numbers {
+            return self.take_number(item, Naming::Number(1));
+        }
+        // "Replace all" was said about the file that was shown. This is another one, and nobody has seen it.
+        item.again = item.shown && item.old.as_ref().is_some_and(|shown| !is_as(shown, &old));
+        let rule = if item.again { OnConflict::Ask } else { rule };
+        if rule == OnConflict::KeepBoth {
             return self.take_number(item, Naming::Number(1));
         }
         if rule == OnConflict::Skip {
@@ -924,7 +942,7 @@ impl Inner {
             OnConflict::ReplaceOlder if conflict.is_worth_replacing() => {}
             OnConflict::ReplaceOlder => return Ok(Next::Skip),
             _ => {
-                item.twin = is_ours;
+                (item.twin, item.shown) = (is_ours, true);
                 // Whoever wants this name as well doesn't wait for the answer.
                 self.let_go(item, false);
                 return Ok(Next::Ask(Box::new(conflict)));
@@ -947,6 +965,29 @@ impl Inner {
             return item.from.is_same(target);
         };
         from.is_same(to) || self.fast().is_same(from, to).unwrap_or(false)
+    }
+
+    /// Whether an item is to be moved into the folder it is in, by another path: a letter made with `subst`, or a link.
+    /// Windows renames a file to itself without a word, and that would be called moved.
+    fn is_there_already(&self, item: &Item, target: &Location) -> bool {
+        if item.goal != Goal::Move || item.from.file_name() != target.file_name() {
+            return false;
+        }
+        let (Some(from), Some(into)) = (item.from.parent(), target.parent()) else {
+            return false;
+        };
+        let (Some(from_path), Some(into_path)) = (from.local(), into.local()) else {
+            return false;
+        };
+        // Asked once for thousands of files from one folder.
+        let key = (from.folder_key(), into.folder_key());
+        let known = self.same_folders.lock().get(&key).copied();
+        known.unwrap_or_else(|| {
+            let is_same = self.fast().is_same(from_path, into_path);
+            let is_same = is_same.unwrap_or(false);
+            self.same_folders.lock().insert(key, is_same);
+            is_same
+        })
     }
 
     /// Whether a folder that was found is the one its content is being copied to. A share can lead to a place below the
@@ -976,7 +1017,9 @@ impl Inner {
         if let Some(old) = self.known_there(item, &target) {
             return self.taken_by(item, Some(old));
         }
+        // Not when it is another file by now: that one is still to be asked about.
         if item.force
+            && item.may_replace()
             && let Some(to) = &sides.to
         {
             make_writable(&**to, &target)?;
@@ -1084,12 +1127,17 @@ impl Inner {
     fn rename(&self, item: &mut Item) -> Stepped {
         let sides = item.sides()?.clone();
         let target = item.target()?.clone();
+        if self.is_there_already(item, &target) {
+            let error = Error::new(ErrorKind::AlreadyExists).at(&item.from);
+            return Err(Fault::of(ProblemKind::IntoItself, error));
+        }
         self.check_old(item, &sides, &target)?;
         self.claim(item)?;
         if let Some(old) = self.known_there(item, &target) {
             return self.taken_by(item, Some(old));
         }
         if item.force
+            && item.may_replace()
             && let Some(to) = &sides.to
         {
             make_writable(&**to, &target)?;
@@ -2204,7 +2252,22 @@ impl Inner {
     }
 
     fn elevated(self: &Arc<Self>, works: Vec<Work>, owner: bex_platform::Owner) {
-        let works = self.find_room(works);
+        let mut works = self.find_room(works);
+        // This question can have been open for an hour as well.
+        let changed = works.extract_if(.., |work| match work {
+            Work::Item(item) if item.replace => {
+                let (sides, target) = (item.sides.clone(), item.to.clone());
+                let (Some(sides), Some(target)) = (sides, target) else {
+                    return false;
+                };
+                // What can't be looked at is left to Windows, as before.
+                self.check_old(item, &sides, &target).is_ok() && !item.replace
+            }
+            _ => false,
+        });
+        for work in changed.collect::<Vec<_>>() {
+            self.state.lock().push(work);
+        }
         let task = |work: &Work| match work {
             Work::Item(item) => self.admin_task(item),
             Work::Batch(items) => match items.as_slice() {

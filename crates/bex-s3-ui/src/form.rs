@@ -177,8 +177,27 @@ impl Form {
         }
     }
 
-    /// The name that is filled in while nobody typed one: the bucket's, or the server's.
-    pub fn suggested_name(&self) -> String {
+    /// The name that is filled in while nobody typed one: the bucket's, or the server's. With a number behind it if
+    /// another location has that already, as Windows does with files.
+    pub fn suggested_name(&self, saved: &Connections) -> String {
+        let name = self.plain_name();
+        if name.is_empty() || !self.is_taken(&name, saved) {
+            return name;
+        }
+        (2..)
+            .map(|number| format!("{name} ({number})"))
+            .find(|name| !self.is_taken(name, saved))
+            .unwrap_or(name)
+    }
+
+    /// Whether another location has this name. Names are the same in upper and lower case.
+    fn is_taken(&self, name: &str, saved: &Connections) -> bool {
+        let name = name.to_lowercase();
+        let mut others = saved.connections.iter().filter(|c| c.id != self.id);
+        others.any(|c| c.name.to_lowercase() == name)
+    }
+
+    fn plain_name(&self) -> String {
         match self.bucket.trim() {
             "" => {
                 let address = host_and_port(&self.endpoint).unwrap_or_default();
@@ -196,11 +215,7 @@ impl Form {
         let name = self.name.trim();
         if name.is_empty() {
             problems.push((Field::Name, "Give this location a name.".into()));
-        } else if saved
-            .connections
-            .iter()
-            .any(|c| c.id != self.id && c.name.to_lowercase() == name.to_lowercase())
-        {
+        } else if self.is_taken(name, saved) {
             let text = format!("There's already an S3 location named {name}.");
             problems.push((Field::Name, text));
         }
@@ -422,14 +437,44 @@ mod tests {
 
     #[test]
     fn names_fill_themselves_in() {
+        let none = Connections::default();
         let mut form = filled();
-        assert_eq!(form.suggested_name(), "backups-prod");
+        assert_eq!(form.suggested_name(&none), "backups-prod");
         form.bucket.clear();
-        assert_eq!(form.suggested_name(), "s3.dc1.example.internal");
+        assert_eq!(form.suggested_name(&none), "s3.dc1.example.internal");
         form.endpoint = "http://127.0.0.1:7070".into();
-        assert_eq!(form.suggested_name(), "127.0.0.1");
+        assert_eq!(form.suggested_name(&none), "127.0.0.1");
         form.endpoint = "https://[::1]:7070".into();
-        assert_eq!(form.suggested_name(), "[::1]");
+        assert_eq!(form.suggested_name(&none), "[::1]");
+    }
+
+    #[test]
+    fn a_name_that_is_taken_gets_a_number() {
+        let named = |id: &str, name: &str| {
+            let form = Form {
+                id: id.into(),
+                name: name.into(),
+                ..filled()
+            };
+            form.connection()
+        };
+        let mut saved = Connections {
+            connections: vec![named("a", "NAS"), named("b", "nas (2)")],
+            ..Default::default()
+        };
+        let mut form = Form {
+            bucket: "nas".into(),
+            ..Form::default()
+        };
+        assert_eq!(form.suggested_name(&saved), "nas (3)");
+        // Its own name is not taken.
+        form.id = "a".into();
+        assert_eq!(form.suggested_name(&saved), "nas");
+        saved.connections.remove(1);
+        form.id = "c".into();
+        assert_eq!(form.suggested_name(&saved), "nas (2)");
+        // Nothing to call it yet.
+        assert_eq!(Form::default().suggested_name(&saved), "");
     }
 
     #[test]
