@@ -1,5 +1,7 @@
 //! Photos that are left while they are decoded, and documents that are closed: what stays of them.
 
+use std::path::Path;
+
 use bex_platform::give_way::give_way;
 
 use super::*;
@@ -163,28 +165,37 @@ fn going_back_to_a_photo_goes_on_with_it() {
 }
 
 #[test]
-fn a_file_that_was_passed_can_be_deleted_while_it_is_decoded() {
+fn a_file_that_was_passed_can_be_renamed_moved_and_deleted_while_it_is_decoded() {
     let _alone = crate::source::ALONE.lock();
-    let mut stage = Stage::new();
-    let (begun, end) = stage.actor.gate("text.jpg");
-    stage.show("text.jpg");
-    begun.recv_timeout(WAIT).unwrap();
-    stage.pass(ms(33));
-    let (_, never) = stage.actor.gate("pages-1.bak");
-    stage.show("pages-1.bak");
-    let path = stage.folder.path().join("text.jpg");
-    let start = Instant::now();
-    give_way(|_| fs::remove_file(&path).unwrap());
-    assert!(start.elapsed() < ms(100), "{:?}", start.elapsed());
-    assert!(!path.exists());
-    end.send(()).unwrap();
-    // It can't be read to its end. Nobody is told: it is not the one that is selected.
-    stage.until("its end", |s| s.session.passed.is_empty());
-    assert_eq!((stage.state(), stage.picture()), (State::Waiting, None));
-    never.send(()).unwrap();
-    stage.pass(ms(80));
-    stage.settle();
-    assert_eq!(stage.state(), State::Ready);
+    let operations: [fn(&Path, &Path) -> std::io::Result<()>; 3] = [
+        |path, _| fs::rename(path, path.with_file_name("new.jpg")),
+        |path, sub| fs::rename(path, sub.join("text.jpg")),
+        |path, _| fs::remove_file(path),
+    ];
+    for operation in operations {
+        let mut stage = Stage::new();
+        let (begun, end) = stage.actor.gate("text.jpg");
+        stage.show("text.jpg");
+        begun.recv_timeout(WAIT).unwrap();
+        stage.pass(ms(33));
+        let (_, never) = stage.actor.gate("pages-1.bak");
+        stage.show("pages-1.bak");
+        let path = stage.folder.path().join("text.jpg");
+        let sub = stage.folder.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        let start = Instant::now();
+        give_way(|_| operation(&path, &sub).unwrap());
+        assert!(start.elapsed() < ms(100), "{:?}", start.elapsed());
+        assert!(!path.exists());
+        end.send(()).unwrap();
+        // It can't be read to its end. Nobody is told: it is not the one that is selected.
+        stage.until("its end", |s| s.session.passed.is_empty());
+        assert_eq!((stage.state(), stage.picture()), (State::Waiting, None));
+        never.send(()).unwrap();
+        stage.pass(ms(80));
+        stage.settle();
+        assert_eq!(stage.state(), State::Ready);
+    }
 }
 
 #[test]
