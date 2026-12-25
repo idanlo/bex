@@ -626,6 +626,8 @@ fn a_network_drive_on_home_can_be_disconnected(cx: &mut TestAppContext) {
     f.until("the drive is there", |_| true);
     f.press("home.drive:N", MouseButton::Right);
     assert!(f.shows("menu.disconnect"));
+    // That is for what is in its folders.
+    assert!(f.shows("menu.copypath") && !f.shows("menu.copynetworkpath"));
     f.keys("escape");
     f.press("home.drive:D", MouseButton::Right);
     assert!(f.shows("menu.open") && !f.shows("menu.disconnect"));

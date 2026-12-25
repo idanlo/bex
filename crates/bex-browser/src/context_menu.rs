@@ -352,7 +352,6 @@ fn thing_menu(
     entries.extend(command_entries(
         &[
             "files.copy_path",
-            "files.copy_network_path",
             "files.properties",
             "-",
             // Eject and the name of a drive are in here.
