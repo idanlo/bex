@@ -362,6 +362,7 @@ every other task of the window until the drag ends (measured: 0 timer ticks in 2
 | `bex-run` | Finding and starting a program typed into the address bar, one per start | Until it has started, or the question of Windows is answered |
 | `bex-instance` | Waits for other starts of Bex on a named pipe | Always. No processor time while it waits |
 | `bex-settings`, `bex-log` | Writing the files of section 8 | Same as `bex-model` |
+| `bex-early` | The empty window that is on the screen before GPUI can draw (`crates/bex-app/src/early_window.rs`) | Until the first real window is shown, 5 s at most |
 | `bex-events` | Platform: drives, network, colours and file types that change | While somebody listens |
 | `bex-watch` | Platform: one per watched folder | Until its registration is dropped |
 | `bex-watch-stop` | Platform: gets a `bex-watch` out of a call to a server that doesn't answer | Until that call has ended |

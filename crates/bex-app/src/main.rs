@@ -16,12 +16,14 @@
 //! | `BEX_PERF` | `1` writes the times of the start and of opening folders to the log |
 //! | `BEX_THEME` | `light` or `dark` instead of what the settings say |
 //! | `BEX_LAYOUT` | Instead of the settings, with commas between: `top` or `side`, `collapsed` for side tabs without names, `preview` or `no-preview` for the preview pane, `no-offer` to start without the card of the first start |
+//! | `BEX_NO_EARLY_WINDOW` | `1` starts without the empty window that is there before Bex can draw, for measuring |
 //! | `BEX_NO_BOX` | `1` shows no message box when no window can be opened, for scripts. The log and the exit code 1 say it |
 //! | `BEX_STORAGE` | A place, for tests: a tab in front shows what takes up space there |
 //!
 //! What a variable asks for holds for this run and is not saved.
 #![windows_subsystem = "windows"]
 
+mod early_window;
 mod front;
 #[cfg(test)]
 mod guide;
@@ -91,6 +93,9 @@ fn start(folder: DataFolder) {
             Instance::Alone => None,
         }
     };
+    if !gallery {
+        early_window::open(&folder);
+    }
     logger::init(&folder);
     perf::init(bex_platform::process::age());
     log::info!("Bex {} starting", env!("CARGO_PKG_VERSION"));
@@ -127,6 +132,7 @@ fn start(folder: DataFolder) {
             bex_workbench::init(cx);
             bex_workbench::set_double_click_time(platform.system.double_click_time(), cx);
             front::follow(cx);
+            early_window::follow(cx);
             look::follow(platform.system.clone(), cx);
             cx.spawn(async move |cx| {
                 // It is only cancelled when the thread could not start. The defaults work too.
