@@ -172,7 +172,7 @@ impl Fixture {
         rows.iter().map(|row| width(row.icon.source())).collect()
     }
 
-    fn wait(&mut self, time: Duration) {
+    fn let_pass(&mut self, time: Duration) {
         self.cx.scheduler().advance_clock(time);
         self.settle();
     }
@@ -272,11 +272,11 @@ fn icons_on_a_server_are_fetched_for_rows_that_stay(cx: &mut TestAppContext) {
     assert!(of_type > 1, "the icon of all programs");
 
     // Passing by costs nothing.
-    f.wait(Duration::from_millis(100));
+    f.let_pass(Duration::from_millis(100));
     f.keys("end");
-    f.wait(Duration::from_millis(150));
+    f.let_pass(Duration::from_millis(150));
     assert!(windows.files().is_empty());
-    f.wait(Duration::from_millis(60));
+    f.let_pass(Duration::from_millis(60));
     let first = windows.files();
     assert_eq!(first.len(), 2, "a few at a time");
     assert!(first.iter().all(|name| name.starts_with('1')), "{first:?}");
@@ -294,7 +294,7 @@ fn icons_on_a_server_are_fetched_for_rows_that_stay(cx: &mut TestAppContext) {
         f.settle();
     }
     assert_eq!(drawn.get(), 0);
-    f.wait(Duration::from_millis(100));
+    f.let_pass(Duration::from_millis(100));
     assert_eq!(drawn.get(), 1);
     let own = f.pictures().iter().filter(|&&own| own != of_type).count();
     // One of the eight is in the row that is cut off at the top.
@@ -305,7 +305,7 @@ fn icons_on_a_server_are_fetched_for_rows_that_stay(cx: &mut TestAppContext) {
     windows.answer(is_file);
     f.settle();
     assert!(windows.files().is_empty());
-    f.wait(Duration::from_millis(250));
+    f.let_pass(Duration::from_millis(250));
     for _ in 0..rows {
         windows.answer(is_file);
         f.settle();
@@ -314,14 +314,14 @@ fn icons_on_a_server_are_fetched_for_rows_that_stay(cx: &mut TestAppContext) {
 
     // And those at the end as well, when it is back there.
     f.keys("end");
-    f.wait(Duration::from_millis(250));
+    f.let_pass(Duration::from_millis(250));
     for _ in 0..rows {
         windows.answer(is_file);
         f.settle();
     }
     assert!(f.pictures().iter().all(|&own| own != of_type), "all came");
     assert!(drawn.get() <= 6, "drawn {} times", drawn.get());
-    f.wait(Duration::from_secs(10));
+    f.let_pass(Duration::from_secs(10));
     assert!(windows.files().is_empty(), "nothing goes on by itself");
 }
 
@@ -350,7 +350,7 @@ fn a_letter_may_be_a_server_until_the_drives_are_known(cx: &mut TestAppContext) 
         f.settle();
         // Here they are asked for at once, and there only for rows that stay.
         assert_eq!(windows.files().len(), if is_far { 0 } else { 10 });
-        f.wait(Duration::from_millis(210));
+        f.let_pass(Duration::from_millis(210));
         assert_eq!(windows.files().len(), if is_far { 2 } else { 10 });
     }
 }
@@ -379,7 +379,7 @@ fn a_short_name_leaves_the_tab_and_its_list_in_one_place(cx: &mut TestAppContext
     });
     f.loaded();
     for _ in 0..100 {
-        f.wait(Duration::from_millis(10));
+        f.let_pass(Duration::from_millis(10));
         std::thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(f.place(), r"C:\Long Folder Name\sub");
@@ -403,7 +403,7 @@ fn a_typed_path_gets_the_names_of_the_disk(cx: &mut TestAppContext) {
     f.cx.simulate_input(r"c:\TEAM\plans\next");
     f.keys("enter");
     for _ in 0..2000 {
-        f.wait(Duration::from_millis(10));
+        f.let_pass(Duration::from_millis(10));
         std::thread::sleep(Duration::from_millis(1));
         if f.place() == r"C:\Team\Plans\Next" {
             break;
