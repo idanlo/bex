@@ -1885,21 +1885,27 @@ mod tests {
     fn what_is_protected_is_not_being_deleted() {
         let _alone = crate::give_way::ALONE.lock();
         let t = Temp::new();
-        let icacls = |args: &[&str]| {
+        let icacls = |what: &LocalPath, args: &[&str]| {
             let done = std::process::Command::new("icacls")
-                .arg(t.at("a.txt").to_path_buf())
+                .arg(what.to_path_buf())
                 .args(args)
                 .output()
                 .unwrap();
             assert!(done.status.success(), "{done:?}");
         };
         let on = [Some(t.at("")), on_share(&t)];
+        // "Modify" is what people have on shared folders. With "full control" the folder lets them delete anything in it.
+        let modify = ["/inheritance:r", "/grant", "*S-1-1-0:(OI)(CI)M"];
+        icacls(&t.at(""), &modify);
         for place in on.into_iter().flatten() {
             let at = |name: &str| place.join(&NameRef::new(name).to_name()).unwrap();
             t.file("a.txt", "salaries");
             t.file("mine.txt", "mine");
             // Only for the system: the test also runs as an administrator.
-            icacls(&["/inheritance:r", "/grant", "*S-1-5-18:(F)"]);
+            icacls(
+                &t.at("a.txt"),
+                &["/inheritance:r", "/grant", "*S-1-5-18:(F)"],
+            );
             let (a, mine, b) = (at("a.txt"), at("mine.txt"), at("b.txt"));
             let steps: [(&str, &dyn Fn() -> Result<()>); 8] = [
                 ("copy", &|| copy_of(&a, &b, false)),
@@ -1918,7 +1924,7 @@ mod tests {
                     (what, step(), begun.elapsed())
                 })
                 .collect();
-            icacls(&["/reset"]);
+            icacls(&t.at("a.txt"), &["/reset"]);
             for (what, said, took) in said {
                 let refused = said.unwrap_err();
                 assert_eq!(refused.kind(), ErrorKind::AccessDenied, "{what}: {refused}");
@@ -1929,6 +1935,7 @@ mod tests {
             assert_eq!(text(&t.at("a.txt")).as_deref(), Some("salaries"));
             assert_eq!(names(&t), ["a.txt", "mine.txt"]);
         }
+        icacls(&t.at(""), &["/reset"]);
     }
 
     /// Somebody else has deleted it, in the way that waits. No administrator can help.
