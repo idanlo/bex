@@ -58,6 +58,12 @@ if (-not $Offer) {
     $allEnv = @($allEnv | Where-Object { $_ -notlike 'BEX_LAYOUT=*' })
     $allEnv += if ($layout) { "$layout,no-offer" } else { 'BEX_LAYOUT=no-offer' }
 }
+# launch.ps1 cuts its -Env at commas, but it also hands on the variables of this process, which stay whole.
+foreach ($pair in ($allEnv | Where-Object { $_.Contains(',') })) {
+    $name, $value = $pair -split '=', 2
+    Set-Item "Env:$name" $value
+}
+$allEnv = @($allEnv | Where-Object { -not $_.Contains(',') })
 
 $launch = @{ Env = $allEnv }
 if ($Arguments) { $launch.Arguments = $Arguments }

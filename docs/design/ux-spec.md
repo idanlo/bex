@@ -899,7 +899,7 @@ Nobody looks for a switch they have never heard of. So Bex offers "Open Bex with
 | | |
 | --- | --- |
 | It was not answered yet | The mark below. It is missing on an empty data folder, and in the settings of every Bex before the card, so both kinds of people see it |
-| Win+E doesn't open this `bex.exe` | If it does, the mark becomes `answered` without a card |
+| Win+E doesn't open this `bex.exe` | If it does, the mark becomes `answered` without a card. That is also so when somebody else wrote the command, a script of the company for one |
 | Bex was started without a folder or file | With one, somebody or some program wanted that place. The card waits for the next start without one. A start by Win+E never has the card, because Win+E then opens this `bex.exe` |
 | Bex didn't crash last time | The line "Bex closed unexpectedly." comes first, and the card waits for the next start |
 | Windows' policy "Turn off Windows Key hotkeys" is off | `NoWinKeys` = 1 under `Software\Microsoft\Windows\CurrentVersion\Policies\Explorer`, for the person or the PC. Win+E does nothing there |

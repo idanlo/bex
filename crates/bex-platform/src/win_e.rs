@@ -262,7 +262,12 @@ impl<R: Registry> Key<R> {
             return Ok(Opens::FileExplorer);
         }
         let command = self.0.text(COMMAND, "")?.unwrap_or_else(|| Text::plain(""));
-        Ok(Opens::Other(program_name(&command.text)))
+        let program = program(&command.text);
+        // Somebody wrote it by hand, or a script of the company did.
+        if is_same(Path::new(program), this) {
+            return Ok(Opens::ThisBex);
+        }
+        Ok(Opens::Other(file_name(program).into()))
     }
 
     fn turn_on(&self, this: &Path) -> Result<()> {
@@ -344,10 +349,14 @@ fn command_line(exe: &Path) -> Result<String> {
     Ok(format!("\"{exe}\""))
 }
 
-/// The file name of the program that a command line starts.
-fn program_name(command: &str) -> String {
+fn file_name(program: &str) -> &str {
+    program.rsplit(['\\', '/']).next().unwrap_or(program)
+}
+
+/// The program that a command line starts.
+fn program(command: &str) -> &str {
     let command = command.trim();
-    let program = match command.strip_prefix('"') {
+    match command.strip_prefix('"') {
         Some(rest) => rest.split('"').next().unwrap_or(rest),
         None => {
             // Without quotes a space may be part of the path, or end it.
@@ -355,8 +364,7 @@ fn program_name(command: &str) -> String {
             let end = end.or_else(|| command.find(' '));
             end.and_then(|end| command.get(..end)).unwrap_or(command)
         }
-    };
-    program.rsplit(['\\', '/']).next().unwrap_or(program).into()
+    }
 }
 
 /// A registry in memory, for tests and where there is none.
@@ -656,6 +664,25 @@ mod tests {
         assert_eq!(registry.dump(), before);
     }
 
+    /// Only the two values that Windows needs, as a script of the company writes them.
+    #[test]
+    fn a_key_written_by_hand_counts() {
+        for command in [A.to_owned(), format!("\"{A}\""), A.to_uppercase()] {
+            let registry = &Memory::new();
+            registry.make_key(COMMAND).unwrap();
+            let write = |name, text: &str| registry.set_text(COMMAND, name, &Text::plain(text));
+            write("", &command).unwrap();
+            write(DELEGATE, "").unwrap();
+            assert_eq!(opens(registry, A), Opens::ThisBex, "{command}");
+            assert_eq!(
+                opens(registry, B),
+                Opens::Other(file_name(&command.replace('"', "")).into())
+            );
+            Key(registry).turn_off(Path::new(A)).unwrap();
+            assert_eq!(opens(registry, A), Opens::FileExplorer);
+        }
+    }
+
     #[test]
     fn programs_are_named_by_their_file() {
         for (command, name) in [
@@ -670,7 +697,7 @@ mod tests {
             ("\"", ""),
             ("", ""),
         ] {
-            assert_eq!(program_name(command), name, "{command}");
+            assert_eq!(file_name(program(command)), name, "{command}");
         }
     }
 }
