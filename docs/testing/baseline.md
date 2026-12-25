@@ -46,8 +46,8 @@ in a minute**, of all threads:
 | Home | 132 / 13.7 | 130 / 6.9 (over 300 s) | nothing of ours |
 | A PDF in the pane | 130 / 10.8 | 131 / 7.3 (over 300 s) | nothing of ours |
 | The same in front, all threads | 2,064 / 108 | not repeated | VMPal Tools asked 22 times. Not asked: 152 / 17.1 |
-| Pane closed after a PDF | 149 / 14.2 | 148 / 16.9 (after a folder, not a PDF) | the previews tidy up once and end |
-| Minimised | 135 / 10.5 | 138 / 22.2 (after a folder, not a PDF) | nothing of ours |
+| Pane closed after a PDF | 126 / 6.5 | 129 / 9.6 (both over 120 s, counted again) | the previews tidy up once and end |
+| Minimised, a PDF selected | 127 / 8.3 | 132 / 8.1 (both over 120 s, counted again) | nothing of ours |
 | After Quick Look, a terminal, Settings, a copy, the address bar | 164 / 26.2 | 158 / 17.6 | the previews tidy up once and end |
 | A Storage tab that has finished | **520 / 29.5** | **145 / 12.1** | `blocking-1` to `-3`, twice a second each, for ever |
 | A copy that waits for an answer | **9,990 / 3,964** | **163 / 24.5** | the window was drawn ten times a second |
