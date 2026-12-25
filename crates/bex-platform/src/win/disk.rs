@@ -428,6 +428,15 @@ pub fn attributes(file: &OwnedHandle) -> Result<(u32, u32)> {
     }
 }
 
+/// When anything about it changed last. Unknown on FAT.
+pub fn changed(file: &OwnedHandle) -> Result<Time> {
+    type Basic = FILE_BASIC_INFO;
+    let basic = ask::<{ size_of::<Basic>() }>(file, FileBasicInfo)?;
+    Ok(Time::from_filetime(
+        basic.i64(offset_of!(Basic, ChangeTime)),
+    ))
+}
+
 /// Serial number of the volume, and the id of the file on it.
 pub fn id(file: &OwnedHandle) -> Result<(u64, FileId)> {
     type Info = FILE_ID_INFO;

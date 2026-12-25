@@ -22,6 +22,7 @@ use bex_core::{
 use bex_platform::{
     give_way::give_way,
     legacy::{move_new, set_hidden},
+    unfinished::{self, FILES, KeptAlive, Note},
 };
 
 use crate::{
@@ -36,6 +37,9 @@ pub(crate) struct Staging {
     files: LocalPath,
     /// Says that somebody is still using it. When a Bex crashes the lock goes with it, and the next one takes the folder.
     lock: Option<Lock>,
+    /// For the next start of Bex, in case this one is ended.
+    note: Option<Note>,
+    alive: Option<KeptAlive>,
 }
 
 /// How the names of lock files start.
@@ -50,7 +54,7 @@ impl Staging {
                 _ => format!(".{name} ({number}).bex-partial"),
             };
             let outer = join(folder, &name)?;
-            let files = join(&outer, "files")?;
+            let files = join(&outer, FILES)?;
             let lock = match fs::create_dir(outer.to_path_buf()) {
                 Ok(()) => match lock_new(&outer) {
                     Ok(lock) => lock,
@@ -69,7 +73,10 @@ impl Staging {
             if !delete(&files) {
                 continue;
             }
+            let token = lock.path.file_name().map(|name| name.display());
             let staging = Self {
+                note: token.map(|token| Note::folder(&outer, &token)),
+                alive: Some(KeptAlive::new(&lock.file)),
                 outer,
                 files,
                 lock: Some(lock),
@@ -94,12 +101,18 @@ impl Drop for Staging {
         // Everything while it is locked. Somebody who waits for the same folder then finds it without a lock file and
         // leaves it alone, so what is deleted here is never theirs.
         let is_empty = delete(&self.files);
+        self.alive = None;
         if let Some(lock) = self.lock.take() {
             let _ = fs::remove_file(lock.path.to_path_buf());
         }
         let outer = self.outer.to_path_buf();
+        let mut is_gone = is_empty;
         if is_empty && let Err(e) = patiently(|| Ok(fs::remove_dir(&outer)?)) {
             log::warn!("the folder of an extraction could not be deleted: {e}");
+            is_gone = unfinished::is_gone(&e);
+        }
+        if !is_gone && let Some(note) = self.note.take() {
+            note.leave();
         }
     }
 }
@@ -122,7 +135,7 @@ fn lock_new(outer: &LocalPath) -> Result<Option<Lock>> {
     if matches!(file.try_lock(), Err(TryLockError::WouldBlock)) {
         return Ok(None);
     }
-    let lock = Lock { path, _file: file };
+    let lock = Lock { path, file };
     if lock.is_the_only_one(outer) {
         return Ok(Some(lock));
     }
@@ -151,14 +164,14 @@ fn take_over(outer: &LocalPath) -> Option<Lock> {
     }
     // Whoever has just finished with the folder deletes the lock file and then lets go of it. Such a one protects
     // nothing.
-    let lock = Lock { path, _file: file };
+    let lock = Lock { path, file };
     lock.is_the_only_one(outer).then_some(lock)
 }
 
 /// An open file with a lock on it. The system takes the lock back when the process ends, however it ends.
 struct Lock {
     path: LocalPath,
-    _file: File,
+    file: File,
 }
 
 impl Lock {
