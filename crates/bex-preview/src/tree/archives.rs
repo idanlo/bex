@@ -2,7 +2,11 @@
 
 use std::{
     io::{self, BufRead, BufReader, Read},
-    sync::Arc,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
     time::{Duration, Instant},
 };
 
@@ -20,7 +24,41 @@ pub struct Archives;
 
 /// Compressed tars have no list: it comes out bit by bit while everything is unpacked. That ends here.
 const MOST_UNPACKED: u64 = 256 << 20;
-const LONGEST: Duration = Duration::from_secs(5);
+
+/// What listing a compressed tar may take before it stops with what it has found.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Limits {
+    /// Bytes of the file itself.
+    read: u64,
+    time: Duration,
+}
+
+impl Limits {
+    /// One click must not fetch a large file over the network. Who asked for the file with "Preview anyway" gets the
+    /// limits of this PC, because its source then says that it is [`Reach::Local`].
+    fn of(reach: Reach) -> Self {
+        /// Nothing comes out of a zstd file before its window is full, and that is 8 MB at the highest usual level.
+        const READ_FAR: u64 = 16 << 20;
+        match reach {
+            Reach::Local => Self {
+                read: u64::MAX,
+                time: Duration::from_secs(5),
+            },
+            Reach::Share => Self {
+                read: READ_FAR,
+                time: Duration::from_secs(1),
+            },
+            // Every request to a server takes its time, so with less there would often be next to nothing to see.
+            Reach::Remote | Reach::CloudPlaceholder => Self {
+                read: READ_FAR,
+                time: Duration::from_secs(5),
+            },
+        }
+    }
+}
+
+/// A compressed tar on a share that is no larger is listed as soon as the selection rests. Larger ones wait longer.
+const SMALL: u64 = 4 << 20;
 
 /// How much of a single compressed file is shown as text.
 const MOST_TEXT: u64 = 4 << 20;
@@ -41,6 +79,11 @@ impl Provider for Archives {
             // A list at the end of the file.
             FileKind::Zip | FileKind::SevenZ if !far => Cost::Fast,
             FileKind::CompressedTar if far => Cost::Heavy,
+            FileKind::CompressedTar
+                if req.source.reach() == Reach::Share && req.source.len() > SMALL =>
+            {
+                Cost::Heavy
+            }
             _ => Cost::Slow,
         })
     }
@@ -50,10 +93,20 @@ impl Provider for Archives {
             FileKind::Zip => zip(req, emit),
             FileKind::SevenZ => seven_z(req, emit),
             FileKind::Tar => {
-                let reader = WindowReader::new(req.source.clone(), req.cancel.clone());
-                let mut archive = tar::Archive::new(reader);
+                let enough = Arc::new(AtomicU64::new(0));
+                let source: Arc<dyn ByteSource> = if req.source.reach() == Reach::Share {
+                    Arc::new(Rationed {
+                        source: req.source.clone(),
+                        left: AtomicU64::new(Limits::of(Reach::Share).read),
+                        enough: enough.clone(),
+                        last: Some(AtomicU64::new(0)),
+                    })
+                } else {
+                    req.source.clone()
+                };
+                let mut archive = tar::Archive::new(WindowReader::new(source, req.cancel.clone()));
                 let entries = archive.entries_with_seek()?;
-                tar(entries, req, emit, &|| false)
+                tar(entries, req, emit, &|| enough.load(Relaxed) == u64::MAX)
             }
             _ => compressed(req, emit),
         }
@@ -216,7 +269,7 @@ fn tar<'a, R: Read + 'a>(
         req.cancel.check()?;
         let entry = match entry {
             Ok(entry) => entry,
-            Err(_) if stop() => {
+            Err(_) if stop() && !tree.nodes.is_empty() => {
                 tree.totals.cut = true;
                 break;
             }
@@ -227,7 +280,7 @@ fn tar<'a, R: Read + 'a>(
                 tree.totals.cut = true;
                 break;
             }
-            Err(e) => return Err(io_fail(e, &req.cancel)),
+            Err(e) => return Err(nothing_yet(e, req, stop())),
         };
         let kind = entry.header().entry_type();
         let about = About {
@@ -255,17 +308,70 @@ fn tar<'a, R: Read + 'a>(
     Ok(())
 }
 
+/// Why there is nothing to show at all. A file that stopped at the limit is not damaged: more of it has to be read, and
+/// then a person is asked first.
+fn nothing_yet(error: io::Error, req: &Request, stopped: bool) -> Fail {
+    if stopped && !req.cancel.is_cancelled() && req.source.reach() != Reach::Local {
+        return Fail::TooLarge(req.source.len());
+    }
+    io_fail(error, &req.cancel)
+}
+
+/// Reads no more than so many bytes of a source, whatever the decoder makes of them.
+struct Rationed {
+    source: Arc<dyn ByteSource>,
+    left: AtomicU64,
+    /// Becomes `u64::MAX` when somebody wants more than that. See [`Limited::read`].
+    enough: Arc<AtomicU64>,
+    /// Where the last read began, for a tar that isn't compressed: there one header after the other is read, and what is
+    /// between them is skipped. When the last skip was a long one, only the next header is read and not a whole window.
+    last: Option<AtomicU64>,
+}
+
+impl ByteSource for Rationed {
+    fn len(&self) -> u64 {
+        self.source.len()
+    }
+
+    fn local_path(&self) -> Option<&Path> {
+        self.source.local_path()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8], cancel: &Cancel) -> io::Result<usize> {
+        let left = self.left.load(Relaxed);
+        if left == 0 && !buf.is_empty() && offset < self.len() {
+            self.enough.store(u64::MAX, Relaxed);
+            return Err(io::Error::other("enough"));
+        }
+        let mut most = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+        /// As much as [`WindowReader`] reads after a jump.
+        const WINDOW: u64 = 16 << 10;
+        let last = self.last.as_ref().map(|last| last.swap(offset, Relaxed));
+        if last.is_some_and(|last| offset.abs_diff(last) > WINDOW) {
+            most = most.min(1024);
+        }
+        let count = self.source.read_at(offset, &mut buf[..most], cancel)?;
+        self.left.store(left - count as u64, Relaxed);
+        Ok(count)
+    }
+
+    fn reach(&self) -> Reach {
+        self.source.reach()
+    }
+}
+
 /// Unpacks as it is read, and says when it has done enough.
 struct Limited<R> {
     inner: R,
-    read: Arc<std::sync::atomic::AtomicU64>,
+    /// Bytes unpacked, and `u64::MAX` once a limit was reached.
+    read: Arc<AtomicU64>,
     start: Instant,
+    longest: Duration,
 }
 
 impl<R: Read> Read for Limited<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        use std::sync::atomic::Ordering::Relaxed;
-        if self.read.load(Relaxed) > MOST_UNPACKED || self.start.elapsed() > LONGEST {
+        if self.read.load(Relaxed) > MOST_UNPACKED || self.start.elapsed() > self.longest {
             self.read.store(u64::MAX, Relaxed);
             return Err(io::Error::other("enough"));
         }
@@ -297,13 +403,22 @@ fn unpacker(source: &Arc<dyn ByteSource>, cancel: &Cancel) -> Result<Box<dyn Rea
 }
 
 fn compressed(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> {
-    let count = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let count = Arc::new(AtomicU64::new(0));
+    let limits = Limits::of(req.source.reach());
+    let source: Arc<dyn ByteSource> = Arc::new(Rationed {
+        source: req.source.clone(),
+        left: AtomicU64::new(limits.read),
+        enough: count.clone(),
+        last: None,
+    });
+    let stop = || count.load(Relaxed) == u64::MAX;
     let mut reader = BufReader::with_capacity(
         64 << 10,
         Limited {
-            inner: unpacker(&req.source, &req.cancel)?,
+            inner: unpacker(&source, &req.cancel)?,
             read: count.clone(),
             start: Instant::now(),
+            longest: limits.time,
         },
     );
     let mut head = Vec::new();
@@ -311,11 +426,10 @@ fn compressed(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> 
     (&mut reader)
         .take(1024)
         .read_to_end(&mut head)
-        .map_err(|e| io_fail(e, &req.cancel))?;
+        .map_err(|e| nothing_yet(e, req, stop()))?;
     if is_tar(&head) {
         let mut archive = tar::Archive::new(io::Cursor::new(head).chain(reader));
         let entries = archive.entries()?;
-        let stop = || count.load(std::sync::atomic::Ordering::Relaxed) == u64::MAX;
         return tar(entries, req, emit, &stop);
     }
     // One compressed file. Its name is the archive's without the last part.
@@ -329,7 +443,7 @@ fn compressed(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> 
     if let Err(e) = rest
         && bytes.len() < 2048
     {
-        return Err(io_fail(e, &req.cancel));
+        return Err(nothing_yet(e, req, stop()));
     }
     req.cancel.check()?;
     let kind = match FileKind::of(&name, &bytes[..bytes.len().min(4096)]) {
@@ -375,7 +489,11 @@ fn is_tar(head: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{model::TreeDoc, testing::request, tree::draw};
+    use crate::{
+        model::TreeDoc,
+        testing::{request, request_for},
+        tree::draw,
+    };
     use std::io::{Cursor, Write};
 
     fn load(bytes: Vec<u8>, name: &str) -> Result<Vec<Content>, Fail> {
@@ -475,6 +593,148 @@ mod tests {
             load(packed[..20].to_vec(), "a.tgz"),
             Err(Fail::Damaged)
         ));
+    }
+
+    /// Bytes that are somewhere else, and how many of them were fetched.
+    struct Away(MemSource, Reach, AtomicU64);
+
+    impl ByteSource for Away {
+        fn len(&self) -> u64 {
+            self.0.len()
+        }
+        fn local_path(&self) -> Option<&Path> {
+            None
+        }
+        fn read_at(&self, offset: u64, buf: &mut [u8], cancel: &Cancel) -> io::Result<usize> {
+            let count = self.0.read_at(offset, buf, cancel)?;
+            self.2.fetch_add(count as u64, Relaxed);
+            Ok(count)
+        }
+        fn reach(&self) -> Reach {
+            self.1
+        }
+    }
+
+    /// What a file shows from there, and how much of it was fetched for that.
+    fn from(reach: Reach, bytes: &Arc<[u8]>, name: &str) -> (Result<Arc<dyn TreeDoc>, Fail>, u64) {
+        let source = Arc::new(Away(
+            MemSource::new(bytes.clone()),
+            reach,
+            AtomicU64::new(0),
+        ));
+        let kind = FileKind::of(name, &bytes[..4096]);
+        let req = request_for(source.clone(), kind, name, (100, 100));
+        let mut got = None;
+        let result = Archives.load(Tier::Full, &req, &mut |content| got = Some(content));
+        let result = result.map(|()| match got {
+            Some(Content::Tree(tree)) => tree,
+            other => panic!("{other:?}"),
+        });
+        (result, source.2.load(Relaxed))
+    }
+
+    /// Files of 100 KB that do not compress.
+    fn noise_tar(files: usize) -> Vec<u8> {
+        let mut out = tar::Builder::new(Vec::new());
+        let mut state = 1u64;
+        for i in 0..files {
+            let content: Vec<u8> = std::iter::repeat_with(|| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state.to_le_bytes()
+            })
+            .take(12_500)
+            .flatten()
+            .collect();
+            let mut header = tar::Header::new_gnu();
+            header.set_size(content.len() as u64);
+            out.append_data(&mut header, format!("{i}.bin"), content.as_slice())
+                .unwrap();
+        }
+        out.into_inner().unwrap()
+    }
+
+    #[test]
+    fn little_is_fetched_from_far_away() {
+        let bytes: Arc<[u8]> = gz(&noise_tar(300)).into();
+        let len = bytes.len() as u64;
+        assert!(len > 25 << 20);
+        for far in [Reach::Share, Reach::Remote] {
+            let (tree, read) = from(far, &bytes, "a.tar.gz");
+            let all = tree.unwrap().summary();
+            assert!(read <= 16 << 20, "{read}");
+            assert!(all.cut && all.files > 0 && all.files < 200, "{all:?}");
+        }
+        // On this PC all of it is read, and so it is anywhere once a person has asked: then it says that it is here.
+        let (tree, read) = from(Reach::Local, &bytes, "a.tar.gz");
+        let all = tree.unwrap().summary();
+        assert_eq!((all.files, all.cut, read), (300, false, len));
+    }
+
+    #[test]
+    fn of_a_plain_tar_on_a_share_only_the_headers_are_read() {
+        let bytes: Arc<[u8]> = noise_tar(300).into();
+        let (here, much) = from(Reach::Local, &bytes, "a.tar");
+        let (tree, read) = from(Reach::Share, &bytes, "a.tar");
+        let tree = tree.unwrap();
+        assert_eq!(draw(&*tree), draw(&*here.unwrap()));
+        assert!(!tree.summary().cut);
+        assert!(read < 400 << 10 && much > 300 * (16 << 10), "{read} {much}");
+        // Small files are next to each other: one read still brings many of them.
+        let mut small = tar::Builder::new(Vec::new());
+        for i in 0..1000 {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(500);
+            small
+                .append_data(&mut header, format!("{i}"), &[1; 500][..])
+                .unwrap();
+        }
+        let bytes: Arc<[u8]> = small.into_inner().unwrap().into();
+        let (tree, read) = from(Reach::Share, &bytes, "a.tar");
+        assert_eq!(tree.unwrap().summary().files, 1000);
+        assert!(read <= bytes.len() as u64 + 1024, "{read}");
+    }
+
+    #[test]
+    fn a_small_one_on_a_share_is_listed_in_full() {
+        let bytes: Arc<[u8]> = gz(&noise_tar(20)).into();
+        let (tree, read) = from(Reach::Share, &bytes, "a.tar.gz");
+        let all = tree.unwrap().summary();
+        assert_eq!((all.files, all.cut), (20, false));
+        assert_eq!(read, bytes.len() as u64);
+    }
+
+    #[test]
+    fn a_person_is_asked_when_the_limit_brings_nothing() {
+        let mut bytes = b"\x28\xB5\x2F\xFD\x04\x88".to_vec();
+        // A window of 128 MB, and raw blocks of 128 KB: nothing comes out before the window is full.
+        for _ in 0..200 {
+            bytes.extend(&(((128 << 10) << 3) as u32).to_le_bytes()[..3]);
+            bytes.extend(vec![7; 128 << 10]);
+        }
+        let bytes: Arc<[u8]> = bytes.into();
+        let (result, read) = from(Reach::Share, &bytes, "a.tar.zst");
+        assert!(matches!(result, Err(Fail::TooLarge(len)) if len == bytes.len() as u64));
+        assert!(read <= 16 << 20, "{read}");
+    }
+
+    #[test]
+    fn limits_by_place() {
+        let here = Limits::of(Reach::Local);
+        assert_eq!((here.read, here.time), (u64::MAX, Duration::from_secs(5)));
+        let share = Limits::of(Reach::Share);
+        assert_eq!((share.read, share.time), (16 << 20, Duration::from_secs(1)));
+        let cost = |reach, len| {
+            let source = Away(MemSource::new(vec![0; len]), reach, AtomicU64::new(0));
+            let kind = FileKind::CompressedTar;
+            let req = request_for(Arc::new(source), kind, "a.tgz", (100, 100));
+            Archives.cost(Tier::Full, &req)
+        };
+        assert_eq!(cost(Reach::Local, 5 << 20), Some(Cost::Slow));
+        assert_eq!(cost(Reach::Share, 1 << 20), Some(Cost::Slow));
+        assert_eq!(cost(Reach::Share, 5 << 20), Some(Cost::Heavy));
+        assert_eq!(cost(Reach::Remote, 1 << 20), Some(Cost::Heavy));
     }
 
     #[test]
