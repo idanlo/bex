@@ -18,7 +18,7 @@ These are release-build targets on the test VM (4 cores, 6 GB). A change that mi
 
 | | Target |
 | --- | --- |
-| Process start to first frame with the folder's first rows | 150 ms |
+| Process start until the window is on the screen with the folder's first rows: the mark "window shown" of `BEX_PERF=1`. Until 25 December 2026 it was read at "first frame", which comes before GPUI draws | 150 ms |
 | Idle, window visible | 0% CPU: no timers, no polling, no frames. One exception, in GPUI: see below the rules |
 | Memory, one tab on a 1,000-item folder | 60 MB working set |
 | Memory, 100,000-item folder open | 120 MB |

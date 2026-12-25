@@ -11,7 +11,7 @@ writes down how long that took. It needs nothing installed, no administrator and
    powershell -NoProfile -ExecutionPolicy Bypass -File .\start-times.ps1
    ```
 
-3. Leave mouse and keyboard alone for about five minutes. Windows open and close by themselves. "Done" says that it is over
+3. Leave mouse and keyboard alone until it is done, two to five minutes. Windows open and close by themselves. "Done" says that it is over
    and names the text file, which is in the same folder.
 4. The first start of the day matters as much. Choose Restart in the Start menu ("Shut down" keeps a part of Windows ready),
    sign in, wait a minute, and before anything else run the same line with `-Runs 1` at its end.
@@ -23,7 +23,8 @@ and the folders are not in them.
 
 **It leaves the PC as it was.** The measured Bex gets empty settings in `%TEMP%`, which are deleted at the end, so nobody's
 tabs, settings or Win+E are touched. A Bex that is open stays open; the starts are only quicker with it, and the file says so.
-Ctrl+C ends the measuring at any time and closes what it opened.
+To end the measuring early, click on the PowerShell window and press Ctrl+C: that closes what it opened. The X of that window
+would leave one Bex open.
 
 **When it does not run.** "Running scripts is disabled" although the line has `Bypass` in it means that the company has decided it for all
 its PCs. The same goes for "only a small part of its language", which the script says itself. Then ask IT, or
@@ -36,7 +37,7 @@ All numbers count from the moment when Windows has created the process.
 | | |
 | --- | --- |
 | a window on the screen, seen from outside | What the person waits for. The script sees it, up to 30 ms late, and it is there for every version of Bex |
-| (asked, until Windows had the process) | The time before that, in which an antivirus may look at the file. Windows' own question whether to run a file is not in it |
+| (asked, until Windows had the process) | The time before that, in which an antivirus may look at the file. For a `bex.exe` on a share this can be the longest part: more than a second in a test VM. Add it to the line above. Windows' own question whether to run a file is not in it |
 | main | Windows has loaded `bex.exe` and its libraries |
 | gpui: Direct3D device | The graphics driver is ready |
 | first frame | Bex begins to draw its first picture. Until 0.1.5 this was taken for the end of the start |

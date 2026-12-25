@@ -11,7 +11,11 @@
 #
 # Every run is a new process with an empty data folder, started in the background and never read by an accessibility
 # tool: the first such read turns GPUI's caching off for good. The times are Bex's own (BEX_PERF=1) and count from the
-# creation of the process. The last process is then left alone, and idle-threads.ps1 counts what each of its threads used.
+# creation of the process. "window shown" is the one that counts: the window with its first picture is on the screen. Until
+# 25 December 2026 that was "first frame", which GPUI reaches before it draws, so older numbers are not comparable. For a
+# build without that mark, and to compare two builds, there is starts.ps1.
+#
+# The last process is then left alone, and idle-threads.ps1 counts what each of its threads used.
 param(
     [Parameter(Mandatory = $true)][string]$Stage,
     [int]$Runs = 5,
@@ -27,13 +31,22 @@ $settings = (@("BEX_PERF=1") + @($Env -split ',' | Where-Object { $_ })) -join '
 Get-Content "Z:\bex-out\$Stage\BUILD.txt"
 Get-ChildItem "Z:\bex-out\$Stage\*.exe" | ForEach-Object { "{0,-12} {1:N0} bytes" -f $_.Name, $_.Length }
 
+$shown = @()
 for ($run = 1; $run -le $Runs; $run++) {
     & "$PSScriptRoot\run.ps1" -Stage $Stage -NoFocus -Env $settings -Arguments $Arguments -Offer:$Offer | Out-Null
     Start-Sleep -Seconds 3
-    $marks = Select-String -Path "$folder\data\logs\bex.log" -Pattern 'perf: +([\d.]+) ms +(.+)$' |
-        ForEach-Object { "{0} {1}" -f $_.Matches[0].Groups[2].Value, $_.Matches[0].Groups[1].Value }
+    $lines = @(Select-String -Path "$folder\data\logs\bex.log" -Pattern 'perf: +([\d.]+) ms +(.+)$')
+    $shown += @($lines | Where-Object { $_.Matches[0].Groups[2].Value -eq "window shown" } | Select-Object -First 1 |
+            ForEach-Object { [double]::Parse($_.Matches[0].Groups[1].Value, [Globalization.CultureInfo]::InvariantCulture) })
+    $marks = $lines | ForEach-Object { "{0} {1}" -f $_.Matches[0].Groups[2].Value, $_.Matches[0].Groups[1].Value }
     "run ${run}: " + ($marks -join ', ')
 }
+if ($shown.Count) {
+    $sorted = @($shown | Sort-Object)
+    $median = ($sorted[[math]::Floor(($sorted.Count - 1) / 2)] + $sorted[[math]::Ceiling(($sorted.Count - 1) / 2)]) / 2
+    "window shown: median {0:N0} ms of {1} starts ({2:N0} to {3:N0})" -f $median, $sorted.Count, $sorted[0], $sorted[-1]
+}
+else { "window shown: this build has no such mark" }
 
 $process = Get-Process bex
 & "$PSScriptRoot\idle-threads.ps1" -Id $process.Id -Seconds $IdleSeconds -After 5 -Label "idle"

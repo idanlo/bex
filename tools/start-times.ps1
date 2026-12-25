@@ -3,7 +3,7 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\start-times.ps1 -Exe .\bex.exe
 #       [-Runs 20] [-Folder "C:\Windows\System32"] [-Report times.txt]
 #
-# It opens and closes about 50 windows. Don't touch mouse and keyboard until it is done, about five minutes.
+# It opens and closes about 50 windows. Don't touch mouse and keyboard until it is done, two to five minutes.
 # How to use it and what to send back: docs/testing/start-times.md.
 #
 # It leaves the PC as it was: every Bex it starts has an empty folder in %TEMP% for its settings, which is deleted at the
@@ -20,6 +20,10 @@ if ($ExecutionContext.SessionState.LanguageMode -ne "FullLanguage") {
     Write-Host "Bex can't be measured with this script here. Nothing was started."
     exit 2
 }
+# "C:\Some folder\" reaches a program with the last quote taken for a part of the name, and all that follows it too.
+foreach ($path in $Exe, $Folder, $Report) {
+    if ($path.Contains('"')) { Write-Host "Write the path without a \ at its end: $path"; exit 2 }
+}
 if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { Write-Host "There is no program at $Exe. Give it with -Exe."; exit 2 }
 if ($Folder -and -not (Test-Path -LiteralPath $Folder -PathType Container)) { Write-Host "There is no folder $Folder"; exit 2 }
 $Exe = (Resolve-Path -LiteralPath $Exe).ProviderPath
@@ -35,8 +39,8 @@ $root = Join-Path $env:TEMP "bex-start-times-$PID"
 $text = New-Object Collections.Generic.List[string]
 $started = New-Object Collections.Generic.List[Diagnostics.Process]
 $patience = 60 # seconds for one window: the first start of a program nobody knows can take many
-$SEEN = "a window on the screen, seen from outside"
-$ASKED = "(asked, until Windows had the process)"
+$windowLine = "a window on the screen, seen from outside"
+$askedLine = "(asked, until Windows had the process)"
 function Say([string]$line) { $text.Add($line); Write-Host $line }
 
 # Only what helps to compare PCs: no name of the PC or the person, no path.
@@ -146,7 +150,7 @@ function Measure-Starts([string]$title, [string]$name) {
         $seen = Wait-Window $start.Process
         if ($run -eq 1) {
             Say ""
-            Say "$title. The first of them alone: $(if ($seen) { 'a window after {0:N0} ms' -f $seen } else { 'no window' })"
+            Say "$title. The first one alone: $(if ($seen) { 'a window after {0:N0} ms' -f $seen } else { 'no window' })"
         }
         if ($seen) {
             # The drives come last, and Bex writes its log a little later. One without marks never says so.
@@ -154,8 +158,8 @@ function Measure-Starts([string]$title, [string]$name) {
             do { Start-Sleep -Milliseconds 200 } until ((Read-Marks $data).Contains("drives known") -or (Get-Date) -gt $until)
             Start-Sleep -Milliseconds 500
             $marks = Read-Marks $data
-            $marks[$ASKED] = ($start.Process.StartTime - $start.Asked).TotalMilliseconds
-            $marks[$SEEN] = $seen
+            $marks[$askedLine] = ($start.Process.StartTime - $start.Asked).TotalMilliseconds
+            $marks[$windowLine] = $seen
             foreach ($mark in $marks.Keys) {
                 if (-not $all.ContainsKey($mark)) { $all[$mark] = @() }
                 $all[$mark] += $marks[$mark]
@@ -183,7 +187,7 @@ function Say-Missing($all) {
     $script:told = $true
     Say "Not in this table: $($missing -join ', ')."
     Say "  This bex.exe doesn't write these down; versions after 0.1.5 do. What the person waits for is there all the same:"
-    Say "  `"$SEEN`" is measured by this script and is the same for every version."
+    Say "  `"$windowLine`" is measured by this script and is the same for every version."
 }
 
 function Get-Median($sorted) {
@@ -197,7 +201,7 @@ function Say-Table($all) {
     $all.Keys | ForEach-Object {
         $sorted = @($all[$_] | Sort-Object)
         [pscustomobject]@{ Name = $_; Median = Get-Median $sorted; Sorted = $sorted }
-    } | Sort-Object { $_.Name -ne $ASKED }, { $_.Name -ne $SEEN }, Median | ForEach-Object {
+    } | Sort-Object { $_.Name -ne $askedLine }, { $_.Name -ne $windowLine }, Median | ForEach-Object {
         Say ("{0,-44}{1,8:N1}{2,9:N1}{3,9:N1}{4,7}" -f $_.Name, $_.Median, $_.Sorted[0], $_.Sorted[-1], $_.Sorted.Count)
     }
 }
@@ -219,15 +223,15 @@ $open = @(Get-Process -Name "bex", ([IO.Path]::GetFileNameWithoutExtension($Exe)
 $key = @(Get-WinE)
 $code = 0
 try {
-    Say "Bex start times, script of 25 December 2026, $Runs starts for each part"
+    Say "Bex start times, script of 25 December 2026, starts for each part: $Runs"
     if ($open) { Write-Host "A Bex is open. It is left alone, but the starts are quicker with it. Better: Ctrl+C, close it, and start again." }
-    Measure-Starts "$Runs starts, $(if ($open) { "beside the person's own Bex" } else { "no other Bex open" })" "alone"
+    Measure-Starts "Starts, $(if ($open) { "beside the person's own Bex" } else { "no other Bex open" })" "alone"
 
     # One stays open. The others get settings of their own, so they are whole starts beside it.
     $beside = Start-Bex (Join-Path $root "beside")
     $null = Wait-Window $beside.Process
     Start-Sleep -Seconds 3
-    Measure-Starts "$Runs starts while another Bex is open, which has nothing to do with them" "second"
+    Measure-Starts "Starts while another Bex is open, which has nothing to do with them" "second"
 
     # The usual case on a PC where Bex is open: the new process gives its folder to the one that is there, and ends.
     $took = @()
@@ -239,7 +243,7 @@ try {
     }
     if ($took.Count) {
         Say ""
-        Say "$($took.Count) starts that gave their window to the Bex that was open: how long the new process lived"
+        Say "Starts that gave their window to the Bex that was open: how long the new process lived"
         Say-Table @{ "from its creation to its end" = $took }
     }
 }
