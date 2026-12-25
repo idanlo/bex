@@ -262,6 +262,65 @@ fn a_text_that_changes_is_read_again() {
     assert!(stage.session.is_settled() && stage.session.reload.is_none());
 }
 
+/// On a slow share, reading the lines on the screen takes longer than a log rests. If each change gave that up, they would
+/// never be shown.
+#[test]
+fn a_change_does_not_give_up_the_lines_on_the_screen() {
+    let mut stage = Stage::new();
+    let text = "a line of a log that is on a share\n".repeat(100);
+    let mut item = stage.file_with("app.log", text.as_bytes());
+    stage.session.show_at(stage.now, item.clone(), Vec::new());
+    stage.settle();
+    stage.pass(ms(1000));
+    let mut second = 0;
+    let mut changes = |stage: &mut Stage| {
+        second += 1;
+        item.entry.modified = Time::from_unix(1_700_000_000 + second, 0);
+        stage.session.show_at(stage.now, item.clone(), Vec::new());
+    };
+    // They have been read for this long, and the share doesn't answer.
+    let reads = |stage: &mut Stage, since: Instant| {
+        let cancel = Cancel::new();
+        stage.session.viewing = Some(Viewing {
+            ticket: u64::MAX,
+            want: Want::Lines(50..90),
+            cancel: cancel.clone(),
+            since,
+        });
+        cancel
+    };
+
+    let now = stage.now;
+    let (cancel, before) = (reads(&mut stage, now), stage.session.numbers);
+    for _ in 0..9 {
+        changes(&mut stage);
+        stage.pass(ms(1100));
+        assert!(!cancel.is_cancelled());
+    }
+    assert_eq!(stage.session.numbers, before);
+    // One that never ends is given up in the end.
+    stage.pass(ms(100));
+    assert!(cancel.is_cancelled());
+    assert_eq!(stage.session.numbers, before + 1);
+    stage.settle();
+    assert_eq!(stage.state(), State::Ready);
+
+    // They come after three seconds. What the file is now waits four times as long, as after a load that took so long.
+    stage.pass(ms(1000));
+    let cancel = reads(&mut stage, Instant::now() - ms(3000));
+    changes(&mut stage);
+    let (ticket, before) = (u64::MAX, stage.session.numbers);
+    let ends = Event::Viewed { ticket, ok: true };
+    assert!(stage.session.take_in(ends, stage.now));
+    assert!(!cancel.is_cancelled());
+    stage.pass(ms(11_900));
+    assert_eq!(stage.session.numbers, before);
+    stage.pass(ms(1000));
+    assert_eq!(stage.session.numbers, before + 1);
+    stage.settle();
+    assert!(stage.session.reload.is_none() && stage.session.is_settled());
+}
+
 #[test]
 fn an_old_preview_says_whose_it_is() {
     let mut stage = Stage::new();
