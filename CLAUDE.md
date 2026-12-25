@@ -16,7 +16,7 @@ does not start there at all.
 | [`docs/architecture.md`](docs/architecture.md) | The contract: speed targets, crate map and ownership, core interfaces, threads, build and check |
 | [`docs/design/ux-spec.md`](docs/design/ux-spec.md) | Behaviour: every key, every string, automation ids (section 21) |
 | [`docs/design/design-language.md`](docs/design/design-language.md), [`docs/design/mockups/`](docs/design/mockups) | Look and motion. Each screen has a `.dark.png` and `.light.png` |
-| [`docs/research/`](docs/research) | Measured findings and tested code: `gpui.md`, `windows-shell.md`, `engines.md`, `preview.md`, `terminal-s3.md` |
+| [`docs/research/`](docs/research) | Measured findings and tested code: `gpui.md`, `windows-shell.md`, `engines.md`, `preview.md`, `terminal-s3.md`, `first-start-warning.md` (Windows' question at the start, and signing) |
 | [`docs/testing/vm.md`](docs/testing/vm.md), [`docs/testing/seed-corpus.md`](docs/testing/seed-corpus.md) | Driving the Windows VMs, and the test files on them |
 | [`docs/building-on-the-foundation.md`](docs/building-on-the-foundation.md), [`docs/testing/baseline.md`](docs/testing/baseline.md) | How the parts are wired, with code that compiles; and what start-up, idle and memory measured (`tools/vm/measure.ps1`) |
 
