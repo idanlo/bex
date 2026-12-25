@@ -372,6 +372,9 @@ These are only in the way:
   any size from Bex. Extracting or compressing an archive into such a folder still fails, there and on the PC's own
   disks, and leaves an unfinished item that you can't delete: do it in another folder and copy the result. New files and
   folders there keep their first name, and Undo can't take a copy back.
+  If such a folder on a server gives you even less (the right "Synchronize" is missing), files from 1 MB on are copied
+  twice, and files that carry a mark of the web (downloads, mail attachments) are refused, by Windows' own copy command
+  too.
 - **The list of a large `.tar.gz`** (or `.tar.xz`, `.tar.bz2`, `.tar.zst`) in the preview pane can end early on a network
   drive: after 16 MB or one second, and after five seconds if the file itself has 16 MB or less. In S3 the limit is 16 MB
   or five seconds, also for a plain `.tar`. It then says "More than … files".
