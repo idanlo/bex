@@ -372,6 +372,8 @@ These are only in the way:
 - **On a network drive or a FAT disk, Bex does not replace or delete a file that another program has open.** It says that
   the file is in use. If you choose "Skip", the file stays as it is, also after the other program closes it. "Try again"
   deletes it once it is closed. This also goes for a file with several names (hard links) that is open under any of them.
+  A few programs hold a file in a way that can't be seen beforehand. Bex then deletes it, it goes when that program closes
+  it, and Bex says so: "will be deleted when it is closed". So does an empty folder that somebody is looking at.
 - **A folder on a network drive where you may add files but not change or delete them** (a hand-in folder) takes files of
   any size from Bex. Extracting or compressing an archive into such a folder still fails, there and on the PC's own
   disks, and leaves an unfinished item that you can't delete: do it in another folder and copy the result. New files and
