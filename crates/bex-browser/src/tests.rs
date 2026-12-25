@@ -1572,6 +1572,61 @@ mod files {
         assert!(f.has(&moved));
     }
 
+    /// The new file goes to the real disk, and the list is of the one in memory. So that one has the file already.
+    #[gpui::test]
+    fn a_picture_or_text_becomes_a_file(cx: &mut TestAppContext) {
+        let real = tempfile::tempdir().expect("a folder");
+        let folder = real.path().to_str().expect("a plain name").to_owned();
+        let names = [
+            "Pasted picture.png",
+            "Pasted text (2).txt",
+            "Pasted text.txt",
+        ];
+        let disk = MemBackend::new();
+        for name in names {
+            disk.add_file(&at(&format!("{folder}/{name}")), vec![0; 3]);
+        }
+        let clipboard = bex_platform::MemoryClipboard::default();
+        let platform = Services {
+            clipboard: Arc::new(clipboard.clone()),
+            ..Services::fallback()
+        };
+        let mut f = Fixture::on(cx, &folder, disk, platform, false);
+        let read = |name: &str| std::fs::read(real.path().join(name)).ok();
+        let can_paste = |f: &mut Fixture| {
+            f.settle();
+            f.tab
+                .read_with(&f.cx, |tab, cx| tab.can_paste(tab.place(), cx))
+        };
+        assert!(!can_paste(&mut f));
+        f.keys("ctrl-v");
+        assert_eq!(names.map(read), [None, None, None]);
+
+        clipboard.set_picture(b"a picture".to_vec());
+        assert!(can_paste(&mut f));
+        f.keys("ctrl-v");
+        f.until("the name is edited", |tab| tab.renaming.is_some());
+        assert_eq!(f.selected(), ["Pasted picture.png"]);
+        assert_eq!(read(names[0]).as_deref(), Some(&b"a picture"[..]));
+        f.keys("escape");
+
+        let text = "\u{5E9}\u{5DC}\u{5D5}\u{5DD}\r\n\u{1F600}";
+        bex_platform::Clipboard::set_text(&clipboard, bex_platform::Owner::NONE, text)
+            .expect("put");
+        for name in [names[2], names[1]] {
+            f.keys("ctrl-v");
+            f.until("the name is edited", |tab| tab.renaming.is_some());
+            assert_eq!(f.selected(), [name]);
+            assert_eq!(read(name).as_deref(), Some(text.as_bytes()));
+            f.keys("escape");
+        }
+
+        // In S3 Paste is for files alone.
+        let s3 = bex_core::Location::parse("s3://bucket/").expect("a place");
+        f.tab
+            .read_with(&f.cx, |tab, cx| assert!(!tab.can_paste(&s3, cx)));
+    }
+
     /// Whether the line about running jobs is drawn again and again.
     fn is_looking(f: &mut Fixture) -> bool {
         f.cx.update(|_, cx| crate::shared::Shared::of(cx).work.read(cx).is_looking())

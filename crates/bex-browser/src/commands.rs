@@ -179,12 +179,10 @@ fn on_disk(scope: &CommandScope, cx: &App) -> Availability {
 }
 
 fn can_paste(scope: &CommandScope, cx: &App) -> Availability {
-    let has_files = Shared::of(cx).clipboard.read(cx).has_files();
-    if has_files {
-        can_add(scope, cx)
-    } else {
-        Availability::Disabled
-    }
+    let can_paste = |tab: &FilesTab| tab.writable().is_some_and(|into| tab.can_paste(into, cx));
+    tab_of(scope)
+        .is_some_and(|tab| can_paste(tab.read(cx)))
+        .into()
 }
 
 /// An archive is open, or only archives are selected, and there is a folder on a disk beside it.

@@ -38,9 +38,10 @@ use windows::{
                 GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
                 SetClipboardData,
             },
+            Memory::GlobalSize,
             Ole::{
-                CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE,
-                OleFlushClipboard, OleSetClipboard,
+                CF_DIBV5, CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY, DROPEFFECT_LINK,
+                DROPEFFECT_MOVE, OleFlushClipboard, OleSetClipboard,
             },
             Threading::GetCurrentProcessId,
         },
@@ -63,13 +64,22 @@ use super::{
     ole::{self, Global},
 };
 use crate::{
-    Changed, Clipboard, DropEffects, FileIntent, FilesOnClipboard, Owner, Registration, Reply,
-    hdrop,
+    Changed, Clipboard, DropEffects, FileIntent, FilesOnClipboard, Owner, Pasted, Registration,
+    Reply, hdrop,
+    pasted::{Form, MOST_CONTENT, best_form, pasted, text_of},
     settled::{self, Look},
 };
 
 const FILES: u32 = CF_HDROP.0 as u32;
 const TEXT: u32 = CF_UNICODETEXT.0 as u32;
+
+fn number_of(form: Form) -> u32 {
+    match form {
+        Form::Png => ole::format(windows::core::w!("PNG")),
+        Form::Dib => CF_DIBV5.0 as u32, // also there when a program has given CF_DIB or CF_BITMAP
+        Form::Text => TEXT,
+    }
+}
 
 /// How long to wait for a program that has the clipboard open: on the main thread, and on ours.
 const WAIT: Duration = Duration::from_millis(100);
@@ -152,14 +162,27 @@ impl Open {
 
     /// A copy of the data in a format. Waits for the program it belongs to.
     fn get(&self, format: u32) -> Option<Vec<u8>> {
+        self.get_up_to(format, usize::MAX).ok().flatten()
+    }
+
+    /// The same, but more than `most` bytes are an error, and are not copied.
+    fn get_up_to(&self, format: u32, most: usize) -> Result<Option<Vec<u8>>> {
+        if !has(format) {
+            return Ok(None);
+        }
         // SAFETY: the clipboard is open, so the memory stays as it is until we close it.
         unsafe {
-            IsClipboardFormatAvailable(format).ok()?;
             let start = Instant::now();
             let handle = GetClipboardData(format);
             log::debug!("clipboard: format {format} took {:?}", start.elapsed());
-            let handle = handle.ok()?;
-            Some(ole::read(HGLOBAL(handle.0)))
+            let Ok(handle) = handle else {
+                return Ok(None);
+            };
+            let memory = HGLOBAL(handle.0);
+            if GlobalSize(memory) > most {
+                return Err(Error::other("there is too much on the clipboard"));
+            }
+            Ok(Some(ole::read(memory)))
         }
     }
 
@@ -550,6 +573,26 @@ impl Clipboard for WindowsClipboard {
         Ok(())
     }
 
+    fn has_content(&self) -> bool {
+        !has(FILES)
+            && [Form::Png, Form::Dib, Form::Text]
+                .map(number_of)
+                .into_iter()
+                .any(has)
+    }
+
+    fn content(&self, reply: Reply<Option<Pasted>>) {
+        self.worker.post(move || {
+            let best = Open::new(Owner::NONE, WAIT_LONGER).and_then(|open| {
+                best_form(has(FILES), |form| {
+                    open.get_up_to(number_of(form), MOST_CONTENT)
+                })
+            });
+            // The clipboard is closed again: packing a picture takes a moment.
+            reply(best.and_then(|best| best.map(pasted).transpose()));
+        });
+    }
+
     fn has_text(&self) -> bool {
         has(TEXT)
     }
@@ -576,15 +619,7 @@ impl Clipboard for WindowsClipboard {
                 return reply(Ok(None));
             }
             let bytes = Open::new(Owner::NONE, WAIT_LONGER).map(|open| open.get(TEXT));
-            reply(bytes.map(|bytes| {
-                let units: Vec<u16> = bytes?
-                    .as_chunks()
-                    .0
-                    .iter()
-                    .map(|&unit| u16::from_le_bytes(unit))
-                    .collect();
-                Some(super::text(&units).replace("\r\n", "\n"))
-            }));
+            reply(bytes.map(|bytes| Some(text_of(&bytes?).replace("\r\n", "\n"))));
         });
     }
 
@@ -602,7 +637,7 @@ mod tests {
         mpsc::{Receiver, channel},
     };
     use windows::Win32::{
-        System::Ole::OleGetClipboard,
+        System::Ole::{CF_DIB, OleGetClipboard},
         UI::{
             Shell::CFSTR_LOGICALPERFORMEDDROPEFFECT,
             WindowsAndMessaging::{DispatchMessageW, PM_REMOVE},
@@ -687,6 +722,7 @@ mod tests {
             };
             clipboard.set_files(Owner::NONE, &all).unwrap();
             assert!(clipboard.has_files() && !clipboard.has_text());
+            assert!(!clipboard.has_content());
             assert_eq!(files(), Some(all.clone()));
             let cut = (intent == FileIntent::Cut).then_some(all);
             assert_eq!(cut_files(&clipboard), cut);
@@ -697,6 +733,22 @@ mod tests {
         clipboard.set_text(Owner::NONE, "one\ntwo\r\nü\0").unwrap();
         assert!(!clipboard.has_files() && clipboard.has_text());
         assert_eq!((files(), text()), (None, Some("one\ntwo\nü ".into())));
+        let content = || {
+            let (tx, rx) = channel();
+            clipboard.content(Box::new(move |content| tx.send(content.unwrap()).unwrap()));
+            wait(&rx)
+        };
+        assert!(clipboard.has_content());
+        assert_eq!(content(), Some(Pasted::Text("one\r\ntwo\r\nü ".into())));
+        // A picture comes before the text beside it, and "PNG" before the picture that Windows knows.
+        let mut dib = [0; 48];
+        (dib[0], dib[4], dib[8], dib[12], dib[14]) = (40, 2, 1, 1, 24);
+        let both = [(CF_DIB.0 as u32, &dib[..]), (TEXT, &[65, 0, 0, 0])];
+        put(Owner::NONE, &both).unwrap();
+        assert!(matches!(content(), Some(Pasted::Picture(png)) if png.starts_with(b"\x89PNG")));
+        put(Owner::NONE, &[both[0], (number_of(Form::Png), b"png")]).unwrap();
+        assert_eq!(content(), Some(Pasted::Picture(b"png".into())));
+
         clipboard.set_text(Owner::NONE, "").unwrap();
         assert_eq!(text(), Some(String::new()));
 

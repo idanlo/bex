@@ -22,6 +22,15 @@ pub struct FilesOnClipboard {
     pub intent: FileIntent,
 }
 
+/// What pasting makes a new file of, when there are no files on the clipboard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pasted {
+    /// A PNG file.
+    Picture(Vec<u8>),
+    /// Text, its line ends as they are.
+    Text(String),
+}
+
 /// Copying and pasting, in both directions with every other program (windows-shell.md, section 9).
 ///
 /// Use it for files, always: GPUI's clipboard can hold files too, but loses the difference between cut and copy. For
@@ -73,6 +82,13 @@ pub trait Clipboard: Send + Sync {
     /// Empties the clipboard if what Bex put there last is still on it. Quick, and on the thread of the `owner` window. If
     /// another program is reading it right now, it is emptied a moment later.
     fn take_back(&self, owner: Owner) -> Result<()>;
+
+    /// Whether there is a picture or text and no files. Quick, for enabling the Paste command.
+    fn has_content(&self) -> bool;
+
+    /// Asks for the picture on the clipboard, or else the text. `None` if there are files, or neither. The program that
+    /// owns it may be slow. More than 256 MB is an error.
+    fn content(&self, reply: Reply<Option<Pasted>>);
 
     /// Whether there is text to paste. Quick.
     fn has_text(&self) -> bool;

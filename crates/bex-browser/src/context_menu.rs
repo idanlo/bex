@@ -227,7 +227,7 @@ impl FilesTab {
 
     /// Makes a file of a type from the "New" menu, and starts editing its name.
     pub(crate) fn new_file(&mut self, item: &NewItem, window: &mut Window, cx: &mut Context<Self>) {
-        use bex_ops::{JobKind, OnConflict, Request};
+        use bex_ops::{OnConflict, Request};
         let Some(folder) = self.writable().cloned() else {
             return;
         };
@@ -239,10 +239,7 @@ impl FilesTab {
             }
             content => content.clone(),
         };
-        let services = &Shared::of(cx).services;
-        let backends = services.backends.clone();
-        let into = folder.clone();
-        let make = move |job: &bex_ops::External| {
+        let read = move || {
             let bytes = match content {
                 NewContent::Bytes(bytes) => bytes,
                 NewContent::CopyOf(file) => {
@@ -250,6 +247,26 @@ impl FilesTab {
                 }
                 NewContent::Empty => Vec::new(),
             };
+            Ok((name, bytes))
+        };
+        self.make_file(folder, read, window, cx);
+    }
+
+    /// Makes a file with the name and the content that `read` gives, and starts editing its name. `read` may block.
+    pub(crate) fn make_file(
+        &mut self,
+        folder: Location,
+        read: impl FnOnce() -> bex_core::error::Result<(bex_core::Name, Vec<u8>)> + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use bex_ops::JobKind;
+        let services = &Shared::of(cx).services;
+        let backends = services.backends.clone();
+        let into = folder.clone();
+        let make = move |job: &bex_ops::External| {
+            let (name, bytes) = read()?;
+            job.ctl().checkpoint()?; // it may have been cancelled meanwhile
             let at = write_new(&into, &name, &bytes)?;
             let entry = backends.for_location(&at)?.stat(&at)?;
             job.made(&at, &entry);
@@ -297,7 +314,11 @@ fn write_new(
         };
         match std::fs::File::create_new(path.to_path_buf()) {
             Ok(mut file) => {
-                file.write_all(bytes).map_err(bex_core::Error::from)?;
+                if let Err(error) = file.write_all(bytes) {
+                    drop(file);
+                    std::fs::remove_file(path.to_path_buf()).ok(); // no half file, as when the disk is full
+                    return Err(error.into());
+                }
                 return Ok(Location::Local(path));
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -404,7 +425,7 @@ fn item_menu(
         );
         let into = single.filter(|item| item.entry.kind.is_container());
         if let Some(folder) = into
-            && Shared::of(cx).clipboard.read(cx).has_files()
+            && tab.read(cx).can_paste(&folder.location, cx)
         {
             let (tab, folder) = (tab.downgrade(), folder.location.clone());
             let paste = MenuItem::new("paste", "Paste")

@@ -47,6 +47,8 @@ mod listing;
 mod manifest;
 #[cfg(any(windows, test))]
 mod notices;
+#[cfg(any(windows, test))]
+mod pasted;
 #[cfg_attr(not(windows), allow(dead_code))] // only Windows has such programs
 mod pins;
 mod pixels;
@@ -72,7 +74,7 @@ pub mod win_e;
 mod window;
 mod zone;
 
-pub use clipboard::{Clipboard, FileIntent, FilesOnClipboard, paths_as_text};
+pub use clipboard::{Clipboard, FileIntent, FilesOnClipboard, Pasted, paths_as_text};
 pub use drag_drop::{
     Drag, DragDone, DragDrop, DragImage, DragItem, DragState, DropAnswer, DropEffects, DropEvent,
     DropHandler, DropTag, default_drop_effect,
