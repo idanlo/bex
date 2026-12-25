@@ -73,7 +73,7 @@ fn sixteen_at_once_and_not_in_one_folder() {
     // In the order of the list, sixteen files that arrive together would be from two or three folders. On average,
     // because on a busy computer the threads can be ahead of the one that finds the folders.
     let order = order.lock().unwrap();
-    let rows = order.chunks_exact(16).map(|row| {
+    let rows = order.as_chunks::<16>().0.iter().map(|row| {
         let folders: HashSet<_> = row.iter().collect();
         folders.len()
     });
