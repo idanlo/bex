@@ -259,7 +259,8 @@ lets nobody change them: whoever makes a file there may do everything with it un
 **An old file is never replaced before `CopyFile2` is done**: after the content come the other streams, such as the mark
 of the web, and a cancel or a full disk there deletes the file that was being written, whatever its name is by then. If
 the name is taken, the file is closed and renamed by path. While another stream is copied the file is marked for deletion
-again; only while one is opened it can't be. With the fewest rights that let anybody add a file, a server refuses the new
+again; only while one is opened it can't be. So a Bex that is ended by force while it copies files with other streams to a
+share does leave a `.bex-partial` there: 10 of 31 such ends did in a test. With the fewest rights that let anybody add a file, a server refuses the new
 name even to the handle: then the file is deleted through it and copied again under its own name.
 It can't be found out before, because Windows itself answers "in use" for a file on a server that this PC has open. On
 this PC's own disks a second handle keeps the file open and marked when `CopyFile2` is done with it, and the file gets
@@ -269,6 +270,14 @@ file is written under its own name there, marked in the same way. Files below 1 
 price of that way: such a file has its name as soon as its content is complete, so a cancel or a failure in a later
 stream takes it away again. And if Bex is ended by force just then, the file stays with its whole content, but perhaps
 without its mark of the web.
+
+**A copy that fails leaves nothing**, on any disk: not under the real name, and no `.bex-partial`. Windows says that a
+stream is finished also just before it says that the rest could not be read, for example because another program has
+locked a part of the file. So whether a new file may stay is decided only when `CopyFile2` has returned, through a second
+handle that Bex has to every file it writes: after an error it is marked for deletion once more. And `CopyFile2` calls it
+a success when the source was made shorter meanwhile, with zeros in the place of the rest. Bex compares what has arrived
+with the size that Windows named at the start; if it is less, and the source is not as it was listed any more, the copy
+has failed with "in use". A source that grows is copied as long as it was at the start.
 
 COM threads are Bex's own and named: `bex-shell` for icons and names, `bex-shell-far` for icons of items on network
 drives, two `bex-thumbs` and two `bex-thumbs-far` in the same way, one `bex-menu` per context menu, one `bex-open` per

@@ -225,6 +225,10 @@ struct Source {
 }
 
 impl Source {
+    fn is_as(&self, known: &Self) -> bool {
+        (self.size, self.modified) == (known.size, known.modified)
+    }
+
     fn ask(path: &LocalPath) -> Result<Self> {
         let path = path.to_win32();
         let mut about = WIN32_FILE_ATTRIBUTE_DATA::default();
@@ -302,7 +306,7 @@ fn copy(
     }
     if !replace && size < SMALL {
         let note = Note::own_name(to, size, modified);
-        match copy_file_2(from, to, flags, Under::OwnName, step) {
+        match copy_file_2(from, what, to, flags, Under::OwnName, step) {
             Err(Failed::NotThisWay) => {} // then the longer one
             Err(Failed::With(e)) => {
                 note.end(&e);
@@ -336,7 +340,7 @@ fn copy(
         }
         step(done)
     };
-    let done = match copy_file_2(from, &partial, flags, under, &mut step) {
+    let done = match copy_file_2(from, what, &partial, flags, under, &mut step) {
         Ok(Copied::Partial(Some(file))) => {
             complete();
             let given = spare(HANDLE(file.as_raw_handle()))
@@ -366,7 +370,7 @@ fn copy(
         // The person may add files to this folder and not touch them again, which some shares are for. There is nothing
         // to replace then, and renaming would fail. Some servers only say so at the end, see [`take_name`].
         Err(Failed::NotThisWay) => {
-            return match copy_file_2(from, to, flags, Under::OwnName, &mut step) {
+            return match copy_file_2(from, what, to, flags, Under::OwnName, &mut step) {
                 Ok(_) => Ok(()),
                 Err(Failed::With(e)) => Err(too_large(e, size, to)),
                 Err(Failed::NotThisWay) => Err(Error::from_windows(ERROR_ACCESS_DENIED.0)),
@@ -584,15 +588,17 @@ struct Callback<'a> {
     under: Under<'a>,
     /// Whether the new file is on a server and can be deleted through its handle.
     is_remote: bool,
-    /// Our own handle to such a file when its content is complete. It stays open when Windows has closed its own, so that
-    /// the file gets its name after everything else, see [`take_name`].
+    /// Our own handle to the new file. It outlives the copy: only when Windows has returned is it known whether the file
+    /// may stay. On a server the file also gets its name through it, see [`take_name`].
     kept: Option<OwnedHandle>,
     /// The new file while it is doomed. Its handle is open for as long as Windows copies.
     doomed: Option<HANDLE>,
-    /// A second handle to it, which outlives the copy.
-    held: Option<OwnedHandle>,
+    /// Whether it stays doomed in `kept` when Windows has finished, see [`Under::PartialHeld`].
+    held: bool,
     /// Whether the content is complete.
     ended: bool,
+    /// Whether less than a whole stream has arrived.
+    short: bool,
     failed: Option<Failed>,
     stopped: bool,
 }
@@ -600,21 +606,18 @@ struct Callback<'a> {
 impl Callback<'_> {
     /// The new file is there, and empty. `more` than its content will be copied: other streams.
     fn begin(&mut self, file: HANDLE, more: bool) -> Result<(), Failed> {
+        // SAFETY: Windows has this handle open during the call.
+        let own = unsafe { BorrowedHandle::borrow_raw(file.0) }.try_clone_to_owned();
+        self.kept = Some(own.map_err(|e| Failed::With(e.into()))?);
         // Not asked about the small ones, of which there are thousands.
         if self.under != Under::OwnName {
             self.is_remote = is_remote(file);
         }
         if self.under != Under::OwnName && !self.is_remote {
             // Other streams can't be opened while it is doomed.
-            if matches!(self.under, Under::PartialHeld(..)) && !more {
-                // SAFETY: Windows has this handle open during the call.
-                let own = unsafe { BorrowedHandle::borrow_raw(file.0) }.try_clone_to_owned();
-                if let Ok(own) = own
-                    && doom(file).is_ok()
-                {
-                    self.held = Some(own);
-                    return Ok(());
-                }
+            if matches!(self.under, Under::PartialHeld(..)) && !more && doom(file).is_ok() {
+                self.held = true;
+                return Ok(());
             }
             if open(self.to, DELETE.0, FILE_FLAG_OPEN_REPARSE_POINT)
                 .is_err_and(|e| e.kind() == ErrorKind::AccessDenied)
@@ -632,7 +635,7 @@ impl Callback<'_> {
 
     /// Another stream is open. The file is doomed again, which it can't be while one is opened.
     fn begin_another(&mut self) -> Result<(), Failed> {
-        if let Some(kept) = &self.kept {
+        if let (true, Some(kept)) = (self.is_remote, &self.kept) {
             let file = HANDLE(kept.as_raw_handle());
             self.doomed = doom(file).is_ok().then_some(file);
         }
@@ -640,21 +643,16 @@ impl Callback<'_> {
     }
 
     /// A stream is complete, and the first one is the content. What comes now are other streams, dates and attributes.
+    ///
+    /// Windows also says this when it was told to stop, and just before it says that it could not read or write the rest.
+    /// So the file is only spared for now, and doomed again when `CopyFile2` returns an error.
     fn end(&mut self) -> Result<(), Failed> {
-        // Windows also says that a stream is finished after an error, or when it was told to stop.
         if self.stopped {
             return Ok(());
         }
         self.ended = true;
         let file = self.doomed.take();
-        file.map_or(Ok(()), spare).map_err(Failed::With)?;
-        if let (true, None, Some(file)) = (self.is_remote, &self.kept, file) {
-            // SAFETY: it is open for as long as Windows copies.
-            let file = unsafe { BorrowedHandle::borrow_raw(file.0) };
-            // Without it the file is renamed by path.
-            self.kept = file.try_clone_to_owned().ok();
-        }
-        Ok(())
+        file.map_or(Ok(()), spare).map_err(Failed::With)
     }
 
     fn go_on_if(
@@ -676,6 +674,7 @@ impl Callback<'_> {
 /// eight threads, 5.0 s against 1.2 s), with streams, dates and attributes still to do.
 fn copy_file_2(
     from: &LocalPath,
+    what: Source,
     to: &LocalPath,
     flags: COPYFILE_FLAGS,
     under: Under<'_>,
@@ -701,7 +700,12 @@ fn copy_file_2(
                 let (all, own) = (started.uliTotalFileSize, started.uliStreamSize);
                 return callback.go_on_if(|this| this.begin(started.hDestinationFile, all != own));
             }
-            COPYFILE2_CALLBACK_STREAM_FINISHED => return callback.go_on_if(Callback::end),
+            COPYFILE2_CALLBACK_STREAM_FINISHED => {
+                // SAFETY: as above.
+                let ended = unsafe { message.Info.StreamFinished };
+                callback.short |= ended.uliStreamBytesTransferred < ended.uliStreamSize;
+                return callback.go_on_if(Callback::end);
+            }
             COPYFILE2_CALLBACK_ERROR => {
                 callback.stopped = true;
                 return COPYFILE2_PROGRESS_CONTINUE;
@@ -728,8 +732,9 @@ fn copy_file_2(
         is_remote: false,
         kept: None,
         doomed: None,
-        held: None,
+        held: false,
         ended: false,
+        short: false,
         failed: None,
         stopped: false,
     };
@@ -756,11 +761,28 @@ fn copy_file_2(
     {
         result = copy(COPYFILE_FLAGS(flags.0 & !extra.0));
     }
+    let mut result = result.map_err(error);
+    // Somebody made the source shorter meanwhile. Windows calls that a success, and the rest of the new file is zeros. A
+    // server that copies by itself calls it "access denied". A disk that merely counts differently has a source that is
+    // as it was.
+    let may_be_cut = match &result {
+        Ok(()) => true,
+        Err(e) => e.kind() == ErrorKind::AccessDenied,
+    };
+    if callback.short && may_be_cut && !Source::ask(source).is_ok_and(|now| now.is_as(&what)) {
+        result = Err(Error::from_windows(ERROR_SHARING_VIOLATION.0));
+    }
     let mut kept = callback.kept.take();
-    if result.is_err()
+    if let Err(e) = &result
         && let Some(file) = kept.take()
     {
-        let _ = doom(HANDLE(file.as_raw_handle())); // nobody may be able to when it is closed
+        let is_doomed = doom(HANDLE(file.as_raw_handle())); // nobody may be able to when it is closed
+        drop(file);
+        // A disk that can't do it like this. Nobody else has a file with a name of this kind.
+        let is_ours = under != Under::OwnName && callback.failed.is_none();
+        if is_doomed.is_err() && is_ours && e.kind() != ErrorKind::Offline {
+            let _ = delete(target, true);
+        }
     }
     if let Some(panic) = callback.panic {
         resume_unwind(panic);
@@ -770,16 +792,16 @@ fn copy_file_2(
     }
     if let Err(e) = &result
         && callback.ended
-        && WIN32_ERROR::from_error(e) == Some(ERROR_ACCESS_DENIED)
-        && callback.held.take().is_some()
+        && e.kind() == ErrorKind::AccessDenied
+        && callback.held
         && let Under::PartialHeld(name, replace) = under
     {
         // Another stream that is empty, so that the sizes didn't tell, and it can't be opened in a doomed file. That is
         // gone by now, and the next one takes the longer way.
         let under = Under::Partial(name, replace);
-        return copy_file_2(source, target, flags, under, callback.step);
+        return copy_file_2(source, what, target, flags, under, callback.step);
     }
-    let result = match result.map_err(error) {
+    let result = match result {
         // It would be gone by now.
         Ok(()) if callback.doomed.is_some() => Err(Error::other("Windows didn't finish the copy")),
         result => result,
@@ -802,10 +824,14 @@ fn copy_file_2(
         }
     }
     result.map_err(Failed::With)?;
+    if callback.held {
+        return Ok(Copied::Partial(kept));
+    }
+    let kept = kept.filter(|_| callback.is_remote);
     let (Under::Partial(name, replace) | Under::PartialHeld(name, replace), Some(kept)) =
         (under, kept)
     else {
-        return Ok(Copied::Partial(callback.held));
+        return Ok(Copied::Partial(None));
     };
     let file = HANDLE(kept.as_raw_handle());
     match take_name(file, name, false) {
@@ -2002,6 +2028,218 @@ mod tests {
         assert_eq!(more.ok(), has_streams.then_some(SIZE));
     }
 
+    /// Runs a tool of Windows, which has to work.
+    fn tool(name: &str, args: &[&str]) {
+        let done = std::process::Command::new(name).args(args).output();
+        let done = done.unwrap();
+        assert!(done.status.success(), "{name} {args:?}: {done:?}");
+    }
+
+    /// Another program has locked a part of the file, as mail stores and databases do. The folder is as it was before,
+    /// and what was to be replaced is there.
+    #[test]
+    fn what_cannot_be_read_to_its_end_leaves_nothing() {
+        let t = Temp::new();
+        fs::create_dir(t.at("box").to_path_buf()).unwrap();
+        for folder in [Some(t.at("")), on_share(&t)].into_iter().flatten() {
+            let to = folder.join("box").unwrap().join("b.bin").unwrap();
+            // The size, whether there is another stream, and whether that one is locked.
+            for (size, more, locks_more) in [
+                (600_000, false, false),
+                (600_000, true, false),
+                (600_000, true, true),
+                (5 << 20, false, false),
+                (5 << 20, true, false),
+                (5 << 20, true, true),
+            ] {
+                let content: Vec<u8> = (0..size).map(|i| (i / 7) as u8).collect();
+                let from = t.file("a.bin", "");
+                fs::write(from.to_path_buf(), &content).unwrap();
+                let stream = format!("{}:more", from.to_path_buf().display());
+                if more {
+                    fs::write(&stream, &content).unwrap();
+                }
+                let path = match locks_more {
+                    true => stream.into(),
+                    false => from.to_path_buf(),
+                };
+                let locks = hold_path(&path, ALL);
+                let handle = HANDLE(locks.as_raw_handle());
+                // SAFETY: the handle is open.
+                unsafe { LockFile(handle, size as u32 / 2, 0, 1000, 0) }.unwrap();
+                for replace in [false, true] {
+                    let what = format!("{to} {size} {more} {locks_more} {replace}");
+                    if replace {
+                        t.file(r"box\b.bin", "old");
+                    }
+                    let copied = copy_of(&from, &to, replace);
+                    let there: Vec<_> = fs::read_dir(t.at("box").to_path_buf())
+                        .unwrap()
+                        .map(|e| e.unwrap().file_name())
+                        .collect();
+                    assert_eq!(there.len(), usize::from(replace), "{what}: {there:?}");
+                    let old = replace.then_some("old");
+                    assert_eq!(text(&t.at(r"box\b.bin")).as_deref(), old, "{what}");
+                    assert_eq!(copied.unwrap_err().kind(), ErrorKind::InUse, "{what}");
+                }
+                drop(locks);
+                copy_of(&from, &to, true).unwrap();
+                assert!(fs::read(to.to_path_buf()).unwrap() == content);
+                delete(&to, true).unwrap();
+                delete(&from, true).unwrap();
+            }
+        }
+    }
+
+    /// The opposite: a good copy that is taken for a bad one.
+    #[test]
+    fn every_kind_of_file_arrives_whole() {
+        let t = Temp::new();
+        let long = ["d", "e"].map(|name| name.repeat(130));
+        fs::create_dir_all(t.at(&long.join(r"\")).to_path_buf()).unwrap();
+        for folder in [Some(t.at("")), on_share(&t)].into_iter().flatten() {
+            for kind in [
+                "plain",
+                "sparse",
+                "compressed",
+                "read-only",
+                "stream",
+                "long",
+            ] {
+                for size in [0, 1, (1 << 20) - 1, 1 << 20, 3 << 20] {
+                    let from = t.file("a.bin", "");
+                    let path = from.to_path_buf();
+                    // The tools don't know long paths.
+                    let name = path.display().to_string();
+                    let name = name.trim_start_matches(r"\\?\").to_owned();
+                    match kind {
+                        "sparse" => tool("fsutil", &["sparse", "setflag", &name]),
+                        "compressed" => tool("compact", &["/c", &name]),
+                        "stream" => {
+                            fs::write(format!("{name}:more"), vec![9; 2 * size + 5]).unwrap()
+                        }
+                        _ => {}
+                    }
+                    let mut content = vec![0; size];
+                    // Holes and what can be compressed, and something at the end.
+                    for at in (0..size / 3).chain(size.saturating_sub(9)..size) {
+                        content[at] = (at / 3 % 251) as u8 + 1;
+                    }
+                    if kind == "sparse" {
+                        let mut file = File::options().write(true).open(&path).unwrap();
+                        file.write_all(&content[..size / 3]).unwrap();
+                        let end = size.saturating_sub(9);
+                        io::Seek::seek(&mut file, io::SeekFrom::Start(end as u64)).unwrap();
+                        file.write_all(&content[end..]).unwrap();
+                    } else {
+                        fs::write(&path, &content).unwrap();
+                    }
+                    set_read_only(&from, kind == "read-only").unwrap();
+                    let to = match kind {
+                        "long" => long
+                            .iter()
+                            .fold(folder.clone(), |at, name| at.join(name.as_str()).unwrap())
+                            .join("b.bin")
+                            .unwrap(),
+                        _ => folder.join("b.bin").unwrap(),
+                    };
+                    for replace in [false, true] {
+                        let what = format!("{to} {kind} {size} {replace}");
+                        if let Err(e) = copy_of(&from, &to, replace) {
+                            panic!("{what}: {e}");
+                        }
+                        assert!(fs::read(to.to_path_buf()).unwrap() == content, "{what}");
+                        let more = fs::metadata(format!("{}:more", to.to_path_buf().display()));
+                        let expected = (kind == "stream").then_some(2 * size as u64 + 5);
+                        assert_eq!(more.ok().map(|more| more.len()), expected, "{what}");
+                        set_read_only(&to, false).unwrap();
+                    }
+                    delete(&to, true).unwrap();
+                    delete(&from, true).unwrap();
+                    assert_eq!(names(&t).len(), 1, "{:?}", names(&t));
+                }
+            }
+        }
+    }
+
+    /// A log that is written meanwhile, and a file that is cut.
+    #[test]
+    fn a_file_that_changes_its_size_meanwhile() {
+        let t = Temp::new();
+        for folder in [Some(t.at("")), on_share(&t)].into_iter().flatten() {
+            let to = folder.join("b.bin").unwrap();
+            for (size, new_size) in [
+                (600_000u64, 700_000u64),
+                (600_000, 300_000),
+                (600_000, 0),
+                (24 << 20, 25 << 20),
+                (24 << 20, 5 << 20),
+                (24 << 20, 0),
+            ] {
+                for (from_folder, replace) in [(t.at(""), false), (folder.clone(), true)] {
+                    let what = format!("{to} {size} {new_size} {replace}");
+                    let content: Vec<u8> = (0..size).map(|i| (i / 7 % 251) as u8 + 1).collect();
+                    let old = replace.then(|| text(&t.file("b.bin", "old"))).flatten();
+                    t.file("a.bin", "");
+                    let from = from_folder.join("a.bin").unwrap();
+                    fs::write(from.to_path_buf(), &content).unwrap();
+                    let mut other = File::options()
+                        .write(true)
+                        .share_mode(ALL.0)
+                        .open(t.at("a.bin").to_path_buf())
+                        .unwrap();
+                    let mut change = true;
+                    let known = Source::ask(&from).unwrap();
+                    // For a small one the first message comes when everything is read. Listed before, and changed since.
+                    if size < SMALL {
+                        resize(&mut other, size, new_size);
+                        change = false;
+                    }
+                    let copied = copy(&from, known, &to, replace, &mut |_| {
+                        if std::mem::take(&mut change) {
+                            resize(&mut other, size, new_size);
+                        }
+                        ControlFlow::Continue(())
+                    });
+                    let now = fs::read(t.at("b.bin").to_path_buf()).ok();
+                    let source = fs::read(from.to_path_buf()).unwrap();
+                    match copied {
+                        Ok(()) => {
+                            let now = now.unwrap();
+                            let is_part = source.starts_with(&now) || now == content;
+                            assert!(is_part, "{what}: {}", now.len());
+                            assert!(now.len() as u64 >= size.min(new_size), "{what}");
+                        }
+                        Err(e) => {
+                            assert!(new_size < size, "{what}: {e}");
+                            assert_eq!(e.kind(), ErrorKind::InUse, "{what}");
+                            assert_eq!(
+                                now.as_deref(),
+                                old.as_ref().map(|o| o.as_bytes()),
+                                "{what}"
+                            );
+                            // The next attempt finds a file that is left alone.
+                            copy_of(&from, &to, replace).unwrap();
+                            assert!(fs::read(to.to_path_buf()).unwrap() == source);
+                        }
+                    }
+                    assert_eq!(names(&t), ["a.bin", "b.bin"]);
+                    delete(&t.at("b.bin"), true).unwrap();
+                }
+            }
+        }
+    }
+
+    fn resize(file: &mut File, size: u64, new_size: u64) {
+        match new_size.checked_sub(size) {
+            Some(more) => {
+                io::Seek::seek(file, io::SeekFrom::Start(size)).unwrap();
+                file.write_all(&vec![255; more as usize]).unwrap();
+            }
+            None => file.set_len(new_size).unwrap(),
+        }
+    }
+
     /// In any other folder on a share the content doesn't stand under the final name before it is complete, and what is
     /// replaced stays until then.
     #[test]
@@ -2276,9 +2514,13 @@ mod tests {
 
     /// Opens a file as another program would.
     fn hold(path: &LocalPath, share: FILE_SHARE_MODE) -> File {
+        hold_path(&path.to_path_buf(), share)
+    }
+
+    fn hold_path(path: &std::path::Path, share: FILE_SHARE_MODE) -> File {
         let mut options = File::options();
         options.read(true).share_mode(share.0);
-        options.open(path.to_path_buf()).unwrap()
+        options.open(path).unwrap()
     }
 
     /// This folder through the share, if there is a way to it.
