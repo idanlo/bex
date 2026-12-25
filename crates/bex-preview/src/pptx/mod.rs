@@ -256,7 +256,7 @@ impl PagedDoc for SlideDeck {
             return Ok(slide);
         }
         let slide = self.draw_or_stand_in(0, px, cancel)?;
-        self.first.drawn_for(px);
+        self.first.drawn_for(px, size);
         Ok(slide)
     }
 

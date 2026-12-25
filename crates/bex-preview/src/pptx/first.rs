@@ -8,8 +8,8 @@
 //!
 //! In Quick Look the window asks for a smaller slide than the request says, because the small slides stand beside it, and
 //! that is known only once the deck is open. So what it asked for is remembered, and the first slide of the next deck is
-//! drawn for that. As long as it isn't known a deck is not held back there, or the slide would be drawn twice, one after
-//! the other.
+//! drawn for that. As long as it isn't known a deck is not held back there, and the drawing is given up as soon as the
+//! window asks for another size: the processors are for the one that stays.
 
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
@@ -102,6 +102,8 @@ struct State {
     low: bool,
     /// It has no pictures to decode.
     quick: bool,
+    /// Ends the drawing.
+    stop: Cancel,
     slide: Slide,
 }
 
@@ -129,6 +131,11 @@ impl Drop for Promise<'_> {
 }
 
 impl State {
+    /// This is the small one beside the large slide: it says nothing about that one, and doesn't stand for it.
+    fn is_beside(&self, size: (u32, u32)) -> bool {
+        is_wide(self.request) && size.0 * 2 < self.size.0
+    }
+
     /// Nobody needs it any more.
     fn let_go(&mut self) {
         if self.waiting == 0 && matches!(self.slide, Slide::Drawn(_)) {
@@ -156,10 +163,19 @@ impl First {
         true
     }
 
-    /// The deck can be shown: the slide is there, or will be with the next frame.
+    /// The deck can be shown: the slide is there, or will be with the next frame. `cancel` is that of the deck.
     fn hold(&self, cancel: &Cancel, most: Duration) -> bool {
         let is_slow = |state: &State| matches!(state.slide, Slide::Begun) && !state.quick;
-        self.wait(cancel, most, is_slow)
+        let held = self.wait(cancel, most, is_slow);
+        self.stop_with(cancel);
+        held
+    }
+
+    /// Nobody wants the deck any more, and so nobody wants its first slide.
+    fn stop_with(&self, cancel: &Cancel) {
+        if cancel.is_cancelled() {
+            self.state().stop.cancel();
+        }
     }
 
     /// Its drawing has begun, and it has no pictures to decode.
@@ -172,6 +188,9 @@ impl First {
     /// Nothing of it stays here once all who will ask have it.
     pub fn take(&self, px: Px, size: (u32, u32), cancel: &Cancel) -> Result<Option<Bitmap>, Fail> {
         let mut state = self.state();
+        if state.is_beside(size) {
+            return Ok(None);
+        }
         let owed = state.owed && px == state.request;
         if owed {
             state.owed = false;
@@ -182,7 +201,10 @@ impl First {
             asked.learn(shape, px);
         }
         if !owed && size != state.size {
-            if !state.owed {
+            if matches!(state.slide, Slide::Begun) {
+                state.has_own = true;
+                state.stop.cancel();
+            } else if !state.owed {
                 state.let_go();
             }
             return Ok(None);
@@ -195,6 +217,9 @@ impl First {
         drop(state);
         let is_drawn = |state: &State| !matches!(state.slide, Slide::Begun);
         self.wait(cancel, Duration::MAX, |state| !is_drawn(state));
+        if owed {
+            self.stop_with(cancel);
+        }
         let mut state = self.state();
         state.waiting -= 1;
         if owed && state.has_own {
@@ -217,9 +242,9 @@ impl First {
     }
 
     /// The first slide has been drawn like any other, because it was not here in this size.
-    pub fn drawn_for(&self, px: Px) {
+    pub fn drawn_for(&self, px: Px, size: (u32, u32)) {
         let mut state = self.state();
-        if px != state.request {
+        if px != state.request && !state.is_beside(size) {
             state.has_own = true;
             state.let_go();
         }
@@ -246,6 +271,7 @@ pub fn draw(deck: &Arc<SlideDeck>, request: Px, cancel: &Cancel) {
     // The pane shows a slide as large as it says. In Quick Look only a deck of one slide has all of the width.
     let is_sure = known.is_some() || !is_wide(request) || deck.deck.slide_count() == 1;
     let px = known.unwrap_or(request);
+    let stop = Cancel::new();
     // A new thread does not stand behind the others by itself, as one does that loads ahead.
     let low = painter::is_low();
     *deck.first.state() = State {
@@ -255,10 +281,11 @@ pub fn draw(deck: &Arc<SlideDeck>, request: Px, cancel: &Cancel) {
         owed: true,
         stays: px != request || !is_sure,
         low,
+        stop: stop.clone(),
         slide: Slide::Begun,
         ..State::default()
     };
-    let (its, stop) = (deck.clone(), cancel.clone());
+    let its = deck.clone();
     let started = thread::Builder::new()
         .name("bex first slide".into())
         .stack_size(STACK)
@@ -404,10 +431,33 @@ mod tests {
         // The size of the window was not known, so that it had to draw its own.
         let first = drawn_for_quick_look();
         assert!(first.take((20, 30), (20, 15), &cancel).unwrap().is_none());
-        first.drawn_for((20, 30));
+        first.drawn_for((20, 30), (20, 15));
         assert_eq!(first.byte_len(), 0, "nobody asks for the other one now");
         let late = first.take(PX, SIZE, &cancel);
         assert!(matches!(late, Err(Fail::Cancelled)));
+    }
+
+    #[test]
+    fn a_size_that_nobody_wants_is_given_up() {
+        let cancel = Cancel::new();
+        let first = drawn_for_quick_look();
+        first.state().slide = Slide::Begun;
+        // The small one beside it changes nothing.
+        assert!(first.take((12, 10), (12, 8), &cancel).unwrap().is_none());
+        first.drawn_for((12, 10), (12, 8));
+        assert!(!first.state().stop.is_cancelled() && !first.state().has_own);
+        // The window draws its own, and whoever loaded the deck draws none.
+        assert!(first.take((20, 30), (20, 15), &cancel).unwrap().is_none());
+        assert!(first.state().stop.is_cancelled());
+        drop(Promise(&first));
+        let late = first.take(PX, SIZE, &cancel);
+        assert!(matches!(late, Err(Fail::Cancelled)));
+
+        // The deck itself is not wanted any more.
+        let first = begun();
+        cancel.cancel();
+        assert!(!first.hold(&cancel, Duration::MAX));
+        assert!(first.state().stop.is_cancelled());
     }
 
     #[test]
