@@ -657,13 +657,14 @@ fn what_is_on_a_network_drive_has_a_path_for_others(cx: &mut TestAppContext) {
     // The folder itself, one thing in it, and several.
     f.keys("shift-f10");
     f.press(entry, MouseButton::Left);
-    assert_eq!(copied(&mut f), format!("\"{share}\""));
+    assert_eq!(copied(&mut f), share);
     f.keys("down shift-f10");
     f.press(entry, MouseButton::Left);
-    assert_eq!(copied(&mut f), format!("\"{share}\\sub\""));
+    assert_eq!(copied(&mut f), format!(r"{share}\sub"));
     f.keys("ctrl-a shift-f10");
     f.press(entry, MouseButton::Left);
-    let both = format!("\"{share}\\sub\"\n\"{share}\\one.txt\"");
+    // Without quotation marks: File Explorer's address bar opens no path that has them.
+    let both = format!("{share}\\sub\n{share}\\one.txt");
     assert_eq!(copied(&mut f), both);
 
     // The drive goes while its menu is open.

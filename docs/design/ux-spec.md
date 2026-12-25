@@ -544,7 +544,7 @@ Order matters more than length: people find items by position. An item that can'
 - Paste is in the row when the target is a folder and the clipboard has files.
 - "Open with" lists the apps Windows suggests, then "Choose another app". "Compress to" has "ZIP file", "7z file" and "TAR file".
 - "Show more options" opens Windows' own menu, including everything other programs added to it. It is slower, so it is never loaded before it is asked for.
-- "Copy network path" is there only for what is on a network drive with a letter. It copies `"\\server\share\Projects\plan.docx"` for `S:\Projects\plan.docx`, in quotes and one per line, like "Copy as path". The start is what the letter was mapped to, as Windows says it: a DFS path is followed no further. If Windows can't say, as when the drive was disconnected while the menu was open, the clipboard stays as it is and the status bar says for 8 seconds: "Nothing was copied: Windows doesn't say which network folder S: stands for."
+- "Copy network path" is there only for what is on a network drive with a letter. It copies `\\server\share\Projects\plan.docx` for `S:\Projects\plan.docx`, one per line and without the quotes of "Copy as path": it is made to be sent to a colleague, and File Explorer's address bar opens no path in quotes. The start is what the letter was mapped to, as Windows says it: a DFS path is followed no further. If Windows can't say, as when the drive was disconnected while the menu was open, the clipboard stays as it is and the status bar says for 8 seconds: "Nothing was copied: Windows doesn't say which network folder S: stands for."
 - Menus open within one frame. Nothing in them waits for another program.
 
 ### Empty space

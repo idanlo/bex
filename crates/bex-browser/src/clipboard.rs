@@ -23,6 +23,16 @@ pub(crate) fn copy_as_path(paths: &[LocalPath], window: &Window, cx: &App) {
     }
 }
 
+/// Puts paths on the clipboard as they are, one per line. Not in quotation marks, unlike "Copy as path": these are made
+/// to be sent to a colleague, and File Explorer's address bar does not open a path in quotation marks.
+fn copy_plain_paths(paths: &[LocalPath], window: &Window, cx: &App) {
+    let lines: Vec<_> = paths.iter().map(LocalPath::display).collect();
+    let clipboard = &Shared::of(cx).services.platform.clipboard;
+    if let Err(error) = clipboard.set_text(owner_of(window), &lines.join("\n")) {
+        log::warn!("cannot copy the network path: {error}");
+    }
+}
+
 /// The path as other PCs find it: `share` is what its drive letter was mapped to.
 fn network_path(path: &LocalPath, share: &LocalPath) -> Option<LocalPath> {
     let mut names = path.components();
@@ -219,7 +229,7 @@ impl FilesTab {
             paths.iter().map(|at| network_path(at, share)).collect()
         });
         if let Some(there) = there {
-            return copy_as_path(&there, window, cx);
+            return copy_plain_paths(&there, window, cx);
         }
         let text = format!(
             "Nothing was copied: Windows doesn't say which network folder {} stands for.",
