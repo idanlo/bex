@@ -290,7 +290,7 @@ fn a_dead_key_from_a_bad_place_keeps_an_earlier_answer(cx: &mut TestAppContext) 
     assert_eq!(fixture.mark(), WinEOffer::Answered);
     assert_eq!(
         fixture.name_of("status.offer"),
-        "Win+E works again when bex.exe was started from a folder on this PC."
+        "Win+E works again after you start bex.exe from a folder on this PC."
     );
 }
 
