@@ -26,6 +26,7 @@ use crate::{
     job::{Inner, JobId, Phase},
     journal::Record,
     request::{Answer, Ask, NoUndo, OnConflict, OnError, Outcome, Problem, Question, QuestionId},
+    turns::{FolderId, Turns},
     work::{Folder, Item},
 };
 
@@ -61,7 +62,15 @@ pub struct Lanes {
 impl Lanes {
     pub(crate) const SSD: Self = Self { small: 8, large: 2 };
     pub(crate) const HDD: Self = Self { small: 1, large: 0 };
+    /// For S3.
     pub(crate) const NETWORK: Self = Self { small: 4, large: 1 };
+    /// For network drives. A small file is little work for this PC and the server, and many round trips in between: with
+    /// 1 ms for each, 500 files from a server took 3.3 s with 4 threads, 1.8 with 8 and 1.0 with 16. To a server it takes
+    /// [`State::spread`] as well.
+    pub(crate) const SHARE: Self = Self {
+        small: 16,
+        large: 1,
+    };
 }
 
 /// A piece of work for one thread.
@@ -101,6 +110,15 @@ impl Work {
 
     fn is_rename(&self) -> bool {
         matches!(self, Self::Item(item) if item.is_rename())
+    }
+
+    /// Where the server has to add or take away a name for this. The same source folder is also the same target folder.
+    fn folder(&self) -> FolderId {
+        match self {
+            Self::Item(item) => item.folder.as_ref().map_or(0, |f| Arc::as_ptr(f).addr()),
+            Self::Skip(work) => work.folder(),
+            _ => 0,
+        }
     }
 
     /// The same with a clean slate for automatic attempts.
@@ -181,7 +199,7 @@ pub(crate) enum Role {
 /// The part of a job that threads share, behind one lock that is never held during I/O.
 pub(crate) struct State {
     find: Vec<Work>,
-    small: VecDeque<Work>,
+    small: Turns<Work>,
     large: VecDeque<Work>,
     /// One at a time: renames in one folder wait for each other in NTFS, and the more there are, the longer. Others have
     /// measured 43 seconds with four threads where one takes 0.6.
@@ -250,7 +268,7 @@ impl State {
     pub fn new(on_conflict: OnConflict, on_error: OnError, results: usize) -> Self {
         Self {
             find: Vec::new(),
-            small: VecDeque::new(),
+            small: Turns::new(),
             large: VecDeque::new(),
             renames: VecDeque::new(),
             renaming: false,
@@ -344,19 +362,38 @@ impl State {
             self.finding += 1;
             self.find.push(work);
         } else {
-            self.queue(&work).push_back(work);
+            match self.queue(&work) {
+                Some(queue) => queue.push_back(work),
+                None => self.small.push_back(work.folder(), work),
+            }
         }
     }
 
-    /// Where work waits that finds nothing.
-    fn queue(&mut self, work: &Work) -> &mut VecDeque<Work> {
-        if work.is_large() {
-            &mut self.large
-        } else if work.is_rename() {
-            &mut self.renames
-        } else {
-            &mut self.small
+    /// Like [`push`](Self::push), but it is the next one.
+    fn push_first(&mut self, work: Work) {
+        if work.finds() {
+            return self.push(work); // `find` is a stack
         }
+        match self.queue(&work) {
+            Some(queue) => queue.push_front(work),
+            None => self.small.push_front(work.folder(), work),
+        }
+    }
+
+    /// Where work waits that finds nothing. `None` if it is small.
+    fn queue(&mut self, work: &Work) -> Option<&mut VecDeque<Work>> {
+        if work.is_large() {
+            Some(&mut self.large)
+        } else if work.is_rename() {
+            Some(&mut self.renames)
+        } else {
+            None
+        }
+    }
+
+    /// Lets the threads work in different folders, see [`turns`](crate::turns). Before there is any work.
+    pub fn spread(&mut self) {
+        self.small.spread(self.lanes.small);
     }
 
     pub fn push_later(&mut self, work: Work, delay: Duration) {
@@ -493,7 +530,7 @@ impl State {
             return self.find.pop();
         }
         if role != Role::Large
-            && let Some(work) = self.small.pop_front()
+            && let Some(work) = self.small.take()
         {
             return Some(work);
         }
@@ -541,7 +578,8 @@ impl State {
     /// Everything that will not be done any more.
     fn take_all(&mut self) -> Vec<Work> {
         let mut works: Vec<_> = std::mem::take(&mut self.find);
-        works.extend(self.small.drain(..).chain(self.large.drain(..)));
+        works.extend(self.small.take_all());
+        works.extend(self.large.drain(..));
         works.extend(self.renames.drain(..));
         works.extend(self.later.drain().map(|later| later.0.work));
         for question in self.questions.drain(..) {
@@ -594,6 +632,7 @@ impl Inner {
                 Turn::Leave => return,
             };
             let (large, finds, rename) = (work.is_large(), work.finds(), work.is_rename());
+            let folder = work.folder();
             if catch_unwind(AssertUnwindSafe(|| self.perform(work, role == Role::Lead))).is_err() {
                 // The hook has logged the details. The item is lost to the counters, the others are not.
                 log::error!("a step of a file operation panicked");
@@ -603,6 +642,7 @@ impl Inner {
             state.running -= 1;
             state.running_large -= usize::from(large);
             state.renaming &= !rename;
+            state.small.end(folder);
             state.finding -= usize::from(finds);
             if state.finding == 0 && state.stages.is_empty() {
                 self.ctl.stats.finish_total();
@@ -626,6 +666,7 @@ impl Inner {
                 }
             } else if let Some(work) = state.take(role) {
                 state.running += 1;
+                state.small.begin(work.folder());
                 // With one lane, whoever is hired would copy beside this thread.
                 let copies_alone = state.lanes.large == 0 && role == Role::Lead && !work.finds();
                 let hire = if copies_alone { None } else { state.wanted() };
@@ -662,14 +703,8 @@ impl Inner {
                     }
                     if let Some(stage) = state.stages.pop_front() {
                         state.in_order = stage.in_order;
-                        // `find` is a stack.
-                        for work in stage.works.into_iter().rev() {
-                            if work.finds() {
-                                state.push(work);
-                            } else {
-                                state.queue(&work).push_front(work);
-                            }
-                        }
+                        let works = stage.works.into_iter().rev();
+                        works.for_each(|work| state.push_first(work));
                         continue;
                     }
                 }

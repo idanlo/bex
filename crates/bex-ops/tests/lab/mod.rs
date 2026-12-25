@@ -37,6 +37,8 @@ pub struct Crowd {
     large: [AtomicUsize; 2],
     all: [AtomicUsize; 2],
     renames: [AtomicUsize; 2],
+    /// How long a server takes for a small file.
+    pub small_takes: Mutex<Duration>,
     /// How often somebody was asked to allow something as an administrator.
     pub prompts: AtomicUsize,
     /// They say no.
@@ -104,6 +106,10 @@ impl Crowd {
         }
         if is_large {
             std::thread::sleep(Duration::from_millis(3)); // or none would meet another
+        }
+        let takes = *self.small_takes.lock().unwrap();
+        if !is_large && !takes.is_zero() {
+            std::thread::sleep(takes);
         }
         let result = run();
         of.iter().for_each(|[now, _]| {
@@ -554,6 +560,17 @@ impl Lab {
             cloud,
             engine,
         }
+    }
+
+    /// The same with everything on network drives, whose files take this long each. `C:` keeps its bin.
+    pub fn on_shares(takes: Duration) -> Self {
+        let lab = Self::new(true);
+        lab.disk.set_caps(Caps {
+            remote: true,
+            ..lab.disk.caps()
+        });
+        *lab.crowd.small_takes.lock().unwrap() = takes;
+        lab
     }
 
     /// A few folders with something in them, below `C:\in`.
