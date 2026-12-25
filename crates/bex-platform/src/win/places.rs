@@ -66,14 +66,7 @@ impl Places for WindowsPlaces {
                     network::remembered(letter)?;
                 }
                 let root = LocalPath::parse(&format!(r"{letter}:\"))?;
-                let remote = remote_of(&root);
-                Some(Drive {
-                    kind: drive_kind(&root),
-                    label: remote.as_ref().and_then(network::label_of),
-                    remote,
-                    root,
-                    connected,
-                })
+                Some(drive(root, connected))
             })
             .collect()
     }
@@ -122,6 +115,18 @@ impl Places for WindowsPlaces {
         reply: Reply<Option<OutsidePins>>,
     ) {
         shell::outside_pins(of, known, reply);
+    }
+}
+
+/// What Windows remembers about a letter. Quick: asks no drive and no server.
+pub fn drive(root: LocalPath, connected: bool) -> Drive {
+    let remote = remote_of(&root);
+    Drive {
+        kind: drive_kind(&root),
+        label: remote.as_ref().and_then(network::label_of),
+        remote,
+        root,
+        connected,
     }
 }
 

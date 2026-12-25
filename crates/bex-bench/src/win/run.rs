@@ -1059,6 +1059,8 @@ impl<'a> Bench<'a> {
         });
         let settings = serde_json::json!({
             "reopen_tabs": false, "preview_pane": false, "preview_pane_opened_once": true,
+            // The card of the first start takes three rows of the list, and nobody answers it here.
+            "win_e_offer": "answered",
         });
         fs::write(folder.join("settings.json"), settings.to_string())?;
         fs::write(

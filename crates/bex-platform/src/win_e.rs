@@ -7,11 +7,16 @@
 //! names begin with `Bex.`. So one `reg delete` of the class puts Windows back, whatever became of Bex.
 
 use std::{
-    io::ErrorKind::NotFound,
+    io::ErrorKind::{NotFound, PermissionDenied},
     path::{Path, PathBuf},
 };
 
-use bex_core::error::{Error, ErrorKind, Result};
+use bex_core::{
+    error::{Error, ErrorKind, Result},
+    path::LocalPath,
+};
+
+use crate::DriveKind;
 
 /// From the first that may have to be made down to the one with the command.
 const KEYS: [&str; 5] = [
@@ -62,23 +67,196 @@ pub fn turn_off() -> Result<()> {
     Key(registry()).turn_off(&this_exe()?)
 }
 
+/// Takes back a [`turn_on`] that took the key from another copy of Bex: that one gets it again. When it isn't there any
+/// more, this is [`turn_off`].
+///
+/// Blocks, and for long when that copy is on a server that is off. The key is turned off before that, so it holds also
+/// when Bex ends meanwhile. Whoever turns it on meanwhile keeps it.
+pub fn give_back(other: &Path) -> Result<()> {
+    Key(registry()).give_back(&this_exe()?, other, presence)
+}
+
+/// Why Win+E doesn't work although the key is a Bex's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dead {
+    /// That `bex.exe` is not there any more.
+    Gone,
+    /// It is on a disk or a server that doesn't answer.
+    Away,
+}
+
+/// Whether that `bex.exe` can't be started. Blocks, and for long when it is on a server that is off.
+pub fn dead(exe: &Path) -> Option<Dead> {
+    presence(exe).dead()
+}
+
+/// What [`follow_move`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Followed {
+    /// Nothing that this Bex could do something about.
+    Nothing,
+    /// The key is this Bex's now, since the one before is gone.
+    Taken,
+    /// The key is another Bex's, which can't be started, and this one didn't take it.
+    Dead(Dead),
+}
+
 /// Call it at every start: when Win+E opens a `bex.exe` that is gone, this one is taken for the same, moved or renamed,
 /// and gets the key. A copy that still exists keeps it, and so does one on a disk or a server that doesn't answer.
 ///
-/// Blocks, and for long when that server is off. Says whether the key was changed.
-pub fn follow_move() -> Result<bool> {
-    Key(registry()).follow_move(&this_exe()?, is_gone)
+/// Only a `bex.exe` in a good place takes it. From a share, a stick or a temporary folder the key would soon be dead again,
+/// and then the next Bex could not even tell that this one is gone.
+///
+/// Blocks, and for long when that server is off.
+pub fn follow_move() -> Result<Followed> {
+    let is_well_placed = || Ok(place()? == ExePlace::Good);
+    Key(registry()).follow_move(&this_exe()?, is_well_placed, presence)
 }
 
-fn this_exe() -> Result<PathBuf> {
+/// Whether this `bex.exe` is somewhere from where Win+E can always start it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExePlace {
+    /// It is.
+    Good,
+    /// In a folder that Windows may empty. A zip that is opened in File Explorer or 7-Zip starts it from there.
+    Temporary,
+    /// On a share, by its path or by a letter: `\\files01\tools`, `tools (\\files01) (T:)`.
+    Network(String),
+    /// On a stick, a memory card or a disc: `USB Drive (E:)`.
+    Removable(String),
+    /// Windows starts nothing with a path this long by a key.
+    TooLong,
+}
+
+/// Finds that out. Touches no file and asks no server. Blocks, for microseconds; on a removable drive it reads the name of
+/// the drive.
+pub fn place() -> Result<ExePlace> {
+    let exe = this_exe()?;
+    Ok(match LocalPath::from_path(&exe) {
+        Some(exe) => place_of(&exe, &temporary_folders(), kind_and_name),
+        None => ExePlace::Good,
+    })
+}
+
+/// Where this `bex.exe` is.
+pub fn this_exe() -> Result<PathBuf> {
     Ok(std::env::current_exe()?)
 }
 
-/// Whether the file is certainly not there any more.
-fn is_gone(file: &Path) -> bool {
-    let missing = |path: &Path| matches!(path.symlink_metadata(), Err(e) if e.kind() == NotFound);
-    let root = file.ancestors().last().unwrap_or(file);
-    missing(file) && root.metadata().is_ok()
+/// Whether it is in the person's Downloads, where people tidy up. Blocks: the first question loads a part of the shell.
+pub fn is_in_downloads() -> bool {
+    #[cfg(windows)]
+    let places = crate::win::places::WindowsPlaces;
+    #[cfg(not(windows))]
+    let places = crate::fallback::StdPlaces;
+    let downloads = crate::Places::known_folder(&places, crate::KnownFolder::Downloads);
+    let exe = this_exe().ok().and_then(|exe| LocalPath::from_path(&exe));
+    matches!((exe, downloads), (Some(exe), Some(downloads)) if exe.is_inside(&downloads))
+}
+
+/// Whether the policy "Turn off Windows Key hotkeys" is on, for the person or for the PC. Win+E does nothing there. Blocks,
+/// for microseconds.
+pub fn keys_are_off() -> bool {
+    #[cfg(windows)]
+    return crate::win::registry::policy(
+        r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer",
+        "NoWinKeys",
+    );
+    #[cfg(not(windows))]
+    false
+}
+
+/// The folders for things that need not stay. Each variable can be missing, and `%TEMP%` can be the short form of a name.
+fn temporary_folders() -> Vec<LocalPath> {
+    let variable = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let below = |name: &str, folder: &str| variable(name).map(|path| path.join(folder));
+    [
+        variable("TEMP"),
+        variable("TMP"),
+        below("LOCALAPPDATA", "Temp"),
+        below("SystemRoot", "Temp"),
+        below("SystemRoot", "SystemTemp"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|path| LocalPath::from_path(&path))
+    // `TEMP=C:\` would make everything temporary.
+    .filter(|path| !path.is_root())
+    .collect()
+}
+
+#[cfg(windows)]
+fn kind_and_name(root: &LocalPath) -> (DriveKind, String) {
+    use crate::{Places as _, win::places};
+    let kind = places::drive_kind(root);
+    if root.is_unc() {
+        return (kind, root.to_string());
+    }
+    let info = matches!(kind, DriveKind::Removable | DriveKind::Optical)
+        .then(|| places::WindowsPlaces.volume_info(root).ok())
+        .flatten();
+    (
+        kind,
+        places::drive(root.clone(), true).display_name(info.as_ref()),
+    )
+}
+
+#[cfg(not(windows))]
+fn kind_and_name(root: &LocalPath) -> (DriveKind, String) {
+    (DriveKind::Fixed, root.to_string())
+}
+
+/// The first that applies: a temporary folder on a stick is most of all temporary.
+fn place_of(
+    exe: &LocalPath,
+    temporary: &[LocalPath],
+    kind_and_name: impl Fn(&LocalPath) -> (DriveKind, String),
+) -> ExePlace {
+    if temporary.iter().any(|folder| exe.is_inside(folder)) {
+        return ExePlace::Temporary;
+    }
+    match kind_and_name(&exe.root()) {
+        (DriveKind::Network, name) => ExePlace::Network(name),
+        (DriveKind::Removable | DriveKind::Optical, name) => ExePlace::Removable(name),
+        _ if exe.utf16_len() > LONGEST => ExePlace::TooLong,
+        _ => ExePlace::Good,
+    }
+}
+
+/// What can be said about a file that was there once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Presence {
+    There,
+    /// Certainly not there any more.
+    Gone,
+    /// Its disk or its server doesn't answer.
+    Away,
+}
+
+impl Presence {
+    fn dead(self) -> Option<Dead> {
+        match self {
+            Self::There => None,
+            Self::Gone => Some(Dead::Gone),
+            Self::Away => Some(Dead::Away),
+        }
+    }
+}
+
+fn presence(file: &Path) -> Presence {
+    match file.symlink_metadata() {
+        Ok(_) => Presence::There,
+        // Somebody may not look, but there is an answer.
+        Err(error) if error.kind() == PermissionDenied => Presence::There,
+        Err(error) if error.kind() == NotFound => {
+            let root = file.ancestors().last().unwrap_or(file);
+            match root.metadata() {
+                Ok(_) => Presence::Gone,
+                Err(_) => Presence::Away,
+            }
+        }
+        Err(_) => Presence::Away,
+    }
 }
 
 /// A text in the registry, with its kind: other programs use the one in which names of variables are replaced.
@@ -151,7 +329,12 @@ impl<R: Registry> Key<R> {
             return Ok(Opens::FileExplorer);
         }
         let command = self.0.text(COMMAND, "")?.unwrap_or_else(|| Text::plain(""));
-        Ok(Opens::Other(program_name(&command.text)))
+        let program = program(&command.text);
+        // Somebody wrote it by hand, or a script of the company did.
+        if is_same(Path::new(program), this) {
+            return Ok(Opens::ThisBex);
+        }
+        Ok(Opens::Other(file_name(program).into()))
     }
 
     fn turn_on(&self, this: &Path) -> Result<()> {
@@ -203,14 +386,40 @@ impl<R: Registry> Key<R> {
         Ok(())
     }
 
-    fn follow_move(&self, this: &Path, is_gone: impl Fn(&Path) -> bool) -> Result<bool> {
-        match self.bex()? {
-            Some(exe) if !is_same(&exe, this) && is_gone(&exe) => {
-                self.turn_on(this)?;
-                Ok(true)
-            }
-            _ => Ok(false),
+    fn give_back(
+        &self,
+        this: &Path,
+        other: &Path,
+        presence: impl Fn(&Path) -> Presence,
+    ) -> Result<()> {
+        if self.opens(this)? != Opens::ThisBex {
+            return Ok(());
         }
+        self.turn_off(this)?;
+        let left = self.opens(this)?;
+        if presence(other) == Presence::There && self.opens(this)? == left {
+            self.turn_on(other)?;
+        }
+        Ok(())
+    }
+
+    fn follow_move(
+        &self,
+        this: &Path,
+        is_well_placed: impl Fn() -> Result<bool>,
+        presence: impl Fn(&Path) -> Presence,
+    ) -> Result<Followed> {
+        let Some(exe) = self.bex()?.filter(|exe| !is_same(exe, this)) else {
+            return Ok(Followed::Nothing);
+        };
+        Ok(match presence(&exe).dead() {
+            Some(Dead::Gone) if is_well_placed()? => {
+                self.turn_on(this)?;
+                Followed::Taken
+            }
+            Some(dead) => Followed::Dead(dead),
+            None => Followed::Nothing,
+        })
     }
 }
 
@@ -233,10 +442,14 @@ fn command_line(exe: &Path) -> Result<String> {
     Ok(format!("\"{exe}\""))
 }
 
-/// The file name of the program that a command line starts.
-fn program_name(command: &str) -> String {
+fn file_name(program: &str) -> &str {
+    program.rsplit(['\\', '/']).next().unwrap_or(program)
+}
+
+/// The program that a command line starts.
+fn program(command: &str) -> &str {
     let command = command.trim();
-    let program = match command.strip_prefix('"') {
+    match command.strip_prefix('"') {
         Some(rest) => rest.split('"').next().unwrap_or(rest),
         None => {
             // Without quotes a space may be part of the path, or end it.
@@ -244,8 +457,7 @@ fn program_name(command: &str) -> String {
             let end = end.or_else(|| command.find(' '));
             end.and_then(|end| command.get(..end)).unwrap_or(command)
         }
-    };
-    program.rsplit(['\\', '/']).next().unwrap_or(program).into()
+    }
 }
 
 /// A registry in memory, for tests and where there is none.
@@ -468,35 +680,151 @@ mod tests {
     #[test]
     fn a_moved_bex_keeps_the_key() {
         let registry = &Memory::new();
-        let follow = |this: &str, gone: bool| {
+        let follow = |this: &str, presence| {
             Key(registry)
-                .follow_move(Path::new(this), |_| gone)
+                .follow_move(Path::new(this), || Ok(true), |_| presence)
                 .unwrap()
         };
-        assert!(!follow(A, true), "it was never turned on");
+        let (there, gone, away) = (Presence::There, Presence::Gone, Presence::Away);
+        assert_eq!(follow(A, gone), Followed::Nothing, "it was never turned on");
         on(registry, A);
-        assert!(!follow(B, false), "that one still exists");
+        assert_eq!(follow(B, there), Followed::Nothing);
+        assert_eq!(follow(B, away), Followed::Dead(Dead::Away));
         assert_eq!(opens(registry, A), Opens::ThisBex);
-        assert!(!follow(&A.to_uppercase(), true));
-        assert!(follow(B, true));
+        assert_eq!(follow(&A.to_uppercase(), gone), Followed::Nothing);
+        assert_eq!(follow(B, gone), Followed::Taken);
         assert_eq!(opens(registry, B), Opens::ThisBex);
         off(registry, B);
         assert_eq!(opens(registry, B), Opens::FileExplorer);
 
         other_program(registry);
-        assert!(!follow(B, true), "that is somebody else's");
+        assert_eq!(
+            follow(B, gone),
+            Followed::Nothing,
+            "that is somebody else's"
+        );
+    }
+
+    /// The one from the share, the stick or the zip would leave a dead key behind, and the one on the PC gets it later.
+    #[test]
+    fn a_bex_that_cannot_stay_does_not_take_the_key() {
+        let temporary = [LocalPath::parse(r"C:\Users\sam\AppData\Local\Temp").unwrap()];
+        let well_placed = |exe: &str| {
+            let place = place_of(&LocalPath::parse(exe).unwrap(), &temporary, |root| {
+                let kind = match root.to_string().as_str() {
+                    r"C:\" => DriveKind::Fixed,
+                    r"E:\" => DriveKind::Removable,
+                    r"D:\" => DriveKind::Optical,
+                    _ => DriveKind::Network,
+                };
+                (kind, root.to_string())
+            });
+            Ok(place == ExePlace::Good)
+        };
+        let registry = &Memory::new();
+        on(registry, A);
+        let before = registry.dump();
+        let follow = |this: &str| {
+            Key(registry)
+                .follow_move(Path::new(this), || well_placed(this), |_| Presence::Gone)
+                .unwrap()
+        };
+        for this in [
+            r"T:\bex.exe",
+            r"\\files01\tools\bex.exe",
+            r"E:\bex.exe",
+            r"D:\bex.exe",
+            r"C:\Users\sam\AppData\Local\Temp\7zO1\bex.exe",
+        ] {
+            assert_eq!(follow(this), Followed::Dead(Dead::Gone), "{this}");
+            assert_eq!(registry.dump(), before, "{this}");
+        }
+        let kept = r"C:\Programs\bex.exe";
+        assert_eq!(follow(kept), Followed::Taken);
+        assert_eq!(opens(registry, kept), Opens::ThisBex);
+    }
+
+    #[test]
+    fn another_copy_gets_the_key_back() {
+        let registry = &Memory::new();
+        let before = registry.dump();
+        let give_back = |presence| {
+            Key(registry)
+                .give_back(Path::new(B), Path::new(A), |_| presence)
+                .unwrap();
+        };
+        give_back(Presence::There);
+        assert_eq!(registry.dump(), before, "it was not this Bex's to give");
+        on(registry, A);
+        let with_a = registry.dump();
+        on(registry, B);
+        give_back(Presence::There);
+        assert_eq!(registry.dump(), with_a);
+        off(registry, A);
+        assert_eq!(registry.dump(), before);
+
+        for presence in [Presence::Gone, Presence::Away] {
+            on(registry, A);
+            on(registry, B);
+            give_back(presence);
+            assert_eq!(registry.dump(), before, "no dead key is left behind");
+        }
+
+        // A server that is off takes its time. Bex may end meanwhile, or somebody turns it on again.
+        on(registry, A);
+        on(registry, B);
+        let answers_late = |_: &Path| {
+            assert_eq!(registry.dump(), before, "the key is off already");
+            on(registry, B);
+            Presence::There
+        };
+        Key(registry)
+            .give_back(Path::new(B), Path::new(A), answers_late)
+            .unwrap();
+        assert_eq!(opens(registry, B), Opens::ThisBex);
     }
 
     #[test]
     fn gone_is_only_what_is_certainly_gone() {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("bex.exe");
-        assert!(is_gone(&file));
-        assert!(is_gone(&folder.path().join("no-folder").join("bex.exe")));
+        assert_eq!(presence(&file), Presence::Gone);
+        let in_no_folder = folder.path().join("no-folder").join("bex.exe");
+        assert_eq!(presence(&in_no_folder), Presence::Gone);
         std::fs::write(&file, "").unwrap();
-        assert!(!is_gone(&file));
+        assert_eq!(presence(&file), Presence::There);
         #[cfg(windows)]
-        assert!(!is_gone(Path::new(r"Q:\no-disk\bex.exe")));
+        assert_eq!(presence(Path::new(r"Q:\no-disk\bex.exe")), Presence::Away);
+    }
+
+    #[test]
+    fn where_it_can_stay() {
+        let place = |exe: &str, kind, name: &str| {
+            let temporary = [LocalPath::parse(r"C:\Users\sam\AppData\Local\Temp").unwrap()];
+            place_of(&LocalPath::parse(exe).unwrap(), &temporary, |_| {
+                (kind, name.into())
+            })
+        };
+        use DriveKind::*;
+        assert_eq!(place(A, Fixed, ""), ExePlace::Good);
+        assert_eq!(place(A, Unknown, ""), ExePlace::Good);
+        let zip = r"c:\users\sam\appdata\local\temp\7zO1\bex.exe";
+        assert_eq!(place(zip, Removable, "E"), ExePlace::Temporary);
+        let beside = r"C:\Users\sam\AppData\Local\Temporary\bex.exe";
+        assert_eq!(place(beside, Fixed, ""), ExePlace::Good);
+        let share = r"\\files01\tools";
+        assert_eq!(
+            place(r"\\files01\tools\bex\bex.exe", Network, share),
+            ExePlace::Network(share.into())
+        );
+        for kind in [Removable, Optical] {
+            let on = place(r"E:\bex.exe", kind, "USB Drive (E:)");
+            assert_eq!(on, ExePlace::Removable("USB Drive (E:)".into()));
+        }
+        for (letters, is) in [(248, ExePlace::Good), (249, ExePlace::TooLong)] {
+            let long = format!(r"C:\{}\bex.exe", "l".repeat(letters));
+            assert_eq!(place(&long, Fixed, ""), is, "{}", long.len());
+        }
     }
 
     #[test]
@@ -515,6 +843,25 @@ mod tests {
         assert_eq!(registry.dump(), before);
     }
 
+    /// Only the two values that Windows needs, as a script of the company writes them.
+    #[test]
+    fn a_key_written_by_hand_counts() {
+        for command in [A.to_owned(), format!("\"{A}\""), A.to_uppercase()] {
+            let registry = &Memory::new();
+            registry.make_key(COMMAND).unwrap();
+            let write = |name, text: &str| registry.set_text(COMMAND, name, &Text::plain(text));
+            write("", &command).unwrap();
+            write(DELEGATE, "").unwrap();
+            assert_eq!(opens(registry, A), Opens::ThisBex, "{command}");
+            assert_eq!(
+                opens(registry, B),
+                Opens::Other(file_name(&command.replace('"', "")).into())
+            );
+            Key(registry).turn_off(Path::new(A)).unwrap();
+            assert_eq!(opens(registry, A), Opens::FileExplorer);
+        }
+    }
+
     #[test]
     fn programs_are_named_by_their_file() {
         for (command, name) in [
@@ -529,7 +876,7 @@ mod tests {
             ("\"", ""),
             ("", ""),
         ] {
-            assert_eq!(program_name(command), name, "{command}");
+            assert_eq!(file_name(program(command)), name, "{command}");
         }
     }
 }

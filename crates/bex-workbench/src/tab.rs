@@ -244,6 +244,10 @@ pub trait TabItem: Render + Focusable + EventEmitter<TabEvent> + Sized + 'static
 
     /// The tab was brought to the front, or another one was. A tab in the background stops watching and drawing.
     fn set_active(&mut self, _active: bool, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    /// The tab loses room at its lower edge with the next frame, and nobody asked for it. If the focused item can be seen
+    /// now, scroll so that it still can.
+    fn keep_focus_in_view(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
 }
 
 /// Something the window shows about a tab has changed.
@@ -798,6 +802,7 @@ pub trait TabHandle: 'static {
     fn before_close(&self, window: &mut Window, cx: &mut App) -> CloseDecision;
     fn save_state(&self, cx: &App) -> Option<Value>;
     fn set_active(&self, active: bool, window: &mut Window, cx: &mut App);
+    fn keep_focus_in_view(&self, window: &mut Window, cx: &mut App);
 }
 
 impl dyn TabHandle {
@@ -957,6 +962,10 @@ impl<T: TabItem> TabHandle for Entity<T> {
 
     fn set_active(&self, active: bool, window: &mut Window, cx: &mut App) {
         self.update(cx, |tab, cx| tab.set_active(active, window, cx));
+    }
+
+    fn keep_focus_in_view(&self, window: &mut Window, cx: &mut App) {
+        self.update(cx, |tab, cx| tab.keep_focus_in_view(window, cx));
     }
 }
 

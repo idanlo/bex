@@ -16,7 +16,7 @@ Everything below was run on 2026-12-23 unless it says otherwise.
 | VM id | Whatever `tools/vm/lane acquire` printed (pass it as `vm` to every tool) |
 | Hardware | 4 vCPU, 6 GB, 1440x900 at 100% and 120 Hz, "VMPal VirtIO GPU 3D" (Direct3D feature level 12_1) |
 | `Z:\bex-out\<stage>\` | What `tools/build-win` staged on the Mac (`~/.cache/bex/out/<stage>/`), read-only |
-| `Z:\bex\tools\vm\run.ps1` | Starts a staged build: copies it to `C:\dev\run\<stage>`, empty data folder, launches it |
+| `Z:\bex\tools\vm\run.ps1` | Starts a staged build: copies it to `C:\dev\run\<stage>`, empty data folder, launches it. Without the card of the first start, unless `-Offer` is given |
 | `C:\dev\launch.ps1` | What `run.ps1` uses to start a GUI app on the desktop (below) |
 | `Z:\bex`, `Z:\bex-seed` | The Mac repo and test data, read-only |
 | `Z:\Agent` | Read-write scratch shared with the Mac, 1 GB at most, one per VM |

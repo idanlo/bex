@@ -171,6 +171,7 @@ pub mod keymap;
 mod layout;
 mod navigation_pane;
 mod navigation_row;
+mod offer;
 mod overlay;
 mod palette;
 mod registry;
@@ -182,6 +183,7 @@ mod tab;
 mod tab_strip;
 #[cfg(test)]
 mod tests;
+mod win_e;
 mod window;
 mod workbench;
 
@@ -193,6 +195,10 @@ pub use command::{
 pub use keymap::context;
 pub use layout::ShellLayout;
 pub use navigation_pane::{NavNode, NavSection, place_name};
+pub use offer::{
+    Offer, init_offer, look as look_for_offer, look_again as look_for_offer_again, no_more_offers,
+    offer_late,
+};
 pub use overlay::{
     Dialog, DialogAnswer, LazyEntries, Menu, MenuEntry, MenuItem, MenuItemKind, MenuOptions,
     OverlayId, OverlayMotion, OverlayOptions, OverlayStack, Placement, set_double_click_time,
@@ -337,6 +343,7 @@ fn register_shell_commands(cx: &mut App) {
             })
             .toggled(|scope, _| scope.preview_shown),
         Command::new("menu.context", "Context menu", ShowContextMenu).internal(),
+        Command::new(offer::COMMAND, "Open Bex with Win+E", AcceptOffer).internal(),
         Command::new("nav.reveal", "Show in navigation pane", RevealInNavPane),
         Command::new("palette.open", "Command palette", OpenPalette).internal(),
         Command::new("pane.next", "Next pane", FocusNextPane).internal(),

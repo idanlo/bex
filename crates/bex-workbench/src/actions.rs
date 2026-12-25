@@ -40,6 +40,8 @@ actions!(
         FocusNext,
         /// Shift+Tab.
         FocusPrevious,
+        /// Alt+E: yes to the card of the first start, while it asks.
+        AcceptOffer,
         /// Edits the address, all of it selected.
         EditAddress,
         /// Edits the address and lists recent locations.

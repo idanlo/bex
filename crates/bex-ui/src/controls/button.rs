@@ -8,10 +8,11 @@ use gpui::{
 
 use crate::{
     ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, ControlExt as _, FocusExt as _, Fonts,
-    Label, ThemeMode, TypeExt as _, focus_ring_shadows, metrics, typography::body_text_width,
+    Label, ThemeMode, TypeExt as _, focus_ring_shadows, metrics,
+    typography::{body_text_width, with_shortcut},
 };
 
-use super::{Press, PressHandler, ShowAs, reachable};
+use super::{Press, PressHandler, ShowAs, TooltipExt as _, TooltipPlacement, reachable};
 
 /// Space beside the text.
 const PADDING: Pixels = px(11.);
@@ -24,8 +25,11 @@ pub struct Button {
     accent: bool,
     disabled: bool,
     fill_width: bool,
+    keeps_focus: bool,
     show_as: ShowAs,
     focus_handle: Option<FocusHandle>,
+    description: Option<SharedString>,
+    shortcut: Option<SharedString>,
     on_press: Option<PressHandler>,
 }
 
@@ -38,8 +42,11 @@ impl Button {
             accent: false,
             disabled: false,
             fill_width: false,
+            keeps_focus: false,
             show_as: ShowAs::Live,
             focus_handle: None,
+            description: None,
+            shortcut: None,
             on_press: None,
         }
     }
@@ -63,9 +70,28 @@ impl Button {
         self
     }
 
+    /// Leaves the keyboard where it is when the button is clicked. See [`FocusExt::keep_focus_on_click`].
+    pub fn keep_focus_on_click(mut self) -> Self {
+        self.keeps_focus = true;
+        self
+    }
+
     /// Lets the keyboard reach the button through `handle`.
     pub fn track_focus(mut self, handle: &FocusHandle) -> Self {
         self.focus_handle = Some(handle.clone());
+        self
+    }
+
+    /// What a screen reader says after the text of the button, for one that needs the sentence beside it.
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// The keys that do the same, as they are written on the keyboard: "Alt+E". They are in the tooltip, which a button
+    /// without them doesn't have.
+    pub fn shortcut(mut self, shortcut: Option<impl Into<SharedString>>) -> Self {
+        self.shortcut = shortcut.map(Into::into);
         self
     }
 
@@ -76,7 +102,7 @@ impl Button {
     }
 
     /// How wide the button has to be for all of its text.
-    pub(super) fn natural_width(&self, fonts: &Fonts, window: &Window) -> Pixels {
+    pub fn natural_width(&self, fonts: &Fonts, window: &Window) -> Pixels {
         // One pixel more, or rounding cuts the last letter.
         body_text_width(&self.text, fonts, window) + (PADDING + metrics::STROKE_WIDTH) * 2. + px(1.)
     }
@@ -137,8 +163,10 @@ impl RenderOnce for Button {
         };
         let edge = vec![BoxShadow::new(px(0.), edge.0, edge.1).inset()];
 
+        let tooltip = (self.shortcut.as_deref()).map(|keys| with_shortcut(&self.text, Some(keys)));
+
         div()
-            .control(self.id, Role::Button, self.text.clone())
+            .control(self.id.clone(), Role::Button, self.text.clone())
             .flex()
             .items_center()
             .justify_center()
@@ -170,7 +198,15 @@ impl RenderOnce for Button {
                         .active(|style| style.bg(pressed).text_color(text_pressed))
                 }
             })
+            .when_some(self.description, |button, text| {
+                button.aria_description(text)
+            })
+            .when_some(self.shortcut, |button, keys| button.aria_keyshortcuts(keys))
+            .when_some(tooltip, |button, text| {
+                button.tooltip_text(self.id, text, TooltipPlacement::Above)
+            })
             .when_some(focus_handle, |button, handle| button.track_focus(&handle))
+            .when(self.keeps_focus, |button| button.keep_focus_on_click())
             .focus_ring(&theme)
             .map(|button| match self.show_as {
                 ShowAs::Live => button,
