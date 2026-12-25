@@ -159,6 +159,12 @@ impl Icons {
             IconOf::Item(_) => *icon.0.later.borrow_mut() = Some(key),
             _ => self.ask(key),
         }
+        // What stands in for types that nobody has seen yet. Asked for before a folder has one, and after the icon that
+        // somebody is waiting for.
+        let any_file = (IconOf::Extension("".into()), size);
+        if !self.icons.contains_key(&any_file) {
+            self.get(any_file.0, size);
+        }
         icon
     }
 
