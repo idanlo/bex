@@ -107,8 +107,8 @@ impl Default for Rules {
 }
 
 impl Rules {
-    /// The largest file of this kind that is loaded without asking. Of a Word file on this PC it is the text that counts:
-    /// see `counts` of an opened file.
+    /// The largest file of this kind that is loaded without asking. Of a Word file on this PC it is the text that is
+    /// compared with it, not the file.
     pub fn largest(&self, kind: FileKind, reach: Reach) -> u64 {
         use FileKind::*;
         match kind {

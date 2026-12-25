@@ -490,17 +490,68 @@ fn pictures_end_with_the_selection() {
     assert!(after < whole / 2, "{after:?} of {whole:?}");
 }
 
+/// A file whose request is cancelled as soon as it is read from `from` on.
+struct Left {
+    file: MemSource,
+    from: u64,
+    cancel: Cancel,
+}
+
+impl ByteSource for Left {
+    fn len(&self) -> u64 {
+        self.file.len()
+    }
+    fn local_path(&self) -> Option<&std::path::Path> {
+        None
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8], cancel: &Cancel) -> std::io::Result<usize> {
+        if (self.from..self.len() - 4096).contains(&offset) {
+            self.cancel.cancel();
+        }
+        self.file.read_at(offset, buf, cancel)
+    }
+    fn reach(&self) -> Reach {
+        Reach::Share
+    }
+}
+
 #[test]
-fn a_report_costs_what_its_text_does() {
+fn a_picture_that_was_not_read_to_its_end_is_not_damaged() {
     let mut photo = jpeg(64, 64);
-    // Not to be packed any smaller.
+    photo.extend(noise(300_000));
+    let file = with_pictures(&[photo]);
+    let cancel = Cancel::new();
+    let from = file.len() as u64 - 200_000;
+    let source = Left {
+        file: MemSource::new(file),
+        from,
+        cancel: cancel.clone(),
+    };
+    let mut missing = 0;
+    let result = load_from(Arc::new(source), &cancel, |blocks| {
+        missing += count(blocks).1;
+    });
+    assert!(cancel.is_cancelled(), "it got that far");
+    assert!(matches!(result, Err(Fail::Cancelled)) && missing == 0);
+}
+
+/// Bytes that can't be packed any smaller.
+pub(crate) fn noise(len: usize) -> Vec<u8> {
     let mut noise = 1u32;
-    photo.extend((0..3_000_000).map(|_| {
+    std::iter::repeat_with(|| {
         noise ^= noise << 13;
         noise ^= noise >> 17;
         noise ^= noise << 5;
         noise as u8
-    }));
+    })
+    .take(len)
+    .collect()
+}
+
+#[test]
+fn a_report_costs_what_its_text_does() {
+    let mut photo = jpeg(64, 64);
+    photo.extend(noise(3_000_000));
     let file = with_pictures(&[photo.clone(), photo.clone(), photo.clone(), photo]);
     let len = file.len() as u64;
     assert!(len > 10 << 20);

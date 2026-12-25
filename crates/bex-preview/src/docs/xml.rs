@@ -121,6 +121,11 @@ impl<R: BufRead> Xml<R> {
         }
     }
 
+    /// How many bytes of the file have been read as far as here.
+    pub fn position(&self) -> u64 {
+        self.reader.buffer_position()
+    }
+
     /// The name of the element that started last.
     pub fn name(&self) -> &str {
         &self.element[self.name.clone()]

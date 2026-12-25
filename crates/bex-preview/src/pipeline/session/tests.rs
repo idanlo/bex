@@ -20,6 +20,7 @@ mod trouble;
 use super::*;
 use crate::{
     api::{Content, PagedDoc, Provider, Reach, Request},
+    docs::noise,
     model::{TableDoc, TextDoc},
     registry,
     source::SourceReader,
@@ -1122,15 +1123,7 @@ fn a_long_sheet_that_is_only_looked_at_is_not_read_to_its_end() {
 
 #[test]
 fn a_word_file_counts_with_its_text() {
-    let mut noise = 1u32;
-    let photo: Vec<u8> = std::iter::repeat_with(|| {
-        noise ^= noise << 13;
-        noise ^= noise >> 17;
-        noise ^= noise << 5;
-        noise as u8
-    })
-    .take(17 << 20)
-    .collect();
+    let photo = noise(17 << 20);
     let text = b"<w:document><w:body><w:p><w:r><w:t>Report</w:t></w:r></w:p></w:body></w:document>";
     let file = crate::docs::pack(&[
         ("word/document.xml", text),
@@ -1151,18 +1144,10 @@ fn a_word_file_counts_with_its_text() {
     let opened = |stage: &Stage| {
         let task = &stage.session.current.as_ref().unwrap().task;
         let opened = task.opened.get().unwrap();
-        (
-            opened.cost,
-            opened.counts < 1000,
-            opened.source.held_bytes(),
-        )
+        (opened.cost, opened.source.held_bytes())
     };
     assert!(size > 16 << 20);
-    assert_eq!(
-        opened(&stage),
-        (Cost::Slow, true, 0),
-        "nothing of it is kept"
-    );
+    assert_eq!(opened(&stage), (Cost::Slow, 0), "nothing of it is kept");
 
     // It is loaded ahead, too.
     let mut stage = Stage::new();
@@ -1185,6 +1170,44 @@ fn a_word_file_counts_with_its_text() {
     stage.session.show_at(stage.now, report, Vec::new());
     stage.settle();
     assert_eq!(stage.reason(), Some(CardReason::TooLarge(size)));
+}
+
+#[test]
+fn a_word_file_on_a_share_that_is_passed_is_not_read() {
+    let mut stage = Stage::with(|env| {
+        let share = MemBackend::new();
+        share.set_caps(Caps {
+            remote: true,
+            ..Caps::default()
+        });
+        let share: Arc<dyn Backend> = Arc::new(share);
+        env.backends
+            .register(Scheme::Local, move |_, _| Ok(share.clone()));
+    });
+    let text = b"<w:document><w:body><w:p><w:r><w:t>Report</w:t></w:r></w:p></w:body></w:document>";
+    let file = crate::docs::pack(&[
+        ("word/document.xml", text),
+        ("word/media/image1.jpg", &noise(17 << 20)),
+    ]);
+    let report = stage.file_with("report.docx", &file);
+    stage.show("a.bak");
+    stage.settle();
+    stage.pass(ms(50));
+    stage.session.show_at(stage.now, report, Vec::new());
+    stage.settle();
+    let opened = |stage: &Stage| {
+        let task = &stage.session.current.as_ref().unwrap().task;
+        let opened = task.opened.get().unwrap();
+        assert_eq!(opened.source.reach(), Reach::Share);
+        (opened.cost, opened.source.held_bytes())
+    };
+    assert_eq!(opened(&stage), (Cost::Slow, 4096), "only its first bytes");
+    // The selection rests: now it is read, without the longer wait for heavy files.
+    stage.pass(ms(81));
+    stage.settle();
+    assert_eq!(stage.state(), State::Ready);
+    let view = stage.session.view_at(stage.now);
+    assert!(matches!(view.preview, Some(Preview::Blocks(blocks)) if blocks.len() == 1));
 }
 
 #[test]

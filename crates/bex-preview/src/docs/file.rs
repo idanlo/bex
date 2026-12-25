@@ -52,9 +52,10 @@ pub fn open(source: Arc<dyn ByteSource>, cancel: &Cancel) -> (File, Switch) {
     (BufReader::with_capacity(32 << 10, bytes), switch)
 }
 
-/// A file up to this size is read whole, in one go: most letters and lists are. That takes 10 ms at a gigabit and 90 at a
-/// hundred megabits a second, and the thirty small reads for the parts of a small workbook take thirty round trips. Not more,
-/// because nothing can break off a read that is under way, and over a slow VPN this one already takes a second.
+/// A file up to this size is read whole: most letters and lists are. That takes 10 ms at a gigabit and 90 at a hundred
+/// megabits a second, and the thirty small reads for the parts of a small workbook take thirty round trips. Up to a
+/// [`PIECE`] it is one read. Of more, a piece shows first how quick the server is: nothing can break off a read that is under
+/// way, and over a slow VPN a megabyte takes a second, in which the file can't be closed either.
 const WHOLE: u64 = 1 << 20;
 /// Of a larger one: what is read where a reader jumps to. More of it once reading goes on from there, for as long as the
 /// server is quick, and less where it is slow.
@@ -77,6 +78,8 @@ pub struct Near {
 
 #[derive(Default)]
 struct Kept {
+    /// The first bytes, if somebody has read them before.
+    head: Piece,
     /// All of a small file.
     end: Piece,
     last: Piece,
@@ -102,6 +105,12 @@ impl Piece {
     }
 }
 
+impl Kept {
+    fn own_bytes(&self) -> usize {
+        self.head.bytes.len() + self.end.bytes.len() + self.last.bytes.len()
+    }
+}
+
 impl Near {
     /// The source as it is best read. What comes in blocks of its own, or is in memory anyway, stays as it is: a file in
     /// S3 or in an archive.
@@ -113,13 +122,21 @@ impl Near {
     }
 
     pub fn new(source: &Arc<dyn ByteSource>) -> Option<Arc<Self>> {
+        Self::knowing(source, Vec::new())
+    }
+
+    /// The same with the first bytes of the file, which are not read again.
+    pub fn knowing(source: &Arc<dyn ByteSource>, head: Vec<u8>) -> Option<Arc<Self>> {
         let file = source.local_path().is_some() || source.reach() == Reach::Share;
         let has = source.keeps_what_it_reads() || source.reads_pieces();
         (file && !has).then(|| {
             Arc::new(Self {
                 source: source.clone(),
-                kept: Mutex::default(),
-                held: AtomicUsize::new(0),
+                held: AtomicUsize::new(head.len()),
+                kept: Mutex::new(Kept {
+                    head: Piece { at: 0, bytes: head },
+                    ..Kept::default()
+                }),
             })
         })
     }
@@ -128,7 +145,7 @@ impl Near {
     pub fn rest(&self) {
         let mut kept = self.kept.lock();
         kept.last = Piece::default();
-        self.held.store(kept.end.bytes.len(), Relaxed);
+        self.held.store(kept.own_bytes(), Relaxed);
     }
 
     /// Bytes that this keeps itself.
@@ -142,6 +159,23 @@ impl Near {
         let read = self.source.read_at(at, &mut bytes, cancel)?;
         bytes.truncate(read);
         Ok(Piece { at, bytes })
+    }
+
+    /// Reads all of a small file.
+    fn whole(&self, cancel: &Cancel) -> io::Result<Piece> {
+        let len = self.source.len();
+        let mut bytes = Vec::with_capacity(len as usize);
+        let mut next = PIECE;
+        loop {
+            let start = Instant::now();
+            let at = bytes.len() as u64;
+            let more = self.piece(at, next.min(len - at), cancel)?;
+            bytes.extend_from_slice(&more.bytes);
+            if more.bytes.is_empty() || bytes.len() as u64 >= len {
+                return Ok(Piece { at: 0, bytes });
+            }
+            next = if start.elapsed() < QUICK { len } else { PIECE };
+        }
     }
 }
 
@@ -168,9 +202,16 @@ impl ByteSource for Near {
         if offset >= len || buf.is_empty() {
             return Ok(0);
         }
-        let end = if len <= WHOLE { 0 } else { len - PIECE };
+        let end = if len <= WHOLE { 0 } else { len - PIECE }; // 0: all of it is kept
         let kept = &mut *kept;
-        let piece = if offset >= end {
+        let piece = if kept.head.from(offset).is_some() {
+            &kept.head
+        } else if end == 0 {
+            if kept.end.from(offset).is_none() {
+                kept.end = self.whole(cancel)?;
+            }
+            &kept.end
+        } else if offset >= end {
             // The second time only if a read brought less than it could.
             for at in [end, offset] {
                 if kept.end.from(offset).is_none() {
@@ -197,8 +238,7 @@ impl ByteSource for Near {
         let there = piece.from(offset).unwrap_or_default();
         let count = there.len().min(buf.len());
         buf[..count].copy_from_slice(&there[..count]);
-        let held = kept.end.bytes.len() + kept.last.bytes.len();
-        self.held.store(held, Relaxed);
+        self.held.store(kept.own_bytes(), Relaxed);
         Ok(count)
     }
 
@@ -289,6 +329,8 @@ pub mod tests {
     pub struct Counting {
         bytes: Vec<u8>,
         reach: Reach,
+        /// Each read takes longer than [`QUICK`].
+        pub slow: bool,
         pub reads: AtomicUsize,
         pub read: AtomicUsize,
     }
@@ -298,6 +340,7 @@ pub mod tests {
             Arc::new(Self {
                 bytes,
                 reach,
+                slow: false,
                 reads: AtomicUsize::new(0),
                 read: AtomicUsize::new(0),
             })
@@ -314,6 +357,9 @@ pub mod tests {
         fn read_at(&self, offset: u64, buf: &mut [u8], cancel: &Cancel) -> io::Result<usize> {
             if cancel.is_cancelled() {
                 return Err(io::ErrorKind::Interrupted.into());
+            }
+            if self.slow {
+                std::thread::sleep(QUICK + Duration::from_millis(5));
             }
             let rest = self.bytes.get(offset as usize..).unwrap_or_default();
             let count = rest.len().min(buf.len());
@@ -333,21 +379,54 @@ pub mod tests {
 
     #[test]
     fn a_small_file_is_read_once() {
-        let all = bytes(WHOLE as usize);
+        let all = bytes(PIECE as usize);
         let source = Counting::new(all.clone(), Reach::Share);
         let near = Near::over(&(source.clone() as Arc<dyn ByteSource>));
         let cancel = Cancel::new();
-        for at in [500_000, 3, 1_048_570, 12, 600_000] {
+        for at in [125_000, 3, 262_140, 12, 150_000] {
             let got = near.read_up_to(at as u64, 100, &cancel).unwrap();
             assert!(got == all[at..(at + 100).min(all.len())]);
         }
-        assert_eq!(near.read_up_to(1 << 20, 9, &cancel).unwrap(), b"");
+        assert_eq!(near.read_up_to(PIECE, 9, &cancel).unwrap(), b"");
         assert_eq!(source.reads.load(Relaxed), 1);
-        assert_eq!(near.held_bytes(), 1 << 20);
+        assert_eq!(near.held_bytes(), PIECE as usize);
         near.release();
         assert_eq!(near.held_bytes(), 0);
         assert!(near.read_up_to(0, 10, &cancel).unwrap() == all[..10]);
         assert_eq!(source.reads.load(Relaxed), 2);
+    }
+
+    #[test]
+    fn a_slow_server_is_asked_for_less_at_a_time() {
+        let all = bytes(WHOLE as usize);
+        let read = |slow: bool| {
+            let mut source = Counting::new(all.clone(), Reach::Share);
+            Arc::get_mut(&mut source).unwrap().slow = slow;
+            let near = Near::over(&(source.clone() as Arc<dyn ByteSource>));
+            assert!(
+                near.read_up_to(700_000, 100, &Cancel::new()).unwrap() == all[700_000..700_100]
+            );
+            assert_eq!(source.read.load(Relaxed), all.len(), "nothing twice");
+            source.reads.load(Relaxed)
+        };
+        assert_eq!((read(false), read(true)), (2, 4));
+    }
+
+    #[test]
+    fn what_is_known_is_not_read_again() {
+        let all = bytes(3 << 20);
+        let source = Counting::new(all.clone(), Reach::Share);
+        let shared = source.clone() as Arc<dyn ByteSource>;
+        let near = Near::knowing(&shared, all[..4096].to_vec()).unwrap();
+        let cancel = Cancel::new();
+        assert!(near.read_up_to(0, 512, &cancel).unwrap() == all[..512]);
+        assert_eq!((source.reads.load(Relaxed), near.held_bytes()), (0, 4096));
+        // Across its end.
+        assert!(near.read_up_to(4000, 1000, &cancel).unwrap() == all[4000..5000]);
+        assert_eq!(source.reads.load(Relaxed), 1);
+        near.release();
+        assert_eq!(near.held_bytes(), 0);
+        assert!(near.read_up_to(0, 512, &cancel).unwrap() == all[..512]);
     }
 
     #[test]

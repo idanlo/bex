@@ -33,7 +33,7 @@ use super::{
     cost, csv,
     file::{self, File, Near, Switch, settled},
     package::{Package, old_container},
-    xml::{Node, io_fail},
+    xml::{Node, Xml, io_fail},
 };
 use crate::{
     api::{ByteSource, Cancel, Content, Cost, Fail, FileKind, Provider, Request, Tier},
@@ -55,8 +55,11 @@ const MANY_TEXTS: u64 = 4 << 20;
 
 /// How long the first rows are looked at before the others are read.
 const REST: Duration = Duration::from_secs(1);
-/// The shortest that a row can be in the XML of a sheet: with a number and one cell of a digit.
-const SHORTEST_ROW: u64 = 24;
+/// How much of a sheet's part is read to learn how long its rows are: some hundred of them.
+const BEGINNING: u64 = 64 << 10;
+/// How far the number of rows that a file states may be from what its size says, as a factor. Longer rows further down and
+/// lists behind the cells make some difference; a wrong statement mostly makes a much larger one.
+const BELIEVABLE: u64 = 4;
 
 /// Shows XLSX, XLSB, XLS and ODS files.
 pub struct SheetProvider;
@@ -138,15 +141,16 @@ fn load(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> {
                 Ok(what) => what,
             };
             what.charts |= charts;
-            let mirrored = match right_to_left(&mut package, &parts[at]) {
+            let start = match beginning(&mut package, &parts[at], cancel) {
                 Err(Fail::Cancelled) => return Err(Fail::Cancelled),
                 other => other.unwrap_or_default(),
             };
+            let mirrored = start.right_to_left;
             found |= mirrored || what != LeftOut::default();
-            let size = package.size(&parts[at]);
+            let expected = start.expected(package.size(&parts[at]));
             let sheet = &mut doc.sheets.lock()[at];
             (sheet.left_out, sheet.right_to_left) = (what, mirrored);
-            sheet.size = Some(size);
+            sheet.expected.get_or_insert(expected);
         }
         Ok(found)
     };
@@ -218,19 +222,83 @@ fn left_out(package: &mut Package, sheet: &str) -> Result<LeftOut, Fail> {
     Ok(what)
 }
 
-/// Whether a sheet is saved with column A at the right. That is said above its cells, so only the start is read.
-fn right_to_left(package: &mut Package, sheet: &str) -> Result<bool, Fail> {
-    let Some(mut xml) = package.main_xml(sheet)? else {
-        return Ok(false);
-    };
+/// What the start of a sheet's part says about all of it.
+#[derive(Debug, Default)]
+struct Beginning {
+    /// It is saved with column A at the right.
+    right_to_left: bool,
+    /// The last row of what the file says is in use. 0 if it doesn't.
+    stated: u64,
+    /// The first row that is there and the last one that has been seen, by their numbers and by where they start.
+    first: Option<(u64, u64)>,
+    last: (u64, u64),
+}
+
+impl Beginning {
+    /// The number of the last row of a part of `size` bytes, or about that. Some programs state that a sheet has one row, or
+    /// all that there can be, or what it had when they began to write; so the size has its say too.
+    fn expected(&self, size: u64) -> u64 {
+        let Some((first, from)) = self.first else {
+            return 0;
+        };
+        let (last, to) = self.last;
+        // As many bytes for each number as until here. With a single row that is so long, its length is all there is to go by.
+        let (rows, bytes) = match last - first {
+            0 => (1, BEGINNING),
+            rows => (rows, to - from),
+        };
+        let rest =
+            u128::from(size.saturating_sub(to)) * u128::from(rows) / u128::from(bytes.max(1));
+        // The bytes of the last row that was seen are its own.
+        let guess = u64::try_from(rest)
+            .unwrap_or(u64::MAX)
+            .max(1)
+            .saturating_add(last - 1);
+        let near = guess / BELIEVABLE..=guess.saturating_mul(BELIEVABLE);
+        let rows = if self.stated > 0 && near.contains(&self.stated) {
+            self.stated
+        } else {
+            guess
+        };
+        rows.min(MOST_ROWS)
+    }
+}
+
+/// Reads the start of a sheet's part, up to a few hundred rows.
+fn beginning(package: &mut Package, sheet: &str, cancel: &Cancel) -> Result<Beginning, Fail> {
+    let bytes = package.beginning(sheet, BEGINNING)?;
+    let mut xml = Xml::new(&bytes[..], cancel);
+    let mut all = Beginning::default();
+    let mut rows = 0;
     loop {
-        match xml.next()? {
-            Node::Start if xml.name() == "sheetView" => {
-                return Ok(matches!(xml.attr("rightToLeft"), Some("1" | "true")));
-            }
-            Node::Start if xml.name() == "sheetData" => return Ok(false),
-            Node::Eof => return Ok(false),
-            _ => {}
+        let at = xml.position();
+        match xml.next() {
+            Ok(Node::Start) => match xml.name() {
+                "dimension" => {
+                    // `B2:F60000`, or a single cell.
+                    let end = xml.attr("ref").unwrap_or_default().rsplit(':').next();
+                    let end = end
+                        .unwrap_or_default()
+                        .trim_start_matches(|c| !char::is_ascii_digit(&c));
+                    all.stated = end.parse().unwrap_or_default();
+                }
+                "sheetView" => {
+                    all.right_to_left = matches!(xml.attr("rightToLeft"), Some("1" | "true"));
+                }
+                "row" => {
+                    // Without a number, or with an odd one, it is the one after the last.
+                    let number = xml.attr("r").and_then(|number| number.parse().ok());
+                    let number = number.filter(|number| (rows + 1..=1 << 20).contains(number));
+                    rows = number.unwrap_or(rows + 1);
+                    all.first.get_or_insert((rows, at));
+                    all.last = (rows, at);
+                }
+                _ => {}
+            },
+            Err(Fail::Cancelled) => return Err(Fail::Cancelled),
+            // It mostly ends in the middle.
+            Ok(Node::Eof) | Err(_) => return Ok(all),
+            Ok(_) => {}
         }
     }
 }
@@ -349,10 +417,9 @@ struct State {
     name: Arc<str>,
     chunks: Vec<Arc<Chunk>>,
     rows: u64,
-    /// How many rows the file says there are. 0 if it doesn't.
-    stated: u64,
-    /// The size of the part with the cells, where that is known.
-    size: Option<u64>,
+    /// The number of the last row, as far as it can be told before it has been read. Set once, so that what depends on it
+    /// stays as it is.
+    expected: Option<u64>,
     columns: u32,
     bytes: usize,
     complete: bool,
@@ -363,17 +430,17 @@ struct State {
 }
 
 impl State {
-    /// See [`Sheet::highest`]. Some programs write that a sheet has one row, or all that there can be.
+    /// See [`Sheet::highest`]. It never gets less once there is something to see, and grows once at most: when the last row
+    /// is known.
     fn highest(&self) -> u64 {
-        let stated = self.stated.min(MOST_ROWS);
-        let room = self.size.is_none_or(|size| size / SHORTEST_ROW >= stated);
-        if self.complete {
-            self.rows
-        } else if stated > 0 && stated >= self.rows && room {
-            stated
-        } else {
-            self.rows.min(ROWS as u64)
+        if self.complete && self.rows <= ROWS as u64 {
+            return self.rows; // all of it came at once
         }
+        let known = match self.complete {
+            true => self.rows,
+            false => self.rows.min(ROWS as u64),
+        };
+        known.max(self.expected.unwrap_or_default())
     }
 }
 
@@ -510,9 +577,9 @@ impl SheetDoc {
                 Ok::<bool, Fail>(more && !(yields && filler.kept && self.waiting.load(Relaxed) > 0))
             };
         let stated = |end: (u32, u32)| {
-            // The first cell alone is what is written by programs that don't know better.
-            let rows = if end.0 > 0 { u64::from(end.0) + 1 } else { 0 };
-            self.sheets.lock()[sheet].stated = rows;
+            // Of XLSX files more is known already.
+            let rows = (u64::from(end.0) + 1).min(MOST_ROWS);
+            self.sheets.lock()[sheet].expected.get_or_insert(rows);
         };
         let mut at_end = true;
         match book {

@@ -120,6 +120,16 @@ impl Package {
         Ok(Some(bytes))
     }
 
+    /// The first `most` bytes of a part. None if there is no such part.
+    pub fn beginning(&mut self, name: &str, most: u64) -> Result<Vec<u8>, Fail> {
+        let mut bytes = Vec::new();
+        if let Some(part) = self.part(name, LARGEST_PART)? {
+            let read = part.take(most).read_to_end(&mut bytes);
+            read.map_err(|e| io_fail(&e))?;
+        }
+        Ok(bytes)
+    }
+
     /// What a part refers to, by id. Empty if it refers to nothing.
     pub fn relations(&mut self, part: &str) -> Result<Relations, Fail> {
         let (folder, file) = part.rsplit_once('/').unwrap_or(("", part));

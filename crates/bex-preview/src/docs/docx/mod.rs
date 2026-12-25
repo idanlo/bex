@@ -51,9 +51,8 @@ const DECODERS: usize = 4;
 const FIRST: usize = 2;
 const OFTEN: Duration = Duration::from_millis(150);
 
-/// A document up to this size is quick to read whatever is in it.
-const SMALL: u64 = 1 << 20;
-/// A packed text up to this size is there in half a second.
+/// A document up to this size is there in half a second whatever is in it, and so is a larger one whose packed text is no
+/// larger.
 const SHORT: u64 = 16 << 20;
 
 /// Shows Word documents.
@@ -69,7 +68,7 @@ impl Provider for DocxProvider {
     }
 
     fn cost(&self, tier: Tier, req: &Request) -> Option<Cost> {
-        (tier == Tier::Full).then(|| cost(req, 1 << 20))
+        (tier == Tier::Full).then(|| cost(req, SHORT / 16))
     }
 
     fn load(&self, _: Tier, req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> {
@@ -78,11 +77,10 @@ impl Provider for DocxProvider {
 }
 
 /// How large the text of a document is, as it is packed in the file, and what it costs to show it. Of a report with photos
-/// the text is the hundredth part, and it is there before the first photo. `None` where the size of the file says enough:
-/// it is small, or comes from a server that asks for each request. Reads the list of the parts from the end of the file.
+/// the text is the hundredth part, and it is there before the first photo. `None` where the size of the file has the say, see
+/// [`has_own_text_size`]. Reads the list of the parts from the end of the file.
 pub(crate) fn text(source: &Arc<dyn ByteSource>, cancel: &Cancel) -> Option<(u64, Cost)> {
-    let near = matches!(source.reach(), Reach::Local | Reach::Share);
-    if !near || source.len() <= SMALL || source.keeps_what_it_reads() {
+    if !has_own_text_size(&**source) {
         return None;
     }
     // What is wrong with it is found out by loading it.
@@ -97,20 +95,28 @@ pub(crate) fn text(source: &Arc<dyn ByteSource>, cancel: &Cancel) -> Option<(u64
     Some((len, cost))
 }
 
+/// Whether [`text`] can say it: not from a server that asks for each request, and not out of an archive.
+pub(crate) fn has_own_text_size(source: &dyn ByteSource) -> bool {
+    matches!(source.reach(), Reach::Local | Reach::Share) && !source.keeps_what_it_reads()
+}
+
 fn load(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> {
     let mut package = Package::open(Near::over(&req.source), &req.cancel)?;
     let main = package.main_part("word/document.xml")?;
-    let relations = lenient(package.relations(&main))?;
+    let relations = lenient(package.relations(&main), &req.cancel)?;
     let part = |kind: &str, usual: &str| {
         let named = relations.values().find(|relation| relation.kind == kind);
         named.map_or_else(|| usual.to_string(), |relation| relation.target.clone())
     };
-    let styles = match lenient(package.xml(&part("styles", "word/styles.xml")))? {
-        Some(mut xml) => lenient(Styles::read(&mut xml))?,
+    let styles = match lenient(package.xml(&part("styles", "word/styles.xml")), &req.cancel)? {
+        Some(mut xml) => lenient(Styles::read(&mut xml), &req.cancel)?,
         None => Styles::default(),
     };
-    let numbering = match lenient(package.xml(&part("numbering", "word/numbering.xml")))? {
-        Some(mut xml) => lenient(Numbering::read(&mut xml))?,
+    let numbering = match lenient(
+        package.xml(&part("numbering", "word/numbering.xml")),
+        &req.cancel,
+    )? {
+        Some(mut xml) => lenient(Numbering::read(&mut xml), &req.cancel)?,
         None => Numbering::default(),
     };
     let notes = [
@@ -128,7 +134,7 @@ fn load(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> {
         match read {
             Ok(()) => {}
             // What stands before the damage is better than nothing.
-            Err(Fail::Damaged) if !flow.blocks.is_empty() => {
+            Err(Fail::Damaged) if !flow.blocks.is_empty() && !req.cancel.is_cancelled() => {
                 log::info!(
                     "docx: the document is damaged after {} blocks",
                     flow.blocks.len()
@@ -139,9 +145,12 @@ fn load(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> {
     }
     for (end, name) in notes {
         if reader.has_notes(end) {
-            let relations = lenient(package.relations(&name))?;
-            if let Some(mut xml) = lenient(package.xml(&name))? {
-                lenient(reader.notes(end, &mut xml, relations, &mut flow))?;
+            let relations = lenient(package.relations(&name), &req.cancel)?;
+            if let Some(mut xml) = lenient(package.xml(&name), &req.cancel)? {
+                lenient(
+                    reader.notes(end, &mut xml, relations, &mut flow),
+                    &req.cancel,
+                )?;
             }
         }
     }
@@ -254,7 +263,9 @@ fn pictures(
             req.cancel.check()?;
             let picture = match held > PICTURES {
                 true => None,
-                false => lenient(package.bytes(&job.wanted.part))?.and_then(Picture::look),
+                false => {
+                    lenient(package.bytes(&job.wanted.part), &req.cancel)?.and_then(Picture::look)
+                }
             };
             let Some(picture) = picture else {
                 settle(at, None, blocks);
@@ -286,7 +297,7 @@ fn pictures(
             req.cancel.check()?;
             settle(at, bitmap, blocks);
         }
-        Ok(())
+        Ok(req.cancel.check()?)
     })
 }
 
@@ -320,9 +331,11 @@ fn most_pixels(size: (f32, f32), width: u16) -> (u32, u32) {
     (pixels(size.0).min(width.into()), pixels(size.1).min(16_384))
 }
 
-/// Parts beside the text make it prettier. The document is shown without those that are damaged.
-fn lenient<T: Default>(result: Result<T, Fail>) -> Result<T, Fail> {
+/// Parts beside the text make it prettier. The document is shown without those that are damaged. One that was not read to its
+/// end, because nobody wants the document any more, is not damaged.
+fn lenient<T: Default>(result: Result<T, Fail>, cancel: &Cancel) -> Result<T, Fail> {
     match result {
+        Err(_) if cancel.is_cancelled() => Err(Fail::Cancelled),
         Err(Fail::Damaged | Fail::Blocked(_)) => {
             log::info!("docx: a part of the document is damaged");
             Ok(T::default())
@@ -332,4 +345,4 @@ fn lenient<T: Default>(result: Result<T, Fail>) -> Result<T, Fail> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

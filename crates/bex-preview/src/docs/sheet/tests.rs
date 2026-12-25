@@ -667,21 +667,24 @@ fn the_numbers_of_the_rows_have_room_from_the_start() {
     ]);
     let doc = load(file, "a.xlsx", &Cancel::new()).unwrap();
     let cancel = Cancel::new();
-    for (sheet, first, last) in [
-        (0, 3000, 3000),
-        // Not known, or a lie: it grows once.
-        (1, 256, 3000),
-        (2, 256, 3000),
-        (3, 256, 3000),
-        (4, 256, 3000),
-        (5, 100_000, 100_000),
+    for (sheet, stated) in [
+        (0, Some(3000)),
+        // Not known, or a lie: the size says about how many there are.
+        (1, None),
+        (2, None),
+        (3, None),
+        (4, None),
+        (5, Some(100_000)),
     ] {
         doc.fetch(sheet, 0..1, &cancel).unwrap();
         let known = &doc.sheets()[sheet];
         assert_eq!((known.rows, known.complete), (256, false));
-        assert_eq!(known.highest, first, "{sheet}");
+        match stated {
+            Some(stated) => assert_eq!(known.highest, stated, "{sheet}"),
+            None => assert!((3000..3300).contains(&known.highest), "{}", known.highest),
+        }
         doc.read_to_end(sheet, &cancel, &mut || {}).unwrap();
-        assert_eq!(doc.sheets()[sheet].highest, last, "{sheet}");
+        assert_eq!(doc.sheets()[sheet].highest, known.highest, "{sheet}");
     }
 }
 
@@ -745,4 +748,97 @@ fn a_small_workbook_is_read_once() {
     let far = Counting::new(file, crate::api::Reach::Remote);
     load_from(far.clone(), "a.xlsx", &Cancel::new()).unwrap();
     assert!(reads(&far) > 5);
+}
+
+/// The numbers for which the column has room, one after another: before the first row, with the first ones, and while the
+/// others are read.
+fn room(file: Vec<u8>) -> Vec<u64> {
+    let doc = load(file, "a.xlsx", &Cancel::new()).unwrap();
+    let mut all = vec![doc.sheets()[0].highest];
+    let mut seen = Vec::new();
+    doc.read_to_end(0, &Cancel::new(), &mut || {
+        seen.push(doc.sheets()[0].highest)
+    })
+    .unwrap();
+    all.extend(seen);
+    all.push(doc.sheets()[0].highest);
+    all.dedup();
+    all
+}
+
+#[test]
+fn the_numbers_of_the_rows_never_get_less_room() {
+    let digits = |rows: &u64| rows.ilog10() + 1;
+    let many = numbered(60_000);
+    for stated in ["", "A1", "A1:B1000", "A1:B1048576", "A1:B60000"] {
+        let size = format!(r#"<dimension ref="{stated}"/>"#);
+        let size = if stated.is_empty() { "" } else { &size };
+        let mut all: Vec<_> = room(xlsx(&[("a", size, &many)]))
+            .iter()
+            .map(digits)
+            .collect();
+        all.dedup();
+        assert_eq!(all, [5], "{stated}");
+    }
+    // Rows that are much longer at the top than below: it grows once, at the end.
+    let long = "x".repeat(8000);
+    let top: String = (1..=10)
+        .map(|i| format!(r#"<row r="{i}"><c r="A{i}" t="str"><v>{long}</v></c></row>"#))
+        .collect();
+    let below = numbered(30_000);
+    let from = below.find(r#"<row r="11">"#).unwrap();
+    let all = room(xlsx(&[("a", "", &(top + &below[from..]))]));
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert!(all[0] >= 256 && all[1] == 30_000);
+}
+
+#[test]
+fn what_the_start_of_a_sheet_says() {
+    let of = |xml: &str| {
+        let file = pack(&[("a.xml", xml.as_bytes())]);
+        let source = Arc::new(MemSource::new(file));
+        let cancel = Cancel::new();
+        let mut package = Package::open(source, &cancel).unwrap();
+        let all = beginning(&mut package, "a.xml", &cancel).unwrap();
+        (all.expected(package.size("a.xml")), all.right_to_left)
+    };
+    // Without numbers, with a prefix, and with a gap before the first row.
+    let plain = |rows: usize| "<x:row><x:c><x:v>12</x:v></x:c></x:row>".repeat(rows);
+    let (rows, _) = of(&format!("<x:worksheet><x:sheetData>{}", plain(50_000)));
+    assert!((49_900..50_100).contains(&rows), "{rows}");
+    let gap = r#"<row r="70000"/><row r="70001"/><row r="70002"/>"#;
+    let (rows, _) = of(&format!("<worksheet><sheetData>{gap}"));
+    assert!((70_002..70_004).contains(&rows), "{rows}");
+    // One row that is longer than what is looked at.
+    let wide = format!(
+        "<worksheet><sheetData><row r=\"1\">{}",
+        "<c/>".repeat(50_000)
+    );
+    assert!(of(&wide).0 < 5);
+    // What is stated has to be about right.
+    for (stated, wanted) in [
+        ("A1:C1900", 1900),
+        ("C1900", 1900),
+        ("A1:C200", 2000),
+        ("A1:C0", 2000),
+        ("?", 2000),
+    ] {
+        let rows = "<row><c><v>1</v></c></row>".repeat(2000);
+        let (rows, _) = of(&format!(
+            r#"<worksheet><dimension ref="{stated}"/><sheetData>{rows}"#
+        ));
+        assert!((wanted..wanted + 3).contains(&rows), "{stated}: {rows}");
+    }
+    let mirrored = r#"<worksheet><dimension ref="A1:B9"/><sheetViews><sheetView rightToLeft="1"/></sheetViews><sheetData/>"#;
+    assert_eq!(of(mirrored), (0, true));
+    for odd in [
+        "",
+        "<",
+        "<worksheet>",
+        "<row r=\"0\"/><row r=\"-1\"/><row r=\"99999999999999999999\"/>",
+    ] {
+        assert!(of(odd).0 < 10, "{odd}");
+    }
+    let far = |number: u64| of(&format!("<row r=\"{number}\"/>")).0;
+    assert_eq!((far(1 << 20), far(u64::MAX)), (MOST_ROWS, 1));
 }
