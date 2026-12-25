@@ -35,6 +35,8 @@ struct State {
     px: (u16, u16),
     /// Threads that wait for it.
     waiting: usize,
+    /// It is drawn behind everything else on the machine, because it is loaded ahead.
+    low: bool,
     slide: Slide,
 }
 
@@ -84,7 +86,9 @@ impl First {
     /// away: nothing of it stays here.
     pub fn take(&self, px: (u16, u16), cancel: &Cancel) -> Result<Option<Bitmap>, Fail> {
         let mut state = self.state();
-        if state.px != px {
+        // Somebody looks at it now: that is not to wait for a thread that everything else goes before.
+        let is_late = matches!(state.slide, Slide::Begun) && state.low && !painter::is_low();
+        if state.px != px || is_late {
             return Ok(None);
         }
         state.waiting += 1;
@@ -107,22 +111,26 @@ impl First {
 
 /// Begins to draw the first slide on a thread of its own, which ends with it, and waits for it a little.
 pub fn draw(deck: &Arc<SlideDeck>, px: (u16, u16), cancel: &Cancel) {
-    // Nobody looks at what is loaded ahead, and a new thread would not stand behind the others as this one does.
-    if painter::is_low() {
-        return;
-    }
-    {
-        let mut state = deck.first.state();
-        state.px = px;
-        state.slide = Slide::Begun;
-    }
+    // A new thread does not stand behind the others by itself, as one does that loads ahead.
+    let low = painter::is_low();
+    *deck.first.state() = State {
+        px,
+        low,
+        slide: Slide::Begun,
+        waiting: 0,
+    };
     let (its, stop) = (deck.clone(), cancel.clone());
     let started = thread::Builder::new()
         .name("bex first slide".into())
         .stack_size(STACK)
         .spawn(move || {
             #[cfg(windows)]
-            crate::win::no_boost();
+            {
+                crate::win::no_boost();
+                if low {
+                    crate::win::lower_priority();
+                }
+            }
             let _promise = Promise(&its.first);
             let drawn = catch_unwind(AssertUnwindSafe(|| its.draw_or_stand_in(0, px, &stop)));
             // Whatever went wrong shows once more when the slide is asked for, and is dealt with there.
@@ -148,8 +156,8 @@ mod tests {
         let first = First::default();
         *first.state() = State {
             px: PX,
-            waiting: 0,
             slide: Slide::Begun,
+            ..State::default()
         };
         first
     }
@@ -197,6 +205,10 @@ mod tests {
         let since = Instant::now();
         assert!(!first.wait(&cancel, Duration::from_millis(20)));
         assert!(since.elapsed() >= Duration::from_millis(20));
+        // What is loaded ahead is overtaken by who looks at it.
+        first.state().low = true;
+        assert!(first.take(PX, &cancel).unwrap().is_none());
+        first.state().low = false;
         cancel.cancel();
         assert!(!first.wait(&cancel, Duration::MAX));
         assert!(matches!(first.take(PX, &cancel), Err(Fail::Cancelled)));
