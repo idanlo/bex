@@ -17,7 +17,7 @@ use std::{
 use bex_core::{
     backend::{Backend, Caps, Meta, Sink, VolumeKey, WriteOpts},
     entry::{Attrs, Entry, FileId, Kind, Time},
-    error::{Error, ErrorKind, Result},
+    error::{Error, ErrorKind, Reason, Result},
     job::Cancel,
     location::Location,
     name::{Name, NameRef},
@@ -357,6 +357,16 @@ pub fn open(
     access: u32,
     flags: FILE_FLAGS_AND_ATTRIBUTES,
 ) -> Result<OwnedHandle> {
+    open_sharing(path, access, flags, SHARE_ALL)
+}
+
+/// The same, and says what others may do with it meanwhile. With nothing, it fails with `InUse` if anybody has it open.
+pub fn open_sharing(
+    path: &LocalPath,
+    access: u32,
+    flags: FILE_FLAGS_AND_ATTRIBUTES,
+    share: FILE_SHARE_MODE,
+) -> Result<OwnedHandle> {
     let path = path.to_win32();
     // Without BACKUP_SEMANTICS folders can't be opened.
     let flags = flags | FILE_FLAG_BACKUP_SEMANTICS;
@@ -365,18 +375,29 @@ pub fn open(
         CreateFileW(
             pcwstr(&path),
             access,
-            SHARE_ALL,
+            share,
             None,
             OPEN_EXISTING,
             flags,
             None,
         )
     };
+    // SAFETY: takes nothing. This thread's last call has just failed, or nobody looks at the answer.
+    let status = unsafe { RtlGetLastNtStatus() };
     // SAFETY: the handle was just opened and nobody else has it.
     handle
         .map(|h| unsafe { OwnedHandle::from_raw_handle(h.0) })
-        .map_err(error)
+        .map_err(|e| match error(e) {
+            // Win32 has the code of a missing permission for it.
+            e if e.kind() == ErrorKind::AccessDenied && status == STATUS_DELETE_PENDING => {
+                e.with_reason(Reason::BeingDeleted)
+            }
+            e => e,
+        })
 }
+
+// Documented, but missing in the metadata the `windows` crate is made from. As old as Windows NT.
+windows_core::link!("ntdll.dll" "system" fn RtlGetLastNtStatus() -> NTSTATUS);
 
 /// What Windows filled in, as plain bytes at the alignment of its structures. Taken as the structure itself, a byte that
 /// is no `BOOLEAN` would be undefined behaviour, and drivers and servers have a say in these.
@@ -646,7 +667,9 @@ impl Backend for LocalBackend {
     }
 
     fn create_dir(&self, at: &Location) -> Result<()> {
-        fs::create_dir(path(at)?.to_path_buf()).map_err(|e| Error::from(e).at(at))
+        let path = path(at)?;
+        fs::create_dir(path.to_path_buf())
+            .map_err(|e| file_ops::why_refused(e.into(), path, path).at(at))
     }
 
     fn set_meta(&self, at: &Location, meta: &Meta) -> Result<()> {
@@ -671,7 +694,8 @@ impl Backend for LocalBackend {
     }
 
     fn rename(&self, from: &Location, to: &Location, replace: bool) -> Result<()> {
-        file_ops::rename(path(from)?, path(to)?, replace).map_err(|e| e.at(from))
+        // It names the target itself where that is what is wrong.
+        file_ops::rename(path(from)?, path(to)?, replace).map_err(|e| e.or_at(from))
     }
 }
 

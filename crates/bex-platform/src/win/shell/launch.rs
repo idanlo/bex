@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use bex_core::{
-    error::{Error, ErrorKind, Result},
+    error::{Error, ErrorKind, Reason, Result},
     location::Location,
     path::LocalPath,
 };
@@ -14,7 +14,8 @@ use windows::{
     Win32::{
         Foundation::{ERROR_NO_ASSOCIATION, HWND, S_FALSE},
         Storage::FileSystem::{
-            FILE_ATTRIBUTE_DIRECTORY, GetFileAttributesW, INVALID_FILE_ATTRIBUTES, WIN32_FIND_DATAW,
+            FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+            GetFileAttributesW, INVALID_FILE_ATTRIBUTES, WIN32_FIND_DATAW,
         },
         System::{
             Com::{
@@ -29,13 +30,20 @@ use windows::{
 };
 
 use super::{
-    super::{error, pcwstr, programs::why_not, text},
+    super::{disk, error, pcwstr, programs::why_not, text},
     items::{Group, ItemId, about, shell_name, window, window_or_none},
 };
 use crate::{App, OpenAs, Owner};
 
 /// Opens a file. Returns when the program has started, or when the person has answered whatever Windows asked.
 pub fn open(owner: Owner, path: &LocalPath, how: OpenAs) -> Result<()> {
+    // The program would start and say that a permission is missing.
+    let there = disk::open(path, FILE_READ_ATTRIBUTES.0, FILE_FLAG_OPEN_REPARSE_POINT);
+    if let Err(e) = there
+        && e.reason() == Some(Reason::BeingDeleted)
+    {
+        return Err(e.at(&Location::Local(path.clone())));
+    }
     let result = match how {
         OpenAs::Default => match execute(owner, path, PCWSTR::null()) {
             // Explorer asks for a program then, and so do we.

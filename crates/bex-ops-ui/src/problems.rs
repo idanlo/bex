@@ -112,13 +112,16 @@ fn helps(problem: &Problem, cx: &App) -> Vec<Help> {
         P::NoPermission if problem.can_elevate => vec![Help::AsAdministrator, Help::Skip],
         P::DiskFull | P::ConnectionLost | P::SignIn => vec![Help::TryAgain, Help::CancelJob],
         P::TooLarge => vec![Help::Skip, Help::CancelJob],
+        P::BeingDeleted if !problem.target_is_going() => vec![Help::Skip],
         P::SourceGone | P::IntoItself | P::Link | P::Changed | P::WholeDrive => vec![Help::Skip],
         P::BadName => vec![Help::Rename, Help::Skip],
         P::FolderAndFile => vec![Help::KeepBoth, Help::Skip],
         P::ReadOnly => vec![Help::ChangeAnyway, Help::Skip],
         P::LosesData => vec![Help::MoveAnyway, Help::Skip],
         P::NoRecycleBin => vec![Help::DeletePermanently, Help::Skip],
-        P::InUse | P::NoPermission | P::NameTaken | P::Other => vec![Help::TryAgain, Help::Skip],
+        P::InUse | P::BeingDeleted | P::NoPermission | P::NameTaken | P::Other => {
+            vec![Help::TryAgain, Help::Skip]
+        }
     }
 }
 

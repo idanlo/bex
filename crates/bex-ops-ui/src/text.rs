@@ -756,6 +756,8 @@ pub(crate) fn problem(
                     format!("it's open in {first} and {} other programs", rest.len())
                 }
             },
+            // It is deleted, and waits for whoever has it open.
+            ProblemKind::BeingDeleted => "it's open in another program".into(),
             ProblemKind::NoPermission => "you don't have permission to delete it".into(),
             _ => "Windows couldn't delete it".into(),
         };
@@ -789,6 +791,10 @@ pub(crate) fn problem(
                 rest.len()
             ),
         },
+        ProblemKind::BeingDeleted => {
+            let what = quoted(problem.error.location().unwrap_or(&problem.at));
+            format!("{what} is being deleted and can't be used any more.")
+        }
         ProblemKind::NoPermission if problem.can_elevate => {
             let what = quoted(problem.error.location().unwrap_or(&problem.at));
             format!("You need administrator permission to change {what}.")
@@ -1331,6 +1337,19 @@ mod tests {
         };
         let copy = about(JobKind::Copy, 3, Some(r"P:\releases"));
         let say = |wrong: &Problem| problem(wrong, &copy, progress, &words);
+
+        let mut going = wrong(ProblemKind::BeingDeleted);
+        assert_eq!(
+            say(&going),
+            "“plan.docx” is being deleted and can't be used any more."
+        );
+        assert!(!going.target_is_going());
+        going.error = going.error.at(&at(r"P:\releases\old.docx"));
+        assert_eq!(
+            say(&going),
+            "“old.docx” is being deleted and can't be used any more."
+        );
+        assert!(going.target_is_going());
 
         let mut open = wrong(ProblemKind::InUse);
         assert_eq!(
