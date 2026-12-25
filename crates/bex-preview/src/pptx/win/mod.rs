@@ -196,11 +196,9 @@ impl Painter {
         package: &Package,
         cancel: &Cancel,
     ) -> Result<(Vec<Option<Set>>, Ready), Fail> {
-        // What is drawn ahead works behind everything else on the machine, and so must whoever would help it.
-        // SAFETY: a handle that always means this thread.
-        let is_low = unsafe { GetThreadPriority(GetCurrentThread()) } < THREAD_PRIORITY_NORMAL.0;
         let has_text = scene.items.iter().any(|item| matches!(item, Item::Text(_)));
-        let helpers = match is_low {
+        // What is drawn ahead works behind everything else on the machine, and so must whoever would help it.
+        let helpers = match is_low() {
             true => 0,
             false => jobs.len() - usize::from(!has_text),
         };
@@ -234,6 +232,12 @@ impl Measure for Painter {
     fn measure(&self, body: &TextBody, width: f32) -> (f32, f32) {
         self.tools.type_.measure(body, width).unwrap_or_default()
     }
+}
+
+/// Whether this thread works behind all others, as those do that load ahead.
+pub fn is_low() -> bool {
+    // SAFETY: a handle that always means this thread.
+    unsafe { GetThreadPriority(GetCurrentThread()) < THREAD_PRIORITY_NORMAL.0 }
 }
 
 /// Decodes a picture file, made smaller if it does not fit into `px`.

@@ -1039,6 +1039,27 @@ fn load(request: &Request) -> Result<Content, Fail> {
 }
 
 #[test]
+fn the_first_slide_is_there_before_the_deck() {
+    let title = placeholder(TITLE, &text(&words("A title")));
+    let request = request(Builder::new().slide(&title).slide(&title).zip());
+    let mut seen = 0;
+    let emit = &mut |content| {
+        let Content::Pages(doc) = content else {
+            panic!()
+        };
+        seen += 1;
+        // Nothing has asked for a slide yet, and the title of the first is known: it has been drawn.
+        assert!(doc.label(0).is_some() && doc.label(1).is_none());
+        let first = doc.render(0, request.key.px, &request.cancel).unwrap();
+        // It is handed over once, and drawn like any other after that.
+        let again = doc.render(0, request.key.px, &request.cancel).unwrap();
+        assert!(first == again);
+    };
+    PptxProvider.load(Tier::Full, &request, emit).unwrap();
+    assert_eq!(seen, 1);
+}
+
+#[test]
 fn the_provider_answers_for_every_kind_of_file() {
     assert!(
         registry::providers_for(FileKind::Pptx)
