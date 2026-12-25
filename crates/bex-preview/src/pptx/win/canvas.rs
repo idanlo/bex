@@ -49,6 +49,8 @@ pub struct Canvas<'a> {
     pub pictures: &'a Shelf,
     /// Those of this slide that were decoded before.
     pub ready: &'a Ready,
+    /// The slide is one of many small ones: see [`takes_turns`](crate::pptx::gather::takes_turns).
+    pub turns: bool,
     pub package: &'a Package,
     pub cancel: &'a Cancel,
     /// EMF and WMF pictures may be drawn.
@@ -630,6 +632,7 @@ impl Canvas<'_> {
                 tools: self.tools,
                 package: self.package,
                 metafiles: self.metafiles,
+                turns: self.turns,
             };
             source
                 .decode(&wanted, By::Painter, self.cancel)?
@@ -706,6 +709,7 @@ impl Canvas<'_> {
             tools: self.tools,
             pictures: self.pictures,
             ready: self.ready,
+            turns: self.turns,
             package: self.package,
             cancel: self.cancel,
             metafiles: self.metafiles,
@@ -765,11 +769,18 @@ pub struct Source<'a> {
     pub package: &'a Package,
     /// EMF and WMF pictures may be drawn.
     pub metafiles: bool,
+    /// The painter waits for room before it takes a large one.
+    pub turns: bool,
 }
 
 impl Source<'_> {
     /// Unpacks and decodes a picture. `None` if a helper has no room for one of its size.
     pub fn decode(&self, wanted: &Wanted, by: By, cancel: &Cancel) -> Result<Option<Pixels>, Fail> {
+        let turns = self.turns && by == By::Painter;
+        let turn = match self.package.size(&wanted.part) {
+            Some(size) if turns => Team::get().turn_to_unpack(size, cancel)?,
+            _ => None,
+        };
         let bytes = self.package.read(&wanted.part, cancel)?;
         let size = |natural: (f32, f32)| match wanted.size {
             Size::Pixels(w, h) => (w, h),
@@ -782,6 +793,10 @@ impl Source<'_> {
         };
         let mut pixels = match Frame::open(&self.tools.wic, &bytes) {
             Ok(frame) => {
+                let _turn = match turn {
+                    None if turns => Team::get().turn(frame.size, cancel)?,
+                    turn => turn,
+                };
                 let _room = match by {
                     By::Painter => None,
                     By::Helper => match Team::get().room(frame.size) {

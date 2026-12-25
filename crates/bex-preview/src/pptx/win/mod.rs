@@ -161,16 +161,18 @@ impl Painter {
         let scale = (width as f32 / scene.size.0, height as f32 / scene.size.1);
         let base = Matrix::scale(scale.0, scale.1);
         let _seat = Team::get().paints();
+        let turns = gather::takes_turns(width);
         let jobs = gather::pictures(scene, package, base, scale.0.max(scale.1));
         let (texts, ready) = if jobs.is_empty() {
             (Vec::new(), Ready::default())
         } else {
-            self.prepare(jobs, scene, package, cancel)?
+            self.prepare(jobs, scene, package, turns, cancel)?
         };
         let mut canvas = canvas::Canvas {
             tools: self.tools,
             pictures: &self.pictures,
             ready: &ready,
+            turns,
             package,
             cancel,
             metafiles: self.metafiles,
@@ -194,6 +196,7 @@ impl Painter {
         jobs: Vec<Wanted>,
         scene: &Scene,
         package: &Package,
+        turns: bool,
         cancel: &Cancel,
     ) -> Result<(Vec<Option<Set>>, Ready), Fail> {
         let has_text = scene.items.iter().any(|item| matches!(item, Item::Text(_)));
@@ -206,6 +209,7 @@ impl Painter {
             tools: self.tools,
             package,
             metafiles: self.metafiles,
+            turns,
         };
         let make = |wanted: &Wanted, by: By| source.decode(wanted, by, cancel);
         let lay_out = || {

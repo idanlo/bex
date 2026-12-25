@@ -1040,8 +1040,16 @@ fn load(request: &Request) -> Result<Content, Fail> {
 
 #[test]
 fn the_first_slide_is_there_before_the_deck() {
-    let title = placeholder(TITLE, &text(&words("A title")));
-    let request = request(Builder::new().slide(&title).slide(&title).zip());
+    // A slide with a picture, and a box as the pane has one: higher than wide.
+    let links = [("p0", "image", "../media/0.bmp")];
+    let slide = placeholder(TITLE, &text(&words("A title"))) + &picture(0);
+    let mut deck = Builder::new()
+        .slide_with(&slide, &links)
+        .slide_with(&slide, &links);
+    let photo = ("ppt/media/0.bmp".into(), bitmap(0, (120, 90)));
+    deck.parts.push(photo);
+    let mut request = request(deck.zip());
+    request.key.px = (291, 517);
     let mut seen = 0;
     let emit = &mut |content| {
         let Content::Pages(doc) = content else {
@@ -1057,6 +1065,50 @@ fn the_first_slide_is_there_before_the_deck() {
     };
     PptxProvider.load(Tier::Full, &request, emit).unwrap();
     assert_eq!(seen, 1);
+}
+
+#[test]
+fn a_deck_is_held_back_only_for_pictures() {
+    let title = placeholder(TITLE, &text(&words("A title")));
+    let links = [("p0", "image", "../media/0.bmp")];
+    let mut deck = Builder::new()
+        .slide_with(&title, &[])
+        .slide_with(&(title + &picture(0)), &links);
+    let photo = ("ppt/media/0.bmp".into(), bitmap(0, (120, 90)));
+    deck.parts.push(photo);
+    let deck = SlideDeck::open(Arc::new(MemSource::new(deck.zip())), &Cancel::new()).unwrap();
+    let takes_long = |page| {
+        let scene = scene(&deck.deck, page).unwrap();
+        gather::takes_long(&scene, &deck.deck.package, (640, 480))
+    };
+    assert!(!takes_long(0) && takes_long(1));
+}
+
+#[test]
+fn in_quick_look_the_first_slide_is_drawn_once() {
+    let title = placeholder(TITLE, &text(&words("A title")));
+    let mut request = request(Builder::new().slide(&title).slide(&title).zip());
+    // Quick Look says how much room there is, and asks for less, because the small slides stand beside.
+    request.key.px = (977, 903);
+    let beside = (813, 903);
+    let first_of = |size: &[(u32, u32)]| {
+        let Content::Pages(doc) = load(&request).unwrap() else {
+            panic!()
+        };
+        // In the order of the app: whoever loaded the deck, then the window.
+        let sizes = [request.key.px, beside].map(|px| {
+            let slide = doc.render(0, px, &Cancel::new()).unwrap();
+            (slide.width(), slide.height())
+        });
+        assert_eq!(sizes, size);
+        doc
+    };
+    first_of(&[(977, 733), (813, 610)]);
+    // Now it is known, and the first drawing is the one that stays.
+    let doc = first_of(&[(813, 610), (813, 610)]);
+    // Every other time a size gets what it asks for.
+    let slide = doc.render(0, request.key.px, &Cancel::new()).unwrap();
+    assert_eq!((slide.width(), slide.height()), (977, 733));
 }
 
 #[test]
@@ -1254,7 +1306,6 @@ fn several_threads_draw_one_deck() {
 }
 
 /// A picture without a pattern that could be packed: an uncompressed BMP. `said` is the size in its header.
-#[cfg(windows)]
 fn bitmap(seed: u32, said: (i32, i32)) -> Vec<u8> {
     let (w, h) = (120, 90);
     let mut file = Vec::from(*b"BM");
@@ -1274,21 +1325,23 @@ fn bitmap(seed: u32, said: (i32, i32)) -> Vec<u8> {
     file
 }
 
+/// The `n`th of five pictures beside each other, each with a shadow, from the link `p{n}`.
+fn picture(n: i32) -> String {
+    format!(
+        "<p:pic><p:nvPicPr><p:cNvPr id='{0}' name='P'/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>\
+         <p:blipFill><a:blip r:embed='p{n}'/><a:stretch><a:fillRect/></a:stretch></p:blipFill>\
+         <p:spPr><a:xfrm><a:off x='{1}' y='0'/><a:ext cx='1600000' cy='1200000'/></a:xfrm>\
+         <a:prstGeom prst='rect'/><a:effectLst><a:outerShdw blurRad='127000' dist='12700'>\
+         <a:srgbClr val='000000'/></a:outerShdw></a:effectLst></p:spPr></p:pic>",
+        n + 10,
+        n * 1_700_000
+    )
+}
+
 /// Draws a deck of one slide with five pictures, the fourth of which is broken and the fifth says that it is huge.
 #[cfg(windows)]
 fn photos() -> SlideDeck {
-    let shape = |n: i32| {
-        format!(
-            "<p:pic><p:nvPicPr><p:cNvPr id='{0}' name='P'/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>\
-             <p:blipFill><a:blip r:embed='p{n}'/><a:stretch><a:fillRect/></a:stretch></p:blipFill>\
-             <p:spPr><a:xfrm><a:off x='{1}' y='0'/><a:ext cx='1600000' cy='1200000'/></a:xfrm>\
-             <a:prstGeom prst='rect'/><a:effectLst><a:outerShdw blurRad='127000' dist='12700'>\
-             <a:srgbClr val='000000'/></a:outerShdw></a:effectLst></p:spPr></p:pic>",
-            n + 10,
-            n * 1_700_000
-        )
-    };
-    let shapes: String = (0..5).map(shape).collect();
+    let shapes: String = (0..5).map(picture).collect();
     let title = placeholder(TITLE, &text(&words("Five pictures")));
     let targets: Vec<_> = (0..5)
         .map(|n| (format!("p{n}"), format!("../media/{n}.bmp")))

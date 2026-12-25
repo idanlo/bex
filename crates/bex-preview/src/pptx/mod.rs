@@ -200,12 +200,13 @@ impl SlideDeck {
 
     fn draw(&self, page: usize, px: (u16, u16), cancel: &Cancel) -> Result<Bitmap, Fail> {
         let mut scene = slide::scene(&self.deck, page, &self.painter, cancel)?;
-        let bitmap = self.painter.paint(
-            &mut scene,
-            &self.deck.package,
-            fit(self.deck.size, px),
-            cancel,
-        )?;
+        let size = fit(self.deck.size, px);
+        if page == 0 && !gather::takes_long(&scene, &self.deck.package, size) {
+            self.first.is_quick();
+        }
+        let bitmap = self
+            .painter
+            .paint(&mut scene, &self.deck.package, size, cancel)?;
         self.learn(page, &scene);
         Ok(bitmap)
     }
@@ -247,12 +248,16 @@ impl PagedDoc for SlideDeck {
     }
 
     fn render(&self, page: usize, px: (u16, u16), cancel: &Cancel) -> Result<Bitmap, Fail> {
-        if page == 0
-            && let Some(slide) = self.first.take(px, cancel)?
-        {
+        if page != 0 {
+            return self.draw_or_stand_in(page, px, cancel);
+        }
+        let size = fit(self.deck.size, px);
+        if let Some(slide) = self.first.take(px, size, cancel)? {
             return Ok(slide);
         }
-        self.draw_or_stand_in(page, px, cancel)
+        let slide = self.draw_or_stand_in(0, px, cancel)?;
+        self.first.drawn_for(px);
+        Ok(slide)
     }
 
     fn text(&self, page: usize, cancel: &Cancel) -> Result<String, Fail> {
@@ -271,7 +276,7 @@ impl PagedDoc for SlideDeck {
     }
 
     fn byte_len(&self) -> usize {
-        self.deck.byte_len() + self.painter.byte_len()
+        self.deck.byte_len() + self.painter.byte_len() + self.first.byte_len()
     }
 }
 

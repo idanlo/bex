@@ -7,10 +7,11 @@
 use std::{
     num::NonZero,
     sync::{
-        Arc, OnceLock,
+        Arc, Condvar, Mutex, OnceLock, PoisonError,
         atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed, Ordering::SeqCst},
     },
     thread,
+    time::Duration,
 };
 
 use super::{
@@ -40,6 +41,15 @@ const THREADS: usize = 4;
 /// Pixels of the files that helpers decode at the same time, in all of Bex, before scaling: some formats have to be
 /// unpacked whole for that. A larger picture is the painter's, who does one at a time.
 const HELPERS_PIXELS: u64 = 64 << 20;
+/// A slide that is not drawn wider than this, in pixels, is one of many: those beside the large slide are, up to three
+/// times the size of a plain screen. A few of them are drawn at once, and share the room for large pictures.
+const SMALL_SLIDE: u32 = 360;
+/// Pixels of a file that small slides decode without asking for room.
+const LARGE_PICTURE: u64 = 16 << 20;
+/// Pixels of larger ones that small slides decode at the same time, in all of Bex. One alone may have more.
+const SMALL_SLIDES_PIXELS: u64 = 64 << 20;
+/// How soon who waits for room notices that nobody wants the slide any more.
+const LOOK: Duration = Duration::from_millis(5);
 
 /// What a picture that is stretched over a shape needs, and where all of it would be. `None` if nothing of it shows.
 pub fn stretched(
@@ -178,6 +188,19 @@ pub fn pictures(scene: &Scene, package: &Package, base: Matrix, scale: f32) -> V
     found.wanted
 }
 
+/// Whether a slide has pictures that take longer than everything else on it.
+pub fn takes_long(scene: &Scene, package: &Package, size: (u32, u32)) -> bool {
+    let scale = (size.0 as f32 / scene.size.0, size.1 as f32 / scene.size.1);
+    let base = Matrix::scale(scale.0, scale.1);
+    !pictures(scene, package, base, scale.0.max(scale.1)).is_empty()
+}
+
+/// Whether a slide of this width in pixels takes turns with others where a picture is large. The slide that somebody reads
+/// never does.
+pub fn takes_turns(width: u32) -> bool {
+    width <= SMALL_SLIDE
+}
+
 struct Found<'a> {
     package: &'a Package,
     wanted: Vec<Wanted>,
@@ -229,6 +252,10 @@ pub struct Team {
     at_work: AtomicUsize,
     /// What helpers are decoding.
     pixels: AtomicU64,
+    /// The large pictures that small slides are decoding.
+    large: Mutex<u64>,
+    /// One of them is done.
+    done: Condvar,
 }
 
 /// The place of one thread in the team.
@@ -249,6 +276,16 @@ impl Drop for Room<'_> {
     }
 }
 
+/// The room that a small slide has for a large picture.
+pub struct Turn<'a>(&'a Team, u64);
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        *self.0.large.lock().unwrap_or_else(PoisonError::into_inner) -= self.1;
+        self.0.done.notify_all();
+    }
+}
+
 impl Team {
     /// The one of the process.
     pub fn get() -> &'static Team {
@@ -264,6 +301,8 @@ impl Team {
             most,
             at_work: AtomicUsize::new(0),
             pixels: AtomicU64::new(0),
+            large: Mutex::new(0),
+            done: Condvar::new(),
         }
     }
 
@@ -286,6 +325,34 @@ impl Team {
         let fits = |pixels: u64| Some(pixels + more).filter(|sum| *sum <= HELPERS_PIXELS);
         let taken = self.pixels.try_update(SeqCst, SeqCst, fits);
         taken.is_ok().then(|| Room(self, more))
+    }
+
+    /// Waits until a small slide has room for a picture of this many pixels. `None` if it needs none.
+    pub fn turn(&self, (w, h): (u32, u32), cancel: &Cancel) -> Result<Option<Turn<'_>>, Fail> {
+        match u64::from(w) * u64::from(h) {
+            ..=LARGE_PICTURE => Ok(None),
+            pixels => self.wait_for(pixels.min(SMALL_SLIDES_PIXELS), cancel),
+        }
+    }
+
+    /// The same before a part is unpacked, by its size in bytes: what is in it is not known yet, so a large one is
+    /// unpacked and decoded alone.
+    pub fn turn_to_unpack(&self, size: u64, cancel: &Cancel) -> Result<Option<Turn<'_>>, Fail> {
+        match size {
+            ..=LARGEST_PART => Ok(None),
+            _ => self.wait_for(SMALL_SLIDES_PIXELS, cancel),
+        }
+    }
+
+    fn wait_for(&self, more: u64, cancel: &Cancel) -> Result<Option<Turn<'_>>, Fail> {
+        let mut large = self.large.lock().unwrap_or_else(PoisonError::into_inner);
+        while *large + more > SMALL_SLIDES_PIXELS {
+            cancel.check()?;
+            let waited = self.done.wait_timeout(large, LOOK);
+            large = waited.unwrap_or_else(PoisonError::into_inner).0;
+        }
+        *large += more;
+        Ok(Some(Turn(self, more)))
     }
 }
 
@@ -396,10 +463,7 @@ pub fn decode<T>(
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        sync::{Mutex, atomic::AtomicBool},
-        time::{Duration, Instant},
-    };
+    use std::{sync::atomic::AtomicBool, time::Instant};
 
     use super::{
         super::{
@@ -547,6 +611,42 @@ mod tests {
         assert!(team.hire().is_none());
         drop((one, another));
         assert!(team.hire().is_some());
+    }
+
+    #[test]
+    fn small_slides_take_turns_with_large_pictures() {
+        assert!(takes_turns(120) && takes_turns(240) && !takes_turns(974));
+        let (team, cancel) = (Team::new(4), Cancel::new());
+        // A photo from a phone needs no room, and two of 24 megapixels fit.
+        assert!(team.turn((4_000, 3_000), &cancel).unwrap().is_none());
+        let two = [(); 2].map(|()| team.turn((6_000, 4_000), &cancel).unwrap());
+        assert!(two.iter().all(Option::is_some));
+        drop(two);
+        let (now, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        thread::scope(|scope| {
+            for n in 0..6 {
+                let (team, cancel, now, most) = (&team, &cancel, &now, &most);
+                scope.spawn(move || {
+                    let turn = match n % 2 {
+                        0 => team.turn((12_000, 12_000), cancel),
+                        _ => team.turn_to_unpack(LARGEST_PART + 1, cancel),
+                    };
+                    assert!(turn.as_ref().is_ok_and(Option::is_some));
+                    most.fetch_max(now.fetch_add(1, SeqCst) + 1, SeqCst);
+                    thread::sleep(Duration::from_millis(3));
+                    now.fetch_sub(1, SeqCst);
+                });
+            }
+        });
+        assert_eq!(most.load(SeqCst), 1);
+        // Who waits is told when nobody wants the slide any more.
+        let _one = team.turn((12_000, 12_000), &cancel).unwrap();
+        thread::scope(|scope| {
+            let waits = scope.spawn(|| team.turn((12_000, 12_000), &cancel).is_err());
+            thread::sleep(Duration::from_millis(10));
+            cancel.cancel();
+            assert!(waits.join().unwrap());
+        });
     }
 
     fn photo(part: &str, inset: Rect) -> Fill {

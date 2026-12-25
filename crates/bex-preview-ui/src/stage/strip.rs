@@ -41,6 +41,16 @@ pub(super) struct Strip {
     waiting: Waiting,
 }
 
+/// What to do about the slides that are missing.
+#[derive(Debug, PartialEq)]
+enum Next {
+    Draw,
+    /// Not yet: the large one comes first. Whoever hears this sees to it that it is told when that one is there.
+    Wait,
+    /// The same, and that has been seen to.
+    WaitOn,
+}
+
 /// For the large slide.
 #[derive(Default)]
 enum Waiting {
@@ -52,6 +62,38 @@ enum Waiting {
     },
     /// It took too long.
     Over,
+}
+
+impl Waiting {
+    fn next(&self, large_is_there: bool) -> Next {
+        match self {
+            _ if large_is_there => Next::Draw,
+            Waiting::Over => Next::Draw,
+            Waiting::Until { .. } => Next::WaitOn,
+            Waiting::No => Next::Wait,
+        }
+    }
+}
+
+/// The large slide, and what there is of it.
+struct Large {
+    /// It is a slide. The pages of other documents need not come as large as they are shown, so they are not waited for.
+    is_slide: bool,
+    broken: bool,
+    /// The size of its picture.
+    picture: Option<(u32, u32)>,
+    /// Its size in points.
+    page: (f32, f32),
+    /// The box it is shown in.
+    space: (u16, u16),
+}
+
+impl Large {
+    /// Whether it is there, or will never be.
+    fn is_there(&self) -> bool {
+        let is_large = |picture| is_large(picture, self.page, self.space);
+        !self.is_slide || self.broken || self.picture.is_some_and(is_large)
+    }
 }
 
 /// Dropping it stops the work.
@@ -108,12 +150,7 @@ fn is_large(picture: (u32, u32), page: (f32, f32), space: (u16, u16)) -> bool {
     picture.0 + 2 >= u32::from(width)
 }
 
-/// Whether the large slide is there, or will never be. Only slides are waited for: the pages of other documents need not
-/// come as large as they are shown.
 fn large_is_there(stage: &Stage, doc: &dyn PagedDoc, scale: f32, cx: &App) -> bool {
-    if !stage.pages.slides {
-        return true;
-    }
     let previews = stage.previews.read(cx);
     let Some(Preview::Pages(pages)) = previews.view().preview else {
         return true;
@@ -121,10 +158,17 @@ fn large_is_there(stage: &Stage, doc: &dyn PagedDoc, scale: f32, cx: &App) -> bo
     let current = stage.pages.current;
     let mut space = previews.box_of(stage.place);
     space.0 = space.0.saturating_sub(super::device(WIDTH, scale)).max(16);
-    pages.is_broken(current)
-        || pages
-            .page(current)
-            .is_some_and(|page| is_large(page.size, doc.page_size(current), space))
+    // Zoomed out it is drawn smaller.
+    let zoom = stage.zoom_now(cx);
+    let zoomed = |side: u16| (f32::from(side) * zoom).min(8_000.) as u16;
+    let large = Large {
+        is_slide: stage.pages.slides,
+        broken: pages.is_broken(current),
+        picture: pages.page(current).map(|page| page.size),
+        page: doc.page_size(current),
+        space: (zoomed(space.0), zoomed(space.1)),
+    };
+    large.is_there()
 }
 
 pub(super) fn render(
@@ -180,11 +224,11 @@ fn draw(stage: &mut Stage, doc: Arc<dyn PagedDoc>, scale: f32, cx: &mut Context<
     let there = large_is_there(stage, doc.as_ref(), scale, cx);
     let previews = stage.previews.clone();
     let strip = &mut stage.pages.strip;
-    match (&strip.waiting, there) {
-        (_, true) => strip.waiting = Waiting::No,
-        (Waiting::Over, false) => {}
-        (Waiting::Until { .. }, false) => return,
-        (Waiting::No, false) => {
+    match strip.waiting.next(there) {
+        Next::Draw if there => strip.waiting = Waiting::No,
+        Next::Draw => {}
+        Next::WaitOn => return,
+        Next::Wait => {
             // As soon as the slide has come, and not only with the frame that shows it.
             let told = cx.observe(&previews, move |stage, _, cx| {
                 draw(stage, doc.clone(), scale, cx);
@@ -384,6 +428,55 @@ mod tests {
         assert_eq!(strip.next(3), Some(0));
         strip.pictures.insert(0, None);
         assert_eq!(strip.next(3), None);
+    }
+
+    #[test]
+    fn the_large_slide_comes_before_the_small_ones() {
+        let missing = Large {
+            is_slide: true,
+            broken: false,
+            picture: None,
+            page: (960., 540.),
+            space: (800, 500),
+        };
+        let until = || Waiting::Until {
+            _late: Task::ready(()),
+            _told: Subscription::new(|| {}),
+        };
+        let next = |waiting: Waiting, large: &Large| waiting.next(large.is_there());
+        assert_eq!(next(Waiting::No, &missing), Next::Wait);
+        assert_eq!(next(until(), &missing), Next::WaitOn);
+        // Too late: the rest goes on without it.
+        assert_eq!(next(Waiting::Over, &missing), Next::Draw);
+        // The one from the pane stands there, stretched.
+        let small = Large {
+            picture: Some((420, 236)),
+            ..missing
+        };
+        assert_eq!(next(Waiting::No, &small), Next::Wait);
+        let there = Large {
+            picture: Some((800, 450)),
+            ..missing
+        };
+        assert_eq!(next(until(), &there), Next::Draw);
+        assert_eq!(next(Waiting::No, &there), Next::Draw);
+        // Zoomed out to a half.
+        let zoomed = Large {
+            picture: Some((400, 225)),
+            space: (400, 250),
+            ..missing
+        };
+        assert_eq!(next(Waiting::No, &zoomed), Next::Draw);
+        let broken = Large {
+            broken: true,
+            ..missing
+        };
+        assert_eq!(next(Waiting::No, &broken), Next::Draw);
+        let page = Large {
+            is_slide: false,
+            ..missing
+        };
+        assert_eq!(next(Waiting::No, &page), Next::Draw);
     }
 
     #[test]
