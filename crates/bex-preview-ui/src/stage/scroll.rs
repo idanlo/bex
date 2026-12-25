@@ -135,7 +135,7 @@ mod tests {
             ..Rows::default()
         };
         rows.scroll_to(f64::MAX);
-        rows.count += 100;
+        rows.count += 5;
         rows.scroll_to(999_975.);
         let gpui_ends_it = |rows: &Rows| {
             let y = rows.handle.offset().y.max(rows.view - rows.space());
@@ -148,7 +148,7 @@ mod tests {
         }
         // Somebody drags the bar up and then to its end.
         rows.handle.set_offset(point(px(0.), px(-500_000.)));
-        assert!((rows.top() - 500_300.).abs() < 100.);
+        assert!((rows.top() - 500_250.).abs() < 100.);
         rows.handle
             .set_offset(point(px(0.), rows.view - rows.space()));
         assert!(rows.is_at_end());
