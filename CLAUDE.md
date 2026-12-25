@@ -67,6 +67,12 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   closed. `take_name` in `bex-platform`'s `win/file_ops.rs` is how copying does it. Measured, with a proposal, in
   `~/.cache/bex/qa/reports/v015-add-only.json` ("cases").
 
+- **A text file that grows while it is selected is shown cut off** (`bex-preview`, `bex-preview-ui`; in 0.1.5 too): written
+  again and longer, the preview shows only as many characters as the file had before, still so after 12 seconds. Selecting
+  it again shows all of it. Folders kept for Back make it easier to meet. Steps: `pv.ps1` in
+  `~/.cache/bex/out/perf-kit/fast-repair-folders-back/`; the cause is not known. One engineer has it since 25 Dec (run
+  `fast-2`, part `grown-text`): for anybody else in these crates it is not part of the task.
+
 Whoever finds another one writes it here.
 
 ## Commands
