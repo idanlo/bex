@@ -40,7 +40,7 @@ use windows::{
             },
         },
     },
-    core::PWSTR,
+    core::{PCWSTR, PWSTR},
 };
 
 use super::{error, file_ops, network, pcwstr, places};
@@ -367,6 +367,17 @@ pub fn open_sharing(
     flags: FILE_FLAGS_AND_ATTRIBUTES,
     share: FILE_SHARE_MODE,
 ) -> Result<OwnedHandle> {
+    // The one of the `windows` crate asks COM about the error before it returns, and then the status can be another one.
+    windows_core::link!("kernel32.dll" "system" fn CreateFileW(
+        path: PCWSTR,
+        access: u32,
+        share: FILE_SHARE_MODE,
+        security: *const c_void,
+        how: FILE_CREATION_DISPOSITION,
+        flags: FILE_FLAGS_AND_ATTRIBUTES,
+        template: HANDLE,
+    ) -> HANDLE);
+
     let path = path.to_win32();
     // Without BACKUP_SEMANTICS folders can't be opened.
     let flags = flags | FILE_FLAG_BACKUP_SEMANTICS;
@@ -376,24 +387,26 @@ pub fn open_sharing(
             pcwstr(&path),
             access,
             share,
-            None,
+            null(),
             OPEN_EXISTING,
             flags,
-            None,
+            HANDLE::default(),
         )
     };
-    // SAFETY: takes nothing. This thread's last call has just failed, or nobody looks at the answer.
+    if !handle.is_invalid() {
+        // SAFETY: the handle was just opened and nobody else has it.
+        return Ok(unsafe { OwnedHandle::from_raw_handle(handle.0) });
+    }
+    // At once: any other call of this thread, also one inside of `Error`, may put its own answer there.
+    // SAFETY: takes nothing.
     let status = unsafe { RtlGetLastNtStatus() };
-    // SAFETY: the handle was just opened and nobody else has it.
-    handle
-        .map(|h| unsafe { OwnedHandle::from_raw_handle(h.0) })
-        .map_err(|e| match error(e) {
-            // Win32 has the code of a missing permission for it.
-            e if e.kind() == ErrorKind::AccessDenied && status == STATUS_DELETE_PENDING => {
-                e.with_reason(Reason::BeingDeleted)
-            }
-            e => e,
-        })
+    Err(match error(windows::core::Error::from_thread()) {
+        // Win32 has the code of a missing permission for it.
+        e if e.kind() == ErrorKind::AccessDenied && status == STATUS_DELETE_PENDING => {
+            e.with_reason(Reason::BeingDeleted)
+        }
+        e => e,
+    })
 }
 
 // Documented, but missing in the metadata the `windows` crate is made from. As old as Windows NT.

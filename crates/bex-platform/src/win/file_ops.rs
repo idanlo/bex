@@ -922,13 +922,11 @@ fn mark_original(
 }
 
 /// Whether it is deleted already and only waits for somebody who has it open. Windows says "access denied" to everybody
-/// who asks for it. Some servers don't say why, but it is no matter of permission where the person may put something
-/// into the folder.
+/// who asks for it, and only its inner code tells that from a missing permission. Nothing else may: a colleague's
+/// protected file must never be said to be deleted.
 fn is_going(path: &LocalPath) -> bool {
-    open(path, FILE_READ_ATTRIBUTES.0, FILE_FLAG_OPEN_REPARSE_POINT).is_err_and(|e| {
-        e.kind() == ErrorKind::AccessDenied
-            && (e.reason() == Some(Reason::BeingDeleted) || may_create_in(path))
-    })
+    open(path, FILE_READ_ATTRIBUTES.0, FILE_FLAG_OPEN_REPARSE_POINT)
+        .is_err_and(|e| e.reason() == Some(Reason::BeingDeleted))
 }
 
 /// "Access denied", with the item that caused it if one of these is being deleted. No administrator can help then.
@@ -954,24 +952,27 @@ fn being_deleted(path: &LocalPath) -> Error {
 /// preview of ours, it closes the file. Anybody else gets a moment. After that nobody can use it any more, but it is
 /// there, and that is what the person has to hear.
 fn until_gone(path: &LocalPath) -> Result<()> {
-    let is_there = || match open(path, FILE_READ_ATTRIBUTES.0, FILE_FLAG_OPEN_REPARSE_POINT) {
-        Ok(_) => true,
-        Err(e) => matches!(e.kind(), ErrorKind::AccessDenied | ErrorKind::InUse),
+    // Why it isn't gone yet. Without the inner code, "access denied" is what it says.
+    let still = || match open(path, FILE_READ_ATTRIBUTES.0, FILE_FLAG_OPEN_REPARSE_POINT) {
+        Err(e) if e.kind() == ErrorKind::AccessDenied && e.reason().is_none() => Some(e),
+        Err(e) if !matches!(e.kind(), ErrorKind::AccessDenied | ErrorKind::InUse) => None,
+        _ => Some(being_deleted(path)),
     };
-    let goes_within = |waits: &[u64]| {
-        waits.iter().any(|wait| {
-            std::thread::sleep(Duration::from_millis(*wait));
-            !is_there()
-        })
-    };
-    // A connection to a server closes a file a moment after we did.
-    if !is_there()
-        || give_way(|was_open| was_open && goes_within(&[0, 20, 100]))
-        || goes_within(&[20, 80, 200])
-    {
-        return Ok(());
+    let mut why = still();
+    if why.is_some() {
+        let mut goes_within = |waits: &[u64]| {
+            waits.iter().any(|wait| {
+                std::thread::sleep(Duration::from_millis(*wait));
+                why = still();
+                why.is_none()
+            })
+        };
+        // A connection to a server closes a file a moment after we did.
+        if !give_way(|was_open| was_open && goes_within(&[0, 20, 100])) {
+            goes_within(&[20, 80, 200]);
+        }
     }
-    Err(being_deleted(path))
+    why.map_or(Ok(()), Err)
 }
 
 /// Marks what is open as deleted. `path` is where it is, and `alone` how [`open_to_delete`] has opened it. The caller
@@ -1877,6 +1878,57 @@ mod tests {
         drop(looks);
         std::thread::sleep(Duration::from_millis(100));
         assert!(names(&t).is_empty());
+    }
+
+    /// A colleague's file, in a folder where everybody may put something. Nobody deletes it, and nobody may say so.
+    #[test]
+    fn what_is_protected_is_not_being_deleted() {
+        let _alone = crate::give_way::ALONE.lock();
+        let t = Temp::new();
+        let icacls = |args: &[&str]| {
+            let done = std::process::Command::new("icacls")
+                .arg(t.at("a.txt").to_path_buf())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{done:?}");
+        };
+        let on = [Some(t.at("")), on_share(&t)];
+        for place in on.into_iter().flatten() {
+            let at = |name: &str| place.join(&NameRef::new(name).to_name()).unwrap();
+            t.file("a.txt", "salaries");
+            t.file("mine.txt", "mine");
+            // Only for the system: the test also runs as an administrator.
+            icacls(&["/inheritance:r", "/grant", "*S-1-5-18:(F)"]);
+            let (a, mine, b) = (at("a.txt"), at("mine.txt"), at("b.txt"));
+            let steps: [(&str, &dyn Fn() -> Result<()>); 8] = [
+                ("copy", &|| copy_of(&a, &b, false)),
+                ("rename", &|| rename(&a, &b, false)),
+                ("copy over it", &|| copy_of(&mine, &a, true)),
+                ("move over it", &|| rename(&mine, &a, true)),
+                ("extract", &|| crate::legacy::move_new(&a, &b)),
+                ("delete", &|| delete(&a, false)),
+                ("delete, also read-only", &|| delete(&a, true)),
+                ("the end of a move", &|| original(&a, &entry(&mine), &mine)),
+            ];
+            let said: Vec<_> = steps
+                .iter()
+                .map(|(what, step)| {
+                    let begun = std::time::Instant::now();
+                    (what, step(), begun.elapsed())
+                })
+                .collect();
+            icacls(&["/reset"]);
+            for (what, said, took) in said {
+                let refused = said.unwrap_err();
+                assert_eq!(refused.kind(), ErrorKind::AccessDenied, "{what}: {refused}");
+                assert_eq!(refused.reason(), None, "{what} at {place}");
+                // Whoever waits for a file to go takes 300 ms.
+                assert!(took < Duration::from_millis(250), "{what}: {took:?}");
+            }
+            assert_eq!(text(&t.at("a.txt")).as_deref(), Some("salaries"));
+            assert_eq!(names(&t), ["a.txt", "mine.txt"]);
+        }
     }
 
     /// Somebody else has deleted it, in the way that waits. No administrator can help.
