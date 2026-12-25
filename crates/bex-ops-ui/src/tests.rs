@@ -896,3 +896,30 @@ fn the_flyout_opens_by_itself_once(cx: &mut TestAppContext) {
     assert!(fixture.cx.debug_bounds("status.operations").is_some());
     assert!(!fixture.shown("operations"));
 }
+
+#[gpui::test]
+fn the_flyout_is_complete_in_its_first_frame_after_a_click(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let _running = fixture.run_for_long();
+    fixture.later(Duration::from_millis(700));
+    let button = fixture
+        .cx
+        .debug_bounds("status.operations")
+        .expect("something runs");
+    fixture
+        .cx
+        .simulate_click(button.center(), Modifiers::default());
+    fixture.cx.run_until_parked();
+    fixture.cx.platform_window().simulate_scheduled_frame();
+    let first = fixture.cx.debug_bounds("operations").expect("it is there");
+    // One more is allowed, for what was measured in the first.
+    let mut more = 0;
+    while fixture.cx.platform_window().frame_scheduled() {
+        more += 1;
+        assert!(more < 2, "it is animated");
+        fixture.cx.platform_window().simulate_scheduled_frame();
+        fixture.cx.run_until_parked();
+    }
+    fixture.settle();
+    assert_eq!(fixture.cx.debug_bounds("operations"), Some(first));
+}

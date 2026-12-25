@@ -1098,71 +1098,48 @@ fn the_right_button_opens_the_next_menu(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_menu_arrives_from_its_pointer_and_leaves_from_where_it_is(cx: &mut TestAppContext) {
+fn a_menu_is_complete_in_its_first_frame_and_gone_in_the_next(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["a"], cx);
-    let open = |fixture: &mut Fixture, y: f32| {
+    // Below the pointer, and above it where there is no room.
+    for y in [300., 890.] {
         fixture.cx.update(|window, cx| {
             let options = MenuOptions {
                 name: "Test".into(),
                 placement: Placement::At(point(px(400.), px(y))),
                 by_keyboard: false,
             };
-            show_menu(
-                vec![MenuItem::new("one", "One").into()],
-                options,
-                window,
-                cx,
-            );
+            let entries = vec![MenuItem::new("one", "One").into()];
+            show_menu(entries, options, window, cx);
         });
-    };
-    let frames = |fixture: &mut Fixture, count: usize| {
-        for _ in 0..count {
-            fixture.cx.run_until_parked();
+        fixture.cx.run_until_parked();
+        fixture.cx.platform_window().simulate_scheduled_frame();
+        let first = fixture.cx.debug_bounds("menu").expect("it is open");
+        let edge = if y < 500. {
+            first.top()
+        } else {
+            first.bottom()
+        };
+        assert_eq!(edge, px(y));
+        // It takes no more than one frame after that one, for what was measured in it, and the menu stays where it was.
+        let mut more = 0;
+        while fixture.cx.platform_window().frame_scheduled() {
+            more += 1;
+            assert!(more < 2, "it is animated");
             fixture.cx.platform_window().simulate_scheduled_frame();
-            fixture
-                .cx
-                .scheduler()
-                .advance_clock(std::time::Duration::from_millis(8));
+            fixture.cx.run_until_parked();
         }
-    };
-    let progress = |fixture: &mut Fixture| {
-        fixture
-            .cx
-            .update(|window, cx| OverlayStack::of(window, cx).read(cx).progress())
-    };
-    let bounds = |fixture: &mut Fixture| fixture.cx.debug_bounds("menu").expect("it is open");
+        fixture.wait(std::time::Duration::from_millis(200));
+        assert_eq!(fixture.cx.debug_bounds("menu"), Some(first));
 
-    // Below the pointer it comes down.
-    open(&mut fixture, 300.);
-    frames(&mut fixture, 4);
-    let halfway = progress(&mut fixture).expect("it is open");
-    assert!(halfway > 0.1 && halfway < 0.95, "{halfway}");
-    let above = bounds(&mut fixture);
-    assert!(above.top() < px(299.9), "{above:?}");
-
-    // A press outside while it does. The menu fades from there: it neither shows in full first nor jumps to its place.
-    fixture.cx.simulate_mouse_down(
-        point(px(1000.), px(700.)),
-        MouseButton::Left,
-        Modifiers::none(),
-    );
-    frames(&mut fixture, 2);
-    assert_eq!(fixture.overlays_drawn(), 1);
-    let left = progress(&mut fixture).expect("it fades");
-    assert!(left >= halfway && left < 1., "{left}");
-    let leaving = bounds(&mut fixture).top();
-    assert!(leaving >= above.top() && leaving < px(300.), "{leaving:?}");
-    fixture.settle();
-    fixture.wait(std::time::Duration::from_millis(100));
-    assert_eq!(fixture.overlays_drawn(), 0);
-
-    // Above the pointer it comes up.
-    open(&mut fixture, 890.);
-    frames(&mut fixture, 4);
-    let below = bounds(&mut fixture);
-    assert!(below.bottom() > px(890.1), "{below:?}");
-    fixture.settle();
-    assert_eq!(bounds(&mut fixture).bottom(), px(890.));
+        fixture.cx.simulate_mouse_down(
+            point(px(1000.), px(700.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        fixture.cx.run_until_parked();
+        assert_eq!(fixture.overlays_drawn(), 0, "at once");
+        fixture.settle();
+    }
 }
 
 #[gpui::test]
@@ -1991,6 +1968,41 @@ fn a_dialog_fades_for_the_mouse_and_not_for_the_keyboard(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn a_dialog_that_is_answered_while_it_opens_leaves_from_where_it_is(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a", "busy"], cx);
+    let frames = |fixture: &mut Fixture, count: usize| {
+        for _ in 0..count {
+            fixture.cx.run_until_parked();
+            fixture.cx.platform_window().simulate_scheduled_frame();
+            let frame = std::time::Duration::from_millis(8);
+            fixture.cx.scheduler().advance_clock(frame);
+        }
+    };
+    let progress = |fixture: &mut Fixture| {
+        fixture
+            .cx
+            .update(|window, cx| OverlayStack::of(window, cx).read(cx).progress())
+            .expect("it is drawn")
+    };
+    let tab = fixture.center("tabs.tab:2");
+    let none = Modifiers::none();
+    let middle = MouseButton::Middle;
+    fixture.cx.simulate_mouse_down(tab, middle, none);
+    fixture.cx.simulate_mouse_up(tab, middle, none);
+    frames(&mut fixture, 4);
+    let halfway = progress(&mut fixture);
+    assert!(halfway > 0.1 && halfway < 0.95, "{halfway}");
+    let cancel = fixture.center("dialog.cancel");
+    fixture.cx.simulate_click(cancel, none);
+    frames(&mut fixture, 2);
+    assert_eq!(fixture.overlays_drawn(), 1);
+    let left = progress(&mut fixture);
+    assert!(left >= halfway && left < 1., "it does not flash: {left}");
+    fixture.wait(bex_ui::motion::DURATION_DIALOG_OUT);
+    assert_eq!(fixture.overlays_drawn(), 0);
+}
+
+#[gpui::test]
 fn a_double_click_never_answers_the_question_it_opened(cx: &mut TestAppContext) {
     let time = std::time::Duration::from_millis(500);
     let mut fixture = Fixture::new(&["a"], cx);
@@ -2348,6 +2360,7 @@ fn verbs_stand_side_by_side_and_items_can_come_later(cx: &mut TestAppContext) {
     );
     fixture.keys("up right");
     assert_eq!(asked.get(), 1);
+    fixture.wait(bex_ui::motion::SUBMENU_NOTE);
     assert!(fixture.shown("menu.loading"));
     fixture.wait(std::time::Duration::from_secs(1));
     assert!(!fixture.shown("menu.loading"));

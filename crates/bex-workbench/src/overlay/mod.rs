@@ -31,8 +31,8 @@ use std::{
 };
 
 use bex_ui::{
-    ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, Elevation, MenuKey, TooltipLayer, metrics,
-    motion::{self, Entrance, Side},
+    ActiveTheme as _, Elevation, MenuKey, TooltipLayer, metrics,
+    motion::{self, Entrance},
 };
 use gpui::{
     Anchor, AnyElement, AnyView, App, AppContext as _, Bounds, Context, DismissEvent,
@@ -49,8 +49,6 @@ use crate::{
 
 /// Distance between a button and the menu it opens.
 pub(crate) const MENU_GAP: Pixels = px(2.);
-/// How far a menu travels while it fades in.
-const MENU_TRAVEL: Pixels = px(4.);
 
 /// Where an overlay goes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -73,11 +71,10 @@ pub enum Placement {
 /// How an overlay arrives and leaves.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OverlayMotion {
-    /// At once. For everything the keyboard opened, and for Quick Look and the palette always.
+    /// At once, however it was opened. For menus, flyouts, Quick Look and the palette: they are opened all day, and an
+    /// animation would only keep them from being read.
     #[default]
     None,
-    /// Fades in 4 px from its button. For menus and flyouts opened with the mouse.
-    Menu,
     /// Fades in together with its smoke. For dialogs. One that a key opened or answered comes and goes at once: the stack
     /// looks at the last input itself.
     Dialog,
@@ -176,7 +173,7 @@ pub struct OverlayId(usize);
 enum Reason {
     /// A key did it, or something was chosen: what was chosen is the feedback.
     Immediate,
-    /// A press outside, or a button of a dialog.
+    /// A button of a dialog, pressed with the mouse.
     Fades,
 }
 
@@ -207,28 +204,8 @@ struct Layer {
     /// yet, so such a press answers nothing, and the pause begins again with it.
     unread_until: Option<Instant>,
     entrance: Entrance,
-    /// Where it was drawn last.
-    drawn_at: BoundsProbe,
     closing: bool,
     _dismissed: Subscription,
-}
-
-impl Layer {
-    /// The side it comes from: that of its button or of the pointer. A menu goes to the other side where there is no
-    /// room, and only the window knows that. It tells with the first frame, in which the menu can't be seen yet.
-    fn comes_from(&self) -> Side {
-        let opener = match self.options.placement {
-            Placement::Below(button) => button.center().y,
-            Placement::At(pointer) => pointer.y,
-            _ => return Side::Above,
-        };
-        let drawn_at = self.drawn_at.bounds();
-        if drawn_at.size.height > px(0.) && drawn_at.center().y < opener {
-            Side::Below
-        } else {
-            Side::Above
-        }
-    }
 }
 
 /// A right press that closed an overlay, on its way to what was behind the overlay.
@@ -369,7 +346,6 @@ impl OverlayStack {
             } else {
                 Entrance::new()
             },
-            drawn_at: BoundsProbe::new(),
             closing: false,
             _dismissed: dismissed,
         });
@@ -557,7 +533,6 @@ impl OverlayStack {
         let fade = match self.layers[index].options.motion {
             _ if cx.reduce_motion() || reason == Reason::Immediate => None,
             OverlayMotion::None => None,
-            OverlayMotion::Menu => Some(motion::DURATION_MENU_OUT),
             OverlayMotion::Dialog => Some(motion::DURATION_DIALOG_OUT),
         };
         if self.layers[index].options.motion == OverlayMotion::Dialog && reason == Reason::Fades {
@@ -619,7 +594,6 @@ impl OverlayStack {
             .track_focus(&layer.container)
             .tab_group()
             .rounded(metrics::OVERLAY_CORNER_RADIUS)
-            .probe_bounds(&layer.drawn_at)
             .when(!layer.closing, |content| content.occlude())
             // A press between the buttons leaves the keyboard where it is. Around the view there are no keys: with the
             // keyboard there, neither Tab nor Esc would do anything.
@@ -666,22 +640,7 @@ impl OverlayStack {
         };
 
         let entrance = &layer.entrance;
-        let travel = Some(layer.comes_from().travel(MENU_TRAVEL));
         let content = match (options.motion, layer.closing) {
-            (OverlayMotion::Menu, false) => entrance.fade_in(
-                ("overlay-in", id.0),
-                motion::DURATION_MENU_IN,
-                travel,
-                shadow,
-                content,
-            ),
-            (OverlayMotion::Menu, true) => entrance.fade_out(
-                ("overlay-out", id.0),
-                motion::DURATION_MENU_OUT,
-                travel,
-                shadow,
-                content,
-            ),
             (OverlayMotion::Dialog, false) if fades => entrance.fade_in(
                 ("overlay-in", id.0),
                 motion::DURATION_DIALOG_IN,
@@ -692,7 +651,6 @@ impl OverlayStack {
             (OverlayMotion::Dialog, true) => entrance.fade_out(
                 ("overlay-out", id.0),
                 motion::DURATION_DIALOG_OUT,
-                None,
                 shadow,
                 content,
             ),
@@ -752,7 +710,6 @@ impl OverlayStack {
                 true => entrance.fade_out(
                     ("smoke-out", id.0),
                     motion::DURATION_DIALOG_OUT,
-                    None,
                     Vec::new(),
                     smoke,
                 ),
@@ -779,15 +736,9 @@ impl OverlayStack {
                         window.prevent_default();
                         cx.stop_propagation();
                         if options.closes_on_press_outside {
+                            stack.remove(id, Reason::Immediate, window, cx);
                             // The right button asks for the menu of what is there now.
-                            let asks_again = press.button == MouseButton::Right;
-                            let reason = if asks_again {
-                                Reason::Immediate
-                            } else {
-                                Reason::Fades
-                            };
-                            stack.remove(id, reason, window, cx);
-                            if asks_again {
+                            if press.button == MouseButton::Right {
                                 stack.press_again(press.clone(), window, cx);
                             }
                         }

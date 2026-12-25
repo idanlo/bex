@@ -21,6 +21,7 @@ mod live_list;
 mod live_path;
 mod menus;
 mod messages;
+mod moving;
 
 /// The gallery's view. Put it in a window of its own.
 pub struct Gallery {
@@ -106,6 +107,7 @@ impl Gallery {
             section("Dropdowns", menus::dropdowns(mode)),
             section("Menus", menus::show_panels(&self.menus[index])),
             section("Progress and badges", messages::progress(mode)),
+            section("Motion: what moves, and what waits", moving::table()),
             section("Messages", messages::bars(mode)),
             section("Dialogs", messages::dialogs(mode)),
             section("Scroll bar", scrolling(mode, &self.scroll[index])),

@@ -66,6 +66,10 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   `place.rs` rename and delete by path, for which nobody has the right there once the handle that made the file is
   closed. `take_name` in `bex-platform`'s `win/file_ops.rs` is how copying does it. Measured, with a proposal, in
   `~/.cache/bex/qa/reports/v015-add-only.json` ("cases").
+- **`bex-platform` doesn't notice that Windows' animations are switched while Bex runs** (0.1.5 too). Seen in lane 5 with
+  `SystemParametersInfo(SPI_SETCLIENTAREAANIMATION, ..., SPIF_SENDCHANGE)`: Bex keeps what it read when it started, in
+  both directions, also seconds later. `watch_look` in `win/events.rs` relies on `AnimationsEnabledChanged` alone; not
+  tried with the switch in Windows' own Settings.
 
 Whoever finds another one writes it here.
 

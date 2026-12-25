@@ -1,7 +1,8 @@
 //! Durations, easing curves and the entrance animations of `docs/design/design-language.md` section 10.
 //!
-//! Three rules decide everything here. Nothing moves in answer to a key press. Hover and press change on the
-//! next frame. Leaving is faster than arriving.
+//! Four rules decide everything here. Nothing moves that is done all day: a menu, a submenu and a flyout that was asked
+//! for are complete in their first frame. Nothing moves in answer to a key press. Hover and press change on the next
+//! frame. Leaving is faster than arriving.
 //!
 //! Animations made with this module stop by themselves, so an idle window draws nothing, and they finish at
 //! once when Windows has "Animation effects" turned off ([`crate::Theme::set_system`]).
@@ -13,10 +14,6 @@ use gpui::{
     ParentElement as _, Pixels, Styled, div,
 };
 
-/// A menu or flyout opened with the mouse.
-pub const DURATION_MENU_IN: Duration = Duration::from_millis(140);
-/// The same, dismissed with the mouse.
-pub const DURATION_MENU_OUT: Duration = Duration::from_millis(80);
 /// The first tooltip. The next one within [`TOOLTIP_SKIP_WINDOW`] has no animation.
 pub const DURATION_TOOLTIP_IN: Duration = Duration::from_millis(120);
 /// A dialog and its smoke.
@@ -30,10 +27,21 @@ pub const DURATION_DRILL_OUT: Duration = Duration::from_millis(140);
 /// A tab that makes room, a toggle's knob.
 pub const DURATION_MOVE: Duration = Duration::from_millis(120);
 
-/// How long the pointer rests on a control before its tooltip appears.
-pub const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
+/// How long the pointer is on a control before its tooltip appears. As long as Windows itself waits until it says that a
+/// pointer rests (`SPI_GETMOUSEHOVERTIME`), and several times what crossing a button takes.
+pub const TOOLTIP_DELAY: Duration = Duration::from_millis(400);
 /// After a tooltip closes, the next one appears without delay or animation for this long.
 pub const TOOLTIP_SKIP_WINDOW: Duration = Duration::from_secs(1);
+
+/// How long the pointer is still on a menu item before its submenu opens, or on it before the submenu of another item
+/// closes.
+pub const SUBMENU_REST: Duration = Duration::from_millis(120);
+/// How long it may stop on another item on its way into an open submenu. Longer than [`SUBMENU_REST`]: closing what the
+/// person is about to reach costs more than closing it late.
+pub const SUBMENU_HOLD: Duration = Duration::from_millis(200);
+/// How long a submenu waits for entries that are being looked up before it says "Loading…". Most lookups take less, and
+/// a line that is gone again at once is only a flash.
+pub const SUBMENU_NOTE: Duration = Duration::from_millis(150);
 
 /// CSS `cubic-bezier(x1, y1, x2, y2)`: an easing curve through (0, 0) and (1, 1).
 ///
@@ -91,7 +99,7 @@ impl Side {
 
 /// How far something that fades in has come.
 ///
-/// Whoever shows a menu or a dialog keeps one of these for it and uses it for both animations. One that leaves before it
+/// Whoever shows a dialog keeps one of these for it and uses it for both animations. One that leaves before it
 /// has arrived then goes on from what is on the screen, and does not flash to its full strength first.
 #[derive(Clone, Debug)]
 pub struct Entrance(Rc<Cell<f32>>);
@@ -149,31 +157,25 @@ impl Entrance {
         .into_any_element()
     }
 
-    /// Fades `element` out from where it has come to. `travel` is that of the entrance.
+    /// Fades `element` out where it is, from the opacity it has come to.
     pub fn fade_out<E: Styled + IntoElement + 'static>(
         &self,
         id: impl Into<ElementId>,
         duration: Duration,
-        travel: Option<Pixels>,
         shadow: Vec<BoxShadow>,
         element: E,
     ) -> AnyElement {
         let from = self.progress();
-        // It leaves without going back to where it came from.
-        let travel = travel.map(|travel| travel * (1. - from));
-        Moving {
-            element,
-            top: travel,
-        }
-        .with_animation(
-            id,
-            Animation::new(duration).with_easing(ease_out),
-            move |leaving, t| Moving {
-                element: faded(leaving.element, from * (1. - t), &shadow),
-                top: leaving.top,
-            },
-        )
-        .into_any_element()
+        Moving { element, top: None }
+            .with_animation(
+                id,
+                Animation::new(duration).with_easing(ease_out),
+                move |leaving, t| Moving {
+                    element: faded(leaving.element, from * (1. - t), &shadow),
+                    top: None,
+                },
+            )
+            .into_any_element()
     }
 }
 
@@ -182,7 +184,7 @@ impl Entrance {
 /// `id` must change when the overlay should animate again; an element that keeps its id animates once.
 ///
 /// `shadow` is what [`crate::Elevation::shadows`] gives. Pass it here and not to the element: GPUI paints a shadow
-/// behind the whole element, so through a half transparent menu it shows as a dark flash. This function keeps it away
+/// behind the whole element, so through a half transparent flyout it shows as a dark flash. This function keeps it away
 /// until the element covers it.
 pub fn fade_in<E: Styled + IntoElement + 'static>(
     id: impl Into<ElementId>,
@@ -215,7 +217,7 @@ pub fn fade_out<E: Styled + IntoElement + 'static>(
     shadow: Vec<BoxShadow>,
     element: E,
 ) -> AnyElement {
-    Entrance::complete().fade_out(id, duration, None, shadow, element)
+    Entrance::complete().fade_out(id, duration, shadow, element)
 }
 
 /// The element at `opacity`, with as much of its shadow as it can hide.
@@ -239,7 +241,7 @@ fn faded<E: Styled>(element: E, opacity: f32, shadow: &[BoxShadow]) -> E {
 /// How much of the shadow is drawn under an element of this opacity.
 ///
 /// Where the two overlap, the element darkens by shadow x opacity x (1 - opacity). Starting at 60% keeps that under
-/// three of 255 levels for a menu; starting at once would make it nine.
+/// three of 255 levels for a flyout; starting at once would make it nine.
 fn shadow_strength(opacity: f32) -> f32 {
     const COVERS: f32 = 0.6;
     ((opacity - COVERS) / (1. - COVERS)).clamp(0., 1.)
@@ -297,8 +299,8 @@ mod tests {
     }
 
     #[test]
-    fn a_fading_menu_never_flashes_dark() {
-        // White on white with the menu's shadow, the case where the flash was visible.
+    fn a_fading_flyout_never_flashes_dark() {
+        // White on white with the flyout's shadow, the case where the flash was visible.
         let shadow = 0.14;
         let mut last = 0f32;
         for step in 0..=100 {
@@ -310,6 +312,57 @@ mod tests {
             assert!(darkening * 255. < 3., "{opacity}: {darkening}");
         }
         assert_eq!(shadow_strength(1.), 1.);
+    }
+
+    /// Section 10 of the design language is where the durations are decided, so it must have those that are here.
+    #[test]
+    fn the_design_language_has_these_durations() {
+        let text = include_str!("../../../docs/design/design-language.md");
+        let section = text.split("\n## 10. Motion\n").nth(1).expect("section 10");
+        let section = section.split("\n## ").next().expect("its end");
+        let row = |name: &str| {
+            let mut rows = section.lines().filter(|line| line.contains(name));
+            rows.next().unwrap_or_else(|| panic!("no row with {name}"))
+        };
+        for (name, duration) in [
+            ("tooltip-in", DURATION_TOOLTIP_IN),
+            ("dialog-in", DURATION_DIALOG_IN),
+            ("dialog-out", DURATION_DIALOG_OUT),
+            ("drill", DURATION_DRILL),
+            ("drill-out", DURATION_DRILL_OUT),
+            ("move", DURATION_MOVE),
+            ("tooltip-delay", TOOLTIP_DELAY),
+            ("submenu-rest", SUBMENU_REST),
+            ("submenu-hold", SUBMENU_HOLD),
+            ("submenu-note", SUBMENU_NOTE),
+        ] {
+            let name = format!("`bex-duration-{name}`");
+            let expected = format!("{name} {} ms", duration.as_millis());
+            assert!(row(&name).contains(&expected), "{expected}: {}", row(&name));
+        }
+        assert!(!section.contains("bex-duration-menu"), "menus do not move");
+    }
+
+    #[test]
+    fn nothing_makes_anybody_wait() {
+        // What the interface guidelines call the end of "at once" for something that moves.
+        const MOST: Duration = Duration::from_millis(200);
+        for duration in [
+            DURATION_TOOLTIP_IN,
+            DURATION_DIALOG_IN,
+            DURATION_DIALOG_OUT,
+            DURATION_DRILL,
+            DURATION_DRILL_OUT,
+            DURATION_MOVE,
+            SUBMENU_REST,
+            SUBMENU_HOLD,
+            SUBMENU_NOTE,
+        ] {
+            assert!(duration <= MOST, "{duration:?}");
+        }
+        assert!(DURATION_DIALOG_OUT < DURATION_DIALOG_IN && DURATION_DRILL_OUT < DURATION_DRILL);
+        assert!(SUBMENU_REST < SUBMENU_HOLD);
+        assert!(DURATION_TOOLTIP_IN < TOOLTIP_DELAY && TOOLTIP_DELAY < TOOLTIP_SKIP_WINDOW);
     }
 
     #[test]
