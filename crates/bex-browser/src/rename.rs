@@ -2,12 +2,7 @@
 
 use std::ops::Range;
 
-use bex_core::{
-    Location, Name,
-    dir::{Change, Slot},
-    entry::Kind,
-    name::NameProblem,
-};
+use bex_core::{Location, Name, dir::Slot, entry::Kind, name::NameProblem};
 use bex_ops::{OnConflict, Outcome, ProblemKind, Request, Source};
 use bex_ui::{FieldLook, TextField, TextFieldEvent};
 use bex_workbench::{Command, Dialog, DialogAnswer, OverlayStack, register_command, show_dialog};
@@ -18,11 +13,10 @@ use gpui::{
 
 use crate::{
     objects::{Counting, Stands, holds_any, is_prefix, what_is_at},
-    search::by_folder,
     shared::Shared,
     tab::FilesTab,
     words,
-    work::Then,
+    work::{Then, did_all},
 };
 
 actions!(
@@ -581,69 +575,47 @@ impl FilesTab {
     }
 
     fn rename_now(&mut self, name: Name, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((request, names)) = self.renaming.as_ref().map(|r| r.request(&name)) else {
+        let Some(renaming) = &self.renaming else {
             return;
         };
-        self.start(request, Then::Renamed(names), window, cx);
+        let items = renaming.all().cloned().collect();
+        let (request, _) = renaming.request(&name);
+        self.start(request, Then::Renamed(items, name), window, cx);
     }
 
-    /// The engine is done with a new name.
+    /// The engine is done with a new name. The list has heard already what became of it.
     pub(crate) fn rename_over(
         &mut self,
-        names: Vec<(Name, Name)>,
+        items: &[Source],
+        name: &Name,
         outcome: &Outcome,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Nobody watches all the folders that results are in, and which of them have a new name isn't said.
+        if !did_all(outcome) && outcome.items > 0 && self.results.is_some() {
+            self.end_rename(window, cx);
+            return self.search_again(true, cx);
+        }
+        // After Esc another name may be edited by now.
+        let same = |renaming: &Renaming| {
+            renaming.busy
+                && items
+                    .first()
+                    .is_some_and(|item| item.at == renaming.item.at)
+        };
+        let Some(renaming) = self.renaming.as_ref().filter(|renaming| same(renaming)) else {
+            return;
+        };
         let taken = outcome
             .problems
             .iter()
             .any(|problem| problem.kind == ProblemKind::NameTaken);
-        if taken && let [(_, name)] = names.as_slice() {
-            let kind = self.renaming.as_ref().map_or(Kind::File, |r| r.kind);
-            let error = words::name_taken(&name.display(), kind);
+        if taken && items.len() == 1 {
+            let error = words::name_taken(&name.display(), renaming.kind);
             return self.name_error(error, window, cx);
         }
-        if outcome.problem_count == 0 && !outcome.cancelled {
-            self.show_new_names(&names, cx);
-        }
         self.renamed(window, cx);
-    }
-
-    /// Shows new names now, and not when the disk reports them.
-    fn show_new_names(&self, names: &[(Name, Name)], cx: &mut Context<Self>) {
-        let Some(renaming) = &self.renaming else {
-            return;
-        };
-        let entries = std::iter::once(&renaming.item)
-            .chain(&renaming.others)
-            .filter_map(|item| Some((item.at.parent()?, item.entry.as_ref()?)));
-        let changes = entries
-            .zip(names)
-            .filter(|((_, entry), (from, _))| entry.name == *from)
-            .map(|((folder, entry), (from, to))| {
-                let mut entry = entry.clone();
-                entry.name = to.clone();
-                let change = Change::Renamed {
-                    from: from.clone(),
-                    to: entry,
-                };
-                (folder, change)
-            });
-        let show = |tab: &Self, folder: &Location, changes: &Vec<Change>| {
-            for listing in tab.listings() {
-                listing.dir.apply_in(folder, changes.clone());
-            }
-        };
-        for (folder, changes) in by_folder(changes) {
-            for tab in Shared::tabs(cx) {
-                if tab == cx.entity() {
-                    show(self, &folder, &changes);
-                } else {
-                    show(tab.read(cx), &folder, &changes);
-                }
-            }
-        }
     }
 
     /// Takes the field away. After Tab it goes to the next row, and after Shift+Tab to the one before.

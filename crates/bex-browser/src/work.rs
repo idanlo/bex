@@ -60,8 +60,8 @@ pub(crate) enum Then {
     Edit,
     /// Selects what took the place of the items that are gone.
     AfterDelete(Arc<Snapshot>, Vec<Slot>),
-    /// The name that was typed is in use, or not.
-    Renamed(Vec<(Name, Name)>),
+    /// These items, as they were, got the name that was typed, or didn't.
+    Renamed(Vec<Source>, Name),
     /// Files that were cut are where they were pasted.
     Pasted(FilesOnClipboard),
     /// Opens the copy that was made of something in S3.
@@ -261,14 +261,32 @@ impl Work {
     }
 }
 
-/// Tells every open folder what changed in it, so that the result shows at once and not when the disk reports it.
-fn show_everywhere(job: &Job, outcome: &Outcome, then: &Then, cx: &mut App) {
-    let complete = !outcome.cancelled
+/// Whether a job did everything that was asked. Only then is it known without the disk what became of each item: of what
+/// was skipped, refused or stopped, an [`Outcome`] says only how much there was.
+pub(crate) fn did_all(outcome: &Outcome) -> bool {
+    !outcome.cancelled
         && outcome.problem_count == 0
         && outcome.skipped == 0
-        && outcome.going.is_empty();
-    if complete && matches!(then, Then::Renamed(_)) {
-        return; // the tab says it itself. Reading the folder again would move the row away
+        && outcome.going.is_empty()
+}
+
+/// Tells every open folder what changed in it, so that the result shows at once and not when the disk reports it.
+fn show_everywhere(job: &Job, outcome: &Outcome, then: &Then, cx: &mut App) {
+    let complete = did_all(outcome);
+    if complete
+        && let Then::Renamed(items, _) = then
+        && items.len() == outcome.results.len()
+    {
+        // Reading the folder again would move the row away.
+        let renamed = renamed(items, &outcome.results);
+        for tab in Shared::tabs(cx) {
+            for listing in tab.read(cx).listings() {
+                for (folder, changes) in &renamed {
+                    listing.dir.apply_in(folder, changes.clone());
+                }
+            }
+        }
+        return;
     }
     let gone = if complete {
         gone(job, then)
@@ -310,6 +328,16 @@ fn show_everywhere(job: &Job, outcome: &Outcome, then: &Then, cx: &mut App) {
             listing.dir.apply_in(folder, changes.clone());
         }
     }
+}
+
+/// The new names of items that all have one, by folder. They come from the engine: it takes another one than was typed
+/// where that is in use.
+fn renamed(items: &[Source], results: &[Location]) -> Vec<(Location, Vec<Change>)> {
+    by_folder(items.iter().zip(results).filter_map(|(item, now)| {
+        let mut to = item.entry.clone()?;
+        let from = std::mem::replace(&mut to.name, now.file_name()?);
+        Some((item.at.parent()?, Change::Renamed { from, to }))
+    }))
 }
 
 /// What a job that did everything took away, by folder.
@@ -487,11 +515,7 @@ impl FilesTab {
                 }
                 self.items_left(cx);
                 // Nobody watches all the folders that results are in.
-                let all = outcome.problem_count == 0
-                    && !outcome.cancelled
-                    && outcome.skipped == 0
-                    && outcome.going.is_empty();
-                if !all && self.results.is_some() {
+                if !did_all(outcome) && self.results.is_some() {
                     self.search_again(true, cx);
                 }
             }
@@ -500,7 +524,7 @@ impl FilesTab {
                     self.open_copy(file.clone(), how, cx);
                 }
             }
-            Then::Renamed(names) => self.rename_over(names, outcome, window, cx),
+            Then::Renamed(items, name) => self.rename_over(&items, &name, outcome, window, cx),
         }
         cx.emit(bex_workbench::TabEvent::Commands); // what can be undone is something else now
     }

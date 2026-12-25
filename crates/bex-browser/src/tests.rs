@@ -32,6 +32,7 @@ mod archives;
 mod objects;
 mod pins;
 mod places;
+mod renames;
 mod search;
 
 struct Fixture {
