@@ -155,7 +155,10 @@ Bex has two speeds, and every number has to say which of them it is about.
 | **Asked** | Any program asked once: `vmpal_tree`, `vmpal_act` without `"observe": "none"`, VMPal's own look at the window in front every few seconds, Narrator. It holds until that window closes, also when the program is long gone | Everything is drawn anew for each picture, and the tree is built with it: the main thread works 1.9 to 3 times as long (wheel 5.3 against 12.9 ms, a held arrow 6.1 against 13.5, on 2026-12-25) |
 
 - **Measure speed with `-NoA11y`**, and say "accessibility off" with the number. Because VMPal looks by itself, a Bex that
-  is in front for more than a few seconds is in the slow state without the switch, whatever you did or didn't call.
+  is in front is in the slow state after about two seconds without the switch, whatever you did or didn't call.
+- Some parts of Windows ask as well: the on-screen keyboard, Magnifier, Voice Access, and the touch keyboard's process
+  (`TabTip.exe`), which asks every new window for as long as it runs, also without a keyboard on the screen. The emoji
+  panel, clipboard history, Snap layouts and the search of Start did not (Windows 11 24H2, 2026-12-25).
 - To measure the slow state, start without the switch and call `vmpal_tree` once before the first key.
 - Compare two builds in the same state only. A build from before the switch (0.1.5 and older) ignores it. Then compare
   both in the slow state, or say that the older one was probably asked.
