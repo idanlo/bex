@@ -915,19 +915,24 @@ mod tests {
         let walk = walk(&backends, 2 << 20);
         let reading = walk.reading().unwrap();
         all(reading);
-        // On a busy PC one try can be over before anybody could ask.
-        let asked = (0..20).map(|_| {
+        // The longest that somebody waited, as a part of the time it took. A busy PC holds up everybody at times.
+        let waited = (0..20).map(|_| {
             thread::scope(|scope| {
-                let left = scope.spawn(|| reading.left().unwrap().known.len());
-                let mut asked = 0;
+                let left = scope.spawn(|| {
+                    let since = Instant::now();
+                    assert_eq!(reading.left().unwrap().known.len(), 1);
+                    since.elapsed()
+                });
+                let mut longest = Duration::ZERO;
                 while !left.is_finished() {
+                    let since = Instant::now();
                     walk.standing();
-                    asked += 1;
+                    longest = longest.max(since.elapsed());
                 }
-                assert_eq!(left.join().unwrap(), 1);
-                asked
+                longest.as_secs_f64() / left.join().unwrap().as_secs_f64()
             })
         });
-        assert!(asked.max().unwrap() > 1000);
+        let least = waited.fold(f64::MAX, f64::min);
+        assert!(least < 0.3, "{least}");
     }
 }
