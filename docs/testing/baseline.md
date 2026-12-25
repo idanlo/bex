@@ -61,6 +61,35 @@ still missed by a cold start. Two other ideas were measured in the same visits a
 the spread: reading `bex.exe` ahead with `PrefetchVirtualMemory`, alone or with all its libraries, and loading nine
 libraries (`winhttp`, `urlmon`, `crypt32`, ...) only when they are used.
 
+### With the preview pane open
+
+Since 0.1.4 the pane is open at the first start. All other numbers on this page were taken with it closed:
+`-Env "BEX_LAYOUT=no-preview"` gives that state. The whole app, commit `b28d913`, ARM64 release, lane 3, 25 December, a Mac
+with a load of 6 to 13. Open and closed took turns; a start on Home or in `C:\BexTest\names`, nothing selected:
+
+| | Pane open | Pane closed |
+| --- | --- | --- |
+| First frame on Home, median of 8 | 103 ms (90 to 181) | 96 ms (90 to 163) |
+| First frame in `names`, median of 24 | 150 ms (106 to 269) | 160 ms (102 to 438) |
+| Processor time in 60 s of idle, Home / `names` | 16 / 16 ms, one step of the counter | 0 / 16 ms |
+| Working set, Home / `names` | 63.6 / 64.1 MB | 62.9 / 63.8 MB |
+| Threads and processes of the previews | none | none |
+| Down held for 300 files of `many-100k`: the list changed, 95% of the steps within | 299 times, 36 ms | 300 times, 39 ms |
+| The same in 380 PDF, Office, picture, archive and code files, two runs open and one closed | 295 and 297 times, 47 and 38 ms | 301 times, 39 ms |
+| Processor time and working set for that | 4.9 and 4.5 s, 148 and 140 MB | 1.6 s, 73 MB |
+
+### With the card of the first start
+
+The card that offers Win+E is there at a start with an empty data folder. `run.ps1` and `measure.ps1` start without it
+(`BEX_LAYOUT=no-offer`), so all other numbers stay comparable; `-Offer` starts with it. Commit `dbb3b6d`, ARM64 release,
+lane 4, 25 December, a Mac with a load of 3 to 7. Card and mark took turns, a new process and data folder each time:
+
+| | With the card | With the mark `answered` |
+| --- | --- | --- |
+| First frame on Home, median of 16 | 110 ms (88 to 226) | 116 ms (77 to 423) |
+| From "GPUI ready" to the first frame, median | 39 ms | 42 ms |
+| Settings read until it is known who has Win+E, on a thread of its own | 0.2 to 0.6 ms | 0.1 to 0.6 ms, without asking Windows |
+
 ## Listing a folder
 
 `C:\BexTest\many-100k`, 100,000 files with mixed names, in natural order, through `DirEngine`, without a window. The folder

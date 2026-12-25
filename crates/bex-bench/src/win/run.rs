@@ -689,9 +689,9 @@ impl<'a> Bench<'a> {
             ),
             Fact::new(
                 "Settings",
-                "Bex with its default settings, a data folder of its own, tabs of last time not opened again, and its \
-                 timing log on (BEX_PERF=1). File Explorer as this person has it, with the test folders in the view that \
-                 is named here",
+                "Bex with its default settings but the preview pane closed, a data folder of its own, tabs of last \
+                 time not opened again, and its timing log on (BEX_PERF=1). File Explorer as this person has it, with the \
+                 test folders in the view that is named here",
             ),
         ]);
         self.report.conditions = facts;
@@ -1044,7 +1044,9 @@ impl<'a> Bench<'a> {
         Ok(open)
     }
 
-    /// Where the window opens, and no tabs from last time. Everything else is as Bex ships.
+    /// Where the window opens, no tabs from last time, and the preview pane closed, as in every run before 0.1.4 and as in
+    /// File Explorer. Bex ships with it open. The mark beside it keeps Bex from taking this for the file of an older one,
+    /// for which it would open the pane. Everything else is as Bex ships.
     fn write_bex_settings(&self, folder: &Path) -> io::Result<()> {
         fs::create_dir_all(folder)?;
         let scale = desktop::scale();
@@ -1055,7 +1057,12 @@ impl<'a> Bench<'a> {
             "x": part(x + left), "y": part(y + top), "width": part(w - wider), "height": part(h - higher),
             "maximized": false, "tabs": [], "active": 0,
         });
-        fs::write(folder.join("settings.json"), r#"{"reopen_tabs":false}"#)?;
+        let settings = serde_json::json!({
+            "reopen_tabs": false, "preview_pane": false, "preview_pane_opened_once": true,
+            // The card of the first start takes three rows of the list, and nobody answers it here.
+            "win_e_offer": "answered",
+        });
+        fs::write(folder.join("settings.json"), settings.to_string())?;
         fs::write(
             folder.join("state.json"),
             serde_json::json!({ "windows": [window] }).to_string(),

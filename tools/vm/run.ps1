@@ -1,7 +1,7 @@
 # Start a staged Bex build on this VM's desktop and print its process id.
 #
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -File Z:\bex\tools\vm\run.ps1 -Stage <stage>
-#       [-Exe bex.exe] [-Arguments "C:\BexTest\names"] [-Env "BEX_LOG=debug,X=Y"] [-KeepData] [-NoFocus]
+#       [-Exe bex.exe] [-Arguments "C:\BexTest\names"] [-Env "BEX_LOG=debug,X=Y"] [-KeepData] [-NoFocus] [-Offer]
 #
 # What it does:
 #   1. Stops any running copy of that exe.
@@ -12,6 +12,10 @@
 #   4. Launches through C:\dev\launch.ps1, which starts the process outside the exec call's process
 #      tree (so it survives the call), brings the window to the front, and prints "pid=... title=...".
 #
+# Without -Offer, Bex starts without the card that offers Win+E at the first start (BEX_LAYOUT=no-offer): it would be there
+# at every start with an empty data folder, and it takes three rows of the list. With no-offer Bex doesn't note an answer
+# either. An older build only writes a line to its log about the word that it doesn't know.
+#
 # The log is C:\dev\run\<stage>\data\logs\bex.log.
 param(
     [Parameter(Mandatory = $true)][string]$Stage,
@@ -19,7 +23,8 @@ param(
     [string]$Arguments = "",
     [string]$Env = "",
     [switch]$KeepData,
-    [switch]$NoFocus
+    [switch]$NoFocus,
+    [switch]$Offer
 )
 $ErrorActionPreference = "Stop"
 
@@ -44,7 +49,21 @@ if (-not $KeepData -and (Test-Path $data)) { Remove-Item $data -Recurse -Force }
 New-Item -ItemType Directory -Force $data | Out-Null
 
 $allEnv = @("BEX_DATA_DIR=$data")
-if ($Env) { $allEnv += ($Env -split ',') }
+# A value may have commas of its own: BEX_LAYOUT=side,no-preview. A part without a name belongs to the one before it.
+foreach ($part in ($Env -split ',' | Where-Object { $_ })) {
+    if ($part.Contains('=')) { $allEnv += $part } else { $allEnv[-1] += ",$part" }
+}
+if (-not $Offer) {
+    $layout = $allEnv | Where-Object { $_ -like 'BEX_LAYOUT=*' } | Select-Object -Last 1
+    $allEnv = @($allEnv | Where-Object { $_ -notlike 'BEX_LAYOUT=*' })
+    $allEnv += if ($layout) { "$layout,no-offer" } else { 'BEX_LAYOUT=no-offer' }
+}
+# launch.ps1 cuts its -Env at commas, but it also hands on the variables of this process, which stay whole.
+foreach ($pair in ($allEnv | Where-Object { $_.Contains(',') })) {
+    $name, $value = $pair -split '=', 2
+    Set-Item "Env:$name" $value
+}
+$allEnv = @($allEnv | Where-Object { -not $_.Contains(',') })
 
 $launch = @{ Env = $allEnv }
 if ($Arguments) { $launch.Arguments = $Arguments }

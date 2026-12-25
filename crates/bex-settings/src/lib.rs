@@ -40,7 +40,7 @@ pub use folders::{Column, FolderView, FolderViews, ViewMode};
 pub use place::Place;
 pub use settings::{
     Animation, NewTab, PreviewLimit, RowHeight, Settings, TabPosition, Theme, UnknownCertificate,
-    WindowBackground,
+    WinEOffer, WindowBackground,
 };
 pub use state::{RecentFile, State, TabState, WindowState};
-pub use store::{DataFolder, Document, Store};
+pub use store::{DataFolder, Document, Store, Unread};

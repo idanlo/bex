@@ -382,6 +382,23 @@ impl FilesTab {
         }
     }
 
+    /// See [`FilesTab::keep_focused_in_view`].
+    pub(crate) fn keep_focused_thing_in_view(&self, cx: &App) {
+        if self.page.focus.is_none() {
+            return;
+        }
+        let focus = self.page_focus(&self.things(cx));
+        let Some(line) = self.page.lines.get(focus) else {
+            return;
+        };
+        let scroll = &self.page.scroll;
+        let is_seen = (scroll.bounds_for_item(*line))
+            .is_some_and(|line| (line + scroll.offset()).intersects(&scroll.bounds()));
+        if is_seen {
+            scroll.scroll_to_item(*line);
+        }
+    }
+
     /// Finds a thing by the start of its name.
     pub(crate) fn type_on_page(&mut self, typed: &str, cx: &mut Context<Self>) {
         let all = self.things(cx);

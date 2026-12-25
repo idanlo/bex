@@ -11,7 +11,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use bex_core::error::{Error, ErrorKind, Result};
+use bex_core::{
+    error::{Error, ErrorKind, Result},
+    path::LocalPath,
+};
+
+use crate::DriveKind;
 
 /// From the first that may have to be made down to the one with the command.
 const KEYS: [&str; 5] = [
@@ -70,8 +75,114 @@ pub fn follow_move() -> Result<bool> {
     Key(registry()).follow_move(&this_exe()?, is_gone)
 }
 
-fn this_exe() -> Result<PathBuf> {
+/// Whether this `bex.exe` is somewhere from where Win+E can always start it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExePlace {
+    /// It is.
+    Good,
+    /// In a folder that Windows may empty. A zip that is opened in File Explorer or 7-Zip starts it from there.
+    Temporary,
+    /// On a share, by its path or by a letter: `\\files01\tools`, `tools (\\files01) (T:)`.
+    Network(String),
+    /// On a stick, a memory card or a disc: `USB Drive (E:)`.
+    Removable(String),
+    /// Windows starts nothing with a path this long by a key.
+    TooLong,
+}
+
+/// Finds that out. Touches no file and asks no server. Blocks, for microseconds; on a removable drive it reads the name of
+/// the drive.
+pub fn place() -> Result<ExePlace> {
+    let exe = this_exe()?;
+    Ok(match LocalPath::from_path(&exe) {
+        Some(exe) => place_of(&exe, &temporary_folders(), kind_and_name),
+        None => ExePlace::Good,
+    })
+}
+
+/// Where this `bex.exe` is.
+pub fn this_exe() -> Result<PathBuf> {
     Ok(std::env::current_exe()?)
+}
+
+/// Whether it is in the person's Downloads, where people tidy up. Blocks: the first question loads a part of the shell.
+pub fn is_in_downloads() -> bool {
+    #[cfg(windows)]
+    let places = crate::win::places::WindowsPlaces;
+    #[cfg(not(windows))]
+    let places = crate::fallback::StdPlaces;
+    let downloads = crate::Places::known_folder(&places, crate::KnownFolder::Downloads);
+    let exe = this_exe().ok().and_then(|exe| LocalPath::from_path(&exe));
+    matches!((exe, downloads), (Some(exe), Some(downloads)) if exe.is_inside(&downloads))
+}
+
+/// Whether the policy "Turn off Windows Key hotkeys" is on, for the person or for the PC. Win+E does nothing there. Blocks,
+/// for microseconds.
+pub fn keys_are_off() -> bool {
+    #[cfg(windows)]
+    return crate::win::registry::policy(
+        r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer",
+        "NoWinKeys",
+    );
+    #[cfg(not(windows))]
+    false
+}
+
+/// The folders for things that need not stay. Each variable can be missing, and `%TEMP%` can be the short form of a name.
+fn temporary_folders() -> Vec<LocalPath> {
+    let variable = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let below = |name: &str, folder: &str| variable(name).map(|path| path.join(folder));
+    [
+        variable("TEMP"),
+        variable("TMP"),
+        below("LOCALAPPDATA", "Temp"),
+        below("SystemRoot", "Temp"),
+        below("SystemRoot", "SystemTemp"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|path| LocalPath::from_path(&path))
+    // `TEMP=C:\` would make everything temporary.
+    .filter(|path| !path.is_root())
+    .collect()
+}
+
+#[cfg(windows)]
+fn kind_and_name(root: &LocalPath) -> (DriveKind, String) {
+    use crate::{Places as _, win::places};
+    let kind = places::drive_kind(root);
+    if root.is_unc() {
+        return (kind, root.to_string());
+    }
+    let info = matches!(kind, DriveKind::Removable | DriveKind::Optical)
+        .then(|| places::WindowsPlaces.volume_info(root).ok())
+        .flatten();
+    (
+        kind,
+        places::drive(root.clone(), true).display_name(info.as_ref()),
+    )
+}
+
+#[cfg(not(windows))]
+fn kind_and_name(root: &LocalPath) -> (DriveKind, String) {
+    (DriveKind::Fixed, root.to_string())
+}
+
+/// The first that applies: a temporary folder on a stick is most of all temporary.
+fn place_of(
+    exe: &LocalPath,
+    temporary: &[LocalPath],
+    kind_and_name: impl Fn(&LocalPath) -> (DriveKind, String),
+) -> ExePlace {
+    if temporary.iter().any(|folder| exe.is_inside(folder)) {
+        return ExePlace::Temporary;
+    }
+    match kind_and_name(&exe.root()) {
+        (DriveKind::Network, name) => ExePlace::Network(name),
+        (DriveKind::Removable | DriveKind::Optical, name) => ExePlace::Removable(name),
+        _ if exe.utf16_len() > LONGEST => ExePlace::TooLong,
+        _ => ExePlace::Good,
+    }
 }
 
 /// Whether the file is certainly not there any more.
@@ -151,7 +262,12 @@ impl<R: Registry> Key<R> {
             return Ok(Opens::FileExplorer);
         }
         let command = self.0.text(COMMAND, "")?.unwrap_or_else(|| Text::plain(""));
-        Ok(Opens::Other(program_name(&command.text)))
+        let program = program(&command.text);
+        // Somebody wrote it by hand, or a script of the company did.
+        if is_same(Path::new(program), this) {
+            return Ok(Opens::ThisBex);
+        }
+        Ok(Opens::Other(file_name(program).into()))
     }
 
     fn turn_on(&self, this: &Path) -> Result<()> {
@@ -233,10 +349,14 @@ fn command_line(exe: &Path) -> Result<String> {
     Ok(format!("\"{exe}\""))
 }
 
-/// The file name of the program that a command line starts.
-fn program_name(command: &str) -> String {
+fn file_name(program: &str) -> &str {
+    program.rsplit(['\\', '/']).next().unwrap_or(program)
+}
+
+/// The program that a command line starts.
+fn program(command: &str) -> &str {
     let command = command.trim();
-    let program = match command.strip_prefix('"') {
+    match command.strip_prefix('"') {
         Some(rest) => rest.split('"').next().unwrap_or(rest),
         None => {
             // Without quotes a space may be part of the path, or end it.
@@ -244,8 +364,7 @@ fn program_name(command: &str) -> String {
             let end = end.or_else(|| command.find(' '));
             end.and_then(|end| command.get(..end)).unwrap_or(command)
         }
-    };
-    program.rsplit(['\\', '/']).next().unwrap_or(program).into()
+    }
 }
 
 /// A registry in memory, for tests and where there is none.
@@ -500,6 +619,36 @@ mod tests {
     }
 
     #[test]
+    fn where_it_can_stay() {
+        let place = |exe: &str, kind, name: &str| {
+            let temporary = [LocalPath::parse(r"C:\Users\sam\AppData\Local\Temp").unwrap()];
+            place_of(&LocalPath::parse(exe).unwrap(), &temporary, |_| {
+                (kind, name.into())
+            })
+        };
+        use DriveKind::*;
+        assert_eq!(place(A, Fixed, ""), ExePlace::Good);
+        assert_eq!(place(A, Unknown, ""), ExePlace::Good);
+        let zip = r"c:\users\sam\appdata\local\temp\7zO1\bex.exe";
+        assert_eq!(place(zip, Removable, "E"), ExePlace::Temporary);
+        let beside = r"C:\Users\sam\AppData\Local\Temporary\bex.exe";
+        assert_eq!(place(beside, Fixed, ""), ExePlace::Good);
+        let share = r"\\files01\tools";
+        assert_eq!(
+            place(r"\\files01\tools\bex\bex.exe", Network, share),
+            ExePlace::Network(share.into())
+        );
+        for kind in [Removable, Optical] {
+            let on = place(r"E:\bex.exe", kind, "USB Drive (E:)");
+            assert_eq!(on, ExePlace::Removable("USB Drive (E:)".into()));
+        }
+        for (letters, is) in [(248, ExePlace::Good), (249, ExePlace::TooLong)] {
+            let long = format!(r"C:\{}\bex.exe", "l".repeat(letters));
+            assert_eq!(place(&long, Fixed, ""), is, "{}", long.len());
+        }
+    }
+
+    #[test]
     fn any_path_that_windows_starts() {
         for exe in [r"C:\100%Lab\%TEMP%\bex.exe", r"\\files01\כלים\a b\bex.exe"] {
             let registry = &Memory::new();
@@ -513,6 +662,25 @@ mod tests {
         let refused = Key(registry).turn_on(Path::new(&exe)).unwrap_err();
         assert_eq!(refused.kind(), ErrorKind::TooLong);
         assert_eq!(registry.dump(), before);
+    }
+
+    /// Only the two values that Windows needs, as a script of the company writes them.
+    #[test]
+    fn a_key_written_by_hand_counts() {
+        for command in [A.to_owned(), format!("\"{A}\""), A.to_uppercase()] {
+            let registry = &Memory::new();
+            registry.make_key(COMMAND).unwrap();
+            let write = |name, text: &str| registry.set_text(COMMAND, name, &Text::plain(text));
+            write("", &command).unwrap();
+            write(DELEGATE, "").unwrap();
+            assert_eq!(opens(registry, A), Opens::ThisBex, "{command}");
+            assert_eq!(
+                opens(registry, B),
+                Opens::Other(file_name(&command.replace('"', "")).into())
+            );
+            Key(registry).turn_off(Path::new(A)).unwrap();
+            assert_eq!(opens(registry, A), Opens::FileExplorer);
+        }
     }
 
     #[test]
@@ -529,7 +697,7 @@ mod tests {
             ("\"", ""),
             ("", ""),
         ] {
-            assert_eq!(program_name(command), name, "{command}");
+            assert_eq!(file_name(program(command)), name, "{command}");
         }
     }
 }

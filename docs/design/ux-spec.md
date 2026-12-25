@@ -20,6 +20,7 @@ From top to bottom: tab strip with caption buttons, navigation row (Back, Forwar
 - Each tab keeps its own location, history, selection, scroll position, sort, view, search text and terminal session. Switching tabs restores all of it, and keyboard focus too.
 - Pane widths, preview on or off, row height and tab position are the same in every tab and window, and remembered.
 - View, sort, grouping and column widths are remembered per folder. A folder without its own settings uses the default: Details, by name. Downloads starts grouped and sorted by date modified, newest first.
+- At the first start a card at the bottom of the content offers to open Bex with Win+E: see [section 18](#the-card-at-the-first-start). It stands in nobody's way and has the keyboard only when somebody goes there.
 - A window opens where the last one closed, with the same size and maximized state. If that screen is gone, it opens centered on the main one.
 - The window title, seen in the taskbar and Alt+Tab, is the tab title followed by " - Bex".
 
@@ -68,7 +69,8 @@ These are targets for the build, not measurements.
 | Ctrl+9 | The last tab, as in browsers. Explorer goes to the ninth | Bex |
 | Ctrl+Shift+, | Moves tabs to the side, or back to the top | Bex |
 | Ctrl+Shift+Left, Right with focus on a tab | Moves that tab. Up and Down when tabs are on the side | Bex |
-| F6, Shift+F6 | Next and previous pane: list, preview, tab strip, address bar, command bar, navigation pane | MS |
+| Alt+E | "Open Bex with Win+E", only while the [card of the first start](#the-card-at-the-first-start) offers it | Bex |
+| F6, Shift+F6 | Next and previous pane: list, preview, the card of the first start while it is there, tab strip, address bar, command bar, navigation pane | MS |
 | Tab, Shift+Tab | Next and previous stop. Each bar, pane and header is one stop, and arrows move inside it | Known |
 | Ctrl+Shift+E | Expands the navigation pane to the current folder | MS |
 | Ctrl+Shift+P | Command palette | Bex |
@@ -144,7 +146,7 @@ Esc does the first of these that applies, and only that one:
 7. Stops a folder that is still loading or a search that is still running
 8. Cancels a cut, so the icons return to normal
 
-It never clears the selection, cancels a file operation or closes a tab.
+It never clears the selection, cancels a file operation or closes a tab. In the card of the first start it only goes back to the list.
 
 ### Type-ahead
 
@@ -443,6 +445,8 @@ Tooltips on icon-only buttons give name and shortcut: "Rename (F2)". Buttons wit
 
 Shows the focused item when one is selected. Terminal, Storage and Settings tabs have no preview pane beside them, also when it is switched on. In Storage, Alt+P opens Quick Look for the selected tile, as in a narrow window.
 
+The pane is open until the person closes it (Alt+P, the Preview button, Settings), and then stays closed over every start. Before 0.1.4 it was closed at first: the first start of a newer Bex on the settings of an older one opens it, once.
+
 | Selection | Shows |
 | --- | --- |
 | Nothing | "Select a file to preview it." |
@@ -567,10 +571,12 @@ Files without a conflict are copied first. Then one dialog asks about the rest.
 - One row per file: name, what is being copied, what is already there, with the newer date in semibold and "newer" or "older" in words. Where both are equal, "same size and date" stands instead of the size of the one that is there. The choice is "Replace", "Skip" or "Keep both".
 - Starting choices: Replace if the new one is newer, Skip if it is older or has the same size and date. The content isn't compared, and nothing says that it is the same.
 - "Apply to all": Replace · Skip · Keep both · Replace older files.
+- A file that has changed since it was listed here is never replaced by that answer, "Apply to all" included. The dialog comes once more with only those files, as they are now, and with new starting choices. Skip and Keep both touch nothing that is there, so they are not asked again.
 - "Continue" is the main button. "Decide later" and Esc leave the copy waiting in the flyout. "Cancel copy" stops and keeps what was copied.
 - Keep both gives the new file a number: `report (2).pdf`.
 - Folders with the same name merge without asking.
 - Pasting into the same folder never asks. It makes `report - Copy.pdf`.
+- Cutting and pasting into the same folder by another path (a letter made with `subst`, a mapped drive, a link) moves nothing and says "“report.pdf” is in that folder already."
 
 ### Deleting
 
@@ -652,7 +658,7 @@ Files extracted from an archive that came from the internet keep that mark.
 
 | Field | Rules |
 | --- | --- |
-| Name | Filled with the bucket's name, or the server's, until edited. Left empty, it fills again. Must be unique |
+| Name | Filled with the bucket's name, or the server's, until edited. If another location has that name, a number is added: "s3.company.local (2)". Left empty, it fills again. Must be unique |
 | Endpoint | Has to be filled in: Bex goes to no server that nobody typed, not even to Amazon's. Hint: "For example https://s3.company.local:9000". `https://` is added when missing |
 | Region | `us-east-1`. If a test finds another one, that takes its place |
 | Bucket | May be empty, which lists every bucket the account can see |
@@ -715,7 +721,10 @@ Files extracted from an archive that came from the internet keep that mark.
 | Answers without encryption (dialog only) | While a location is added: "s3.dc1.example.internal:9000 doesn't use encryption, so the endpoint has to start with http://. Then everybody on the network in between can read and change what you transfer." | Use http:// |
 | Answers without encryption, and shouldn't (in the pane only where Bex knows that it did) | "s3.dc1.example.internal:9000 answers without encryption now. It used encryption before. Somebody may be between this PC and the server. Ask IT." If nobody knows that it did, the first two sentences are "… answers without encryption, but this location is set to use it." or "… but the location Reports is set to use it." | |
 | Certificate file is none | "There's no certificate in notes.txt. Choose a .pem, .crt or .cer file." | Edit location |
+| No saved location | "Bex has no saved S3 location for this place. Add it in the navigation pane." If the saved locations could not be read, the two sentences below instead | |
 | Slow down | Retried with growing pauses. After 30 seconds: "S3 is busy. Still trying…" | Stop |
+
+**The saved locations can't be read.** When nothing in `connections.json` makes sense, Bex starts without locations and says so where they were: the first row below S3 in the navigation pane is "Locations couldn't be read", with a warning sign. Its tooltip, and the page of a tab from last time, say "The saved S3 locations couldn't be read. Their file is damaged. Bex has kept it as C:\Users\dana\AppData\Local\Bex\connections.corrupt.json. Add the locations again." The row opens a dialog that says the same, and is gone after that and at the next start. If the file could not be opened or moved, Bex doesn't write over it: "… Bex can't read C:\Users\dana\AppData\Local\Bex\connections.json, and doesn't write over it: a location that you add now is gone when Bex ends. Start Bex again to try once more."
 
 ### Certificates
 
@@ -723,7 +732,7 @@ A server is trusted when Windows accepts its certificate. When Windows refuses i
 
 **An S3 location works with its endpoint and keys alone.** What Bex does then, without anybody's help, for a server of the location's own endpoint:
 
-1. *Only the issuer's certificate is missing*, and the server's own certificate names an `http://` address for it: Bex asks there, once for each certificate and start of Bex, at most three times for one address of a server, for five seconds at most. "Checking the server's certificate…" is above the list while that lasts. If Windows accepts the server then, that is all, and nobody is told.
+1. *Only the issuer's certificate is missing*, and the server's own certificate names an `http://` address for it: Bex asks there, once for each certificate and start of Bex, at most three times for one address of a server, for five seconds at most. "Checking the server's certificate…" is above the list while that lasts. Whoever leaves the place meanwhile has been refused nothing, so its row has no label. If Windows accepts the server then, that is all, and nobody is told.
 2. *Windows still refuses it, and nothing is known about this address:* Bex remembers exactly this certificate, connects, and says so once, in a line above the list and beside the result of "Test connection". Only the server that proves in the handshake that it has the key of that certificate is remembered.
    - "Windows doesn't know the certificate of nas: the server made its certificate itself. Bex has remembered this certificate and will stop if it ever changes." With "Show certificate…", "Don't trust it" and a cross ("Close"). Closed, the line doesn't come back for that certificate; until then it does, also after a restart.
    - The reasons, joined with commas and "and": "the server made its certificate itself" · "this PC doesn't know whoever issued it" · "a certificate above it is missing" · "it is made for another name" · "it is out of date" · "it isn't valid yet by the clock of this PC" · "it isn't made for servers" · "Windows has something else against it" · "Windows refuses it". When the server sends its issuer's certificate, the end is "… will stop if it ever changes to one that isn't from the same authority."
@@ -735,7 +744,7 @@ Never without a person, whatever the settings say: a server whose certificate Wi
 
 "The same address" is the server, with all its names in front: with virtual-host addresses `reports.nas:9000` belongs to `nas:9000`. A bucket's address that shows another certificate than the one that is known for its server is refused like a changed one. What Windows accepted is written down from the first "Test connection" on. Two copies of Bex on one data folder know what the other one has remembered, and neither overwrites it. An entry of `connections.json` that can't be read any more counts as a reason to ask, never as "nothing is known". A location with a certificate file remembers nothing: its own file, the `ca_bundle` of the profile it signs in with, or, only for a location that signs in with what the environment has, the one that `AWS_CA_BUNDLE` names. With another sign-in, such as an access key, Bex doesn't look at that variable.
 
-Two settings (section 18) decide about it. "Ask me first" brings the page "Untrusted certificate" with "Show certificate…". With "Refuse", nothing that was trusted counts, also not by a person, until the setting is changed back; the page then ends with "Ask IT to let Windows trust it. In Settings, Bex is set to refuse certificates that Windows doesn't know.", and in front of the certificate there is no trust button.
+Two settings (section 18) decide about it. "Ask me first" brings the page "Untrusted certificate" with "Show certificate…". With "Refuse", nothing that was trusted counts, also not by a person, until the setting is changed back. That is so at the moment it is chosen: connections that rest on such a certificate end, and the tabs of these locations read again. What was listed goes from the screen; the page then ends with "Ask IT to let Windows trust it. In Settings, Bex is set to refuse certificates that Windows doesn't know.", and in front of the certificate there is no trust button.
 
 What a person can do. Two things can be done about it, both for one saved location only. The same dialog offers both.
 
@@ -761,12 +770,12 @@ What a person can do. Two things can be done about it, both for one saved locati
 - "Issued through" is the way up from the server's certificate, one line each, with where it came from: "“nas.example.internal”: sent by the server", "“Example Issuing CA”: missing on this PC". Also "found in Windows", "from the chosen file" and "fetched from pki.example.internal on 24 December 2026". It isn't there when the way has only one step. What IT has to install is in the last line. The names are cleaned and quoted like the others.
 - "Show certificate…" in the line about a remembered certificate opens the same dialog about that one, with "Close" and "Don't trust it". Its meaning is: "Bex has remembered this certificate for this location. Nobody has checked it: ask IT for the SHA-256 fingerprint and compare the two. If they differ, somebody between this PC and the server can read and change everything you transfer."
 - With "Refuse", the buttons in front of a refused certificate are "Close" and "Choose file…", and its meaning is "In Settings, Bex is set to refuse certificates that Windows doesn't know, so it can't be trusted here."
-- "Copy details", below what trusting means, puts all that is known about the refusal on the clipboard as plain text, for whoever can explain it: Bex's version and the SHA-256 of its program, Windows' version, edition and build, the address, which versions and ciphers this PC offered and what the server chose or answered, every certificate the server sent (subject, issuer, dates, signature, key, SHA-256, and the addresses in it), where each issuer was found, what was fetched, from where and when, with which structure Windows was asked for encryption, every flag and number of Windows' judgement by name, the sentence Bex showed, and what was decided in this location: what Bex fetched by itself and from where, or why it couldn't, and which certificates were remembered, when, why and by whom. For a certificate that was accepted before Bex was started, and whose server wasn't asked since, it begins with "This certificate was accepted before Bex was started, and the server hasn't been asked again since. What Windows said then is at the end.", and has the certificate and the decisions. Never an access key, a secret, or anything of a bucket. The button then says "Details copied". On the page of a connection without encryption, and beside the result in the location's dialog, the same button copies what there is, and a message says "Copied the details".
+- "Copy details", below what trusting means, puts all that is known about the refusal on the clipboard as plain text, for whoever can explain it: Bex's version and the SHA-256 of its program, Windows' version, edition and build (a Windows Server is called that: "Windows Server 2022 build 20348"), the address, which versions and ciphers this PC offered and what the server chose or answered, every certificate the server sent (subject, issuer, dates, signature, key, SHA-256, and the addresses in it), where each issuer was found, what was fetched, from where and when, with which structure Windows was asked for encryption, every flag and number of Windows' judgement by name, the sentence Bex showed, and what was decided in this location: what Bex fetched by itself and from where, or why it couldn't, and which certificates were remembered, when, why and by whom. For a certificate that was accepted before Bex was started, and whose server wasn't asked since, it begins with "This certificate was accepted before Bex was started, and the server hasn't been asked again since. What Windows said then is at the end.", and has the certificate and the decisions. Never an access key, a secret, or anything of a bucket. The button then says "Details copied". On the page of a connection without encryption, and beside the result in the location's dialog, the same button copies what there is, and a message says "Copied the details".
 - The trust button is only there, in front of the certificate, and not beside the error. What is trusted is the certificate on the screen: Bex doesn't connect again to fetch it.
 - If it is another one than before, the dialog begins with the sentences of the error in red, and "Cancel" is the accent button. "Trusted before" shows the SHA-256 of the one that was trusted, until when it is valid, and when it was trusted, or "remembered by Bex on". The old one stays trusted until it is forgotten, because a server of several machines may show several.
 - To say so, Bex remembers which certificates Windows accepted at the addresses of saved locations: the last 8 of each, in `connections.json` as `vouched`. They trust nothing. When a location is removed, those of its server go if no other location uses it.
 - Windows' reasons: "The server made it itself (self-signed), so nobody else vouches for it." · "This PC doesn't trust whoever issued it." · "A certificate above it is missing on this PC, and the server doesn't send it." · "It is for another name, not for 10.20.0.15." · "It expired on 1 March 2026." · "It isn't valid before 1 March 2026. Check the clock of this PC." · "Whoever issued it has withdrawn it. Somebody may have stolen its key." · "Windows is set to distrust it." · "Its signature is wrong: somebody may have changed it." · "It isn't made for servers." · "Windows refuses it." The first one ends with Windows' number for it: "(0x800B0109)".
-- What a location trusts is listed in its dialog and in the properties of its start and of its buckets, as "Trusted certificate": "s3.dc1.example.internal: 01:23:45:67:89:AB:CD:EF…, valid until 1 March 2027", with "Forget", whose tooltip is "This location stops until somebody trusts a certificate again." The rest is in the tooltip of the certificate. The properties are in the menu of a location in the navigation pane too, and open with the keyboard on "Calculate size", so that Enter forgets nothing. In the dialog, forgetting and trusting count when it is saved, and a dialog in which only "Forget" was pressed is saved without a test. In properties, at once. "At once" is for a copy that is running too: connections that rest on a certificate that was forgotten end. Below one that Bex remembered by itself is when and why: "Remembered by Bex on 24 December 2026: the server made its certificate itself", or "…: a new one from the same authority".
+- What a location trusts is listed in its dialog and in the properties of its start and of its buckets, as "Trusted certificate": "s3.dc1.example.internal: 01:23:45:67:89:AB:CD:EF…, valid until 1 March 2027", with "Forget", whose tooltip is "This location stops until somebody trusts a certificate again." The rest is in the tooltip of the certificate. The properties are in the menu of a location in the navigation pane too, and open with the keyboard on "Calculate size", so that Enter forgets nothing. The button goes when it is pressed, and the keyboard is then on what is counted, so Esc still closes them. In the dialog, forgetting and trusting count when it is saved, and a dialog in which only "Forget" was pressed is saved without a test, whatever the sign-in. In properties, at once. "At once" is for a copy that is running too: connections that rest on a certificate that was forgotten end. Below one that Bex remembered by itself is when and why: "Remembered by Bex on 24 December 2026: the server made its certificate itself", or "…: a new one from the same authority".
 - What was fetched is listed below that, as "Fetched certificate": "“Example Issuing CA”", with "Fetched by Bex from pki.example.internal on 24 December 2026" on a second line and a "Forget" of its own. The tooltip has the whole address and the SHA-256. 16 are kept, and the oldest goes first.
 - With virtual-host addresses each bucket is a host of its own: what is trusted is listed for each, and compared with what is known about the whole server.
 - Nothing turns the check off: a certificate that Bex remembers is one certificate, for one address of one location. `bex-cli` remembers and fetches nothing by itself. It refuses, says what the certificate is, and `s3 add --accept` trusts it; what a location in Bex trusts counts there too. What was trusted and forgotten is in the log, with address, fingerprint and Windows' reason.
@@ -852,8 +861,8 @@ A tab, opened with "Settings" in See more or the palette. Every change applies a
 | Startup | Open new tabs to | Home · This PC · A folder… · Same as current tab | |
 | | Reopen tabs from last time | On | |
 | | Open folders from other apps in Bex | Off | "File Explorer stays available in Start." |
-| | Open Bex with Win+E | Off | Off: "Also the File Explorer button on the taskbar. On a company PC, ask IT first: security software may report it." On: "Also the File Explorer button on the taskbar, not the one in Start. Turn this off before you delete bex.exe." |
-| Preview | Preview pane | Off | |
+| | Open Bex with Win+E | Off | Off: "Also the File Explorer button on the taskbar. On a company PC, ask IT first: security software may report it." On: "Also the File Explorer button on the taskbar, not the one in Start. Turn this off before you delete bex.exe." Offered once by [the card at the first start](#the-card-at-the-first-start) |
+| Preview | Preview pane | On | |
 | | Largest file to preview | 100 MB · 20 MB · 1 GB · No limit | |
 | | Preview Office files | On | |
 | S3 locations | A certificate Windows doesn't know | Remember it the first time, and stop if it changes · Ask me first · Refuse | For the one that is chosen: "Bex connects and tells you once. Nobody has checked that certificate, but a different one later is refused, unless the same authority renewed it." · "Bex connects to a new server after you have looked at its certificate and trusted it. What it remembered before still counts." · "Bex connects only if Windows accepts the certificate, or a file you chose for the location does. What was trusted before doesn't count." |
@@ -871,13 +880,98 @@ A box with choices is as wide as its longest one, and at least 176. If that leav
 
 "Window background" is about the strip with the tabs. "Automatic" is Mica where Windows is known to draw it, and a plain colour everywhere else: before Windows 11 22H2, on Windows Server, in a Remote Desktop session, with a contrast theme, without transparency effects and with battery saver (a PC that is plugged in may not tell Bex about energy saver; Windows then draws a plain colour of its own). Bex follows a change of any of these while it runs. "Solid" is the plain colour everywhere, for a PC that says it draws Mica and doesn't. The window is never see-through.
 
-**Open Bex with Win+E.** Windows keeps this setting, for this person only; Bex reads it each time the page comes to the front, so the switch always shows whether Win+E opens this `bex.exe`. It applies at once, in both directions.
+**Open Bex with Win+E.** Windows keeps this setting, for this person only; Bex reads it each time the page comes to the front, so the switch always shows whether Win+E opens this `bex.exe`. It applies at once, in both directions. New people hear of it from [the card at the first start](#the-card-at-the-first-start).
 
 - Each press opens a new window with one tab at "Open new tabs to", in front and with the keyboard, on the desktop the person looks at. Windows that are open or minimized stay as they are. Presses that come before the window of the last press can be seen open no further ones. When Bex isn't running, a press starts it as usual, with the tabs from last time.
 - The key also decides what the File Explorer button on the taskbar and `explorer` in the Run box open. File Explorer stays in Start, under Win+X, and in Bex as "Open in File Explorer" (See more and the palette): the folder of the tab, or This PC where there is no folder. Folders that other apps open are not changed.
 - When something else has the key, the explanation says so before anything is changed: "Win+E opens Files.App.Launcher.exe now. Turning this on replaces that, and turning it off puts it back." or "Win+E opens another copy of Bex now: D:\Tools\bex.exe. Turn this on to open this one instead."
 - When `bex.exe` was moved or renamed, the next start puts the new path in. While the old file still exists it is another copy, and keeps the key.
 - When Windows refuses, the switch stays off and the explanation says why: "Windows doesn't let Bex change this. It may be locked by your company." or "Windows can't open bex.exe with Win+E from a path this long. Move it to a folder with a shorter one."
+
+### The card at the first start
+
+Nobody looks for a switch they have never heard of. So Bex offers "Open Bex with Win+E" once, on a card at the lower edge of the window. It is no dialog, no wizard and no tour: the list works from the first frame on, and whoever ignores the card loses nothing. Picture: [`first-start`](mockups/first-start.light.png).
+
+**Where.** Along the bottom of the content, across list and preview pane, above the status bar, in every tab that has a place for the preview pane (Home, This PC, folders, archives, S3). Terminal, Storage and Settings tabs don't have it, and it is there again when the person comes back from one. It belongs to the window and not to Home, because many people start with the tabs from last time and never see Home. It is at the bottom because then no row moves, neither when the card comes nor when it goes: the list only gets shorter or longer at its end.
+
+**When.** Decided once each time Bex itself starts, before its first window. The card shows when all of this is true:
+
+| | |
+| --- | --- |
+| It was not answered yet | The mark below. It is missing on an empty data folder, and in the settings of every Bex before the card, so both kinds of people see it |
+| Win+E doesn't open this `bex.exe` | If it does, the mark becomes `answered` without a card. That is also so when somebody else wrote the command, a script of the company for one |
+| Bex was started without a folder or file | With one, somebody or some program wanted that place. The card waits for the next start without one. A start by Win+E never has the card, because Win+E then opens this `bex.exe` |
+| Bex didn't crash last time | The line "Bex closed unexpectedly." comes first, and the card waits for the next start |
+| Windows' policy "Turn off Windows Key hotkeys" is off | `NoWinKeys` = 1 under `Software\Microsoft\Windows\CurrentVersion\Policies\Explorer`, for the person or the PC. Win+E does nothing there |
+| Windows answered who has the key | If the registry can't be read there is no card, and the next start asks again |
+
+- Only one window has it: the one that is in front at that start. Windows opened later, by Ctrl+N or by starting `bex.exe` again, don't.
+- All of it is read on the thread that reads the settings: the registry, the path of `bex.exe`, and `GetDriveTypeW` for its drive. No file is touched and no server is asked. The first frame doesn't wait for it: what isn't known by then comes as a late card.
+- One case is always late. When another copy of Bex has the key, that copy may be gone, and the start is about to put this one in its place (see above). So Bex looks again after that, and shows the card only if another copy still has the key.
+- A late card waits while a mouse button is down, or a menu, a dialog, Quick Look or a text field has the keyboard. The focused item, if it was in view, stays in view.
+- The card is not drawn while it would leave less than 200 px for the list with its header. In the smallest window, 640 x 400, there is no card. It comes when the window has grown, and that is no answer.
+
+**How it is remembered.** One value in `settings.json`, `win_e_offer`. Missing means `not-yet`.
+
+| Value | Written when | Then |
+| --- | --- | --- |
+| `not-yet` | | The card shows at each start until there is an answer. Closing the window is no answer |
+| `bad-place` | "Not now" on a card that says that `bex.exe` is in the wrong place | No card while `bex.exe` runs from such a place. One as soon as it runs from a good one, since that is what the card asked for |
+| `answered` | "Open Bex with Win+E" was pressed and worked; "Not now" or "Close" on any other card; the switch in Settings was used, either way; Win+E opens this `bex.exe` at a start | Never again, in no version. "Undo" doesn't change it |
+
+It is written when it happens, not when Bex closes. An older Bex that writes `settings.json` again leaves out what it doesn't know, so `answered` is also in `state.json`, as `offer.wine` in the list `closed_sections`, which every version keeps. Either one counts. A change of the switch in Settings takes the card away at once.
+
+**What it says.** A first line, a second text, and one or two buttons. The first case that applies counts.
+
+| Case | First line | Second text | Buttons |
+| --- | --- | --- | --- |
+| `bex.exe` is in a temporary folder: under `%TEMP%` or `Temp` of Windows. A zip opened in File Explorer or 7-Zip starts it from there | "Win+E can open Bex once bex.exe has a place to stay." | "It runs from a temporary folder now, as it does when it is started inside a zip, and Windows may empty that. Copy bex.exe to a folder on this PC and start it there: Bex then asks again." | "Show bex.exe" · "Not now" |
+| It is on a network share, by `\\server` or by a drive letter | "Win+E can open Bex once bex.exe is on this PC." | "It runs from \\files01\tools now. From there Win+E would be slow, and do nothing while the network is away. Copy bex.exe to a folder on this PC and start it there: Bex then asks again." | "Show bex.exe" · "Not now" |
+| It is on a removable drive or a disc | "Win+E can open Bex once bex.exe is on this PC." | "It runs from USB Drive (E:) now. Win+E would do nothing while that drive is away. Copy bex.exe to a folder on this PC and start it there: Bex then asks again." | "Show bex.exe" · "Not now" |
+| Its path has 260 characters or more | "Win+E can open Bex once bex.exe has a shorter path." | "Windows can't start it with Win+E from a path this long. Move bex.exe to a folder with a shorter one and start it there: Bex then asks again." | "Show bex.exe" · "Not now" |
+| Another program has the key | "Win+E opens Files.App.Launcher.exe now. It can open Bex instead." Without a name: "Win+E opens another program now. It can open Bex instead." | As when File Explorer has it | "Open Bex with Win+E" · "Not now" |
+| Another copy of Bex has it | "Win+E opens another copy of Bex now. It can open this one instead." | "The other one is D:\Tools\bex.exe. This changes Windows for you only." | "Open Bex with Win+E" · "Not now" |
+| File Explorer has it | "Win+E can open Bex instead of File Explorer." | "It changes Windows for you only. The taskbar's File Explorer button opens Bex too, the one in Start doesn't. On a company PC, ask IT first: security software may report it." | "Open Bex with Win+E" · "Not now" |
+| **After the yes** | "Win+E opens Bex now." | "So does the File Explorer button on the taskbar. Undo this here, or later in Settings, Startup. Turn it off there before you delete bex.exe." | "Undo" · "Close" |
+| The same, and another program had the key | "Win+E opens Bex now." | "So does the File Explorer button on the taskbar. Undo puts Files.App.Launcher.exe back, here or later in Settings, Startup. Turn it off there before you delete bex.exe." | "Undo" · "Close" |
+| The same, and `bex.exe` is in Downloads | "Win+E opens Bex now." | The last sentence is: "Turn it off there before you delete bex.exe, which is in Downloads now." | "Undo" · "Close" |
+| Windows refuses the yes | "Win+E still opens File Explorer." or the name of the program that has it, or "another copy of Bex" | "Windows doesn't let Bex change this. It may be locked by your company." | "Close" |
+| Anything else goes wrong with the yes | As above | "Windows couldn't change this." then the system's text | "Try again" · "Close" |
+| "Undo" goes wrong | "Win+E still opens Bex." | One of the two texts above | "Try again" · "Close" |
+
+- Downloads works, and `bex.exe` finds its key again after a move. So nobody is held up there: the half sentence after the yes is enough.
+- A hard disk on a USB cable calls itself a fixed drive, and Bex believes it.
+- A place is shown as the address bar would show it: a share by its path, a drive by its name in the navigation pane. Its middle is shortened when the text would need more than three lines. The tooltip has all of it.
+- The card names the place and doesn't offer the switch there. The switch in Settings stays as it is: who looks for it knows what they do.
+
+**What the buttons do**
+
+- **Open Bex with Win+E** is the switch in Settings, and does the same. It works on a thread of its own. Until it is done the button is off, for as long as a frame or two; then the text and the buttons change in place, and the card keeps its height where the text has as many lines.
+- **Undo** turns it off again, puts back what was there, and the card asks as before.
+- **Not now** takes the card away. The status bar then says, on the left for 8 seconds: "You can turn this on in Settings, Startup." After a card about a wrong place it says "Bex asks again when bex.exe is in a better place."
+- **Show bex.exe** opens the folder of `bex.exe` in a new tab in front, with the file selected, ready for Ctrl+C. The card stays.
+- **Close** takes the card away. After a yes the card also goes by itself when the person opens another place or another tab in that window: the list changes then anyway. There is no timer.
+- A second press within the double-click time does nothing, so that a double-click on "Open Bex with Win+E" doesn't undo it.
+
+**Keyboard**
+
+- The card never takes the focus by itself. At the start the list has it, as always, and Enter opens the selected item.
+- **Alt+E** is the yes from anywhere in the window, while the card shows "Open Bex with Win+E" and no dialog, menu or text field has the keyboard. It does nothing at any other time. It is in the tooltip of the button and in what a screen reader says about it.
+- F6 comes to the card after the preview pane and before the tabs. Tab and Shift+Tab come to it between the preview pane and the status bar; each of its buttons is a stop. The first button gets the focus.
+- Enter and Space press the button. Esc goes back to the list and answers nothing. Esc elsewhere doesn't touch the card.
+- After a yes from the card with the keyboard, the focus is on "Close" and not on "Undo": a second Enter then does no harm. After "Undo" it is on "Not now". When the card goes, the focus goes to the list. After Alt+E, and after any click, the focus stays where it was.
+
+**Screen reader.** Bex can't announce what appears by itself ([section 21](#21-accessibility-and-automation-names)), so nothing is said at the start. With F6 Narrator reads the group by its first line, then the button, then its description: the second text and "Alt+E". After a yes the focus is on "Close", whose description is the first line and the second text, so that the result is heard. After Alt+E nothing is said.
+
+**Motion.** In the usual case the card is part of the first frame and nothing moves. Only a late card fades in, see the [design language](design-language.md#10-motion). Everything else happens on the next frame, with the mouse too.
+
+**Size.** In [design-language.md](design-language.md#card-at-the-first-start). With one row it takes the place of about three rows of the list in a window of 1180 x 760.
+
+**A second row** has a place, for a setting that needs a yes in the same way. Each row has its own picture, first line, second text and button, and is answered by itself; a row that was answered with yes shows its result while the other still asks. "Not now" is there once and answers every row that is still open; it is called "Close" when none is. Only the first open row has the accent button. Each row has a mark of its own. **Not in this version:** the mockup shows the space, not the words.
+
+**Windows 10.** Nothing here needs Windows 11: the card is opaque, the keys on it are drawn with text and borders, and it has no icon. Not seen on Windows 10.
+
+**Tests.** `run.ps1` and `measure.ps1` start with an empty data folder, so every start there would have the card. `BEX_LAYOUT` gets the word `no-offer` for those that don't test it, and both scripts pass it unless they are told not to. With it Bex neither shows the card nor writes the mark.
 
 ## 19. Status bar
 
@@ -895,6 +989,7 @@ Left: counts. Right: operations, place, view buttons.
 | Terminal | "Windows PowerShell" and "128 × 41" |
 | Storage | "403 GB in 1,284,906 files" |
 | Just finished | "Moved 12 items" and "Undo" for 8 seconds |
+| "Not now" on the card of the first start | "You can turn this on in Settings, Startup." for 8 seconds |
 
 Right: "2 operations" with a meter, or "1 operation needs an answer" (opens the flyout), then "71.4 GB free of 476 GB" (opens Storage), or the endpoint for S3, then buttons for Details and Large icons. "1 item" is singular.
 
@@ -992,6 +1087,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `nav.drive:C` | "Local Disk (C:)". Description: "71 GB free of 476 GB, 85% used" | `TreeItem`, selected, expanded | TreeItem |
 | `nav.s3:backups-prod` | "backups-prod" | `TreeItem` | TreeItem |
 | `nav.s3.add` | "Add S3 location" | `TreeItem` | TreeItem |
+| `nav.s3.unread` | "Locations couldn't be read" | `TreeItem` | TreeItem |
 | **List** | | | |
 | `files` | "Files". Description: the folder's path | `List` | List |
 | `files.row:0` and on | File name. Description: "PDF Document, 3.61 MB, modified 12/23/2026 8:55 AM" and "cut" when it is | `ListItem`, selected, position and size of set | ListItem |
@@ -1016,6 +1112,13 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `preview.left_out`, `quicklook.left_out` | "Charts are not shown." | `Label` | Text |
 | `preview.no_browser`, `quicklook.no_browser` | The sentence below the source of a web page | `Label` | Text |
 | `preview.column:1.resize`, `quicklook.column:1.resize` | "Resize amount" in a CSV file, "Resize column B" in a sheet. Value: the width | `Splitter` | Separator |
+| **Card of the first start** | | | |
+| `offer` | The first line of its first row. Description: the second text | `Region` | Group |
+| `offer.wine`, `offer.wine.text` | The first line, the second text | `Label` | Text |
+| `offer.wine.on` | "Open Bex with Win+E". Description: the second text, then "Alt+E" | `Button` | Button |
+| `offer.wine.undo`, `.retry`, `.show` | "Undo", "Try again", "Show bex.exe". Description: the second text | `Button` | Button |
+| `offer.close` | "Not now" or "Close". Description of "Close": the first line and the second text | `Button` | Button |
+| `status.offer` | "You can turn this on in Settings, Startup." | `Label` | Text |
 | **Menus** | | | |
 | `menu` | "Context menu", or the button's name | `Menu` | Menu |
 | `menu.open`, `menu.quicklook`, `menu.extracthere`, … | The item's text | `MenuItem` | MenuItem |

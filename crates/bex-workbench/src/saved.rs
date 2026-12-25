@@ -6,12 +6,13 @@
 use std::sync::Arc;
 
 use bex_settings::{
-    Animation, DataFolder, RowHeight, Settings, State, Store, TabPosition, WindowBackground,
+    Animation, DataFolder, RowHeight, Settings, State, Store, TabPosition, WinEOffer,
+    WindowBackground,
 };
 use bex_ui::{ActiveTheme as _, Density, Theme, ThemeChoice};
 use gpui::{App, Global, px};
 
-use crate::{ShellLayout, session};
+use crate::{ShellLayout, offer, session};
 
 /// The person's settings (ux-spec.md, section 18).
 ///
@@ -86,10 +87,12 @@ pub struct SavedFiles {
 }
 
 impl SavedFiles {
-    /// Reads two small files. Blocks.
+    /// Reads two small files. Blocks. Opens the preview pane if the settings are from before that was the default.
     pub fn read(folder: &DataFolder) -> Self {
+        let settings: Store<Settings> = folder.store();
+        settings.update(Settings::open_preview_once);
         Self {
-            settings: folder.store(),
+            settings,
             state: folder.store(),
         }
     }
@@ -110,6 +113,14 @@ impl SavedFiles {
     /// What Bex remembered, for the same.
     pub fn state(&self) -> Arc<State> {
         self.state.get()
+    }
+
+    /// Writes down what became of the offer to open Bex with Win+E, before there is an [`App`] or beside it.
+    pub(crate) fn remember_offer(&self, mark: WinEOffer) {
+        self.settings
+            .update(|settings| offer::set_mark(mark, settings));
+        self.state
+            .update(|state| offer::set_mark_in_state(mark, state));
     }
 
     /// Writes what is not on disk yet, and waits for it. For the end of Bex: a setting can be changed right before the
@@ -272,6 +283,7 @@ mod tests {
             row_height: RowHeight::Compact,
             animation: Animation::Off,
             tab_position: TabPosition::Side,
+            preview_pane: false,
             ..Settings::default()
         };
         let state = State {
@@ -303,6 +315,107 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(files.settings.get(), settings, "a start changes nothing");
         assert_eq!(files.state.get(), state);
+    }
+
+    /// Starts Bex on a data folder and says whether the preview pane is open. `then` is what the person does.
+    fn pane_after_start(
+        folder: &std::path::Path,
+        cx: &mut TestAppContext,
+        then: impl FnOnce(&mut App),
+    ) -> bool {
+        let files = SavedFiles::read(&DataFolder::at(folder));
+        let mut app = cx.new_app(); // as a process of its own
+        start(&files, &mut app);
+        let open = app.update(|cx| ShellLayout::get(cx).preview);
+        app.update(then);
+        app.run_until_parked();
+        files.flush();
+        open
+    }
+
+    fn close_pane(cx: &mut App) {
+        ShellLayout::update(cx, |layout| layout.preview = false);
+    }
+
+    /// Every setting is in a file of 0.1.3, once one has been changed.
+    fn file_of_0_1_3(folder: &std::path::Path, preview_pane: bool) -> std::path::PathBuf {
+        let mut old = serde_json::to_value(Settings {
+            theme: bex_settings::Theme::Dark,
+            preview_pane,
+            ..Settings::default()
+        })
+        .unwrap();
+        old.as_object_mut()
+            .unwrap()
+            .remove("preview_pane_opened_once")
+            .unwrap();
+        let file = folder.join("settings.json");
+        std::fs::write(&file, old.to_string()).unwrap();
+        file
+    }
+
+    #[gpui::test]
+    fn the_preview_pane_is_open_at_the_first_start(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        assert!(pane_after_start(folder.path(), cx, |_| {}));
+        let file = folder.path().join("settings.json");
+        assert!(!file.exists(), "a start alone writes no settings");
+        assert!(pane_after_start(folder.path(), cx, close_pane));
+        assert!(!pane_after_start(folder.path(), cx, |_| {}));
+        assert!(!pane_after_start(folder.path(), cx, |_| {}));
+    }
+
+    #[gpui::test]
+    fn it_opens_once_for_whoever_had_an_older_bex(cx: &mut TestAppContext) {
+        for was_open in [false, true] {
+            let folder = tempfile::tempdir().unwrap();
+            file_of_0_1_3(folder.path(), was_open);
+            assert!(pane_after_start(folder.path(), cx, |_| {}));
+            assert!(pane_after_start(folder.path(), cx, close_pane));
+            assert!(!pane_after_start(folder.path(), cx, |_| {}));
+            // Another setting does not bring it back.
+            assert!(!pane_after_start(folder.path(), cx, |cx| {
+                assert_eq!(cx.theme().choice, ThemeChoice::Dark, "the rest stays");
+                AppSettings::update(cx, |settings| settings.show_hidden = true);
+            }));
+            assert!(!pane_after_start(folder.path(), cx, |cx| {
+                AppSettings::update(cx, |settings| settings.preview_pane = true);
+            }));
+            assert!(pane_after_start(folder.path(), cx, |_| {}));
+        }
+    }
+
+    #[gpui::test]
+    fn it_opens_once_also_if_the_settings_are_damaged(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        // One bad value costs only itself, and an old file stays an old one.
+        let file = file_of_0_1_3(folder.path(), false);
+        let text = std::fs::read_to_string(&file).unwrap();
+        let bad = text.replace(
+            r#""terminal_text_size":13"#,
+            r#""terminal_text_size":"big""#,
+        );
+        assert_ne!(bad, text);
+        std::fs::write(&file, bad).unwrap();
+        assert!(pane_after_start(folder.path(), cx, |cx| {
+            assert_eq!(cx.theme().choice, ThemeChoice::Dark, "the rest stays");
+            close_pane(cx);
+        }));
+        assert!(!pane_after_start(folder.path(), cx, |_| {}));
+        // A closed pane survives damage beside it.
+        let text = std::fs::read_to_string(&file).unwrap();
+        let bad = text.replace(
+            r#""terminal_text_size": 13"#,
+            r#""terminal_text_size": "big""#,
+        );
+        assert_ne!(bad, text);
+        std::fs::write(&file, bad).unwrap();
+        assert!(!pane_after_start(folder.path(), cx, |_| {}));
+        // Nothing of this can be read: it is moved aside, and Bex begins with defaults.
+        std::fs::write(&file, "{ torn").unwrap();
+        assert!(pane_after_start(folder.path(), cx, close_pane));
+        assert!(folder.path().join("settings.corrupt.json").exists());
+        assert!(!pane_after_start(folder.path(), cx, |_| {}));
     }
 
     #[gpui::test]
@@ -341,8 +454,8 @@ mod tests {
             assert_eq!(cx.theme().choice, ThemeChoice::Light);
         });
         assert_eq!(told.get(), 1);
-        cx.update(|cx| AppSettings::update(cx, |settings| settings.preview_pane = false));
-        assert_eq!(told.get(), 1, "it was off already");
+        cx.update(|cx| AppSettings::update(cx, |settings| settings.preview_pane = true));
+        assert_eq!(told.get(), 1, "it was on already");
     }
 
     #[gpui::test]

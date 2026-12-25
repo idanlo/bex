@@ -202,5 +202,5 @@ pub use theme::{
 };
 pub use typography::{
     BODY, BODY_STRONG, Fonts, GROUP_LABEL, LIST, SUBTITLE, TERMINAL, TypeExt, TypeStyle,
-    list_text_width, with_shortcut,
+    label_text_width, list_text_width, with_shortcut, wrapped_lines,
 };

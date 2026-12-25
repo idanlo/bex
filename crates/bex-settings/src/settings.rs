@@ -42,11 +42,17 @@ pub struct Settings {
     pub new_tab: NewTab,
     /// Reopen the tabs from last time.
     pub reopen_tabs: bool,
+    /// Whether the person has answered the offer to open Bex with Win+E. Windows keeps the setting itself.
+    pub win_e_offer: WinEOffer,
     /// Folders that other programs open come to Bex.
     pub open_folders_from_other_apps: bool,
 
     /// The preview pane is open.
     pub preview_pane: bool,
+    /// Bex has opened the preview pane by itself, or need not: see [`open_preview_once`](Self::open_preview_once). A file
+    /// in which this is missing is from before 0.1.4, so missing doesn't mean the default here.
+    #[serde(default)]
+    pub preview_pane_opened_once: bool,
     /// Larger files are not previewed.
     pub preview_limit: PreviewLimit,
     /// Preview Office files.
@@ -83,8 +89,10 @@ impl Default for Settings {
             clover_bookmarks: true,
             new_tab: NewTab::Home,
             reopen_tabs: true,
+            win_e_offer: WinEOffer::NotYet,
             open_folders_from_other_apps: false,
-            preview_pane: false,
+            preview_pane: true,
+            preview_pane_opened_once: true,
             preview_limit: PreviewLimit::Mb100,
             preview_office: true,
             unknown_certificate: UnknownCertificate::Remember,
@@ -96,8 +104,31 @@ impl Default for Settings {
     }
 }
 
+impl Settings {
+    /// Opens the preview pane for those whose settings are from before 0.1.4. There it was closed at first, and the file
+    /// says so although hardly anybody chose it. Once: who closes it after that keeps it closed.
+    pub fn open_preview_once(&mut self) {
+        if !std::mem::replace(&mut self.preview_pane_opened_once, true) {
+            self.preview_pane = true;
+        }
+    }
+}
+
 impl Document for Settings {
     const FILE: &'static str = "settings.json";
+}
+
+/// What became of the offer to open Bex with Win+E: the card at the first start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WinEOffer {
+    /// Nobody has answered it, which is also what a file says that knows no such offer.
+    #[default]
+    NotYet,
+    /// "Not now", when `bex.exe` was where Win+E can't always start it. It asks once more from a better place.
+    BadPlace,
+    /// It never asks again.
+    Answered,
 }
 
 /// What happens when Windows refuses the certificate of an S3 server that Bex doesn't know yet.
@@ -261,9 +292,23 @@ mod tests {
 
     #[test]
     fn an_empty_file_means_defaults() {
-        assert_eq!(
-            serde_json::from_str::<Settings>("{}").unwrap(),
-            Settings::default()
-        );
+        let mut settings = serde_json::from_str::<Settings>("{}").unwrap();
+        assert!(!settings.preview_pane_opened_once, "it could be an old one");
+        settings.open_preview_once();
+        assert_eq!(settings, Settings::default());
+    }
+
+    #[test]
+    fn the_offer_has_the_words_of_the_specification() {
+        for (offer, word) in [
+            (WinEOffer::NotYet, "not-yet"),
+            (WinEOffer::BadPlace, "bad-place"),
+            (WinEOffer::Answered, "answered"),
+        ] {
+            let text = format!(r#"{{ "win_e_offer": "{word}" }}"#);
+            let settings: Settings = serde_json::from_str(&text).unwrap();
+            assert_eq!(settings.win_e_offer, offer);
+            assert!(serde_json::to_string(&settings).unwrap().contains(word));
+        }
     }
 }

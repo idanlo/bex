@@ -1243,7 +1243,8 @@ tools/vm/lane release <n> --owner <task>    give it back, always
 ```
 
 In the VM, `run.ps1` copies the build to `C:\dev\run\<stage>` and starts it with an empty data folder. `-KeepData` keeps
-the one from before, to see whether something is remembered.
+the one from before, to see whether something is remembered. It also starts Bex with `BEX_LAYOUT=no-offer`, without the card
+that offers Win+E at the first start, because every run there is a first one. `-Offer` leaves that out.
 
 ```text
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File Z:\bex\tools\vm\run.ps1 -Stage bex -Env "BEX_LOG=debug,BEX_THEME=dark"
@@ -1254,7 +1255,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File Z:\bex\tools\vm\run.ps1 
 | `BEX_LOG` | `error` to `trace`. The log is `data\logs\bex.log` in that folder |
 | `BEX_PERF=1` | Writes the times of the start and of opening folders to the log. Add your own with `bex_settings::perf::mark("first rows")`, and `perf::span` for a duration |
 | `BEX_THEME` | `light` or `dark` |
-| `BEX_LAYOUT` | `side`, `collapsed`, `top`, `preview` |
+| `BEX_LAYOUT` | `side`, `collapsed`, `top`, `preview`, `no-preview`, and `no-offer` for a start without the card that offers Win+E: it isn't shown and nothing is noted |
 | `BEX_PRETEND` | Windows has no Mica to give, as if this were another PC: `19045` (or any older build number), `server`, `remote`. It only decides about the window background |
 | `BEX_DATA_DIR` | Another data folder. `run.ps1` sets it |
 
