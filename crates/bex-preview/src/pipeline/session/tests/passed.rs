@@ -30,6 +30,38 @@ impl Stage {
         self.settle();
         self.pass(ms(1000));
     }
+
+    fn slot(item: &Item) -> Slot {
+        let id = source::identity(&item.location, &item.entry);
+        Slot { id, show_as: None }
+    }
+
+    /// Shows a document whose file was saved again, up to the moment at which a worker is about to open it.
+    fn saved_again(&mut self, name: &str) -> (Item, Sender<()>) {
+        let (begun, end) = self.actor.gate(name);
+        let mut item = self.file(name);
+        item.entry.modified = Time::from_unix(1, 0);
+        self.session.show_at(self.now, item.clone(), Vec::new());
+        self.pass(ms(300));
+        self.until("the reload", |_| begun.try_recv().is_ok());
+        assert_eq!(self.names().0.as_deref(), Some(name));
+        (item, end)
+    }
+
+    fn first_pages_drawn(&self) -> usize {
+        let log = self.actor.log();
+        log.iter().filter(|line| *line == "page 0 300").count()
+    }
+}
+
+/// Whether this process has the file open. The Mac names another device for what is seen through `/dev/fd`.
+#[cfg(unix)]
+fn is_open(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let it = fs::metadata(path).unwrap().ino();
+    let open = fs::read_dir("/dev/fd").unwrap().flatten();
+    let mut open = open.filter_map(|fd| fs::metadata(fd.path()).ok());
+    open.any(|open| open.ino() == it)
 }
 
 #[test]
@@ -184,7 +216,14 @@ fn a_file_that_was_passed_can_be_renamed_moved_and_deleted_while_it_is_decoded()
         let sub = stage.folder.path().join("sub");
         fs::create_dir(&sub).unwrap();
         let start = Instant::now();
-        give_way(|_| operation(&path, &sub).unwrap());
+        // The Mac would rename an open file too, so look: it is open, and closed for the operation.
+        #[cfg(unix)]
+        assert!(is_open(&path));
+        give_way(|_| {
+            #[cfg(unix)]
+            assert!(!is_open(&path));
+            operation(&path, &sub).unwrap();
+        });
         assert!(start.elapsed() < ms(100), "{:?}", start.elapsed());
         assert!(!path.exists());
         end.send(()).unwrap();
@@ -359,10 +398,13 @@ fn the_first_page_is_drawn_once() {
     begun.recv_timeout(WAIT).unwrap();
     stage.until("the document", |s| s.state() == State::Loading);
     // The pane asks for what it shows in every frame, and the worker that opened the document is at it.
-    for _ in 0..3 {
+    for _ in 0..50 {
         stage.session.show_pages(0..1, (300, 300));
-        stage.pass(ms(1));
+        stage.pass(ms(2));
+        thread::sleep(ms(2));
     }
+    // The next page was ready before, as with a plan on the first one.
+    assert!(stage.pages().page(1).is_some() && stage.pages().page(0).is_none());
     end.send(()).unwrap();
     stage.settle();
     stage.session.show_pages(0..1, (300, 300));
@@ -374,4 +416,131 @@ fn the_first_page_is_drawn_once() {
     );
     assert_eq!(log.iter().filter(|line| *line == "page 1 300").count(), 1);
     assert!(stage.pages().page(0).is_some() && stage.pages().page(1).is_some());
+}
+
+#[test]
+fn a_first_page_that_is_loaded_ahead_is_not_left_to_that_worker() {
+    let mut stage = Stage::new();
+    let (begun, end) = stage.actor.gate("page 0");
+    // Nor does it need another page to be ready.
+    let (_, end_next) = stage.actor.gate("page 1");
+    let item = stage.file("a.bak");
+    let near = vec![stage.file("pages-1.bak")];
+    stage.session.show_at(stage.now, item, near);
+    stage.settle();
+    stage.pass(ms(1000));
+    stage.until("the first page", |_| begun.try_recv().is_ok());
+    stage.show("pages-1.bak");
+    assert!(stage.session.current.as_ref().unwrap().by_ahead);
+    stage.until("the document", |s| {
+        s.names().0.as_deref() == Some("pages-1.bak")
+    });
+    let start = Instant::now();
+    while stage.pages().page(0).is_none() {
+        assert!(start.elapsed() < WAIT, "{:?}", stage.actor.log());
+        stage.session.show_pages(0..1, (300, 300));
+        stage.pass(ms(1));
+        thread::sleep(ms(1));
+    }
+    // The other one is still at it, and was not told to stop: it also finds the facts.
+    assert_eq!(stage.first_pages_drawn(), 2);
+    end.send(()).unwrap();
+    end_next.send(()).unwrap();
+    stage.settle();
+    assert_eq!(stage.state(), State::Ready);
+}
+
+#[test]
+fn a_page_of_what_the_file_was_is_not_kept_as_what_it_is() {
+    // The new file was opened, and the selection moved on before anything of it came.
+    let mut stage = Stage::new();
+    stage.read("pages-0.bak");
+    let (item, end) = stage.saved_again("pages-0.bak");
+    stage.show("1.bak");
+    stage.pass(ms(1000));
+    stage.show("2.bak");
+    end.send(()).unwrap();
+    stage.settle();
+    stage.pass(ms(200));
+    assert!(!stage.session.store.has_cover(&Stage::slot(&item)));
+
+    // Its first page had come, and the facts not yet.
+    let mut stage = Stage::new();
+    stage.read("pages-0.bak");
+    let (item, end) = stage.saved_again("pages-0.bak");
+    let slot = Stage::slot(&item);
+    let current = stage.session.current.as_mut().unwrap();
+    assert!(!current.facts.is_empty());
+    let task = current.task.clone();
+    let doc = Preview::Pages(Pages::new(Arc::new(Book(stage.actor.clone()))));
+    stage
+        .session
+        .take_content(&task, Tier::Full, doc, stage.now);
+    let page = Event::Page {
+        number: task.number,
+        page: 0,
+        px: (300, 300),
+        result: Ok(bitmap(300, 300)),
+    };
+    stage.session.take_in(page, stage.now);
+    stage.show("1.bak");
+    stage.pass(ms(1000));
+    stage.show("2.bak");
+    end.send(()).unwrap();
+    stage.settle();
+    let cover = stage.session.store.take_cover(&slot).unwrap();
+    assert!(cover.facts.is_empty(), "{:?}", cover.facts);
+}
+
+#[test]
+fn a_kept_page_does_not_go_over_to_the_file_that_took_its_place() {
+    let mut stage = Stage::new();
+    for i in 0..4 {
+        stage.read(&format!("pages-{i}.bak"));
+    }
+    // It is on the screen again, and before it is open the file changes.
+    let (begun, end) = stage.actor.gate("pages-0.bak");
+    stage.show("pages-0.bak");
+    begun.recv_timeout(WAIT).unwrap();
+    assert!(stage.pages().is_remembered());
+    let mut item = stage.file("pages-0.bak");
+    item.entry.modified = Time::from_unix(1, 0);
+    stage.session.show_at(stage.now, item.clone(), Vec::new());
+    let (drawing, may_end) = stage.actor.gate("page 0");
+    stage.pass(ms(10_000));
+    stage.until("the new one", |_| drawing.try_recv().is_ok());
+    stage.until("its document", |s| !s.pages().is_remembered());
+    assert!(stage.pages().page(0).is_none());
+    stage.show("1.bak");
+    stage.pass(ms(1000));
+    stage.show("2.bak");
+    end.send(()).unwrap();
+    may_end.send(()).unwrap();
+    stage.settle();
+    stage.pass(ms(200));
+    assert!(!stage.session.store.has_cover(&Stage::slot(&item)));
+}
+
+#[test]
+fn a_kept_page_goes_when_it_can_not_be_drawn_any_more() {
+    let mut stage = Stage::new();
+    for i in 0..4 {
+        stage.read(&format!("pages-{i}.bak"));
+    }
+    let (begun, end) = stage.actor.gate("page 0");
+    stage.show("pages-0.bak");
+    begun.recv_timeout(WAIT).unwrap();
+    stage.until("the document", |s| !s.pages().is_remembered());
+    assert!(stage.pages().page(0).is_some());
+    drop(stage.session.take_dropped());
+    let page = Event::Page {
+        number: stage.session.current.as_ref().unwrap().task.number,
+        page: 0,
+        px: (300, 300),
+        result: Err(Fail::Damaged),
+    };
+    assert!(stage.session.take_in(page, stage.now));
+    assert!(stage.pages().is_broken(0) && stage.pages().page(0).is_none());
+    assert_eq!(stage.session.take_dropped().len(), 1);
+    end.send(()).unwrap();
 }

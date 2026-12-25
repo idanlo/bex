@@ -33,6 +33,9 @@ struct Current<P> {
     /// The tier that it came from. `None` for what was kept from before a reload.
     tier: Option<Tier>,
     facts: Vec<Fact>,
+    /// `preview` and `facts` are still those of the file before it changed.
+    old_preview: bool,
+    old_facts: bool,
     stage: Stage,
     /// When it was selected.
     since: Instant,
@@ -410,9 +413,11 @@ impl<P: Clone> Session<P> {
         }
         let count = shown.doc.page_count();
         let around = [Some(pages.end), pages.start.checked_sub(1)];
-        // Whoever opens a document draws its first page without being asked.
-        let is_coming = |c: &Current<P>| c.stage == Stage::Running && c.task.key.px == px;
-        let first = shown.drawn.is_empty() && self.current.as_ref().is_some_and(is_coming);
+        // Whoever opens a document draws its first page without being asked. But the worker that loads ahead gets hardly
+        // any time on a busy PC, so what somebody looks at isn't left to it.
+        let is_coming =
+            |c: &Current<P>| c.stage == Stage::Running && c.task.key.px == px && !c.by_ahead;
+        let first = self.current.as_ref().is_some_and(is_coming);
         let missing = |page: &usize| {
             let there = shown.drawn.get(page).is_some_and(|d| d.px == px) || first && *page == 0;
             *page < count && !there && !shown.failed.contains(page)
@@ -626,6 +631,8 @@ impl<P: Clone> Session<P> {
             preview: small.map(Preview::Picture),
             tier: (thumbnail && !covered).then_some(Tier::Quick),
             facts: Vec::new(),
+            old_preview: false,
+            old_facts: false,
             stage: Stage::Opening,
             since: now,
             begun: now,
@@ -643,8 +650,9 @@ impl<P: Clone> Session<P> {
         if let Some(old) = keeps {
             if old.preview.is_some() {
                 (new.preview, new.tier) = (old.preview, None);
+                new.old_preview = old.old_preview;
             }
-            new.facts = old.facts;
+            (new.facts, new.old_facts) = (old.facts, old.old_facts);
             // They may be the last thing that keeps a file open.
             self.workers.chore(move || drop((old.task, old.rival)));
         }
@@ -678,6 +686,7 @@ impl<P: Clone> Session<P> {
         };
         let loser = if rival.number == winner {
             current.stage = Stage::Running; // the other one may have been waiting for a rest
+            current.by_ahead = true;
             std::mem::replace(&mut current.task, rival)
         } else {
             rival
@@ -884,6 +893,9 @@ impl<P: Clone> Session<P> {
     /// Keeps what may be wanted again and lets go of the rest.
     fn retire(&mut self, mut old: Current<P>) {
         let slot = old.slot();
+        if old.old_facts {
+            old.facts.clear();
+        }
         if old.left.is_some() && old.is_loading() {
             if old.tier != Some(Tier::Full) {
                 // Only something small came of it so far.
@@ -908,6 +920,9 @@ impl<P: Clone> Session<P> {
             facts: old.facts,
             task: old.task,
         };
+        if old.old_preview {
+            return self.discard(kept); // nothing of it is kept as what the file is now
+        }
         let (limit, most) = (self.env.rules.cache, self.env.rules.kept);
         let gone = if old.good && old.stage == Stage::Done {
             self.store.put(slot, kept, limit, most, &mut self.dropped)
@@ -1085,7 +1100,7 @@ impl<P: Clone> Session<P> {
             Event::Facts { task, facts } => {
                 let is_current = self.is_current(task.number);
                 if let Some(current) = self.of(task.number) {
-                    current.facts = facts;
+                    (current.facts, current.old_facts) = (facts, false);
                 } else if let Some(late) = self.late.iter_mut().find(|c| c.is(task.number)) {
                     late.facts = facts;
                 }
@@ -1141,7 +1156,7 @@ impl<P: Clone> Session<P> {
                     }
                     (Some(Preview::Pages(pages)), Err(e)) => {
                         log::debug!("page {page}: {e}");
-                        pages.failed.insert(page);
+                        pages.fail(page, &mut dropped);
                     }
                     (_, Ok(drawn)) => dropped.push(drawn.picture.image),
                     (_, Err(_)) => {}
@@ -1240,6 +1255,7 @@ impl<P: Clone> Session<P> {
         }
         let old = current.preview.take();
         let old_tier = current.tier.replace(tier);
+        let outdated = std::mem::take(&mut current.old_preview);
         let mut gone = None;
         let mut taken = false;
         let own = |small: Picture<P>| Picture {
@@ -1261,8 +1277,10 @@ impl<P: Clone> Session<P> {
                 pages.cover = Some(own(small));
             }
             // The same document as the last time, open again. What is known of its first page stays until that is drawn.
-            (Some(Preview::Pages(mut old)), Preview::Pages(new)) if old.is_remembered() => {
-                new.cover = old.take_first();
+            (Some(Preview::Pages(mut old)), Preview::Pages(new))
+                if old.is_remembered() && !outdated =>
+            {
+                (new.cover, new.cover_is_kept) = (old.take_first(), true);
             }
             // The same document, further on. Its pages stay.
             (Some(Preview::Pages(old)), Preview::Pages(new)) if Arc::ptr_eq(&old.doc, &new.doc) => {
@@ -1452,8 +1470,10 @@ impl<P: Clone> Session<P> {
         let mut changed = false;
         if is_due(self.reload_due())
             && let Some(reload) = self.reload.take()
-            && let Some(current) = &self.current
+            && let Some(current) = &mut self.current
         {
+            // It stays on the screen, but is not what the file is now.
+            (current.old_preview, current.old_facts) = (true, true);
             let options = current.task.options.clone();
             current.cancel();
             self.stop_viewing();
@@ -1611,6 +1631,8 @@ impl<P: Clone> Session<P> {
                 preview: None,
                 tier: None,
                 facts: Vec::new(),
+                old_preview: false,
+                old_facts: false,
                 stage: Stage::Running,
                 since: now,
                 begun: now,
@@ -1795,6 +1817,8 @@ impl<P> Current<P> {
             preview: Some(preview),
             tier: Some(Tier::Full),
             facts: Vec::new(),
+            old_preview: false,
+            old_facts: false,
             stage: Stage::Done,
             since: now,
             begun: now,

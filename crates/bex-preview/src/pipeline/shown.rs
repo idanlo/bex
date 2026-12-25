@@ -62,6 +62,8 @@ pub struct Pages<P> {
     pub(super) finished: HashSet<usize>,
     /// Stands for the first page until that is drawn.
     pub(super) cover: Option<Picture<P>>,
+    /// `cover` is from the last time that the document was open.
+    pub(super) cover_is_kept: bool,
     /// The document is closed, and this is what was kept of it: what kind it is, `cover`, and the sizes of its pages.
     pub(super) remembered: Option<FileKind>,
 }
@@ -128,6 +130,7 @@ impl<P> Pages<P> {
             failed: HashSet::new(),
             finished: HashSet::new(),
             cover: None,
+            cover_is_kept: false,
             remembered: None,
         }
     }
@@ -169,6 +172,18 @@ impl<P> Pages<P> {
     /// Whether this page can't be drawn. Others may still be fine.
     pub fn is_broken(&self, page: usize) -> bool {
         self.failed.contains(&page)
+    }
+
+    /// A page can't be drawn. What was kept of the first one from the last time doesn't stay behind the words that say so:
+    /// it may be of another file.
+    pub(super) fn fail(&mut self, page: usize, dropped: &mut Vec<P>) {
+        self.failed.insert(page);
+        if page == 0
+            && self.cover_is_kept
+            && let Some(cover) = self.cover.take()
+        {
+            cover.let_go(dropped);
+        }
     }
 
     /// Adds a page, and drops the ones farthest from what is visible when there are too many.
